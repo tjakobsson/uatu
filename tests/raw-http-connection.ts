@@ -4,9 +4,9 @@
 
 import { connect, type Socket } from "node:net";
 
-export type RawHttpResponse = { status: number; head: string; body: string };
+type RawHttpResponse = { status: number; head: string; body: string };
 
-export type RawHttpConnection = {
+type RawHttpConnection = {
   socket: Socket;
   /** Everything received since the last `clear()`, as latin1 text. */
   received: () => string;

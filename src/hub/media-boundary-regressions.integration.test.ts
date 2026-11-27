@@ -178,10 +178,9 @@ describe("media boundary preserves the other Hub protocols", () => {
       expect(connection.response()?.head).toMatch(/^connection: close$/im);
       connection.clear();
       connection.socket.write(`GET /s/project/api/state HTTP/1.1\r\nHost: ${host}\r\nCookie: ${cookie}\r\n\r\n`);
-      await waitFor(() => connection.closed() || connection.response() !== undefined, "the reused connection's answer");
-      const reused = connection.response();
-      if (reused) { expect(reused.status).toBe(200); expect(JSON.parse(reused.body).method).toBe("GET"); }
+      // Never forwarded: the browser retries on a fresh connection.
       await waitFor(() => connection.closed(), "refused connection close");
+      expect(connection.received()).toBe("");
     } finally { connection.socket.destroy(); }
   });
 

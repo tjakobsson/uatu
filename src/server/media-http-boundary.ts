@@ -175,25 +175,30 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
   // delimits the relayed response, and the browser is told not to reuse the
   // connection. Reused, its next request would skip the media writer and be
   // correlated with the refused upgrade's URL. Bytes the browser sent after
-  // its handshake are forwarded only after a 101.
+  // its handshake are forwarded only after a 101. This holds for any Upgrade
+  // protocol; Bun accepts only WebSocket, so others always take the refusal.
   front.on("upgrade", (request, socket, head) => {
     try {
       const context = incomingContext(request);
       const upstream = connect({ host: innerHost, port: innerPort });
       correlate(upstream, context);
-      let tunnel = false;
+      let tunnel = false, answered = false, clientEnded = false;
       upstream.on("error", () => socket.destroy()); socket.on("error", () => upstream.destroy());
       socket.on("close", () => upstream.destroy());
       // An upgrade socket allows half-open, so ending it alone would leave a
       // client that keeps its side open holding the connection (and stop).
       upstream.on("close", () => { if (tunnel) socket.destroy(); else socket.end(() => socket.destroy()); });
+      // The client's EOF ends the upstream request, tunnel or refusal. Bun can
+      // report it before anything reads the socket, so it is recorded from
+      // the start and passed on once Bun has answered.
+      socket.once("end", () => { clientEnded = true; if (answered) upstream.end(); });
       upstream.once("connect", () => {
         upstream.write(`${request.method} ${request.url} HTTP/${request.httpVersion}\r\n`);
         let hasConnectionHeader = false;
         for (let i = 0; i < request.rawHeaders.length; i += 2) {
-          const name = request.rawHeaders[i]!, close = name.toLowerCase() === "connection" ? ", close" : "";
-          hasConnectionHeader ||= close !== "";
-          upstream.write(`${name}: ${request.rawHeaders[i + 1]}${close}\r\n`);
+          const name = request.rawHeaders[i]!, connectionSuffix = name.toLowerCase() === "connection" ? ", close" : "";
+          hasConnectionHeader ||= connectionSuffix !== "";
+          upstream.write(`${name}: ${request.rawHeaders[i + 1]}${connectionSuffix}\r\n`);
         }
         upstream.write(hasConnectionHeader ? "\r\n" : "Connection: close\r\n\r\n");
         let answer = Buffer.alloc(0);
@@ -204,13 +209,12 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
           upstream.pause(); upstream.off("data", onUpgradeResponseData);
           const lines = answer.toString("latin1", 0, end).split("\r\n");
           tunnel = /^HTTP\/1\.[01] 101( |$)/.test(lines[0]!);
-          if (tunnel) { socket.write(answer); if (head.length) upstream.write(head); socket.pipe(upstream); }
+          if (tunnel) { socket.write(answer); if (head.length) upstream.write(head); socket.pipe(upstream, { end: false }); }
           else {
             socket.write(Buffer.concat([Buffer.from(`${lines.filter(line => !/^connection\s*:/i.test(line)).join("\r\n")}\r\nConnection: close\r\n\r\n`, "latin1"), answer.subarray(end + 4)]));
-            // Discard what the browser sends next; its EOF still ends the
-            // answer, as the tunnel's pipe would have.
-            socket.on("end", () => upstream.end()); socket.resume();
+            socket.resume(); // discard what the browser sends next
           }
+          answered = true; if (clientEnded) upstream.end();
           upstream.pipe(socket);
         };
         upstream.on("data", onUpgradeResponseData);

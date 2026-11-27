@@ -644,11 +644,14 @@ Other HTTP requests, early-flushed live streams, and WebSocket upgrades retain
 the private loopback Bun listener and its literal HTMLBundle assembly. Only a
 101 makes an upgrade's connection a tunnel, and bytes the browser sent after
 its handshake are forwarded only then. A refused upgrade is relayed with
-`Connection: close`, and the connection closes completely once that answer has
-drained, even if the client keeps its side open, because a browser that reuses
-it (WebKit does) would otherwise send its next request into the refused
-upgrade's tunnel and get the upgrade's answer. Nothing more the browser sends
-is forwarded, but its EOF still ends a refused answer that streams. Public
+`Connection: close`; Bun closes the private connection after answering it, and
+the public one then closes completely once that answer has drained, even if
+the client keeps its side open, because a browser that reuses it (WebKit
+does) would otherwise send its next request into the refused upgrade's tunnel
+and get the upgrade's answer. Nothing more the browser sends
+is forwarded, but its EOF, even one sent before Bun answered, still ends a
+refused answer that streams. This holds for every `Upgrade` protocol; Bun
+accepts only WebSocket, so the others are always refused. Public
 URL/TLS and peer context are restored using private connection correlation;
 untrusted forwarding headers grant no authority. The listener facade retains
 readiness, request-IP, upgrade, and graceful/forced shutdown semantics. Production,

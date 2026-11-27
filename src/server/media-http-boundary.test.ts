@@ -235,67 +235,38 @@ test("graceful shutdown retains a public request whose private connection has no
 });
 
 // A dispatch that refuses `/refused` and `/stream` upgrades (the latter with an
-// open-ended body), accepts `/socket`, and records any request that carries
-// `X-After-Handshake`, which only bytes sent after a handshake carry.
+// open-ended body, answered once `seen.release` resolves), accepts `/socket`,
+// and records any request that carries `X-After-Handshake`, which only bytes
+// sent after a handshake carry.
 function upgradeFixture() {
-  const seen = { afterHandshake: 0, streamCancelled: false };
-  const app = fixture((request, server) => {
+  const release = Promise.withResolvers<void>();
+  const seen = { afterHandshake: 0, streamRequested: false, streamCancelled: false, release: release.resolve };
+  const app = fixture(async (request, server) => {
     if (request.headers.has("x-after-handshake")) seen.afterHandshake++;
     const { pathname } = new URL(request.url);
     if (pathname === "/socket" && server.upgrade(request, { data: { context: "open" } })) return;
-    if (pathname === "/stream") return new Response(new ReadableStream<Uint8Array>({
-      start(controller) { controller.enqueue(new TextEncoder().encode(": open\n\n")); },
-      cancel() { seen.streamCancelled = true; },
-    }), { headers: { "content-type": "text/event-stream" } });
+    if (pathname === "/stream") {
+      seen.streamRequested = true; await release.promise;
+      return new Response(new ReadableStream<Uint8Array>({
+        start(controller) { controller.enqueue(new TextEncoder().encode(": open\n\n")); },
+        cancel() { seen.streamCancelled = true; },
+      }), { headers: { "content-type": "text/event-stream" } });
+    }
     return pathname === "/refused" ? new Response(`refused ${pathname}`, { status: 404 }) : new Response(`served ${pathname}`);
   });
   return { ...app, seen, host: `127.0.0.1:${app.server.port}` };
 }
-function raw(app: { server: { port?: number } }, options?: { allowHalfOpen?: boolean }) {
-  const connection = openRawHttpConnection(app.server.port!, options);
-  disposals.push(() => connection.socket.destroy());
-  return connection;
-}
-
-test("a refused upgrade closes the browser's connection instead of capturing its next request", async () => {
-  const app = upgradeFixture(); await app.ready;
-  const connection = raw(app);
-  connection.socket.write(websocketUpgradeRequest("/refused", app.host));
-  await until(() => connection.response() !== undefined);
-  const refusal = connection.response()!;
-  expect(refusal.status).toBe(404);
-  expect(refusal.head).toMatch(/^connection: close$/im);
-  expect(refusal.body).toBe("refused /refused");
-  connection.clear();
-  // WebKit reuses the connection for its next fetch. That request must get
-  // its own resource or a closed connection to retry on, never the refusal.
-  connection.socket.write(`GET /status HTTP/1.1\r\nHost: ${app.host}\r\n\r\n`);
-  await until(() => connection.closed() || /\r\n\r\n(refused|served)/.test(connection.received()));
-  expect(connection.received()).not.toContain("/refused");
-  if (!connection.closed()) expect(connection.received()).toContain("served /status");
-  await until(() => connection.closed());
-});
-
-test("bytes sent after a refused handshake never reach the private listener", async () => {
-  const app = upgradeFixture(); await app.ready;
-  const connection = raw(app);
-  // One write, so the follow-up request reaches the boundary with the upgrade.
-  connection.socket.write(websocketUpgradeRequest("/refused", app.host)
-    + `GET /status HTTP/1.1\r\nHost: ${app.host}\r\nX-After-Handshake: 1\r\n\r\n`);
-  await until(() => connection.closed());
-  expect(connection.response()?.body).toBe("refused /refused");
-  expect(connection.received()).not.toContain("served");
-  expect(app.seen.afterHandshake).toBe(0);
-});
-
-test("a refused upgrade sends the private listener only its own request", async () => {
-  // A raw private listener shows the wire itself: the boundary must not rely
-  // on Bun ignoring bytes that follow a `Connection: close` request.
-  const wire = { received: "", closed: false };
+// A private listener that records its wire and answers a non-101 once
+// `wire.answer()` is called, so a test can send bytes while it waits.
+async function privateListenerBoundary() {
+  const answer = Promise.withResolvers<void>();
+  const wire = { received: "", requested: false, closed: false, answer: answer.resolve };
   const listener = createNetServer(socket => {
     socket.on("data", data => {
       wire.received += data.toString("latin1");
-      if (wire.received.includes("\r\n\r\n") && !socket.writableEnded) socket.end("HTTP/1.1 404 Not Found\r\nContent-Length: 7\r\nConnection: close\r\n\r\nrefused");
+      if (wire.requested || !wire.received.includes("\r\n\r\n")) return;
+      wire.requested = true;
+      void answer.promise.then(() => socket.end("HTTP/1.1 404 Not Found\r\nContent-Length: 7\r\nConnection: close\r\n\r\nrefused"));
     });
     socket.on("close", () => { wire.closed = true; });
   });
@@ -305,18 +276,78 @@ test("a refused upgrade sends the private listener only its own request", async 
     stop: async () => { await new Promise(resolve => listener.close(resolve)); } } as unknown as Server<undefined>;
   const boundary = startMediaHttpBoundary({ server: inner, hostname: "127.0.0.1", port: 0, isMediaRequest: () => false, fetch: () => undefined });
   disposals.push(() => boundary.server.stop(true)); await boundary.ready;
-  const connection = raw(boundary);
-  const host = `127.0.0.1:${boundary.server.port}`;
-  connection.socket.write(websocketUpgradeRequest("/refused", host) + `GET /status HTTP/1.1\r\nHost: ${host}\r\nX-After-Handshake: 1\r\n\r\n`);
-  await until(() => connection.closed() && wire.closed);
+  return { ...boundary, wire, host: `127.0.0.1:${boundary.server.port}` };
+}
+function openConnectionWithTeardown(app: { server: { port?: number } }, options?: { allowHalfOpen?: boolean }) {
+  const connection = openRawHttpConnection(app.server.port!, options);
+  disposals.push(() => connection.socket.destroy());
+  return connection;
+}
+const afterHandshakeRequest = (host: string) => `GET /status HTTP/1.1\r\nHost: ${host}\r\nX-After-Handshake: 1\r\n\r\n`;
+
+test("a refused upgrade closes the browser's connection instead of capturing its next request", async () => {
+  const app = upgradeFixture(); await app.ready;
+  const connection = openConnectionWithTeardown(app);
+  connection.socket.write(websocketUpgradeRequest("/refused", app.host));
+  await until(() => connection.response() !== undefined);
+  const refusal = connection.response()!;
+  expect(refusal.status).toBe(404);
+  expect(refusal.head).toMatch(/^connection: close$/im);
+  expect(refusal.body).toBe("refused /refused");
+  connection.clear();
+  // WebKit reuses the connection for its next fetch. That request is never
+  // forwarded; the closed connection tells the browser to retry elsewhere.
+  connection.socket.write(afterHandshakeRequest(app.host));
+  await until(() => connection.closed());
+  expect(connection.received()).toBe("");
+  expect(app.seen.afterHandshake).toBe(0);
+});
+
+test("bytes sent with a refused handshake never reach the private listener, whatever the protocol", async () => {
+  const app = upgradeFixture(); await app.ready;
+  const h2c = `GET /refused HTTP/1.1\r\nHost: ${app.host}\r\nConnection: Upgrade, HTTP2-Settings\r\nUpgrade: h2c\r\nHTTP2-Settings: AAMAAABkAAQAAP__\r\n\r\n`;
+  for (const handshake of [websocketUpgradeRequest("/refused", app.host), h2c]) {
+    const connection = openConnectionWithTeardown(app);
+    // One write, so the follow-up request reaches the boundary with the upgrade.
+    connection.socket.write(handshake + afterHandshakeRequest(app.host));
+    await until(() => connection.closed());
+    expect(connection.response()?.head).toMatch(/^connection: close$/im);
+    expect(connection.response()?.body).toBe("refused /refused");
+    expect(connection.received()).not.toContain("served");
+    expect(app.seen.afterHandshake).toBe(0);
+  }
+});
+
+test("a refused upgrade sends the private listener only its own request", async () => {
+  // A raw private listener shows the wire itself: the boundary must not rely
+  // on Bun ignoring bytes that follow a `Connection: close` request.
+  const app = await privateListenerBoundary(); app.wire.answer();
+  const connection = openConnectionWithTeardown(app);
+  connection.socket.write(websocketUpgradeRequest("/refused", app.host) + afterHandshakeRequest(app.host));
+  await until(() => connection.closed() && app.wire.closed);
   expect(connection.response()?.body).toBe("refused");
-  expect(wire.received).toStartWith("GET /refused HTTP/1.1\r\n");
-  expect(wire.received).not.toContain("X-After-Handshake");
+  expect(app.wire.received).toStartWith("GET /refused HTTP/1.1\r\n");
+  expect(app.wire.received).not.toContain("X-After-Handshake");
+});
+
+test("bytes written while a refused upgrade's answer is pending never reach the private listener", async () => {
+  const app = await privateListenerBoundary();
+  const connection = openConnectionWithTeardown(app);
+  connection.socket.write(websocketUpgradeRequest("/refused", app.host));
+  await until(() => app.wire.requested);
+  connection.socket.write(afterHandshakeRequest(app.host));
+  // Give the follow-up time to arrive before the answer. Arriving later
+  // would still have to stay off the wire, so a short delay cannot pass
+  // a forwarding boundary falsely.
+  await Bun.sleep(50); app.wire.answer();
+  await until(() => connection.closed() && app.wire.closed);
+  expect(connection.response()?.body).toBe("refused");
+  expect(app.wire.received).not.toContain("X-After-Handshake");
 });
 
 test("bytes sent with an accepted handshake reach the WebSocket after its 101", async () => {
   const app = upgradeFixture(); await app.ready;
-  const connection = raw(app);
+  const connection = openConnectionWithTeardown(app);
   connection.socket.write(Buffer.concat([Buffer.from(websocketUpgradeRequest("/socket", app.host)), maskedTextFrame("early")]));
   await until(() => connection.received().includes("early"));
   expect(connection.received()).toStartWith("HTTP/1.1 101");
@@ -325,7 +356,7 @@ test("bytes sent with an accepted handshake reach the WebSocket after its 101", 
 
 test("graceful stop completes after a refused upgrade whose client keeps its side open", async () => {
   const app = upgradeFixture(); await app.ready;
-  const connection = raw(app, { allowHalfOpen: true });
+  const connection = openConnectionWithTeardown(app, { allowHalfOpen: true });
   connection.socket.write(websocketUpgradeRequest("/refused", app.host));
   await until(() => connection.ended());
   expect(connection.response()?.body).toBe("refused /refused");
@@ -338,12 +369,26 @@ test("graceful stop completes after a refused upgrade whose client keeps its sid
 });
 
 test("a client's EOF ends a refused upgrade's streaming answer", async () => {
-  const app = upgradeFixture(); await app.ready;
-  const connection = raw(app, { allowHalfOpen: true });
+  const app = upgradeFixture(); await app.ready; app.seen.release();
+  const connection = openConnectionWithTeardown(app, { allowHalfOpen: true });
   connection.socket.write(websocketUpgradeRequest("/stream", app.host));
   await until(() => connection.received().includes(": open"));
   expect(connection.received()).toMatch(/^connection: close\r$/im);
   connection.socket.end();
+  await until(() => app.seen.streamCancelled);
+  await until(() => connection.closed());
+});
+
+test("a client's EOF before any answer still ends a refused upgrade's streaming answer", async () => {
+  const app = upgradeFixture(); await app.ready;
+  const connection = openConnectionWithTeardown(app, { allowHalfOpen: true });
+  connection.socket.write(websocketUpgradeRequest("/stream", app.host));
+  await until(() => app.seen.streamRequested);
+  connection.socket.end();
+  // Let the EOF reach the boundary before the answer does. Arriving later
+  // is the case the test above covers, so the delay cannot pass falsely.
+  await Bun.sleep(50); app.seen.release();
+  await until(() => connection.received().includes(": open"));
   await until(() => app.seen.streamCancelled);
   await until(() => connection.closed());
 });
