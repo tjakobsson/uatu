@@ -174,7 +174,8 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
   // ends it: the request asks Bun to close after a non-101 answer, which
   // delimits the relayed response, and the browser is told not to reuse the
   // connection. Reused, its next request would skip the media writer and be
-  // correlated with the refused upgrade's URL.
+  // correlated with the refused upgrade's URL. Bytes the browser sent after
+  // its handshake are forwarded only after a 101.
   front.on("upgrade", (request, socket, head) => {
     try {
       const context = incomingContext(request);
@@ -183,29 +184,36 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
       let tunnel = false;
       upstream.on("error", () => socket.destroy()); socket.on("error", () => upstream.destroy());
       socket.on("close", () => upstream.destroy());
-      upstream.on("close", () => { if (tunnel) socket.destroy(); else socket.end(); });
+      // An upgrade socket allows half-open, so ending it alone would leave a
+      // client that keeps its side open holding the connection (and stop).
+      upstream.on("close", () => { if (tunnel) socket.destroy(); else socket.end(() => socket.destroy()); });
       upstream.once("connect", () => {
         upstream.write(`${request.method} ${request.url} HTTP/${request.httpVersion}\r\n`);
-        let connection = false;
+        let hasConnectionHeader = false;
         for (let i = 0; i < request.rawHeaders.length; i += 2) {
           const name = request.rawHeaders[i]!, close = name.toLowerCase() === "connection" ? ", close" : "";
-          connection ||= close !== "";
+          hasConnectionHeader ||= close !== "";
           upstream.write(`${name}: ${request.rawHeaders[i + 1]}${close}\r\n`);
         }
-        upstream.write(connection ? "\r\n" : "Connection: close\r\n\r\n"); if (head.length) upstream.write(head);
+        upstream.write(hasConnectionHeader ? "\r\n" : "Connection: close\r\n\r\n");
         let answer = Buffer.alloc(0);
-        const answered = (data: Buffer) => {
+        const onUpgradeResponseData = (data: Buffer) => {
           answer = Buffer.concat([answer, data]);
           const end = answer.indexOf("\r\n\r\n");
           if (end < 0) return;
-          upstream.pause(); upstream.off("data", answered);
+          upstream.pause(); upstream.off("data", onUpgradeResponseData);
           const lines = answer.toString("latin1", 0, end).split("\r\n");
           tunnel = /^HTTP\/1\.[01] 101( |$)/.test(lines[0]!);
-          if (tunnel) { socket.write(answer); socket.pipe(upstream); }
-          else socket.write(Buffer.concat([Buffer.from(`${lines.filter(line => !/^connection\s*:/i.test(line)).join("\r\n")}\r\nConnection: close\r\n\r\n`, "latin1"), answer.subarray(end + 4)]));
+          if (tunnel) { socket.write(answer); if (head.length) upstream.write(head); socket.pipe(upstream); }
+          else {
+            socket.write(Buffer.concat([Buffer.from(`${lines.filter(line => !/^connection\s*:/i.test(line)).join("\r\n")}\r\nConnection: close\r\n\r\n`, "latin1"), answer.subarray(end + 4)]));
+            // Discard what the browser sends next; its EOF still ends the
+            // answer, as the tunnel's pipe would have.
+            socket.on("end", () => upstream.end()); socket.resume();
+          }
           upstream.pipe(socket);
         };
-        upstream.on("data", answered);
+        upstream.on("data", onUpgradeResponseData);
       });
     } catch { socket.destroy(); }
   });
