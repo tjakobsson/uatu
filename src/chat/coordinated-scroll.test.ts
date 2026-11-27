@@ -1848,6 +1848,21 @@ describe("coordinated scrolling", () => {
     f.event("touchmove", { touches: [{ clientY: 140 }] });
     expect(f.anchor.isPinned()).toBe(false);
   });
+  test("a key that content consumed (a zoomed visual panning) does not pause following", () => {
+    const f = fixture();
+    const media = f.document.createElement("span");
+    f.element.append(media);
+    // As the inline zoom controller does for an arrow key on zoomed media.
+    media.addEventListener("keydown", event => event.preventDefault());
+    f.owner.latest();
+    for (const key of ["ArrowUp", "PageUp", "Home"]) {
+      media.dispatchEvent(Object.assign(new f.document.defaultView!.Event("keydown", { bubbles: true, cancelable: true }), { key }));
+    }
+    expect(f.anchor.isPinned()).toBe(true);
+    // The same key left to the browser scrolls the transcript up.
+    f.event("keydown", { key: "ArrowUp" });
+    expect(f.anchor.isPinned()).toBe(false);
+  });
   test("a touch gesture inside a text control does not move the conversation", () => {
     const f = fixture();
     const input = f.document.createElement("input");

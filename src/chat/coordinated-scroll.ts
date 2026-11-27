@@ -787,12 +787,14 @@ export class CoordinatedScrollOwner {
     } else this.touchPaused = false;
     this.touchY = y ?? null;
   };
+  /** A key whose default content inside the transcript prevented (an arrow
+   * key panning a zoomed visual) cannot scroll it, as with touchMove. */
   private keyDown = (event: KeyboardEvent): void => {
     if (!event.defaultPrevented) this.cancelNavigationReveal();
     if (this.ownsInput(event)) this.focusNavigation = null;
     // Choice controls consume navigation keys too (e.g. radio ArrowUp).
     const target = event.target as Element | null;
-    if (!this.ownsInput(event) || target?.closest?.("input, textarea, select") || this.inTextControl(event)) return;
+    if (!this.ownsInput(event) || event.defaultPrevented || target?.closest?.("input, textarea, select") || this.inTextControl(event)) return;
     if (["ArrowUp", "PageUp", "Home"].includes(event.key) || (event.key === " " && event.shiftKey)) this.pause();
   };
 

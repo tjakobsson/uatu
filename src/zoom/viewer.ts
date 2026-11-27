@@ -60,8 +60,9 @@ export type ViewerDescriptor = ViewerMedia & {
 };
 
 export type ViewerOpenOptions = {
+  // Where the reader's dismissal returns focus (see MediaViewerSession.close).
   returnFocusTo?: HTMLElement | null;
-  // Runs after the viewer has closed and focus has been returned.
+  // Runs after the viewer has closed and any focus has been returned.
   afterClose?: () => void;
 };
 
@@ -81,6 +82,10 @@ export type MediaViewerSession = {
   // replacement still loading. Content still loading for the open itself is
   // what the viewer shows, so it finishes loading and fits.
   orphan(): void;
+  // The surface closes the viewer because it stopped presenting the media
+  // (another file selected, by the reader or by Follow): unlike the reader's
+  // own dismissal, focus is not returned to the opener, which belongs to what
+  // is no longer presented. `afterClose` still runs.
   close(): void;
 };
 
@@ -173,7 +178,9 @@ export function openMediaViewer(descriptor: ViewerDescriptor, options: ViewerOpe
       fitToViewport(internals);
     },
     close: () => {
-      if (current()) closeViewer(internals);
+      if (!current()) return;
+      internals.returnFocusTo = null;
+      closeViewer(internals);
     },
   };
 }
@@ -386,6 +393,14 @@ function createViewer(): ViewerInternals {
       if (internals.fitted) fitToViewport(internals);
       else apply(internals, internals.transform, "now");
     }).observe(viewport);
+    // Fit keeps clear of the toolbar and the caption (fitBands), so fitted
+    // media fits again when either changes size: a toolbar wrapping into
+    // another row, a font arriving late. A zoom the reader chose stays.
+    const bands = new Observer(() => {
+      if (dialog.open && internals.base && internals.fitted) fitToViewport(internals);
+    });
+    bands.observe(toolbar);
+    bands.observe(caption);
   }
 
   document.body.appendChild(dialog);
@@ -505,6 +520,9 @@ function openViewer(internals: ViewerInternals, descriptor: ViewerDescriptor, op
     stage.replaceChildren(image);
   }
 
+  // Read before showModal() moves focus into the dialog, which some browsers
+  // (WebKit, after a tap) count as keyboard focus whatever activated it.
+  const keyboard = openedByKeyboard(document);
   if (!internals.dialog.open) {
     internals.dialog.showModal();
   }
@@ -520,13 +538,13 @@ function openViewer(internals: ViewerInternals, descriptor: ViewerDescriptor, op
   // for the keyboard: opened by a click or a tap, it shows none until a key
   // is pressed in the viewer (some browsers count programmatic focus after a
   // tap as keyboard focus).
-  const keyboard = openedByKeyboard(document);
   internals.dialog.toggleAttribute("data-pointer-opened", !keyboard);
   internals.buttons.close.focus({ focusVisible: keyboard } as FocusOptions);
 }
 
-// Whether the viewer is opened from the keyboard: the element focused when it
-// opens shows a keyboard focus ring.
+// Whether the viewer is opened from the keyboard: the element that had focus
+// as it was activated (the opener, or what kept focus while it was clicked)
+// shows a keyboard focus ring.
 function openedByKeyboard(document: Document): boolean {
   try {
     return document.activeElement?.matches(":focus-visible") ?? false;

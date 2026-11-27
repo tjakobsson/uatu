@@ -2167,13 +2167,22 @@ media sits in a clip inside the frame (`display: contents` at fit, the frame's
 box once zoomed), and the toolbar beside the clip is never clipped: on media
 narrower than 200 CSS px (`COMPACT_MEDIA_PX`) it sits outside the frame,
 above it or, where that space is out of view (a sticky header, the top of the
-scroller), below it. It
+scroller), below it, moved left as far as it would otherwise run past the
+visible area (a right-aligned image). It
 registers no `wheel` listener, so it never holds up a scroll. Touch gets a
 pinch through `touch-action: pan-x pan-y` at fit plus a non-passive listener
-that claims a second finger, and `touch-action: none` once zoomed; a
+that claims a second finger, and `touch-action: none` once zoomed; media a
+touch zoomed shows fit and expand even where the primary pointer hovers (a
+touchscreen laptop, `is-touch-zoomed`). A
 one-finger pan that reaches the media's top or bottom edge scrolls the page
-with the rest of its movement (`panOverflow`, `motion.ts`). Arrow keys pan
-focused zoomed media and keep their default at fit. Zoomed, the
+with the rest of its movement, counting only what the page really moved
+(`panOverflow`, `motion.ts`). Arrow keys pan
+focused zoomed media and keep their default at fit; chat's transcript takes
+neither a key nor a touch move the media consumed as the reader scrolling,
+so following continues (`coordinated-scroll.ts`). A preview that changes
+width (a sidebar drag, a rotation, a window resize) lays zoomed media out at
+fit again and keeps its zoom against the new fit box, the same level with
+the same media point centred, unless its shape changed. Zoomed, the
 media's margins (an image's `hspace`) move from inside the frame onto it, so
 the frame clips to the media's own box and its outer box stays put. Media under
 96 CSS px on a side (the media's own box, not its frame's margins) gets no
@@ -2211,7 +2220,11 @@ already shown included), and losing the media abandons only a pending
 replacement, never the content the open is still loading. Any other
 session closes the viewer and drops all zoom, and so does selecting another
 file, at once, before that file has loaded
-(`executeLoadDocument`); until it mounts, the old body's media neither zooms
+(`executeLoadDocument`). Such a close is the preview's, not the reader's: no
+focus goes back to the media (Follow never moves focus), and the focus the
+browser itself returns to preview media as the dialog closes is let go
+(`closePreviewViewer`); only the reader's dismissal returns focus. Until the
+next file mounts, the old body's media neither zooms
 nor opens the viewer (`InlineZoomOptions.active`). A responsive image is framed as its whole `<picture>`, and the viewer
 shows the source the browser picked (`currentSrc`), following a new copy
 once it has loaded rather than requesting its fallback; a new source the
@@ -2243,12 +2256,18 @@ viewer: the viewer's toolbar shows the level, zoom in and out are
 key sets is announced through a polite status region (`announce.ts`; inline
 uses one region on `<body>`, outside every Find surface), never a gesture. A
 backdrop tap closes only once it has settled (no second press within
-`DOUBLE_TAP_MAX_GAP_MS`), so a double-click or double-tap anywhere fits. The
+`DOUBLE_TAP_MAX_GAP_MS`), so a double-click or double-tap on the media or
+the backdrop fits; the toolbar's controls are controls, so pressing one twice
+runs it twice. The
 viewport cancels every `touchend`, so the click a closing tap would end in
 never reaches the page. Closing tears the open down at once rather than on
 the dialog's queued `close` event, which would otherwise clear a viewer
 opened again in between. Opened by a click or a tap, focus on close shows no
-ring until a key is pressed (`data-pointer-opened`). Both toolbars draw one
+ring until a key is pressed (`data-pointer-opened`), judged by the focus the
+viewer was activated from, read before `showModal()` moves it. The zoom
+level holds its place in the toolbar before the first fit writes it, and
+fitted media fits again whenever the toolbar or the caption changes size (a
+toolbar wrapping into a second row), so the toolbar never covers it. Both toolbars draw one
 CSS icon per action from `data-zoom-action`.
 Device pixels are counted as `devicePixelRatio` times the page's pinch zoom
 (`devicePixelScale` in `media.ts`), for pixelation and "1:1 actual pixels"
@@ -2312,9 +2331,14 @@ one that matches what actually broke.
 
 1. Pick the right feature file under `tests/e2e/` (look at the existing file names — they mirror the `src/` folder taxonomy). If your test doesn't fit any existing file, create a new one named after the feature.
 2. Import the shared setup: `import { standardBeforeEach } from "./fixtures";`.
-   Chat tests (`chat-*.e2e.ts`) are the exception: `standardBeforeEach` opens the
-   desktop file-tree page without the chat token, so each chat file uses its own
-   tokenized chat setup instead.
+   Two kinds of suite are the exception. Chat tests (`chat-*.e2e.ts`):
+   `standardBeforeEach` opens the desktop file-tree page without the chat
+   token, so each chat file uses its own tokenized chat setup instead. And
+   suites that test what only the real CLI serves (`base-path.e2e.ts`, the
+   relocated production bundle; `dev-bundle.e2e.ts`, Bun's dev bundle): they
+   own a `uatu serve` child run from source through `tests/e2e/real-cli.ts`,
+   which says which bundle it serves, and import from `@playwright/test`
+   directly instead of the worker fixture.
 3. The harness reset (`/__e2e/reset`) is in `tests/e2e/config.ts`; the workspace fixture lives at `testdata/watch-docs/`.
 4. Chat specs drive fake agents through `POST /__e2e/chat` (`handleE2EChat` in `tests/e2e/server.ts`). The harness lists its fakes once, in `E2E_FAKE_AGENTS`, each registered under the agent's shared descriptor (`src/chat/<agent>/descriptor.ts`). One rule covers every id field (a top-level `conversationId`, a `usageRead`'s `outcome.conversationId`, a `usageReport`'s `report.conversationId`, and the addressable ids of items in the fields a control reads, `seed`'s `items` and `older`, `item`'s `item` and `recoverItems`' `items` (any other item field is left untouched), which are the fields `ADDRESSABLE_ITEM_ID_FIELDS` in `src/chat/agents.ts` lists and production's `mapAddressableItemIds` maps: a permission or question's `conversationId`, a tool or background task's `childConversationId`; opaque payloads are left alone): ids must be strings, a leading segment that names a registered agent is a qualifier (`<agentId>:<providerId>`), and any other id, such as `sub:s1:worker`, is a raw provider id. A registered prefix with no provider id after it (`opencode:`) is rejected with 400, and so is a qualifier that disagrees with the selected agent. A control's agent is chosen in this order: its `agent` field, which must name a registered id (any other value, `null` included, is rejected with 400); else the qualifier of the top-level `conversationId`; else that of the usage id; else the first fake. This unknown-prefix guard covers only those owner-selecting ids (the top-level and usage ids): only when none of them names an owner is one with a colon but no registered qualifier, such as `claud:conversation-1`, rejected with 400 rather than sent to the first fake, and a raw top-level id such as `sub:s1:worker` beside a qualified usage id goes to the usage id's owner. Nested item ids never select the fake, so an unregistered prefix there is always a raw provider id. A registered agent id is therefore a reserved leading segment: a raw fixture id that starts with one is read as that agent's qualifier. On a top-level id with no `agent` it selects that agent; it is rejected only when an owner selected independently (by `agent`, by another id's qualifier, or for a nested item id by the control's selected agent) is a different agent; and when it names the selected agent it is stripped as the qualifier. The remedy for such a prefix collision is to send the fixture id fully qualified with its owning agent (`sub:sub:s1:worker` for a raw `sub:s1:worker` under a fake registered as `sub`); the harness then strips exactly one qualifier. The harness strips qualifiers before the fake sees them, except that a `usageReport`'s report is stored and served exactly as supplied, and returns snapshots, summaries and events through production's own wire mappers (`qualifyAgentSnapshot`, `qualifyAgentSummary` and `qualifyAgentEvent` in `src/chat/agents.ts`), so a control qualifies exactly the ids the chat routes do. Every control acts on that selected fake, and every conversation it returns is qualified with that agent; only `stats`' `usageReads` lists the reads of all fakes. `{ action: "agents", count: n }` offers the first `n` fakes (`n` an integer from 1 to the number of fakes, otherwise 400); the second is the `claude-fixture` fake, registered as `claude`, and the third the `antigravity-fixture` fake, registered as `antigravity` with Antigravity's own declaration. `{ action: "agents", stack: "opencode-v2" }` instead swaps in the real OpenCode 2.x stack over a scripted fake server (the only stack; any other `stack`, `null` included, is a 400, and a `count` beside it may only be 1); its `{ action: "opencode", op }` controls (`launchWorker`, `settleWorker` and the rest) go straight to that scripted server, ignore `agent` (even an invalid one), and work in bare session ids (a qualified `conversationId` is stripped first, and an empty one such as `opencode:`, or one another registered agent owns such as `claude:…`, is rejected with 400). To give specs another agent, append a fake to the list.
 

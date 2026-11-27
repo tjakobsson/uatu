@@ -1,6 +1,7 @@
 // The media descriptor: what the zoom code needs to know about one piece of
-// zoomable media, computed from what the surface supplies (the real source,
-// which the surface knows and this folder does not, and the media's box).
+// zoomable media (its kind, identity, link and whether it is small), computed
+// from what the surface supplies (the real source, which the surface knows and
+// this folder does not, and the media's box).
 //
 // Identity is what survives a re-render: an image is the resolved URL without
 // its `revision` parameter, so two revisions of one file are the same media
@@ -12,14 +13,12 @@ import type { Size } from "./transform";
 
 export type MediaKind = "raster" | "svg-image" | "mermaid";
 
-export type MediaDescriptor = {
-  kind: MediaKind;
-  // The resolved real source of an image; null for a diagram.
-  source: string | null;
-  identity: string;
+// What the viewer needs to know about an image beyond what the surface holds.
+export type ImageDescriptor = {
+  kind: "raster" | "svg-image";
+  // The resolved real source.
+  source: string;
   link: HTMLAnchorElement | null;
-  // Width over height, or null while the size is unknown.
-  aspectRatio: number | null;
 };
 
 // Media with either rendered side below this many CSS px (badges, icons,
@@ -136,14 +135,8 @@ export function sameAspectRatio(a: Size, b: Size): boolean {
   return ra !== null && rb !== null && Math.abs(ra - rb) <= ASPECT_TOLERANCE * rb;
 }
 
-export function describeImage(image: HTMLImageElement, source: string, base: string, size: Size): MediaDescriptor {
-  return {
-    kind: imageKind(source, base),
-    source: new URL(source, base).href,
-    identity: imageIdentity(source, base),
-    link: enclosingLink(image),
-    aspectRatio: aspectRatio(size),
-  };
+export function describeImage(image: HTMLImageElement, source: string, base: string): ImageDescriptor {
+  return { kind: imageKind(source, base), source: new URL(source, base).href, link: enclosingLink(image) };
 }
 
 // An image's intrinsic size once it has loaded; null before that, and for an

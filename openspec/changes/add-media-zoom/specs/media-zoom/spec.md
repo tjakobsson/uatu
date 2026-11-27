@@ -68,6 +68,14 @@ Inline zoom SHALL scale and pan the media inside the box it occupies at fit, cli
 - **THEN** the zoomed image covers the box the image itself had at fit, with no blank strip where its margin was
 - **AND** the image's margins and the text around it do not move
 
+### Requirement: Inline zoom survives a change in width
+When the surface around zoomed inline media changes width for the same file and layout, such as a sidebar drag, a rotation or a window resize, the media SHALL be laid out at fit for the new width and keep its zoom level relative to fit, with the same media point centred. Media whose shape changed, or that is now small media, SHALL return to fit.
+
+#### Scenario: A narrower preview keeps the zoom
+- **WHEN** a document image zoomed inline to 2× is shown and the user drags the sidebar wider, so the image's box at fit narrows
+- **THEN** the image keeps its new box at fit and is still shown at 2× of it
+- **AND** the media point at the centre of its box is the one that was there before
+
 ### Requirement: Desktop inline zoom uses an overlay toolbar and drag
 On desktop, zoomable inline media SHALL show an overlay toolbar with zoom in, zoom out, fit and expand controls while the pointer hovers the media or keyboard focus is within it. Once the media is zoomed past fit, dragging it SHALL pan it. The expand control SHALL open the fullscreen viewer.
 
@@ -92,6 +100,11 @@ Zoomable media narrower than 200 CSS pixels SHALL show its inline toolbar outsid
 - **WHEN** the pointer hovers a rendered Mermaid diagram 134 CSS pixels wide, at fit or zoomed
 - **THEN** its zoom in, zoom out, fit and expand controls are shown just above the diagram
 - **AND** no control covers any part of the diagram
+
+#### Scenario: Narrow media at the right edge keeps its toolbar in view
+- **WHEN** narrow media sits at the right edge of the visible area and its toolbar, such as with 44px controls, is wider than the media
+- **THEN** the toolbar moves left so that every control is inside the visible area
+- **AND** no control covers any part of the media
 
 #### Scenario: Narrow media at the top of the view shows its toolbar below it
 - **WHEN** narrow media sits just below the top of the visible area, such as under the preview's sticky header, and the pointer hovers it
@@ -161,6 +174,10 @@ On touch, a two-finger pinch on zoomable inline media SHALL zoom that media, anc
 - **WHEN** inline media on touch is zoomed past fit
 - **THEN** fit and expand controls are shown on it
 - **AND** activating fit returns the media to fit and hides them
+
+#### Scenario: A pinch on a touchscreen laptop shows fit and expand
+- **WHEN** on a device whose primary pointer hovers, the user pinches inline media past fit with two fingers and nothing hovers it
+- **THEN** its fit and expand controls are shown
 
 ### Requirement: Activating media at fit opens the viewer
 A click or tap on zoomable media at fit SHALL open the fullscreen viewer. While media is zoomed inline, a click, tap or drag on it SHALL only pan it, and pointer input SHALL open the viewer only through the expand control; Enter or Space on the media still opens it. Media at fit SHALL indicate that it opens the viewer, for example with a zoom-in cursor.
@@ -269,7 +286,7 @@ A single fullscreen viewer SHALL present media from every zoomable surface. It S
 - **AND** each control is at least 44px on a coarse pointer
 
 ### Requirement: The viewer supports pointer, touch, toolbar and keyboard navigation
-The viewer SHALL support single-pointer drag-to-pan, cursor-anchored wheel and trackpad-pinch zoom, midpoint-anchored two-finger pinch, double-click and double-tap anywhere in it to fit, a toolbar with zoom in, zoom out, fit and close, the `+`, `-`, `0` and `f` keys, and arrow keys to pan, Shift with an arrow by a larger step. Panning SHALL keep at least 96 CSS pixels of the media in view on each axis, and zoom SHALL be clamped to a bounded range.
+The viewer SHALL support single-pointer drag-to-pan, cursor-anchored wheel and trackpad-pinch zoom, midpoint-anchored two-finger pinch, double-click and double-tap on the media or the empty backdrop to fit, a toolbar with zoom in, zoom out, fit and close, the `+`, `-`, `0` and `f` keys, and arrow keys to pan, Shift with an arrow by a larger step. Panning SHALL keep at least 96 CSS pixels of the media in view on each axis, and zoom SHALL be clamped to a bounded range.
 
 #### Scenario: Wheel zoom centers on the cursor
 - **WHEN** the viewer is open and the user scrolls the wheel over the media
@@ -365,6 +382,10 @@ Media in the viewer SHALL be drawn with an edge and a shadow, so it stays distin
 #### Scenario: Tall media fits clear of the toolbar
 - **WHEN** the viewer opens on media taller than it is wide
 - **THEN** the media at fit ends above the toolbar, and below the caption when there is one
+
+#### Scenario: A toolbar in two rows still leaves fitted media uncovered
+- **WHEN** the viewer opens on a tall raster image on a 320 CSS pixel wide touch screen, where its controls and zoom level take two rows
+- **THEN** the media at fit ends above the toolbar's top row
 
 ### Requirement: The viewer's focus ring follows the keyboard
 Opening the viewer SHALL move keyboard focus to its close control. That control SHALL show a focus ring when the viewer was opened from the keyboard; when it was opened by a click or a tap, no ring SHALL show until a key is pressed in the viewer.
@@ -487,12 +508,17 @@ When the shown file changes on disk and the preview re-renders, inline zoom and 
 - **THEN** the viewer finishes loading the image and shows it at fit
 
 ### Requirement: Selecting another file discards zoom
-Selecting a different file, by user navigation or by Follow, SHALL close the viewer and discard all inline zoom for the previous file.
+Selecting a different file, by user navigation or by Follow, SHALL close the viewer and discard all inline zoom for the previous file. Closing the viewer this way MUST NOT move keyboard focus to the previous file's media.
 
 #### Scenario: Follow moves to another file
 - **WHEN** the viewer is open on an image and Follow selects a different file
 - **THEN** the viewer closes
 - **AND** returning to the original file shows its media at fit
+
+#### Scenario: Follow moves no focus to the previous file
+- **WHEN** the viewer is open on an image and Follow selects a different file that is still loading
+- **THEN** the viewer closes
+- **AND** keyboard focus is not on that image or any other content of the previous file
 
 #### Scenario: The previous file's media opens nothing while the next loads
 - **WHEN** another file has been selected and is still loading, and the user clicks media of the previous file still on screen or activates its inline zoom controls

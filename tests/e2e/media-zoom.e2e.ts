@@ -297,7 +297,9 @@ function expectSameLayout(actual: { media: Rect; next: Rect | null }, expected: 
 // inside the visible window, so they hide none of the media and stay in reach.
 async function expectControlsBeside(frame: Locator, names: string[]): Promise<void> {
   const box = (await frame.boundingBox())!;
-  const window = await frame.page().evaluate(() => ({ width: innerWidth, height: innerHeight }));
+  // The visual viewport: a phone's layout viewport widens to take in what
+  // overflows it.
+  const window = await frame.page().evaluate(() => ({ width: visualViewport?.width ?? innerWidth, height: visualViewport?.height ?? innerHeight }));
   for (const name of names) {
     const button = frame.locator(".media-zoom-toolbar").getByRole("button", { name, exact: true });
     await expect(button).toBeVisible();
@@ -357,10 +359,12 @@ test.describe("media viewer dismissal", () => {
     await mouseDrag(page, centre, 0, -600);
     // Below the media, which the drag moved up and almost out of view.
     const viewport = (await page.locator(".media-viewer-viewport").boundingBox())!;
+    // Time is the test's from here: a close a backdrop tap left pending
+    // would run when the clock passes the double-click interval.
+    await page.clock.install();
     await page.mouse.dblclick(viewport.x + viewport.width / 2, viewport.y + viewport.height / 2);
     await expectStageTransform(page, fitted);
-    // Well past the double-click interval, it is still open.
-    await page.waitForTimeout(DOUBLE_TAP_MAX_GAP_MS * 2);
+    await page.clock.runFor(DOUBLE_TAP_MAX_GAP_MS * 2);
     await expect(viewerDialog(page)).toHaveAttribute("open", "");
   });
 
@@ -507,6 +511,23 @@ test.describe("the media viewer on a narrow touch screen", () => {
     await expect(page.locator(".media-viewer-toolbar button")).toHaveCount(6);
     await expectViewerControlsVisible(page);
     await captureScreenshot(page, testInfo, "media-zoom-viewer-touch");
+  });
+
+  // Five 44px controls and the zoom level need two rows here, and the level
+  // is written only by the first fit: fitted against one row, the second
+  // would cover the media's foot.
+  test("a tall raster image fits clear of its toolbar once the level shows", async ({ page, request }) => {
+    await seed(page, request, { ...MEDIA_PNGS, "tall.png": [200, 900] });
+    await openTouchFile(page, "tall.png");
+    const frame = page.locator("#preview .image-preview .media-zoom-frame");
+    await expectLaidOut(frame);
+    await frame.tap();
+    await expectViewerOpen(page);
+    await expect(page.locator(".media-viewer-zoom-level")).toHaveText("100%");
+    await afterAnimationFrames(page);
+    const stage = (await page.locator(".media-viewer-stage").boundingBox())!;
+    const toolbar = (await page.locator(".media-viewer-toolbar").boundingBox())!;
+    expect(stage.y + stage.height).toBeLessThanOrEqual(toolbar.y + 0.5);
   });
 });
 
@@ -1011,6 +1032,48 @@ test.describe("inline zoom on desktop", () => {
     await expect(page.locator("#preview-path")).toHaveText("untabbed.md");
   });
 
+  test("a narrower preview keeps inline zoom relative to fit, with the same media point centred", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    // Half the column wide, so it narrows with the column.
+    await openTreeFile(page, "percent.md");
+    const frame = page.locator('#preview .media-zoom-frame:has(> .media-zoom-clip > img[alt="half photo"])');
+    await expectLaidOut(frame);
+    const wide = (await frame.boundingBox())!;
+    const zoomed = await zoomInline(frame, "Zoom in", 2);
+    await page.mouse.move(1, 1);
+
+    await page.setViewportSize({ width: 1000, height: 800 });
+    await expect.poll(async () => (await frame.boundingBox())!.width).toBeLessThan(wide.width - 20);
+    await afterAnimationFrames(page);
+    const narrow = (await frame.boundingBox())!;
+    // Laid out at fit for the new column, same shape, and zoomed as before.
+    expect(narrow.height / narrow.width).toBeCloseTo(wide.height / wide.width, 2);
+    const ratio = narrow.width / wide.width;
+    expectClose(await readInlineTransform(frame), { tx: zoomed.tx * ratio, ty: zoomed.ty * ratio, scale: zoomed.scale });
+  });
+
+  // A touchscreen laptop: the primary pointer hovers, but a finger pinches.
+  test("a pinch on a device whose primary pointer hovers shows fit and expand without a hover", async ({ page }) => {
+    await openTreeFile(page, "media.md");
+    const frame = page.locator('#preview .media-zoom-frame:has(> .media-zoom-clip > img[alt="photo"])');
+    await expectLaidOut(frame);
+    expect(await page.evaluate(() => matchMedia("(hover: hover)").matches)).toBe(true);
+    await page.mouse.move(1, 1);
+    const toolbar = frame.locator(".media-zoom-toolbar");
+    await expect(toolbar).toBeHidden();
+    const cdp = await page.context().newCDPSession(page);
+    await pinch(cdp, await centreOf(frame), 40, 120);
+    expect((await readInlineTransform(frame))!.scale).toBeGreaterThan(1.5);
+    await page.mouse.move(1, 1);
+    for (const name of ["Fit", "Open fullscreen viewer"]) await expect(toolbar.getByRole("button", { name, exact: true })).toBeVisible();
+    await toolbar.getByRole("button", { name: "Fit", exact: true }).click();
+    expectClose(await readInlineTransform(frame), FIT);
+    // Back at fit, with neither the pointer nor focus on it, it hides again.
+    await page.mouse.move(1, 1);
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await expect(toolbar).toBeHidden();
+  });
+
   test("narrow media shows its toolbar beside its box, never over it, at fit and zoomed", async ({ page }) => {
     await openTreeFile(page, "square.md");
     const frame = page.locator('#preview .media-zoom-frame:has(> .media-zoom-clip > img[alt="square"])');
@@ -1383,6 +1446,26 @@ test.describe("inline zoom on touch", () => {
     expect(await pageScrollY(page)).toBe(scrolled);
     expect(await pageScale(page)).toBe(1);
     await expectViewerClosed(page);
+  });
+});
+
+test.describe("narrow media at the right edge on touch", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+
+  test("its 44px toolbar moves left to stay in view rather than running off the screen", async ({ page, request }) => {
+    await seed(page, request, MEDIA_PNGS, {
+      "right-square.md": '# Right\n\nSee [the target](./target.md) first.\n\n<p align="right"><img src="./square.png" alt="right square"></p>\n\nAfter the square.\n',
+    });
+    await openTouchFile(page, "right-square.md");
+    const frame = page.locator('#preview .media-zoom-frame:has(> .media-zoom-clip > img[alt="right square"])');
+    await expectLaidOut(frame);
+    // Keyboard focus shows every control, each 44px: wider than the media.
+    await page.locator("#preview a", { hasText: "the target" }).focus();
+    await page.keyboard.press("Tab");
+    await expect(page.getByRole("button", { name: "right square", exact: true })).toBeFocused();
+    await expectControlsBeside(frame, ["Zoom out", "Zoom in", "Fit", "Open fullscreen viewer"]);
+    // Nor does the toolbar, shown or hidden, widen the page.
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   });
 });
 
@@ -2023,7 +2106,8 @@ test.describe("zoom across edits and navigation", () => {
     await expectStageTransform(page, viewed);
   });
 
-  test("Follow moving to another file closes the viewer, and returning shows fit", async ({ page }) => {
+  // The photo file preview, zoomed inline, with Follow on and staying on it.
+  async function zoomPhotoWithFollowOn(page: Page): Promise<Locator> {
     await openTreeFile(page, "photo.png");
     await page.locator("#follow-toggle").click();
     await expect(page.locator("#follow-toggle")).toHaveAttribute("aria-pressed", "true");
@@ -2033,6 +2117,11 @@ test.describe("zoom across edits and navigation", () => {
     const frame = page.locator(FILE_FRAME);
     await expectLaidOut(frame);
     await zoomInline(frame, "Zoom in", 2);
+    return frame;
+  }
+
+  test("Follow moving to another file closes the viewer, and returning shows fit", async ({ page }) => {
+    const frame = await zoomPhotoWithFollowOn(page);
     await (await hoverToolbarButton(frame, "Open fullscreen viewer")).click();
     await expectViewerOpen(page);
 
@@ -2046,16 +2135,10 @@ test.describe("zoom across edits and navigation", () => {
   });
 
   test("Follow to a file still loading closes the viewer at once, the old media opens nothing, and a return before it mounts shows fit", async ({ page }) => {
-    await openTreeFile(page, "photo.png");
-    await page.locator("#follow-toggle").click();
-    await expect(page.locator("#follow-toggle")).toHaveAttribute("aria-pressed", "true");
-    // The newest change is the photo's, so Follow stays on it.
-    await fs.writeFile(workspacePath("photo.png"), png(640, 480, 20));
-    await expect(page.locator("#preview-path")).toHaveText("photo.png");
-    const frame = page.locator(FILE_FRAME);
-    await expectLaidOut(frame);
-    await zoomInline(frame, "Zoom in", 2);
-    await (await hoverToolbarButton(frame, "Open fullscreen viewer")).click();
+    const frame = await zoomPhotoWithFollowOn(page);
+    // Opened from the keyboard, so the photo has focus as the viewer opens.
+    await frame.locator(".media-zoom-activator").focus();
+    await page.keyboard.press("Enter");
     await expectViewerOpen(page);
 
     // target.md's document response is held until the end of the test.
@@ -2072,6 +2155,9 @@ test.describe("zoom across edits and navigation", () => {
     await expect.poll(() => requested).toBe(true);
     await expectViewerClosed(page);
     await expect(page.locator("#preview-path")).toHaveText("photo.png");
+    // A file event moves no focus: none goes back to the photo, which is no
+    // longer the selection.
+    expect(await page.evaluate(() => document.querySelector("#preview")!.contains(document.activeElement))).toBe(false);
     // The photo stays on screen while target.md loads, but it is no longer
     // the selection: it opens no viewer.
     await frame.click();

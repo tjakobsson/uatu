@@ -247,24 +247,37 @@ function previewMedia(root: HTMLElement): [string, InlineZoom | null][] {
   return media;
 }
 
-// Focus returns to the activator of the media's current copy (re-renders
-// update it through `replace`), then to expand when that opened the viewer.
+// The reader's dismissal returns focus to the activator of the media's
+// current copy (re-renders update it through `replace`), then to expand when
+// that opened the viewer.
 function openPreviewViewer(descriptor: ViewerDescriptor, identity: string, opener: HTMLElement): void {
   if (!shownIsCurrent) return;
   const focus = viewerFocusReturn(opener);
   const session = openMediaViewer(descriptor, {
     returnFocusTo: focus.returnFocusTo,
     afterClose: () => {
-      if (viewer?.session === session) viewer = null;
+      // The preview's own close (closePreviewViewer) has let it go already.
+      if (viewer?.session !== session) return;
+      viewer = null;
       focus.afterReturn();
     },
   });
   viewer = { session, identity };
 }
 
+// The preview ending what it presents (another file selected, by the reader
+// or by Follow; the body replaced), not the reader dismissing the viewer: no
+// focus goes back to the media, which is no longer presented, and a file
+// event never moves focus (follow-mode). The browser's own close of a modal
+// dialog still returns focus to what had it as the viewer opened; when that
+// is in the preview, it is let go.
 function closePreviewViewer(): void {
-  viewer?.session.close();
+  const session = viewer?.session;
   viewer = null;
+  if (!session?.isOpen()) return;
+  session.close();
+  const focused = document.activeElement;
+  if (focused instanceof HTMLElement && previewRoot()?.contains(focused)) focused.blur();
 }
 
 // The image's link when the image is all it holds, else the image itself;
@@ -339,10 +352,10 @@ function attachImage({ image, activator, verticalAlign, float }: ImageCandidate)
 
 function imageDescriptor(image: HTMLImageElement, frame: HTMLElement): ViewerDescriptor {
   const rect = frame.getBoundingClientRect();
-  const media = describeImage(image, shownSource(image), image.baseURI, { width: rect.width, height: rect.height });
+  const media = describeImage(image, shownSource(image), image.baseURI);
   return {
-    kind: media.kind === "svg-image" ? "svg-image" : "raster",
-    src: media.source ?? "",
+    kind: media.kind,
+    src: media.source,
     alt: image.alt,
     fallbackSize: { width: rect.width, height: rect.height },
     link: media.link,

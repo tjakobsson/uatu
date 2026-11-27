@@ -30,6 +30,7 @@
 // frame, relative to the fit box (fit is `{"tx":0,"ty":0,"scale":1}`), and
 // `data-zoom-pending` marks a commit still to come.
 
+import { escapeHtmlAttribute } from "../shared/html";
 import { announceZoom, createZoomStatus } from "./announce";
 import { GestureTracker, pointerPoint, touchPoint } from "./gestures";
 import { COMPACT_MEDIA_PX, devicePixelScale, isMermaidIdentity, isSmallMedia, naturalSize, rasterEnlarged, sameAspectRatio, type MediaKind } from "./media";
@@ -49,6 +50,12 @@ const SMALL_CLASS = "is-small";
 // toolbar sits outside the frame, above it or, without room there, below.
 const COMPACT_CLASS = "is-compact";
 const TOOLBAR_BELOW_CLASS = "has-toolbar-below";
+// How far a compact toolbar moves left of the frame's edge to stay in view.
+const TOOLBAR_SHIFT = "--media-zoom-toolbar-shift";
+// Zoomed by touch: fit and expand show while zoomed, as on a touch-only
+// device, also where the primary pointer hovers (a touchscreen laptop), since
+// a finger leaves no hover to show them by.
+const TOUCH_ZOOMED_CLASS = "is-touch-zoomed";
 // What activating framed media does, for an activator whose name is its own.
 const OPENS_VIEWER = "Opens in the fullscreen viewer";
 
@@ -74,7 +81,7 @@ const TOOLBAR: [ToolbarAction, string][] = [
 // CSS-generated: the frame adds no text for Find to index.
 function toolbarHtml(mediaName: string): string {
   const name = mediaName.trim();
-  const label = name ? `Zoom controls for ${escapeAttribute(name)}` : "Zoom controls";
+  const label = name ? `Zoom controls for ${escapeHtmlAttribute(name)}` : "Zoom controls";
   return (
     `<span class="${TOOLBAR_CLASS}" role="group" aria-label="${label}">` +
     TOOLBAR.map(
@@ -83,10 +90,6 @@ function toolbarHtml(mediaName: string): string {
     ).join("") +
     "</span>"
   );
-}
-
-function escapeAttribute(text: string): string {
-  return text.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
 export type InlineZoomOptions = {
@@ -293,6 +296,25 @@ function inView(frame: HTMLElement, x: number, y: number): boolean {
   return true;
 }
 
+// The horizontal span the page shows `element`'s content in, in client
+// coordinates: the visual viewport (a phone's layout viewport widens to take
+// in content that overflows it, which is what this keeps a toolbar from
+// doing), cut to its scroller's client box, less its scrollbar, when that is
+// not the page.
+function visibleSpan(element: Element): { left: number; right: number } {
+  const view = element.ownerDocument.defaultView;
+  const visual = view?.visualViewport;
+  let left = visual?.offsetLeft ?? 0;
+  let right = visual ? visual.offsetLeft + visual.width : element.ownerDocument.documentElement.clientWidth || (view?.innerWidth ?? 0);
+  const scroller = verticalScroller(element);
+  if (scroller && scroller !== element.ownerDocument.scrollingElement && scroller !== element.ownerDocument.documentElement) {
+    const box = scroller.getBoundingClientRect();
+    left = Math.max(left, box.left + scroller.clientLeft);
+    right = Math.min(right, box.left + scroller.clientLeft + scroller.clientWidth);
+  }
+  return { left, right };
+}
+
 // The nearest ancestor that scrolls vertically, else the page's scroller.
 // The body's overflow is the viewport's (it propagates), so the walk ends
 // below it.
@@ -481,21 +503,33 @@ class InlineController implements InlineZoom {
     this.small = isSmallMedia(box);
     this.frame.classList.toggle(SMALL_CLASS, this.small);
     this.frame.classList.toggle(COMPACT_CLASS, box.width < COMPACT_MEDIA_PX);
+    // Placed now as well as when it shows: laid out while hidden, a toolbar
+    // past the edge of the visible area would widen the page.
+    this.placeToolbar();
     this.syncTouchAction();
   }
 
   // A compact toolbar goes above the frame, or below it when the space above
   // is out of view: past the top of the window or the frame's scroller, or
-  // under a sticky header.
+  // under a sticky header. It starts at the frame's left edge and moves left
+  // as far as it would otherwise run past the right of the visible area (a
+  // right-aligned image), but never past its left; the whole toolbar, not one
+  // point of it, has to be in view where it goes.
   private placeToolbar(): void {
+    this.frame.style.removeProperty(TOOLBAR_SHIFT);
     if (!this.frame.classList.contains(COMPACT_CLASS)) return;
     const toolbar = childWithClass(this.frame, TOOLBAR_CLASS);
     if (!toolbar) return;
     const frame = this.frame.getBoundingClientRect();
-    const height = toolbar.getBoundingClientRect().height;
-    const x = frame.left + 4;
-    const roomAbove = inView(this.frame, x, frame.top - height + 2);
-    const roomBelow = inView(this.frame, x, frame.bottom + height - 2);
+    const { width, height } = toolbar.getBoundingClientRect();
+    const visible = visibleSpan(this.frame);
+    const shift = Math.max(visible.left - frame.left, Math.min(0, visible.right - width - frame.left));
+    if (shift !== 0) this.frame.style.setProperty(TOOLBAR_SHIFT, `${shift}px`);
+    const left = frame.left + shift + 4;
+    const right = frame.left + shift + width - 4;
+    const room = (y: number) => inView(this.frame, left, y) && inView(this.frame, right, y);
+    const roomAbove = room(frame.top - height + 2);
+    const roomBelow = room(frame.bottom + height - 2);
     this.frame.classList.toggle(TOOLBAR_BELOW_CLASS, !roomAbove && roomBelow);
   }
 
@@ -644,12 +678,18 @@ class InlineController implements InlineZoom {
   // A one-finger pan on zoomed media that runs into the media's top or bottom
   // edge goes on as a page scroll, so zoomed media never traps the page. `dy`
   // is the part of the pan's whole offset the edge held back; the page has
-  // scrolled for some of it already. Mouse and pen drags stay on the media.
+  // scrolled for some of it already. Only what the page really moved counts:
+  // a scroller at its end moves less than asked, or not at all, and
+  // reversing the finger must not scroll it back by movement that never
+  // happened. Mouse and pen drags stay on the media.
   private handOffScroll(dy: number): void {
     if (!this.touchOwned || this.tracker.size !== 1) return;
     const step = dy - this.scrolledOverflow;
-    this.scrolledOverflow = dy;
-    if (step !== 0) verticalScroller(this.frame)?.scrollBy(0, -step);
+    const scroller = verticalScroller(this.frame);
+    if (step === 0 || !scroller) return;
+    const before = scroller.scrollTop;
+    scroller.scrollBy({ top: -step, behavior: "instant" });
+    this.scrolledOverflow += before - scroller.scrollTop;
   }
 
   private announce(): void {
@@ -705,6 +745,7 @@ class InlineController implements InlineZoom {
       return;
     }
     if (!this.zoomed) this.lock(box);
+    if (this.touchOwned) this.frame.classList.add(TOUCH_ZOOMED_CLASS);
     this.current = bounded;
     this.updatePixelation();
     this.syncControls();
@@ -753,7 +794,7 @@ class InlineController implements InlineZoom {
     this.current = FIT;
     this.box = null;
     this.intrinsic = null;
-    this.frame.classList.remove("is-zoomed", "is-panning", "is-pixelated");
+    this.frame.classList.remove("is-zoomed", "is-panning", "is-pixelated", TOUCH_ZOOMED_CLASS);
     for (const property of ["width", "height", ...SIDES.map(side => `margin-${side}`), "--media-zoom-width", "--media-zoom-height", "--media-zoom-transform"]) {
       this.frame.style.removeProperty(property);
     }
@@ -805,10 +846,17 @@ class InlineController implements InlineZoom {
 
   // The locked box is only right while the column keeps its width. When the
   // container is resized (a window resize, a rotation, a sidebar drag), the
-  // media returns to fit and lays out again.
+  // media lays out at fit again and takes its zoom back against its new fit
+  // box, as a re-render's copy does (`restore`): the same level relative to
+  // fit, with the pan scaled to the box, so the same media point stays
+  // centred. Media whose shape changed, or that became small, stays at fit.
+  // The relayout waits for the next frame: resizing the frame inside the
+  // notification would resize the observed container again within it, which
+  // the browser reports as a ResizeObserver loop.
   private watchContainer(): void {
     const container = this.frame.parentElement;
-    const Observer = this.frame.ownerDocument.defaultView?.ResizeObserver;
+    const view = this.frame.ownerDocument.defaultView;
+    const Observer = view?.ResizeObserver;
     if (!container || !Observer || this.containerWatch) return;
     // The first notification, delivered on observe, records the width.
     const observer = new Observer(entries => {
@@ -818,7 +866,14 @@ class InlineController implements InlineZoom {
       // copy that replaces it.
       if (width === undefined || !watch || !this.frame.isConnected) return;
       if (watch.width === null) watch.width = width;
-      else if (Math.abs(width - watch.width) > 0.5) this.reset();
+      else if (Math.abs(width - watch.width) > 0.5) {
+        watch.width = width;
+        const relayout = () => {
+          if (this.containerWatch === watch) this.refit();
+        };
+        if (view.requestAnimationFrame) view.requestAnimationFrame(relayout);
+        else relayout();
+      }
     });
     this.containerWatch = { observer, width: null };
     observer.observe(container);

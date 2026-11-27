@@ -3898,13 +3898,14 @@ html[data-ui-mode="touch"] #files-pane-filter button { min-height: 36px; }
 
 /* Narrow media (src/zoom/inline.ts marks it compact): the toolbar sits just
    above the frame, left-aligned with it, or below it when the space above is
-   out of view. It touches the frame, so the pointer never leaves the frame's
-   hover on its way to the toolbar. */
+   out of view, and moves left as far as it would otherwise leave the visible
+   area (--media-zoom-toolbar-shift). It touches the frame, so the pointer
+   never leaves the frame's hover on its way to the toolbar. */
 .media-zoom-frame.is-compact > .media-zoom-toolbar {
   top: auto;
   right: auto;
   bottom: 100%;
-  left: 0;
+  left: var(--media-zoom-toolbar-shift, 0);
   max-width: none;
   flex-wrap: nowrap;
 }
@@ -3971,7 +3972,15 @@ html[data-ui-mode="touch"] #files-pane-filter button { min-height: 36px; }
 }
 
 /* Touch: pinch zooms, so the toolbar is only the way back — fit and expand,
-   shown once the media is zoomed. */
+   shown once the media is zoomed. Where the primary pointer hovers (a
+   touchscreen laptop), media a touch zoomed shows them too
+   (src/zoom/inline.ts marks it is-touch-zoomed): a finger leaves no hover. */
+.media-zoom-frame.is-zoomed.is-touch-zoomed > .media-zoom-toolbar {
+  visibility: visible;
+  opacity: 1;
+  transition-delay: 0s;
+}
+
 @media (hover: none) {
   .media-zoom-frame.is-zoomed > .media-zoom-toolbar {
     visibility: visible;
@@ -4194,8 +4203,10 @@ html[data-ui-mode="touch"] #files-pane-filter button { min-height: 36px; }
   color: var(--text-subtle);
 }
 
+/* Empty until the first fit writes it, but holding its place: the toolbar
+   the fit measures is the one it shows (src/zoom/viewer.ts, fitBands). */
 .media-viewer-zoom-level:empty {
-  display: none;
+  visibility: hidden;
 }
 
 .media-viewer-close {

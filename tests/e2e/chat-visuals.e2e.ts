@@ -505,6 +505,33 @@ test.describe("visual inline zoom on desktop", () => {
     await page.keyboard.press("Escape");
     await expectViewerClosed(page);
   });
+
+  test("an arrow key panning a focused zoomed visual in a live reply keeps the transcript following it", async ({ page, request }) => {
+    const conversationId = await boot(page, request);
+    const timeline = page.locator("#chat-timeline");
+    for (let i = 0; i < 6; i++) await publish(request, conversationId, `before-key-visual-${i}`,
+      `Earlier message ${i}\n\n${"A deterministic line of transcript context. ".repeat(12)}`);
+    const markdown = `\`\`\`svg\n${WIDE_SVG}\n\`\`\`\n`;
+    const frame = await publishZoomableVisual(page, request, conversationId, "zoom-key-follow", markdown);
+    await expect.poll(async () => (await position(timeline)).bottom).toBeLessThan(2);
+
+    await frame.hover();
+    for (let i = 0; i < 3; i += 1) await frame.locator(".media-zoom-toolbar").getByRole("button", { name: "Zoom in", exact: true }).click();
+    const zoomed = (await readInlineTransform(frame))!;
+    await frame.getByRole("button", { name: "Enlarge SVG graphic", exact: true }).focus();
+    // ArrowUp pans the media down. Unconsumed, it would scroll the
+    // transcript up and stop following.
+    await page.keyboard.press("ArrowUp");
+    expect((await readInlineTransform(frame))!.ty).toBeGreaterThan(zoomed.ty);
+    await frames(page);
+
+    const extent = await timeline.evaluate(element => element.scrollHeight);
+    const more = Array.from({ length: 6 }, (_, i) => `Streamed paragraph ${i}. ${"More of the live reply. ".repeat(10)}`).join("\n\n");
+    await publish(request, conversationId, "zoom-key-follow", `${markdown}\n${more}`);
+    await expect(page.locator('[data-chat-item-id="zoom-key-follow"]')).toContainText("Streamed paragraph 5.");
+    await expect.poll(() => timeline.evaluate(element => element.scrollHeight)).toBeGreaterThan(extent + 100);
+    await expect.poll(async () => (await position(timeline)).bottom).toBeLessThan(50);
+  });
 });
 
 test.describe("SVG visual sizing at fit", () => {

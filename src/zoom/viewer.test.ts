@@ -108,6 +108,41 @@ function mermaidSvg(document: Document): SVGElement {
   return holder.querySelector("svg") as unknown as SVGElement;
 }
 
+// Timers that run only when a test advances time, installed over the global
+// ones the viewer schedules through (and put back by `uninstall`).
+function installClock() {
+  const saved = (["setTimeout", "clearTimeout"] as const).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
+  let now = 0;
+  let nextId = 1;
+  const timers = new Map<number, { at: number; callback: () => void }>();
+  Object.defineProperty(globalThis, "setTimeout", {
+    configurable: true,
+    writable: true,
+    value: (callback: () => void, ms = 0) => {
+      const id = nextId++;
+      timers.set(id, { at: now + ms, callback });
+      return id;
+    },
+  });
+  Object.defineProperty(globalThis, "clearTimeout", { configurable: true, writable: true, value: (id: number) => timers.delete(id) });
+  return {
+    advance(ms: number): void {
+      const until = now + ms;
+      for (;;) {
+        const due = [...timers.entries()].filter(([, timer]) => timer.at <= until).sort((a, b) => a[1].at - b[1].at)[0];
+        if (!due) break;
+        timers.delete(due[0]);
+        now = due[1].at;
+        due[1].callback();
+      }
+      now = until;
+    },
+    uninstall(): void {
+      for (const [key, descriptor] of saved) if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+    },
+  };
+}
+
 let h: Harness;
 
 beforeEach(async () => {
@@ -239,7 +274,21 @@ describe("media viewer stage", () => {
 });
 
 describe("closing the media viewer", () => {
-  test("returns focus to the element that opened it, then runs afterClose", () => {
+  test("a reader's dismissal returns focus to the element that opened it, then runs afterClose", () => {
+    const thumb = h.document.getElementById("thumb") as unknown as HTMLImageElement;
+    const calls: string[] = [];
+    thumb.focus = () => calls.push("focus");
+    h.viewer.openMediaViewer(
+      { kind: "raster", src: "http://localhost/shot.png" },
+      { returnFocusTo: thumb, afterClose: () => calls.push("afterClose") },
+    );
+    h.document.querySelector<HTMLButtonElement>(".media-viewer-close")!.click();
+    expect(calls).toEqual(["focus", "afterClose"]);
+    expect(h.document.querySelector("dialog.media-viewer")!.hasAttribute("open")).toBe(false);
+    expect(h.document.querySelector(".media-viewer-stage")!.children.length).toBe(0);
+  });
+
+  test("the surface closing it (another file selected) returns no focus, and runs afterClose", () => {
     const thumb = h.document.getElementById("thumb") as unknown as HTMLImageElement;
     const calls: string[] = [];
     thumb.focus = () => calls.push("focus");
@@ -248,9 +297,8 @@ describe("closing the media viewer", () => {
       { returnFocusTo: thumb, afterClose: () => calls.push("afterClose") },
     );
     session.close();
-    expect(calls).toEqual(["focus", "afterClose"]);
+    expect(calls).toEqual(["afterClose"]);
     expect(h.document.querySelector("dialog.media-viewer")!.hasAttribute("open")).toBe(false);
-    expect(h.document.querySelector(".media-viewer-stage")!.children.length).toBe(0);
   });
 
   test("does not focus an opener that has left the document", () => {
@@ -259,10 +307,31 @@ describe("closing the media viewer", () => {
     thumb.focus = () => {
       focused = true;
     };
-    const session = h.viewer.openMediaViewer({ kind: "raster", src: "http://localhost/shot.png" }, { returnFocusTo: thumb });
+    h.viewer.openMediaViewer({ kind: "raster", src: "http://localhost/shot.png" }, { returnFocusTo: thumb });
     thumb.remove();
-    session.close();
+    h.document.querySelector<HTMLButtonElement>(".media-viewer-close")!.click();
     expect(focused).toBe(false);
+  });
+
+  test("the focus ring follows how the viewer was opened, not the focus the dialog itself moves", () => {
+    const thumb = h.document.getElementById("thumb") as unknown as HTMLElement;
+    // WebKit counts the focus showModal() moves into the dialog after a tap
+    // as keyboard focus; the opener's own focus says how it was activated.
+    let focused: { matches(selector: string): boolean } | null = null;
+    Object.defineProperty(h.document, "activeElement", { configurable: true, get: () => focused });
+    const proto = Object.getPrototypeOf(h.document.createElement("dialog"));
+    const showModal = proto.showModal;
+    proto.showModal = function (this: Element) {
+      showModal.call(this);
+      focused = { matches: selector => selector === ":focus-visible" };
+    };
+    const dialog = () => h.document.querySelector("dialog.media-viewer")!;
+    for (const [keyboard, ring] of [[false, false], [true, true]] as const) {
+      focused = { matches: selector => selector === ":focus-visible" && keyboard };
+      const session = h.viewer.openMediaViewer({ kind: "raster", src: "http://localhost/shot.png" }, { returnFocusTo: thumb });
+      expect(dialog().hasAttribute("data-pointer-opened")).toBe(!ring);
+      session.close();
+    }
   });
 
   test("the close control closes the viewer", () => {
@@ -612,29 +681,35 @@ describe("a viewer session across re-renders", () => {
       pointer("pointerup", id, to[0], to[1], time + 32);
     }
 
-    // A backdrop tap closes once no second press can pair with it.
-    const settle = () => Bun.sleep(DOUBLE_TAP_MAX_GAP_MS + 40);
+    // A controlled clock: a backdrop tap closes once no second press can pair
+    // with it, which `settle` lets happen without waiting for it.
+    let clock: ReturnType<typeof installClock>;
+    beforeEach(() => {
+      clock = installClock();
+    });
+    afterEach(() => clock.uninstall());
+    const settle = () => clock.advance(DOUBLE_TAP_MAX_GAP_MS + 40);
 
-    test("a tap that starts and ends on the backdrop closes the viewer once it has settled", async () => {
+    test("a tap that starts and ends on the backdrop closes the viewer once it has settled", () => {
       fitted();
       tapAt(1, [400, 60], [404, 58], 0);
       expect(dialogOpen()).toBe(true);
-      await settle();
+      settle();
       expect(dialogOpen()).toBe(false);
     });
 
-    test("a double-tap on the backdrop fits the media and keeps the viewer open", async () => {
+    test("a double-tap on the backdrop fits the media and keeps the viewer open", () => {
       fitted();
       press("Zoom in");
       // Zoomed in, the media spans y 60–540: above it is backdrop.
       tapAt(1, [400, 30], [400, 30], 0);
       tapAt(2, [402, 32], [402, 32], 120);
-      await settle();
+      settle();
       expect(dialogOpen()).toBe(true);
       expect(state()).toEqual({ tx: 16, ty: 108, scale: 1.92 });
     });
 
-    test("a double-click on the backdrop fits the media and keeps the viewer open", async () => {
+    test("a double-click on the backdrop fits the media and keeps the viewer open", () => {
       fitted();
       press("Zoom in");
       for (const time of [0, 120]) {
@@ -642,7 +717,7 @@ describe("a viewer session across re-renders", () => {
         pointer("pointerup", 1, 400, 30, time + 16, "mouse");
       }
       h.document.querySelector(".media-viewer-viewport")!.dispatchEvent(new h.window.Event("dblclick", { bubbles: true, cancelable: true }));
-      await settle();
+      settle();
       expect(dialogOpen()).toBe(true);
       expect(state()).toEqual({ tx: 16, ty: 108, scale: 1.92 });
     });
@@ -659,7 +734,7 @@ describe("a viewer session across re-renders", () => {
       expect(dialogOpen()).toBe(true);
     });
 
-    test("a tap while the media is still loading closes the viewer, and a drag does not", async () => {
+    test("a tap while the media is still loading closes the viewer, and a drag does not", () => {
       h.viewer.openMediaViewer({ kind: "raster", src: "http://localhost/shot.png" }, {});
       sizeViewport();
       // Nothing is on show yet: the whole viewport is empty backdrop.
@@ -668,16 +743,16 @@ describe("a viewer session across re-renders", () => {
       pointer("pointerup", 1, 480, 300, 32);
       expect(dialogOpen()).toBe(true);
       tapAt(2, [400, 300], [402, 300], 600);
-      await settle();
+      settle();
       expect(dialogOpen()).toBe(false);
     });
 
-    test("a backdrop tap straight after a tap on the media closes rather than pairing into a double-tap", async () => {
+    test("a backdrop tap straight after a tap on the media closes rather than pairing into a double-tap", () => {
       fitted();
       tapAt(1, [400, 112], [400, 112], 0);
       expect(dialogOpen()).toBe(true);
       tapAt(2, [400, 96], [400, 96], 100);
-      await settle();
+      settle();
       expect(dialogOpen()).toBe(false);
     });
   });

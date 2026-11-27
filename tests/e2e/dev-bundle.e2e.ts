@@ -10,70 +10,29 @@
 // `lookup: id => fn(id)`) then throws during evaluation and the shell never
 // boots — which only this suite can see.
 //
-// Like base-path.e2e.ts, this file owns its server child, so it imports from
-// @playwright/test directly instead of the worker fixture.
+// Like base-path.e2e.ts, this file owns its server child (real-cli.ts), so it
+// imports from @playwright/test directly instead of the worker fixture.
 
 import { test, expect } from "@playwright/test";
-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
 
-import { createReadyLineScanner } from "../../src/session-contract/spawn";
+import { startRealCli, type RealCli } from "./real-cli";
 import { revealTreeRow, treeRow } from "./tree-helpers";
 
-let child: ChildProcess | null = null;
-let workspace = "";
+let cli: RealCli | null = null;
 let sessionUrl = "";
 
 test.beforeAll(async () => {
-  workspace = await mkdtemp(path.join(os.tmpdir(), "uatu-dev-bundle-e2e-"));
-  execFileSync("git", ["init"], { cwd: workspace, stdio: "ignore" });
-  await writeFile(path.join(workspace, "README.md"), "# Dev Bundle\n\nhello from the dev bundle\n");
-
-  const env = { ...process.env };
-  delete env.NODE_ENV;
-  child = spawn("bun", ["run", "src/cli.ts", "serve", workspace, "--no-open", "--no-watchdog", "--port", "0"], {
-    cwd: process.cwd(),
-    env,
-    stdio: ["ignore", "pipe", "pipe"],
+  cli = await startRealCli({
+    name: "uatu-dev-bundle-e2e",
+    files: { "README.md": "# Dev Bundle\n\nhello from the dev bundle\n" },
+    // What `bun run dev` and every source-run hub serve.
+    bundle: "dev",
   });
-
-  sessionUrl = await new Promise<string>((resolve, reject) => {
-    const timeout = setTimeout(() => reject(new Error("uatu serve did not print a URL within 30s")), 30_000);
-    const scanner = createReadyLineScanner();
-    child!.stdout!.on("data", (chunk: Buffer) => {
-      const ready = scanner.push(chunk.toString());
-      if (ready) {
-        clearTimeout(timeout);
-        resolve(ready.text);
-      }
-    });
-    child!.on("error", reject);
-    child!.on("exit", code => {
-      clearTimeout(timeout);
-      reject(new Error(`uatu serve exited early (code ${code})`));
-    });
-  });
+  sessionUrl = cli.url;
 });
 
 test.afterAll(async () => {
-  child?.kill("SIGTERM");
-  if (child) {
-    await new Promise<void>(resolve => {
-      const timeout = setTimeout(() => {
-        child?.kill("SIGKILL");
-        resolve();
-      }, 2_000);
-      child!.on("exit", () => {
-        clearTimeout(timeout);
-        resolve();
-      });
-    });
-  }
-  if (workspace) {
-    await rm(workspace, { recursive: true, force: true });
-  }
+  await cli?.stop();
 });
 
 test("the dev bundle evaluates every module and boots the shell", async ({ page }) => {

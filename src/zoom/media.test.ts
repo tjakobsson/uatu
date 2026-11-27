@@ -145,31 +145,28 @@ describe("enclosing link", () => {
 });
 
 describe("descriptors", () => {
-  test("an image descriptor carries kind, real source, identity, link and aspect ratio", () => {
+  test("an image descriptor carries kind, the resolved real source and the link", () => {
     const document = dom('<a id="l" href="x.md"><img id="i" src="data:image/svg+xml,placeholder"></a>');
     const image = document.getElementById("i") as HTMLImageElement;
-    const descriptor = describeImage(image, "./figure.svg?revision=4", BASE, { width: 400, height: 200 });
+    const descriptor = describeImage(image, "./figure.svg?revision=4", BASE);
     expect(descriptor).toEqual({
       kind: "svg-image",
       source: "http://localhost:4711/docs/figure.svg?revision=4",
-      identity: "http://localhost:4711/docs/figure.svg",
       link: document.getElementById("l") as HTMLAnchorElement,
-      aspectRatio: 2,
     });
   });
 
   test("a cross-origin image of unknown format gets vector treatment", () => {
     const document = dom('<img id="i" src="https://img.shields.io/badge/ci-passing-green">');
-    const descriptor = describeImage(document.getElementById("i") as HTMLImageElement, "https://img.shields.io/badge/ci-passing-green", BASE, { width: 90, height: 20 });
+    const descriptor = describeImage(document.getElementById("i") as HTMLImageElement, "https://img.shields.io/badge/ci-passing-green", BASE);
     expect(descriptor.kind).toBe("svg-image");
   });
 
-  test("a raster image without a known size has no aspect ratio", () => {
+  test("an unlinked raster image has no link", () => {
     const document = dom('<img id="i" src="a.png">');
-    const descriptor = describeImage(document.getElementById("i") as HTMLImageElement, "./a.png", BASE, { width: 0, height: 0 });
+    const descriptor = describeImage(document.getElementById("i") as HTMLImageElement, "./a.png", BASE);
     expect(descriptor.kind).toBe("raster");
     expect(descriptor.link).toBeNull();
-    expect(descriptor.aspectRatio).toBeNull();
   });
 
   test("Mermaid diagrams are identified by their position among the document's diagrams", () => {

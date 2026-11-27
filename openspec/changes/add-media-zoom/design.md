@@ -147,7 +147,13 @@ so at fit nothing moves. Inside the frame are:
   diagram under a 120px toolbar), so there it sits outside the frame: above
   it, or below it when the space above is out of view, which a hit test
   decides as the toolbar is about to show (a sticky header over the content,
-  the top of the window or scroller).
+  the top of the window or scroller). It starts at the frame's left edge and
+  moves left as far as it would otherwise run past the right of the visible
+  area (the visual viewport, cut to the scroller), never past its left: four
+  44px controls are wider than a 100px right-aligned image. The hit test
+  covers the toolbar's whole width where it goes, not one point of it, and
+  placement also runs when the media is measured, because a toolbar laid out
+  past the edge while hidden would still widen a phone's page.
 
 The toolbar group is named after its media ("Zoom controls for" and its alt
 text, or "diagram"), with names in attributes so Find gains no text. An
@@ -244,9 +250,32 @@ Zoomed media would otherwise trap the page on a phone: under `touch-action:
 none` every one-finger drag on it is a pan. So once a pan reaches the
 media's top or bottom edge, what the cover bound holds back (`panOverflow`)
 scrolls the nearest vertical scroller, and reversing the finger scrolls it
-back before the media pans again. Mouse and pen drags stay on the media.
+back before the media pans again. Only what the scroller really moved is
+counted: at the end of its range it moves less than asked, and reversing
+must not scroll it back by movement that never happened. Mouse and pen
+drags stay on the media.
 Arrow keys on a focused zoomed activator pan it (`preventDefault`, so the page
-does not scroll); at fit they keep their default.
+does not scroll); at fit they keep their default. Chat's transcript reads
+neither a consumed key nor a consumed touch move as the reader scrolling
+up, so a zoomed visual panned in a live reply does not pause following.
+
+Fit and expand show once media is zoomed by touch on any device. CSS shows
+them for zoomed media under `(hover: none)`; a touchscreen laptop's primary
+pointer hovers, so media a touch zoomed is also marked `is-touch-zoomed`,
+which shows them without a hover a finger cannot give.
+
+**Width changes.** The frame is locked at its fit box while zoomed, which is
+only right while its container keeps its width. When the container's width
+changes for the same session (a sidebar drag, a rotation, a window resize),
+the frame is laid out at fit again on the next frame and its zoom is
+restored against the new fit box, as a re-render's copy is: the same
+fit-relative scale, with the pan scaled by the boxes' ratio, which keeps the
+same media point centred. The same shape check applies, so media whose box
+changed shape, or that is now small, stays at fit. Selecting another file
+still discards it.
+
+*Alternative considered:* return to fit on any width change. Rejected: a
+sidebar drag or a rotation would throw away the zoom the reader was using.
 
 ### 4. One viewer, generalized
 
@@ -262,7 +291,13 @@ modal. Arrow keys pan by 40px, 200px with Shift, like scrolling: ArrowDown
 shows more of what is below. Fit keeps the media between the caption and the
 toolbar (`fitBands`), measured as laid out, unless together they would take
 more than half the height (a short landscape phone), where the media is
-better fitted larger beneath them. The stage has an edge and a shadow in
+better fitted larger beneath them. The zoom level holds its place while it
+is still empty (`visibility: hidden`, not `display: none`), because the
+first fit is what writes it: on a 320px phone five 44px controls and the
+level take two rows, and a fit measured against the one row the toolbar had
+without the level would leave the second row over the media's foot. Fitted
+media also fits again whenever the toolbar or the caption changes size; a
+zoom the reader chose is left alone. The stage has an edge and a shadow in
 both themes. Content comes from the descriptor:
 
 - **Mermaid:** cloned SVG with remapped ids, as today.
@@ -290,7 +325,10 @@ backdrop: it both started and ended outside the media's rectangle
 the tap slop, or the reverse, was aimed at the media. Drags, pinches, and
 taps on the media never close it. A tap's target is decided before it can
 pair with an earlier tap, so a tap on the media followed quickly by a tap on
-the backdrop is a backdrop tap, not a double-tap. A backdrop tap closes only
+the backdrop is a backdrop tap, not a double-tap. "Double-click and
+double-tap anywhere in it to fit" is read as on the media or the empty
+backdrop: the toolbar's controls are controls, so a double-click on one
+presses it twice (zoom in twice) rather than fitting, and the spec says so. A backdrop tap closes only
 once it has settled: a further press within the double-tap interval
 (`DOUBLE_TAP_MAX_GAP_MS`) cancels it, so two taps or a double-click on the
 backdrop fit the media (the mouse through the native `dblclick`), and closing
@@ -311,10 +349,12 @@ old open's. The event still finishes a close the browser made itself
 still pending first.
 
 The close control takes focus on open. Opened by a click or a tap (the
-element focused at that moment does not match `:focus-visible`), the dialog
-carries `data-pointer-opened`, which hides the focus ring until a key is
-pressed in the viewer: WebKit counts programmatic focus after a tap as
-keyboard focus. A press pans only once it can no longer
+element that had focus as the media was activated does not match
+`:focus-visible`), the dialog carries `data-pointer-opened`, which hides the
+focus ring until a key is pressed in the viewer: WebKit counts programmatic
+focus after a tap as keyboard focus. That element is read before
+`showModal()`, which itself moves focus into the dialog and so would answer
+for the dialog's control rather than for how the reader opened it. A press pans only once it can no longer
 be a tap (past the tap slop, or a touch held past 400ms), so one press never
 both moves the media and closes the viewer. The slop is 12px for a finger,
 which lands imprecisely, and 4px for a mouse, which holds still to click: a
@@ -322,6 +362,15 @@ slow, short mouse drag is a drag, not a click. "Open link" closes the viewer
 and then calls the link's own `click()`, so `src/preview/anchors.ts` and the browser
 apply their usual rules: in-app documents load in the preview, external
 links go to the browser.
+
+Focus returns only on the reader's dismissal (Escape, close, a backdrop
+tap, "Open link"). The session's `close()` is the surface's: the preview
+calls it when its presentation ends (another file selected by the reader or
+by Follow, the body replaced), and then no focus goes back to media of a
+file no longer selected, since a file event must never move focus
+(follow-mode). The browser's own close of a modal dialog still returns focus
+to what had it as the viewer opened; when that is in the preview, the
+preview lets it go (`closePreviewViewer`).
 
 `returnFocusTo` stays an option. A chat attachment thumbnail passes itself.
 Framed media, in the preview and chat alike, passes its activator (the

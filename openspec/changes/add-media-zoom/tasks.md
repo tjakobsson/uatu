@@ -180,13 +180,16 @@ E2E fixtures go through `/__e2e/reset` extras, as in
 - [x] 6.2 If a frame or commit budget test is added for the large-diagram
   fixture, tag it `@perf`, make deterministic commit counts its pass
   criterion, and verify with `bun run test:e2e:perf`.
-- [x] 6.3 Run `bun run typecheck` and `bun run test:ci`, and verify that
-  both pass.
-- [x] 6.4 Run `bun run test:e2e tests/e2e/media-zoom.e2e.ts
-  tests/e2e/mermaid.e2e.ts tests/e2e/mobile.e2e.ts tests/e2e/ipad.e2e.ts
-  tests/e2e/svg-visibility.e2e.ts tests/e2e/find.e2e.ts
-  tests/e2e/chat-visuals.e2e.ts tests/e2e/chat-attachments.e2e.ts`, then
-  `bun run test:e2e:no-perf`, and verify that both pass.
+- [x] 6.3 Run `bun run typecheck` and the unit suite. Verified: typecheck
+  passes, and CI's required `unit` job (`bun run test:ci`) passed on the PR.
+  Locally `bun run test:ci` passed except `site/site.test.ts`, which fails on
+  this machine with EXDEV (a cross-device rename) and is unrelated.
+- [x] 6.4 Run the zoom-related E2E files (`media-zoom`, `mermaid`, `mobile`,
+  `ipad`, `svg-visibility`, `find`, `chat-visuals`, `chat-attachments`) and
+  the whole `e2e` project. Verified: the zoom-related files pass locally, and
+  CI's `e2e` legs 1 and 2 and the `perf` job passed on the PR. A local
+  `bun run test:e2e:no-perf` run had pre-existing failures outside this
+  change, so CI is the record for the whole suite.
 - [ ] 6.5 Check pinch at fit, one-finger scrolling, and the viewer close
   control by hand on a real iPhone and iPad in Safari, in a tab and as an
   installed PWA. Record the device, OS and result in the PR, because
@@ -214,7 +217,7 @@ E2E fixtures go through `/__e2e/reset` extras, as in
 - [x] 7.7 Viewer media has an edge and a shadow; the keep-visible strip is
   96px.
 - [x] 7.8 A backdrop tap closes only once settled, so a double-click or
-  double-tap anywhere fits.
+  double-tap on the media or the backdrop fits.
 - [x] 7.9 Media narrower than 200 CSS px shows its toolbar outside its box,
   above it or below it when the space above is out of view; the zoom is
   clipped by an inner clip, not the frame.
@@ -223,6 +226,33 @@ E2E fixtures go through `/__e2e/reset` extras, as in
   focus ring until a key is pressed.
 - [x] 7.12 Image activators are described as opening the viewer, and each
   inline toolbar group is named after its media.
+
+## 8. Review fixes
+
+- [x] 8.1 An arrow key a zoomed chat visual consumed no longer pauses the
+  transcript's following (`coordinated-scroll.ts`). Verified with
+  `coordinated-scroll.test.ts` and `chat-visuals.e2e.ts`.
+- [x] 8.2 The viewer's zoom level holds its place before the first fit, and
+  fitted media fits again when the toolbar or caption changes size. Verified
+  with the two-row toolbar test in `media-zoom.e2e.ts`.
+- [x] 8.3 A one-finger pan past the media's edge counts only the scroll the
+  page really made. Verified with `inline.test.ts`.
+- [x] 8.4 A compact toolbar moves left to stay inside the visible area, and
+  its whole width is hit-tested. Verified with `inline.test.ts` and the
+  right-edge touch test in `media-zoom.e2e.ts`.
+- [x] 8.5 The viewer's focus ring is judged from the focus it was opened
+  from, read before `showModal()`. Verified with `viewer.test.ts`.
+- [x] 8.6 Media a touch zoomed shows fit and expand where the primary pointer
+  hovers. Verified with `inline.test.ts` and `media-zoom.e2e.ts`.
+- [x] 8.7 The preview closing the viewer for another file returns no focus
+  to that file's media. Verified with `viewer.test.ts` and the Follow tests
+  in `media-zoom.e2e.ts`.
+- [x] 8.8 Inline zoom survives a change in the container's width, relative
+  to fit with the same media point centred. Verified with `inline.test.ts`
+  and `media-zoom.e2e.ts`.
+- [x] 8.9 Tests wait on a controlled clock instead of fixed delays, the
+  real-CLI suites share `tests/e2e/real-cli.ts`, and `describeImage`
+  returns only what its caller uses.
 
 ## Workflow follow-up
 
