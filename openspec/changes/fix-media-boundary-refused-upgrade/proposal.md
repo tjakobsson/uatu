@@ -6,9 +6,9 @@ The media HTTP boundary (added after the latest stable release) turned every Web
 
 - Only a `101 Switching Protocols` answer makes an upgrade's connection a tunnel. A refused upgrade's final answer is relayed in full with `Connection: close`, and the connection then closes completely, even when the client keeps its side open. This covers every `Upgrade` protocol; the application accepts only WebSocket, so other protocols are always refused.
 - Informational answers before the final one (Bun sends `100 Continue` for `Expect: 100-continue`) are relayed unchanged, and the decision waits for the final status.
-- Bytes the browser sent after its handshake, in the same write or later, reach the private listener only after a `101`; on refusal they are discarded.
-- The client's EOF reaches the application at once, as it does without the boundary, so it still ends a refused upgrade's answer that streams.
-- An upgrade request's own body is not forwarded, as before this change. Browsers cannot send one: a WebSocket handshake is a bodyless `GET`, and `fetch` forbids the `Upgrade` header. The spec now says so.
+- Bytes the browser sent after its handshake, in the same write or later, are held until the final answer: forwarded in order after a `101`, discarded on refusal. Clients may not send data before a `101`, so the hold is capped at 64 KiB; a client that sends more is closed.
+- The client's EOF follows everything the application receives: it is passed on as soon as the request is written when nothing is held, follows the held bytes on a `101`, and is passed on at once after a refusal, so it still ends a refused answer that streams.
+- An upgrade request that declares a body is answered `400` by the boundary and not forwarded. Browsers cannot send one (a WebSocket handshake is a bodyless `GET`, and `fetch` forbids the `Upgrade` header), and Bun's node:http hands such a body to the boundary on a stream the relay does not carry, so forwarding the headers alone would leave the application waiting for it.
 - Successful upgrades, media framing and cancellation, SSE, TLS and graceful/forced shutdown keep their behavior.
 
 ## Capabilities

@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { testRunningSession } from "../../tests/contracts/session-link";
-import { openRawHttpConnection, websocketUpgradeRequest } from "../../tests/raw-http-connection";
+import { expectRefusedConnectionNotReused, openRawHttpConnection, websocketUpgradeRequest } from "../../tests/raw-http-connection";
 import { HubSessionStore, hubCookieName } from "./auth";
 import { EMPTY_CREDENTIAL_CONTEXT_RESOLVER } from "./credential-context";
 import { PersonalWorkspaceStateStore } from "./personal-state";
@@ -175,12 +175,9 @@ describe("media boundary preserves the other Hub protocols", () => {
       connection.socket.write(websocketUpgradeRequest("/s/project/api/terminal?t=forged", host, { Origin: origin }));
       await waitFor(() => connection.closed() || connection.contentLengthResponse() !== undefined, "upgrade refusal");
       expect(connection.contentLengthResponse()?.status).toBe(401);
-      expect(connection.contentLengthResponse()?.head).toMatch(/^connection: close$/im);
-      connection.clear();
-      connection.socket.write(`GET /s/project/api/state HTTP/1.1\r\nHost: ${host}\r\nCookie: ${cookie}\r\n\r\n`);
       // Never forwarded: the browser retries on a fresh connection.
-      await waitFor(() => connection.closed(), "refused connection close");
-      expect(connection.received()).toBe("");
+      await expectRefusedConnectionNotReused(connection,
+        `GET /s/project/api/state HTTP/1.1\r\nHost: ${host}\r\nCookie: ${cookie}\r\n\r\n`, check => waitFor(check, "refused connection close"));
     } finally { connection.socket.destroy(); }
   });
 

@@ -2,6 +2,7 @@
 // in one write, whether the connection is reused, and who closes it. Fetch
 // and WebSocket clients hide all three.
 
+import { expect } from "bun:test";
 import { connect, type Socket } from "node:net";
 
 type RawHttpResponse = { status: number; head: string; body: string };
@@ -56,4 +57,16 @@ export function websocketUpgradeRequest(target: string, host: string, headers: R
 export function maskedTextFrame(text: string): Buffer {
   const payload = Buffer.from(text), mask = Buffer.from([1, 2, 3, 4]);
   return Buffer.concat([Buffer.from([0x81, 0x80 | payload.length]), mask, payload.map((byte, i) => byte ^ mask[i % 4]!)]);
+}
+
+/** After a refused upgrade's answer: it says `Connection: close`, and a
+ * request sent next on the connection gets nothing before the connection
+ * closes. `wait` is the caller's event wait. */
+export async function expectRefusedConnectionNotReused(connection: RawHttpConnection, nextRequest: string,
+  wait: (check: () => boolean) => Promise<unknown>): Promise<void> {
+  expect(connection.contentLengthResponse()?.head).toMatch(/^connection: close$/im);
+  connection.clear();
+  connection.socket.write(nextRequest);
+  await wait(() => connection.closed());
+  expect(connection.received()).toBe("");
 }

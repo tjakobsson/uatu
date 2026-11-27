@@ -34,17 +34,24 @@ Media GET/HEAD SHALL use revision-bound routes under the workspace base path, en
 - **WHEN** a client sends bytes after its upgrade request's headers, in the same write or later, and the upgrade is refused
 - **THEN** those bytes SHALL NOT reach the application listener
 
-#### Scenario: An upgrade request's own body is not forwarded
-- **WHEN** an upgrade request carries a body
-- **THEN** the application receives the request line and headers without that body, whether or not the upgrade is accepted
+#### Scenario: Input held for an answer is bounded
+- **WHEN** a client sends more than 64 KiB after its upgrade request's headers before the final answer
+- **THEN** the boundary closes the connection, ending the application's request, instead of buffering more or pausing reads
 
-#### Scenario: The client's end of input reaches the application at once
-- **WHEN** the client ends its side of an upgrade's connection, before or after the answer began
-- **THEN** the application sees that end of input at once, as it would without the boundary, so a refused answer that streams is ended
+#### Scenario: An upgrade request with a body is refused at the boundary
+- **WHEN** an upgrade request declares a body, with a `Content-Length` other than 0 or a `Transfer-Encoding`
+- **THEN** the boundary answers `400 Bad Request` with `Connection: close` and closes the connection
+- **AND** nothing reaches the application
+
+#### Scenario: The client's end of input follows what the application receives
+- **WHEN** the client ends its side of an upgrade's connection, at any point
+- **THEN** the application sees that end of input after the complete upgrade request and after every byte of the client's that it receives
+- **AND** while the answer is pending and nothing is held, or once the upgrade is refused, the end of input is passed on without waiting, so a refused answer that streams is ended
+- **AND** if bytes are held for a possible 101, the end of input waits for the final answer and, on a 101, follows those bytes
 
 #### Scenario: An accepted upgrade is unchanged
 - **WHEN** the application accepts an upgrade request with `101 Switching Protocols`, after any informational answers
-- **THEN** the connection carries the upgraded protocol in both directions, including bytes the client sent after its handshake, with the same handlers, public context and close behavior as before
+- **THEN** the connection carries the upgraded protocol in both directions, including bytes the client sent after its handshake, in order, with the same handlers, public context and close behavior as before
 
 #### Scenario: An ignored audio file is requested
 - **WHEN** an authenticated client requests an indexed, permitted ignored audio file
