@@ -14,8 +14,10 @@ type RawHttpConnection = {
   /** The server has ended its side (FIN). */
   ended: () => boolean;
   closed: () => boolean;
-  /** The first complete Content-Length-delimited response in `received()`. */
-  response: () => RawHttpResponse | undefined;
+  /** The first complete final response in `received()`, skipping any
+   * informational (1xx other than 101) blocks before it. It understands
+   * Content-Length framing only: without that header the body is empty. */
+  contentLengthResponse: () => RawHttpResponse | undefined;
 };
 
 /** `allowHalfOpen` keeps the client's write side open after the server's FIN,
@@ -33,8 +35,8 @@ export function openRawHttpConnection(port: number, options: { allowHalfOpen?: b
     clear: () => { received = ""; },
     ended: () => ended,
     closed: () => closed,
-    response: () => {
-      const head = /^HTTP\/1\.1 (\d{3})[^\r]*\r\n([\s\S]*?)\r\n\r\n/.exec(received);
+    contentLengthResponse: () => {
+      const head = /^(?:HTTP\/1\.1 1(?!01)\d\d[^\r]*\r\n(?:[^\r]+\r\n)*\r\n)*HTTP\/1\.1 (\d{3})[^\r]*\r\n([\s\S]*?)\r\n\r\n/.exec(received);
       if (!head) return undefined;
       const length = Number(/^content-length:\s*(\d+)/im.exec(head[2]!)?.[1] ?? 0);
       if (received.length < head[0].length + length) return undefined;

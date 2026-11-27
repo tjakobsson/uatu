@@ -25,22 +25,26 @@ Media GET/HEAD SHALL use revision-bound routes under the workspace base path, en
 - **AND** source, E2E, and compiled delivery exercise that same product boundary with bounded writes and cancellation
 
 #### Scenario: A refused upgrade ends its connection
-- **WHEN** the application answers an upgrade request through the boundary, for WebSocket or any other protocol, with anything other than `101 Switching Protocols`
-- **THEN** the client receives that complete answer marked `Connection: close`, and the connection then closes, even if the client keeps its side open
+- **WHEN** the application gives an upgrade request through the boundary, for WebSocket or any other protocol, a final answer other than `101 Switching Protocols`
+- **THEN** the client receives any informational (1xx) answers before it unchanged, then that complete final answer marked `Connection: close`, and the connection then closes, even if the client keeps its side open
 - **AND** a request the client sends next on that connection SHALL NOT be answered as, or correlated with, the refused upgrade
 - **AND** graceful shutdown does not wait on that connection
 
 #### Scenario: Bytes after a refused handshake are not forwarded
-- **WHEN** a client sends bytes after its upgrade request, in the same write or later, and the upgrade is refused
+- **WHEN** a client sends bytes after its upgrade request's headers, in the same write or later, and the upgrade is refused
 - **THEN** those bytes SHALL NOT reach the application listener
 
-#### Scenario: The client's end of input ends a refused streaming answer
-- **WHEN** a refused upgrade's answer is still streaming and the client ends its side of the connection, before or after that answer began
-- **THEN** the application's streaming answer is ended
+#### Scenario: An upgrade request's own body is not forwarded
+- **WHEN** an upgrade request carries a body
+- **THEN** the application receives the request line and headers without that body, whether or not the upgrade is accepted
+
+#### Scenario: The client's end of input reaches the application at once
+- **WHEN** the client ends its side of an upgrade's connection, before or after the answer began
+- **THEN** the application sees that end of input at once, as it would without the boundary, so a refused answer that streams is ended
 
 #### Scenario: An accepted upgrade is unchanged
-- **WHEN** the application accepts an upgrade request with `101 Switching Protocols`
-- **THEN** the connection carries the upgraded protocol in both directions, including bytes the client sent with its handshake, with the same handlers, public context and close behavior as before
+- **WHEN** the application accepts an upgrade request with `101 Switching Protocols`, after any informational answers
+- **THEN** the connection carries the upgraded protocol in both directions, including bytes the client sent after its handshake, with the same handlers, public context and close behavior as before
 
 #### Scenario: An ignored audio file is requested
 - **WHEN** an authenticated client requests an indexed, permitted ignored audio file

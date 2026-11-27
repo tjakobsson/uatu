@@ -31,6 +31,10 @@ export type MediaHttpBoundary<S extends Server<any>> = {
 
 type Context = { url: string; peer: SocketAddress | null };
 
+/** Bytes an upgrading browser may send before Bun answers that are read and
+ * held; beyond this the socket is paused. */
+const HELD_UPGRADE_INPUT_LIMIT = 64 * 1024;
+
 /** Only GET/HEAD media use the Node response writer. Other traffic is streamed
  * to the original Bun server, upgrades included. Peer provenance is correlated
  * by private upstream connection port, never by caller-supplied trust headers.
@@ -170,28 +174,35 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
   front.timeout = 0;
   front.keepAliveTimeout = 0;
   front.on("connection", socket => { sockets.add(socket); socket.once("close", () => sockets.delete(socket)); });
-  // Only a 101 turns the browser's connection into a tunnel. Any other answer
-  // ends it: the request asks Bun to close after a non-101 answer, which
-  // delimits the relayed response, and the browser is told not to reuse the
-  // connection. Reused, its next request would skip the media writer and be
-  // correlated with the refused upgrade's URL. Bytes the browser sent after
-  // its handshake are forwarded only after a 101. This holds for any Upgrade
+  // Only a 101 turns the browser's connection into a tunnel. Any other final
+  // answer ends it: the request asks Bun to close after a non-101 answer,
+  // which delimits the relayed response, and the browser is told not to reuse
+  // the connection. Reused, its next request would skip the media writer and
+  // be correlated with the refused upgrade's URL. This holds for any Upgrade
   // protocol; Bun accepts only WebSocket, so others always take the refusal.
+  // What the browser sends after its handshake is held until the final answer
+  // and forwarded only after a 101. Its EOF is passed on at once, as Bun sees
+  // it without the boundary. The upgrade request's own body is not forwarded:
+  // browsers cannot send one (a WebSocket handshake is a bodyless GET, and
+  // fetch forbids the Upgrade header).
   front.on("upgrade", (request, socket, head) => {
     try {
       const context = incomingContext(request);
       const upstream = connect({ host: innerHost, port: innerPort });
       correlate(upstream, context);
-      let tunnel = false, answered = false, clientEnded = false;
+      let phase: "pending" | "accepted" | "refused" = "pending";
       upstream.on("error", () => socket.destroy()); socket.on("error", () => upstream.destroy());
       socket.on("close", () => upstream.destroy());
       // An upgrade socket allows half-open, so ending it alone would leave a
       // client that keeps its side open holding the connection (and stop).
-      upstream.on("close", () => { if (tunnel) socket.destroy(); else socket.end(() => socket.destroy()); });
-      // The client's EOF ends the upstream request, tunnel or refusal. Bun can
-      // report it before anything reads the socket, so it is recorded from
-      // the start and passed on once Bun has answered.
-      socket.once("end", () => { clientEnded = true; if (answered) upstream.end(); });
+      upstream.on("close", () => { if (phase === "accepted") socket.destroy(); else socket.end(() => socket.destroy()); });
+      // Reading while Bun answers surfaces an EOF that follows held bytes;
+      // past the limit the socket pauses and TCP backpressure takes over.
+      const held: Buffer[] = head.length ? [head] : [];
+      let heldBytes = head.length;
+      const hold = (chunk: Buffer) => { held.push(chunk); if ((heldBytes += chunk.length) > HELD_UPGRADE_INPUT_LIMIT) socket.pause(); };
+      socket.on("data", hold);
+      socket.once("end", () => upstream.end());
       upstream.once("connect", () => {
         upstream.write(`${request.method} ${request.url} HTTP/${request.httpVersion}\r\n`);
         let hasConnectionHeader = false;
@@ -204,18 +215,30 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
         let answer = Buffer.alloc(0);
         const onUpgradeResponseData = (data: Buffer) => {
           answer = Buffer.concat([answer, data]);
-          const end = answer.indexOf("\r\n\r\n");
-          if (end < 0) return;
-          upstream.pause(); upstream.off("data", onUpgradeResponseData);
-          const lines = answer.toString("latin1", 0, end).split("\r\n");
-          tunnel = /^HTTP\/1\.[01] 101( |$)/.test(lines[0]!);
-          if (tunnel) { socket.write(answer); if (head.length) upstream.write(head); socket.pipe(upstream, { end: false }); }
-          else {
-            socket.write(Buffer.concat([Buffer.from(`${lines.filter(line => !/^connection\s*:/i.test(line)).join("\r\n")}\r\nConnection: close\r\n\r\n`, "latin1"), answer.subarray(end + 4)]));
-            socket.resume(); // discard what the browser sends next
+          for (;;) {
+            const end = answer.indexOf("\r\n\r\n");
+            if (end < 0) return;
+            const lines = answer.toString("latin1", 0, end).split("\r\n");
+            const status = /^HTTP\/1\.[01] (\d{3})( |$)/.exec(lines[0]!)?.[1];
+            // Informational answers (Bun sends 100 Continue for an Expect)
+            // precede the final one and are relayed as they are.
+            if (status?.startsWith("1") && status !== "101") {
+              socket.write(answer.subarray(0, end + 4)); answer = answer.subarray(end + 4); continue;
+            }
+            upstream.pause(); upstream.off("data", onUpgradeResponseData); socket.off("data", hold);
+            if (status === "101") {
+              phase = "accepted"; socket.write(answer);
+              if (!upstream.writableEnded) for (const chunk of held) upstream.write(chunk);
+              socket.pipe(upstream, { end: false });
+            } else {
+              phase = "refused";
+              socket.write(Buffer.concat([Buffer.from(`${lines.filter(line => !/^connection\s*:/i.test(line)).join("\r\n")}\r\nConnection: close\r\n\r\n`, "latin1"), answer.subarray(end + 4)]));
+              socket.resume(); // discard what the browser sends next
+            }
+            held.length = 0;
+            upstream.pipe(socket);
+            return;
           }
-          answered = true; if (clientEnded) upstream.end();
-          upstream.pipe(socket);
         };
         upstream.on("data", onUpgradeResponseData);
       });

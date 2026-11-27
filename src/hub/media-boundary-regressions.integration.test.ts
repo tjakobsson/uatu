@@ -173,9 +173,9 @@ describe("media boundary preserves the other Hub protocols", () => {
     try {
       const host = `127.0.0.1:${hub.port}`;
       connection.socket.write(websocketUpgradeRequest("/s/project/api/terminal?t=forged", host, { Origin: origin }));
-      await waitFor(() => connection.closed() || connection.response() !== undefined, "upgrade refusal");
-      expect(connection.response()?.status).toBe(401);
-      expect(connection.response()?.head).toMatch(/^connection: close$/im);
+      await waitFor(() => connection.closed() || connection.contentLengthResponse() !== undefined, "upgrade refusal");
+      expect(connection.contentLengthResponse()?.status).toBe(401);
+      expect(connection.contentLengthResponse()?.head).toMatch(/^connection: close$/im);
       connection.clear();
       connection.socket.write(`GET /s/project/api/state HTTP/1.1\r\nHost: ${host}\r\nCookie: ${cookie}\r\n\r\n`);
       // Never forwarded: the browser retries on a fresh connection.
