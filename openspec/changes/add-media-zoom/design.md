@@ -153,14 +153,25 @@ so at fit nothing moves. Inside the frame are:
   44px controls are wider than a 100px right-aligned image. The hit test
   covers the toolbar's whole width where it goes, not one point of it, and
   placement also runs when the media is measured, because a toolbar laid out
-  past the edge while hidden would still widen a phone's page.
+  past the edge while hidden would still widen a phone's page. While the
+  toolbar shows (zoomed, hovered or focused) a capturing scroll listener on
+  the document places it again once a frame, since a scroll (a touch pan
+  handing off to the page) can carry the space above under a sticky header
+  with the media still in view; once it no longer shows, the listener goes.
 
 The toolbar group is named after its media ("Zoom controls for" and its alt
 text, or "diagram"), with names in attributes so Find gains no text. An
 image, `<picture>` or link activator keeps its alt or authored name and is
 described as opening the viewer (`aria-description`), since nothing else
-tells a screen-reader user that activating an image opens a viewer. Buttons
-(Mermaid, chat visuals) already name that action and get no description.
+tells a screen-reader user that activating an image opens a viewer. A
+description the author gave (`aria-description`) is kept, with ours after
+it. Media with no name at all is named "Open image in fullscreen viewer",
+which says the same and so gets no description. Buttons (Mermaid's "Open
+diagram in fullscreen viewer", a chat visual's "Enlarge …") already name that
+action and get no description. An `aria-describedby` an author wrote (the
+sanitizer keeps it on images) takes precedence over `aria-description`, so
+it stays the image's only description: carrying ours too would mean adding a
+text element for it, which Find would index.
 
 | Surface | Activator | Stage |
 |---|---|---|
@@ -272,7 +283,13 @@ restored against the new fit box, as a re-render's copy is: the same
 fit-relative scale, with the pan scaled by the boxes' ratio, which keeps the
 same media point centred. The same shape check applies, so media whose box
 changed shape, or that is now small, stays at fit. Selecting another file
-still discards it.
+still discards it. The width watched is that of the nearest ancestor with a
+box of its own: an image inside an inline element (`*emphasis*`) has an
+inline parent, whose box a ResizeObserver never reports, although the block
+around it still narrows the media. A touch zoom's `is-touch-zoomed` marker
+is part of the saved state (`InlineZoomState.touch`), so a width change or a
+re-render keeps fit and expand showing on a touchscreen laptop after the
+fingers have lifted.
 
 *Alternative considered:* return to fit on any width change. Rejected: a
 sidebar drag or a rotation would throw away the zoom the reader was using.

@@ -815,6 +815,19 @@ describe("a viewer session across re-renders", () => {
       expect(fitted.tx).toBeCloseTo(16, 6);
     });
 
+    test("a zoom step that cannot change the scale leaves fitted media fitted, so a new size fits it again", () => {
+      const resized = observeResizes();
+      // Fits 480px at (480 - 32) / 3000, which is then the minimum scale.
+      h.viewer.openMediaViewer({ kind: "mermaid", svg: diagram("0 0 3000 2000", "Large") }, {});
+      sizeViewport(480, 800);
+      press("Fit to screen");
+      press("Zoom out");
+      expect(state().scale).toBeCloseTo((480 - 32) / 3000, 6);
+      sizeViewport(390, 844);
+      resized();
+      expect(state().scale).toBeCloseTo((390 - 32) / 3000, 6);
+    });
+
     test("zoom out never enlarges media whose kept scale the larger viewport puts below its minimum", () => {
       const resized = observeResizes();
       // Fits a 480px-wide viewport at (480 - 32) / 3000 ≈ 0.149, under MIN_SCALE.
@@ -858,9 +871,9 @@ describe("a viewer session across re-renders", () => {
   });
 
   describe("keyboard pan", () => {
-    const key = (init: { key: string; shiftKey?: boolean }) => {
+    const key = (init: { key: string; shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean }) => {
       const event = new h.window.Event("keydown", { bubbles: true, cancelable: true });
-      for (const [name, value] of Object.entries({ shiftKey: false, ...init })) Object.defineProperty(event, name, { value });
+      for (const [name, value] of Object.entries({ shiftKey: false, ctrlKey: false, metaKey: false, altKey: false, ...init })) Object.defineProperty(event, name, { value });
       h.document.querySelector(".media-viewer-close")!.dispatchEvent(event);
       return event;
     };
@@ -880,6 +893,24 @@ describe("a viewer session across re-renders", () => {
       key({ key: "ArrowLeft", shiftKey: true });
       key({ key: "ArrowUp", shiftKey: true });
       expect(state()).toEqual({ ...start, tx: start.tx - KEY_PAN_STEP + KEY_PAN_STEP_LARGE, ty: start.ty - KEY_PAN_STEP + KEY_PAN_STEP_LARGE });
+    });
+
+    test("zoom keys with Ctrl, Cmd or Alt are the browser's, not the viewer's; Shift may make the key", () => {
+      h.viewer.openMediaViewer({ kind: "mermaid", svg: diagram("0 0 400 200", "One") }, {});
+      sizeViewport();
+      press("Fit to screen");
+      press("Zoom in");
+      const zoomed = state();
+      for (const modifier of ["ctrlKey", "metaKey", "altKey"] as const) {
+        for (const name of ["+", "=", "-", "_", "0", "f"]) {
+          // Ctrl/Cmd+0 resets the browser's zoom; the viewer must not take it.
+          expect(key({ key: name, [modifier]: true }).defaultPrevented).toBe(false);
+          expect(state()).toEqual(zoomed);
+        }
+      }
+      // `+` is Shift+= on many layouts.
+      expect(key({ key: "+", shiftKey: true }).defaultPrevented).toBe(true);
+      expect(state().scale).toBeGreaterThan(zoomed.scale);
     });
   });
 

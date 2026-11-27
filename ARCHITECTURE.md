@@ -2168,12 +2168,14 @@ box once zoomed), and the toolbar beside the clip is never clipped: on media
 narrower than 200 CSS px (`COMPACT_MEDIA_PX`) it sits outside the frame,
 above it or, where that space is out of view (a sticky header, the top of the
 scroller), below it, moved left as far as it would otherwise run past the
-visible area (a right-aligned image). It
+visible area (a right-aligned image), and placed again on each scroll while
+it shows. It
 registers no `wheel` listener, so it never holds up a scroll. Touch gets a
 pinch through `touch-action: pan-x pan-y` at fit plus a non-passive listener
 that claims a second finger, and `touch-action: none` once zoomed; media a
 touch zoomed shows fit and expand even where the primary pointer hovers (a
-touchscreen laptop, `is-touch-zoomed`). A
+touchscreen laptop, `is-touch-zoomed`, kept through a width change and a
+re-render). A
 one-finger pan that reaches the media's top or bottom edge scrolls the page
 with the rest of its movement, counting only what the page really moved
 (`panOverflow`, `motion.ts`). Arrow keys pan
@@ -2182,7 +2184,9 @@ neither a key nor a touch move the media consumed as the reader scrolling,
 so following continues (`coordinated-scroll.ts`). A preview that changes
 width (a sidebar drag, a rotation, a window resize) lays zoomed media out at
 fit again and keeps its zoom against the new fit box, the same level with
-the same media point centred, unless its shape changed. Zoomed, the
+the same media point centred, unless its shape changed; the width watched is
+the nearest ancestor with a box of its own, since an inline parent (an image
+in `*emphasis*`) never reports one. Zoomed, the
 media's margins (an image's `hspace`) move from inside the frame onto it, so
 the frame clips to the media's own box and its outer box stays put. Media under
 96 CSS px on a side (the media's own box, not its frame's margins) gets no
@@ -2223,7 +2227,9 @@ file, at once, before that file has loaded
 (`executeLoadDocument`). Such a close is the preview's, not the reader's: no
 focus goes back to the media (Follow never moves focus), and the focus the
 browser itself returns to preview media as the dialog closes is let go
-(`closePreviewViewer`); only the reader's dismissal returns focus. Until the
+(`closePreviewViewer`); only the reader's dismissal returns focus. A late image
+load or diagram render in the old body, while the next file loads, takes no
+carried zoom and attaches no controller (`shownIsCurrent`). Until the
 next file mounts, the old body's media neither zooms
 nor opens the viewer (`InlineZoomOptions.active`). A responsive image is framed as its whole `<picture>`, and the viewer
 shows the source the browser picked (`currentSrc`), following a new copy
@@ -2267,7 +2273,9 @@ ring until a key is pressed (`data-pointer-opened`), judged by the focus the
 viewer was activated from, read before `showModal()` moves it. The zoom
 level holds its place in the toolbar before the first fit writes it, and
 fitted media fits again whenever the toolbar or the caption changes size (a
-toolbar wrapping into a second row), so the toolbar never covers it. Both toolbars draw one
+toolbar wrapping into a second row), so the toolbar never covers it. A step
+that cannot change the scale (zoom out at the minimum) leaves fitted media
+fitted, and the zoom keys with Ctrl, Cmd or Alt stay the browser's. Both toolbars draw one
 CSS icon per action from `data-zoom-action`.
 Device pixels are counted as `devicePixelRatio` times the page's pinch zoom
 (`devicePixelScale` in `media.ts`), for pixelation and "1:1 actual pixels"

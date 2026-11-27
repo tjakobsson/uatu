@@ -1095,9 +1095,11 @@ composer, open the same viewer directly, showing the full image. They have
 no inline zoom at any size, because a thumbnail is only a preview of the
 image. The viewer shows the attachment's name, or a visual's alt text, as a
 caption across the top. It opens at fit, clear of the caption and the
-toolbar, and supports drag, wheel and pinch zoom, double-click or double-tap
+toolbar, unless together they would take more than half its height (a phone
+held landscape), where the image is fitted larger beneath them. It supports drag, wheel and pinch zoom, double-click or double-tap
 on the image or the empty area around it to fit, its toolbar, which shows the zoom level relative to fit, the
-`+`, `-`, `0` and `f` keys, and the arrow keys to pan (Shift for a larger
+`+`, `-`, `0` and `f` keys (with Ctrl, Cmd or Alt they stay the
+browser's), and the arrow keys to pan (Shift for a larger
 step). Raster images also offer **1:1 actual pixels**. It closes on
 Escape, its close control, or a single click or tap on the empty area around
 the image once no second press follows (a press that starts or ends on the

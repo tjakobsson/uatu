@@ -106,6 +106,10 @@ Zoomable media narrower than 200 CSS pixels SHALL show its inline toolbar outsid
 - **THEN** the toolbar moves left so that every control is inside the visible area
 - **AND** no control covers any part of the media
 
+#### Scenario: A scroll that hides the space above moves the toolbar below
+- **WHEN** narrow media's toolbar is shown above it and the page scrolls, such as by a touch pan handing off to the page, until that space is under the sticky header while the media is still in view
+- **THEN** the toolbar moves just below the media, inside the visible area
+
 #### Scenario: Narrow media at the top of the view shows its toolbar below it
 - **WHEN** narrow media sits just below the top of the visible area, such as under the preview's sticky header, and the pointer hovers it
 - **THEN** its toolbar is shown just below the media, inside the visible area
@@ -244,12 +248,16 @@ Each zoomable media SHALL be reachable by keyboard as one interactive element wi
 - **AND** a name the author gave the link or the image is kept unchanged
 
 ### Requirement: Image activators say what they open
-An image, a responsive image or a linked image that activates the viewer SHALL keep its alt text or authored name as its accessible name and SHALL carry the description "Opens in the fullscreen viewer". Each inline toolbar group SHALL be named after its media, as "Zoom controls for" followed by the media's alt text, or "diagram" for a Mermaid diagram.
+An image, responsive image or linked image that activates the viewer SHALL keep its authored name and carry the description "Opens in the fullscreen viewer" after any authored `aria-description`; an authored `aria-describedby` stays its only description. Unnamed, it SHALL be named "Open image in fullscreen viewer". Diagram and chat visual buttons name their action and SHALL get no description. Toolbar groups SHALL be named "Zoom controls for" and the alt text, or "diagram".
 
 #### Scenario: An image says that it opens the viewer
 - **WHEN** a screen reader reaches a document image with the alt text "figure"
 - **THEN** it is announced as a button named "figure", described as "Opens in the fullscreen viewer"
 - **AND** its toolbar is a group named "Zoom controls for figure"
+
+#### Scenario: An author's description is kept
+- **WHEN** a document image has the alt text "chart" and the description "Quarterly sales"
+- **THEN** it is described as "Quarterly sales. Opens in the fullscreen viewer"
 
 #### Scenario: A diagram's names are kept
 - **WHEN** a screen reader reaches a rendered Mermaid diagram
@@ -326,6 +334,11 @@ The viewer SHALL support single-pointer drag-to-pan, cursor-anchored wheel and t
 #### Scenario: Arrow keys pan the media
 - **WHEN** the viewer is open and the user presses an arrow key, or Shift with an arrow key
 - **THEN** the view moves a step in that direction, or a larger step with Shift
+
+#### Scenario: Browser shortcuts pass through the viewer
+- **WHEN** the viewer is open and the user presses `0`, `+` or `-` with Ctrl, Cmd or Alt
+- **THEN** the viewer's zoom is unchanged
+- **AND** the browser's own shortcut, such as resetting the page zoom, is not cancelled
 
 #### Scenario: Toolbar and keys operate the viewer
 - **WHEN** the viewer is open and the user activates zoom in, zoom out or fit, or presses `+`, `-`, `0` or `f`
@@ -459,7 +472,7 @@ Zooming MUST NOT change how SVG content is loaded. SVG files, document SVGs and 
 - **THEN** the viewer does not open for it
 
 ### Requirement: Zoom survives edits to the shown file
-When the shown file changes on disk and the preview re-renders, inline zoom and an open viewer SHALL keep their scale and pan and show the new content. Images SHALL be matched by resolved source (without the revision parameter) and link, copies by order, and Mermaid diagrams by position. Media whose aspect ratio changed, or that cannot be matched, SHALL reset to fit. The viewer SHALL stay open. A file only a `<source>` `srcset` names is not refreshed live (document-watch-index boundary).
+When the shown file changes on disk and the preview re-renders, inline zoom and an open viewer SHALL keep their scale and pan and show the new content. Images SHALL match by resolved source without its revision and by link, a responsive image also by each `<source>`'s `srcset` and `media`, copies by order, diagrams by position. Media whose shape changed, or that cannot be matched, SHALL reset to fit; the viewer SHALL stay open. A file only a `srcset` names is not refreshed live.
 
 #### Scenario: An edited image keeps its zoom
 - **WHEN** a raster image file is zoomed inline to 3× and is rewritten on disk with the same aspect ratio
@@ -489,6 +502,10 @@ When the shown file changes on disk and the preview re-renders, inline zoom and 
 #### Scenario: A responsive image whose shown source is replaced resets to fit
 - **WHEN** a zoomed `<picture>` image is edited so that the `<source>` the browser shows is replaced while its fallback `<img>` source stays
 - **THEN** the image resets to fit
+
+#### Scenario: Any edit to what picks a responsive image's source resets it
+- **WHEN** a zoomed `<picture>` image is edited so that a `<source>`'s `srcset`, including its density or width descriptors, or its `media` changes, even where the browser would still pick the same file
+- **THEN** it is matched as another image and shown at fit
 
 #### Scenario: A file only a responsive image's `<source>` names is not refreshed live
 - **WHEN** the file a `<picture>` image's `<source>` names changes on disk and the document does not

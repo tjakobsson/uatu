@@ -112,12 +112,15 @@ export function adoptPreviewMedia(): void {
   shownIsCurrent = true;
 }
 
+// Every controller on screen goes back to fit, including an image's that has
+// not loaded its real source yet: `previewMedia` leaves those out only so that
+// saving never overwrites what is carried for them.
 function dropShownZoom(): void {
   closePreviewViewer();
   shownIsCurrent = false;
   const root = previewRoot();
   if (!root) return;
-  for (const [, zoom] of previewMedia(root)) zoom?.fit();
+  for (const zoom of shownControllers(root)) zoom.fit();
 }
 
 // Call just before the preview body is replaced by a re-render. Every
@@ -131,11 +134,24 @@ export function savePreviewZoom(): void {
   disposeShownZoom(root);
 }
 
-// Every controller of the body about to go: each frame's, and the last one a
-// diagram had while it waits, frameless, to render again (a theme change).
+// Every controller of the body about to go.
 function disposeShownZoom(root: HTMLElement): void {
-  for (const frame of Array.from(root.querySelectorAll<HTMLElement>(`.${FRAME_CLASS}`))) inlineZoomOf(frame)?.dispose();
-  for (const node of Array.from(root.querySelectorAll<HTMLElement>(".mermaid"))) diagramZoom.get(node)?.dispose();
+  for (const zoom of shownControllers(root)) zoom.dispose();
+}
+
+// Every controller of the body on screen: each frame's, and the last one a
+// diagram had while it waits, frameless, to render again (a theme change).
+function shownControllers(root: HTMLElement): Set<InlineZoom> {
+  const controllers = new Set<InlineZoom>();
+  for (const frame of Array.from(root.querySelectorAll<HTMLElement>(`.${FRAME_CLASS}`))) {
+    const zoom = inlineZoomOf(frame);
+    if (zoom) controllers.add(zoom);
+  }
+  for (const node of Array.from(root.querySelectorAll<HTMLElement>(".mermaid"))) {
+    const zoom = diagramZoom.get(node);
+    if (zoom) controllers.add(zoom);
+  }
+  return controllers;
 }
 
 // Attach inline zoom to every image in a freshly mounted container. Call it
@@ -340,6 +356,10 @@ function attachImage({ image, activator, verticalAlign, float }: ImageCandidate)
     // <source> it picked is real even while the fallback holds one.
     if (image.currentSrc === image.src && image.getAttribute("src") !== previewImageSource(image)) return;
     settledImages.add(image);
+    // A load that lands after another file was selected, while this body
+    // still waits to be replaced, is that file's no more: it takes no zoom
+    // and moves no viewer (the carry is the next session's).
+    if (!shownIsCurrent) return;
     if (!carry.restore(identity(), zoom)) zoom.refit();
     // A responsive image's source is known now (see syncPreviewViewer).
     if (pictureOf(image) && viewer?.identity === identity()) syncPreviewViewer();
@@ -367,7 +387,10 @@ function attachDiagram(node: HTMLElement): void {
   const trigger = frame && activatorOf(frame);
   const svg = trigger?.querySelector<SVGElement>(":scope > svg");
   const root = previewRoot();
-  if (!frame || !trigger?.matches("button.mermaid-trigger") || !svg || !root?.contains(node)) return;
+  // A diagram that renders after another file was selected, while this body
+  // still waits to be replaced, is that file's no more: it gets no
+  // controller and touches no carried or viewer state, so it opens nothing.
+  if (!shownIsCurrent || !frame || !trigger?.matches("button.mermaid-trigger") || !svg || !root?.contains(node)) return;
   const identity = mermaidIdentity(node, root);
   const zoom = attachInlineZoom(frame, {
     kind: "mermaid",

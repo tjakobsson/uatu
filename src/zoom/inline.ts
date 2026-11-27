@@ -110,7 +110,9 @@ export type InlineZoomOptions = {
 // only a viewBox). The box scales the pan; the intrinsic size is the media's
 // shape, which the box alone does not show when the page fixes the box (an
 // image with explicit width and height).
-export type InlineZoomState = { transform: ZoomTransform; box: Size; intrinsic: Size | null };
+// `touch` says a touch zoomed it, which shows its fit and expand controls
+// where the primary pointer hovers (see TOUCH_ZOOMED_CLASS).
+export type InlineZoomState = { transform: ZoomTransform; box: Size; intrinsic: Size | null; touch: boolean };
 
 export type InlineZoom = {
   readonly frame: HTMLElement;
@@ -158,9 +160,15 @@ export function createInlineFrame(activator: HTMLElement, stage: Element, mediaN
   // The activator is the media's one named control. A name the author gave
   // it (its own label, a title, an image's alt, a linked image's alt) stays,
   // and a description says that activating it opens the viewer, which an
-  // image or a link would not otherwise tell. A button names its own action.
+  // image or a link would not otherwise tell, after any description the
+  // author gave it; a description the author linked (`aria-describedby`)
+  // takes precedence and stays the only one. Media with no name is named
+  // after that action, which then needs no description; so does a button,
+  // which names its own.
   if (!hasAuthoredName(activator)) activator.setAttribute("aria-label", "Open image in fullscreen viewer");
-  else if (activator.tagName !== "BUTTON" && !activator.hasAttribute("aria-description")) activator.setAttribute("aria-description", OPENS_VIEWER);
+  else if (activator.tagName !== "BUTTON" && !activator.hasAttribute("aria-describedby")) {
+    activator.setAttribute("aria-description", withOpensViewer(activator.getAttribute("aria-description")));
+  }
 
   const frame = document.createElement("span");
   frame.className = `${FRAME_CLASS} ${SMALL_CLASS}`;
@@ -232,6 +240,12 @@ const EXPAND_SELECTOR = '[data-zoom-action="expand"]';
 export function removeInlineFrame(frame: HTMLElement): void {
   inlineZoomOf(frame)?.dispose();
   frame.remove();
+}
+
+function withOpensViewer(authored: string | null): string {
+  const text = authored?.trim().replace(/[.\s]+$/, "") ?? "";
+  if (!text) return OPENS_VIEWER;
+  return text.endsWith(OPENS_VIEWER) ? text : `${text}. ${OPENS_VIEWER}`;
 }
 
 function hasAuthoredName(element: HTMLElement): boolean {
@@ -315,6 +329,19 @@ function visibleSpan(element: Element): { left: number; right: number } {
   return { left, right };
 }
 
+// The box whose width lays out the frame: its nearest ancestor that has a
+// box of its own. An inline parent (an image inside `*emphasis*`) or a
+// `display: contents` one has none to observe: its size never changes, while
+// the block around it still narrows the media.
+function layoutContainer(frame: Element): Element | null {
+  const view = frame.ownerDocument.defaultView;
+  for (let node = frame.parentElement; node; node = node.parentElement) {
+    const display = view?.getComputedStyle?.(node).getPropertyValue("display") ?? "";
+    if (display !== "inline" && display !== "contents") return node;
+  }
+  return null;
+}
+
 // The nearest ancestor that scrolls vertically, else the page's scroller.
 // The body's overflow is the viewport's (it propagates), so the walk ends
 // below it.
@@ -349,7 +376,7 @@ class InlineController implements InlineZoom {
         this.frame.classList.toggle("is-panning", active && this.zoomed);
         this.scrolledOverflow = 0;
       },
-      panOverflow: (_dx, dy) => this.handOffScroll(dy),
+      panOverflow: dy => this.handOffScroll(dy),
     }),
   );
   private readonly rest: RestCommit;
@@ -369,6 +396,8 @@ class InlineController implements InlineZoom {
   // for any other source, whose natural width is its bitmap's.
   private bitmap: { source: string; width: number } | null = null;
   private containerWatch: { observer: ResizeObserver; width: number | null } | null = null;
+  // Stops the scroll listener that keeps a compact toolbar placed (see watchScroll).
+  private scrollWatch: (() => void) | null = null;
 
   constructor(readonly frame: HTMLElement, private readonly options: InlineZoomOptions) {
     const activator = activatorOf(frame);
@@ -391,9 +420,14 @@ class InlineController implements InlineZoom {
     this.syncFluid();
     // An image loaded before this controller (from the cache) has no load to come.
     this.measureBitmap();
-    // A compact toolbar is placed as it is about to show.
-    frame.addEventListener("pointerenter", () => this.placeToolbar());
-    frame.addEventListener("focusin", () => this.placeToolbar());
+    // A compact toolbar is placed as it is about to show, and again as the
+    // page scrolls while it shows.
+    const showing = () => {
+      this.placeToolbar();
+      this.watchScroll();
+    };
+    frame.addEventListener("pointerenter", showing);
+    frame.addEventListener("focusin", showing);
 
     stage.addEventListener("load", () => {
       this.syncFluid();
@@ -429,7 +463,12 @@ class InlineController implements InlineZoom {
 
   snapshot(): InlineZoomState | null {
     if (!this.zoomed || !this.box) return null;
-    return { transform: { ...this.current }, box: { ...this.box }, intrinsic: this.intrinsic && { ...this.intrinsic } };
+    return {
+      transform: { ...this.current },
+      box: { ...this.box },
+      intrinsic: this.intrinsic && { ...this.intrinsic },
+      touch: this.frame.classList.contains(TOUCH_ZOOMED_CLASS),
+    };
   }
 
   restore(state: InlineZoomState): boolean {
@@ -443,6 +482,7 @@ class InlineController implements InlineZoom {
     const { tx, ty, scale } = state.transform;
     // `apply` refuses small media, like any other way of zooming it.
     this.apply({ tx: tx * ratio, ty: ty * ratio, scale }, "now");
+    if (this.zoomed && state.touch) this.frame.classList.add(TOUCH_ZOOMED_CLASS);
     return this.zoomed;
   }
 
@@ -456,6 +496,7 @@ class InlineController implements InlineZoom {
     this.sizeWatch?.disconnect();
     this.sizeWatch = null;
     this.unwatchContainer();
+    this.unwatchScroll();
   }
 
   private get zoomed(): boolean {
@@ -492,7 +533,8 @@ class InlineController implements InlineZoom {
       else fluid();
     });
     this.sizeWatch.observe(this.frame);
-    if (this.frame.parentElement) this.sizeWatch.observe(this.frame.parentElement);
+    const container = layoutContainer(this.frame);
+    if (container) this.sizeWatch.observe(container);
   }
 
   // The media itself is measured, not the frame, which also holds any margins
@@ -781,6 +823,7 @@ class InlineController implements InlineZoom {
     this.watchContainer();
     // Touch shows the toolbar once zoomed.
     this.placeToolbar();
+    this.watchScroll();
   }
 
   private setStageSize(box: Size, scale: number): void {
@@ -854,7 +897,7 @@ class InlineController implements InlineZoom {
   // notification would resize the observed container again within it, which
   // the browser reports as a ResizeObserver loop.
   private watchContainer(): void {
-    const container = this.frame.parentElement;
+    const container = layoutContainer(this.frame);
     const view = this.frame.ownerDocument.defaultView;
     const Observer = view?.ResizeObserver;
     if (!container || !Observer || this.containerWatch) return;
@@ -882,6 +925,48 @@ class InlineController implements InlineZoom {
   private unwatchContainer(): void {
     this.containerWatch?.observer.disconnect();
     this.containerWatch = null;
+  }
+
+  // A compact toolbar sits outside the frame, so a scroll can carry it under
+  // a sticky header, or past the top of the scroller, while the media stays in
+  // view (a touch pan handing off to the page does exactly that). While it
+  // shows (zoomed, hovered or focused), every scroll places it again, once a
+  // frame; once it no longer shows, the listener goes.
+  private watchScroll(): void {
+    if (this.scrollWatch || !this.frame.classList.contains(COMPACT_CLASS)) return;
+    const document = this.frame.ownerDocument;
+    const view = document.defaultView;
+    let queued = false;
+    const place = () => {
+      queued = false;
+      if (this.toolbarShows()) this.placeToolbar();
+      else this.unwatchScroll();
+    };
+    const onScroll = () => {
+      if (queued) return;
+      queued = true;
+      if (view?.requestAnimationFrame) view.requestAnimationFrame(place);
+      else place();
+    };
+    // Scroll does not bubble, but a capturing listener on the document hears
+    // every scroller's.
+    document.addEventListener("scroll", onScroll, { capture: true, passive: true });
+    this.scrollWatch = () => document.removeEventListener("scroll", onScroll, { capture: true });
+  }
+
+  private unwatchScroll(): void {
+    this.scrollWatch?.();
+    this.scrollWatch = null;
+  }
+
+  private toolbarShows(): boolean {
+    if (!this.frame.isConnected || !this.frame.classList.contains(COMPACT_CLASS)) return false;
+    if (this.zoomed) return true;
+    try {
+      return this.frame.matches(":hover") || this.frame.matches(":focus-within");
+    } catch {
+      return false;
+    }
   }
 }
 

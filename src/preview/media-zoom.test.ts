@@ -1,0 +1,331 @@
+// The preview's zoom adapter (media-zoom.ts) on linkedom: which load of an
+// image counts, how media is matched across re-renders, what an open viewer
+// does when its media is re-rendered or removed, and what selecting another
+// file leaves behind. linkedom does no layout, so each frame is given the box
+// a browser would lay it out at.
+//
+// One document serves the whole file: the shared viewer is created once, on
+// the document current at its first open.
+
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { parseHTML } from "linkedom";
+
+import { __drainMermaidQueueForTests, __resetMermaidStateForTests, renderMermaidDiagrams } from "../render/preview";
+import { inlineZoomOf } from "../zoom/inline";
+import {
+  attachPreviewMediaZoom,
+  beginPreviewZoom,
+  discardPreviewZoom,
+  initPreviewMediaZoom,
+  previewZoomSession,
+  releasePreviewZoom,
+  savePreviewZoom,
+} from "./media-zoom";
+import { preparePreviewHtml, previewImageSource } from "./svg-images";
+
+const BASE = "http://127.0.0.1:4711/docs/";
+const GLOBALS = ["document", "window", "Node", "HTMLElement", "getComputedStyle", "requestAnimationFrame", "IntersectionObserver", "mermaid"] as const;
+
+const { window, document } = parseHTML(`<html><head><base href="${BASE}"></head><body><div id="preview"></div></body></html>`);
+const saved = GLOBALS.map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
+const preview = document.getElementById("preview") as unknown as HTMLElement;
+let frames: (() => void)[] = [];
+let undoDialog = () => {};
+let session = 0;
+
+// linkedom has no <dialog> behaviour; the viewer needs showModal, close and open.
+function polyfillDialog(): () => void {
+  const proto = Object.getPrototypeOf(document.createElement("dialog"));
+  const kept = (["open", "showModal", "close"] as const).map(key => [key, Object.getOwnPropertyDescriptor(proto, key)] as const);
+  Object.defineProperty(proto, "open", { configurable: true, get(this: Element) { return this.hasAttribute("open"); } });
+  proto.showModal = function (this: Element) { this.setAttribute("open", ""); };
+  proto.close = function (this: Element) {
+    if (!this.hasAttribute("open")) return;
+    this.removeAttribute("open");
+    this.dispatchEvent(new window.Event("close"));
+  };
+  return () => {
+    for (const [key, descriptor] of kept) {
+      if (descriptor) Object.defineProperty(proto, key, descriptor);
+      else Reflect.deleteProperty(proto, key);
+    }
+  };
+}
+
+beforeAll(() => {
+  const values: Record<(typeof GLOBALS)[number], unknown> = {
+    document,
+    window,
+    Node: window.Node,
+    HTMLElement: window.HTMLElement,
+    // No layout: no styles beyond what the adapter reads.
+    getComputedStyle: () => ({ verticalAlign: "baseline", float: "none", getPropertyValue: () => "" }),
+    requestAnimationFrame: (callback: () => void) => frames.push(callback),
+    IntersectionObserver: undefined,
+    mermaid: undefined,
+  };
+  for (const key of GLOBALS) Object.defineProperty(globalThis, key, { configurable: true, writable: true, value: values[key] });
+  undoDialog = polyfillDialog();
+  initPreviewMediaZoom();
+});
+
+afterAll(() => {
+  undoDialog();
+  for (const [key, descriptor] of saved) {
+    if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+    else Reflect.deleteProperty(globalThis, key);
+  }
+});
+
+afterEach(() => {
+  // Every test ends its presentation, so the next one starts from nothing.
+  releasePreviewZoom();
+  preview.replaceChildren();
+  (globalThis as any).IntersectionObserver = undefined;
+  (globalThis as any).mermaid = undefined;
+  (globalThis as any).requestAnimationFrame = (callback: () => void) => frames.push(callback);
+  frames = [];
+});
+
+function nextFrame(): void {
+  const due = frames;
+  frames = [];
+  for (const callback of due) callback();
+}
+
+// A presentation of a file, as mount.ts begins one; `same` re-renders it.
+function newSession(): string {
+  session += 1;
+  return previewZoomSession(`file-${session}.md`, "rendered", "single");
+}
+
+// Mount a body as mount.ts does: save the zoom on screen, replace, attach.
+function mount(key: string, html: string): void {
+  beginPreviewZoom(key);
+  savePreviewZoom();
+  preview.replaceChildren(preparePreviewHtml(html));
+  attachPreviewMediaZoom(preview);
+}
+
+function frameOf(alt: string): HTMLElement {
+  const frame = preview.querySelector<HTMLElement>(`.media-zoom-frame:has(img[alt="${alt}"])`);
+  if (!frame) throw new Error(`no frame for ${alt}`);
+  return frame;
+}
+
+function setRect(element: Element, width: number, height: number): void {
+  Object.defineProperty(element, "getBoundingClientRect", {
+    configurable: true,
+    value: () => ({ left: 0, top: 0, x: 0, y: 0, right: width, bottom: height, width, height }),
+  });
+}
+
+// Lay every frame out at 400×300, the media filling it.
+function layOutAll(): void {
+  for (const frame of Array.from(preview.querySelectorAll(".media-zoom-frame"))) {
+    setRect(frame, 400, 300);
+    setRect(frame.querySelector(".media-zoom-stage")!, 400, 300);
+  }
+}
+
+// The image finishes loading what it shows: its real source unless `shown`
+// says otherwise (a placeholder, a <source> the browser picked).
+function load(alt: string, shown?: string): HTMLImageElement {
+  const image = frameOf(alt).querySelector("img")!;
+  const current = shown ?? image.getAttribute("src")!;
+  const laidOut = { naturalWidth: 800, naturalHeight: 600, complete: true, currentSrc: current, src: image.getAttribute("src"), clientWidth: 400, getClientRects: () => [{}] };
+  for (const [key, value] of Object.entries(laidOut)) {
+    Object.defineProperty(image, key, { configurable: true, value });
+  }
+  image.dispatchEvent(new window.Event("load"));
+  return image;
+}
+
+function zoomIn(alt: string, times = 1): void {
+  for (let i = 0; i < times; i += 1) frameOf(alt).querySelector<HTMLElement>('[data-zoom-action="zoom-in"]')!.click();
+}
+
+const scaleOf = (frame: Element) => JSON.parse(frame.getAttribute("data-zoom-state")!).scale as number;
+const viewerOpen = () => document.querySelector("dialog.media-viewer")?.hasAttribute("open") ?? false;
+const viewerLabels = () => Array.from(document.querySelectorAll(".media-viewer-toolbar button"), button => button.getAttribute("aria-label"));
+
+// Activate the media from the keyboard (a click with no pointer detail), as
+// Enter on a link or a button does.
+function activate(element: Element): void {
+  const click = new window.Event("click", { bubbles: true, cancelable: true });
+  for (const [key, value] of Object.entries({ isTrusted: true, detail: 0 })) Object.defineProperty(click, key, { value });
+  element.dispatchEvent(click);
+}
+
+function pressEnter(alt: string): void {
+  activate(frameOf(alt).querySelector<HTMLElement>(".media-zoom-activator")!);
+}
+
+describe("matching media across a re-render", () => {
+  test("copies of one image are told apart by their link and order, and a new revision is the same image", () => {
+    const key = newSession();
+    const body = (revision: number, withPlain: boolean) =>
+      (withPlain ? `<p><img src="./a.png?revision=${revision}" alt="plain"></p>` : "") +
+      `<p><a href="./t.md"><img src="./a.png?revision=${revision}" alt="linked"></a></p>`;
+    mount(key, body(1, true));
+    layOutAll();
+    load("plain");
+    load("linked");
+    zoomIn("linked", 2);
+
+    // The edit removes the unlinked copy and bumps the revision.
+    mount(key, body(2, false));
+    layOutAll();
+    load("linked");
+    expect(scaleOf(frameOf("linked"))).toBeCloseTo(1.25 ** 2, 9);
+  });
+
+  test("a responsive image is another image once a <source> that picks what it shows changes", () => {
+    const key = newSession();
+    const picture = (srcset: string) => `<p><picture><source srcset="${srcset}" media="(min-width: 1px)"><img src="./a.png" alt="responsive"></picture></p>`;
+    mount(key, picture("./wide.png"));
+    layOutAll();
+    load("responsive", `${BASE}wide.png`);
+    zoomIn("responsive");
+
+    mount(key, picture("./wide.png"));
+    layOutAll();
+    load("responsive", `${BASE}wide.png`);
+    expect(scaleOf(frameOf("responsive"))).toBeCloseTo(1.25, 9);
+
+    mount(key, picture("./other-wide.png"));
+    layOutAll();
+    load("responsive", `${BASE}other-wide.png`);
+    expect(scaleOf(frameOf("responsive"))).toBe(1);
+  });
+
+  test("an image on its placeholder takes no zoom, and keeps what is carried for it until its real source loads", () => {
+    (globalThis as any).IntersectionObserver = class {};
+    const key = newSession();
+    const body = `<p><img src="./figure.svg?revision=1" alt="figure"></p>`;
+    mount(key, body);
+    layOutAll();
+    // On screen, svg-images swaps in the real source.
+    const first = frameOf("figure").querySelector("img")!;
+    first.setAttribute("src", previewImageSource(first));
+    load("figure");
+    zoomIn("figure");
+
+    // Re-rendered off-screen, the copy holds the placeholder.
+    mount(key, body);
+    layOutAll();
+    const placeholder = frameOf("figure").querySelector("img")!.getAttribute("src")!;
+    expect(placeholder).toStartWith("data:");
+    load("figure");
+    expect(scaleOf(frameOf("figure"))).toBe(1);
+
+    // Its fit is not saved over the zoom carried for it.
+    mount(key, body);
+    layOutAll();
+    const copy = frameOf("figure").querySelector("img")!;
+    copy.setAttribute("src", previewImageSource(copy));
+    load("figure");
+    expect(scaleOf(frameOf("figure"))).toBeCloseTo(1.25, 9);
+  });
+});
+
+describe("an open viewer across a re-render", () => {
+  test("follows its image to the new copy, and when the image goes stays open, without Open link", () => {
+    const created: HTMLImageElement[] = [];
+    const createElement = document.createElement.bind(document);
+    (document as any).createElement = (tag: string, ...rest: unknown[]) => {
+      const element = (createElement as any)(tag, ...rest);
+      if (tag === "img") created.push(element);
+      return element;
+    };
+    try {
+      const key = newSession();
+      const body = (revision: number) => `<p><a href="./t.md"><img src="./a.png?revision=${revision}" alt="linked"></a></p><p>After.</p>`;
+      mount(key, body(1));
+      layOutAll();
+      load("linked");
+      pressEnter("linked");
+      expect(viewerOpen()).toBe(true);
+      expect(viewerLabels()).toContain("Open link");
+      const stage = () => document.querySelector(".media-viewer-stage img")!;
+      expect(stage().getAttribute("src")).toBe(`${BASE}a.png?revision=1`);
+
+      // The new revision is loaded by the viewer itself, then swapped in.
+      mount(key, body(2));
+      const replacement = created.find(image => image.getAttribute("src") === `${BASE}a.png?revision=2` && !preview.contains(image))!;
+      expect(replacement).toBeDefined();
+      Object.defineProperty(replacement, "naturalWidth", { configurable: true, value: 800 });
+      Object.defineProperty(replacement, "naturalHeight", { configurable: true, value: 600 });
+      replacement.dispatchEvent(new window.Event("load"));
+      expect(stage()).toBe(replacement);
+
+      // The edit removes it: the viewer keeps what it shows, without its link.
+      mount(key, "<p>After.</p>");
+      expect(viewerOpen()).toBe(true);
+      expect(stage()).toBe(replacement);
+      expect(viewerLabels()).not.toContain("Open link");
+    } finally {
+      (document as any).createElement = createElement;
+    }
+  });
+});
+
+describe("selecting another file", () => {
+  test("returns every shown media to fit, also an image whose real source has not loaded yet, and closes the viewer", () => {
+    const key = newSession();
+    mount(key, `<p><img src="./a.png" alt="loaded"></p><p><img src="./b.png" alt="loading"></p>`);
+    layOutAll();
+    load("loaded");
+    zoomIn("loaded");
+    // Laid out from its declared size, the second is zoomed before it loads.
+    zoomIn("loading");
+    expect(scaleOf(frameOf("loading"))).toBeCloseTo(1.25, 9);
+    pressEnter("loaded");
+    expect(viewerOpen()).toBe(true);
+
+    discardPreviewZoom();
+    expect(viewerOpen()).toBe(false);
+    expect(scaleOf(frameOf("loaded"))).toBe(1);
+    expect(scaleOf(frameOf("loading"))).toBe(1);
+  });
+
+  test("a load or a diagram render that lands while the old body waits to be replaced takes nothing and opens nothing", async () => {
+    // The render queue yields a frame between diagrams.
+    (globalThis as any).requestAnimationFrame = (callback: () => void) => setTimeout(callback, 0);
+    __resetMermaidStateForTests();
+    (globalThis as any).mermaid = {
+      initialize() {},
+      async run({ nodes }: { nodes: HTMLElement[] }) {
+        for (const node of nodes) node.innerHTML = '<svg viewBox="0 0 400 200"><text>Diagram</text></svg>';
+      },
+    };
+    const key = newSession();
+    const body = `<p><img src="./a.png" alt="photo"></p><div class="mermaid">graph TD; A-->B;</div>`;
+    mount(key, body);
+    layOutAll();
+    load("photo");
+    zoomIn("photo");
+    await renderMermaidDiagrams(preview);
+    await __drainMermaidQueueForTests();
+    // While its file is the selection, the diagram gets a controller.
+    expect(inlineZoomOf(preview.querySelector<HTMLElement>(".mermaid > .media-zoom-frame")!)).not.toBeNull();
+
+    // The same file re-rendered, its copies still loading and rendering, when
+    // another file is selected.
+    mount(key, body);
+    layOutAll();
+    discardPreviewZoom();
+    load("photo");
+    expect(scaleOf(frameOf("photo"))).toBe(1);
+    await renderMermaidDiagrams(preview);
+    await __drainMermaidQueueForTests();
+    const diagram = preview.querySelector<HTMLElement>(".mermaid > .media-zoom-frame")!;
+    expect(diagram).not.toBeNull();
+    // No controller: it stays without inline controls and opens nothing.
+    expect(inlineZoomOf(diagram)).toBeNull();
+    expect(diagram.classList.contains("is-small")).toBe(true);
+    activate(preview.querySelector<HTMLElement>(".mermaid-trigger")!);
+    pressEnter("photo");
+    expect(viewerOpen()).toBe(false);
+  });
+});

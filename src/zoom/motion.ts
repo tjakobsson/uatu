@@ -21,9 +21,9 @@ export type GestureSurface = {
   // A drag that moves the media began (true) or ended (false).
   panning(active: boolean): void;
   // After each pan move: how far the pan asked to go past the surface's pan
-  // bound, in total since the pan (re)started; zero while within it. Inline
-  // touch hands that on to the page as a scroll.
-  panOverflow?(dx: number, dy: number): void;
+  // bound vertically, in total since the pan (re)started; zero while within
+  // it. Inline touch hands that on to the page as a scroll.
+  panOverflow?(dy: number): void;
   tap?(intent: Extract<GestureIntent, { type: "tap" }>): void;
   doubleTap?(intent: Extract<GestureIntent, { type: "double-tap" }>): void;
 };
@@ -50,8 +50,7 @@ export function gestureZoom(surface: GestureSurface): (intent: GestureIntent) =>
         if (panOrigin && surface.canPan()) {
           const asked = { tx: panOrigin.tx + intent.dx, ty: panOrigin.ty + intent.dy, scale: surface.transform().scale };
           surface.move(asked);
-          const moved = surface.transform();
-          surface.panOverflow?.(asked.tx - moved.tx, asked.ty - moved.ty);
+          surface.panOverflow?.(asked.ty - surface.transform().ty);
         }
         return;
       case "pinch-start":

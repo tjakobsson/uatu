@@ -254,6 +254,29 @@ E2E fixtures go through `/__e2e/reset` extras, as in
   real-CLI suites share `tests/e2e/real-cli.ts`, and `describeImage`
   returns only what its caller uses.
 
+## 9. Second review fixes
+
+- [x] 9.1 The width watched for inline zoom is the nearest ancestor with a
+  box of its own, so an image inside an inline element follows its column.
+  Verified with `inline.test.ts`.
+- [x] 9.2 A compact toolbar that shows is placed again on each scroll, once
+  a frame. Verified with `inline.test.ts` and `media-zoom.e2e.ts`.
+- [x] 9.3 A viewer zoom step that cannot change the scale leaves fitted
+  media fitted; zoom keys with Ctrl, Cmd or Alt stay the browser's.
+  Verified with `viewer.test.ts`.
+- [x] 9.4 Selecting another file returns every shown controller to fit,
+  including an image still loading, and late loads and diagram renders in
+  the old body take nothing. Verified with `src/preview/media-zoom.test.ts`.
+- [x] 9.5 An authored `aria-description` is kept with ours after it, and
+  the spec states the naming rule for unnamed media and buttons. Verified
+  with `inline.test.ts`.
+- [x] 9.6 A touch zoom's marker survives a width change and a re-render.
+  Verified with `inline.test.ts`.
+- [x] 9.7 The spec states the responsive-image identity rule, and
+  `docs/CHAT.md` the fit-bands exception. The viewer measures its geometry
+  once per update, its next-frame fit has one helper, and `panOverflow`
+  reports only the vertical overflow.
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with

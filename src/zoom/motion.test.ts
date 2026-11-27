@@ -50,7 +50,7 @@ describe("gestureZoom", () => {
 
   test("what a pan asks for beyond the surface's bound is reported, so the page can scroll it", () => {
     let current: ZoomTransform = { tx: 0, ty: -50, scale: 2 };
-    const overflow: [number, number][] = [];
+    const overflow: number[] = [];
     const tracker = new GestureTracker(
       gestureZoom({
         transform: () => current,
@@ -62,7 +62,7 @@ describe("gestureZoom", () => {
         },
         canPan: () => true,
         panning: () => {},
-        panOverflow: (dx, dy) => overflow.push([dx, dy]),
+        panOverflow: dy => overflow.push(dy),
       }),
     );
     tracker.down(touch(1, 100, 300));
@@ -70,7 +70,7 @@ describe("gestureZoom", () => {
     tracker.move(touch(1, 100, 180, 32));
     tracker.move(touch(1, 100, 230, 48));
     // Within the bound nothing is left over; past it, all that the bound held back.
-    expect(overflow).toEqual([[0, 0], [0, -70], [0, -20]]);
+    expect(overflow).toEqual([0, -70, -20]);
     expect(current.ty).toBe(-100);
   });
 

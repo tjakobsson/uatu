@@ -154,6 +154,18 @@ describe("inline frame structure", () => {
     expect(frame.querySelector(".media-zoom-toolbar")!.getAttribute("aria-label")).toBe("Zoom controls");
   });
 
+  test("a description its author gave the media is kept, and says that it opens the viewer after it", () => {
+    const { document } = dom('<p><img id="i" alt="Chart" aria-description="Quarterly sales" src="a.png"></p>');
+    const image = document.getElementById("i") as HTMLImageElement;
+    createInlineFrame(image, image);
+    expect(image.getAttribute("aria-description")).toBe("Quarterly sales. Opens in the fullscreen viewer");
+    // A description the author linked takes precedence, and stays the only one.
+    const linked = dom('<p><img id="i" alt="Chart" aria-describedby="note" src="a.png"></p>');
+    const described = linked.document.getElementById("i") as HTMLImageElement;
+    createInlineFrame(described, described);
+    expect(described.hasAttribute("aria-description")).toBe(false);
+  });
+
   test("a linked image keeps the link as its activator and the toolbar outside it", () => {
     const { document } = dom('<p><a id="l" href="other.md"><img id="i" alt="Logo" src="a.png"></a></p>');
     const link = document.getElementById("l") as HTMLAnchorElement;
@@ -434,6 +446,54 @@ describe("inline controller", () => {
     expect(centre(after, 200)).toBeCloseTo(centre(before, 400), 9);
   });
 
+  test("inside an inline element, the block around it is the container watched for its width", () => {
+    const { window, document, resize, nextFrame } = dom('<p id="p"><em id="em"><img id="i" alt="Shot" src="a.png"></em></p>');
+    // An inline box has no size of its own to observe.
+    window.getComputedStyle = (element: Element) => ({
+      getPropertyValue: (name: string) => (name === "display" ? (element.tagName === "EM" ? "inline" : "block") : ""),
+    });
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    layOut(frame, { width: 400, height: 300 });
+    const zoom = attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    control(frame, "Zoom in").click();
+    const before = zoom.transform();
+    const block = document.getElementById("p")!;
+    setRect(block, { width: 200, height: 150 });
+    layOut(frame, { width: 200, height: 150 });
+    resize(block);
+    nextFrame();
+    expect(zoom.transform().scale).toBeCloseTo(before.scale, 9);
+    expect(frame.style.width).toBe("200px");
+  });
+
+  test("media a touch zoomed keeps its fit and expand controls through a width change and a re-render", () => {
+    const { window, image, frame, zoom, resize, nextFrame } = setup();
+    const touch = (identifier: number, clientX: number) => ({ identifier, clientX, clientY: 150, target: image });
+    const fingers = (type: string, touches: object[], changed = touches) =>
+      image.dispatchEvent(event(window, type, { touches, changedTouches: changed, timeStamp: 0 }));
+    fingers("touchstart", [touch(1, 150), touch(2, 250)]);
+    fingers("touchmove", [touch(1, 100), touch(2, 300)]);
+    fingers("touchend", [], [touch(1, 100), touch(2, 300)]);
+    expect(frame.classList.contains("is-touch-zoomed")).toBe(true);
+    // The fingers have lifted; the column then narrows.
+    const container = frame.parentElement!;
+    setRect(container, { width: 200, height: 150 });
+    layOut(frame, { width: 200, height: 150 });
+    resize(container);
+    nextFrame();
+    expect(frame.classList.contains("is-zoomed")).toBe(true);
+    expect(frame.classList.contains("is-touch-zoomed")).toBe(true);
+    // A re-rendered copy takes the marker with the zoom.
+    const copy = dom('<p><img id="i" alt="Shot" src="a.png"></p>');
+    const copyImage = copy.document.getElementById("i") as HTMLImageElement;
+    const copyFrame = createInlineFrame(copyImage, copyImage);
+    layOut(copyFrame, { width: 200, height: 150 });
+    const copyZoom = attachInlineZoom(copyFrame, { kind: "raster", open: () => {} });
+    expect(copyZoom.restore(zoom.snapshot()!)).toBe(true);
+    expect(copyFrame.classList.contains("is-touch-zoomed")).toBe(true);
+  });
+
   test("a container resize that changes the media's shape returns it to fit", () => {
     const { frame, zoom, resize, nextFrame } = setup();
     control(frame, "Zoom in").click();
@@ -526,6 +586,43 @@ describe("inline controls for narrow media", () => {
       attachInlineZoom(frame, { kind: "raster", open: () => {} });
       expect(frame.classList.contains("is-compact")).toBe(compact);
     }
+  });
+
+  test("a compact toolbar that shows is placed again as the page scrolls", () => {
+    const { window, document, nextFrame } = dom('<p><img id="i" alt="Shot" src="a.png"></p>');
+    window.innerWidth = 400;
+    window.innerHeight = 600;
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    const at = (element: Element, x: number, y: number, width: number, height: number) =>
+      Object.defineProperty(element, "getBoundingClientRect", {
+        configurable: true,
+        value: () => ({ left: x, top: y, x, y, right: x + width, bottom: y + height, width, height }),
+      });
+    at(frame, 40, 200, 100, 100);
+    at(image, 40, 200, 100, 100);
+    at(frame.querySelector(".media-zoom-toolbar")!, 40, 150, 190, 48);
+    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    // Zoomed, the toolbar shows on touch.
+    control(frame, "Zoom in").click();
+    expect(frame.style.getPropertyValue("--media-zoom-toolbar-shift")).toBe("");
+    // The page scrolls the media sideways to the right edge (as it would a
+    // sticky header over the toolbar): placed again, once a frame.
+    at(frame, 300, 200, 100, 100);
+    document.dispatchEvent(new window.Event("scroll"));
+    document.dispatchEvent(new window.Event("scroll"));
+    expect(frame.style.getPropertyValue("--media-zoom-toolbar-shift")).toBe("");
+    nextFrame();
+    expect(frame.style.getPropertyValue("--media-zoom-toolbar-shift")).toBe("-90px");
+    // Back at fit, and neither hovered nor focused, it shows no more: the
+    // listener goes with the next scroll, and later scrolls place nothing.
+    control(frame, "Fit").click();
+    document.dispatchEvent(new window.Event("scroll"));
+    nextFrame();
+    at(frame, 40, 200, 100, 100);
+    document.dispatchEvent(new window.Event("scroll"));
+    nextFrame();
+    expect(frame.style.getPropertyValue("--media-zoom-toolbar-shift")).toBe("-90px");
   });
 
   test("a compact toolbar wider than the room right of its media moves left to stay in view, and stays put where it fits", () => {

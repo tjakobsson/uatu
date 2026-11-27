@@ -319,6 +319,10 @@ function createViewer(): ViewerInternals {
       event.preventDefault();
       const { tx, ty, scale } = internals.transform;
       apply(internals, { tx: tx + pan.dx, ty: ty + pan.dy, scale }, "now");
+    } else if (event.ctrlKey || event.metaKey || event.altKey) {
+      // The browser's own shortcuts (Ctrl/Cmd+0 resets its zoom). Shift
+      // stays: on many layouts it is what makes `+`.
+      return;
     } else if (event.key === "+" || event.key === "=") {
       event.preventDefault();
       announced(() => zoomByStep(internals, ZOOM_STEP))();
@@ -510,9 +514,7 @@ function openViewer(internals: ViewerInternals, descriptor: ViewerDescriptor, op
       const natural = naturalSize(image);
       internals.natural = natural;
       internals.base = natural ?? descriptor.fallbackSize ?? DEFAULT_SIZE;
-      requestAnimationFrame(() => {
-        if (generation === internals.contentGeneration) fitToViewport(internals);
-      });
+      fitOnNextFrame(internals, generation);
     };
     image.addEventListener("load", settle, { once: true });
     image.addEventListener("error", settle, { once: true });
@@ -528,18 +530,21 @@ function openViewer(internals: ViewerInternals, descriptor: ViewerDescriptor, op
   }
   internals.visible.attach();
 
-  if (internals.base) {
-    // Fit on the next frame, once the dialog has its full-size layout box.
-    requestAnimationFrame(() => {
-      if (generation === internals.contentGeneration) fitToViewport(internals);
-    });
-  }
+  if (internals.base) fitOnNextFrame(internals, generation);
   // The close button is a sensible initial keyboard target. Its focus ring is
   // for the keyboard: opened by a click or a tap, it shows none until a key
   // is pressed in the viewer (some browsers count programmatic focus after a
   // tap as keyboard focus).
   internals.dialog.toggleAttribute("data-pointer-opened", !keyboard);
   internals.buttons.close.focus({ focusVisible: keyboard } as FocusOptions);
+}
+
+// Fit on the next frame, once the dialog has its full-size layout box, unless
+// the content of `generation` has been replaced by then.
+function fitOnNextFrame(internals: ViewerInternals, generation: number): void {
+  requestAnimationFrame(() => {
+    if (generation === internals.contentGeneration) fitToViewport(internals);
+  });
 }
 
 // Whether the viewer is opened from the keyboard: the element that had focus
@@ -771,6 +776,18 @@ function viewportSize(internals: ViewerInternals): Size {
   return { width: rect.width, height: rect.height };
 }
 
+// The viewport and the bands fit keeps clear of, as laid out now: read once
+// per update and shared by everything the update derives from the fit.
+type Geometry = { viewport: Size; bands: Bands };
+
+function measure(internals: ViewerInternals): Geometry {
+  return { viewport: viewportSize(internals), bands: fitBands(internals) };
+}
+
+function fitScale(internals: ViewerInternals, geometry: Geometry): number {
+  return internals.base ? fitTransform(internals.base, geometry.viewport, geometry.bands).scale : 1;
+}
+
 function toViewport(internals: ViewerInternals, point: { clientX: number; clientY: number } | { x: number; y: number }) {
   const rect = internals.viewport.getBoundingClientRect();
   const x = "clientX" in point ? point.clientX : point.x;
@@ -798,28 +815,35 @@ function apply(internals: ViewerInternals, next: ZoomTransform, mode: CommitMode
   if (!internals.base) {
     return;
   }
-  const bounded = boundKeepVisible(next, internals.base, viewportSize(internals));
+  const geometry = measure(internals);
+  const bounded = boundKeepVisible(next, internals.base, geometry.viewport);
+  // Only a move away from it ends the fit: a step that cannot change the
+  // scale (zoom out at the minimum) leaves fitted media to fit a new size.
+  if (!sameTransform(bounded, internals.transform)) internals.fitted = false;
   internals.transform = bounded;
-  internals.fitted = false;
-  updatePixelation(internals);
-  syncLevel(internals);
+  updatePixelation(internals, geometry);
+  syncLevel(internals, geometry);
   internals.rest.show(bounded, mode);
 }
 
+function sameTransform(a: ZoomTransform, b: ZoomTransform): boolean {
+  return Math.abs(a.tx - b.tx) < 1e-6 && Math.abs(a.ty - b.ty) < 1e-6 && Math.abs(a.scale - b.scale) < 1e-9;
+}
+
 // The zoom relative to fit (see announce.ts).
-function levelOverFit(internals: ViewerInternals): number {
+function levelOverFit(internals: ViewerInternals, geometry = measure(internals)): number {
   if (!internals.base) return 1;
-  return internals.transform.scale / fitTransform(internals.base, viewportSize(internals), fitBands(internals)).scale;
+  return internals.transform.scale / fitScale(internals, geometry);
 }
 
 // The level shown, and zoom in and out marked unavailable at the limits. They
 // stay focusable (`aria-disabled`, not `disabled`): a control that loses focus
 // as it is pressed would drop the keyboard out of the dialog.
-function syncLevel(internals: ViewerInternals): void {
+function syncLevel(internals: ViewerInternals, geometry: Geometry): void {
   // Runs on every gesture frame: only what changed is written.
-  const text = zoomLevelLabel(levelOverFit(internals));
+  const text = zoomLevelLabel(levelOverFit(internals, geometry));
   if (internals.level.textContent !== text) internals.level.textContent = text;
-  const { min, max } = scaleLimits(internals);
+  const { min, max } = scaleLimits(internals, geometry);
   const { scale } = internals.transform;
   setUnavailable(internals.buttons.zoomIn, scale >= max * (1 - 1e-6));
   setUnavailable(internals.buttons.zoomOut, scale <= min * (1 + 1e-6));
@@ -851,23 +875,23 @@ function fitBands(internals: ViewerInternals): Bands {
 
 // See `rasterEnlarged`. Only once zoomed in past fit: at fit (including a
 // small image the fit enlarges) and below it the browser smooths.
-function updatePixelation(internals: ViewerInternals): void {
+function updatePixelation(internals: ViewerInternals, geometry: Geometry): void {
   const { natural, base } = internals;
   const scale = internals.transform.scale;
   const enlarged =
     internals.kind === "raster" &&
     natural !== null &&
     base !== null &&
-    scale > fitTransform(base, viewportSize(internals), fitBands(internals)).scale * (1 + 1e-6) &&
+    scale > fitScale(internals, geometry) * (1 + 1e-6) &&
     rasterEnlarged(natural.width, base.width * scale, devicePixelScale(window));
   internals.stage.classList.toggle("is-pixelated", enlarged);
 }
 
 // The zoom range for the media on show (see `viewerScaleLimits`).
-function scaleLimits(internals: ViewerInternals): ScaleLimits {
+function scaleLimits(internals: ViewerInternals, geometry = measure(internals)): ScaleLimits {
   // Unknown content gets the plain range: an empty size fits at 1.
   const actual = actualPixels(internals);
-  return viewerScaleLimits(internals.base ?? { width: 0, height: 0 }, viewportSize(internals), actual === null ? [] : [actual], fitBands(internals));
+  return viewerScaleLimits(internals.base ?? { width: 0, height: 0 }, geometry.viewport, actual === null ? [] : [actual], geometry.bands);
 }
 
 // The scale "1:1 actual pixels" shows raster media at; null for other media.
@@ -889,7 +913,8 @@ function fitToViewport(internals: ViewerInternals): void {
   if (!internals.base) {
     return;
   }
-  apply(internals, fitTransform(internals.base, viewportSize(internals), fitBands(internals)), "now");
+  const { viewport, bands } = measure(internals);
+  apply(internals, fitTransform(internals.base, viewport, bands), "now");
   internals.fitted = true;
 }
 

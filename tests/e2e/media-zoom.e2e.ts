@@ -1108,6 +1108,28 @@ test.describe("inline zoom on desktop", () => {
     await expectControlsBeside(frame, ["Zoom in"]);
   });
 
+  test("narrow media's toolbar moves below it when a scroll takes the space above under the header", async ({ page }) => {
+    await openTreeFile(page, "long-square.md");
+    const frame = page.locator('#preview .media-zoom-frame:has(> .media-zoom-clip > img[alt="square"])');
+    await expectLaidOut(frame);
+    // Keyboard focus shows the toolbar, above the image while there is room.
+    await frame.locator(".media-zoom-activator").focus();
+    await page.keyboard.press("Shift");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Shift+Tab");
+    const toolbar = frame.locator(".media-zoom-toolbar");
+    await expect(toolbar).toBeVisible();
+    expect((await toolbar.boundingBox())!.y).toBeLessThan((await frame.boundingBox())!.y);
+    // The page scrolls the image up to just below the sticky header.
+    await frame.evaluate(element => {
+      const shell = document.querySelector(".preview-shell")!;
+      const header = document.querySelector(".preview-header")!.getBoundingClientRect();
+      shell.scrollTop += element.getBoundingClientRect().top - header.bottom - 4;
+    });
+    await expect.poll(async () => (await toolbar.boundingBox())!.y >= (await frame.boundingBox())!.y + (await frame.boundingBox())!.height - 0.5).toBe(true);
+    await expectControlsBeside(frame, ["Zoom in"]);
+  });
+
   // Hover applies before any pointer event reaches the page, so media found
   // small only on hover would flash its toolbar (and could take a click on it)
   // for the length of the toolbar's hide transition.
