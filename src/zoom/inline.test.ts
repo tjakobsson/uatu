@@ -154,18 +154,6 @@ describe("inline frame structure", () => {
     expect(frame.querySelector(".media-zoom-toolbar")!.getAttribute("aria-label")).toBe("Zoom controls");
   });
 
-  test("a description its author gave the media is kept, and says that it opens the viewer after it", () => {
-    const { document } = dom('<p><img id="i" alt="Chart" aria-description="Quarterly sales" src="a.png"></p>');
-    const image = document.getElementById("i") as HTMLImageElement;
-    createInlineFrame(image, image);
-    expect(image.getAttribute("aria-description")).toBe("Quarterly sales. Opens in the fullscreen viewer");
-    // A description the author linked takes precedence, and stays the only one.
-    const linked = dom('<p><img id="i" alt="Chart" aria-describedby="note" src="a.png"></p>');
-    const described = linked.document.getElementById("i") as HTMLImageElement;
-    createInlineFrame(described, described);
-    expect(described.hasAttribute("aria-description")).toBe(false);
-  });
-
   test("a linked image keeps the link as its activator and the toolbar outside it", () => {
     const { document } = dom('<p><a id="l" href="other.md"><img id="i" alt="Logo" src="a.png"></a></p>');
     const link = document.getElementById("l") as HTMLAnchorElement;
@@ -507,6 +495,26 @@ describe("inline controller", () => {
     expect(frame.classList.contains("is-zoomed")).toBe(false);
   });
 
+  test("a finger left after pinching back to fit is the page's again, so it scrolls", () => {
+    const { window, image, frame } = setup();
+    const touch = (identifier: number, clientX: number) => ({ identifier, clientX, clientY: 150, target: image });
+    const send = (type: string, touches: object[], changed: object[]) => {
+      const e = event(window, type, { touches, changedTouches: changed, timeStamp: 0 });
+      image.dispatchEvent(e);
+      return e;
+    };
+    send("touchstart", [touch(1, 150), touch(2, 250)], [touch(1, 150), touch(2, 250)]);
+    send("touchmove", [touch(1, 100), touch(2, 300)], [touch(1, 100), touch(2, 300)]);
+    expect(frame.classList.contains("is-zoomed")).toBe(true);
+    // Back together: at fit again, then one finger lifts.
+    send("touchmove", [touch(1, 160), touch(2, 240)], [touch(1, 160), touch(2, 240)]);
+    expect(frame.classList.contains("is-zoomed")).toBe(false);
+    send("touchend", [touch(1, 160)], [touch(2, 240)]);
+    // The finger that stays moves: nothing holds it back from scrolling.
+    expect(send("touchmove", [touch(1, 160)], [{ ...touch(1, 160), clientY: 100 }]).defaultPrevented).toBe(false);
+    expect(frame.classList.contains("is-zoomed")).toBe(false);
+  });
+
   test("media a touch zoomed is marked so, whatever the primary pointer, until it is back at fit", () => {
     const { window, image, frame } = setup();
     control(frame, "Zoom in").click();
@@ -688,6 +696,16 @@ describe("inline zoom by keyboard and its level", () => {
     control(frame, "Fit").click();
     expect(unavailable("Zoom out")).toBe(true);
     expect(unavailable("Zoom in")).toBe(false);
+  });
+
+  test("the polite status region is in the page, empty, before the first level is announced", () => {
+    const { document, frame, status } = setup();
+    // Some screen readers miss a change to a region inserted with it.
+    expect(document.querySelector("body > .media-zoom-status")).not.toBeNull();
+    expect(status()).toBe("");
+    control(frame, "Zoom in").click();
+    expect(status()).toBe("Zoom 125%");
+    expect(document.querySelectorAll("body > .media-zoom-status")).toHaveLength(1);
   });
 
   test("a level its controls set is announced politely, relative to fit; a pinch announces nothing", () => {

@@ -273,9 +273,38 @@ E2E fixtures go through `/__e2e/reset` extras, as in
 - [x] 9.6 A touch zoom's marker survives a width change and a re-render.
   Verified with `inline.test.ts`.
 - [x] 9.7 The spec states the responsive-image identity rule, and
-  `docs/CHAT.md` the fit-bands exception. The viewer measures its geometry
-  once per update, its next-frame fit has one helper, and `panOverflow`
-  reports only the vertical overflow.
+  `docs/CHAT.md` the fit-bands exception. The viewer reads its geometry
+  once per step (a control, a key, a wheel notch, a fit; a gesture frame
+  reads it for its limits and again as it moves), its next-frame fit has one
+  helper, and `panOverflow` reports only the vertical overflow.
+
+## 10. Third review fixes
+
+- [x] 10.1 One owner for preview media state: the body the last mount
+  attached, while its session is presented (`presents` in
+  `src/preview/media-zoom.ts`), checked by zoom, the viewer, image loads and
+  diagram renders. Verified with `src/preview/media-zoom.test.ts`, including
+  a same-file edit whose old revision renders late.
+- [x] 10.2 An image's `aria-describedby`, which sanitizing keeps, moves to
+  the link or `<picture>` that takes focus and replaces the viewer
+  description; sanitizing strips `aria-description`, so none is appended.
+  Verified through the Markdown renderer in `src/preview/media-zoom.test.ts`.
+- [x] 10.3 A `<picture>` showing its SVG fallback's placeholder hands the
+  viewer the fallback's real source, on open and when the picked source
+  changes to it. Verified with `src/preview/media-zoom.test.ts`.
+- [x] 10.4 Mouse double-clicks pair in the same window as double-taps; the
+  native `dblclick` no longer fits. Verified with `gestures.test.ts` and
+  `viewer.test.ts`.
+- [x] 10.5 The inline status region is mounted empty with the first
+  controller; a finger left after a pinch back to fit is released to scroll.
+  Verified with `inline.test.ts`.
+- [x] 10.6 The preview is inert while it closes the viewer for another
+  file, so the opener never receives focus. Verified with the Follow test in
+  `media-zoom.e2e.ts`, which counts focus events.
+- [x] 10.7 The spec requires `cursor: zoom-in` at fit again (verified in
+  `media-zoom.e2e.ts`); the proposal names the viewer-only thumbnails and
+  the mixed-content link; both surfaces pan through `panBy`; the unit
+  tests share `tests/dialog-fake.ts`.
 
 ## Workflow follow-up
 

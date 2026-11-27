@@ -47,7 +47,7 @@ import {
   occurrenceIdentities,
 } from "../zoom/media";
 import { openMediaViewer, type MediaViewerSession, type ViewerDescriptor } from "../zoom/viewer";
-import { previewImageSource } from "./svg-images";
+import { previewImageSource, showsPreviewPlaceholder } from "./svg-images";
 
 const carry = createZoomCarry();
 // The viewer, while it shows preview media; its identity becomes null once
@@ -66,14 +66,22 @@ const imageIdentities = new WeakMap<HTMLImageElement, string>();
 // loading) an image's controller is at fit only because the carried zoom has
 // not been applied, so it must not overwrite what is saved for it.
 const settledImages = new WeakSet<HTMLImageElement>();
-// Whether the media on screen belongs to the session being presented. It
-// stops belonging when that session ends, while the body stays on screen
-// until the next presentation replaces it (another file selected, still
-// loading); its media then opens no viewer on content no longer selected.
-// A mount makes it current again, as does adopting a body kept in place.
-let shownIsCurrent = false;
-// Media no longer current neither zooms nor opens the viewer.
-const shownMediaIsCurrent = () => shownIsCurrent;
+// The body the preview presents: what its last mount attached, while that
+// mount's session is the one presented. It is the one owner of media state:
+// zoom, a carried zoom, the viewer and late callbacks act only on media
+// inside it (`presents`). A re-render replaces it, so the media of an earlier
+// revision, and a late image load or diagram render in it, fall outside; it
+// is null once its session ends while the body stays on screen until the next
+// mount replaces it (another file selected, still loading), whose media then
+// neither zooms nor opens the viewer. Until a re-render arrives (a same-file
+// edit's fetch still pending) the body on screen is the one presented, since
+// it is what the reader sees. Adopting a body kept in place presents it again.
+let presentedBody: ParentNode | null = null;
+let mountedBody: ParentNode | null = null;
+
+function presents(node: Node): boolean {
+  return presentedBody !== null && presentedBody.contains(node);
+}
 
 export function previewZoomSession(documentId: string, viewMode: string, layout: string): string {
   return JSON.stringify([documentId, viewMode, layout]);
@@ -100,7 +108,8 @@ export function discardPreviewZoom(): void {
 export function releasePreviewZoom(): void {
   carry.clear();
   closePreviewViewer();
-  shownIsCurrent = false;
+  presentedBody = null;
+  mountedBody = null;
   const root = previewRoot();
   if (root) disposeShownZoom(root);
 }
@@ -109,7 +118,7 @@ export function releasePreviewZoom(): void {
 // image file selected again before another file replaced it): its media is
 // the current presentation's again.
 export function adoptPreviewMedia(): void {
-  shownIsCurrent = true;
+  presentedBody = mountedBody;
 }
 
 // Every controller on screen goes back to fit, including an image's that has
@@ -117,7 +126,7 @@ export function adoptPreviewMedia(): void {
 // saving never overwrites what is carried for them.
 function dropShownZoom(): void {
   closePreviewViewer();
-  shownIsCurrent = false;
+  presentedBody = null;
   const root = previewRoot();
   if (!root) return;
   for (const zoom of shownControllers(root)) zoom.fit();
@@ -158,7 +167,8 @@ function shownControllers(root: HTMLElement): Set<InlineZoom> {
 // after `preparePreviewHtml` and `observePreviewSvgImages`. Styles are read for
 // every image before any is wrapped, so the batch costs one style pass.
 export function attachPreviewMediaZoom(container: ParentNode): void {
-  shownIsCurrent = true;
+  presentedBody = container;
+  mountedBody = container;
   const candidates: ImageCandidate[] = [];
   for (const image of Array.from(container.querySelectorAll<HTMLImageElement>("img"))) {
     const activator = activatorFor(image);
@@ -267,7 +277,7 @@ function previewMedia(root: HTMLElement): [string, InlineZoom | null][] {
 // current copy (re-renders update it through `replace`), then to expand when
 // that opened the viewer.
 function openPreviewViewer(descriptor: ViewerDescriptor, identity: string, opener: HTMLElement): void {
-  if (!shownIsCurrent) return;
+  if (!presents(opener)) return;
   const focus = viewerFocusReturn(opener);
   const session = openMediaViewer(descriptor, {
     returnFocusTo: focus.returnFocusTo,
@@ -285,15 +295,22 @@ function openPreviewViewer(descriptor: ViewerDescriptor, identity: string, opene
 // or by Follow; the body replaced), not the reader dismissing the viewer: no
 // focus goes back to the media, which is no longer presented, and a file
 // event never moves focus (follow-mode). The browser's own close of a modal
-// dialog still returns focus to what had it as the viewer opened; when that
-// is in the preview, it is let go.
+// dialog returns focus to what had it as the viewer opened, before anything
+// here could intervene; the preview is inert while the dialog closes, so
+// nothing in it can take that focus, or hear a focus event: focus is left on
+// the page. Focus that was outside the preview (a terminal) goes back there.
 function closePreviewViewer(): void {
   const session = viewer?.session;
   viewer = null;
   if (!session?.isOpen()) return;
-  session.close();
-  const focused = document.activeElement;
-  if (focused instanceof HTMLElement && previewRoot()?.contains(focused)) focused.blur();
+  const root = previewRoot();
+  const made = root !== null && !root.hasAttribute("inert");
+  if (made) root.setAttribute("inert", "");
+  try {
+    session.close();
+  } finally {
+    if (made) root.removeAttribute("inert");
+  }
 }
 
 // The image's link when the image is all it holds, else the image itself;
@@ -317,9 +334,11 @@ function pictureOf(image: HTMLImageElement): HTMLElement | null {
 
 // The source an image shows: in a <picture>, the <source> the browser picked
 // once it differs from the image's own `src`; otherwise, and until then, the
-// image's real source (never the off-screen SVG placeholder).
+// image's real source. Never the off-screen SVG placeholder: a picture
+// showing it shows its fallback, whose real source the viewer loads itself,
+// even while the inline copy, just in view, is still loading it.
 function shownSource(image: HTMLImageElement): string {
-  if (pictureOf(image) && image.currentSrc && image.currentSrc !== image.src) return image.currentSrc;
+  if (pictureOf(image) && image.currentSrc && image.currentSrc !== image.src && !showsPreviewPlaceholder(image)) return image.currentSrc;
   return previewImageSource(image);
 }
 
@@ -342,7 +361,7 @@ function attachImage({ image, activator, verticalAlign, float }: ImageCandidate)
       return imageKind(shownSource(image), image.baseURI);
     },
     open: opener => openPreviewViewer(imageDescriptor(image, frame), identity(), opener),
-    active: shownMediaIsCurrent,
+    active: () => presents(frame),
   });
 
   // Each load of the real source (not the off-screen SVG placeholder) is a new
@@ -354,14 +373,15 @@ function attachImage({ image, activator, verticalAlign, float }: ImageCandidate)
     if (!image.isConnected || image.naturalWidth === 0) return;
     // The browser picked the fallback, and that holds the placeholder. A
     // <source> it picked is real even while the fallback holds one.
-    if (image.currentSrc === image.src && image.getAttribute("src") !== previewImageSource(image)) return;
-    settledImages.add(image);
-    // A load that lands after another file was selected, while this body
-    // still waits to be replaced, is that file's no more: it takes no zoom
-    // and moves no viewer (the carry is the next session's).
-    if (!shownIsCurrent) return;
-    if (!carry.restore(identity(), zoom)) zoom.refit();
-    // A responsive image's source is known now (see syncPreviewViewer).
+    const placeholder = showsPreviewPlaceholder(image);
+    if (!placeholder) settledImages.add(image);
+    // A load in a body no longer presented (an earlier revision's, another
+    // file's while it loads) takes no zoom and moves no viewer.
+    if (!presents(image)) return;
+    if (!placeholder && !carry.restore(identity(), zoom)) zoom.refit();
+    // A responsive image's source is known now (see syncPreviewViewer), also
+    // when it is a fallback still on its placeholder: the viewer loads the
+    // fallback's real source itself.
     if (pictureOf(image) && viewer?.identity === identity()) syncPreviewViewer();
   };
   image.addEventListener("load", loaded);
@@ -387,15 +407,15 @@ function attachDiagram(node: HTMLElement): void {
   const trigger = frame && activatorOf(frame);
   const svg = trigger?.querySelector<SVGElement>(":scope > svg");
   const root = previewRoot();
-  // A diagram that renders after another file was selected, while this body
-  // still waits to be replaced, is that file's no more: it gets no
-  // controller and touches no carried or viewer state, so it opens nothing.
-  if (!shownIsCurrent || !frame || !trigger?.matches("button.mermaid-trigger") || !svg || !root?.contains(node)) return;
+  // A diagram rendered in a body no longer presented (an earlier revision's,
+  // another file's while it loads) gets no controller and touches no carried
+  // or viewer state, so it opens nothing.
+  if (!presents(node) || !frame || !trigger?.matches("button.mermaid-trigger") || !svg || !root) return;
   const identity = mermaidIdentity(node, root);
   const zoom = attachInlineZoom(frame, {
     kind: "mermaid",
     open: opener => openPreviewViewer({ kind: "mermaid", svg }, mermaidIdentity(node, root), opener),
-    active: shownMediaIsCurrent,
+    active: () => presents(frame),
   });
   // The same node rendered again (a theme change) keeps the zoom its last
   // frame had, and lets that frame go; a new node takes what the re-render

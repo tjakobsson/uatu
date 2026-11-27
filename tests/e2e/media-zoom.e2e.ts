@@ -1052,6 +1052,20 @@ test.describe("inline zoom on desktop", () => {
     expectClose(await readInlineTransform(frame), { tx: zoomed.tx * ratio, ty: zoomed.ty * ratio, scale: zoomed.scale });
   });
 
+  test("media at fit shows the zoom-in cursor, and zoomed media does not", async ({ page }) => {
+    await openTreeFile(page, "media.md");
+    await revealDiagram(page);
+    for (const selector of ['#preview .media-zoom-frame:has(> .media-zoom-clip > img[alt="photo"])', "#preview .mermaid > .media-zoom-frame"]) {
+      const frame = page.locator(selector);
+      await expectLaidOut(frame);
+      const cursor = () => frame.locator(".media-zoom-activator").evaluate(element => getComputedStyle(element).cursor);
+      expect(await cursor()).toBe("zoom-in");
+      await zoomInline(frame, "Zoom in");
+      expect(await cursor()).not.toBe("zoom-in");
+      await zoomInline(frame, "Fit");
+    }
+  });
+
   // A touchscreen laptop: the primary pointer hovers, but a finger pinches.
   test("a pinch on a device whose primary pointer hovers shows fit and expand without a hover", async ({ page }) => {
     await openTreeFile(page, "media.md");
@@ -2162,6 +2176,11 @@ test.describe("zoom across edits and navigation", () => {
     await frame.locator(".media-zoom-activator").focus();
     await page.keyboard.press("Enter");
     await expectViewerOpen(page);
+    // Counts every focus the photo gets from here on.
+    await frame.evaluate(element => {
+      (window as any).__photoFocus = 0;
+      element.addEventListener("focusin", () => ((window as any).__photoFocus += 1));
+    });
 
     // target.md's document response is held until the end of the test.
     let release!: () => void;
@@ -2178,8 +2197,9 @@ test.describe("zoom across edits and navigation", () => {
     await expectViewerClosed(page);
     await expect(page.locator("#preview-path")).toHaveText("photo.png");
     // A file event moves no focus: none goes back to the photo, which is no
-    // longer the selection.
+    // longer the selection, not even for an instant as the dialog closes.
     expect(await page.evaluate(() => document.querySelector("#preview")!.contains(document.activeElement))).toBe(false);
+    expect(await page.evaluate(() => (window as any).__photoFocus)).toBe(0);
     // The photo stays on screen while target.md loads, but it is no longer
     // the selection: it opens no viewer.
     await frame.click();

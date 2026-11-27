@@ -10,6 +10,8 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { parseHTML } from "linkedom";
 
+import { installDialogFake, type DialogFake } from "../../tests/dialog-fake";
+import { renderMarkdownToHtml } from "../render/markdown";
 import { __drainMermaidQueueForTests, __resetMermaidStateForTests, renderMermaidDiagrams } from "../render/preview";
 import { inlineZoomOf } from "../zoom/inline";
 import {
@@ -30,27 +32,10 @@ const { window, document } = parseHTML(`<html><head><base href="${BASE}"></head>
 const saved = GLOBALS.map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
 const preview = document.getElementById("preview") as unknown as HTMLElement;
 let frames: (() => void)[] = [];
-let undoDialog = () => {};
+let dialog: DialogFake | null = null;
+const elementProto = window.Element.prototype;
+const savedRect = Object.getOwnPropertyDescriptor(elementProto, "getBoundingClientRect");
 let session = 0;
-
-// linkedom has no <dialog> behaviour; the viewer needs showModal, close and open.
-function polyfillDialog(): () => void {
-  const proto = Object.getPrototypeOf(document.createElement("dialog"));
-  const kept = (["open", "showModal", "close"] as const).map(key => [key, Object.getOwnPropertyDescriptor(proto, key)] as const);
-  Object.defineProperty(proto, "open", { configurable: true, get(this: Element) { return this.hasAttribute("open"); } });
-  proto.showModal = function (this: Element) { this.setAttribute("open", ""); };
-  proto.close = function (this: Element) {
-    if (!this.hasAttribute("open")) return;
-    this.removeAttribute("open");
-    this.dispatchEvent(new window.Event("close"));
-  };
-  return () => {
-    for (const [key, descriptor] of kept) {
-      if (descriptor) Object.defineProperty(proto, key, descriptor);
-      else Reflect.deleteProperty(proto, key);
-    }
-  };
-}
 
 beforeAll(() => {
   const values: Record<(typeof GLOBALS)[number], unknown> = {
@@ -65,12 +50,24 @@ beforeAll(() => {
     mermaid: undefined,
   };
   for (const key of GLOBALS) Object.defineProperty(globalThis, key, { configurable: true, writable: true, value: values[key] });
-  undoDialog = polyfillDialog();
+  dialog = installDialogFake(window);
+  // Media lays out at 400×300 from the moment it is framed, so a copy a
+  // diagram render frames knows its box when its carried zoom is applied.
+  Object.defineProperty(elementProto, "getBoundingClientRect", {
+    configurable: true,
+    value(this: Element) {
+      const framed = this.classList.contains("media-zoom-frame") || this.classList.contains("media-zoom-stage");
+      const [width, height] = framed ? [400, 300] : [0, 0];
+      return { left: 0, top: 0, x: 0, y: 0, right: width, bottom: height, width, height };
+    },
+  });
   initPreviewMediaZoom();
 });
 
 afterAll(() => {
-  undoDialog();
+  dialog?.uninstall();
+  if (savedRect) Object.defineProperty(elementProto, "getBoundingClientRect", savedRect);
+  else Reflect.deleteProperty(elementProto, "getBoundingClientRect");
   for (const [key, descriptor] of saved) {
     if (descriptor) Object.defineProperty(globalThis, key, descriptor);
     else Reflect.deleteProperty(globalThis, key);
@@ -229,6 +226,98 @@ describe("matching media across a re-render", () => {
   });
 });
 
+// Through the real pipeline: Markdown rendered and sanitized, then framed.
+describe("what a framed image's control says", () => {
+  const activatorOf = (alt: string) => frameOf(alt).querySelector<HTMLElement>(".media-zoom-activator")!;
+
+  test("an image says that it opens the viewer; the sanitizer leaves no description of the author's to keep", () => {
+    mount(newSession(), renderMarkdownToHtml('![chart](./a.png)\n\n<img src="./b.png" alt="described" aria-description="Quarterly sales">').html);
+    expect(activatorOf("chart").getAttribute("aria-description")).toBe("Opens in the fullscreen viewer");
+    expect(activatorOf("described").getAttribute("aria-description")).toBe("Opens in the fullscreen viewer");
+  });
+
+  test("a description the author linked to the image stays its description, on the link or picture that takes focus", () => {
+    mount(newSession(), renderMarkdownToHtml([
+      '<a href="./t.md"><img src="./a.png" alt="linked" aria-describedby="note"></a>',
+      '<picture><source srcset="./w.png"><img src="./a.png" alt="responsive" aria-describedby="note"></picture>',
+      '<img src="./a.png" alt="plain" aria-describedby="note">',
+      '<p id="note">Quarterly sales</p>',
+    ].join("\n\n")).html);
+    for (const alt of ["linked", "responsive", "plain"]) {
+      const control = activatorOf(alt);
+      expect(control.getAttribute("aria-describedby")).toBe("user-content-note");
+      expect(control.hasAttribute("aria-description")).toBe(false);
+    }
+    expect(activatorOf("linked").tagName).toBe("A");
+    expect(activatorOf("responsive").tagName).toBe("PICTURE");
+  });
+});
+
+// Record every <img> created while `run` runs (the viewer's own copies).
+function recordingImages<T>(run: (created: HTMLImageElement[]) => T): T {
+  const created: HTMLImageElement[] = [];
+  const createElement = document.createElement.bind(document);
+  (document as any).createElement = (tag: string, ...rest: unknown[]) => {
+    const element = (createElement as any)(tag, ...rest);
+    if (tag === "img") created.push(element);
+    return element;
+  };
+  try {
+    return run(created);
+  } finally {
+    (document as any).createElement = createElement;
+  }
+}
+
+function finishViewerLoad(image: HTMLImageElement): void {
+  Object.defineProperty(image, "naturalWidth", { configurable: true, value: 800 });
+  Object.defineProperty(image, "naturalHeight", { configurable: true, value: 400 });
+  image.dispatchEvent(new window.Event("load"));
+}
+
+// A <picture> whose fallback is an SVG the visibility loader suspends.
+const SVG_FALLBACK = `<p><picture><source srcset="./photo.png" media="(max-width: 1000px)"><img src="./wide.svg" alt="fallback"></picture></p>`;
+
+describe("a responsive image with an SVG fallback", () => {
+  test("scrolled into view while its real SVG loads, it opens the viewer on that SVG, never the placeholder", () => {
+    (globalThis as any).IntersectionObserver = class {};
+    mount(newSession(), SVG_FALLBACK);
+    layOutAll();
+    const image = frameOf("fallback").querySelector("img")!;
+    const placeholder = image.getAttribute("src")!;
+    expect(placeholder).toStartWith("data:");
+    // The browser picked the fallback, on its placeholder.
+    load("fallback", placeholder);
+    // In view, the loader swaps the real source in; it is still loading.
+    image.setAttribute("src", previewImageSource(image));
+    Object.defineProperty(image, "src", { configurable: true, value: `${BASE}wide.svg` });
+    pressEnter("fallback");
+    expect(viewerOpen()).toBe(true);
+    expect(document.querySelector(".media-viewer-stage img")!.getAttribute("src")).toBe(`${BASE}wide.svg`);
+    expect(viewerLabels()).not.toContain("1:1 actual pixels");
+  });
+
+  test("an open viewer follows it from the raster candidate to its suspended SVG fallback", () => {
+    (globalThis as any).IntersectionObserver = class {};
+    recordingImages(created => {
+      mount(newSession(), SVG_FALLBACK);
+      layOutAll();
+      // Narrow: the browser picks the raster <source>.
+      load("fallback", `${BASE}photo.png`);
+      pressEnter("fallback");
+      expect(viewerLabels()).toContain("1:1 actual pixels");
+      // Wider: it picks the fallback, which, off-screen, holds its placeholder.
+      const image = frameOf("fallback").querySelector("img")!;
+      load("fallback", image.getAttribute("src")!);
+      const real = created.find(candidate => candidate.getAttribute("src") === `${BASE}wide.svg`);
+      expect(real).toBeDefined();
+      finishViewerLoad(real!);
+      expect(document.querySelector(".media-viewer-stage img")).toBe(real!);
+      expect(viewerLabels()).not.toContain("1:1 actual pixels");
+    });
+  });
+});
+
 describe("an open viewer across a re-render", () => {
   test("follows its image to the new copy, and when the image goes stays open, without Open link", () => {
     const created: HTMLImageElement[] = [];
@@ -287,6 +376,47 @@ describe("selecting another file", () => {
     expect(viewerOpen()).toBe(false);
     expect(scaleOf(frameOf("loaded"))).toBe(1);
     expect(scaleOf(frameOf("loading"))).toBe(1);
+  });
+
+  test("a same file's edit: while its fetch is pending the body on screen is presented, and once replaced, its late render takes nothing", async () => {
+    (globalThis as any).requestAnimationFrame = (callback: () => void) => setTimeout(callback, 0);
+    __resetMermaidStateForTests();
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => (release = resolve));
+    let runs = 0;
+    (globalThis as any).mermaid = {
+      initialize() {},
+      async run({ nodes }: { nodes: HTMLElement[] }) {
+        runs += 1;
+        // The first revision's second diagram renders late.
+        if (runs === 2) await gate;
+        for (const node of nodes) node.innerHTML = '<svg viewBox="0 0 400 200"><text>Diagram</text></svg>';
+      },
+    };
+    const key = newSession();
+    const body = '<div class="mermaid">graph TD; A-->B;</div><div class="mermaid">graph TD; C-->D;</div>';
+    mount(key, body);
+    const first = preview.querySelectorAll<HTMLElement>(".mermaid");
+    await renderMermaidDiagrams(preview);
+    while (!first[0]!.querySelector(".media-zoom-frame")) await new Promise(resolve => setTimeout(resolve, 0));
+    layOutAll();
+    first[0]!.querySelector<HTMLElement>('[data-zoom-action="zoom-in"]')!.click();
+    // The file changes on disk: its fetch is pending, and the body on screen,
+    // still the first revision, is what the preview presents.
+    const late = first[1]!;
+    // The edit's response arrives: the second revision replaces the body
+    // before the first revision's late diagram has rendered.
+    mount(key, body);
+    release();
+    while (!late.querySelector(".media-zoom-frame")) await new Promise(resolve => setTimeout(resolve, 0));
+    // Rendered into a body no longer on screen, it gets no controller ...
+    expect(inlineZoomOf(late.querySelector<HTMLElement>(".media-zoom-frame")!)).toBeNull();
+    // ... and leaves the zoom carried for the new revision's diagrams alone.
+    await renderMermaidDiagrams(preview);
+    await __drainMermaidQueueForTests();
+    layOutAll();
+    const next = preview.querySelector<HTMLElement>(".mermaid > .media-zoom-frame")!;
+    expect(scaleOf(next)).toBeCloseTo(1.25, 9);
   });
 
   test("a load or a diagram render that lands while the old body waits to be replaced takes nothing and opens nothing", async () => {

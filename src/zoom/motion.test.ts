@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { parseHTML } from "linkedom";
 
 import { GestureTracker, type GestureIntent, type GesturePoint } from "./gestures";
-import { gestureZoom, RestCommit, type GestureSurface, type Timers } from "./motion";
+import { gestureZoom, keyPan, panBy, RestCommit, type GestureSurface, type Timers } from "./motion";
 import { COMMIT_DELAY_MS, type ZoomTransform } from "./transform";
 
 const touch = (id: number, x: number, y: number, time = 0): GesturePoint => ({ id, x, y, time, type: "touch" });
@@ -117,6 +117,14 @@ describe("gestureZoom", () => {
     s.tracker.down(touch(2, 50, 50, 100));
     s.tracker.up(touch(2, 50, 50, 130));
     expect(s.taps.map(tap => tap.type)).toEqual(["tap", "double-tap"]);
+  });
+});
+
+describe("panBy", () => {
+  test("an arrow key's pan moves the media the other way, keeping the scale; each surface bounds it", () => {
+    const pan = keyPan({ key: "ArrowRight", shiftKey: false, altKey: false, ctrlKey: false, metaKey: false })!;
+    expect(panBy({ tx: 10, ty: 20, scale: 2 }, pan)).toEqual({ tx: 10 + pan.dx, ty: 20, scale: 2 });
+    expect(pan.dx).toBeLessThan(0);
   });
 });
 

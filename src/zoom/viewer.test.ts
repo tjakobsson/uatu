@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { parseHTML } from "linkedom";
 
+import { installDialogFake, type DialogFake } from "../../tests/dialog-fake";
 import { DOUBLE_TAP_MAX_GAP_MS } from "./gestures";
 import { FIT_MARGIN, KEY_PAN_STEP, KEY_PAN_STEP_LARGE, MAX_SCALE, PAN_KEEP_VISIBLE } from "./transform";
 
@@ -13,57 +14,17 @@ type Harness = {
 
 const GLOBALS = ["window", "document", "Event", "requestAnimationFrame", "cancelAnimationFrame", "devicePixelRatio", "visualViewport"];
 
-// Browsers queue a dialog's close event as a task; by default it fires at
-// once here, and `deferCloseEvents` holds it until `flushCloseEvents`.
-let queuedCloseEvents: (() => void)[] | null = null;
-function deferCloseEvents(): void {
-  queuedCloseEvents = [];
-}
-function flushCloseEvents(): void {
-  const queued = queuedCloseEvents ?? [];
-  queuedCloseEvents = null;
-  for (const fire of queued) fire();
-}
-
-// linkedom has no <dialog> behaviour; give it the two methods and the `open`
-// reflection the viewer relies on, and fire `close` the way browsers do.
-// linkedom's element classes are shared by every document in the process (a
-// dialog is a plain HTMLElement), so the patch is undone after each harness:
-// left in place, a getter-only `open` breaks `details.open = true` in any test
-// file that runs later in the same process. Returns the undo.
-function polyfillDialog(window: any): () => void {
-  const proto = Object.getPrototypeOf(window.document.createElement("dialog"));
-  const saved = ["open", "showModal", "close"].map(key => [key, Object.getOwnPropertyDescriptor(proto, key)] as const);
-  const undo = () => {
-    for (const [key, descriptor] of saved) {
-      if (descriptor) Object.defineProperty(proto, key, descriptor);
-      else Reflect.deleteProperty(proto, key);
-    }
-  };
-  Object.defineProperty(proto, "open", {
-    configurable: true,
-    get(this: Element) {
-      return this.hasAttribute("open");
-    },
-  });
-  proto.showModal = function (this: Element) {
-    this.setAttribute("open", "");
-  };
-  proto.close = function (this: Element) {
-    if (!this.hasAttribute("open")) return;
-    this.removeAttribute("open");
-    const fire = () => this.dispatchEvent(new window.Event("close"));
-    if (queuedCloseEvents) queuedCloseEvents.push(fire);
-    else fire();
-  };
-  return undo;
-}
+// The fake of the harness in use; its close events are held while deferred.
+let dialogFake: DialogFake | null = null;
+const deferCloseEvents = () => dialogFake?.deferCloseEvents();
+const flushCloseEvents = () => dialogFake?.flushCloseEvents();
 
 async function harness(): Promise<Harness> {
   const { window, document } = parseHTML(
     '<html><body><div id="preview"><a id="link" href="/docs/other.md"><img id="thumb" alt="Thumb" src="data:image/gif;base64,R0lGODlhAQABAAAAACw="></a></div></body></html>',
   );
-  const undoDialog = polyfillDialog(window);
+  dialogFake = installDialogFake(window);
+  const fake = dialogFake;
   const saved = GLOBALS.map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
   const values: Record<string, unknown> = {
     window,
@@ -86,7 +47,7 @@ async function harness(): Promise<Harness> {
     document: document as unknown as Document,
     viewer,
     restore() {
-      undoDialog();
+      fake.uninstall();
       for (const [key, value] of saved) {
         if (value) Object.defineProperty(globalThis, key, value);
         else Reflect.deleteProperty(globalThis, key);
@@ -709,14 +670,16 @@ describe("a viewer session across re-renders", () => {
       expect(state()).toEqual({ tx: 16, ty: 108, scale: 1.92 });
     });
 
-    test("a double-click on the backdrop fits the media and keeps the viewer open", () => {
+    test("a double-click on the backdrop fits the media and keeps the viewer open, in the window a double-tap has", () => {
       fitted();
       press("Zoom in");
+      // Two clicks within the window: no native dblclick is needed, so a
+      // system double-click interval longer than the window cannot close the
+      // viewer before the second click.
       for (const time of [0, 120]) {
         pointer("pointerdown", 1, 400, 30, time, "mouse");
         pointer("pointerup", 1, 400, 30, time + 16, "mouse");
       }
-      h.document.querySelector(".media-viewer-viewport")!.dispatchEvent(new h.window.Event("dblclick", { bubbles: true, cancelable: true }));
       settle();
       expect(dialogOpen()).toBe(true);
       expect(state()).toEqual({ tx: 16, ty: 108, scale: 1.92 });

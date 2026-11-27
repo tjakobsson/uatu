@@ -15,7 +15,8 @@ What exists today:
   keeps 48px of the stage visible (`clampTranslation`). A map of live
   pointers selects the gesture (one pans, two pinch, three or more are
   ignored), with tap timing for double-tap and native `dblclick` for the
-  mouse. The toolbar has zoom out, zoom in, fit and close, and the keys are
+  mouse (the shared viewer pairs mouse clicks by the same tap timing; see
+  decision 4). The toolbar has zoom out, zoom in, fit and close, and the keys are
   `+`/`=`, `-`/`_`, `0`/`f` and Escape. Focus returns to the trigger. Styles
   are in `src/styles.css` (about lines 3757–3890), including
   `touch-action: none`, `100dvh` sizing, safe-area insets and 44px
@@ -163,15 +164,20 @@ The toolbar group is named after its media ("Zoom controls for" and its alt
 text, or "diagram"), with names in attributes so Find gains no text. An
 image, `<picture>` or link activator keeps its alt or authored name and is
 described as opening the viewer (`aria-description`), since nothing else
-tells a screen-reader user that activating an image opens a viewer. A
-description the author gave (`aria-description`) is kept, with ours after
-it. Media with no name at all is named "Open image in fullscreen viewer",
-which says the same and so gets no description. Buttons (Mermaid's "Open
-diagram in fullscreen viewer", a chat visual's "Enlarge …") already name that
-action and get no description. An `aria-describedby` an author wrote (the
-sanitizer keeps it on images) takes precedence over `aria-description`, so
-it stays the image's only description: carrying ours too would mean adding a
-text element for it, which Find would index.
+tells a screen-reader user that activating an image opens a viewer. The rule
+follows what the document pipeline lets through. Sanitizing (Markdown and
+AsciiDoc, the GitHub-modelled schema) strips `aria-description`, and it is
+not added to the schema here, which would change what every document may
+carry for one hint, so an author never has one to keep. It keeps
+`aria-describedby` on images and links, with its id prefixed alike: a
+description the author linked to the image is its own and takes precedence,
+so it moves to the activator when that is the image's link or `<picture>`
+(only the focused control's description is read), and ours is not added.
+Carrying both would need a text element for ours, which Find would index.
+Media with no name at all is named "Open image in fullscreen viewer", which
+says the same and so gets no description. Buttons (Mermaid's "Open diagram
+in fullscreen viewer", a chat visual's "Enlarge …") already name that action
+and get no description.
 
 | Surface | Activator | Stage |
 |---|---|---|
@@ -252,7 +258,9 @@ Touch handling inline:
   lands.
 - **Once zoomed past fit,** the frame has `touch-action: none`, and pointer
   input drives one-finger pan and further pinches, as in the viewer.
-  Returning to fit restores `pan-x pan-y`.
+  Returning to fit restores `pan-x pan-y`. A pinch that returns to fit and then lifts one
+  finger releases the finger that stays: at fit one finger is the page's,
+  so its moves are no longer cancelled and the page can scroll.
 
 Inline media registers no `wheel` listener at all, so it cannot block
 scrolling and cannot react to the wheel events a trackpad pinch produces.
@@ -348,8 +356,11 @@ backdrop: the toolbar's controls are controls, so a double-click on one
 presses it twice (zoom in twice) rather than fitting, and the spec says so. A backdrop tap closes only
 once it has settled: a further press within the double-tap interval
 (`DOUBLE_TAP_MAX_GAP_MS`) cancels it, so two taps or a double-click on the
-backdrop fit the media (the mouse through the native `dblclick`), and closing
-waits about 300ms. This applies
+backdrop fit the media, and closing waits about 300ms. The mouse pairs its
+clicks by that same window (`gestures.ts`), not by the native `dblclick`,
+whose interval is the system's: a slower system double-click would
+otherwise close the viewer before its second click. With one window, two
+clicks either pair within it and fit, or the first closes. This applies
 to every surface (see Assumptions). Before an image has loaded nothing is on
 show, so a tap anywhere in the viewport is on the empty backdrop and closes
 it; a drag still does not.
@@ -385,9 +396,13 @@ tap, "Open link"). The session's `close()` is the surface's: the preview
 calls it when its presentation ends (another file selected by the reader or
 by Follow, the body replaced), and then no focus goes back to media of a
 file no longer selected, since a file event must never move focus
-(follow-mode). The browser's own close of a modal dialog still returns focus
-to what had it as the viewer opened; when that is in the preview, the
-preview lets it go (`closePreviewViewer`).
+(follow-mode). The browser's own close of a modal dialog returns focus to
+what had it as the viewer opened, synchronously inside `close()`, before
+the surface can act; blurring afterwards still lets the opener receive a
+focus event. So the preview is made `inert` while the dialog closes
+(`closePreviewViewer`): nothing in it can take that focus, which stays on
+the page, while focus that was outside the preview (a terminal) goes back
+there.
 
 `returnFocusTo` stays an option. A chat attachment thumbnail passes itself.
 Framed media, in the preview and chat alike, passes its activator (the
@@ -493,6 +508,15 @@ call `closeMermaidViewer()`:
   that file is selected again before the next one mounts: a mount makes the
   shown media current again, as does the image preview keeping its element
   in place for a file selected again.
+- **One owner.** Every piece of preview media state is owned by one body:
+  the container the last mount attached, while its session is the one
+  presented (`presents` in `src/preview/media-zoom.ts`). Zoom input, opening
+  the viewer, an image's load and a diagram's render all act only on media
+  inside it. A re-render replaces that body, so a late load or render of an
+  earlier revision falls outside it, as does another file's body while the
+  next one loads. Until the re-render arrives, a same-file edit's fetch still
+  pending, the body on screen is the one presented, and its late renders act
+  on it, since it is what the reader sees.
 
 Identity:
 

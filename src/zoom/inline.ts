@@ -34,7 +34,7 @@ import { escapeHtmlAttribute } from "../shared/html";
 import { announceZoom, createZoomStatus } from "./announce";
 import { GestureTracker, pointerPoint, touchPoint } from "./gestures";
 import { COMPACT_MEDIA_PX, devicePixelScale, isMermaidIdentity, isSmallMedia, naturalSize, rasterEnlarged, sameAspectRatio, type MediaKind } from "./media";
-import { gestureZoom, keyPan, RestCommit } from "./motion";
+import { gestureZoom, keyPan, panBy, RestCommit } from "./motion";
 import { boundCover, MAX_SCALE, ZOOM_STEP, zoomAt, type Size, type ZoomTransform } from "./transform";
 
 export const FRAME_CLASS = "media-zoom-frame";
@@ -160,15 +160,17 @@ export function createInlineFrame(activator: HTMLElement, stage: Element, mediaN
   // The activator is the media's one named control. A name the author gave
   // it (its own label, a title, an image's alt, a linked image's alt) stays,
   // and a description says that activating it opens the viewer, which an
-  // image or a link would not otherwise tell, after any description the
-  // author gave it; a description the author linked (`aria-describedby`)
-  // takes precedence and stays the only one. Media with no name is named
-  // after that action, which then needs no description; so does a button,
+  // image or a link would not otherwise tell. A description the author linked
+  // to the image (`aria-describedby`, which document sanitizing keeps) is the
+  // image's own: it moves to the activator when that is the image's link or
+  // <picture>, since only the focused control's is read, and it takes
+  // precedence over ours, so ours is not added. Media with no name is named
+  // after the action, which then needs no description; so does a button,
   // which names its own.
+  const describedBy = stage.getAttribute("aria-describedby")?.trim();
+  if (describedBy && !activator.hasAttribute("aria-describedby")) activator.setAttribute("aria-describedby", describedBy);
   if (!hasAuthoredName(activator)) activator.setAttribute("aria-label", "Open image in fullscreen viewer");
-  else if (activator.tagName !== "BUTTON" && !activator.hasAttribute("aria-describedby")) {
-    activator.setAttribute("aria-description", withOpensViewer(activator.getAttribute("aria-description")));
-  }
+  else if (activator.tagName !== "BUTTON" && !activator.hasAttribute("aria-describedby")) activator.setAttribute("aria-description", OPENS_VIEWER);
 
   const frame = document.createElement("span");
   frame.className = `${FRAME_CLASS} ${SMALL_CLASS}`;
@@ -240,12 +242,6 @@ const EXPAND_SELECTOR = '[data-zoom-action="expand"]';
 export function removeInlineFrame(frame: HTMLElement): void {
   inlineZoomOf(frame)?.dispose();
   frame.remove();
-}
-
-function withOpensViewer(authored: string | null): string {
-  const text = authored?.trim().replace(/[.\s]+$/, "") ?? "";
-  if (!text) return OPENS_VIEWER;
-  return text.endsWith(OPENS_VIEWER) ? text : `${text}. ${OPENS_VIEWER}`;
 }
 
 function hasAuthoredName(element: HTMLElement): boolean {
@@ -420,6 +416,9 @@ class InlineController implements InlineZoom {
     this.syncFluid();
     // An image loaded before this controller (from the cache) has no load to come.
     this.measureBitmap();
+    // The status region is in the page before it first speaks: some screen
+    // readers miss a change made to a region as it is inserted.
+    inlineStatus(frame.ownerDocument);
     // A compact toolbar is placed as it is about to show, and again as the
     // page scrolls while it shows.
     const showing = () => {
@@ -665,8 +664,7 @@ class InlineController implements InlineZoom {
     const pan = this.zoomed && this.active ? keyPan(event) : null;
     if (pan) {
       event.preventDefault();
-      const { tx, ty, scale } = this.current;
-      this.apply({ tx: tx + pan.dx, ty: ty + pan.dy, scale }, "now");
+      this.apply(panBy(this.current, pan), "now");
       return;
     }
     if (event.key !== "Enter" && event.key !== " ") return;
@@ -714,6 +712,10 @@ class InlineController implements InlineZoom {
     // Also suppresses the click a claimed gesture would otherwise end in.
     if (event.cancelable) event.preventDefault();
     for (const touch of Array.from(event.changedTouches)) this.tracker[phase](touchPoint(touch, event));
+    // A finger left on media at fit (a pinch that went back to fit, then one
+    // finger lifted) cannot pan it: it is the page's again, to scroll, as a
+    // single finger at fit always is.
+    if (this.tracker.size === 1 && !this.zoomed) this.tracker.reset();
     if (this.tracker.size === 0) this.touchOwned = false;
   }
 

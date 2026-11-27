@@ -174,6 +174,10 @@ On touch, a two-finger pinch on zoomable inline media SHALL zoom that media, anc
 - **THEN** the media stops with its bottom edge aligned to the box
 - **AND** the page scrolls by the rest of the finger's movement
 
+#### Scenario: A finger left after a pinch back to fit scrolls the page
+- **WHEN** the user pinches inline media back to fit and lifts one finger
+- **THEN** a drag of the finger that stays scrolls the page
+
 #### Scenario: Zoomed media shows fit and expand controls
 - **WHEN** inline media on touch is zoomed past fit
 - **THEN** fit and expand controls are shown on it
@@ -184,11 +188,15 @@ On touch, a two-finger pinch on zoomable inline media SHALL zoom that media, anc
 - **THEN** its fit and expand controls are shown
 
 ### Requirement: Activating media at fit opens the viewer
-A click or tap on zoomable media at fit SHALL open the fullscreen viewer. While media is zoomed inline, a click, tap or drag on it SHALL only pan it, and pointer input SHALL open the viewer only through the expand control; Enter or Space on the media still opens it. Media at fit SHALL indicate that it opens the viewer, for example with a zoom-in cursor.
+A click or tap on zoomable media at fit SHALL open the fullscreen viewer. While media is zoomed inline, a click, tap or drag on it SHALL only pan it, and pointer input SHALL open the viewer only through the expand control; Enter or Space on the media still opens it. Media at fit SHALL show `cursor: zoom-in`.
 
 #### Scenario: A click at fit opens the viewer
 - **WHEN** the user clicks or taps inline media at fit
 - **THEN** the fullscreen viewer opens showing that media at fit
+
+#### Scenario: Media at fit shows the zoom-in cursor
+- **WHEN** the pointer hovers inline media at fit
+- **THEN** the cursor is `zoom-in`
 
 #### Scenario: A click on zoomed media does not open the viewer
 - **WHEN** inline media is zoomed past fit and the user clicks, taps or drags it
@@ -248,16 +256,16 @@ Each zoomable media SHALL be reachable by keyboard as one interactive element wi
 - **AND** a name the author gave the link or the image is kept unchanged
 
 ### Requirement: Image activators say what they open
-An image, responsive image or linked image that activates the viewer SHALL keep its authored name and carry the description "Opens in the fullscreen viewer" after any authored `aria-description`; an authored `aria-describedby` stays its only description. Unnamed, it SHALL be named "Open image in fullscreen viewer". Diagram and chat visual buttons name their action and SHALL get no description. Toolbar groups SHALL be named "Zoom controls for" and the alt text, or "diagram".
+An image, responsive image or linked image that activates the viewer SHALL keep its authored name and be described as "Opens in the fullscreen viewer", unless its author linked a description (`aria-describedby`), which SHALL then describe the control that takes focus. Unnamed, it SHALL be named "Open image in fullscreen viewer". Diagram and chat visual buttons SHALL get no description. Toolbar groups SHALL be named "Zoom controls for" and the alt text, or "diagram".
 
 #### Scenario: An image says that it opens the viewer
 - **WHEN** a screen reader reaches a document image with the alt text "figure"
 - **THEN** it is announced as a button named "figure", described as "Opens in the fullscreen viewer"
 - **AND** its toolbar is a group named "Zoom controls for figure"
 
-#### Scenario: An author's description is kept
-- **WHEN** a document image has the alt text "chart" and the description "Quarterly sales"
-- **THEN** it is described as "Quarterly sales. Opens in the fullscreen viewer"
+#### Scenario: A description the author linked is kept
+- **WHEN** a document links an image to a paragraph "Quarterly sales" with `aria-describedby`, plainly, inside a link, or in a `<picture>`
+- **THEN** the control that takes focus, the image, the link or the `<picture>`, is described as "Quarterly sales"
 
 #### Scenario: A diagram's names are kept
 - **WHEN** a screen reader reaches a rendered Mermaid diagram
@@ -323,7 +331,7 @@ The viewer SHALL support single-pointer drag-to-pan, cursor-anchored wheel and t
 - **AND** no recovery control is needed to bring it back
 
 #### Scenario: Double-click and double-tap fit the media
-- **WHEN** the user double-clicks the media, or taps it twice in quick succession with a touch pointer
+- **WHEN** the user double-clicks the media, or taps it twice in quick succession with a touch pointer, the second press within the same interval for both
 - **THEN** the media returns to fit, scaled and centered
 
 #### Scenario: A double-click on the empty backdrop fits rather than closes
@@ -438,8 +446,12 @@ For raster media, the viewer SHALL offer a "1:1 actual pixels" action that shows
 - **THEN** no "1:1 actual pixels" action is offered
 
 #### Scenario: A responsive image that changes format changes its actions
-- **WHEN** the viewer shows a responsive image and the source the browser picks for it changes between a raster image and an SVG, as the window is resized
+- **WHEN** the viewer shows a responsive image and the source the browser picks for it changes between a raster image and an SVG, as the window is resized, also when the SVG is its fallback suspended off-screen
 - **THEN** the viewer shows the new source and offers "1:1 actual pixels" only while that source is the raster image
+
+#### Scenario: A responsive image's SVG fallback opens with its real content
+- **WHEN** a `<picture>` whose fallback is an SVG has just scrolled into view and its SVG is still loading, and the user opens the viewer on it
+- **THEN** the viewer shows the SVG, not a placeholder
 
 ### Requirement: Images of unknown format are treated as vector
 An image SHALL count as raster only when its format is known: a workspace file whose extension is not SVG, a `data:` URL with a raster image MIME type, or a cross-origin URL with a raster file extension. An image whose format cannot be determined reliably, such as a cross-origin URL without a recognizable extension, SHALL be treated as vector: no "1:1 actual pixels" action and smooth scaling.
@@ -535,7 +547,7 @@ Selecting a different file, by user navigation or by Follow, SHALL close the vie
 #### Scenario: Follow moves no focus to the previous file
 - **WHEN** the viewer is open on an image and Follow selects a different file that is still loading
 - **THEN** the viewer closes
-- **AND** keyboard focus is not on that image or any other content of the previous file
+- **AND** keyboard focus is not on that image or any other content of the previous file, not even for a moment while the viewer closes
 
 #### Scenario: The previous file's media opens nothing while the next loads
 - **WHEN** another file has been selected and is still loading, and the user clicks media of the previous file still on screen or activates its inline zoom controls

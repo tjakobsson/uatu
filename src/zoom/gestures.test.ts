@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   classifyPress,
   classifyTap,
+  DOUBLE_TAP_MAX_GAP_MS,
   GestureTracker,
   type GestureIntent,
   type GesturePoint,
@@ -249,13 +250,21 @@ describe("GestureTracker", () => {
     expect(types().filter(type => type === "tap").length).toBe(2);
   });
 
-  test("the mouse taps but never double-taps, and a slow click is still a click", () => {
-    const { tracker, types } = recorder();
-    tracker.down(mouse(1, 100, 100, 0));
-    tracker.up(mouse(1, 100, 100, 900));
-    tracker.down(mouse(1, 100, 100, 950));
-    tracker.up(mouse(1, 100, 100, 990));
-    expect(types().filter(type => type === "tap" || type === "double-tap")).toEqual(["tap", "tap"]);
+  test("the mouse pairs clicks in the same window as touch, and a slow click is still a click", () => {
+    const quick = recorder();
+    // A click held 900ms is a click; a second within the window makes a pair.
+    quick.tracker.down(mouse(1, 100, 100, 0));
+    quick.tracker.up(mouse(1, 100, 100, 900));
+    quick.tracker.down(mouse(1, 100, 100, 950));
+    quick.tracker.up(mouse(1, 100, 100, 990));
+    expect(quick.types().filter(type => type === "tap" || type === "double-tap")).toEqual(["tap", "double-tap"]);
+    // Further apart than the window, they are two clicks.
+    const slow = recorder();
+    slow.tracker.down(mouse(1, 100, 100, 0));
+    slow.tracker.up(mouse(1, 100, 100, 20));
+    slow.tracker.down(mouse(1, 100, 100, 20 + DOUBLE_TAP_MAX_GAP_MS + 30));
+    slow.tracker.up(mouse(1, 100, 100, 20 + DOUBLE_TAP_MAX_GAP_MS + 50));
+    expect(slow.types().filter(type => type === "tap" || type === "double-tap")).toEqual(["tap", "tap"]);
   });
 
   test("a mouse drag is not a tap", () => {

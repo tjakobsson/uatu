@@ -2225,15 +2225,19 @@ replacement, never the content the open is still loading. Any other
 session closes the viewer and drops all zoom, and so does selecting another
 file, at once, before that file has loaded
 (`executeLoadDocument`). Such a close is the preview's, not the reader's: no
-focus goes back to the media (Follow never moves focus), and the focus the
-browser itself returns to preview media as the dialog closes is let go
-(`closePreviewViewer`); only the reader's dismissal returns focus. A late image
-load or diagram render in the old body, while the next file loads, takes no
-carried zoom and attaches no controller (`shownIsCurrent`). Until the
-next file mounts, the old body's media neither zooms
+focus goes back to the media (Follow never moves focus), and the preview is
+inert while the dialog closes, so the browser's own focus return cannot land
+on its media (`closePreviewViewer`); only the reader's dismissal returns
+focus. Preview media state has one owner, the body the last mount attached
+while its session is presented (`presents`): zoom input, the viewer, image
+loads and diagram renders act only inside it, so a late load or render of an
+earlier revision, or of another file's body while the next one loads, does
+nothing, and until the next file mounts the old body's media neither zooms
 nor opens the viewer (`InlineZoomOptions.active`). A responsive image is framed as its whole `<picture>`, and the viewer
 shows the source the browser picked (`currentSrc`), following a new copy
-once it has loaded rather than requesting its fallback; a new source the
+once it has loaded rather than requesting its fallback, and never a
+placeholder: a picture showing its SVG fallback's placeholder gets the
+fallback's real source (`showsPreviewPlaceholder`); a new source the
 viewer swaps in brings its own format's actions (a picked SVG drops "1:1
 actual pixels"). A changed file only a `<source>` names is not refreshed
 live (see the `?revision=` paragraph above).
@@ -2260,9 +2264,12 @@ into the backdrop. Zoom levels are relative to fit, inline and in the
 viewer: the viewer's toolbar shows the level, zoom in and out are
 `aria-disabled` (still focusable) at their limits, and a level a control or a
 key sets is announced through a polite status region (`announce.ts`; inline
-uses one region on `<body>`, outside every Find surface), never a gesture. A
+uses one region on `<body>`, outside every Find surface, mounted empty with
+the first controller, since some screen readers miss a change to a region
+inserted with it), never a gesture. A
 backdrop tap closes only once it has settled (no second press within
-`DOUBLE_TAP_MAX_GAP_MS`), so a double-click or double-tap on the media or
+`DOUBLE_TAP_MAX_GAP_MS`, the window mouse clicks also pair in, rather than
+the native `dblclick`), so a double-click or double-tap on the media or
 the backdrop fits; the toolbar's controls are controls, so pressing one twice
 runs it twice. The
 viewport cancels every `touchend`, so the click a closing tap would end in

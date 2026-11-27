@@ -19,7 +19,8 @@ separate, non-zooming dialog that any click dismisses.
   own box, plus one shared fullscreen viewer. The surfaces are raster and SVG
   file previews, images embedded in Markdown and AsciiDoc, rendered Mermaid
   diagrams, chat assistant visuals and chat attachment images. Media rendered
-  under about 96px opens the viewer only.
+  under about 96px opens the viewer only, and so do chat attachment
+  thumbnails at any size, since each previews a larger image.
 - Desktop inline zoom uses an overlay toolbar (zoom in, zoom out, fit,
   expand) shown on hover and keyboard focus, and drag to pan. The mouse wheel
   never zooms inline media, so page scrolling is unaffected.
@@ -28,7 +29,8 @@ separate, non-zooming dialog that any click dismisses.
   pans the media.
 - Clicking or tapping media at fit opens the viewer. Linked images open it
   too, and the viewer offers an "Open link" action that follows the
-  preview's normal link rules.
+  preview's normal link rules. An image that shares its link with other
+  content, such as caption text, stays a plain link with no zoom.
 - The viewer keeps the Mermaid viewer's wheel, pinch, double-tap and keyboard
   behaviour and always opens at fit. Raster media gains a "1:1 actual pixels"
   action and renders with crisp pixels above native size; SVG and Mermaid

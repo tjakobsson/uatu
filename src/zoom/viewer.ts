@@ -20,7 +20,7 @@ import { createVisualViewportSizer, type VisualViewportSizer } from "../shared/v
 import { announceZoom, createZoomStatus, zoomLevelLabel } from "./announce";
 import { classifyPress, DOUBLE_TAP_MAX_GAP_MS, GestureTracker, pointerPoint } from "./gestures";
 import { devicePixelScale, naturalSize, rasterEnlarged, sameAspectRatio, type MediaKind } from "./media";
-import { gestureZoom, keyPan, RestCommit } from "./motion";
+import { gestureZoom, keyPan, panBy, RestCommit } from "./motion";
 import {
   actualPixelsScale,
   boundKeepVisible,
@@ -317,8 +317,7 @@ function createViewer(): ViewerInternals {
     const pan = keyPan(event);
     if (pan) {
       event.preventDefault();
-      const { tx, ty, scale } = internals.transform;
-      apply(internals, { tx: tx + pan.dx, ty: ty + pan.dy, scale }, "now");
+      apply(internals, panBy(internals.transform, pan), "now");
     } else if (event.ctrlKey || event.metaKey || event.altKey) {
       // The browser's own shortcuts (Ctrl/Cmd+0 resets its zoom). Shift
       // stays: on many layouts it is what makes `+`.
@@ -362,19 +361,19 @@ function createViewer(): ViewerInternals {
     event => {
       event.preventDefault();
       const factor = Math.exp(-event.deltaY * WHEEL_ZOOM_RATE);
-      apply(internals, zoomAt(internals.transform, factor, toViewport(internals, event), scaleLimits(internals)), "settle");
+      const geometry = measure(internals);
+      const at = { x: event.clientX - geometry.left, y: event.clientY - geometry.top };
+      apply(internals, zoomAt(internals.transform, factor, at, scaleLimits(internals, geometry)), "settle", geometry);
     },
     { passive: false },
   );
 
-  // The mouse fits on the native `dblclick`; touch uses tap timing (see
-  // gestures.ts), because `dblclick` synthesis on touch is unreliable and
-  // `touch-action: none` — which the pan surface needs — interferes with it.
-  viewport.addEventListener("dblclick", event => {
-    event.preventDefault();
-    cancelPendingClose(internals);
-    fitToViewport(internals);
-  });
+  // A double-click and a double-tap both fit through the tracker's pairing
+  // (gestures.ts), which has the same window as a backdrop tap's settling:
+  // the native `dblclick` keeps the system's interval, which can be longer,
+  // so the viewer could close before a slower second click. Its default,
+  // selecting text, stays prevented.
+  viewport.addEventListener("dblclick", event => event.preventDefault());
 
   // The viewport takes no clicks, and the one a touch ends in must not reach
   // the page: a backdrop tap closes the viewer, and the click the browser
@@ -733,7 +732,8 @@ function swapContent(internals: ViewerInternals, kind: MediaKind, content: Eleme
     // Same displayed size: the scale is relative to the new content's size,
     // kept within the new content's zoom range.
     const carried = { tx, ty, scale: (scale * previous.width) / base.width };
-    apply(internals, zoomTo(carried, carried.scale, viewportCentre(internals), scaleLimits(internals)), "now");
+    const geometry = measure(internals);
+    apply(internals, zoomTo(carried, carried.scale, centreOf(geometry), scaleLimits(internals, geometry)), "now", geometry);
   } else {
     fitToViewport(internals);
   }
@@ -771,17 +771,14 @@ function cloneDiagram(svg: SVGElement): { clone: SVGElement; size: Size } {
   return { clone, size };
 }
 
-function viewportSize(internals: ViewerInternals): Size {
-  const rect = internals.viewport.getBoundingClientRect();
-  return { width: rect.width, height: rect.height };
-}
-
-// The viewport and the bands fit keeps clear of, as laid out now: read once
-// per update and shared by everything the update derives from the fit.
-type Geometry = { viewport: Size; bands: Bands };
+// The viewport (its client position and size) and the bands fit keeps clear
+// of, as laid out now: read once per step (a toolbar control, a key, a wheel
+// notch, a fit), and shared by everything the step derives from them.
+type Geometry = { left: number; top: number; viewport: Size; bands: Bands };
 
 function measure(internals: ViewerInternals): Geometry {
-  return { viewport: viewportSize(internals), bands: fitBands(internals) };
+  const rect = internals.viewport.getBoundingClientRect();
+  return { left: rect.left, top: rect.top, viewport: { width: rect.width, height: rect.height }, bands: fitBands(internals, rect) };
 }
 
 function fitScale(internals: ViewerInternals, geometry: Geometry): number {
@@ -811,11 +808,11 @@ function mediaRect(internals: ViewerInternals) {
 // The single choke point for moving the media: every route — drag, pinch,
 // wheel, toolbar, keyboard — is bounded here by construction, keeping at
 // least PAN_KEEP_VISIBLE of it on screen, in both input modes.
-function apply(internals: ViewerInternals, next: ZoomTransform, mode: CommitMode): void {
+function apply(internals: ViewerInternals, next: ZoomTransform, mode: CommitMode, measured?: Geometry): void {
   if (!internals.base) {
     return;
   }
-  const geometry = measure(internals);
+  const geometry = measured ?? measure(internals);
   const bounded = boundKeepVisible(next, internals.base, geometry.viewport);
   // Only a move away from it ends the fit: a step that cannot change the
   // scale (zoom out at the minimum) leaves fitted media to fit a new size.
@@ -862,8 +859,7 @@ function announceLevel(internals: ViewerInternals): void {
 // toolbar across the bottom, as laid out now. Ignored when they would leave
 // less than half the viewport (a short landscape phone), where the media is
 // better fitted larger, under them.
-function fitBands(internals: ViewerInternals): Bands {
-  const viewport = internals.viewport.getBoundingClientRect();
+function fitBands(internals: ViewerInternals, viewport: DOMRect): Bands {
   const toolbar = internals.toolbar.getBoundingClientRect();
   const caption = internals.caption.hidden ? null : internals.caption.getBoundingClientRect();
   const bands = {
@@ -900,28 +896,29 @@ function actualPixels(internals: ViewerInternals): number | null {
   return actualPixelsScale(devicePixelScale(window), internals.natural.width, internals.base.width);
 }
 
-function viewportCentre(internals: ViewerInternals) {
-  const size = viewportSize(internals);
-  return { x: size.width / 2, y: size.height / 2 };
+function centreOf({ viewport }: Geometry) {
+  return { x: viewport.width / 2, y: viewport.height / 2 };
 }
 
 function zoomByStep(internals: ViewerInternals, factor: number): void {
-  apply(internals, zoomAt(internals.transform, factor, viewportCentre(internals), scaleLimits(internals)), "now");
+  const geometry = measure(internals);
+  apply(internals, zoomAt(internals.transform, factor, centreOf(geometry), scaleLimits(internals, geometry)), "now", geometry);
 }
 
 function fitToViewport(internals: ViewerInternals): void {
   if (!internals.base) {
     return;
   }
-  const { viewport, bands } = measure(internals);
-  apply(internals, fitTransform(internals.base, viewport, bands), "now");
+  const geometry = measure(internals);
+  apply(internals, fitTransform(internals.base, geometry.viewport, geometry.bands), "now", geometry);
   internals.fitted = true;
 }
 
 function showActualPixels(internals: ViewerInternals): void {
   const scale = actualPixels(internals);
   if (scale === null) return;
-  apply(internals, zoomTo(internals.transform, scale, viewportCentre(internals), scaleLimits(internals)), "now");
+  const geometry = measure(internals);
+  apply(internals, zoomTo(internals.transform, scale, centreOf(geometry), scaleLimits(internals, geometry)), "now", geometry);
 }
 
 function remapSvgIds(svg: SVGElement): void {

@@ -90,7 +90,7 @@ export class GestureTracker {
   private pinchStartDistance: number | null = null;
   // A tap that was ever part of a multi-pointer gesture is not a tap.
   private wasMultiTouch = false;
-  private lastTap: { x: number; y: number; time: number; target: TapTarget } | null = null;
+  private lastTap: { x: number; y: number; time: number; target: TapTarget; type: string } | null = null;
 
   constructor(
     private readonly emit: (intent: GestureIntent) => void,
@@ -227,31 +227,30 @@ export class GestureTracker {
   // content to fit, discarding exactly the position the intervening gesture
   // was used to reach. Every disqualifying path below therefore clears it.
   //
-  // The mouse taps (a click, for backdrop dismissal) but never double-taps:
-  // mouse surfaces use the native `dblclick`, which is reliable for the mouse,
-  // while its synthesis on touch is not. A mouse click neither sets nor
-  // invalidates a touch tap sequence, and a slow click is still a click.
+  // A mouse pairs its clicks in the same window as a finger its taps, so a
+  // surface has one recognition window for both outcomes (the viewer closes
+  // on a lone backdrop tap once that window has passed, and fits on a pair):
+  // a native `dblclick` keeps the system's own interval, which can outlast
+  // it, and would let a slower double-click close the viewer before its
+  // second click. Taps pair only with taps of the same pointer type, and a
+  // slow click is still a click.
   private classifyRelease(point: GesturePoint, pointer: ActivePointer): void {
-    const isMouse = point.type === "mouse";
     if (this.wasMultiTouch || this.pointers.size > 1) {
-      if (!isMouse) this.lastTap = null;
+      this.lastTap = null;
       return;
     }
     if (outgrewTap(pointer, point)) {
-      if (!isMouse) this.lastTap = null;
+      this.lastTap = null;
       return;
     }
     const press = { start: { x: pointer.downX, y: pointer.downY }, end: { x: point.x, y: point.y } };
     const target = this.options.tapTarget?.(press) ?? "media";
     const tap = { type: "tap", x: point.x, y: point.y, pointerType: point.type, target } as const;
-    if (isMouse) {
-      this.emit(tap);
-      return;
-    }
     const previous = this.lastTap;
     if (
       previous &&
       previous.target === target &&
+      previous.type === point.type &&
       point.time - previous.time <= DOUBLE_TAP_MAX_GAP_MS &&
       Math.hypot(point.x - previous.x, point.y - previous.y) <= DOUBLE_TAP_SLOP
     ) {
@@ -259,7 +258,7 @@ export class GestureTracker {
       this.emit({ type: "double-tap", x: point.x, y: point.y });
       return;
     }
-    this.lastTap = { x: point.x, y: point.y, time: point.time, target };
+    this.lastTap = { x: point.x, y: point.y, time: point.time, target, type: point.type };
     this.emit(tap);
   }
 }

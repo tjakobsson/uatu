@@ -65,6 +65,16 @@ export function previewImageSource(image: HTMLImageElement): string {
   return images.get(image)?.source ?? image.getAttribute("src") ?? "";
 }
 
+// The shape every placeholder has, whatever its size.
+const PLACEHOLDER_PREFIX = placeholder(0, 0).slice(0, placeholder(0, 0).indexOf("width"));
+
+// Whether what the image shows (`currentSrc`) is this loader's placeholder,
+// not a real source. It can be while the real source is already set and
+// still loading (the image just came into view), so `src` does not tell.
+export function showsPreviewPlaceholder(image: HTMLImageElement): boolean {
+  return images.has(image) && Boolean(image.currentSrc?.startsWith(PLACEHOLDER_PREFIX));
+}
+
 // Revision changes must update the saved source without reactivating a hidden
 // image. Visible images still refresh in place and keep the old bitmap until
 // the replacement has loaded.

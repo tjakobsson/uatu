@@ -48,7 +48,7 @@ export function gestureZoom(surface: GestureSurface): (intent: GestureIntent) =>
       }
       case "pan":
         if (panOrigin && surface.canPan()) {
-          const asked = { tx: panOrigin.tx + intent.dx, ty: panOrigin.ty + intent.dy, scale: surface.transform().scale };
+          const asked = panBy({ ...panOrigin, scale: surface.transform().scale }, intent);
           surface.move(asked);
           surface.panOverflow?.(asked.ty - surface.transform().ty);
         }
@@ -95,6 +95,11 @@ export function keyPan(event: Pick<KeyboardEvent, "key" | "shiftKey" | "altKey" 
     default:
       return null;
   }
+}
+
+// The transform moved by a pan, at the same scale. Each surface bounds it.
+export function panBy(transform: ZoomTransform, pan: { dx: number; dy: number }): ZoomTransform {
+  return { tx: transform.tx + pan.dx, ty: transform.ty + pan.dy, scale: transform.scale };
 }
 
 export type RestCommitTarget = {
