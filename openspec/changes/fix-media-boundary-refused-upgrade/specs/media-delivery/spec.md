@@ -26,9 +26,14 @@ Media GET/HEAD SHALL use revision-bound routes under the workspace base path, en
 
 #### Scenario: A refused upgrade ends its connection
 - **WHEN** the application gives an upgrade request through the boundary, for WebSocket or any other protocol, a final answer other than `101 Switching Protocols`
-- **THEN** the client receives any informational (1xx) answers before it unchanged, then that complete final answer marked `Connection: close`, and the connection then closes, even if the client keeps its side open
+- **THEN** the client receives any informational (1xx) answers before it unchanged, then that complete final answer marked `Connection: close`
 - **AND** a request the client sends next on that connection SHALL NOT be answered as, or correlated with, the refused upgrade
-- **AND** graceful shutdown does not wait on that connection
+- **AND** the forwarded upgrade request asked the application listener to close after its answer, and when that listener closes, the boundary ends the client connection completely once the answer has drained, even if the client keeps its side open, so graceful shutdown no longer waits on it
+
+#### Scenario: The application listener closes after a refused upgrade
+- **GIVEN** the application listener is the session's or Hub's Bun listener, which closes a connection after answering a request marked `Connection: close`
+- **WHEN** it refuses an upgrade relayed through the boundary
+- **THEN** the refused upgrade's public connection closes after its answer
 
 #### Scenario: Bytes after a refused handshake are not forwarded
 - **WHEN** a client sends bytes after its upgrade request's headers, in the same write or later, and the upgrade is refused
@@ -39,7 +44,7 @@ Media GET/HEAD SHALL use revision-bound routes under the workspace base path, en
 - **THEN** the boundary closes the connection, ending the application's request, instead of buffering more or pausing reads
 
 #### Scenario: An upgrade request with a body is refused at the boundary
-- **WHEN** an upgrade request declares a body, with a `Content-Length` other than 0 or a `Transfer-Encoding`
+- **WHEN** an upgrade request carries a `Transfer-Encoding`, more than one `Content-Length`, or a `Content-Length` that is not a run of decimal digits worth zero (`0` and `00` are both zero)
 - **THEN** the boundary answers `400 Bad Request` with `Connection: close` and closes the connection
 - **AND** nothing reaches the application
 

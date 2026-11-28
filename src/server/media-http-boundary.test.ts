@@ -15,13 +15,13 @@ const disposals: (() => unknown | Promise<unknown>)[] = [];
 const webSocketMessages: string[] = [];
 afterEach(async () => { for (const dispose of disposals.splice(0).reverse()) await dispose(); });
 type Dispatch = (request: Request, server: Server<{ context: string }>) => Response | undefined | Promise<Response | undefined>;
-function fixture(dispatch: Dispatch, tls?: { cert: Buffer; key: Buffer }) {
+function fixture(dispatch: Dispatch, tls?: { cert: Buffer; key: Buffer }, metrics?: MetricsRegistry) {
   let boundary: MediaHttpBoundary<Server<{ context: string }>> | undefined;
   const inner = Bun.serve<{ context: string }>({ hostname: "127.0.0.1", port: 0, idleTimeout: 0,
     fetch: (request, server) => dispatch(boundary?.normalizeRequest(request) ?? request, boundary?.server ?? server),
     websocket: { open(socket) { socket.send(socket.data.context); }, message(socket, value) { webSocketMessages.push(String(value)); socket.send(value); } },
   });
-  boundary = startMediaHttpBoundary({ server: inner, hostname: "127.0.0.1", port: 0, tls,
+  boundary = startMediaHttpBoundary({ server: inner, hostname: "127.0.0.1", port: 0, tls, metrics,
     isMediaRequest: request => new URL(request.url).pathname === "/api/media", fetch: dispatch,
   });
   disposals.push(() => boundary!.server.stop(true));
@@ -244,6 +244,7 @@ test("graceful shutdown retains a public request whose private connection has no
 function upgradeFixture() {
   const release = Promise.withResolvers<void>();
   const seen = { afterHandshake: 0, streamRequested: false, streamAborted: false, streamCancelled: false, release: release.resolve };
+  const metrics = new MetricsRegistry();
   const app = fixture(async (request, server) => {
     if (request.headers.has("x-after-handshake")) seen.afterHandshake++;
     const { pathname } = new URL(request.url);
@@ -258,8 +259,13 @@ function upgradeFixture() {
       }), { headers: { "content-type": "text/event-stream" } });
     }
     return pathname === "/refused" ? new Response(`refused ${pathname}`, { status: 404 }) : new Response(`served ${pathname}`);
-  });
-  return { ...app, seen, host: `127.0.0.1:${app.server.port}` };
+  }, undefined, metrics);
+  return { ...app, seen, ...heldInput(metrics), host: `127.0.0.1:${app.server.port}` };
+}
+// What the boundary holds for upgrades awaiting their final answer: bytes
+// sent after the handshake, and client EOFs that must follow them.
+function heldInput(metrics: MetricsRegistry) {
+  return { held: () => metrics.get("media.upgrade_held_bytes"), heldEnds: () => metrics.get("media.upgrade_held_ends") };
 }
 // A raw private listener that records its wire, including the boundary's EOF.
 // It answers the upgrade request once `wire.answer()` is called, with a 404
@@ -294,10 +300,9 @@ async function privateListenerBoundary(answerWith: "404" | "101" = "404") {
   const metrics = new MetricsRegistry();
   const boundary = startMediaHttpBoundary({ server: inner, hostname: "127.0.0.1", port: 0, metrics, isMediaRequest: () => false, fetch: () => undefined });
   disposals.push(() => boundary.server.stop(true)); await boundary.ready;
-  const held = () => metrics.get("media.upgrade_held_bytes");
   // What reached the private wire after the upgrade request's headers.
   const afterRequest = () => wire.received.slice(wire.received.indexOf("\r\n\r\n") + 4);
-  return { ...boundary, wire, held, afterRequest, host: `127.0.0.1:${boundary.server.port}` };
+  return { ...boundary, wire, ...heldInput(metrics), afterRequest, host: `127.0.0.1:${boundary.server.port}` };
 }
 function openConnectionWithTeardown(app: { server: { port?: number } }, options?: { allowHalfOpen?: boolean }) {
   const connection = openRawHttpConnection(app.server.port!, options);
@@ -305,6 +310,8 @@ function openConnectionWithTeardown(app: { server: { port?: number } }, options?
   return connection;
 }
 const afterHandshakeRequest = (host: string) => `GET /status HTTP/1.1\r\nHost: ${host}\r\nX-After-Handshake: 1\r\n\r\n`;
+/** A `/socket` handshake with one masked text frame behind it, for one write. */
+const handshakeWithFrame = (host: string, text: string) => Buffer.concat([Buffer.from(websocketUpgradeRequest("/socket", host)), maskedTextFrame(text)]);
 
 // Refusal and reuse.
 
@@ -364,14 +371,50 @@ test("bytes written while a refused upgrade's answer is pending never reach the 
 });
 
 test("an upgrade request with a body is refused before it reaches the application", async () => {
+  const upgrade = (host: string, framing: string, body = "") => `POST /state HTTP/1.1\r\nHost: ${host}\r\nConnection: Upgrade, HTTP2-Settings\r\n`
+    + `Upgrade: h2c\r\nHTTP2-Settings: AAMAAABkAAQAAP__\r\n${framing}\r\n${body}`;
+  for (const [framing, body] of [["Content-Length: 5\r\n", "hello"], ["Transfer-Encoding: chunked\r\n", "5\r\nhello\r\n0\r\n\r\n"]] as const) {
+    const app = await privateListenerBoundary();
+    const connection = openConnectionWithTeardown(app);
+    connection.socket.write(upgrade(app.host, framing, body));
+    await until(() => connection.closed());
+    expect(connection.contentLengthResponse()?.status).toBe(400);
+    expect(connection.contentLengthResponse()?.head).toMatch(/^connection: close$/im);
+    expect(app.wire.connections).toBe(0);
+  }
+});
+
+test("an upgrade request whose Content-Length is zero, however spelled, is relayed", async () => {
+  for (const length of ["0", "00"]) {
+    const app = await privateListenerBoundary(); app.wire.answer();
+    const connection = openConnectionWithTeardown(app);
+    connection.socket.write(websocketUpgradeRequest("/refused", app.host, { "Content-Length": length }));
+    await until(() => connection.closed() && app.wire.closed);
+    expect(app.wire.received).toContain(`Content-Length: ${length}\r\n`);
+    expect(connection.contentLengthResponse()?.body).toBe("refused");
+  }
+});
+
+test("a Host that forms no URL closes the connection without opening a private one", async () => {
   const app = await privateListenerBoundary();
   const connection = openConnectionWithTeardown(app);
-  connection.socket.write(`POST /state HTTP/1.1\r\nHost: ${app.host}\r\nConnection: Upgrade, HTTP2-Settings\r\nUpgrade: h2c\r\n`
-    + "HTTP2-Settings: AAMAAABkAAQAAP__\r\nContent-Length: 5\r\n\r\nhello");
+  connection.socket.write(websocketUpgradeRequest("/refused", "["));
   await until(() => connection.closed());
-  expect(connection.contentLengthResponse()?.status).toBe(400);
-  expect(connection.contentLengthResponse()?.head).toMatch(/^connection: close$/im);
   expect(app.wire.connections).toBe(0);
+});
+
+test("held input up to the limit is kept, and one byte more closes the connection", async () => {
+  const app = upgradeFixture(); await app.ready;
+  const kept = openConnectionWithTeardown(app);
+  kept.socket.write(websocketUpgradeRequest("/stream", app.host));
+  await until(() => app.seen.streamRequested);
+  kept.socket.write(Buffer.alloc(64 * 1024));
+  await until(() => app.held() === 64 * 1024);
+  expect(kept.closed()).toBe(false); expect(app.seen.streamAborted).toBe(false);
+  kept.socket.write(Buffer.alloc(1));
+  await until(() => kept.closed() && app.seen.streamAborted);
+  expect(kept.received()).toBe("");
+  expect(app.held()).toBe(0);
 });
 
 test("held input past the limit closes the connection, so its EOF cannot wait behind unread bytes", async () => {
@@ -391,7 +434,7 @@ test("held input past the limit closes the connection, so its EOF cannot wait be
 test("bytes sent with an accepted handshake reach the WebSocket after its 101", async () => {
   const app = upgradeFixture(); await app.ready;
   const connection = openConnectionWithTeardown(app);
-  connection.socket.write(Buffer.concat([Buffer.from(websocketUpgradeRequest("/socket", app.host)), maskedTextFrame("early")]));
+  connection.socket.write(handshakeWithFrame(app.host, "early"));
   await until(() => connection.received().includes("early"));
   expect(connection.received()).toStartWith("HTTP/1.1 101");
   expect(connection.received()).toContain("open");
@@ -400,24 +443,24 @@ test("bytes sent with an accepted handshake reach the WebSocket after its 101", 
 test("a frame and EOF sent with the handshake reach the WebSocket, the frame first", async () => {
   const app = upgradeFixture(); await app.ready;
   const connection = openConnectionWithTeardown(app, { allowHalfOpen: true });
-  connection.socket.end(Buffer.concat([Buffer.from(websocketUpgradeRequest("/socket", app.host)), maskedTextFrame("before eof")]));
+  connection.socket.end(handshakeWithFrame(app.host, "before eof"));
   await until(() => webSocketMessages.includes("before eof"));
 });
 
-test("bytes held while a 101 is pending reach the tunnel in order, before the client's EOF", async () => {
+test("bytes and an EOF held while a 101 is pending reach the tunnel in order, the EOF last", async () => {
   const app = await privateListenerBoundary("101");
   const connection = openConnectionWithTeardown(app, { allowHalfOpen: true });
   connection.socket.write(websocketUpgradeRequest("/socket", app.host));
   await until(() => app.wire.requested);
   connection.socket.write("first ");
   await until(() => app.held() === "first ".length);
-  // The EOF may reach the boundary before or after the 101; either way the
-  // private side must receive every held byte first, then the EOF.
   connection.socket.end("second");
+  await until(() => app.held() === "first second".length && app.heldEnds() === 1);
+  expect(app.wire.ended).toBe(false);
   app.wire.answer();
-  await until(() => app.wire.ended);
+  await until(() => app.wire.ended && connection.received().startsWith("HTTP/1.1 101"));
   expect(app.afterRequest()).toBe("first second");
-  expect(connection.received()).toStartWith("HTTP/1.1 101");
+  expect(app.heldEnds()).toBe(0);
 });
 
 test("an informational answer before a refusal is relayed, and the final answer still ends the connection", async () => {
@@ -458,9 +501,10 @@ test("graceful stop completes after a refused upgrade whose client keeps its sid
   await until(() => connection.closed());
 });
 
-test("a client's EOF before the private connection is up still delivers the whole request first", async () => {
-  // The EOF is sent with the request, so it can reach the boundary while the
-  // private connection is still opening.
+test("a request sent together with its EOF reaches the private listener whole, then the EOF", async () => {
+  // The EOF may reach the boundary while its private connection is still
+  // opening; the phase table then keeps it until the request is written.
+  // On loopback Bun reports it after the connect, so this cannot force that.
   const app = await privateListenerBoundary(); app.wire.answer();
   const connection = openConnectionWithTeardown(app, { allowHalfOpen: true });
   connection.socket.end(websocketUpgradeRequest("/refused", app.host));
@@ -498,10 +542,14 @@ test("a client's EOF before any answer, with nothing held, reaches the applicati
 
 test("a client's EOF behind held bytes reaches the application when the upgrade is refused", async () => {
   const app = upgradeFixture(); await app.ready;
-  const stream = refusedStream(app, afterHandshakeRequest(app.host));
+  const stream = refusedStream(app);
   await until(() => app.seen.streamRequested);
-  stream.connection.socket.end();
+  const followUp = afterHandshakeRequest(app.host);
+  stream.connection.socket.end(followUp);
+  await until(() => app.held() === followUp.length && app.heldEnds() === 1);
+  expect(app.seen.streamAborted).toBe(false);
   app.seen.release();
   await stream.waitForCancellationAndClose();
   expect(app.seen.afterHandshake).toBe(0);
+  expect(app.heldEnds()).toBe(0);
 });
