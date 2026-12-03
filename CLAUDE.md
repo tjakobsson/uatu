@@ -310,8 +310,9 @@ is path-filtered (`.github/workflows/desktop-ci.yml`); it builds with plain
   `scripts/test-workers.ts`; `scripts/playwright-policy.test.ts` holds the
   policy. The ceiling limits load, not ports: e2e ports are per worker slot,
   and each e2e worker refuses a resolved count (including `--workers`) whose
-  port ranges would overlap or reach the ephemeral range (`checkPortLayout`
-  in `tests/e2e/ports.ts`)
+  port ranges would overlap, include browser-blocked ports (≤ 10080), or
+  reach the host's ephemeral range (`checkPortLayout` in
+  `tests/e2e/ports.ts`)
 - When developing Uatu inside a Hub-managed workspace, credential tests may
   discover Uatu's projected Git/SSH wrappers. Use a clean tool environment for
   those tests; do not change product behavior to accommodate nested projection.
@@ -327,5 +328,10 @@ is path-filtered (`.github/workflows/desktop-ci.yml`); it builds with plain
   `bun run test:e2e:no-perf` (the `e2e` project) skips them. Tag a new
   budget test `@perf`; make deterministic work counters its pass criterion
   and keep wall-clock time as evidence or a loose guard.
+  The 2-worker cap counts only perf workers: in a combined
+  `bun run test:e2e`, perf tests share the machine with the functional
+  workers, up to 6 of them on an 8-core machine (2 on CI's 4-core runners,
+  which run `perf` in its own job). For the old load, run
+  `bun run test:e2e:perf` alone or set `UATU_TEST_WORKERS=4`.
 - `bun run build` — compile the single-file `dist/uatu` binary
 - `bun run check:licenses` — license audit

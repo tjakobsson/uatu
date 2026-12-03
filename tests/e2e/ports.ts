@@ -20,6 +20,7 @@
 // run uses (e.g. 28600 / 29600 against the defaults), or pin
 // UATU_TEST_WORKERS. checkPortLayout guards one run's ranges, not another's.
 
+import { readFileSync } from "node:fs";
 import net from "node:net";
 
 // The worker harness (fixtures.ts) takes one port per slot.
@@ -45,26 +46,46 @@ export function hubPortBlock(slot: WorkerSlot): { hubPort: number; end: number }
   return { hubPort, end: hubPort + HUB_PORTS_PER_WORKER };
 }
 
-// Throws unless `workers` slots fit: the harness and hub ranges disjoint and
-// both below the ephemeral range, where the OS hands out ports of its own
-// (Linux from 32768; macOS and Windows from 49152). More workers lengthen
-// both ranges, so bases that fit four workers may not fit eight.
+// Throws unless `workers` slots fit: the harness and hub ranges disjoint,
+// above the browser-blocked ports, and below the ephemeral range, where the
+// OS hands out ports of its own. More workers lengthen both ranges, so bases
+// that fit four workers may not fit eight.
 export function checkPortLayout(
   workers: number,
   basePort = BASE_PORT,
   hubBasePort = HUB_BASE_PORT,
-  platform: string = process.platform,
+  ephemeralStart = ephemeralPortStart(),
 ): void {
-  const ephemeralStart = platform === "linux" ? 32768 : 49152;
   const harnessEnd = basePort + workers;
   const hubEnd = hubBasePort + workers * HUB_PORTS_PER_WORKER;
   const overlap = basePort < hubEnd && hubBasePort < harnessEnd;
-  if (!overlap && Math.max(harnessEnd, hubEnd) <= ephemeralStart) return;
+  const problem = overlap ? "overlap"
+    : Math.min(basePort, hubBasePort) <= BLOCKED_PORT_MAX ? `include browser-blocked ports at or below ${BLOCKED_PORT_MAX}`
+    : Math.max(harnessEnd, hubEnd) > ephemeralStart ? `reach the ephemeral range at ${ephemeralStart}`
+    : undefined;
+  if (!problem) return;
   throw new Error(
-    `${workers} e2e workers need ports ${basePort}–${harnessEnd - 1} and ${hubBasePort}–${hubEnd - 1}, which ` +
-      (overlap ? "overlap" : `reach the ephemeral range at ${ephemeralStart}`) +
+    `${workers} e2e workers need ports ${basePort}–${harnessEnd - 1} and ${hubBasePort}–${hubEnd - 1}, which ${problem}` +
       "; lower UATU_TEST_WORKERS or --workers, or move UATU_E2E_BASE_PORT / UATU_E2E_HUB_BASE_PORT",
   );
+}
+
+// The highest port on the Fetch spec's bad-port list.
+const BLOCKED_PORT_MAX = 10080;
+
+// Linux reports its range in /proc (default from 32768); macOS and Windows
+// start at 49152. An unreadable or odd answer falls back to Linux's default.
+export function ephemeralPortStart(
+  platform: string = process.platform,
+  read: () => string = () => readFileSync("/proc/sys/net/ipv4/ip_local_port_range", "utf8"),
+): number {
+  if (platform !== "linux") return 49152;
+  try {
+    const start = Number.parseInt(read(), 10);
+    return start > 0 ? start : 32768;
+  } catch {
+    return 32768;
+  }
 }
 
 const PORT_WAIT_MS = 15_000;
