@@ -28,6 +28,8 @@ test("list-priced steps outlive a revert, like OpenCode's own total, so the sess
   // A step later reported with OpenCode's own price is no longer a list price.
   const repriced = listPricedSteps(after, new Map([["a", { input: 10, costUsd: 0.002 }]]));
   expect([...repriced]).toEqual([["b", 0.001]]);
+  // A step read again with OpenCode's zero (the catalog unavailable or expired) keeps its figure.
+  expect([...listPricedSteps(after, new Map([["a", { input: 10, costUsd: 0 }], ["b", { input: 10 }]]))]).toEqual([["a", 0.003], ["b", 0.001]]);
   expect(before.size).toBe(2);
 });
 
