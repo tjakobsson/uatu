@@ -447,9 +447,12 @@ export class OpenCodeV2Provider implements ChatProvider {
     }
     sourceRead.capture();
     completeRead = true;
+    const items = projected.filter(({ item, index }) => index >= start && index < end
+      || options.cursor === undefined && (item.type === "background_task" && item.status === "running" || liveLaunches.has(item.id))).map(({ item }) => item);
+    // Only what this page publishes, never a staged revert's hidden suffix.
+    for (const item of items) this.deferUnpriced(sessionId, item);
     return {
-      items: projected.filter(({ item, index }) => index >= start && index < end
-        || options.cursor === undefined && (item.type === "background_task" && item.status === "running" || liveLaunches.has(item.id))).map(({ item }) => item),
+      items,
       accounting,
       ...(typeof info?.cost === "number" && Number.isFinite(info.cost) && info.cost >= 0 ? { sessionCostUsd: info.cost } : {}),
       completeItems: projected.map(({ item }) => item),
@@ -691,7 +694,6 @@ export class OpenCodeV2Provider implements ChatProvider {
     const origins = new Map<string, number>();
     visible.forEach((message, index) => {
       for (let item of normalizeStoredMessage(message, true, { workers, parent: sessionId }, prepared[index], executionLiveness.get(messageIdentity(message)), this.listPrices)) {
-        this.deferUnpriced(sessionId, item);
         if (!origins.has(item.id)) origins.set(item.id, index);
         if (optionalEnrichment && item.type === "tool" && item.childConversationId && !verified.has(item.childConversationId)) {
           const { childConversationId: _unverified, ...transcript } = item;
@@ -2229,6 +2231,9 @@ export class OpenCodeV2Provider implements ChatProvider {
         } catch {
           normalized = { updates: [], outcome: "unparseable", eventType: "" };
         }
+        // A revert or removal changes what the conversation shows: what was
+        // remembered for it is retired, and the next read remembers afresh.
+        if (normalized.conversationId && (normalized.revertLifecycle || normalized.removedMessageId)) this.forgetUnpriced(normalized.conversationId);
         if (normalized.conversationId) for (const update of normalized.updates) if (update.kind === "upsert") this.deferUnpriced(normalized.conversationId, update.item, normalized.assistantUsage?.promptId);
         yield normalized;
         // Child execution and workspace lifecycle facts revoke rows on their
@@ -2421,6 +2426,10 @@ export class OpenCodeV2Provider implements ChatProvider {
     this.unpricedCarriers.set(key, { conversationId, carrier: item, ...(promptId === undefined ? {} : { promptId }) });
     if (this.unpricedCarriers.size > OpenCodeV2Provider.UNPRICED_CARRIER_LIMIT) this.unpricedCarriers.delete(this.unpricedCarriers.keys().next().value!);
     if (this.listPrices.available()) this.wake?.();
+  }
+
+  private forgetUnpriced(conversationId: string): void {
+    for (const [key, entry] of this.unpricedCarriers) if (entry.conversationId === conversationId) this.unpricedCarriers.delete(key);
   }
 
   /**

@@ -13266,3 +13266,48 @@ test("usage read before the list-price catalog arrives is priced and republished
     expect(events.some(event => event.assistantUsage?.messageId === "msg_paid" || event.assistantUsage?.messageId === "msg_unlisted")).toBe(false);
   } finally { controller.abort(); await pump; await provider.dispose(); }
 }, 10_000);
+
+test("only visible usage is republished, and a revert retires what was remembered for its conversation (#591)", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const prices = new ListPrices(async () => {
+    await gate;
+    return { table: priceTable({ fixture: { id: "fixture", models: { listed: { id: "listed", cost: { text: { input: { price: 2 }, output: { price: 10 } } } } } } }) };
+  });
+  const tokens = { input: 1_000, output: 100, reasoning: 20, cache: { read: 0, write: 0 } };
+  const step = (id: string, created: number) => ({ id, type: "assistant", time: { created, completed: created + 1 }, model: { providerID: "fixture", id: "listed" }, agent: "build", content: [], tokens, cost: 0 });
+  let wire!: ReadableStreamDefaultController<Uint8Array>;
+  const frame = (type: string, data: Record<string, unknown>) => wire.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ type, data, location: { directory: WORKSPACE }, created: 30 })}\n\n`));
+  const server = fakeOpenCode({
+    "GET /api/event": ({ signal }) => new Response(new ReadableStream<Uint8Array>({ start(controller) {
+      wire = controller;
+      controller.enqueue(new TextEncoder().encode('data: {"type":"server.connected","data":{}}\n\n'));
+      signal.addEventListener("abort", () => controller.close(), { once: true });
+    } }), { headers: { "content-type": "text/event-stream" } }),
+    // A staged revert hides msg_hidden and everything after it.
+    "GET /api/session/ses_staged": () => session("ses_staged", { revert: { messageID: "msg_hidden" } }),
+    "GET /api/session/ses_staged/message": () => ({ data: [step("msg_visible", 10), { id: "msg_hidden_prompt", type: "user", time: { created: 11 }, text: "Undo me" }, step("msg_hidden", 12)], cursor: {} }),
+    "GET /api/session/ses_fenced": () => session("ses_fenced"),
+    "GET /api/session/ses_fenced/message": () => ({ data: [step("msg_fenced", 10)], cursor: {} }),
+  });
+  const provider = server.provider(WORKSPACE, { listPrices: prices });
+  const controller = new AbortController();
+  const events: import("../../provider").NormalizedProviderEvent[] = [];
+  let seen: (() => void) | undefined;
+  const pump = (async () => { for await (const event of provider.events(controller.signal)) { events.push(event); seen?.(); } })();
+  const until = async (check: () => boolean) => { while (!check()) await new Promise<void>(resolve => { seen = resolve; }); };
+  try {
+    await until(() => events.some(event => event.eventType === "server.connected"));
+    await provider.listMessages("ses_staged", { limit: 100 });
+    await provider.listMessages("ses_fenced", { limit: 100 });
+    frame("session.revert.committed", { sessionID: "ses_fenced" });
+    await until(() => events.some(event => event.conversationId === "ses_fenced" && event.revertLifecycle === "committed"));
+    release();
+    await prices.settled();
+    await until(() => events.some(event => event.assistantUsage?.usage.listPriced));
+    // Let any further republished events drain before asserting none followed.
+    frame("session.revert.cleared", { sessionID: "ses_other" });
+    await until(() => events.some(event => event.conversationId === "ses_other"));
+    expect(events.filter(event => event.assistantUsage?.usage.listPriced).map(event => event.assistantUsage!.messageId)).toEqual(["msg_visible"]);
+  } finally { controller.abort(); await pump; await provider.dispose(); }
+}, 10_000);
