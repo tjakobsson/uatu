@@ -167,6 +167,27 @@ describe("ListPrices", () => {
     expect(hasCost(prices.price(usage, SOL))).toBe(true);
   });
 
+  test("subscribers hear of every catalog that becomes usable, including an expired one a 304 revives", async () => {
+    let clock = 0, heard = 0;
+    const results: Awaited<ReturnType<CatalogLoad>>[] = [{ table: priceTable(CATALOG), etag: '"v1"' }, "unchanged", "unchanged"];
+    const prices = new ListPrices(async () => results.shift()!, { ttlMs: 1_000, maxAgeMs: 10_000, now: () => clock });
+    prices.onCatalog(() => { heard += 1; });
+    prices.warm();
+    await prices.settled();
+    expect(heard).toBe(1);
+    // A 304 for a catalog still in use changes nothing anyone holds.
+    clock = 2_000;
+    prices.warm();
+    await prices.settled();
+    expect(heard).toBe(1);
+    clock = 20_000;
+    expect(prices.available()).toBe(false);
+    prices.warm();
+    await prices.settled();
+    expect(prices.available()).toBe(true);
+    expect(heard).toBe(2);
+  });
+
   test("one load runs at a time", async () => {
     let count = 0;
     let release!: () => void;

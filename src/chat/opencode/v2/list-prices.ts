@@ -160,10 +160,13 @@ export class ListPrices {
     this.attemptedAt = this.now();
     const started = this.attemptedAt;
     this.loading = this.load(this.etag).then(result => {
+      const wasAvailable = this.available();
       this.validatedAt = started;
-      if (result === "unchanged") return;
-      this.table = result.table;
-      this.etag = result.etag;
+      if (result !== "unchanged") {
+        this.table = result.table;
+        this.etag = result.etag;
+      } else if (wasAvailable) return;
+      // A new catalog, or an expired one a 304 made usable again.
       for (const listener of this.listeners) listener();
     }, () => undefined).finally(() => { this.loading = undefined; });
   }
@@ -173,7 +176,7 @@ export class ListPrices {
     return this.table !== undefined && this.now() - this.validatedAt < this.maxAgeMs;
   }
 
-  /** Calls `listener` whenever a load installs a new catalog; returns the unsubscribe. */
+  /** Calls `listener` whenever a load makes a catalog usable that was not, or installs a new one; returns the unsubscribe. */
   onCatalog(listener: () => void): () => void {
     this.listeners.add(listener);
     return () => { this.listeners.delete(listener); };
