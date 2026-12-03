@@ -2281,6 +2281,10 @@ export class OpenCodeV2Provider implements ChatProvider {
       // only ever claim some later row that is not its own.
       this.lateAdmissions.clear();
       this.enqueuedUserWaiters.clear();
+      // Usage remembered for list-price republishing was visible as of this
+      // stream; a revert in the gap before the next one would go unheard. The
+      // reads that follow a reconnect remember afresh what is still visible.
+      this.unpricedCarriers.clear();
       // A frame still pending when the consumer stops would reject unheard.
       next?.catch(() => undefined);
       await source.return?.().catch(() => undefined);

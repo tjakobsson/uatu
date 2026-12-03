@@ -13411,3 +13411,30 @@ test("only usage the pricer covers is remembered for republishing (#591)", async
     expect([...queued.values()].map(entry => entry.carrier.id)).toEqual(["usage:msg_openai"]);
   } finally { await provider.dispose(); }
 });
+
+test("a stream that ends retires the usage remembered for republishing: its gap may hide a revert (#591)", async () => {
+  const prices = new ListPrices(() => new Promise(() => {}));
+  const tokens = { input: 1_000, output: 100, reasoning: 20, cache: { read: 0, write: 0 } };
+  const server = fakeOpenCode({
+    "GET /api/event": ({ signal }) => new Response(new ReadableStream<Uint8Array>({ start(controller) {
+      controller.enqueue(new TextEncoder().encode('data: {"type":"server.connected","data":{}}\n\n'));
+      signal.addEventListener("abort", () => controller.close(), { once: true });
+    } }), { headers: { "content-type": "text/event-stream" } }),
+    "GET /api/session/ses_gap": () => session("ses_gap"),
+    "GET /api/session/ses_gap/message": () => ({ data: [{ id: "msg_gap", type: "assistant", time: { created: 10, completed: 11 }, model: { providerID: "openai", id: "listed" }, content: [], tokens, cost: 0 }], cursor: {} }),
+  });
+  const provider = server.provider(WORKSPACE, { listPrices: prices });
+  const queued = () => (provider as unknown as { unpricedCarriers: Map<string, unknown> }).unpricedCarriers.size;
+  const controller = new AbortController();
+  let connected!: () => void;
+  const ready = new Promise<void>(resolve => { connected = resolve; });
+  const pump = (async () => { for await (const event of provider.events(controller.signal)) if (event.eventType === "server.connected") connected(); })();
+  try {
+    await ready;
+    await provider.listMessages("ses_gap", { limit: 100 });
+    expect(queued()).toBe(1);
+    controller.abort();
+    await pump;
+    expect(queued()).toBe(0);
+  } finally { controller.abort(); await pump; await provider.dispose(); }
+});
