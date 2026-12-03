@@ -8,7 +8,7 @@ The media HTTP boundary (added after the latest stable release) turned every Web
 - Informational answers before the final one (Bun sends `100 Continue` for `Expect: 100-continue`) are relayed unchanged, and the decision waits for the final status.
 - Bytes the browser sent after its handshake, in the same write or later, are held until the final answer: forwarded in order after a `101`, discarded on refusal. Clients may not send data before a `101`, so the hold is capped at 64 KiB; a client that would exceed it, including with bytes sent with the handshake, is closed before they are held.
 - The client's EOF follows everything the application receives: it is passed on as soon as the request is written when nothing is held, follows the held bytes on a `101`, and is passed on at once after a refusal, so it still ends a refused answer that streams.
-- An upgrade request that declares a body (any `Transfer-Encoding`, more than one `Content-Length` even if all are zero, or a `Content-Length` that is not zero, however spelled) is answered `400` by the boundary and not forwarded. A non-numeric `Content-Length` is already rejected by the public HTTP parser, whose `400` carries no `Connection: close`; that connection closes too. Browsers cannot send one (a WebSocket handshake is a bodyless `GET`, and `fetch` forbids the `Upgrade` header), and Bun's node:http hands such a body to the boundary on a stream the relay does not carry, so forwarding the headers alone would leave the application waiting for it.
+- An upgrade request that declares a body (any `Transfer-Encoding`, more than one `Content-Length` even if all are zero, or a `Content-Length` that is not zero, however spelled) is answered `400` by the boundary and not forwarded. A non-numeric `Content-Length` is already rejected by the public HTTP parser, whose own `400` also says `Connection: close` before the connection closes. Browsers cannot send one (a WebSocket handshake is a bodyless `GET`, and `fetch` forbids the `Upgrade` header), and Bun's node:http hands such a body to the boundary on a stream the relay does not carry, so forwarding the headers alone would leave the application waiting for it.
 - A Host that forms no URL closes the connection before any private connection is opened.
 - Successful upgrades, media framing and cancellation, SSE, TLS and graceful/forced shutdown keep their behavior.
 
@@ -25,6 +25,6 @@ None.
 ## Impact
 
 - Code: `src/server/media-http-boundary.ts` (the upgrade path every Hub and session listener uses).
-- Tests: `src/server/media-http-boundary.test.ts`, `src/hub/media-boundary-regressions.integration.test.ts`, `tests/e2e/hub-refused-upgrade-webkit.e2e.ts`, and the shared raw-connection helper `tests/raw-http-connection.ts`.
+- Tests: `src/server/media-http-boundary.test.ts`, `src/hub/media-boundary-regressions.integration.test.ts`, `tests/e2e/hub-refused-upgrade-webkit.e2e.ts`, the shared raw-connection helper `tests/raw-http-connection.ts`, and the raw private-listener harness `tests/private-listener-boundary.ts`.
 - Docs: `ARCHITECTURE.md` (media-boundary section and the e2e setup guidance for Hub specs).
 - Clients: a refused upgrade now ends its connection, so a client retries on a fresh one. No API or dependency change.

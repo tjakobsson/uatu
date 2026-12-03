@@ -62,13 +62,14 @@ function fixedBodyEnd(length: number): BodyEnd {
 }
 /** Chunk-size lines, chunk data with its CRLF, then trailer lines up to an
  * empty one. Only line ends matter, so a line is never stored: the chunk
- * size's hex digits (at most 16) are read and the rest of the line, such as
+ * size's hex digits are read, leading zeroes skipped and at most 13
+ * significant ones kept (an exact number), and the rest of the line, such as
  * an extension or a trailer's value, is skipped whatever its length. A
  * malformed size or chunk end stops the tracking, leaving the answer to end
  * with the connection. */
 function chunkedBodyEnd(): BodyEnd {
   let state: "size" | "data" | "data-end" | "trailer" | "done" | "unframed" = "size";
-  let size = "", sizeRead = false, lineLength = 0, remaining = 0;
+  let size = "", sizeDigits = 0, sizeRead = false, lineLength = 0, remaining = 0;
   return { get done() { return state === "done"; }, feed: data => {
     let i = 0;
     while (i < data.length && state !== "done") {
@@ -81,18 +82,19 @@ function chunkedBodyEnd(): BodyEnd {
       const byte = data[i++]!;
       if (byte === 0x0a) {
         if (state === "size") {
-          if (size === "") state = "unframed";
-          else state = (remaining = Number.parseInt(size, 16)) === 0 ? "trailer" : "data";
+          if (sizeDigits === 0) state = "unframed";
+          else state = (remaining = size === "" ? 0 : Number.parseInt(size, 16)) === 0 ? "trailer" : "data";
         } else if (state === "data-end") state = lineLength === 0 ? "size" : "unframed";
         else if (lineLength === 0) state = "done";
-        size = ""; sizeRead = false; lineLength = 0;
+        size = ""; sizeDigits = 0; sizeRead = false; lineLength = 0;
         continue;
       }
       if (byte !== 0x0d) lineLength++;
       if (state !== "size" || sizeRead) continue;
       const digit = String.fromCharCode(byte);
-      if (/[0-9a-fA-F]/.test(digit)) { size += digit; if (size.length > 16) state = "unframed"; }
-      else sizeRead = true;
+      if (!/[0-9a-fA-F]/.test(digit)) { sizeRead = true; continue; }
+      sizeDigits++;
+      if (size !== "" || digit !== "0") { size += digit; if (size.length > 13) state = "unframed"; }
     }
     return i;
   } };
@@ -315,7 +317,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
       draining = true; upstream.pause(); options.metrics?.inc("media.upgrade_backpressure_active", 1);
       socket.once("drain", () => { stopDraining(); if (readingUpstream) upstream.resume(); });
     };
-    const releaseHeld = () => { dropHeld(); holdEnd(false); stopDraining(); };
+    const resetUpgradeBookkeeping = () => { dropHeld(); holdEnd(false); stopDraining(); };
     const forwardEnd = () => {
       if (!clientEnded || upstream.writableEnded) return;
       const canForwardClientEof = phase === "accepted" || phase === "refused" || (phase === "pending" && heldBytes === 0);
@@ -330,8 +332,8 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     // client that keeps its side open holding the connection (and stop).
     const endClient = () => socket.end(() => socket.destroy());
     upstream.on("error", () => socket.destroy()); socket.on("error", () => upstream.destroy());
-    socket.on("close", () => { upstream.destroy(); releaseHeld(); });
-    upstream.on("close", () => { releaseHeld(); if (phase === "accepted") socket.destroy(); else endClient(); });
+    socket.on("close", () => { upstream.destroy(); resetUpgradeBookkeeping(); });
+    upstream.on("close", () => { resetUpgradeBookkeeping(); if (phase === "accepted") socket.destroy(); else endClient(); });
     if (head.length) hold(head);
     socket.on("data", hold);
     socket.once("end", () => { clientEnded = true; forwardEnd(); });

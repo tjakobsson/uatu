@@ -365,9 +365,9 @@ test("an upgrade request whose Content-Length is zero, however spelled, is relay
 });
 
 test("an upgrade request with duplicate or non-numeric Content-Length gets a 400 and no private connection", async () => {
-  // Duplicates reach the boundary, which answers 400 itself; a non-numeric
-  // value is already refused by the public HTTP parser, which answers 400
-  // without `Connection: close` and then closes.
+  // Duplicates reach the boundary, whose 400 carries `Content-Length: 0`; a
+  // non-numeric value is refused earlier by the public HTTP parser, whose 400
+  // has no Content-Length. Both say `Connection: close` and then close.
   for (const [framing, boundaryAnswers] of [["Content-Length: 0\r\nContent-Length: 0\r\n", true],
     ["Content-Length: 5\r\nContent-Length: 5\r\n", true], ["Content-Length: abc\r\n", false]] as const) {
     const app = await privateListenerBoundary();
@@ -375,7 +375,9 @@ test("an upgrade request with duplicate or non-numeric Content-Length gets a 400
     connection.socket.write(h2cUpgradeRequest("GET", "/refused", app.host, framing));
     await until(() => connection.closed());
     expect(connection.contentLengthResponse()?.status).toBe(400);
-    if (boundaryAnswers) expect(connection.contentLengthResponse()?.head).toMatch(/^connection: close$/im);
+    expect(connection.contentLengthResponse()?.head).toMatch(/^connection: close$/im);
+    if (boundaryAnswers) expect(connection.contentLengthResponse()?.head).toMatch(/^content-length: 0$/im);
+    else expect(connection.contentLengthResponse()?.head).not.toMatch(/^content-length:/im);
     expect(app.wire.connections).toBe(0);
   }
 });
@@ -427,6 +429,9 @@ test("held input past the limit closes the connection, so its EOF cannot wait be
 // A refused answer ends where its framing says, even if the application
 // keeps its connection open.
 
+/** What follows the first header block of raw HTTP text. */
+const bodyAfterHead = (text: string) => text.slice(text.indexOf("\r\n\r\n") + 4);
+
 test("a refused answer without a body or with a Content-Length ends the connection at its end", async () => {
   for (const answer of ["HTTP/1.1 404 Not Found\r\nContent-Length: 7\r\n\r\nrefused",
     "HTTP/1.1 204 No Content\r\n\r\n", "HTTP/1.1 304 Not Modified\r\n\r\n"]) {
@@ -437,7 +442,7 @@ test("a refused answer without a body or with a Content-Length ends the connecti
     const [status, body] = [answer.slice(9, 12), answer.slice(answer.indexOf("\r\n\r\n") + 4)];
     expect(connection.received()).toStartWith(`HTTP/1.1 ${status}`);
     expect(connection.received()).toMatch(/^connection: close\r$/im);
-    expect(connection.received().slice(connection.received().indexOf("\r\n\r\n") + 4)).toBe(body);
+    expect(bodyAfterHead(connection.received())).toBe(body);
   }
 });
 
@@ -456,7 +461,7 @@ test("a chunked refused answer, split across writes, ends the connection after i
   }
   await until(() => connection.closed() && app.wire.ended);
   expect(connection.received()).toMatch(/^transfer-encoding: chunked\r$/im);
-  expect(connection.received().slice(connection.received().indexOf("\r\n\r\n") + 4)).toBe(body.join(""));
+  expect(bodyAfterHead(connection.received())).toBe(body.join(""));
 });
 
 test("a complete refused answer releases the application at once, and a client that reads later still gets all of it", async () => {
@@ -496,7 +501,7 @@ test("a chunked refused answer with an extension and a trailer over 16 KiB still
   const connection = openConnectionWithTeardown(app);
   connection.socket.write(websocketUpgradeRequest("/refused", app.host));
   await until(() => connection.closed() && app.wire.ended);
-  expect(connection.received().slice(connection.received().indexOf("\r\n\r\n") + 4)).toBe(body);
+  expect(bodyAfterHead(connection.received())).toBe(body);
 });
 
 test("a client that does not read makes the boundary pause the application side until it does", async () => {
@@ -509,10 +514,44 @@ test("a client that does not read makes the boundary pause the application side 
   await until(() => app.backpressure() === 1);
   expect(app.wire.ended).toBe(false);
   connection.socket.resume();
-  await until(() => connection.ended());
+  await until(() => connection.ended() && app.wire.ended);
   expect(connection.contentLengthResponse()?.body.length).toBe(body.length);
   expect(app.backpressure()).toBe(0);
-  expect(app.wire.ended).toBe(true);
+});
+
+test("a zero-padded last chunk still ends a chunked refused answer", async () => {
+  const body = `5\r\nhello\r\n${"0".repeat(17)}\r\n\r\n`;
+  const app = await privateListenerBoundary(socket => socket.write(`HTTP/1.1 404 Not Found\r\nTransfer-Encoding: chunked\r\n\r\n${body}`));
+  app.wire.answer();
+  const connection = openConnectionWithTeardown(app);
+  connection.socket.write(websocketUpgradeRequest("/refused", app.host));
+  await until(() => connection.closed() && app.wire.ended);
+  expect(bodyAfterHead(connection.received())).toBe(body);
+});
+
+test("a refused HEAD upgrade ends after the answer's headers, whatever its Content-Length", async () => {
+  const app = await privateListenerBoundary(socket => socket.write("HTTP/1.1 404 Not Found\r\nContent-Length: 7\r\n\r\n"));
+  app.wire.answer();
+  const connection = openConnectionWithTeardown(app);
+  connection.socket.write(websocketUpgradeRequest("/refused", app.host).replace(/^GET/, "HEAD"));
+  await until(() => connection.closed() && app.wire.ended);
+  expect(app.wire.received).toStartWith("HEAD /refused HTTP/1.1\r\n");
+  expect(connection.received()).toStartWith("HTTP/1.1 404");
+  expect(bodyAfterHead(connection.received())).toBe("");
+});
+
+test("a refused answer without framing is relayed whole and ends when the application closes", async () => {
+  let privateSide!: NetSocket;
+  const app = await privateListenerBoundary(socket => { privateSide = socket; socket.write("HTTP/1.1 404 Not Found\r\n\r\nfirst "); });
+  app.wire.answer();
+  const connection = openConnectionWithTeardown(app);
+  connection.socket.write(websocketUpgradeRequest("/refused", app.host));
+  await until(() => connection.received().endsWith("first "));
+  expect(connection.closed()).toBe(false);
+  privateSide.end("second");
+  await until(() => connection.closed());
+  expect(connection.received()).toMatch(/^connection: close\r$/im);
+  expect(bodyAfterHead(connection.received())).toBe("first second");
 });
 
 // Accepted upgrades.

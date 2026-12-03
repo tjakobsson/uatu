@@ -669,7 +669,7 @@ protocol; Bun accepts only WebSocket, so the others are always refused. An
 upgrade request that declares a body (any `Transfer-Encoding`, more than one
 `Content-Length` even if all are zero, or a `Content-Length` that is not zero,
 however spelled) gets a 400 from the boundary (the public HTTP parser already
-answers a non-numeric `Content-Length` with its own 400, without `Connection:
+answers a non-numeric `Content-Length` with its own 400 and `Connection:
 close`, and closes): browsers cannot send one (a WebSocket handshake is a
 bodyless GET, and `fetch` forbids the `Upgrade` header), and Bun's node:http
 hands that body over on a stream the relay does not carry. An upgrade whose

@@ -59,7 +59,7 @@ Media GET/HEAD SHALL use revision-bound routes under the workspace base path, en
 
 #### Scenario: The public HTTP parser rejects an upgrade request's framing first
 - **WHEN** the public listener's HTTP parser rejects an upgrade request before the boundary sees it, as it does for a non-numeric `Content-Length`
-- **THEN** the client receives that parser's `400` answer, which carries no `Connection: close`, and the connection closes
+- **THEN** the client receives that parser's `400` answer, marked `Connection: close`, and the connection closes
 - **AND** no connection to the application is opened
 
 #### Scenario: The client's end of input follows what the application receives
