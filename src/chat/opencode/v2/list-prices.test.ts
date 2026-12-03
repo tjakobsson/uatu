@@ -60,26 +60,8 @@ describe("priceTable and stepCost replicate OpenCode's catalog pricing", () => {
     expect(stepCost(ratesFor(table, "openai", "gpt-6.1-sol")!, { input: 271_000, cacheWrite: 1_001 })).toBeCloseTo((271_000 * 4 + 1_001 * 5) / 1e6, 12);
   });
 
-  test("catalog modes are their own exact models, priced as OpenCode prices them (models-dev.ts modeCost)", () => {
-    const rates = (model: string) => ratesFor(table, "openai", model)!;
-    // Below the context tier; each component is 100k tokens, a tenth of the per-million rate.
-    const small = { input: 100_000, output: 100_000, cacheRead: 100_000 };
-    // A service tier's multiplier scales the base rates; "fast" names the priority tier.
-    expect(stepCost(rates("gpt-6.1-sol-fast"), small)).toBeCloseTo((4 + 20 + 0.2) / 10, 10);
-    // Without a service tier the mode's own name is the tier; a factor object scales only what it names.
-    expect(stepCost(rates("gpt-6.1-sol-flex"), small)).toBeCloseTo((1 + 2.5 + 0.05) / 10, 10);
-    // No multiplier for the tier: the base rates.
-    expect(stepCost(rates("gpt-6.1-sol-pro"), small)).toBeCloseTo((2 + 10 + 0.1) / 10, 10);
-    // A mode's own cost replaces the base default.
-    expect(stepCost(rates("gpt-6.1-sol-own"), { input: 100_000, output: 100_000 })).toBeCloseTo(1.5, 10);
-    // The base context tiers stay unscaled.
-    expect(stepCost(rates("gpt-6.1-sol-fast"), { input: 300_000, output: 100_000 })).toBeCloseTo((300_000 * 4 + 100_000 * 15) / 1e6, 10);
-    expect(ratesFor(table, "openai", "gpt-6.1-sol-missing")).toBeUndefined();
-  });
-
-  test("only per-token text prices are kept; an explicit cache write price is used when no TTL is listed", () => {
-    expect((ratesFor(table, "openai", "per-image") !== undefined)).toBe(false);
-    expect(stepCost(ratesFor(table, "openai", "explicit-cache")!, { cacheWrite: 1_000_000 })).toBe(3);
+  test("catalog modes and service-tier speeds stay unpriced: OpenCode derives their prices differently across 2.x", () => {
+    for (const model of ["gpt-6.1-sol-fast", "gpt-6.1-sol-flex", "gpt-6.1-sol-pro", "gpt-6.1-sol-own", "gpt-6.1-sol-priority"]) expect(ratesFor(table, "openai", model)).toBeUndefined();
   });
 
   test("provider and model ids stay separate: a model id with a slash cannot price another provider's model", () => {

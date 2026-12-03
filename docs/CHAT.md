@@ -111,11 +111,11 @@ on a Pro/Max plan, where the CLI computes the figure. Neither is a bill.
   cache read and write) choosing a long-context tier, reasoning priced as
   output, and the first listed cache-write rate.
 - **What stays unpriced.** Only the exact provider and model are priced, never
-  another provider's price for the same model id. A mode such as
-  `gpt-6.1-sol-fast` is its own model, priced as OpenCode prices it: its own
-  rates, or its service tier's multiplier on the base rates. A model the
-  catalog does not list keeps OpenCode's zero, which reads as **no price
-  reported**, and so does all such usage while the catalog cannot be had.
+  another provider's price for the same model id. Modes and speeds such as
+  `gpt-6.1-sol-fast` stay unpriced: OpenCode 2.3 and 2.4 derive their prices
+  differently. A model the catalog does not list keeps OpenCode's zero, which
+  reads as **no price reported**, and so does all such usage while the catalog
+  cannot be had.
 - **When the catalog arrives.** Usage already read with a zero, live or from
   history, is priced and republished as its catalog arrives, so the receipt
   and worker rows update without a reload. Chat remembers up to 1,024 such
