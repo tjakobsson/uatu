@@ -306,6 +306,32 @@ E2E fixtures go through `/__e2e/reset` extras, as in
   the mixed-content link; both surfaces pan through `panBy`; the unit
   tests share `tests/dialog-fake.ts`.
 
+## 11. Fourth review fixes
+
+- [x] 11.1 A finger left after a pinch back to fit, also one begun on zoomed
+  media, scrolls the page through the controller until it lifts. Verified
+  with `inline.test.ts` (a fake scroller) and a CDP touch test in
+  `media-zoom.e2e.ts` that measures the page scroll.
+- [x] 11.2 No zoom markup, state or cache write for a body the preview does
+  not present: diagram framing moved from `src/render/preview.ts` into the
+  adapter's render hook, image loads write nothing until presented, and an
+  adopted body runs the checks it missed. Verified with
+  `src/preview/media-zoom.test.ts`, driven by frame milestones.
+- [x] 11.3 A hidden container keeps inline zoom, and a carried zoom waits
+  for its copy's box. Verified with `inline.test.ts`.
+- [x] 11.4 "Open link" and the focus return follow a linked responsive
+  image's new copy at once (`retarget`). Verified with `viewer.test.ts` and
+  `src/preview/media-zoom.test.ts`.
+- [x] 11.5 Safari trackpad pinches zoom the viewer; any press in the dialog
+  cancels a settling backdrop tap. Verified with `viewer.test.ts`.
+- [x] 11.6 Fit uses the media's own box, with the frame's margins keeping
+  the layout; a responsive raster's bitmap is probed only once zoomed, never
+  an SVG candidate; only a known raster format is raster. Verified with
+  `inline.test.ts` and `media.test.ts`.
+- [x] 11.7 ARCHITECTURE states the fit-bands exception; shared
+  `writeZoomState`, `capturePointer` and `Point`; one optional actual-pixels
+  scale in `viewerScaleLimits`; unit tests no longer leak globals.
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with

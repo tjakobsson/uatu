@@ -2178,13 +2178,16 @@ touchscreen laptop, `is-touch-zoomed`, kept through a width change and a
 re-render). A
 one-finger pan that reaches the media's top or bottom edge scrolls the page
 with the rest of its movement, counting only what the page really moved
-(`panOverflow`, `motion.ts`). Arrow keys pan
+(`panOverflow`, `motion.ts`); so does a finger left on the media after a
+pinch back to fit, which the browser will not take back mid-gesture. Arrow keys pan
 focused zoomed media and keep their default at fit; chat's transcript takes
 neither a key nor a touch move the media consumed as the reader scrolling,
 so following continues (`coordinated-scroll.ts`). A preview that changes
 width (a sidebar drag, a rotation, a window resize) lays zoomed media out at
 fit again and keeps its zoom against the new fit box, the same level with
-the same media point centred, unless its shape changed; the width watched is
+the same media point centred, unless its shape changed (a hidden container,
+of zero width, changes nothing, and a zoom carried to a copy not yet laid out
+waits for its box); the width watched is
 the nearest ancestor with a box of its own, since an inline parent (an image
 in `*emphasis*`) never reports one. Zoomed, the
 media's margins (an image's `hspace`) move from inside the frame onto it, so
@@ -2194,8 +2197,11 @@ inline controls, only the viewer; a frame counts as small until its
 controller has measured it. Chat attachment thumbnails are
 viewer-only at any size (they preview a larger image) and get no frame. An image that shares its link
 with other content stays a plain link, unframed. `imageKind` (`media.ts`)
-decides raster against vector: a cross-origin image whose URL names no known
-format is treated as vector, so it gets no "1:1 actual pixels" or pixelation.
+decides raster against vector: only an image whose URL names a raster
+extension (or a raster `data:` URL) is raster; any other, of whatever origin,
+is treated as vector, so it gets no "1:1 actual pixels" or pixelation. A
+responsive image's own bitmap is measured only for raster media zoomed past
+fit, so zooming never loads an SVG again.
 
 **Zoom session and identity.** Preview zoom lives for one session: the
 selected document, view mode and layout. A watched-file edit re-renders the
@@ -2229,8 +2235,10 @@ focus goes back to the media (Follow never moves focus), and the preview is
 inert while the dialog closes, so the browser's own focus return cannot land
 on its media (`closePreviewViewer`); only the reader's dismissal returns
 focus. Preview media state has one owner, the body the last mount attached
-while its session is presented (`presents`): zoom input, the viewer, image
-loads and diagram renders act only inside it, so a late load or render of an
+while its session is presented (`presents`): zoom markup (a diagram's frame
+is added by `media-zoom.ts` when it renders, not by `src/render/`), zoom
+input, the carry, the viewer, image loads and diagram renders act only
+inside it, so a late load or render of an
 earlier revision, or of another file's body while the next one loads, does
 nothing, and until the next file mounts the old body's media neither zooms
 nor opens the viewer (`InlineZoomOptions.active`). A responsive image is framed as its whole `<picture>`, and the viewer
@@ -2258,7 +2266,8 @@ and its pixels are then enlarged past native size (`rasterEnlarged` in
 enlarges it.
 
 **Viewer details.** Fit keeps the media between the caption and the toolbar
-(`fitBands`), and panning keeps at least 96 CSS px of it in view
+(`fitBands`), unless together they would take more than half its height (a
+short landscape phone), where the media is fitted larger beneath them, and panning keeps at least 96 CSS px of it in view
 (`PAN_KEEP_VISIBLE`); the media has an edge and a shadow so it never melts
 into the backdrop. Zoom levels are relative to fit, inline and in the
 viewer: the viewer's toolbar shows the level, zoom in and out are
@@ -2280,7 +2289,10 @@ ring until a key is pressed (`data-pointer-opened`), judged by the focus the
 viewer was activated from, read before `showModal()` moves it. The zoom
 level holds its place in the toolbar before the first fit writes it, and
 fitted media fits again whenever the toolbar or the caption changes size (a
-toolbar wrapping into a second row), so the toolbar never covers it. A step
+toolbar wrapping into a second row), so outside that exception the toolbar
+never covers it. Any further press in the viewer, a toolbar control's too,
+keeps a backdrop tap from closing it, and a Safari trackpad pinch (WebKit
+`gesture*` events) zooms the media rather than the page. A step
 that cannot change the scale (zoom out at the minimum) leaves fitted media
 fitted, and the zoom keys with Ctrl, Cmd or Alt stay the browser's. Both toolbars draw one
 CSS icon per action from `data-zoom-action`.

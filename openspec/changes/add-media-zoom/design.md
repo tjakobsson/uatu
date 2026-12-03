@@ -213,8 +213,12 @@ Mermaid's expand badge becomes the toolbar's expand control. The
 small-media test measures the media itself (the stage's content box), not
 the frame, which also holds margins such as an image's `hspace`. It runs
 whenever the frame's box changes (a `ResizeObserver`), because the box is
-only known after the image loads. Once zoomed, those margins move from inside
-the frame onto it: the frame is then the media's own box, which the zoomed
+only known after the image loads. The box a zoom starts from is the media's
+own laid-out box, wherever its margins put it, even past the frame (a
+percentage-width image fills its fluid frame before its `hspace`). Once
+zoomed, the frame moves onto that box and its margins take up the
+difference, negative where the media ran past the frame: the frame is then
+the media's own box, which the zoomed
 stage covers from its origin under the cover bound, and its margin box, with
 the layout around it, is the one it had at fit. Kept inside, the stage would
 sit offset by its margin while the pan bound assumed the frame's origin, and
@@ -259,8 +263,12 @@ Touch handling inline:
 - **Once zoomed past fit,** the frame has `touch-action: none`, and pointer
   input drives one-finger pan and further pinches, as in the viewer.
   Returning to fit restores `pan-x pan-y`. A pinch that returns to fit and then lifts one
-  finger releases the finger that stays: at fit one finger is the page's,
-  so its moves are no longer cancelled and the page can scroll.
+  finger keeps the finger that stays as the controller's: the pinch may
+  have begun on zoomed media, under `touch-action: none`, which the browser
+  does not renegotiate within a gesture, so letting its moves through would
+  not scroll. The controller pans it, the media cannot move at fit, and the
+  whole movement goes to the page through the same edge hand-off as a pan
+  past the media's edge (`panOverflow`), until the finger lifts.
 
 Inline media registers no `wheel` listener at all, so it cannot block
 scrolling and cannot react to the wheel events a trackpad pinch produces.
@@ -299,6 +307,13 @@ is part of the saved state (`InlineZoomState.touch`), so a width change or a
 re-render keeps fit and expand showing on a touchscreen laptop after the
 fingers have lifted.
 
+A container that becomes hidden (the touch preview behind another tab) has
+no width: that observation changes nothing, and the zoom waits for the
+container to be laid out again. A zoom carried to a copy that has no box yet
+(re-rendered while hidden) is held by that copy's controller, carried on by
+its snapshot, and applied once it is laid out, rather than judged against an
+empty box and lost.
+
 *Alternative considered:* return to fit on any width change. Rejected: a
 sidebar drag or a rotation would throw away the zoom the reader was using.
 
@@ -327,13 +342,13 @@ both themes. Content comes from the descriptor:
 
 - **Mermaid:** cloned SVG with remapped ids, as today.
 - **Image kind.** `imageKind` in `media.ts` decides raster or vector. SVG is
-  vector anywhere. A workspace file (same origin) is served with the type its
-  extension gives it, so anything not SVG is raster. Extensions are read from
-  the decoded path, as the server reads it (`figure%2Esvg` is `figure.svg`);
-  a malformed encoding is read as written. A cross-origin image is
-  raster only when its URL names a raster format (a raster extension, or a
-  raster `data:` MIME type). Otherwise its format cannot be told, because a
-  cross-origin response's type is not readable, so it is treated as vector:
+  vector anywhere. An image is raster only when its URL names a raster
+  format (a raster extension, or a raster `data:` MIME type), whatever its
+  origin: a workspace file is served with the type its extension gives it,
+  but a same-origin URL without one (a route) can serve an SVG. Extensions
+  are read from the decoded path, as the server reads it (`figure%2Esvg` is
+  `figure.svg`); a malformed encoding is read as written. Otherwise its
+  format cannot be told before it is shown, so it is treated as vector:
   no "1:1 actual pixels" and no pixelation. This trades actual pixels on
   extensionless raster URLs (GitHub attachments) for never offering a
   raster action on an SVG (shields.io badges). The off-screen SVG loader
@@ -356,7 +371,9 @@ backdrop: the toolbar's controls are controls, so a double-click on one
 presses it twice (zoom in twice) rather than fitting, and the spec says so. A backdrop tap closes only
 once it has settled: a further press within the double-tap interval
 (`DOUBLE_TAP_MAX_GAP_MS`) cancels it, so two taps or a double-click on the
-backdrop fit the media, and closing waits about 300ms. The mouse pairs its
+backdrop fit the media, and closing waits about 300ms. Any further press
+anywhere in the dialog, a toolbar control's too, cancels that settling, so a
+quick backdrop tap and then Zoom in never closes the viewer. The mouse pairs its
 clicks by that same window (`gestures.ts`), not by the native `dblclick`,
 whose interval is the system's: a slower system double-click would
 otherwise close the viewer before its second click. With one window, two
@@ -453,6 +470,15 @@ fits.
 `#chat-image-viewer` and its CSS are removed from `index.html` and
 `styles.css`.
 
+Safari's trackpad pinch reaches the page as WebKit `gesturestart`,
+`gesturechange` and `gestureend` events, not as Ctrl+wheel: the dialog
+cancels them, so the page behind never zooms, and zooms the media about the
+pinch by the event's `scale`. Inline media leaves them alone, as it does the
+wheel. When an edit re-renders a linked responsive image whose new copy has
+not picked its source yet, the viewer is retargeted at once (`retarget`):
+"Open link" follows the link on the page and focus returns to the new copy;
+only the content swap waits for the source.
+
 ### 5. Sharp rendering: transform while moving, resize at rest
 
 While a gesture runs, the stage moves only through `transform`, which is
@@ -473,7 +499,9 @@ pixelation threshold counts device pixels the same way, through one rule
 (`rasterEnlarged` in `media.ts`) for both surfaces. Inline, "past fit" is any
 zoom (inline zoom never goes below fit); in the viewer it is a scale above
 the current fit scale, so 1:1 counts only where it zooms in. "Natural" is
-the bitmap's width: a `srcset` candidate reports its width over its density
+the bitmap's width (measured only for raster media zoomed past fit, and for
+any image in a `<picture>` or with a `srcset`, whose density descriptor can
+apply even when its URL is the fallback's own): a `srcset` candidate reports its width over its density
 descriptor, so inline measures that source from a copy loaded without one,
 as the viewer shows it (smooth until known). A 200px PNG laid
 out 200 CSS px wide on a 2× screen is enlarged at fit and still smooth there:
@@ -508,7 +536,13 @@ call `closeMermaidViewer()`:
   that file is selected again before the next one mounts: a mount makes the
   shown media current again, as does the image preview keeping its element
   in place for a file selected again.
-- **One owner.** Every piece of preview media state is owned by one body:
+- **One owner, every write.** No zoom markup, zoom state or cache entry is
+  written for a body the preview does not present. A rendered diagram is
+  framed for zoom by the preview adapter, in its render hook, only when its
+  body is presented (`src/render/` draws the diagram and its trigger, and no
+  longer frames it), and an image's load marks nothing, not even that it
+  loaded, until its body is presented; adopting a kept body runs the checks
+  it missed. Every piece of preview media state is owned by one body:
   the container the last mount attached, while its session is the one
   presented (`presents` in `src/preview/media-zoom.ts`). Zoom input, opening
   the viewer, an image's load and a diagram's render all act only on media

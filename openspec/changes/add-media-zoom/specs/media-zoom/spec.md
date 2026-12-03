@@ -63,6 +63,11 @@ Inline zoom SHALL scale and pan the media inside the box it occupies at fit, cli
 - **THEN** the media stops with that edge aligned to the box
 - **AND** no empty area appears inside the box
 
+#### Scenario: A percentage-width image with margins zooms in its own box
+- **WHEN** a document image with `width="50%"` and space around it (`hspace`) is zoomed inline
+- **THEN** it keeps its aspect ratio
+- **AND** the text around it does not move
+
 #### Scenario: An image's margins stay outside its box
 - **WHEN** a document image with space around it (`hspace`) is zoomed inline and panned to one of its edges
 - **THEN** the zoomed image covers the box the image itself had at fit, with no blank strip where its margin was
@@ -70,6 +75,10 @@ Inline zoom SHALL scale and pan the media inside the box it occupies at fit, cli
 
 ### Requirement: Inline zoom survives a change in width
 When the surface around zoomed inline media changes width for the same file and layout, such as a sidebar drag, a rotation or a window resize, the media SHALL be laid out at fit for the new width and keep its zoom level relative to fit, with the same media point centred. Media whose shape changed, or that is now small media, SHALL return to fit.
+
+#### Scenario: A hidden preview keeps the zoom
+- **WHEN** zoomed inline media's surface is hidden, such as the touch preview behind the Files tab, possibly re-rendered by an edit meanwhile, and shown again at the same width
+- **THEN** the media is shown with the zoom it had
 
 #### Scenario: A narrower preview keeps the zoom
 - **WHEN** a document image zoomed inline to 2× is shown and the user drags the sidebar wider, so the image's box at fit narrows
@@ -175,8 +184,9 @@ On touch, a two-finger pinch on zoomable inline media SHALL zoom that media, anc
 - **AND** the page scrolls by the rest of the finger's movement
 
 #### Scenario: A finger left after a pinch back to fit scrolls the page
-- **WHEN** the user pinches inline media back to fit and lifts one finger
-- **THEN** a drag of the finger that stays scrolls the page
+- **WHEN** the user pinches inline media back to fit, also in a pinch that began on media already zoomed, and lifts one finger
+- **THEN** a drag of the finger that stays scrolls the page by its movement until it lifts
+- **AND** the media stays at fit
 
 #### Scenario: Zoomed media shows fit and expand controls
 - **WHEN** inline media on touch is zoomed past fit
@@ -214,6 +224,10 @@ An image that is the only content of a link, apart from whitespace, SHALL open t
 #### Scenario: Open link follows an in-app document link
 - **WHEN** the viewer shows a linked image whose link targets another watched document and the user activates "Open link"
 - **THEN** the viewer closes and the preview shows the linked document
+
+#### Scenario: Open link follows the copy an edit put on the page
+- **WHEN** the viewer shows a linked responsive image, an edit re-renders it, and before the new copy has picked its source the user activates "Open link"
+- **THEN** the link on the page is followed under the preview's normal link rules
 
 #### Scenario: Open link follows an external link
 - **WHEN** the viewer shows a linked image whose link targets an external URL and the user activates "Open link"
@@ -304,6 +318,11 @@ A single fullscreen viewer SHALL present media from every zoomable surface. It S
 ### Requirement: The viewer supports pointer, touch, toolbar and keyboard navigation
 The viewer SHALL support single-pointer drag-to-pan, cursor-anchored wheel and trackpad-pinch zoom, midpoint-anchored two-finger pinch, double-click and double-tap on the media or the empty backdrop to fit, a toolbar with zoom in, zoom out, fit and close, the `+`, `-`, `0` and `f` keys, and arrow keys to pan, Shift with an arrow by a larger step. Panning SHALL keep at least 96 CSS pixels of the media in view on each axis, and zoom SHALL be clamped to a bounded range.
 
+#### Scenario: A Safari trackpad pinch zooms the viewer, not the page
+- **WHEN** the viewer is open in Safari on a Mac and the user pinches on the trackpad
+- **THEN** the media zooms about the point under the pinch
+- **AND** the page behind the viewer is not zoomed
+
 #### Scenario: Wheel zoom centers on the cursor
 - **WHEN** the viewer is open and the user scrolls the wheel over the media
 - **THEN** the media zooms in or out
@@ -357,7 +376,7 @@ The viewer SHALL support single-pointer drag-to-pan, cursor-anchored wheel and t
 - **THEN** the scale stops at the viewer's maximum, or at its minimum
 
 ### Requirement: The viewer closes only on deliberate dismissal
-The viewer SHALL close on Escape, on its close control, or on a single click or tap on the empty backdrop around the media once no second press has followed within the double-tap interval. A drag, a pan, a pinch, a double-click or double-tap, or a click or tap on the media MUST NOT close it, and the press that closes it MUST NOT reach the page beneath. Closing SHALL return keyboard focus to the element that opened it when that element still exists.
+The viewer SHALL close on Escape, on its close control, or on a single click or tap on the empty backdrop around the media once no further press in the viewer has followed within the double-tap interval. A drag, a pan, a pinch, a double-click or double-tap, or a click or tap on the media MUST NOT close it, and the press that closes it MUST NOT reach the page beneath. Closing SHALL return keyboard focus to the element that opened it when that element still exists.
 
 #### Scenario: Escape closes the viewer and returns focus
 - **WHEN** the viewer is open and the user presses Escape
@@ -454,12 +473,16 @@ For raster media, the viewer SHALL offer a "1:1 actual pixels" action that shows
 - **THEN** the viewer shows the SVG, not a placeholder
 
 ### Requirement: Images of unknown format are treated as vector
-An image SHALL count as raster only when its format is known: a workspace file whose extension is not SVG, a `data:` URL with a raster image MIME type, or a cross-origin URL with a raster file extension. An image whose format cannot be determined reliably, such as a cross-origin URL without a recognizable extension, SHALL be treated as vector: no "1:1 actual pixels" action and smooth scaling.
+An image SHALL count as raster only when its format is known: a URL whose path has a raster file extension, from the workspace or from another origin, or a `data:` URL with a raster image MIME type. Any other image, such as one whose URL has no recognizable extension, from the workspace's origin or another, SHALL be treated as vector: no "1:1 actual pixels" action and smooth scaling.
 
 #### Scenario: A badge service image is treated as vector
 - **WHEN** the viewer shows a cross-origin image whose URL has no recognizable SVG or raster extension
 - **THEN** no "1:1 actual pixels" action is offered
 - **AND** enlarging it never renders its pixels as sharp blocks
+
+#### Scenario: A same-origin image without an extension is treated as vector
+- **WHEN** the viewer shows an image from the workspace's origin whose URL has no file extension
+- **THEN** no "1:1 actual pixels" action is offered
 
 #### Scenario: A cross-origin PNG keeps actual pixels
 - **WHEN** the viewer shows a cross-origin image whose URL ends in `.png`
@@ -548,6 +571,10 @@ Selecting a different file, by user navigation or by Follow, SHALL close the vie
 - **WHEN** the viewer is open on an image and Follow selects a different file that is still loading
 - **THEN** the viewer closes
 - **AND** keyboard focus is not on that image or any other content of the previous file, not even for a moment while the viewer closes
+
+#### Scenario: The previous file's media gains no zoom while the next loads
+- **WHEN** another file has been selected and is still loading, and a diagram or image of the previous file finishes rendering or loading
+- **THEN** it gains no inline zoom controls and no zoom
 
 #### Scenario: The previous file's media opens nothing while the next loads
 - **WHEN** another file has been selected and is still loading, and the user clicks media of the previous file still on screen or activates its inline zoom controls

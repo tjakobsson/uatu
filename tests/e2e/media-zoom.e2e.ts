@@ -1426,6 +1426,33 @@ test.describe("inline zoom on touch", () => {
     expect((await readInlineTransform(frame))!.scale).toBeCloseTo(1.25, 3);
   });
 
+  test("a finger left after pinching zoomed media back to fit scrolls the page", async ({ page }) => {
+    await openTouchFile(page, "media.md");
+    const frame = page.locator('#preview .media-zoom-frame:has(> .media-zoom-clip > img[alt="photo"])');
+    await expectLaidOut(frame);
+    const cdp = await page.context().newCDPSession(page);
+    await pinch(cdp, await centreOf(frame), 40, 120);
+    expect((await readInlineTransform(frame))!.scale).toBeGreaterThan(1.5);
+    // A second pinch, begun on the zoomed media (so under touch-action:
+    // none), closes back to fit; one finger lifts and the other drags up.
+    const { x, y } = await centreOf(frame);
+    const fingers = (gap: number, dy = 0) => [{ x: x - gap / 2, y: y + dy, id: 1 }, { x: x + gap / 2, y, id: 2 }];
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: fingers(120) });
+    for (const gap of [100, 70, 40, 20]) await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: fingers(gap) });
+    expectClose(await readInlineTransform(frame), FIT);
+    // The second finger lifts (CDP ends the points a touchEnd lists).
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [fingers(20)[1]!] });
+    const before = await pageScrollY(page);
+    for (let step = 1; step <= 6; step += 1) {
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: x - 10, y: y - step * 15, id: 1 }] });
+    }
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await afterAnimationFrames(page);
+    // The page scrolled by the finger's 90px, and the media stayed at fit.
+    expect(await pageScrollY(page) - before).toBeGreaterThan(80);
+    expectClose(await readInlineTransform(frame), FIT);
+  });
+
   test("narrow media shows fit and expand beside its box once zoomed", async ({ page }) => {
     await openTouchFile(page, "square.md");
     const frame = page.locator('#preview .media-zoom-frame:has(> .media-zoom-clip > img[alt="square"])');
