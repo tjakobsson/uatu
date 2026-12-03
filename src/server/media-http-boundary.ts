@@ -60,12 +60,15 @@ function fixedBodyEnd(length: number): BodyEnd {
   return { get done() { return remaining === 0; },
     feed: data => { const taken = Math.min(remaining, data.length); remaining -= taken; return taken; } };
 }
-/** Chunk-size lines (extensions allowed), chunk data with its CRLF, then
- * trailer lines up to an empty one. A malformed or overlong line stops the
- * tracking, leaving the answer to end with the connection. */
+/** Chunk-size lines, chunk data with its CRLF, then trailer lines up to an
+ * empty one. Only line ends matter, so a line is never stored: the chunk
+ * size's hex digits (at most 16) are read and the rest of the line, such as
+ * an extension or a trailer's value, is skipped whatever its length. A
+ * malformed size or chunk end stops the tracking, leaving the answer to end
+ * with the connection. */
 function chunkedBodyEnd(): BodyEnd {
   let state: "size" | "data" | "data-end" | "trailer" | "done" | "unframed" = "size";
-  let line = "", remaining = 0;
+  let size = "", sizeRead = false, lineLength = 0, remaining = 0;
   return { get done() { return state === "done"; }, feed: data => {
     let i = 0;
     while (i < data.length && state !== "done") {
@@ -76,15 +79,20 @@ function chunkedBodyEnd(): BodyEnd {
         continue;
       }
       const byte = data[i++]!;
-      if (byte !== 0x0a) { line += String.fromCharCode(byte); if (line.length > 16 * 1024) state = "unframed"; continue; }
-      const text = line.endsWith("\r") ? line.slice(0, -1) : line; line = "";
-      if (state === "size") {
-        const size = /^\s*([0-9a-fA-F]+)\s*(;.*)?$/.exec(text)?.[1];
-        if (size === undefined) state = "unframed";
-        else if ((remaining = Number.parseInt(size, 16)) === 0) state = "trailer";
-        else state = "data";
-      } else if (state === "data-end") state = text === "" ? "size" : "unframed";
-      else if (text === "") state = "done";
+      if (byte === 0x0a) {
+        if (state === "size") {
+          if (size === "") state = "unframed";
+          else state = (remaining = Number.parseInt(size, 16)) === 0 ? "trailer" : "data";
+        } else if (state === "data-end") state = lineLength === 0 ? "size" : "unframed";
+        else if (lineLength === 0) state = "done";
+        size = ""; sizeRead = false; lineLength = 0;
+        continue;
+      }
+      if (byte !== 0x0d) lineLength++;
+      if (state !== "size" || sizeRead) continue;
+      const digit = String.fromCharCode(byte);
+      if (/[0-9a-fA-F]/.test(digit)) { size += digit; if (size.length > 16) state = "unframed"; }
+      else sizeRead = true;
     }
     return i;
   } };
@@ -298,7 +306,16 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     const holdEnd = (holding: boolean) => {
       if (holding !== endHeld) { endHeld = holding; options.metrics?.inc("media.upgrade_held_ends", holding ? 1 : -1); }
     };
-    const releaseHeld = () => { dropHeld(); holdEnd(false); };
+    // Writes to the client honour backpressure: the private side pauses
+    // until the client drains, and resumes only if it is still being read.
+    let draining = false, readingUpstream = true;
+    const stopDraining = () => { if (draining) { draining = false; options.metrics?.inc("media.upgrade_backpressure_active", -1); } };
+    const writeClient = (data: Buffer | string) => {
+      if (socket.write(data) || draining) return;
+      draining = true; upstream.pause(); options.metrics?.inc("media.upgrade_backpressure_active", 1);
+      socket.once("drain", () => { stopDraining(); if (readingUpstream) upstream.resume(); });
+    };
+    const releaseHeld = () => { dropHeld(); holdEnd(false); stopDraining(); };
     const forwardEnd = () => {
       if (!clientEnded || upstream.writableEnded) return;
       const canForwardClientEof = phase === "accepted" || phase === "refused" || (phase === "pending" && heldBytes === 0);
@@ -338,11 +355,13 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
         const lines = responseBuffer.toString("latin1", 0, end).split("\r\n");
         const status = /^HTTP\/1\.[01] (\d{3})( |$)/.exec(lines[0]!)?.[1];
         if (status?.startsWith("1") && status !== "101") {
-          socket.write(responseBuffer.subarray(0, end + 4)); responseBuffer = responseBuffer.subarray(end + 4); continue;
+          writeClient(responseBuffer.subarray(0, end + 4)); responseBuffer = responseBuffer.subarray(end + 4); continue;
         }
         upstream.pause(); upstream.off("data", onUpgradeResponseData); socket.off("data", hold);
+        readingUpstream = false;
         if (status === "101") {
-          phase = "accepted"; socket.write(responseBuffer);
+          // The pipes below take over flow control from here.
+          phase = "accepted"; stopDraining(); socket.write(responseBuffer);
           for (const chunk of held) upstream.write(chunk);
           socket.pipe(upstream, { end: false });
           dropHeld(); forwardEnd();
@@ -350,7 +369,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
           return;
         }
         phase = "refused";
-        socket.write(`${lines.filter(line => !/^connection\s*:/i.test(line)).join("\r\n")}\r\nConnection: close\r\n\r\n`, "latin1");
+        writeClient(Buffer.from(`${lines.filter(line => !/^connection\s*:/i.test(line)).join("\r\n")}\r\nConnection: close\r\n\r\n`, "latin1"));
         socket.resume(); // discard what the browser sends next
         dropHeld(); forwardEnd();
         relayRefusedBody(bodyEnd(request.method, status, lines.slice(1)), responseBuffer.subarray(end + 4));
@@ -359,18 +378,20 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     };
     upstream.on("data", onUpgradeResponseData);
     // Relays a refused answer's body with backpressure. At the end its framing
-    // gives, the client side is ended and the private side destroyed, so
-    // neither waits for the application to close; without framing, the
-    // private side's close ends it.
+    // gives, the private side is destroyed at once (the application has given
+    // its whole answer) and the client side is ended, then destroyed once the
+    // answer has drained to it; without framing, the private side's close
+    // ends it.
     const relayRefusedBody = (body: BodyEnd | undefined, first: Buffer) => {
       const relay = (data: Buffer) => {
         const taken = body ? body.feed(data) : data.length;
-        if (taken > 0 && !socket.write(data.subarray(0, taken))) { upstream.pause(); socket.once("drain", () => upstream.resume()); }
-        if (body?.done) { upstream.off("data", relay); endClient(); upstream.destroy(); }
+        if (taken > 0) writeClient(data.subarray(0, taken));
+        if (body?.done) { readingUpstream = false; upstream.off("data", relay); endClient(); upstream.destroy(); }
       };
       upstream.on("data", relay);
+      readingUpstream = true;
       relay(first);
-      if (!body?.done) upstream.resume();
+      if (readingUpstream && !draining) upstream.resume();
     };
   }
   const readiness = Promise.withResolvers<void>();

@@ -28,16 +28,17 @@ Media GET/HEAD SHALL use revision-bound routes under the workspace base path, en
 - **WHEN** the application gives an upgrade request through the boundary, for WebSocket or any other protocol, a final answer other than `101 Switching Protocols`
 - **THEN** the client receives any informational (1xx) answers before it unchanged, then that complete final answer marked `Connection: close`
 - **AND** a request the client sends next on that connection SHALL NOT be answered as, or correlated with, the refused upgrade
-- **AND** once that answer is complete and has drained to the client, the boundary closes the client connection and the application connection, even if either keeps its side open, so graceful shutdown no longer waits on them
+- **AND** once that answer is complete, the boundary closes the application connection at once, since the application has nothing more to send on it, and closes the client connection after the answer has drained to the client, even if either keeps its side open, so graceful shutdown no longer waits on them
 
 #### Scenario: The boundary finds the end of a refused answer
 - **WHEN** a refused upgrade's final answer is complete, whether or not the application closes its connection afterwards
-- **THEN** the boundary takes the answer as complete after its headers for a HEAD request or a 204 or 304 status, after a single `Content-Length` worth of body bytes, or after the terminating zero-size chunk and trailers of a chunked body, chunk extensions included, however the bytes are split
+- **THEN** the boundary takes the answer as complete after its headers for a HEAD request or a 204 or 304 status, after a single `Content-Length` worth of body bytes, or after the terminating zero-size chunk and trailers of a chunked body, with chunk extensions and trailer lines of any length, however the bytes are split
 - **AND** an answer without any of these framings is complete when the application closes its connection
 
 #### Scenario: A client that reads slowly gets the whole refused answer
 - **WHEN** a client reads a refused upgrade's answer slowly while keeping its side open
-- **THEN** it receives the complete answer before its connection closes
+- **THEN** the boundary stops reading the application's answer while the client is not taking it, instead of buffering it
+- **AND** the client receives the complete answer before its connection closes
 
 #### Scenario: Bytes after a refused handshake are not forwarded
 - **WHEN** a client sends bytes after its upgrade request's headers, in the same write or later, and the upgrade is refused
@@ -52,9 +53,14 @@ Media GET/HEAD SHALL use revision-bound routes under the workspace base path, en
 - **THEN** the boundary closes the connection without opening a connection to the application
 
 #### Scenario: An upgrade request with a body is refused at the boundary
-- **WHEN** an upgrade request carries a `Transfer-Encoding`, more than one `Content-Length` (even if all are zero), or a `Content-Length` that is not a run of decimal digits worth zero (`0` and `00` are both zero)
+- **WHEN** an upgrade request that reaches the boundary carries a `Transfer-Encoding`, more than one `Content-Length` (even if all are zero), or a `Content-Length` that is not a run of decimal digits worth zero (`0` and `00` are both zero)
 - **THEN** the boundary answers `400 Bad Request` with `Connection: close` and closes the connection
 - **AND** nothing reaches the application
+
+#### Scenario: The public HTTP parser rejects an upgrade request's framing first
+- **WHEN** the public listener's HTTP parser rejects an upgrade request before the boundary sees it, as it does for a non-numeric `Content-Length`
+- **THEN** the client receives that parser's `400` answer, which carries no `Connection: close`, and the connection closes
+- **AND** no connection to the application is opened
 
 #### Scenario: The client's end of input follows what the application receives
 - **WHEN** the client ends its side of an upgrade's connection, at any point
