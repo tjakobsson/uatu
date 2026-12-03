@@ -70,20 +70,20 @@ const RASTER_EXTENSION = /\.(apng|avif|bmp|gif|ico|jpe?g|png|webp)$/i;
 const RASTER_DATA = /^data:image\/(apng|avif|bmp|gif|x-icon|vnd\.microsoft\.icon|jpeg|png|webp)[;,]/i;
 
 // How zoom treats an image: "raster" gets 1:1 actual pixels and pixelated
-// enlargement, "svg-image" is vector (smooth scaling, no 1:1). SVG is vector
-// wherever it comes from. A workspace file (same origin) is served with the
-// type its extension gives it, so anything not SVG is raster. A cross-origin
-// image is raster only when its URL names a raster format: otherwise (a
-// shields.io badge, a GitHub attachment) its format cannot be told, since a
-// cross-origin response's type is not readable, and it is treated as vector,
-// so no raster-only action is offered for what may be an SVG.
+// enlargement, "svg-image" is vector (smooth scaling, no 1:1). An image is
+// raster only when its format is known: a `data:` URL with a raster MIME type,
+// or a URL whose path names a raster format by its extension, from the
+// workspace (served with the type its extension gives it) or from anywhere
+// else. Anything else is treated as vector, so no raster-only action is
+// offered for what may be an SVG: an extensionless URL (a shields.io badge, a
+// GitHub attachment, a same-origin route), whose type is not readable before
+// it is shown.
 export function imageKind(source: string, base: string): "raster" | "svg-image" {
   if (isSvgSource(source, base)) return "svg-image";
   if (RASTER_DATA.test(source)) return "raster";
   try {
     const url = new URL(source, base);
     if (url.protocol === "data:") return "svg-image";
-    if (url.origin === new URL(base).origin) return "raster";
     return RASTER_EXTENSION.test(filePath(url)) ? "raster" : "svg-image";
   } catch {
     return "svg-image";

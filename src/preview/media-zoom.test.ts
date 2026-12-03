@@ -12,9 +12,10 @@ import { parseHTML } from "linkedom";
 
 import { installDialogFake, type DialogFake } from "../../tests/dialog-fake";
 import { renderMarkdownToHtml } from "../render/markdown";
-import { __drainMermaidQueueForTests, __resetMermaidStateForTests, renderMermaidDiagrams } from "../render/preview";
+import { __resetMermaidStateForTests, renderMermaidDiagrams } from "../render/preview";
 import { inlineZoomOf } from "../zoom/inline";
 import {
+  adoptPreviewMedia,
   attachPreviewMediaZoom,
   beginPreviewZoom,
   discardPreviewZoom,
@@ -26,12 +27,22 @@ import {
 import { preparePreviewHtml, previewImageSource } from "./svg-images";
 
 const BASE = "http://127.0.0.1:4711/docs/";
-const GLOBALS = ["document", "window", "Node", "HTMLElement", "getComputedStyle", "requestAnimationFrame", "IntersectionObserver", "mermaid"] as const;
+const GLOBALS = ["document", "window", "Node", "HTMLElement", "getComputedStyle", "requestAnimationFrame", "IntersectionObserver", "ResizeObserver", "mermaid"] as const;
 
 const { window, document } = parseHTML(`<html><head><base href="${BASE}"></head><body><div id="preview"></div></body></html>`);
 const saved = GLOBALS.map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
 const preview = document.getElementById("preview") as unknown as HTMLElement;
 let frames: (() => void)[] = [];
+// Waiters for the next frame request: the Mermaid render queue asks for a
+// frame after each diagram it renders, so a request is the milestone that a
+// diagram has rendered, and handing out the frame lets the queue go on.
+let frameWaiters: (() => void)[] = [];
+const requestFrame = (callback: () => void) => {
+  frames.push(callback);
+  for (const resolve of frameWaiters.splice(0)) resolve();
+  return frames.length;
+};
+const frameRequested = () => new Promise<void>(resolve => frameWaiters.push(resolve));
 let dialog: DialogFake | null = null;
 const elementProto = window.Element.prototype;
 const savedRect = Object.getOwnPropertyDescriptor(elementProto, "getBoundingClientRect");
@@ -45,8 +56,10 @@ beforeAll(() => {
     HTMLElement: window.HTMLElement,
     // No layout: no styles beyond what the adapter reads.
     getComputedStyle: () => ({ verticalAlign: "baseline", float: "none", getPropertyValue: () => "" }),
-    requestAnimationFrame: (callback: () => void) => frames.push(callback),
+    requestAnimationFrame: requestFrame,
     IntersectionObserver: undefined,
+    // No layout to observe: frames are measured as they are framed.
+    ResizeObserver: undefined,
     mermaid: undefined,
   };
   for (const key of GLOBALS) Object.defineProperty(globalThis, key, { configurable: true, writable: true, value: values[key] });
@@ -80,8 +93,8 @@ afterEach(() => {
   preview.replaceChildren();
   (globalThis as any).IntersectionObserver = undefined;
   (globalThis as any).mermaid = undefined;
-  (globalThis as any).requestAnimationFrame = (callback: () => void) => frames.push(callback);
   frames = [];
+  frameWaiters = [];
 });
 
 function nextFrame(): void {
@@ -319,6 +332,25 @@ describe("a responsive image with an SVG fallback", () => {
 });
 
 describe("an open viewer across a re-render", () => {
+  test("follows a linked responsive image's new copy to its link at once, before the browser picks its source", () => {
+    const key = newSession();
+    const body = '<p><a href="./t.md"><picture><source srcset="./wide.png" media="(min-width: 1px)"><img src="./a.png" alt="linked responsive"></picture></a></p>';
+    mount(key, body);
+    load("linked responsive", `${BASE}wide.png`);
+    pressEnter("linked responsive");
+    expect(viewerOpen()).toBe(true);
+    // An edit re-renders it; the new copy has not picked its source yet.
+    mount(key, body);
+    const followed: EventTarget[] = [];
+    preview.addEventListener("click", event => {
+      event.preventDefault();
+      followed.push(event.target!);
+    }, { once: true });
+    document.querySelector<HTMLButtonElement>('.media-viewer-toolbar [aria-label="Open link"]')!.click();
+    // The link followed is the one on the page, so the preview's link rules see it.
+    expect(followed).toEqual([preview.querySelector("a")!]);
+  });
+
   test("follows its image to the new copy, and when the image goes stays open, without Open link", () => {
     const created: HTMLImageElement[] = [];
     const createElement = document.createElement.bind(document);
@@ -378,84 +410,105 @@ describe("selecting another file", () => {
     expect(scaleOf(frameOf("loading"))).toBe(1);
   });
 
-  test("a same file's edit: while its fetch is pending the body on screen is presented, and once replaced, its late render takes nothing", async () => {
-    (globalThis as any).requestAnimationFrame = (callback: () => void) => setTimeout(callback, 0);
-    __resetMermaidStateForTests();
-    let release!: () => void;
+  // A Mermaid stand-in that draws each diagram, the `late`th once released.
+  function drawDiagrams(late?: number) {
+    let release = () => {};
     const gate = new Promise<void>(resolve => (release = resolve));
     let runs = 0;
     (globalThis as any).mermaid = {
       initialize() {},
       async run({ nodes }: { nodes: HTMLElement[] }) {
         runs += 1;
-        // The first revision's second diagram renders late.
-        if (runs === 2) await gate;
+        if (runs === late) await gate;
         for (const node of nodes) node.innerHTML = '<svg viewBox="0 0 400 200"><text>Diagram</text></svg>';
       },
     };
+    __resetMermaidStateForTests();
+    return { release: () => release() };
+  }
+
+  // Render the body's `count` diagrams, one milestone each, and let the
+  // queue finish.
+  async function renderDiagrams(count: number): Promise<void> {
+    let rendered = frameRequested();
+    await renderMermaidDiagrams(preview);
+    await rendered;
+    for (let i = 1; i < count; i += 1) {
+      rendered = frameRequested();
+      nextFrame();
+      await rendered;
+    }
+    nextFrame();
+  }
+
+  test("a same file's edit: while its fetch is pending the body on screen is presented, and once replaced, its late render writes nothing", async () => {
+    const { release } = drawDiagrams(2);
     const key = newSession();
     const body = '<div class="mermaid">graph TD; A-->B;</div><div class="mermaid">graph TD; C-->D;</div>';
     mount(key, body);
-    const first = preview.querySelectorAll<HTMLElement>(".mermaid");
+    const [first, late] = Array.from(preview.querySelectorAll<HTMLElement>(".mermaid"));
+    let rendered = frameRequested();
     await renderMermaidDiagrams(preview);
-    while (!first[0]!.querySelector(".media-zoom-frame")) await new Promise(resolve => setTimeout(resolve, 0));
-    layOutAll();
-    first[0]!.querySelector<HTMLElement>('[data-zoom-action="zoom-in"]')!.click();
-    // The file changes on disk: its fetch is pending, and the body on screen,
-    // still the first revision, is what the preview presents.
-    const late = first[1]!;
-    // The edit's response arrives: the second revision replaces the body
-    // before the first revision's late diagram has rendered.
+    await rendered;
+    // While the edit's fetch is pending, the body on screen is presented: its
+    // diagram renders framed, and zooms.
+    first!.querySelector<HTMLElement>('[data-zoom-action="zoom-in"]')!.click();
+    rendered = frameRequested();
+    // The queue goes on to the second diagram, which renders late.
+    nextFrame();
+    // The edit's response arrives: the second revision replaces the body.
     mount(key, body);
     release();
-    while (!late.querySelector(".media-zoom-frame")) await new Promise(resolve => setTimeout(resolve, 0));
-    // Rendered into a body no longer on screen, it gets no controller ...
-    expect(inlineZoomOf(late.querySelector<HTMLElement>(".media-zoom-frame")!)).toBeNull();
-    // ... and leaves the zoom carried for the new revision's diagrams alone.
-    await renderMermaidDiagrams(preview);
-    await __drainMermaidQueueForTests();
-    layOutAll();
-    const next = preview.querySelector<HTMLElement>(".mermaid > .media-zoom-frame")!;
-    expect(scaleOf(next)).toBeCloseTo(1.25, 9);
+    await rendered;
+    // The first revision's late diagram is drawn, but gets no zoom markup.
+    expect(late!.querySelector("button.mermaid-trigger > svg")).not.toBeNull();
+    expect(late!.querySelector(".media-zoom-frame")).toBeNull();
+    nextFrame();
+    // The second revision's diagrams take the zoom carried for them.
+    await renderDiagrams(2);
+    expect(scaleOf(preview.querySelector<HTMLElement>(".mermaid > .media-zoom-frame")!)).toBeCloseTo(1.25, 9);
   });
 
-  test("a load or a diagram render that lands while the old body waits to be replaced takes nothing and opens nothing", async () => {
-    // The render queue yields a frame between diagrams.
-    (globalThis as any).requestAnimationFrame = (callback: () => void) => setTimeout(callback, 0);
-    __resetMermaidStateForTests();
-    (globalThis as any).mermaid = {
-      initialize() {},
-      async run({ nodes }: { nodes: HTMLElement[] }) {
-        for (const node of nodes) node.innerHTML = '<svg viewBox="0 0 400 200"><text>Diagram</text></svg>';
-      },
-    };
+  test("a load or a diagram render that lands while the old body waits to be replaced writes nothing and opens nothing", async () => {
+    drawDiagrams();
     const key = newSession();
     const body = `<p><img src="./a.png" alt="photo"></p><div class="mermaid">graph TD; A-->B;</div>`;
     mount(key, body);
-    layOutAll();
     load("photo");
     zoomIn("photo");
-    await renderMermaidDiagrams(preview);
-    await __drainMermaidQueueForTests();
-    // While its file is the selection, the diagram gets a controller.
+    await renderDiagrams(1);
+    // While its file is the selection, the diagram is framed and zoomable.
     expect(inlineZoomOf(preview.querySelector<HTMLElement>(".mermaid > .media-zoom-frame")!)).not.toBeNull();
 
     // The same file re-rendered, its copies still loading and rendering, when
     // another file is selected.
     mount(key, body);
-    layOutAll();
     discardPreviewZoom();
     load("photo");
     expect(scaleOf(frameOf("photo"))).toBe(1);
-    await renderMermaidDiagrams(preview);
-    await __drainMermaidQueueForTests();
-    const diagram = preview.querySelector<HTMLElement>(".mermaid > .media-zoom-frame")!;
-    expect(diagram).not.toBeNull();
-    // No controller: it stays without inline controls and opens nothing.
-    expect(inlineZoomOf(diagram)).toBeNull();
-    expect(diagram.classList.contains("is-small")).toBe(true);
+    await renderDiagrams(1);
+    // Drawn, but with no zoom markup: no frame, no toolbar, no controller.
+    expect(preview.querySelector(".mermaid > button.mermaid-trigger > svg")).not.toBeNull();
+    expect(preview.querySelector(".mermaid .media-zoom-frame")).toBeNull();
     activate(preview.querySelector<HTMLElement>(".mermaid-trigger")!);
     pressEnter("photo");
     expect(viewerOpen()).toBe(false);
+  });
+
+  test("a body presented again takes in a load it missed, so its zoom carries to the next copy", () => {
+    const key = newSession();
+    const body = '<div class="image-preview"><img src="./a.png" alt="file"></div>';
+    mount(key, body);
+    // Another file is selected; the image finishes loading meanwhile.
+    discardPreviewZoom();
+    load("file");
+    // Selected again before the other file mounts: the body is kept.
+    beginPreviewZoom(key);
+    adoptPreviewMedia();
+    zoomIn("file");
+    // An edit re-renders it: the zoom carries.
+    mount(key, body);
+    load("file");
+    expect(scaleOf(frameOf("file"))).toBeCloseTo(1.25, 9);
   });
 });

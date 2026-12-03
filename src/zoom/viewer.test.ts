@@ -3,7 +3,7 @@ import { parseHTML } from "linkedom";
 
 import { installDialogFake, type DialogFake } from "../../tests/dialog-fake";
 import { DOUBLE_TAP_MAX_GAP_MS } from "./gestures";
-import { FIT_MARGIN, KEY_PAN_STEP, KEY_PAN_STEP_LARGE, MAX_SCALE, PAN_KEEP_VISIBLE } from "./transform";
+import { COMMIT_DELAY_MS, FIT_MARGIN, KEY_PAN_STEP, KEY_PAN_STEP_LARGE, MAX_SCALE, PAN_KEEP_VISIBLE } from "./transform";
 
 type Harness = {
   window: Window & typeof globalThis;
@@ -570,6 +570,30 @@ describe("a viewer session across re-renders", () => {
     expect(state()).toEqual(fitted);
   });
 
+  test("retarget points Open link and the focus return at the media's new copy before its content is known", () => {
+    runFrames();
+    const images = recordImages();
+    const first = h.document.createElement("a");
+    first.setAttribute("href", "/docs/a.md");
+    const second = h.document.createElement("a");
+    second.setAttribute("href", "/docs/a.md");
+    h.document.body.append(first, second);
+    const clicks: string[] = [];
+    first.addEventListener("click", event => { event.preventDefault(); clicks.push("first"); });
+    second.addEventListener("click", event => { event.preventDefault(); clicks.push("second"); });
+    const focused: string[] = [];
+    second.focus = () => focused.push("second");
+    const session = h.viewer.openMediaViewer({ kind: "raster", src: "http://localhost/a.png", link: first as unknown as HTMLAnchorElement }, { returnFocusTo: first as unknown as HTMLElement });
+    sizeViewport();
+    finishLoading(images[0]!, 640, 480);
+    session.retarget({ link: second as unknown as HTMLAnchorElement, returnFocusTo: second as unknown as HTMLElement });
+    // The content shown is unchanged.
+    expect(h.document.querySelector(".media-viewer-stage img")).toBe(images[0]!);
+    h.document.querySelector<HTMLButtonElement>('.media-viewer-toolbar [aria-label="Open link"]')!.click();
+    expect(clicks).toEqual(["second"]);
+    expect(focused).toEqual(["second"]);
+  });
+
   test("a request for the source on show abandons a different replacement still loading", () => {
     runFrames();
     const images = recordImages();
@@ -710,6 +734,20 @@ describe("a viewer session across re-renders", () => {
       expect(dialogOpen()).toBe(false);
     });
 
+    test("any press in the viewer, a toolbar control's too, keeps a backdrop tap from closing it", () => {
+      fitted();
+      tapAt(1, [400, 60], [404, 58], 0);
+      // Within the interval, the reader presses Zoom in.
+      const zoomIn = h.document.querySelector<HTMLButtonElement>('.media-viewer-toolbar [aria-label="Zoom in"]')!;
+      const down = new h.window.Event("pointerdown", { bubbles: true });
+      Object.defineProperty(down, "button", { value: 0 });
+      zoomIn.dispatchEvent(down);
+      zoomIn.click();
+      settle();
+      expect(dialogOpen()).toBe(true);
+      expect(state().scale).toBeGreaterThan(1.92);
+    });
+
     test("a backdrop tap straight after a tap on the media closes rather than pairing into a double-tap", () => {
       fitted();
       tapAt(1, [400, 112], [400, 112], 0);
@@ -830,6 +868,41 @@ describe("a viewer session across re-renders", () => {
       const bounded = state();
       expect(bounded.scale).toBeCloseTo(zoomed.scale, 6);
       expect(bounded.tx).toBeLessThanOrEqual(390 - PAN_KEEP_VISIBLE);
+    });
+  });
+
+  describe("a Safari trackpad pinch (WebKit gesture events)", () => {
+    // A pinch commits at rest: the clock is the test's.
+    let clock: ReturnType<typeof installClock>;
+    beforeEach(() => {
+      clock = installClock();
+    });
+    afterEach(() => clock.uninstall());
+    const gesture = (type: string, scale: number, x = 400, y = 300) => {
+      const event = new h.window.Event(type, { bubbles: true, cancelable: true });
+      for (const [key, value] of Object.entries({ scale, clientX: x, clientY: y })) Object.defineProperty(event, key, { value });
+      h.document.querySelector(".media-viewer-viewport")!.dispatchEvent(event);
+      return event;
+    };
+
+    test("zooms the media about the pinch and never reaches the page", () => {
+      h.viewer.openMediaViewer({ kind: "mermaid", svg: diagram("0 0 400 200", "One") }, {});
+      sizeViewport();
+      press("Fit to screen");
+      const fitted = state();
+      expect(gesture("gesturestart", 1, 300, 250).defaultPrevented).toBe(true);
+      expect(gesture("gesturechange", 2, 300, 250).defaultPrevented).toBe(true);
+      clock.advance(COMMIT_DELAY_MS);
+      const zoomed = state();
+      expect(zoomed.scale).toBeCloseTo(fitted.scale * 2, 6);
+      // The media point under the pinch stays under it.
+      const u = (300 - fitted.tx) / fitted.scale;
+      expect(zoomed.tx).toBeCloseTo(300 - u * zoomed.scale, 6);
+      expect(gesture("gestureend", 2, 300, 250).defaultPrevented).toBe(true);
+      // A later change without a start of its own does nothing.
+      gesture("gesturechange", 4, 300, 250);
+      clock.advance(COMMIT_DELAY_MS);
+      expect(state()).toEqual(zoomed);
     });
   });
 

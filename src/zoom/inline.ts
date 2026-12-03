@@ -32,9 +32,9 @@
 
 import { escapeHtmlAttribute } from "../shared/html";
 import { announceZoom, createZoomStatus } from "./announce";
-import { GestureTracker, pointerPoint, touchPoint } from "./gestures";
+import { capturePointer, GestureTracker, pointerPoint, touchPoint } from "./gestures";
 import { COMPACT_MEDIA_PX, devicePixelScale, isMermaidIdentity, isSmallMedia, naturalSize, rasterEnlarged, sameAspectRatio, type MediaKind } from "./media";
-import { gestureZoom, keyPan, panBy, RestCommit } from "./motion";
+import { gestureZoom, keyPan, panBy, RestCommit, writeZoomState } from "./motion";
 import { boundCover, MAX_SCALE, ZOOM_STEP, zoomAt, type Size, type ZoomTransform } from "./transform";
 
 export const FRAME_CLASS = "media-zoom-frame";
@@ -367,7 +367,10 @@ class InlineController implements InlineZoom {
       toBox: point => this.local(point),
       limits: () => INLINE_LIMITS,
       move: next => this.apply(next, "settle"),
-      canPan: () => this.zoomed,
+      // Zoomed, one finger pans the media. A touch sequence the controller
+      // owns pans too at fit, where the media cannot move, so the whole of
+      // its movement goes to the page (see handOffScroll).
+      canPan: () => this.zoomed || this.touchOwned,
       panning: active => {
         this.frame.classList.toggle("is-panning", active && this.zoomed);
         this.scrolledOverflow = 0;
@@ -388,10 +391,12 @@ class InlineController implements InlineZoom {
   // How far the page has scrolled for the current touch pan (see handOffScroll).
   private scrolledOverflow = 0;
   private sizeWatch: ResizeObserver | null = null;
-  // The bitmap width of a source a `srcset` picked (see measureBitmap); null
-  // for any other source, whose natural width is its bitmap's.
+  // The bitmap a responsive image's picked candidate has (see bitmapWidth).
   private bitmap: { source: string; width: number } | null = null;
   private containerWatch: { observer: ResizeObserver; width: number | null } | null = null;
+  // A carried zoom whose copy had no box to apply it to yet (laid out while
+  // hidden): applied once the copy is laid out, and carried on meanwhile.
+  private pending: InlineZoomState | null = null;
   // Stops the scroll listener that keeps a compact toolbar placed (see watchScroll).
   private scrollWatch: (() => void) | null = null;
 
@@ -414,8 +419,6 @@ class InlineController implements InlineZoom {
     this.syncControls();
     this.syncTouchAction();
     this.syncFluid();
-    // An image loaded before this controller (from the cache) has no load to come.
-    this.measureBitmap();
     // The status region is in the page before it first speaks: some screen
     // readers miss a change made to a region as it is inserted.
     inlineStatus(frame.ownerDocument);
@@ -430,7 +433,8 @@ class InlineController implements InlineZoom {
 
     stage.addEventListener("load", () => {
       this.syncFluid();
-      this.measureBitmap();
+      // Another source can have another bitmap (see bitmapWidth).
+      if (this.zoomed) this.updatePixelation();
     });
     this.watchSize();
     childWithClass(frame, TOOLBAR_CLASS)?.addEventListener("click", event => this.onToolbarClick(event));
@@ -461,7 +465,7 @@ class InlineController implements InlineZoom {
   }
 
   snapshot(): InlineZoomState | null {
-    if (!this.zoomed || !this.box) return null;
+    if (!this.zoomed || !this.box) return this.pending && { ...this.pending };
     return {
       transform: { ...this.current },
       box: { ...this.box },
@@ -474,6 +478,12 @@ class InlineController implements InlineZoom {
     this.reset();
     const { width, height } = this.mediaBox();
     const box = { width, height };
+    // Not laid out (a hidden tab): nothing to judge the shape by yet. The zoom
+    // is held until the copy has a box (see watchSize).
+    if (width <= 0 || height <= 0) {
+      this.pending = state;
+      return true;
+    }
     if (!sameAspectRatio(box, state.box)) return false;
     const intrinsic = this.intrinsicSize();
     if (intrinsic && state.intrinsic && !sameAspectRatio(intrinsic, state.intrinsic)) return false;
@@ -523,6 +533,16 @@ class InlineController implements InlineZoom {
     // report a ResizeObserver loop.
     this.sizeWatch = new Observer(() => {
       this.measure();
+      if (this.pending && !this.zoomed) {
+        const apply = () => {
+          const state = this.pending;
+          const { width, height } = this.mediaBox();
+          if (state && width > 0 && height > 0) this.restore(state);
+        };
+        const view = this.frame.ownerDocument.defaultView;
+        if (view?.requestAnimationFrame) view.requestAnimationFrame(apply);
+        else apply();
+      }
       if (this.frame.classList.contains("is-fluid")) return;
       const fluid = () => {
         if (this.sizeWatch && !this.frame.classList.contains("is-fluid")) this.syncFluid();
@@ -678,13 +698,7 @@ class InlineController implements InlineZoom {
     // Touch input arrives as Touch Events (below), never twice.
     if (event.pointerType === "touch" || event.button !== 0 || !this.zoomed) return;
     event.preventDefault();
-    if (this.tracker.down(pointerPoint(event))) {
-      try {
-        this.activator.setPointerCapture(event.pointerId);
-      } catch {
-        // Uncaptured still pans while the pointer stays over the media.
-      }
-    }
+    if (this.tracker.down(pointerPoint(event))) capturePointer(this.activator, event.pointerId);
   }
 
   private onPointer(event: PointerEvent, phase: TrackPhase): void {
@@ -712,15 +726,16 @@ class InlineController implements InlineZoom {
     // Also suppresses the click a claimed gesture would otherwise end in.
     if (event.cancelable) event.preventDefault();
     for (const touch of Array.from(event.changedTouches)) this.tracker[phase](touchPoint(touch, event));
-    // A finger left on media at fit (a pinch that went back to fit, then one
-    // finger lifted) cannot pan it: it is the page's again, to scroll, as a
-    // single finger at fit always is.
-    if (this.tracker.size === 1 && !this.zoomed) this.tracker.reset();
     if (this.tracker.size === 0) this.touchOwned = false;
   }
 
   // A one-finger pan on zoomed media that runs into the media's top or bottom
-  // edge goes on as a page scroll, so zoomed media never traps the page. `dy`
+  // edge goes on as a page scroll, so zoomed media never traps the page. So
+  // does every movement of a finger left on the media once a pinch has gone
+  // back to fit: the sequence is still the controller's, and the browser will
+  // not take it back (a pinch that began on zoomed media runs under
+  // `touch-action: none`, which is not renegotiated mid-gesture), so the
+  // controller scrolls the page for it until it lifts. `dy`
   // is the part of the pan's whole offset the edge held back; the page has
   // scrolled for some of it already. Only what the page really moved counts:
   // a scroller at its end moves less than asked, or not at all, and
@@ -745,18 +760,13 @@ class InlineController implements InlineZoom {
     return { x: point.x - box.left, y: point.y - box.top };
   }
 
-  // The box the media zooms in, in client coordinates: the frame's box less
-  // the margins the media holds inside it at fit (an image's `hspace`).
-  // Zoomed, the frame is that box, with those margins moved onto it (see lock).
+  // The box the media zooms in, in client coordinates: at fit the media's
+  // own laid-out box, wherever its margins (an image's `hspace`) put it in the
+  // frame, even past it (a percentage-width image fills its fluid frame before
+  // its margins). Zoomed, the frame is that box (see lock).
   private mediaBox(): { left: number; top: number; width: number; height: number } {
-    const rect = this.frame.getBoundingClientRect();
-    const margin = this.zoomed ? { top: 0, right: 0, bottom: 0, left: 0 } : margins(this.stage);
-    return {
-      left: rect.left + margin.left,
-      top: rect.top + margin.top,
-      width: rect.width - margin.left - margin.right,
-      height: rect.height - margin.top - margin.bottom,
-    };
+    const rect = (this.zoomed ? this.frame : this.stage).getBoundingClientRect();
+    return { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
   }
 
   private zoomBy(factor: number): void {
@@ -785,7 +795,7 @@ class InlineController implements InlineZoom {
     if (!box) return;
     const bounded = boundCover(next, box, box, INLINE_LIMITS.min, INLINE_LIMITS.max);
     if (bounded.scale <= INLINE_LIMITS.min + FIT_EPSILON) {
-      this.reset();
+      if (this.zoomed) this.reset();
       return;
     }
     if (!this.zoomed) this.lock(box);
@@ -812,9 +822,20 @@ class InlineController implements InlineZoom {
   private lock(box: Size): void {
     this.box = box;
     this.intrinsic = this.intrinsicSize();
-    const media = margins(this.stage);
+    // The frame moves onto the media's box, and its margins take up the
+    // difference, so its margin box, and the layout around it, stay the ones
+    // it had at fit: the media's margins inside it become the frame's, and a
+    // media box past the frame's edge gives a negative margin there.
+    const frame = this.frame.getBoundingClientRect();
+    const media = this.stage.getBoundingClientRect();
     const own = margins(this.frame);
-    for (const side of SIDES) this.frame.style.setProperty(`margin-${side}`, `${own[side] + media[side]}px`);
+    const offset = {
+      top: media.top - frame.top,
+      left: media.left - frame.left,
+      right: frame.left + frame.width - (media.left + media.width),
+      bottom: frame.top + frame.height - (media.top + media.height),
+    };
+    for (const side of SIDES) this.frame.style.setProperty(`margin-${side}`, `${own[side] + offset[side]}px`);
     this.frame.style.width = `${box.width}px`;
     this.frame.style.height = `${box.height}px`;
     this.frame.classList.remove(SMALL_CLASS);
@@ -839,6 +860,7 @@ class InlineController implements InlineZoom {
     this.current = FIT;
     this.box = null;
     this.intrinsic = null;
+    this.pending = null;
     this.frame.classList.remove("is-zoomed", "is-panning", "is-pixelated", TOUCH_ZOOMED_CLASS);
     for (const property of ["width", "height", ...SIDES.map(side => `margin-${side}`), "--media-zoom-width", "--media-zoom-height", "--media-zoom-transform"]) {
       this.frame.style.removeProperty(property);
@@ -851,39 +873,43 @@ class InlineController implements InlineZoom {
   }
 
   private writeState(): void {
-    const { tx, ty, scale } = this.current;
-    this.frame.setAttribute("data-zoom-state", JSON.stringify({ tx, ty, scale }));
+    writeZoomState(this.frame, this.current);
   }
 
-  // A source a `srcset` picked reports its width over its density descriptor
-  // (an 800px "2x" candidate reports 400), so its bitmap is measured from a
-  // copy loaded without one, as the viewer shows it. Until then it counts as
-  // unknown: smooth.
-  private measureBitmap(): void {
+  // The width of the bitmap a raster image shows. A responsive image (in a
+  // <picture>, or with a `srcset`) can show a candidate the browser picked by
+  // a density or width descriptor, and then reports its width over that
+  // descriptor (an 800px "2x" candidate reports 400) even when its URL is the
+  // fallback's own: whether it is responsive, not whether the URL differs,
+  // decides. Its bitmap is measured from a copy loaded without a descriptor,
+  // as the viewer shows it, and counts as unknown (0: smooth) until then.
+  // Asked only for raster media zoomed past fit, so nothing is loaded at fit
+  // and a vector candidate is never loaded twice.
+  private bitmapWidth(): number {
     const image = this.stage as HTMLImageElement;
-    const source = this.stage.tagName === "IMG" ? image.currentSrc : "";
-    if (!source || source === image.src) {
-      this.bitmap = null;
-      return;
+    const responsive = image.parentElement?.tagName === "PICTURE" || image.hasAttribute("srcset");
+    if (!responsive) return image.naturalWidth;
+    const source = image.currentSrc;
+    if (!source) return 0;
+    if (this.bitmap?.source !== source) {
+      const bitmap = { source, width: 0 };
+      this.bitmap = bitmap;
+      const probe = image.ownerDocument.createElement("img");
+      probe.addEventListener("load", () => {
+        if (this.bitmap !== bitmap) return;
+        bitmap.width = probe.naturalWidth;
+        this.updatePixelation();
+      }, { once: true });
+      probe.src = source;
     }
-    if (this.bitmap?.source === source) return;
-    const bitmap = { source, width: 0 };
-    this.bitmap = bitmap;
-    const probe = image.ownerDocument.createElement("img");
-    probe.addEventListener("load", () => {
-      if (this.bitmap !== bitmap) return;
-      bitmap.width = probe.naturalWidth;
-      this.updatePixelation();
-    }, { once: true });
-    probe.src = source;
+    return this.bitmap.width;
   }
 
   // Only zoomed past fit (see `rasterEnlarged`); at fit the browser smooths,
   // and `reset` drops the class.
   private updatePixelation(): void {
-    const natural = this.options.kind === "raster" && this.stage.tagName === "IMG"
-      ? this.bitmap?.width ?? (this.stage as HTMLImageElement).naturalWidth
-      : 0;
+    const enlarging = this.zoomed && this.options.kind === "raster" && this.stage.tagName === "IMG";
+    const natural = enlarging ? this.bitmapWidth() : 0;
     const shown = this.zoomed && this.box ? this.box.width * this.current.scale : 0;
     const ratio = devicePixelScale(this.frame.ownerDocument.defaultView);
     this.frame.classList.toggle("is-pixelated", rasterEnlarged(natural, shown, ratio));
@@ -909,7 +935,9 @@ class InlineController implements InlineZoom {
       const watch = this.containerWatch;
       // A frame taken out of the page (a re-render) keeps its zoom for the
       // copy that replaces it.
-      if (width === undefined || !watch || !this.frame.isConnected) return;
+      // Nor does a container hidden (the touch preview behind another tab),
+      // which has no width to lay the media out at: the zoom waits for it.
+      if (width === undefined || width <= 0 || !watch || !this.frame.isConnected) return;
       if (watch.width === null) watch.width = width;
       else if (Math.abs(width - watch.width) > 0.5) {
         watch.width = width;

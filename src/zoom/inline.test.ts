@@ -19,12 +19,18 @@ type Rect = { width: number; height: number };
 
 type ResizeCallback = (entries: { target: Element; contentRect: Rect }[]) => void;
 
-// The global animation frame as this file found it, put back after each test.
-const originalFrame = Object.getOwnPropertyDescriptor(globalThis, "requestAnimationFrame");
+// linkedom's window writes through to the global object, so what a test
+// gives the window (an animation frame, a ResizeObserver, styles, a size)
+// lands on the global one: each is put back after every test as this file
+// found it, or it leaks into later files.
+const LEAKED = ["requestAnimationFrame", "ResizeObserver", "getComputedStyle", "innerWidth", "innerHeight"] as const;
+const originals = LEAKED.map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
 
 afterEach(() => {
-  if (originalFrame) Object.defineProperty(globalThis, "requestAnimationFrame", originalFrame);
-  else Reflect.deleteProperty(globalThis, "requestAnimationFrame");
+  for (const [key, descriptor] of originals) {
+    if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+    else Reflect.deleteProperty(globalThis, key);
+  }
 });
 
 // linkedom has no ResizeObserver. This one reports a target's box as soon as
@@ -215,6 +221,8 @@ describe("inline controller", () => {
     const image = document.getElementById("i") as HTMLImageElement;
     const frame = createInlineFrame(image, image);
     layOut(frame, rect);
+    // The column the media sits in is laid out too.
+    setRect(frame.parentElement!, rect);
     const toolbarButtons = Array.from(frame.querySelectorAll("button"));
     const listeners = recordListeners([frame, image, ...toolbarButtons]);
     let opened = 0;
@@ -443,10 +451,11 @@ describe("inline controller", () => {
     const image = document.getElementById("i") as HTMLImageElement;
     const frame = createInlineFrame(image, image);
     layOut(frame, { width: 400, height: 300 });
+    const block = document.getElementById("p")!;
+    setRect(block, { width: 400, height: 300 });
     const zoom = attachInlineZoom(frame, { kind: "raster", open: () => {} });
     control(frame, "Zoom in").click();
     const before = zoom.transform();
-    const block = document.getElementById("p")!;
     setRect(block, { width: 200, height: 150 });
     layOut(frame, { width: 200, height: 150 });
     resize(block);
@@ -482,6 +491,74 @@ describe("inline controller", () => {
     expect(copyFrame.classList.contains("is-touch-zoomed")).toBe(true);
   });
 
+  test("a container hidden (zero width) keeps the zoom, and gets it back unchanged when shown", () => {
+    const { frame, zoom, resize, nextFrame } = setup();
+    const container = frame.parentElement!;
+    setRect(container, { width: 400, height: 300 });
+    control(frame, "Zoom in").click();
+    const before = zoom.transform();
+    // Preview → Files on touch hides the preview: nothing is laid out.
+    setRect(container, { width: 0, height: 0 });
+    layOut(frame, { width: 0, height: 0 });
+    resize(container);
+    nextFrame();
+    expect(zoom.transform()).toEqual(before);
+    // Shown again at the same width.
+    setRect(container, { width: 400, height: 300 });
+    layOut(frame, { width: 400, height: 300 });
+    resize(container);
+    nextFrame();
+    expect(zoom.transform()).toEqual(before);
+  });
+
+  test("a carried zoom waits for its copy to be laid out, and is still carried by it meanwhile", () => {
+    const { frame, zoom, resize, nextFrame } = setup();
+    control(frame, "Zoom in").click();
+    const saved = zoom.snapshot()!;
+    // A re-render while the preview is hidden: the copy has no box yet.
+    const copy = dom('<p><img id="i" alt="Shot" src="a.png"></p>');
+    const copyImage = copy.document.getElementById("i") as HTMLImageElement;
+    const copyFrame = createInlineFrame(copyImage, copyImage);
+    layOut(copyFrame, { width: 0, height: 0 });
+    const copyZoom = attachInlineZoom(copyFrame, { kind: "raster", open: () => {} });
+    expect(copyZoom.restore(saved)).toBe(true);
+    expect(copyZoom.transform().scale).toBe(1);
+    // A further re-render before it is shown carries it on.
+    expect(copyZoom.snapshot()).toEqual(saved);
+    // Shown, it takes the zoom.
+    layOut(copyFrame, { width: 400, height: 300 });
+    copy.resize(copyFrame);
+    copy.nextFrame();
+    expect(copyZoom.transform()).toEqual(zoom.transform());
+    void resize;
+    void nextFrame;
+  });
+
+  test("a percentage-width image with margins zooms against its own box, and its margins keep the layout", () => {
+    const { window, document } = dom('<p><img id="i" alt="Half" width="50%" src="a.png"></p>');
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    // The fluid frame is 400 wide, and the image fills it, its 20px side
+    // margins (`hspace`) outside: it overflows the frame by its right margin.
+    setRect(frame, { width: 400, height: 300 });
+    Object.defineProperty(image, "getBoundingClientRect", {
+      configurable: true,
+      value: () => ({ left: 20, top: 0, x: 20, y: 0, right: 420, bottom: 300, width: 400, height: 300 }),
+    });
+    window.getComputedStyle = (element: Element) => ({
+      getPropertyValue: (name: string) => (element === image && (name === "margin-left" || name === "margin-right") ? "20px" : ""),
+    });
+    const zoom = attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    control(frame, "Zoom in").click();
+    // The clip is the image's own 400×300 box, so zooming keeps its shape.
+    expect(frame.style.width).toBe("400px");
+    expect(frame.style.height).toBe("300px");
+    expect(zoom.transform().tx).toBeCloseTo(200 - 200 * 1.25, 9);
+    // The frame sits where the image was, and its outer box is unchanged.
+    expect(frame.style.marginLeft).toBe("20px");
+    expect(frame.style.marginRight).toBe("-20px");
+  });
+
   test("a container resize that changes the media's shape returns it to fit", () => {
     const { frame, zoom, resize, nextFrame } = setup();
     control(frame, "Zoom in").click();
@@ -495,24 +572,42 @@ describe("inline controller", () => {
     expect(frame.classList.contains("is-zoomed")).toBe(false);
   });
 
-  test("a finger left after pinching back to fit is the page's again, so it scrolls", () => {
-    const { window, image, frame } = setup();
-    const touch = (identifier: number, clientX: number) => ({ identifier, clientX, clientY: 150, target: image });
-    const send = (type: string, touches: object[], changed: object[]) => {
-      const e = event(window, type, { touches, changedTouches: changed, timeStamp: 0 });
-      image.dispatchEvent(e);
-      return e;
+  // The page's scroller, as a fake: it scrolls between 0 and `max`.
+  function fakeScroller(document: Document, max = 10_000) {
+    const page = document.documentElement as any;
+    let top = 500;
+    Object.defineProperty(page, "scrollTop", { configurable: true, get: () => top });
+    page.scrollBy = (options: number | ScrollToOptions, y?: number) => {
+      const by = typeof options === "number" ? y ?? 0 : options.top ?? 0;
+      top = Math.min(max, Math.max(0, top + by));
     };
+    return { top: () => top };
+  }
+
+  test("a finger left after a pinch that began zoomed and went back to fit scrolls the page itself", () => {
+    const { window, document, image, frame } = setup();
+    const page = fakeScroller(document);
+    const touch = (identifier: number, clientX: number, clientY = 150) => ({ identifier, clientX, clientY, target: image });
+    const send = (type: string, touches: object[], changed: object[]) => image.dispatchEvent(event(window, type, { touches, changedTouches: changed, timeStamp: 0 }));
+    // Zoomed first, so the pinch begins under `touch-action: none`, which the
+    // browser does not renegotiate within the gesture: it will not scroll.
+    control(frame, "Zoom in").click();
     send("touchstart", [touch(1, 150), touch(2, 250)], [touch(1, 150), touch(2, 250)]);
-    send("touchmove", [touch(1, 100), touch(2, 300)], [touch(1, 100), touch(2, 300)]);
-    expect(frame.classList.contains("is-zoomed")).toBe(true);
     // Back together: at fit again, then one finger lifts.
-    send("touchmove", [touch(1, 160), touch(2, 240)], [touch(1, 160), touch(2, 240)]);
+    send("touchmove", [touch(1, 190), touch(2, 210)], [touch(1, 190), touch(2, 210)]);
     expect(frame.classList.contains("is-zoomed")).toBe(false);
-    send("touchend", [touch(1, 160)], [touch(2, 240)]);
-    // The finger that stays moves: nothing holds it back from scrolling.
-    expect(send("touchmove", [touch(1, 160)], [{ ...touch(1, 160), clientY: 100 }]).defaultPrevented).toBe(false);
+    send("touchend", [touch(1, 190)], [touch(2, 210)]);
+    const before = page.top();
+    // The finger that stays moves up 60px: the page scrolls down by as much.
+    for (const y of [130, 110, 90]) send("touchmove", [touch(1, 190, y)], [touch(1, 190, y)]);
+    expect(page.top() - before).toBeCloseTo(60, 6);
+    // And back down 20px: the page scrolls back by as much, the media stays at fit.
+    send("touchmove", [touch(1, 190, 110)], [touch(1, 190, 110)]);
+    expect(page.top() - before).toBeCloseTo(40, 6);
     expect(frame.classList.contains("is-zoomed")).toBe(false);
+    send("touchend", [], [touch(1, 190, 110)]);
+    // Lifted, nothing more is the controller's.
+    expect(page.top() - before).toBeCloseTo(40, 6);
   });
 
   test("media a touch zoomed is marked so, whatever the primary pointer, until it is back at fit", () => {
@@ -993,15 +1088,17 @@ describe("raster pixels inline", () => {
     expect(vector.classList.contains("is-pixelated")).toBe(false);
   });
 
-  test("a source a srcset picked is measured by its own bitmap, not its density-corrected width", () => {
-    const { window, document } = dom('<p><img id="i" alt="Shot" src="fallback.png"></p>');
+  // A <picture> whose picked candidate is a 800px-wide "2x" source, which
+  // reports 400 natural px. Returns the bitmap probes created.
+  function responsive(candidate: string, fallback: string, kind: "raster" | "svg-image" = "raster") {
+    const { window, document } = dom(`<p><picture><source srcset="${candidate} 2x"><img id="i" alt="Shot" src="${fallback}"></picture></p>`);
     window.devicePixelRatio = 1;
     window.visualViewport = null;
     const image = document.getElementById("i") as HTMLImageElement;
-    // An 800px-wide "2x" candidate reports 400 natural px.
     Object.defineProperty(image, "naturalWidth", { configurable: true, value: 400 });
     Object.defineProperty(image, "naturalHeight", { configurable: true, value: 200 });
-    Object.defineProperty(image, "currentSrc", { configurable: true, value: "http://127.0.0.1/dense.png" });
+    Object.defineProperty(image, "currentSrc", { configurable: true, value: `http://127.0.0.1/${candidate}` });
+    Object.defineProperty(image, "src", { configurable: true, value: `http://127.0.0.1/${fallback}` });
     const probes: HTMLImageElement[] = [];
     const create = document.createElement.bind(document);
     (document as any).createElement = (tag: string) => {
@@ -1009,20 +1106,39 @@ describe("raster pixels inline", () => {
       if (tag === "img") probes.push(element as HTMLImageElement);
       return element;
     };
-    const frame = createInlineFrame(image, image);
+    const picture = image.parentElement as HTMLElement;
+    const frame = createInlineFrame(picture, image);
     layOut(frame, { width: 400, height: 200 });
-    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    attachInlineZoom(frame, { kind, open: () => {} });
     image.dispatchEvent(new window.Event("load"));
-    expect(probes.map(probe => probe.getAttribute("src"))).toEqual(["http://127.0.0.1/dense.png"]);
-    Object.defineProperty(probes[0]!, "naturalWidth", { configurable: true, value: 800 });
-    probes[0]!.dispatchEvent(new window.Event("load"));
+    return { window, frame, probes };
+  }
 
-    // 1.25× is 500 device px, below the bitmap's 800.
+  test("a candidate a <picture> picked is measured by its own bitmap, once zoomed, even under the fallback's URL", () => {
+    for (const [candidate, fallback] of [["dense.png", "fallback.png"], ["photo.png", "photo.png"]] as const) {
+      const { window, frame, probes } = responsive(candidate, fallback);
+      // At fit nothing is measured: smoothing needs no bitmap size.
+      expect(probes).toHaveLength(0);
+      control(frame, "Zoom in").click();
+      expect(probes.map(probe => probe.getAttribute("src"))).toEqual([`http://127.0.0.1/${candidate}`]);
+      // Until measured it counts as unknown: smooth.
+      expect(frame.classList.contains("is-pixelated")).toBe(false);
+      Object.defineProperty(probes[0]!, "naturalWidth", { configurable: true, value: 800 });
+      probes[0]!.dispatchEvent(new window.Event("load"));
+      // 1.25× is 500 device px, below the bitmap's 800.
+      expect(frame.classList.contains("is-pixelated")).toBe(false);
+      // 1.25⁴× is about 977, past it.
+      for (let step = 0; step < 3; step += 1) control(frame, "Zoom in").click();
+      expect(frame.classList.contains("is-pixelated")).toBe(true);
+      expect(probes).toHaveLength(1);
+    }
+  });
+
+  test("a vector candidate is never loaded to be measured", () => {
+    const { frame, probes } = responsive("figure.svg", "photo.png", "svg-image");
     control(frame, "Zoom in").click();
-    expect(frame.classList.contains("is-pixelated")).toBe(false);
-    // 1.25⁴× is about 977, past it.
-    for (let step = 0; step < 3; step += 1) control(frame, "Zoom in").click();
-    expect(frame.classList.contains("is-pixelated")).toBe(true);
+    control(frame, "Zoom in").click();
+    expect(probes).toHaveLength(0);
   });
 
   test("returning to fit restores smoothing", () => {

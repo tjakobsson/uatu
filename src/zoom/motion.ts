@@ -102,6 +102,12 @@ export function panBy(transform: ZoomTransform, pan: { dx: number; dy: number })
   return { tx: transform.tx + pan.dx, ty: transform.ty + pan.dy, scale: transform.scale };
 }
 
+// The committed state as both surfaces expose it, for tests to read: the
+// transform as `data-zoom-state` JSON.
+export function writeZoomState(element: Element, { tx, ty, scale }: ZoomTransform): void {
+  element.setAttribute("data-zoom-state", JSON.stringify({ tx, ty, scale }));
+}
+
 export type RestCommitTarget = {
   // Carries `data-zoom-state` (the committed transform) and
   // `data-zoom-pending` (a commit still to come).
@@ -166,7 +172,7 @@ export class RestCommit {
     this.target.setLayoutScale(t.scale);
     this.target.setTransform(`translate(${t.tx}px, ${t.ty}px)`);
     this.committedScale = t.scale;
-    this.target.element.setAttribute("data-zoom-state", JSON.stringify({ tx: t.tx, ty: t.ty, scale: t.scale }));
+    writeZoomState(this.target.element, t);
     this.target.element.removeAttribute("data-zoom-pending");
   }
 

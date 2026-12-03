@@ -97,10 +97,13 @@ describe("image kind", () => {
     expect(imageKind("https://example.com/logo.svg", BASE)).toBe("svg-image");
   });
 
-  test("workspace images keep extension-based classification: anything not SVG is raster", () => {
+  test("a same-origin image is raster only when its extension names a raster format", () => {
     expect(imageKind("./a.png?revision=2", BASE)).toBe("raster");
-    expect(imageKind("./shot", BASE)).toBe("raster");
     expect(imageKind("/docs/photo.JPEG", BASE)).toBe("raster");
+    // No extension says nothing about the format: the response may be an SVG.
+    expect(imageKind("./shot", BASE)).toBe("svg-image");
+    expect(imageKind("/api/chart?id=3", BASE)).toBe("svg-image");
+    expect(imageKind("./notes.txt", BASE)).toBe("svg-image");
   });
 
   test("raster data: URLs and cross-origin raster extensions are raster", () => {

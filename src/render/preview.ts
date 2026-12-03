@@ -1,5 +1,4 @@
 import { appUrl } from "../shared/app-url";
-import { createInlineFrame, FRAME_CLASS } from "../zoom/inline";
 
 type MermaidRuntime = {
   initialize: (options: { startOnLoad: boolean; securityLevel: string; theme: string; themeVariables?: Record<string, string | boolean> }) => void;
@@ -396,8 +395,10 @@ export function replaceMermaidCodeBlocks(html: string): string {
 
 // Strip Mermaid's intrinsic-pixel sizing from a rendered diagram so the SVG
 // scales to its container, then wrap the SVG in a button trigger that opens
-// the fullscreen viewer, framed for inline zoom with the zoom toolbar (whose
-// expand control was once a badge inside the button) as its sibling.
+// the fullscreen viewer. Framing it for inline zoom, with the zoom toolbar
+// (whose expand control was once a badge inside the button) as its sibling, is
+// the preview's, once it knows the diagram belongs to what it presents (see
+// `onMermaidDiagramRendered` and src/preview/media-zoom.ts).
 export function normalizeRenderedDiagram(node: HTMLElement): void {
   const svg = node.querySelector<SVGElement>("svg");
   if (!svg) {
@@ -406,10 +407,8 @@ export function normalizeRenderedDiagram(node: HTMLElement): void {
   normalizeMermaidSvg(svg);
 
   // Don't double-wrap if normalize is called twice on the same node.
-  for (const child of Array.from(node.children) as Element[]) {
-    if (child.classList.contains(FRAME_CLASS)) {
-      return;
-    }
+  if (node.querySelector("button.mermaid-trigger")) {
+    return;
   }
 
   const trigger = node.ownerDocument.createElement("button");
@@ -418,7 +417,6 @@ export function normalizeRenderedDiagram(node: HTMLElement): void {
   trigger.setAttribute("aria-label", "Open diagram in fullscreen viewer");
   trigger.append(svg);
   node.replaceChildren(trigger);
-  createInlineFrame(trigger, svg, "diagram");
 }
 
 export function normalizeMermaidSvg(svg: SVGElement): void {

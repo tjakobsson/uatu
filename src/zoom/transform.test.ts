@@ -82,7 +82,7 @@ describe("fitTransform between bands", () => {
 
   test("the viewer's minimum reaches down to the fit between its bands", () => {
     const bands = { top: 0, bottom: 300 };
-    const limits = viewerScaleLimits({ width: 300, height: 3000 }, VIEWPORT, [], bands);
+    const limits = viewerScaleLimits({ width: 300, height: 3000 }, VIEWPORT, null, bands);
     expect(limits.min).toBeCloseTo(fitTransform({ width: 300, height: 3000 }, VIEWPORT, bands).scale, 9);
   });
 });
@@ -144,9 +144,9 @@ describe("viewerScaleLimits", () => {
 
   test("reach down to every scale the viewer offers, such as actual pixels", () => {
     const content = { width: 640, height: 480 };
-    expect(viewerScaleLimits(content, VIEWPORT, [1 / 6]).min).toBeCloseTo(1 / 6, 9);
+    expect(viewerScaleLimits(content, VIEWPORT, 1 / 6).min).toBeCloseTo(1 / 6, 9);
     // An offered scale inside the range leaves it alone; an unusable one is ignored.
-    expect(viewerScaleLimits(content, VIEWPORT, [0.5, Number.NaN, 0]).min).toBe(MIN_SCALE);
+    for (const unusable of [Number.NaN, 0, 0.5]) expect(viewerScaleLimits(content, VIEWPORT, unusable).min).toBe(MIN_SCALE);
   });
 });
 

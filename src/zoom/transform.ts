@@ -125,11 +125,11 @@ export function fitTransform(content: Size, box: Size, bands: Bands = NO_BANDS):
 // The viewer's zoom range for this content in this box: MIN_SCALE to
 // MAX_SCALE, except that the minimum reaches down to every scale the viewer
 // itself offers: fit, for content that only fits below MIN_SCALE, so zooming
-// out never moves away from fit; and `offered` (actual pixels, which on a
-// dense screen of a pinch-zoomed page can be well under MIN_SCALE).
-export function viewerScaleLimits(content: Size, box: Size, offered: number[] = [], bands: Bands = NO_BANDS): ScaleLimits {
-  const usable = offered.filter(scale => Number.isFinite(scale) && scale > 0);
-  return { min: Math.min(MIN_SCALE, fitTransform(content, box, bands).scale, ...usable), max: MAX_SCALE };
+// out never moves away from fit; and `actualPixels`, raster media's 1:1 scale
+// (which on a dense screen of a pinch-zoomed page can be well under MIN_SCALE).
+export function viewerScaleLimits(content: Size, box: Size, actualPixels: number | null = null, bands: Bands = NO_BANDS): ScaleLimits {
+  const offered = actualPixels !== null && Number.isFinite(actualPixels) && actualPixels > 0 ? [actualPixels] : [];
+  return { min: Math.min(MIN_SCALE, fitTransform(content, box, bands).scale, ...offered), max: MAX_SCALE };
 }
 
 // The viewer's pan bound: keep at least `PAN_KEEP_VISIBLE` of the scaled

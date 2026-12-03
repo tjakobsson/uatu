@@ -66,6 +66,8 @@ const imageIdentities = new WeakMap<HTMLImageElement, string>();
 // loading) an image's controller is at fit only because the carried zoom has
 // not been applied, so it must not overwrite what is saved for it.
 const settledImages = new WeakSet<HTMLImageElement>();
+// Each framed image's check for a load it has already finished (see attachImage).
+const loadedChecks = new WeakMap<HTMLImageElement, () => void>();
 // The body the preview presents: what its last mount attached, while that
 // mount's session is the one presented. It is the one owner of media state:
 // zoom, a carried zoom, the viewer and late callbacks act only on media
@@ -119,6 +121,13 @@ export function releasePreviewZoom(): void {
 // the current presentation's again.
 export function adoptPreviewMedia(): void {
   presentedBody = mountedBody;
+  // It is the mounted render of the session begun, so its zoom carries to a
+  // later copy; and a load that landed while it was not presented wrote
+  // nothing: what has loaded since is taken in now.
+  const root = previewRoot();
+  if (!root) return;
+  carry.mounted(previewMedia(root).map(([identity]) => identity));
+  for (const image of framedImages(root)) if (presents(image)) loadedChecks.get(image)?.();
 }
 
 // Every controller on screen goes back to fit, including an image's that has
@@ -139,7 +148,9 @@ function dropShownZoom(): void {
 export function savePreviewZoom(): void {
   const root = previewRoot();
   if (!root) return;
-  carry.save(previewMedia(root));
+  // Only what is presented carries: a body whose session has ended has no
+  // zoom (dropShownZoom fitted it), and its media is not the next copy's.
+  if (presentedBody) carry.save(previewMedia(root));
   disposeShownZoom(root);
 }
 
@@ -202,10 +213,17 @@ export function syncPreviewViewer(): void {
   const root = previewRoot();
   const identity = viewer?.identity;
   if (!root || !identity || !viewer?.session.isOpen()) return;
-  const image = framedImages(root).find(candidate => identityOf(candidate) === identity);
+  const image = framedImages(root).find(candidate => presents(candidate) && identityOf(candidate) === identity);
   const frame = image?.closest<HTMLElement>(`.${FRAME_CLASS}`);
   const activator = frame && activatorOf(frame);
-  if (!image || !frame || !activator || (pictureOf(image) && !image.currentSrc)) return;
+  if (!image || !frame || !activator) return;
+  // The copy is the one on the page now: its link and its activator are what
+  // "Open link" and the focus return must reach, even while its content waits
+  // for the browser to pick a responsive image's source.
+  if (pictureOf(image) && !image.currentSrc) {
+    viewer.session.retarget({ link: enclosingLink(pictureOf(image)!), returnFocusTo: activator });
+    return;
+  }
   viewer.session.replace(imageDescriptor(image, frame), { returnFocusTo: activator });
 }
 
@@ -304,12 +322,12 @@ function closePreviewViewer(): void {
   viewer = null;
   if (!session?.isOpen()) return;
   const root = previewRoot();
-  const made = root !== null && !root.hasAttribute("inert");
-  if (made) root.setAttribute("inert", "");
+  const addedInert = root !== null && !root.hasAttribute("inert");
+  if (addedInert) root.setAttribute("inert", "");
   try {
     session.close();
   } finally {
-    if (made) root.removeAttribute("inert");
+    if (addedInert) root.removeAttribute("inert");
   }
 }
 
@@ -373,11 +391,14 @@ function attachImage({ image, activator, verticalAlign, float }: ImageCandidate)
     if (!image.isConnected || image.naturalWidth === 0) return;
     // The browser picked the fallback, and that holds the placeholder. A
     // <source> it picked is real even while the fallback holds one.
-    const placeholder = showsPreviewPlaceholder(image);
-    if (!placeholder) settledImages.add(image);
     // A load in a body no longer presented (an earlier revision's, another
-    // file's while it loads) takes no zoom and moves no viewer.
+    // file's while it loads) writes nothing: no zoom, no viewer, not even
+    // that it loaded (a body presented again runs this again, see
+    // adoptPreviewMedia).
     if (!presents(image)) return;
+    const placeholder = showsPreviewPlaceholder(image);
+    if (placeholder) settledImages.delete(image);
+    else settledImages.add(image);
     if (!placeholder && !carry.restore(identity(), zoom)) zoom.refit();
     // A responsive image's source is known now (see syncPreviewViewer), also
     // when it is a fallback still on its placeholder: the viewer loads the
@@ -385,9 +406,11 @@ function attachImage({ image, activator, verticalAlign, float }: ImageCandidate)
     if (pictureOf(image) && viewer?.identity === identity()) syncPreviewViewer();
   };
   image.addEventListener("load", loaded);
-  return () => {
+  const ifLoaded = () => {
     if (image.complete) loaded();
   };
+  loadedChecks.set(image, ifLoaded);
+  return ifLoaded;
 }
 
 function imageDescriptor(image: HTMLImageElement, frame: HTMLElement): ViewerDescriptor {
@@ -402,15 +425,18 @@ function imageDescriptor(image: HTMLImageElement, frame: HTMLElement): ViewerDes
   };
 }
 
+// A diagram that has rendered: framed for inline zoom, with its controller,
+// carried zoom and viewer, only when it belongs to the body presented. One
+// rendered in a body no longer presented (an earlier revision's, another
+// file's while it loads) stays a plain trigger: no zoom markup, no state.
 function attachDiagram(node: HTMLElement): void {
-  const frame = node.querySelector<HTMLElement>(`:scope > .${FRAME_CLASS}`);
-  const trigger = frame && activatorOf(frame);
-  const svg = trigger?.querySelector<SVGElement>(":scope > svg");
   const root = previewRoot();
-  // A diagram rendered in a body no longer presented (an earlier revision's,
-  // another file's while it loads) gets no controller and touches no carried
-  // or viewer state, so it opens nothing.
-  if (!presents(node) || !frame || !trigger?.matches("button.mermaid-trigger") || !svg || !root) return;
+  if (!root || !presents(node)) return;
+  const framed = node.querySelector<HTMLElement>(`:scope > .${FRAME_CLASS}`);
+  const trigger = framed ? activatorOf(framed) : node.querySelector<HTMLElement>(":scope > button.mermaid-trigger");
+  const svg = trigger?.querySelector<SVGElement>(":scope > svg");
+  if (!trigger?.matches("button.mermaid-trigger") || !svg) return;
+  const frame = framed ?? createInlineFrame(trigger, svg, "diagram");
   const identity = mermaidIdentity(node, root);
   const zoom = attachInlineZoom(frame, {
     kind: "mermaid",

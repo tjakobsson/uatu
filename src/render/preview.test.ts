@@ -78,7 +78,7 @@ describe("rendered diagram normalization", () => {
     expect(svg.getAttribute("width")).toBe("100%");
   });
 
-  test("normalizeRenderedDiagram frames a named button trigger with the zoom toolbar beside it", () => {
+  test("normalizeRenderedDiagram wraps the SVG in one named button trigger, and leaves framing to the preview", () => {
     const div = doc.createElement("div");
     div.className = "mermaid";
     div.innerHTML =
@@ -86,18 +86,14 @@ describe("rendered diagram normalization", () => {
 
     normalizeRenderedDiagram(div as unknown as HTMLElement);
 
-    const frame = div.querySelector(":scope > .media-zoom-frame");
-    expect(frame).not.toBeNull();
-    const trigger = frame?.querySelector(":scope > .media-zoom-clip > button.mermaid-trigger");
+    const trigger = div.querySelector(":scope > button.mermaid-trigger");
     expect(trigger?.getAttribute("type")).toBe("button");
     expect(trigger?.getAttribute("aria-label")).toBe("Open diagram in fullscreen viewer");
     expect(trigger?.querySelector(":scope > svg")).not.toBeNull();
-    // The old badge is gone; expand is a toolbar control outside the button.
+    // The old badge is gone, and no zoom markup is added here.
     expect(div.querySelector(".mermaid-trigger-badge")).toBeNull();
-    expect(trigger?.querySelector("button")).toBeNull();
+    expect(div.querySelector(".media-zoom-frame")).toBeNull();
     expect(div.querySelectorAll("button button").length).toBe(0);
-    const toolbar = frame?.querySelector(":scope > .media-zoom-toolbar");
-    expect(toolbar?.querySelector('[aria-label="Open fullscreen viewer"]')).not.toBeNull();
   });
 
   test("normalizeRenderedDiagram is idempotent", () => {
@@ -109,8 +105,6 @@ describe("rendered diagram normalization", () => {
     normalizeRenderedDiagram(div as unknown as HTMLElement);
 
     expect(div.querySelectorAll("button.mermaid-trigger").length).toBe(1);
-    expect(div.querySelectorAll(".media-zoom-frame").length).toBe(1);
-    expect(div.querySelectorAll(".media-zoom-toolbar").length).toBe(1);
     expect(div.querySelectorAll("button button").length).toBe(0);
   });
 });
@@ -278,7 +272,7 @@ describe("lazy mermaid render queue", () => {
     expect(renderedSources).toEqual(["graph A", "graph B", "graph C"]);
   });
 
-  test("the rendered-diagram listener hears each framed diagram, fresh and from the cache", async () => {
+  test("the rendered-diagram listener hears each rendered diagram, fresh and from the cache", async () => {
     const run = okRun();
     (globalThis as { mermaid?: unknown }).mermaid = { initialize: mock(() => undefined), run };
     const heard: HTMLElement[] = [];
@@ -292,7 +286,7 @@ describe("lazy mermaid render queue", () => {
       expect(run.mock.calls.length).toBe(1);
       expect(heard).toEqual([fresh.querySelector(".mermaid")!, cached.querySelector(".mermaid")!]);
       for (const node of heard) {
-        expect(node.querySelector(":scope > .media-zoom-frame > .media-zoom-clip > button.mermaid-trigger > svg")).not.toBeNull();
+        expect(node.querySelector(":scope > button.mermaid-trigger > svg")).not.toBeNull();
       }
     } finally {
       onMermaidDiagramRendered(null);

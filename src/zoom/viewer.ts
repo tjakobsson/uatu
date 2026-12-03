@@ -18,19 +18,21 @@
 
 import { createVisualViewportSizer, type VisualViewportSizer } from "../shared/visual-viewport";
 import { announceZoom, createZoomStatus, zoomLevelLabel } from "./announce";
-import { classifyPress, DOUBLE_TAP_MAX_GAP_MS, GestureTracker, pointerPoint } from "./gestures";
+import { capturePointer, classifyPress, DOUBLE_TAP_MAX_GAP_MS, GestureTracker, pointerPoint } from "./gestures";
 import { devicePixelScale, naturalSize, rasterEnlarged, sameAspectRatio, type MediaKind } from "./media";
 import { gestureZoom, keyPan, panBy, RestCommit } from "./motion";
 import {
   actualPixelsScale,
   boundKeepVisible,
   fitTransform,
+  pinchTransform,
   viewerScaleLimits,
   WHEEL_ZOOM_RATE,
   ZOOM_STEP,
   zoomAt,
   zoomTo,
   type Bands,
+  type Point,
   type ScaleLimits,
   type Size,
   type ZoomTransform,
@@ -82,6 +84,10 @@ export type MediaViewerSession = {
   // replacement still loading. Content still loading for the open itself is
   // what the viewer shows, so it finishes loading and fits.
   orphan(): void;
+  // The media's copy changed before its content is known (a responsive image
+  // whose source the browser has yet to pick): point "Open link" and the
+  // focus return at the copy now on the page, and keep showing what is shown.
+  retarget(target: { link: HTMLAnchorElement | null; returnFocusTo: HTMLElement | null }): void;
   // The surface closes the viewer because it stopped presenting the media
   // (another file selected, by the reader or by Follow): unlike the reader's
   // own dismissal, focus is not returned to the opener, which belongs to what
@@ -150,6 +156,9 @@ type ViewerInternals = {
   finished: number;
   // A backdrop tap waiting to settle before it closes (see settleBackdropTap).
   pendingClose: ReturnType<typeof setTimeout> | null;
+  // A Safari trackpad pinch in progress (WebKit gesture events): the
+  // transform and the anchor it started from.
+  trackpadPinch: { start: ZoomTransform; anchor: Point } | null;
 };
 
 let viewer: ViewerInternals | null = null;
@@ -157,7 +166,7 @@ let cloneCounter = 0;
 
 export function openMediaViewer(descriptor: ViewerDescriptor, options: ViewerOpenOptions = {}): MediaViewerSession {
   if (typeof document === "undefined") {
-    return { isOpen: () => false, replace: () => {}, orphan: () => {}, close: () => {} };
+    return { isOpen: () => false, replace: () => {}, retarget: () => {}, orphan: () => {}, close: () => {} };
   }
   const internals = (viewer ??= createViewer());
   openViewer(internals, descriptor, options);
@@ -167,6 +176,12 @@ export function openMediaViewer(descriptor: ViewerDescriptor, options: ViewerOpe
     isOpen: current,
     replace: (next, replaceOptions = {}) => {
       if (current()) replaceContent(internals, next, replaceOptions);
+    },
+    retarget: ({ link, returnFocusTo }) => {
+      if (!current()) return;
+      internals.link = link;
+      internals.returnFocusTo = returnFocusTo;
+      syncToolbar(internals);
     },
     orphan: () => {
       if (!current()) return;
@@ -268,6 +283,7 @@ function createViewer(): ViewerInternals {
     session: 0,
     finished: 0,
     pendingClose: null,
+    trackpadPinch: null,
   };
 
   // Drag pans, pinch zooms about the fingers, a tap on the empty backdrop
@@ -334,12 +350,37 @@ function createViewer(): ViewerInternals {
     }
   });
 
+  // Any further press in the viewer, on the media, the backdrop or a toolbar
+  // control, means the last backdrop tap was not a lone one: it does not
+  // close the viewer under a reader who has gone on using it.
+  dialog.addEventListener("pointerdown", () => cancelPendingClose(internals), { capture: true });
+
+  // Safari's trackpad pinch arrives as WebKit gesture events, not as
+  // Ctrl+wheel: they zoom the media about the pinch, and are cancelled so the
+  // page behind never zooms. `scale` is relative to the gesture's start.
+  type TrackpadGesture = Event & { scale: number; clientX: number; clientY: number };
+  dialog.addEventListener("gesturestart", event => {
+    event.preventDefault();
+    const gesture = event as TrackpadGesture;
+    cancelPendingClose(internals);
+    internals.trackpadPinch = { start: { ...internals.transform }, anchor: toViewport(internals, { x: gesture.clientX, y: gesture.clientY }) };
+  });
+  dialog.addEventListener("gesturechange", event => {
+    event.preventDefault();
+    const pinch = internals.trackpadPinch;
+    if (!pinch) return;
+    const { scale } = event as TrackpadGesture;
+    apply(internals, pinchTransform(pinch.start, pinch.anchor, pinch.anchor, scale, scaleLimits(internals)), "settle");
+  });
+  dialog.addEventListener("gestureend", event => {
+    event.preventDefault();
+    internals.trackpadPinch = null;
+  });
+
   viewport.addEventListener("pointerdown", event => {
     if (event.button !== 0) {
       return;
     }
-    // A further press means the last backdrop tap was not a lone one.
-    cancelPendingClose(internals);
     // Third and later fingers are ignored rather than given a meaning; they
     // are not captured, so their moves never reach the handlers either.
     if (internals.tracker.down(pointerPoint(event))) {
@@ -427,18 +468,6 @@ function fitDialogToVisible(dialog: HTMLDialogElement, attached: boolean): void 
   dialog.style.width = `${visible.width}px`;
   dialog.style.height = `${visible.height}px`;
   dialog.style.setProperty("--media-viewer-page-zoom", String(visible.scale > 0 ? visible.scale : 1));
-}
-
-// Capture is an optimization — it keeps moves coming to this element once a
-// finger leaves its bounds — not a precondition. It throws NotFoundError when
-// the id is no longer an active pointer, which a release racing the handler
-// can produce, so a failure here must not abandon the gesture bookkeeping.
-function capturePointer(viewport: HTMLElement, pointerId: number): void {
-  try {
-    viewport.setPointerCapture(pointerId);
-  } catch {
-    // Uncaptured is still workable; the viewport covers the whole dialog.
-  }
 }
 
 function releasePointer(viewport: HTMLElement, pointerId: number): void {
@@ -785,11 +814,9 @@ function fitScale(internals: ViewerInternals, geometry: Geometry): number {
   return internals.base ? fitTransform(internals.base, geometry.viewport, geometry.bands).scale : 1;
 }
 
-function toViewport(internals: ViewerInternals, point: { clientX: number; clientY: number } | { x: number; y: number }) {
+function toViewport(internals: ViewerInternals, point: Point): Point {
   const rect = internals.viewport.getBoundingClientRect();
-  const x = "clientX" in point ? point.clientX : point.x;
-  const y = "clientY" in point ? point.clientY : point.y;
-  return { x: x - rect.left, y: y - rect.top };
+  return { x: point.x - rect.left, y: point.y - rect.top };
 }
 
 // The media's displayed rectangle in client coordinates.
@@ -887,7 +914,7 @@ function updatePixelation(internals: ViewerInternals, geometry: Geometry): void 
 function scaleLimits(internals: ViewerInternals, geometry = measure(internals)): ScaleLimits {
   // Unknown content gets the plain range: an empty size fits at 1.
   const actual = actualPixels(internals);
-  return viewerScaleLimits(internals.base ?? { width: 0, height: 0 }, geometry.viewport, actual === null ? [] : [actual], geometry.bands);
+  return viewerScaleLimits(internals.base ?? { width: 0, height: 0 }, geometry.viewport, actual, geometry.bands);
 }
 
 // The scale "1:1 actual pixels" shows raster media at; null for other media.

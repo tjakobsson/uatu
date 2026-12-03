@@ -272,6 +272,19 @@ function outgrewTap(pointer: ActivePointer, point: GesturePoint): boolean {
   return moved > (isMouse ? MOUSE_TAP_MOVE_LIMIT : TAP_MOVE_LIMIT) || tooLong;
 }
 
+// Capture a pointer to `element`, as far as the browser allows. Capture is an
+// optimization (moves keep coming once the pointer leaves the element), not a
+// precondition: it throws NotFoundError when the id is no longer an active
+// pointer, which a release racing the handler can produce, and the gesture
+// bookkeeping must go on regardless.
+export function capturePointer(element: Element, pointerId: number): void {
+  try {
+    element.setPointerCapture(pointerId);
+  } catch {
+    // Uncaptured still works while the pointer stays over the element.
+  }
+}
+
 // The gesture point of a pointer event: how both surfaces feed the tracker
 // from Pointer Events (inline zoom also feeds it Touch Events, below).
 export function pointerPoint(event: Pick<PointerEvent, "pointerId" | "clientX" | "clientY" | "timeStamp" | "pointerType">): GesturePoint {
