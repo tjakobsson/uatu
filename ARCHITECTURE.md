@@ -641,7 +641,41 @@ This avoids Bun 1.4.4's generic-stream length/error framing behavior without
 buffering clips or introducing another browser-facing origin/port.
 
 Other HTTP requests, early-flushed live streams, and WebSocket upgrades retain
-the private loopback Bun listener and its literal HTMLBundle assembly. Public
+the private loopback Bun listener and its literal HTMLBundle assembly. An
+upgrade's connection moves through four phases, whose per-event rules are
+tabled beside its upgrade handler: connecting, pending (the request, headers
+only, is written), then accepted on a final 101 or refused on any other final
+answer. Informational answers (Bun sends 100 Continue for an `Expect`) are
+relayed as they are. What the browser sends after its handshake is held until
+the final answer, forwarded in order after a 101 and discarded on refusal;
+clients may not send data before a 101, so input that would take the hold past
+64 KiB, including bytes sent with the handshake, closes the connection. The
+browser's EOF follows everything Bun receives: it is passed on once the request
+is written if nothing is held, after the held bytes on a 101, and at once after
+a refusal, so it still ends a refused answer that streams. A refused upgrade is
+relayed with `Connection: close`, and the boundary finds the answer's end from
+its framing: none for HEAD, 204 and 304, a single Content-Length, the last
+chunk and trailers of a chunked body, or else Bun closing. It then destroys the
+private connection at once and ends the public one, destroying it once the
+answer has drained, even if the client keeps its side open. Chunk extensions
+and trailer lines of any length are skipped without being stored. Writes to the
+client honour backpressure: the private side is paused until the client drains,
+shown by the `media.upgrade_backpressure_active` gauge. The forwarded request
+still asks Bun to close, but some supported Bun versions ignore `Connection:
+Upgrade, close`. A refused connection is never reused, because a browser that
+reuses it (WebKit does) would otherwise send its next request into the refused
+upgrade's tunnel and get the upgrade's answer. This holds for every `Upgrade`
+protocol; Bun accepts only WebSocket, so the others are always refused. An
+upgrade request that declares a body (any `Transfer-Encoding`, more than one
+`Content-Length` even if all are zero, or a `Content-Length` that is not zero,
+however spelled) gets a 400 from the boundary (the public HTTP parser already
+answers a non-numeric `Content-Length` with its own 400, without `Connection:
+close`, and closes): browsers cannot send one (a WebSocket handshake is a
+bodyless GET, and `fetch` forbids the `Upgrade` header), and Bun's node:http
+hands that body over on a stream the relay does not carry. An upgrade whose
+Host forms no URL is closed before any private connection opens. The
+`media.upgrade_held_bytes` and `media.upgrade_held_ends` gauges show what
+upgrades awaiting their answer hold. Public
 URL/TLS and peer context are restored using private connection correlation;
 untrusted forwarding headers grant no authority. The listener facade retains
 readiness, request-IP, upgrade, and graceful/forced shutdown semantics. Production,
@@ -2172,6 +2206,9 @@ one that matches what actually broke.
    Chat tests (`chat-*.e2e.ts`) are the exception: `standardBeforeEach` opens the
    desktop file-tree page without the chat token, so each chat file uses its own
    tokenized chat setup instead.
+   Specs that go through a real Hub are the other exception: they import
+   `{ test, expect }` from `./hub-fixtures`, which spawns a worker's Hub and
+   signs a browser context in to it.
 3. The harness reset (`/__e2e/reset`) is in `tests/e2e/config.ts`; the workspace fixture lives at `testdata/watch-docs/`.
 4. Chat specs drive fake agents through `POST /__e2e/chat` (`handleE2EChat` in `tests/e2e/server.ts`). The harness lists its fakes once, in `E2E_FAKE_AGENTS`, each registered under the agent's shared descriptor (`src/chat/<agent>/descriptor.ts`). One rule covers every id field (a top-level `conversationId`, a `usageRead`'s `outcome.conversationId`, a `usageReport`'s `report.conversationId`, and the addressable ids of items in the fields a control reads, `seed`'s `items` and `older`, `item`'s `item` and `recoverItems`' `items` (any other item field is left untouched), which are the fields `ADDRESSABLE_ITEM_ID_FIELDS` in `src/chat/agents.ts` lists and production's `mapAddressableItemIds` maps: a permission or question's `conversationId`, a tool or background task's `childConversationId`; opaque payloads are left alone): ids must be strings, a leading segment that names a registered agent is a qualifier (`<agentId>:<providerId>`), and any other id, such as `sub:s1:worker`, is a raw provider id. A registered prefix with no provider id after it (`opencode:`) is rejected with 400, and so is a qualifier that disagrees with the selected agent. A control's agent is chosen in this order: its `agent` field, which must name a registered id (any other value, `null` included, is rejected with 400); else the qualifier of the top-level `conversationId`; else that of the usage id; else the first fake. This unknown-prefix guard covers only those owner-selecting ids (the top-level and usage ids): only when none of them names an owner is one with a colon but no registered qualifier, such as `claud:conversation-1`, rejected with 400 rather than sent to the first fake, and a raw top-level id such as `sub:s1:worker` beside a qualified usage id goes to the usage id's owner. Nested item ids never select the fake, so an unregistered prefix there is always a raw provider id. A registered agent id is therefore a reserved leading segment: a raw fixture id that starts with one is read as that agent's qualifier. On a top-level id with no `agent` it selects that agent; it is rejected only when an owner selected independently (by `agent`, by another id's qualifier, or for a nested item id by the control's selected agent) is a different agent; and when it names the selected agent it is stripped as the qualifier. The remedy for such a prefix collision is to send the fixture id fully qualified with its owning agent (`sub:sub:s1:worker` for a raw `sub:s1:worker` under a fake registered as `sub`); the harness then strips exactly one qualifier. The harness strips qualifiers before the fake sees them, except that a `usageReport`'s report is stored and served exactly as supplied, and returns snapshots, summaries and events through production's own wire mappers (`qualifyAgentSnapshot`, `qualifyAgentSummary` and `qualifyAgentEvent` in `src/chat/agents.ts`), so a control qualifies exactly the ids the chat routes do. Every control acts on that selected fake, and every conversation it returns is qualified with that agent; only `stats`' `usageReads` lists the reads of all fakes. `{ action: "agents", count: n }` offers the first `n` fakes (`n` an integer from 1 to the number of fakes, otherwise 400); the second is the `claude-fixture` fake, registered as `claude`, and the third the `antigravity-fixture` fake, registered as `antigravity` with Antigravity's own declaration. `{ action: "agents", stack: "opencode-v2" }` instead swaps in the real OpenCode 2.x stack over a scripted fake server (the only stack; any other `stack`, `null` included, is a 400, and a `count` beside it may only be 1); its `{ action: "opencode", op }` controls (`launchWorker`, `settleWorker` and the rest) go straight to that scripted server, ignore `agent` (even an invalid one), and work in bare session ids (a qualified `conversationId` is stripped first, and an empty one such as `opencode:`, or one another registered agent owns such as `claude:…`, is rejected with 400). To give specs another agent, append a fake to the list.
 

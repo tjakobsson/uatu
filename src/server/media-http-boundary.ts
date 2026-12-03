@@ -31,6 +31,73 @@ export type MediaHttpBoundary<S extends Server<any>> = {
 
 type Context = { url: string; peer: SocketAddress | null };
 
+/** Bytes an upgrading browser may send before Bun's final answer; they are
+ * held for a 101. A client that sends more is closed. */
+const HELD_UPGRADE_INPUT_LIMIT = 64 * 1024;
+
+/** Tracks where an HTTP/1.1 answer's body ends as its bytes pass through.
+ * `feed` returns how many leading bytes of `data` belong to the body; `done`
+ * turns true at its end. */
+type BodyEnd = { feed: (data: Buffer) => number; readonly done: boolean };
+
+/** The end of a final answer's body (RFC 9112 6.3): none for a HEAD request
+ * or a 204/304, the chunked framing when it is the last transfer coding, or
+ * a single Content-Length. Anything else is delimited by the connection's
+ * close, which `undefined` stands for. */
+function bodyEnd(method: string | undefined, status: string | undefined, headerLines: string[]): BodyEnd | undefined {
+  if (method === "HEAD" || status === "204" || status === "304") return fixedBodyEnd(0);
+  const values = (name: string) => headerLines.flatMap(line => {
+    const colon = line.indexOf(":");
+    return colon > 0 && line.slice(0, colon).trim().toLowerCase() === name ? [line.slice(colon + 1).trim()] : [];
+  });
+  const codings = values("transfer-encoding").join(",").split(",").map(coding => coding.trim().toLowerCase()).filter(Boolean);
+  if (codings.length) return codings.at(-1) === "chunked" ? chunkedBodyEnd() : undefined;
+  const lengths = values("content-length");
+  return lengths.length === 1 && /^\d+$/.test(lengths[0]!) ? fixedBodyEnd(Number(lengths[0])) : undefined;
+}
+function fixedBodyEnd(length: number): BodyEnd {
+  let remaining = length;
+  return { get done() { return remaining === 0; },
+    feed: data => { const taken = Math.min(remaining, data.length); remaining -= taken; return taken; } };
+}
+/** Chunk-size lines, chunk data with its CRLF, then trailer lines up to an
+ * empty one. Only line ends matter, so a line is never stored: the chunk
+ * size's hex digits (at most 16) are read and the rest of the line, such as
+ * an extension or a trailer's value, is skipped whatever its length. A
+ * malformed size or chunk end stops the tracking, leaving the answer to end
+ * with the connection. */
+function chunkedBodyEnd(): BodyEnd {
+  let state: "size" | "data" | "data-end" | "trailer" | "done" | "unframed" = "size";
+  let size = "", sizeRead = false, lineLength = 0, remaining = 0;
+  return { get done() { return state === "done"; }, feed: data => {
+    let i = 0;
+    while (i < data.length && state !== "done") {
+      if (state === "unframed") return data.length;
+      if (state === "data") {
+        const taken = Math.min(remaining, data.length - i); i += taken; remaining -= taken;
+        if (remaining === 0) state = "data-end";
+        continue;
+      }
+      const byte = data[i++]!;
+      if (byte === 0x0a) {
+        if (state === "size") {
+          if (size === "") state = "unframed";
+          else state = (remaining = Number.parseInt(size, 16)) === 0 ? "trailer" : "data";
+        } else if (state === "data-end") state = lineLength === 0 ? "size" : "unframed";
+        else if (lineLength === 0) state = "done";
+        size = ""; sizeRead = false; lineLength = 0;
+        continue;
+      }
+      if (byte !== 0x0d) lineLength++;
+      if (state !== "size" || sizeRead) continue;
+      const digit = String.fromCharCode(byte);
+      if (/[0-9a-fA-F]/.test(digit)) { size += digit; if (size.length > 16) state = "unframed"; }
+      else sizeRead = true;
+    }
+    return i;
+  } };
+}
+
 /** Only GET/HEAD media use the Node response writer. Other traffic is streamed
  * to the original Bun server, upgrades included. Peer provenance is correlated
  * by private upstream connection port, never by caller-supplied trust headers.
@@ -75,6 +142,17 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     return { url: new URL(request.url ?? "/", `${originProtocol}//${host}`).href,
       peer: socket.remoteAddress ? { address: socket.remoteAddress, port: socket.remotePort ?? 0,
         family: socket.remoteFamily === "IPv6" ? "IPv6" : "IPv4" } : null };
+  }
+  /** Any Transfer-Encoding, or a Content-Length that is not one run of
+   * decimal digits worth zero, declares a body (or is malformed). */
+  function declaresBody(request: IncomingMessage): boolean {
+    const lengths: string[] = [];
+    for (let i = 0; i < request.rawHeaders.length; i += 2) {
+      const name = request.rawHeaders[i]!.toLowerCase();
+      if (name === "transfer-encoding") return true;
+      if (name === "content-length") lengths.push(request.rawHeaders[i + 1]!.trim());
+    }
+    return lengths.length > 1 || (lengths.length === 1 && !/^0+$/.test(lengths[0]!));
   }
   function webRequest(request: IncomingMessage, context: Context, signal: AbortSignal): Request {
     const headers = new Headers();
@@ -170,21 +248,152 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
   front.timeout = 0;
   front.keepAliveTimeout = 0;
   front.on("connection", socket => { sockets.add(socket); socket.once("close", () => sockets.delete(socket)); });
+  // An upgrade's connection, by phase: `connecting` (private connection not
+  // up), `pending` (upgrade request written, headers only; no final answer
+  // yet), then `accepted` (a 101: a tunnel) or `refused` (any other final
+  // answer, relayed with `Connection: close` up to the end its framing gives).
+  // Per event:
+  //
+  //   client bytes     connecting/pending: hold (past the limit: close both)
+  //                    accepted: forward; refused: discard
+  //   client EOF       pending with nothing held, accepted (after the held
+  //                    bytes), refused: forward; otherwise keep for later
+  //   private connect  write the upgrade request -> pending
+  //   private 1xx      relay as is, stay pending
+  //   private 101      relay, write the held bytes -> accepted
+  //   private final    relay with Connection: close, drop held -> refused
+  //   answer complete  refused: end the client side, destroy it once the
+  //                    answer has drained, and destroy the private side
+  //   private close    accepted: destroy the client side; otherwise end it
+  //                    and destroy it once the answer has drained
+  //   client close     destroy the private side
+  //
+  // A refused connection is never reused: reused, the browser's next request
+  // (WebKit sends one) would skip the media writer and be correlated with the
+  // refused upgrade's URL. Bun accepts only WebSocket, so other Upgrade
+  // protocols are always refused. Clients may not send data before a 101
+  // (RFC 6455 4.1, RFC 9113 3.2), so the hold is bounded and excess closes
+  // the connection rather than pausing reads, which would hide a later EOF.
+  // The forwarded request still asks Bun to close after a refusal; the
+  // boundary does not depend on it.
   front.on("upgrade", (request, socket, head) => {
     try {
-      const context = incomingContext(request);
-      const upstream = connect({ host: innerHost, port: innerPort });
-      correlate(upstream, context);
-      upstream.on("error", () => socket.destroy()); socket.on("error", () => upstream.destroy());
-      socket.on("close", () => upstream.destroy()); upstream.on("close", () => socket.destroy());
-      upstream.once("connect", () => {
-        upstream.write(`${request.method} ${request.url} HTTP/${request.httpVersion}\r\n`);
-        for (let i = 0; i < request.rawHeaders.length; i += 2) upstream.write(`${request.rawHeaders[i]}: ${request.rawHeaders[i + 1]}\r\n`);
-        upstream.write("\r\n"); if (head.length) upstream.write(head);
-        socket.pipe(upstream); upstream.pipe(socket);
-      });
+      // Browsers never send an upgrade with a body (a WebSocket handshake is
+      // a bodyless GET; fetch forbids Upgrade). Bun's node:http delivers such
+      // a body on the request stream, which this relay does not carry.
+      if (declaresBody(request)) {
+        socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", () => socket.destroy());
+        return;
+      }
+      relayUpgrade(request, socket, head);
     } catch { socket.destroy(); }
   });
+  function relayUpgrade(request: IncomingMessage, socket: Duplex, head: Buffer): void {
+    // Resolved first: a Host that forms no URL throws before any private
+    // connection exists, and the caller destroys the public socket.
+    const context = incomingContext(request);
+    if (head.length > HELD_UPGRADE_INPUT_LIMIT) { socket.destroy(); return; }
+    const upstream = connect({ host: innerHost, port: innerPort });
+    try { relayPhases(request, socket, head, upstream, context); } catch (error) { upstream.destroy(); throw error; }
+  }
+  function relayPhases(request: IncomingMessage, socket: Duplex, head: Buffer, upstream: Socket, context: Context): void {
+    correlate(upstream, context);
+    let phase: "connecting" | "pending" | "accepted" | "refused" = "connecting";
+    let clientEnded = false, endHeld = false, heldBytes = 0;
+    const held: Buffer[] = [];
+    // Gauges of what upgrades awaiting their final answer hold.
+    const dropHeld = () => { options.metrics?.inc("media.upgrade_held_bytes", -heldBytes); held.length = 0; heldBytes = 0; };
+    const holdEnd = (holding: boolean) => {
+      if (holding !== endHeld) { endHeld = holding; options.metrics?.inc("media.upgrade_held_ends", holding ? 1 : -1); }
+    };
+    // Writes to the client honour backpressure: the private side pauses
+    // until the client drains, and resumes only if it is still being read.
+    let draining = false, readingUpstream = true;
+    const stopDraining = () => { if (draining) { draining = false; options.metrics?.inc("media.upgrade_backpressure_active", -1); } };
+    const writeClient = (data: Buffer | string) => {
+      if (socket.write(data) || draining) return;
+      draining = true; upstream.pause(); options.metrics?.inc("media.upgrade_backpressure_active", 1);
+      socket.once("drain", () => { stopDraining(); if (readingUpstream) upstream.resume(); });
+    };
+    const releaseHeld = () => { dropHeld(); holdEnd(false); stopDraining(); };
+    const forwardEnd = () => {
+      if (!clientEnded || upstream.writableEnded) return;
+      const canForwardClientEof = phase === "accepted" || phase === "refused" || (phase === "pending" && heldBytes === 0);
+      if (canForwardClientEof) upstream.end();
+      holdEnd(!canForwardClientEof);
+    };
+    const hold = (chunk: Buffer) => {
+      if (heldBytes + chunk.length > HELD_UPGRADE_INPUT_LIMIT) { socket.destroy(); upstream.destroy(); return; }
+      held.push(chunk); heldBytes += chunk.length; options.metrics?.inc("media.upgrade_held_bytes", chunk.length);
+    };
+    // An upgrade socket allows half-open, so ending it alone would leave a
+    // client that keeps its side open holding the connection (and stop).
+    const endClient = () => socket.end(() => socket.destroy());
+    upstream.on("error", () => socket.destroy()); socket.on("error", () => upstream.destroy());
+    socket.on("close", () => { upstream.destroy(); releaseHeld(); });
+    upstream.on("close", () => { releaseHeld(); if (phase === "accepted") socket.destroy(); else endClient(); });
+    if (head.length) hold(head);
+    socket.on("data", hold);
+    socket.once("end", () => { clientEnded = true; forwardEnd(); });
+    upstream.once("connect", () => {
+      upstream.write(`${request.method} ${request.url} HTTP/${request.httpVersion}\r\n`);
+      let hasConnectionHeader = false;
+      for (let i = 0; i < request.rawHeaders.length; i += 2) {
+        const name = request.rawHeaders[i]!, connectionSuffix = name.toLowerCase() === "connection" ? ", close" : "";
+        hasConnectionHeader ||= connectionSuffix !== "";
+        upstream.write(`${name}: ${request.rawHeaders[i + 1]}${connectionSuffix}\r\n`);
+      }
+      upstream.write(hasConnectionHeader ? "\r\n" : "Connection: close\r\n\r\n");
+      phase = "pending"; forwardEnd();
+    });
+    let responseBuffer = Buffer.alloc(0);
+    const onUpgradeResponseData = (data: Buffer) => {
+      responseBuffer = Buffer.concat([responseBuffer, data]);
+      for (;;) {
+        const end = responseBuffer.indexOf("\r\n\r\n");
+        if (end < 0) return;
+        const lines = responseBuffer.toString("latin1", 0, end).split("\r\n");
+        const status = /^HTTP\/1\.[01] (\d{3})( |$)/.exec(lines[0]!)?.[1];
+        if (status?.startsWith("1") && status !== "101") {
+          writeClient(responseBuffer.subarray(0, end + 4)); responseBuffer = responseBuffer.subarray(end + 4); continue;
+        }
+        upstream.pause(); upstream.off("data", onUpgradeResponseData); socket.off("data", hold);
+        readingUpstream = false;
+        if (status === "101") {
+          // The pipes below take over flow control from here.
+          phase = "accepted"; stopDraining(); socket.write(responseBuffer);
+          for (const chunk of held) upstream.write(chunk);
+          socket.pipe(upstream, { end: false });
+          dropHeld(); forwardEnd();
+          upstream.pipe(socket);
+          return;
+        }
+        phase = "refused";
+        writeClient(Buffer.from(`${lines.filter(line => !/^connection\s*:/i.test(line)).join("\r\n")}\r\nConnection: close\r\n\r\n`, "latin1"));
+        socket.resume(); // discard what the browser sends next
+        dropHeld(); forwardEnd();
+        relayRefusedBody(bodyEnd(request.method, status, lines.slice(1)), responseBuffer.subarray(end + 4));
+        return;
+      }
+    };
+    upstream.on("data", onUpgradeResponseData);
+    // Relays a refused answer's body with backpressure. At the end its framing
+    // gives, the private side is destroyed at once (the application has given
+    // its whole answer) and the client side is ended, then destroyed once the
+    // answer has drained to it; without framing, the private side's close
+    // ends it.
+    const relayRefusedBody = (body: BodyEnd | undefined, first: Buffer) => {
+      const relay = (data: Buffer) => {
+        const taken = body ? body.feed(data) : data.length;
+        if (taken > 0) writeClient(data.subarray(0, taken));
+        if (body?.done) { readingUpstream = false; upstream.off("data", relay); endClient(); upstream.destroy(); }
+      };
+      upstream.on("data", relay);
+      readingUpstream = true;
+      relay(first);
+      if (readingUpstream && !draining) upstream.resume();
+    };
+  }
   const readiness = Promise.withResolvers<void>();
   // Callers that preserve Bun's synchronous start API can inspect port/url
   // immediately. CLI readiness announcements explicitly await ready.

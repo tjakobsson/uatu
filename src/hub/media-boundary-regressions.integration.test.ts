@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { testRunningSession } from "../../tests/contracts/session-link";
+import { expectRefusedConnectionNotReused, openRawHttpConnection, websocketUpgradeRequest } from "../../tests/raw-http-connection";
 import { HubSessionStore, hubCookieName } from "./auth";
 import { EMPTY_CREDENTIAL_CONTEXT_RESOLVER } from "./credential-context";
 import { PersonalWorkspaceStateStore } from "./personal-state";
@@ -163,6 +164,21 @@ describe("media boundary preserves the other Hub protocols", () => {
       expect(takeover.closed()).toEqual({ code: 4410, reason: "session taken" });
       await waitFor(() => wsActive === 0, "takeover child release");
     } finally { takeover.socket.close(); }
+  });
+
+  test("a refused WebSocket upgrade does not answer the browser's next request on that connection", async () => {
+    // WebKit reuses the connection a refused upgrade arrived on for its next
+    // fetch; that fetch must not be handled as the refused upgrade's URL.
+    const connection = openRawHttpConnection(hub.port!);
+    try {
+      const host = `127.0.0.1:${hub.port}`;
+      connection.socket.write(websocketUpgradeRequest("/s/project/api/terminal?t=forged", host, { Origin: origin }));
+      await waitFor(() => connection.closed() || connection.contentLengthResponse() !== undefined, "upgrade refusal");
+      expect(connection.contentLengthResponse()?.status).toBe(401);
+      // Never forwarded: the browser retries on a fresh connection.
+      await expectRefusedConnectionNotReused(connection,
+        `GET /s/project/api/state HTTP/1.1\r\nHost: ${host}\r\nCookie: ${cookie}\r\n\r\n`, check => waitFor(check, "refused connection close"));
+    } finally { connection.socket.destroy(); }
   });
 
   test("login rate limiting retains the trusted proxy's last client-IP hop", async () => {

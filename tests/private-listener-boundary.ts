@@ -1,0 +1,70 @@
+// A media boundary in front of a raw TCP private listener instead of Bun, for
+// tests that must see or shape the private wire: what the boundary forwards,
+// when it closes the private side, and answers Bun would never send (one
+// that leaves the connection open, or arrives in chosen pieces).
+
+import type { Server } from "bun";
+import { createServer, type AddressInfo, type Socket } from "node:net";
+import { MetricsRegistry } from "../src/debug/metrics";
+import { startMediaHttpBoundary } from "../src/server/media-http-boundary";
+
+/** A registry that also records the highest value each gauge reached. */
+export class PeakMetrics extends MetricsRegistry {
+  readonly peaks = new Map<string, number>();
+  override inc(name: string, delta = 1): void {
+    super.inc(name, delta); this.peaks.set(name, Math.max(this.peaks.get(name) ?? 0, this.get(name)));
+  }
+}
+
+/** The boundary's upgrade gauges: bytes and client EOFs held for upgrades
+ * awaiting their final answer, and upgrades paused for a slow client. */
+export function upgradeGauges(metrics: PeakMetrics) {
+  return {
+    held: () => metrics.get("media.upgrade_held_bytes"),
+    heldEnds: () => metrics.get("media.upgrade_held_ends"),
+    peakHeld: () => metrics.peaks.get("media.upgrade_held_bytes") ?? 0,
+    backpressure: () => metrics.get("media.upgrade_backpressure_active"),
+  };
+}
+
+/** Starts the boundary over a raw private listener that records its wire,
+ * including the boundary's EOF. The listener answers the upgrade request once
+ * `wire.answer()` is called: with a 404 that it then closes, a 101, or a
+ * function given its socket (which may keep the connection open), so a test
+ * can send bytes while the answer is pending. `addDisposal` receives the
+ * teardown, which destroys accepted sockets so a test that fails before its
+ * answer cannot leave half-open connections holding the listener. */
+export async function startPrivateListenerBoundary(answerWith: "404" | "101" | ((socket: Socket) => unknown),
+  addDisposal: (dispose: () => Promise<unknown>) => void) {
+  const answer = Promise.withResolvers<void>();
+  const wire = { received: "", connections: 0, requested: false, ended: false, closed: false, answer: answer.resolve };
+  const accepted = new Set<Socket>();
+  const listener = createServer({ allowHalfOpen: true }, socket => {
+    wire.connections++; accepted.add(socket);
+    socket.on("data", data => {
+      wire.received += data.toString("latin1");
+      if (wire.requested || !wire.received.includes("\r\n\r\n")) return;
+      wire.requested = true;
+      void answer.promise.then(() => {
+        if (typeof answerWith === "function") answerWith(socket);
+        else if (answerWith === "404") socket.end("HTTP/1.1 404 Not Found\r\nContent-Length: 7\r\nConnection: close\r\n\r\nrefused");
+        else socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n");
+      });
+    });
+    socket.on("error", () => {});
+    socket.on("end", () => { wire.ended = true; });
+    socket.on("close", () => { wire.closed = true; accepted.delete(socket); });
+  });
+  await new Promise<void>(resolve => listener.listen(0, "127.0.0.1", resolve));
+  const port = (listener.address() as AddressInfo).port;
+  const inner = { hostname: "127.0.0.1", port, url: new URL(`http://127.0.0.1:${port}/`), stop: async () => {
+    for (const socket of accepted) socket.destroy();
+    await new Promise(resolve => listener.close(resolve));
+  } } as unknown as Server<undefined>;
+  const metrics = new PeakMetrics();
+  const boundary = startMediaHttpBoundary({ server: inner, hostname: "127.0.0.1", port: 0, metrics, isMediaRequest: () => false, fetch: () => undefined });
+  addDisposal(() => boundary.server.stop(true)); await boundary.ready;
+  // What reached the private wire after the upgrade request's headers.
+  const afterRequest = () => wire.received.slice(wire.received.indexOf("\r\n\r\n") + 4);
+  return { ...boundary, wire, ...upgradeGauges(metrics), afterRequest, host: `127.0.0.1:${boundary.server.port}` };
+}
