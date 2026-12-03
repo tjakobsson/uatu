@@ -13390,8 +13390,15 @@ test("republishing runs in small batches, and a quiet stream still drains every 
   try {
     await until(() => events.some(event => event.eventType === "server.connected"));
     await provider.listMessages("ses_stream", { limit: 100 });
+    // A timer queued while the first batch publishes stands in for socket I/O:
+    // it must get its turn before the next batch.
+    let publishedWhenTimerRan: number | undefined;
+    const republished = () => events.filter(event => event.assistantUsage?.usage.listPriced).length;
+    const firstBatch = until(() => republished() >= 1).then(() => { setTimeout(() => { publishedWhenTimerRan = republished(); }, 0); });
     second.release();
-    await until(() => events.filter(event => event.assistantUsage?.usage.listPriced).length >= 40);
+    await firstBatch;
+    await until(() => republished() >= 40);
+    expect(publishedWhenTimerRan).toBeLessThanOrEqual(16);
     expect(new Set(events.filter(event => event.assistantUsage?.usage.listPriced).map(event => event.assistantUsage!.messageId)).size).toBe(40);
   } finally { controller.abort(); await pump; await provider.dispose(); }
 }, 10_000);

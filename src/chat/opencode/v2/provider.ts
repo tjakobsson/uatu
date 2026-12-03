@@ -2009,8 +2009,9 @@ export class OpenCodeV2Provider implements ChatProvider {
         while (this.injected.length > 0) yield this.injected.shift()!;
         yield* this.republishListPriced();
         next ??= source.next();
-        // More to republish: take the next batch unless a native event is already here.
-        const woken = this.listPrices?.available() && this.unpricedCarriers.size > 0 ? Promise.resolve(undefined)
+        // More to republish: after one event-loop turn, which lets pending
+        // socket reads land, take the next batch unless a native event came.
+        const woken = this.listPrices?.available() && this.unpricedCarriers.size > 0 ? new Promise<undefined>(resolve => setTimeout(resolve, 0, undefined))
           : new Promise<undefined>(resolve => { this.wake = () => resolve(undefined); });
         const arrived = await Promise.race([next, woken]);
         this.wake = undefined;
