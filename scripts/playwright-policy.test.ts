@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
 import packageJson from "../package.json";
-import { checkPortLayout, ephemeralPortStart, hubPortBlock, workerServerPort } from "../tests/e2e/ports";
+import { checkPortLayout, hubPortBlock, workerServerPort } from "../tests/e2e/ports";
 import { unitTestCommand } from "./test-ci";
 import { availableCores, MAX_WORKERS, testWorkers } from "./test-workers";
 
@@ -81,34 +81,29 @@ test("Playwright and test:ci both take their worker count from the shared helper
   expect(unitTestCommand([], {}, 4)).toContain("--parallel=4");
 });
 
-test("e2e port ranges must stay disjoint, above the browser-blocked ports, and below the ephemeral range", () => {
+test("e2e port ranges must be valid, disjoint, and above the browser-blocked ports", () => {
   // Each slot (parallelIndex, 0..workers-1) takes one harness port and a hub
   // block of 10.
-  const LINUX = 32768;
-  const MAC = 49152;
-  expect(() => checkPortLayout(MAX_WORKERS, 20000, 21000, LINUX)).not.toThrow();
-  expect(() => checkPortLayout(4, 20000, 20004, LINUX)).not.toThrow();
-  expect(() => checkPortLayout(5, 20000, 20004, LINUX)).toThrow("overlap");
-  expect(() => checkPortLayout(5, 20005, 20000, LINUX)).toThrow("overlap");
-  expect(() => checkPortLayout(1000, 20000, 21000, LINUX)).not.toThrow();
-  expect(() => checkPortLayout(1001, 20000, 21000, LINUX)).toThrow("overlap");
-  expect(() => checkPortLayout(176, 30000, 31000, LINUX)).not.toThrow();
-  expect(() => checkPortLayout(177, 30000, 31000, LINUX)).toThrow("ephemeral");
-  expect(() => checkPortLayout(MAX_WORKERS, 40000, 41000, MAC)).not.toThrow();
-  expect(() => checkPortLayout(MAX_WORKERS, 40000, 41000, LINUX)).toThrow("ephemeral");
-  expect(() => checkPortLayout(999_999_999, 20000, 21000, LINUX)).toThrow("UATU_TEST_WORKERS");
+  expect(() => checkPortLayout(MAX_WORKERS, 20000, 21000)).not.toThrow();
+  expect(() => checkPortLayout(4, 20000, 20004)).not.toThrow();
+  expect(() => checkPortLayout(5, 20000, 20004)).toThrow("overlap");
+  expect(() => checkPortLayout(5, 20005, 20000)).toThrow("overlap");
+  expect(() => checkPortLayout(1000, 20000, 21000)).not.toThrow();
+  expect(() => checkPortLayout(1001, 20000, 21000)).toThrow("overlap");
+  // The host's ephemeral range is a risk, not a certain failure, and some
+  // hosts widen it to nearly every port; bases that ran before stay usable.
+  expect(() => checkPortLayout(MAX_WORKERS, 40000, 41000)).not.toThrow();
+  expect(() => checkPortLayout(MAX_WORKERS, 60000, 64000)).not.toThrow();
+  expect(() => checkPortLayout(MAX_WORKERS, 60000, 65460)).toThrow("65535");
+  expect(() => checkPortLayout(999_999_999, 20000, 21000)).toThrow("UATU_TEST_WORKERS");
   // WebKit and Chromium refuse ports on the Fetch spec's bad-port list, the
   // highest of which is 10080.
-  expect(() => checkPortLayout(4, 10081, 11000, LINUX)).not.toThrow();
-  expect(() => checkPortLayout(4, 10080, 11000, LINUX)).toThrow("10080");
-  expect(() => checkPortLayout(4, 20000, 10080, LINUX)).toThrow("10080");
-});
-
-test("the ephemeral range starts where the host says, with a safe fallback", () => {
-  expect(ephemeralPortStart("darwin")).toBe(49152);
-  expect(ephemeralPortStart("linux", () => "30004\t60999\n")).toBe(30004);
-  expect(ephemeralPortStart("linux", () => { throw new Error("no /proc"); })).toBe(32768);
-  expect(ephemeralPortStart("linux", () => "garbage")).toBe(32768);
+  expect(() => checkPortLayout(4, 10081, 11000)).not.toThrow();
+  expect(() => checkPortLayout(4, 10080, 11000)).toThrow("10080");
+  expect(() => checkPortLayout(4, 20000, 10080)).toThrow("10080");
+  // An empty or non-numeric UATU_E2E_*_BASE_PORT parses to NaN.
+  expect(() => checkPortLayout(4, Number.NaN, 21000)).toThrow("UATU_E2E_BASE_PORT");
+  expect(() => checkPortLayout(4, 20000, Number.NaN)).toThrow("UATU_E2E_HUB_BASE_PORT");
 });
 
 test("a worker's ports are checked against the worker count Playwright resolved", () => {

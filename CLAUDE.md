@@ -310,9 +310,9 @@ is path-filtered (`.github/workflows/desktop-ci.yml`); it builds with plain
   `scripts/test-workers.ts`; `scripts/playwright-policy.test.ts` holds the
   policy. The ceiling limits load, not ports: e2e ports are per worker slot,
   and each e2e worker refuses a resolved count (including `--workers`) whose
-  port ranges would overlap, include browser-blocked ports (≤ 10080), or
-  reach the host's ephemeral range (`checkPortLayout` in
-  `tests/e2e/ports.ts`)
+  port ranges would overlap or include browser-blocked ports (≤ 10080)
+  (`checkPortLayout` in `tests/e2e/ports.ts`); the host's ephemeral range is
+  not checked
 - When developing Uatu inside a Hub-managed workspace, credential tests may
   discover Uatu's projected Git/SSH wrappers. Use a clean tool environment for
   those tests; do not change product behavior to accommodate nested projection.
