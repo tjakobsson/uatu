@@ -9,6 +9,7 @@ import type { FormCancelled, FormCreated, FormReplied, PermissionAsked, Permissi
 
 import { InvalidQuestionAnswerError, ReversibleHistoryTargetError } from "../../provider";
 import { createOpenCodeV2Provider, formAnswerFromChoices, type OpenCodeV2Provider } from "./provider";
+import { ListPrices, priceTable } from "./list-prices";
 import { ChatAdapter, SteerAlreadyDeliveredError, SteerWithdrawalUnconfirmedError } from "../../adapter";
 import { ProviderUpdateCoalescer } from "../../coalescer";
 import { conversationTotals } from "../../conversation-totals";
@@ -70,7 +71,7 @@ function fakeOpenCode(routes: Record<string, Handler>) {
     // list routes answer their own shapes, which it returns whole.
     return Response.json(ENVELOPED.some(pattern => pattern.test(`${request.method} ${url.pathname}`)) ? { data: result } : result);
   }) as typeof globalThis.fetch;
-  const provider = (directory = WORKSPACE, options: { commandAdmissionMs?: number; reloadSettleMs?: number } = {}) => createOpenCodeV2Provider({ endpoint: "http://opencode.test", password: "pw", directory, fetch, ...options }) as OpenCodeV2Provider;
+  const provider = (directory = WORKSPACE, options: { commandAdmissionMs?: number; reloadSettleMs?: number; listPrices?: ListPrices } = {}) => createOpenCodeV2Provider({ endpoint: "http://opencode.test", password: "pw", directory, fetch, ...options }) as OpenCodeV2Provider;
   const requests = (method: string, pathname: string) => calls.filter(call => call.method === method && call.path === pathname);
   return { calls, provider, requests };
 }
@@ -13208,3 +13209,189 @@ describe("OpenCodeV2Provider accounts", () => {
     ]);
   });
 });
+
+test("usage read before the list-price catalog arrives is priced and republished once it does (#591)", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const prices = new ListPrices(async () => {
+    await gate;
+    return { table: priceTable({ openai: { id: "openai", models: { listed: { id: "listed", cost: { text: { input: { price: 2 }, output: { price: 10 } } } } } } }) };
+  });
+  const tokens = { input: 1_000, output: 100, reasoning: 20, cache: { read: 0, write: 0 } };
+  const listed = (1_000 * 2 + 120 * 10) / 1e6;
+  const model = { providerID: "openai", id: "listed" };
+  const stored = [
+    { id: "msg_read", type: "assistant", time: { created: 10, completed: 11 }, model, agent: "build", content: [], tokens, cost: 0 },
+    { id: "msg_paid", type: "assistant", time: { created: 12, completed: 13 }, model, agent: "build", content: [], tokens, cost: 0.5 },
+    { id: "msg_unlisted", type: "assistant", time: { created: 14, completed: 15 }, model: { providerID: "openai", id: "unlisted" }, content: [], tokens, cost: 0 },
+  ];
+  let wire!: ReadableStreamDefaultController<Uint8Array>;
+  const frame = (type: string, data: Record<string, unknown>) => wire.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ type, data, location: { directory: WORKSPACE }, created: 30 })}\n\n`));
+  const server = fakeOpenCode({
+    "GET /api/event": ({ signal }) => new Response(new ReadableStream<Uint8Array>({ start(controller) {
+      wire = controller;
+      controller.enqueue(new TextEncoder().encode('data: {"type":"server.connected","data":{}}\n\n'));
+      signal.addEventListener("abort", () => controller.close(), { once: true });
+    } }), { headers: { "content-type": "text/event-stream" } }),
+    "GET /api/session/ses_spend": () => session("ses_spend"),
+    "GET /api/session/ses_spend/message": () => ({ data: stored, cursor: {} }),
+  });
+  const provider = server.provider(WORKSPACE, { listPrices: prices });
+  const controller = new AbortController();
+  const events: import("../../provider").NormalizedProviderEvent[] = [];
+  let seen: (() => void) | undefined;
+  const pump = (async () => { for await (const event of provider.events(controller.signal)) { events.push(event); seen?.(); } })();
+  const until = async (check: () => boolean) => { while (!check()) await new Promise<void>(resolve => { seen = resolve; }); };
+  const carrier = (event: import("../../provider").NormalizedProviderEvent, id: string) => event.updates.flatMap(update => update.kind === "upsert" && update.item.id === `usage:${id}` ? [update.item as AssistantMessageItem] : [])[0];
+  try {
+    await until(() => events.some(event => event.eventType === "server.connected"));
+    const page = await provider.listMessages("ses_spend", { limit: 100 });
+    expect((page.items.find(item => item.id === "usage:msg_read") as AssistantMessageItem).usage?.costUsd).toBe(0);
+    frame("session.step.started", { sessionID: "ses_spend", assistantMessageID: "msg_live", started: 20, model });
+    frame("session.step.ended", { sessionID: "ses_spend", assistantMessageID: "msg_live", finish: "stop", tokens, cost: 0 });
+    await until(() => events.some(event => carrier(event, "msg_live")));
+    expect(carrier(events.find(event => carrier(event, "msg_live"))!, "msg_live")!.usage?.costUsd).toBe(0);
+    release();
+    await prices.settled();
+    await until(() => events.filter(event => event.assistantUsage?.usage.listPriced).length >= 2);
+    const republished = events.filter(event => event.assistantUsage?.usage.listPriced);
+    expect(republished.map(event => event.assistantUsage!.messageId).sort()).toEqual(["msg_live", "msg_read"]);
+    for (const event of republished) {
+      const id = event.assistantUsage!.messageId;
+      expect(event.conversationId).toBe("ses_spend");
+      expect(event.assistantUsage!.usage.costUsd).toBeCloseTo(listed, 12);
+      expect(carrier(event, id)).toMatchObject({ type: "assistant_message", markdown: "", model: { providerId: "openai", modelId: "listed" }, usage: { costUsd: event.assistantUsage!.usage.costUsd, listPriced: true } });
+    }
+    // Neither a reported price nor an unlisted model is republished, and nothing is republished twice.
+    expect(events.some(event => event.assistantUsage?.messageId === "msg_paid" || event.assistantUsage?.messageId === "msg_unlisted")).toBe(false);
+  } finally { controller.abort(); await pump; await provider.dispose(); }
+}, 10_000);
+
+test("only visible usage is republished, and a revert retires what was remembered for its conversation (#591)", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const prices = new ListPrices(async () => {
+    await gate;
+    return { table: priceTable({ openai: { id: "openai", models: { listed: { id: "listed", cost: { text: { input: { price: 2 }, output: { price: 10 } } } } } } }) };
+  });
+  const tokens = { input: 1_000, output: 100, reasoning: 20, cache: { read: 0, write: 0 } };
+  const step = (id: string, created: number) => ({ id, type: "assistant", time: { created, completed: created + 1 }, model: { providerID: "openai", id: "listed" }, agent: "build", content: [], tokens, cost: 0 });
+  let wire!: ReadableStreamDefaultController<Uint8Array>;
+  const frame = (type: string, data: Record<string, unknown>) => wire.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ type, data, location: { directory: WORKSPACE }, created: 30 })}\n\n`));
+  const server = fakeOpenCode({
+    "GET /api/event": ({ signal }) => new Response(new ReadableStream<Uint8Array>({ start(controller) {
+      wire = controller;
+      controller.enqueue(new TextEncoder().encode('data: {"type":"server.connected","data":{}}\n\n'));
+      signal.addEventListener("abort", () => controller.close(), { once: true });
+    } }), { headers: { "content-type": "text/event-stream" } }),
+    // A staged revert hides msg_hidden and everything after it.
+    "GET /api/session/ses_staged": () => session("ses_staged", { revert: { messageID: "msg_hidden" } }),
+    "GET /api/session/ses_staged/message": () => ({ data: [step("msg_visible", 10), { id: "msg_hidden_prompt", type: "user", time: { created: 11 }, text: "Undo me" }, step("msg_hidden", 12)], cursor: {} }),
+    "GET /api/session/ses_fenced": () => session("ses_fenced"),
+    "GET /api/session/ses_fenced/message": () => ({ data: [step("msg_fenced", 10)], cursor: {} }),
+  });
+  const provider = server.provider(WORKSPACE, { listPrices: prices });
+  const controller = new AbortController();
+  const events: import("../../provider").NormalizedProviderEvent[] = [];
+  let seen: (() => void) | undefined;
+  const pump = (async () => { for await (const event of provider.events(controller.signal)) { events.push(event); seen?.(); } })();
+  const until = async (check: () => boolean) => { while (!check()) await new Promise<void>(resolve => { seen = resolve; }); };
+  try {
+    await until(() => events.some(event => event.eventType === "server.connected"));
+    await provider.listMessages("ses_staged", { limit: 100 });
+    await provider.listMessages("ses_fenced", { limit: 100 });
+    frame("session.revert.committed", { sessionID: "ses_fenced" });
+    await until(() => events.some(event => event.conversationId === "ses_fenced" && event.revertLifecycle === "committed"));
+    release();
+    await prices.settled();
+    await until(() => events.some(event => event.assistantUsage?.usage.listPriced));
+    // Let any further republished events drain before asserting none followed.
+    frame("session.revert.cleared", { sessionID: "ses_other" });
+    await until(() => events.some(event => event.conversationId === "ses_other"));
+    expect(events.filter(event => event.assistantUsage?.usage.listPriced).map(event => event.assistantUsage!.messageId)).toEqual(["msg_visible"]);
+  } finally { controller.abort(); await pump; await provider.dispose(); }
+}, 10_000);
+
+test("usage outside the requested page but in the complete visible history is republished too (#591)", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const prices = new ListPrices(async () => {
+    await gate;
+    return { table: priceTable({ openai: { id: "openai", models: { listed: { id: "listed", cost: { text: { input: { price: 2 }, output: { price: 10 } } } } } } }) };
+  });
+  const tokens = { input: 1_000, output: 100, reasoning: 20, cache: { read: 0, write: 0 } };
+  const step = (id: string, created: number) => ({ id, type: "assistant", time: { created, completed: created + 1 }, model: { providerID: "openai", id: "listed" }, agent: "build", content: [], tokens, cost: 0 });
+  const server = fakeOpenCode({
+    "GET /api/event": ({ signal }) => new Response(new ReadableStream<Uint8Array>({ start(controller) {
+      controller.enqueue(new TextEncoder().encode('data: {"type":"server.connected","data":{}}\n\n'));
+      signal.addEventListener("abort", () => controller.close(), { once: true });
+    } }), { headers: { "content-type": "text/event-stream" } }),
+    "GET /api/session/ses_long": () => session("ses_long"),
+    "GET /api/session/ses_long/message": () => ({ data: [step("msg_older", 10), step("msg_newer", 20)], cursor: {} }),
+  });
+  const provider = server.provider(WORKSPACE, { listPrices: prices });
+  const controller = new AbortController();
+  const events: import("../../provider").NormalizedProviderEvent[] = [];
+  let seen: (() => void) | undefined;
+  const pump = (async () => { for await (const event of provider.events(controller.signal)) { events.push(event); seen?.(); } })();
+  const until = async (check: () => boolean) => { while (!check()) await new Promise<void>(resolve => { seen = resolve; }); };
+  try {
+    await until(() => events.some(event => event.eventType === "server.connected"));
+    const page = await provider.listMessages("ses_long", { limit: 1 });
+    // The page holds only the newer step; a full replacement publishes both.
+    expect(page.items.some(item => item.id === "usage:msg_older")).toBe(false);
+    expect(page.completeItems?.some(item => item.id === "usage:msg_older")).toBe(true);
+    release();
+    await prices.settled();
+    await until(() => events.filter(event => event.assistantUsage?.usage.listPriced).length >= 2);
+    expect(events.filter(event => event.assistantUsage?.usage.listPriced).map(event => event.assistantUsage!.messageId).sort()).toEqual(["msg_newer", "msg_older"]);
+  } finally { controller.abort(); await pump; await provider.dispose(); }
+}, 10_000);
+
+test("republishing runs in small batches, and a quiet stream still drains every batch (#591)", async () => {
+  const gated = () => {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const prices = new ListPrices(async () => {
+      await gate;
+      return { table: priceTable({ openai: { id: "openai", models: { listed: { id: "listed", cost: { text: { input: { price: 2 }, output: { price: 10 } } } } } } }) };
+    });
+    return { prices, release };
+  };
+  const tokens = { input: 1_000, output: 100, reasoning: 20, cache: { read: 0, write: 0 } };
+  const steps = Array.from({ length: 40 }, (_, index) => ({ id: `msg_${index}`, type: "assistant", time: { created: 10 + index, completed: 11 + index }, model: { providerID: "openai", id: "listed" }, agent: "build", content: [], tokens, cost: 0 }));
+  const server = fakeOpenCode({
+    "GET /api/event": ({ signal }) => new Response(new ReadableStream<Uint8Array>({ start(controller) {
+      controller.enqueue(new TextEncoder().encode('data: {"type":"server.connected","data":{}}\n\n'));
+      signal.addEventListener("abort", () => controller.close(), { once: true });
+    } }), { headers: { "content-type": "text/event-stream" } }),
+    "GET /api/session/:id": call => session(call.path.split("/").at(-1)!),
+    "GET /api/session/:id/message": () => ({ data: steps, cursor: {} }),
+  });
+  type Republisher = { republishListPriced(): Generator<import("../../provider").NormalizedProviderEvent> };
+  // One batch at a time, so a live event waits for at most one batch.
+  const first = gated();
+  const direct = server.provider(WORKSPACE, { listPrices: first.prices });
+  await direct.listMessages("ses_batch", { limit: 100 });
+  first.release();
+  await first.prices.settled();
+  const batches = [0, 1, 2, 3].map(() => [...(direct as unknown as Republisher).republishListPriced()].length);
+  expect(batches).toEqual([16, 16, 8, 0]);
+  await direct.dispose();
+
+  // Through the stream, with nothing else arriving, every batch is published.
+  const second = gated();
+  const provider = server.provider(WORKSPACE, { listPrices: second.prices });
+  const controller = new AbortController();
+  const events: import("../../provider").NormalizedProviderEvent[] = [];
+  let seen: (() => void) | undefined;
+  const pump = (async () => { for await (const event of provider.events(controller.signal)) { events.push(event); seen?.(); } })();
+  const until = async (check: () => boolean) => { while (!check()) await new Promise<void>(resolve => { seen = resolve; }); };
+  try {
+    await until(() => events.some(event => event.eventType === "server.connected"));
+    await provider.listMessages("ses_stream", { limit: 100 });
+    second.release();
+    await until(() => events.filter(event => event.assistantUsage?.usage.listPriced).length >= 40);
+    expect(new Set(events.filter(event => event.assistantUsage?.usage.listPriced).map(event => event.assistantUsage!.messageId)).size).toBe(40);
+  } finally { controller.abort(); await pump; await provider.dispose(); }
+}, 10_000);
