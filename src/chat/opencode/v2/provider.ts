@@ -449,8 +449,9 @@ export class OpenCodeV2Provider implements ChatProvider {
     completeRead = true;
     const items = projected.filter(({ item, index }) => index >= start && index < end
       || options.cursor === undefined && (item.type === "background_task" && item.status === "running" || liveLaunches.has(item.id))).map(({ item }) => item);
-    // Only what this page publishes, never a staged revert's hidden suffix.
-    for (const item of items) this.deferUnpriced(sessionId, item);
+    // What this read can publish — the page, or the complete visible history a
+    // full replacement uses — never a staged revert's hidden suffix.
+    for (const { item } of projected) this.deferUnpriced(sessionId, item);
     return {
       items,
       accounting,

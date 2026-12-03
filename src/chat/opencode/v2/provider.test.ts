@@ -13311,3 +13311,39 @@ test("only visible usage is republished, and a revert retires what was remembere
     expect(events.filter(event => event.assistantUsage?.usage.listPriced).map(event => event.assistantUsage!.messageId)).toEqual(["msg_visible"]);
   } finally { controller.abort(); await pump; await provider.dispose(); }
 }, 10_000);
+
+test("usage outside the requested page but in the complete visible history is republished too (#591)", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const prices = new ListPrices(async () => {
+    await gate;
+    return { table: priceTable({ fixture: { id: "fixture", models: { listed: { id: "listed", cost: { text: { input: { price: 2 }, output: { price: 10 } } } } } } }) };
+  });
+  const tokens = { input: 1_000, output: 100, reasoning: 20, cache: { read: 0, write: 0 } };
+  const step = (id: string, created: number) => ({ id, type: "assistant", time: { created, completed: created + 1 }, model: { providerID: "fixture", id: "listed" }, agent: "build", content: [], tokens, cost: 0 });
+  const server = fakeOpenCode({
+    "GET /api/event": ({ signal }) => new Response(new ReadableStream<Uint8Array>({ start(controller) {
+      controller.enqueue(new TextEncoder().encode('data: {"type":"server.connected","data":{}}\n\n'));
+      signal.addEventListener("abort", () => controller.close(), { once: true });
+    } }), { headers: { "content-type": "text/event-stream" } }),
+    "GET /api/session/ses_long": () => session("ses_long"),
+    "GET /api/session/ses_long/message": () => ({ data: [step("msg_older", 10), step("msg_newer", 20)], cursor: {} }),
+  });
+  const provider = server.provider(WORKSPACE, { listPrices: prices });
+  const controller = new AbortController();
+  const events: import("../../provider").NormalizedProviderEvent[] = [];
+  let seen: (() => void) | undefined;
+  const pump = (async () => { for await (const event of provider.events(controller.signal)) { events.push(event); seen?.(); } })();
+  const until = async (check: () => boolean) => { while (!check()) await new Promise<void>(resolve => { seen = resolve; }); };
+  try {
+    await until(() => events.some(event => event.eventType === "server.connected"));
+    const page = await provider.listMessages("ses_long", { limit: 1 });
+    // The page holds only the newer step; a full replacement publishes both.
+    expect(page.items.some(item => item.id === "usage:msg_older")).toBe(false);
+    expect(page.completeItems?.some(item => item.id === "usage:msg_older")).toBe(true);
+    release();
+    await prices.settled();
+    await until(() => events.filter(event => event.assistantUsage?.usage.listPriced).length >= 2);
+    expect(events.filter(event => event.assistantUsage?.usage.listPriced).map(event => event.assistantUsage!.messageId).sort()).toEqual(["msg_newer", "msg_older"]);
+  } finally { controller.abort(); await pump; await provider.dispose(); }
+}, 10_000);
