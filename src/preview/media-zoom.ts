@@ -47,7 +47,7 @@ import {
   occurrenceIdentities,
 } from "../zoom/media";
 import { openMediaViewer, type MediaViewerSession, type ViewerDescriptor } from "../zoom/viewer";
-import { previewImageSource, showsPreviewPlaceholder } from "./svg-images";
+import { observePreviewSvgImages, previewImageSource, showsPreviewPlaceholder } from "./svg-images";
 
 const carry = createZoomCarry();
 // The viewer, while it shows preview media; its identity becomes null once
@@ -172,6 +172,19 @@ function shownControllers(root: HTMLElement): Set<InlineZoom> {
     if (zoom) controllers.add(zoom);
   }
   return controllers;
+}
+
+// Replace the preview's body with a render of the session begun: its zoom is
+// saved first (savePreviewZoom), `replace` puts the new body in (and refreshes
+// its image revisions) and returns the container whose media zooms, and then
+// the visibility loader and inline zoom take that media in. Every mount path
+// goes through here, so none can skip a step or take them out of order.
+export function mountPreviewMedia(replace: () => ParentNode): void {
+  savePreviewZoom();
+  const container = replace();
+  const root = previewRoot();
+  if (root) observePreviewSvgImages(root);
+  attachPreviewMediaZoom(container);
 }
 
 // Attach inline zoom to every image in a freshly mounted container. Call it
@@ -396,9 +409,10 @@ function attachImage({ image, activator, verticalAlign, float }: ImageCandidate)
     // that it loaded (a body presented again runs this again, see
     // adoptPreviewMedia).
     if (!presents(image)) return;
+    // Settled once its real source has loaded, for good: a placeholder swapped
+    // back in off-screen changes nothing about the zoom it holds.
     const placeholder = showsPreviewPlaceholder(image);
-    if (placeholder) settledImages.delete(image);
-    else settledImages.add(image);
+    if (!placeholder) settledImages.add(image);
     if (!placeholder && !carry.restore(identity(), zoom)) zoom.refit();
     // A responsive image's source is known now (see syncPreviewViewer), also
     // when it is a fallback still on its placeholder: the viewer loads the

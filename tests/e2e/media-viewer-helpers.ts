@@ -42,9 +42,8 @@ export async function backdropPoint(page: Page): Promise<{ x: number; y: number 
 }
 
 // The centre of the media in the viewer.
-export async function viewerMediaPoint(page: Page): Promise<{ x: number; y: number }> {
-  const box = (await page.locator(".media-viewer-stage").boundingBox())!;
-  return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+export async function viewerMediaPoint(page: Page): Promise<Point> {
+  return centreOf(page.locator(".media-viewer-stage"));
 }
 
 // Every viewer control lies inside the visible viewport (the area a reader

@@ -13,8 +13,8 @@ import {
 import { hideViewToggle } from "./view-mode";
 import { documentRevisionKey } from "../shell/document-state";
 import { withImageRevision } from "./image-revision";
-import { observePreviewSvgImages, preparePreviewHtml, setPreviewImageSource } from "./svg-images";
-import { adoptPreviewMedia, attachPreviewMediaZoom, beginPreviewZoom, previewZoomSession, savePreviewZoom, syncPreviewViewer } from "./media-zoom";
+import { preparePreviewHtml, setPreviewImageSource } from "./svg-images";
+import { adoptPreviewMedia, beginPreviewZoom, mountPreviewMedia, previewZoomSession, syncPreviewViewer } from "./media-zoom";
 
 const previewElementMaybe = document.querySelector<HTMLElement>("#preview");
 
@@ -56,8 +56,8 @@ export function renderImagePreview(doc: DocumentMeta): void {
     syncPreviewViewer();
     return;
   }
-  savePreviewZoom();
-  previewElement.replaceChildren(preparePreviewHtml(`<div class="image-preview"><img alt="${escapeHtmlAttribute(doc.name)}" data-document-id="${escapeHtmlAttribute(doc.id)}" src="${escapeHtmlAttribute(src)}"></div>`));
-  observePreviewSvgImages(previewElement);
-  attachPreviewMediaZoom(previewElement);
+  mountPreviewMedia(() => {
+    previewElement.replaceChildren(preparePreviewHtml(`<div class="image-preview"><img alt="${escapeHtmlAttribute(doc.name)}" data-document-id="${escapeHtmlAttribute(doc.id)}" src="${escapeHtmlAttribute(src)}"></div>`));
+    return previewElement;
+  });
 }

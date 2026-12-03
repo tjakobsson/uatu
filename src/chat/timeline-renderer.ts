@@ -1077,7 +1077,7 @@ function renderMessageAttachments(attachments: readonly MessageAttachment[] | un
     }
     const src = escapeHtmlAttribute(appUrl(`/api/chat/attachments/${encodeURIComponent(attachment.id)}`));
     const label = escapeHtmlAttribute(`View ${attachment.name} full size`);
-    return `<span class="chat-message-attachment" role="listitem"><button type="button" class="chat-attachment-view" data-attachment-view="${src}" data-attachment-view-name="${escapeHtmlAttribute(attachment.name)}" aria-label="${label}"><img class="chat-message-attachment-thumb" src="${src}" alt="${escapeHtmlAttribute(attachment.name)}" loading="lazy"></button><span class="chat-attachment-name">${name}</span></span>`;
+    return `<span class="chat-message-attachment" role="listitem"><button type="button" class="chat-attachment-view" data-attachment-view="${src}" data-attachment-view-name="${escapeHtmlAttribute(attachment.name)}" data-attachment-view-type="${escapeHtmlAttribute(attachment.mimeType)}" aria-label="${label}"><img class="chat-message-attachment-thumb" src="${src}" alt="${escapeHtmlAttribute(attachment.name)}" loading="lazy"></button><span class="chat-attachment-name">${name}</span></span>`;
   });
   return `<div class="chat-message-attachments" role="list" aria-label="Attached images">${entries.join("")}</div>`;
 }

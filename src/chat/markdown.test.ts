@@ -117,6 +117,9 @@ describe("chat Markdown security", () => {
       expect(document.querySelectorAll("button button, button a, a button, button [role=group]")).toHaveLength(0);
       // The decode-failure fallback stays beside the frame.
       expect(document.querySelector(".chat-visual-preview > .chat-visual-fallback[hidden]")).not.toBeNull();
+      // The recorded type, which decides raster against vector: the serving
+      // URL names no format.
+      expect(document.querySelector<HTMLElement>(".chat-visual")!.dataset.visualType).toBe(mimeType);
     }
   });
 

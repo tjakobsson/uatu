@@ -2,7 +2,7 @@ import { attachCopyButtons } from "../preview/code-block";
 import { appUrl } from "../shared/app-url";
 import { attachInlineZoom, FRAME_CLASS, removeInlineFrame } from "../zoom/inline";
 import { copyChatText } from "./copy-actions";
-import { openChatMedia } from "./media-viewer";
+import { chatMediaKind, openChatMedia } from "./media-viewer";
 
 /** Reconcile only one native assistant bubble. Return its logical focused
  * control for restoration after the staging tree is installed, never autofocus.
@@ -156,7 +156,9 @@ function bindVisualZoom(visual: HTMLElement, image: HTMLImageElement): void {
   const frame = image.closest<HTMLElement>(`.${FRAME_CLASS}`);
   const button = image.closest<HTMLElement>(".chat-visual-enlarge");
   if (!frame || !button) return;
-  const kind = visual.classList.contains("is-svg") ? "svg-image" : "raster";
+  // The capture's recorded type, not its extensionless serving URL, says
+  // whether it is raster (see chatMediaKind).
+  const kind = chatMediaKind(visual.dataset.visualType);
   attachInlineZoom(frame, {
     kind,
     open: opener => {

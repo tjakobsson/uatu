@@ -52,6 +52,11 @@ const COMPACT_CLASS = "is-compact";
 const TOOLBAR_BELOW_CLASS = "has-toolbar-below";
 // How far a compact toolbar moves left of the frame's edge to stay in view.
 const TOOLBAR_SHIFT = "--media-zoom-toolbar-shift";
+// Narrow media with no room above or below in view (taller than the view):
+// the toolbar sits beside it at the top of the view, at these offsets.
+const TOOLBAR_BESIDE_CLASS = "has-toolbar-beside";
+const TOOLBAR_LEFT = "--media-zoom-toolbar-left";
+const TOOLBAR_TOP = "--media-zoom-toolbar-top";
 // Zoomed by touch: fit and expand show while zoomed, as on a touch-only
 // device, also where the primary pointer hovers (a touchscreen laptop), since
 // a finger leaves no hover to show them by.
@@ -149,6 +154,10 @@ export function createInlineFrame(activator: HTMLElement, stage: Element, mediaN
   const document = activator.ownerDocument;
   activator.classList.add(ACTIVATOR_CLASS);
   stage.classList.add(STAGE_CLASS);
+  // The media's one tab stop is its activator: an image inside a link or a
+  // <picture> that activates for it keeps no tab stop of its own (an author's
+  // `tabindex` on it survives sanitizing).
+  if (stage !== activator && stage.hasAttribute("tabindex")) stage.removeAttribute("tabindex");
   if (activator.tagName !== "BUTTON" && activator.tagName !== "A") {
     activator.setAttribute("tabindex", "0");
     activator.setAttribute("role", "button");
@@ -306,6 +315,24 @@ function inView(frame: HTMLElement, x: number, y: number): boolean {
   return true;
 }
 
+// The top of the part of `frame` (laid out at `rect`) the page shows, in
+// client coordinates: the first row from the top of the window, its scroller
+// or the frame, whichever is lowest, that no sticky header covers and that
+// leaves room for a toolbar `height` tall.
+function visibleTop(frame: HTMLElement, rect: DOMRect, height: number): number {
+  const view = frame.ownerDocument.defaultView;
+  const scroller = verticalScroller(frame);
+  const document = frame.ownerDocument;
+  const scrollerTop = scroller && scroller !== document.scrollingElement && scroller !== document.documentElement
+    ? scroller.getBoundingClientRect().top + scroller.clientTop
+    : view?.visualViewport?.offsetTop ?? 0;
+  const start = Math.max(rect.top, scrollerTop);
+  const end = Math.min(rect.top + rect.height, view?.innerHeight ?? start) - height;
+  const x = rect.left + rect.width / 2;
+  for (let y = start; y <= end; y += 8) if (inView(frame, x, y + 2)) return y;
+  return start;
+}
+
 // The horizontal span the page shows `element`'s content in, in client
 // coordinates: the visual viewport (a phone's layout viewport widens to take
 // in content that overflows it, which is what this keeps a toolbar from
@@ -372,8 +399,8 @@ class InlineController implements InlineZoom {
       // its movement goes to the page (see handOffScroll).
       canPan: () => this.zoomed || this.touchOwned,
       panning: active => {
-        this.frame.classList.toggle("is-panning", active && this.zoomed);
         this.scrolledOverflow = 0;
+        if (this.active) this.frame.classList.toggle("is-panning", active && this.zoomed);
       },
       panOverflow: dy => this.handOffScroll(dy),
     }),
@@ -424,36 +451,60 @@ class InlineController implements InlineZoom {
     inlineStatus(frame.ownerDocument);
     // A compact toolbar is placed as it is about to show, and again as the
     // page scrolls while it shows.
-    const showing = () => {
+    const showing = this.owned(() => {
       this.placeToolbar();
       this.watchScroll();
-    };
+    });
     frame.addEventListener("pointerenter", showing);
     frame.addEventListener("focusin", showing);
 
-    stage.addEventListener("load", () => {
+    stage.addEventListener("load", this.owned(() => {
       this.syncFluid();
       // Another source can have another bitmap (see bitmapWidth).
       if (this.zoomed) this.updatePixelation();
-    });
+    }));
     this.watchSize();
-    childWithClass(frame, TOOLBAR_CLASS)?.addEventListener("click", event => this.onToolbarClick(event));
+    childWithClass(frame, TOOLBAR_CLASS)?.addEventListener("click", this.owned(event => this.onToolbarClick(event)));
 
+    // A click and a key keep their handling while not owned, which writes to
+    // nothing until the surface accepts the action (see onClick, onKeyDown):
+    // a linked image must not follow its link meanwhile.
     activator.addEventListener("click", event => this.onClick(event as MouseEvent));
     activator.addEventListener("keydown", event => this.onKeyDown(event as KeyboardEvent));
     activator.addEventListener("dragstart", event => {
       if (this.zoomed) event.preventDefault();
     });
-    activator.addEventListener("pointerdown", event => this.onPointerDown(event as PointerEvent));
-    activator.addEventListener("pointermove", event => this.onPointer(event as PointerEvent, "move"));
+    activator.addEventListener("pointerdown", this.owned(event => this.onPointerDown(event as PointerEvent)));
+    activator.addEventListener("pointermove", this.owned(event => this.onPointer(event as PointerEvent, "move")));
     activator.addEventListener("pointerup", event => this.onPointer(event as PointerEvent, "up"));
     activator.addEventListener("pointercancel", event => this.onPointer(event as PointerEvent, "cancel"));
     // Non-passive: claiming a second finger has to be able to cancel it.
     const nonPassive = { passive: false };
-    activator.addEventListener("touchstart", event => this.onTouchStart(event as TouchEvent), nonPassive);
+    activator.addEventListener("touchstart", this.owned(event => this.onTouchStart(event as TouchEvent)), nonPassive);
     activator.addEventListener("touchmove", event => this.onTouch(event as TouchEvent, "move"), nonPassive);
     activator.addEventListener("touchend", event => this.onTouch(event as TouchEvent, "up"), nonPassive);
     activator.addEventListener("touchcancel", event => this.onTouch(event as TouchEvent, "cancel"), nonPassive);
+  }
+
+  // The one gate for everything this controller does on its own: event
+  // listeners, observers, scroll placement, deferred frames and bitmap probes
+  // act, and write to the frame, only while the surface still presents the
+  // media (`InlineZoomOptions.active`). The surface's own calls (fit, restore,
+  // dispose) are commands and are not gated.
+  private owned<A extends unknown[]>(handler: (...args: A) => void): (...args: A) => void {
+    return (...args: A) => {
+      if (this.active) handler(...args);
+    };
+  }
+
+  // A frame taken out of the document (a reply cleared from the timeline, a
+  // body replaced) needs nothing more: its controller lets go of its
+  // observers and listeners at their next call, which would otherwise keep
+  // the frame alive. Its snapshot still answers.
+  private released(): boolean {
+    if (this.frame.isConnected) return false;
+    this.dispose();
+    return true;
   }
 
   transform(): ZoomTransform {
@@ -532,9 +583,11 @@ class InlineController implements InlineZoom {
     // an observed element inside its own notification makes the browser
     // report a ResizeObserver loop.
     this.sizeWatch = new Observer(() => {
+      if (this.released() || !this.active) return;
       this.measure();
       if (this.pending && !this.zoomed) {
         const apply = () => {
+          if (!this.active) return;
           const state = this.pending;
           const { width, height } = this.mediaBox();
           if (state && width > 0 && height > 0) this.restore(state);
@@ -545,7 +598,7 @@ class InlineController implements InlineZoom {
       }
       if (this.frame.classList.contains("is-fluid")) return;
       const fluid = () => {
-        if (this.sizeWatch && !this.frame.classList.contains("is-fluid")) this.syncFluid();
+        if (this.active && this.sizeWatch && !this.frame.classList.contains("is-fluid")) this.syncFluid();
       };
       const view = this.frame.ownerDocument.defaultView;
       if (view?.requestAnimationFrame) view.requestAnimationFrame(fluid);
@@ -577,7 +630,8 @@ class InlineController implements InlineZoom {
   // right-aligned image), but never past its left; the whole toolbar, not one
   // point of it, has to be in view where it goes.
   private placeToolbar(): void {
-    this.frame.style.removeProperty(TOOLBAR_SHIFT);
+    for (const property of [TOOLBAR_SHIFT, TOOLBAR_LEFT, TOOLBAR_TOP]) this.frame.style.removeProperty(property);
+    this.frame.classList.remove(TOOLBAR_BESIDE_CLASS);
     if (!this.frame.classList.contains(COMPACT_CLASS)) return;
     const toolbar = childWithClass(this.frame, TOOLBAR_CLASS);
     if (!toolbar) return;
@@ -592,6 +646,18 @@ class InlineController implements InlineZoom {
     const roomAbove = room(frame.top - height + 2);
     const roomBelow = room(frame.bottom + height - 2);
     this.frame.classList.toggle(TOOLBAR_BELOW_CLASS, !roomAbove && roomBelow);
+    if (roomAbove || roomBelow) return;
+    // Neither is in view: the media runs past both edges of the view. The
+    // toolbar goes beside it, touching it, at the top of the part in view,
+    // on the right or, without room there, on the left; with room on neither
+    // side, over the top of the part in view, the one place left in view.
+    const top = visibleTop(this.frame, frame, height) + 4;
+    const besideRight = frame.left + frame.width;
+    const x = besideRight + width <= visible.right ? besideRight : frame.left - width >= visible.left ? frame.left - width : frame.left + shift;
+    this.frame.classList.remove(TOOLBAR_BELOW_CLASS);
+    this.frame.classList.add(TOOLBAR_BESIDE_CLASS);
+    this.frame.style.setProperty(TOOLBAR_LEFT, `${x - frame.left}px`);
+    this.frame.style.setProperty(TOOLBAR_TOP, `${top - frame.top}px`);
   }
 
   // The media's intrinsic size: an image's natural size once it has loaded,
@@ -673,6 +739,7 @@ class InlineController implements InlineZoom {
     // opens the viewer. A pointer click opens it only at fit; zoomed, a click
     // belongs to panning.
     if (event.detail !== 0 && this.zoomed) return;
+    if (!this.active) return;
     this.measure();
     this.options.open(this.activator);
   }
@@ -723,6 +790,12 @@ class InlineController implements InlineZoom {
 
   private onTouch(event: TouchEvent, phase: TrackPhase): void {
     if (!this.touchOwned) return;
+    // The surface stopped presenting the media mid-gesture: the gesture ends.
+    if (!this.active) {
+      this.touchOwned = false;
+      this.tracker.reset();
+      return;
+    }
     // Also suppresses the click a claimed gesture would otherwise end in.
     if (event.cancelable) event.preventDefault();
     for (const touch of Array.from(event.changedTouches)) this.tracker[phase](touchPoint(touch, event));
@@ -898,7 +971,7 @@ class InlineController implements InlineZoom {
       probe.addEventListener("load", () => {
         if (this.bitmap !== bitmap) return;
         bitmap.width = probe.naturalWidth;
-        this.updatePixelation();
+        if (this.active) this.updatePixelation();
       }, { once: true });
       probe.src = source;
     }
@@ -934,15 +1007,15 @@ class InlineController implements InlineZoom {
       const width = entries[0]?.contentRect.width;
       const watch = this.containerWatch;
       // A frame taken out of the page (a re-render) keeps its zoom for the
-      // copy that replaces it.
-      // Nor does a container hidden (the touch preview behind another tab),
-      // which has no width to lay the media out at: the zoom waits for it.
-      if (width === undefined || width <= 0 || !watch || !this.frame.isConnected) return;
+      // copy that replaces it. Nor does a container hidden (the touch preview
+      // behind another tab), which has no width to lay the media out at: the
+      // zoom waits for it. Nor anything the surface no longer presents.
+      if (this.released() || !this.active || width === undefined || width <= 0 || !watch) return;
       if (watch.width === null) watch.width = width;
       else if (Math.abs(width - watch.width) > 0.5) {
         watch.width = width;
         const relayout = () => {
-          if (this.containerWatch === watch) this.refit();
+          if (this.active && this.containerWatch === watch) this.refit();
         };
         if (view.requestAnimationFrame) view.requestAnimationFrame(relayout);
         else relayout();
@@ -969,7 +1042,8 @@ class InlineController implements InlineZoom {
     let queued = false;
     const place = () => {
       queued = false;
-      if (this.toolbarShows()) this.placeToolbar();
+      if (this.released()) return;
+      if (this.active && this.toolbarShows()) this.placeToolbar();
       else this.unwatchScroll();
     };
     const onScroll = () => {

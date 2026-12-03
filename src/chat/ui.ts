@@ -35,7 +35,7 @@ import { revealWorkerRequest } from "./worker-dismissal-client-request";
 import { CompactWorkersView } from "./compact-workers-view";
 import { expandedWorkBudget } from "./work-budget";
 import { renderChatMarkdown } from "./markdown";
-import { openChatMedia } from "./media-viewer";
+import { chatMediaKind, openChatMedia } from "./media-viewer";
 import { decorateChatVisuals } from "./visual-ui";
 import { SHELL_WORKER_STOP_WARNING, SilentRunFollower, TaskInspectionPanel, formatTaskElapsed, taskForChild, taskById, taskInspection, type OpenTaskInspection } from "./task-inspection";
 import { composerRoutineState, formatUsd, latestPlanReport, latestRateLimit, planChip, planHasRows, planName, planReadoutRows, sessionTotalsTitle, standingSentence, usageAsOf, usageStale, type RateLimitStanding } from "./composer-status";
@@ -2210,6 +2210,7 @@ export function initChat(api = new ChatApiClient()): void {
       view.className = "chat-attachment-view";
       view.setAttribute("data-attachment-view", entry.previewUrl);
       view.setAttribute("data-attachment-view-name", entry.name);
+      view.setAttribute("data-attachment-view-type", entry.mimeType);
       view.setAttribute("aria-label", `View ${entry.name} full size`);
       const thumb = document.createElement("img");
       thumb.className = "chat-attachment-thumb";
@@ -2299,7 +2300,9 @@ export function initChat(api = new ChatApiClient()): void {
     if (!view) return;
     const source = view.getAttribute("data-attachment-view");
     if (!source) return;
-    openChatMedia({ source, name: view.getAttribute("data-attachment-view-name") ?? "attachment", kind: "raster", opener: view });
+    // The type chat recorded when it took the image in (see chatMediaKind).
+    const kind = chatMediaKind(view.getAttribute("data-attachment-view-type"));
+    openChatMedia({ source, name: view.getAttribute("data-attachment-view-name") ?? "attachment", kind, opener: view });
   });
 
   attachButton?.addEventListener("click", () => {

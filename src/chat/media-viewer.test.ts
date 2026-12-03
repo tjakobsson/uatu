@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { chatMediaSource } from "./media-viewer";
+import { chatMediaKind, chatMediaSource } from "./media-viewer";
 
 const PAGE = "https://uatu.example:4702/w/docs/?t=token";
 
@@ -23,5 +23,12 @@ describe("chat media source guard", () => {
     expect(chatMediaSource("javascript:alert(1)", PAGE)).toBeNull();
     expect(chatMediaSource("data:image/svg+xml,<svg/>", PAGE)).toBeNull();
     expect(chatMediaSource("http://[", PAGE)).toBeNull();
+  });
+});
+
+describe("chat media kind", () => {
+  test("only a raster MIME type the chat stored is raster; SVG and anything unknown are vector", () => {
+    for (const type of ["image/png", "image/jpeg", "image/gif", "image/webp", "IMAGE/PNG"]) expect(chatMediaKind(type)).toBe("raster");
+    for (const type of ["image/svg+xml", "", null, undefined, "application/octet-stream"]) expect(chatMediaKind(type)).toBe("svg-image");
   });
 });

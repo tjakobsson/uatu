@@ -594,6 +594,33 @@ describe("a viewer session across re-renders", () => {
     expect(focused).toEqual(["second"]);
   });
 
+  test("retarget abandons a replacement the previous copy asked for, and keeps what is on show", () => {
+    runFrames();
+    const images = recordImages();
+    const session = h.viewer.openMediaViewer({ kind: "raster", src: "http://localhost/a.png" }, {});
+    sizeViewport();
+    finishLoading(images[0]!, 640, 480);
+    session.replace({ kind: "raster", src: "http://localhost/b.png" });
+    // A newer copy, whose source is not picked yet, takes its place.
+    session.retarget({ link: null, returnFocusTo: null });
+    finishLoading(images[1]!, 640, 480);
+    expect(h.document.querySelector(".media-viewer-stage img")).toBe(images[0]!);
+  });
+
+  test("the wheel and a Ctrl+wheel trackpad pinch over the toolbar zoom the media, never the page", () => {
+    h.viewer.openMediaViewer({ kind: "mermaid", svg: diagram("0 0 400 200", "One") }, {});
+    sizeViewport();
+    press("Fit to screen");
+    const fitted = state();
+    const wheel = new h.window.Event("wheel", { bubbles: true, cancelable: true });
+    for (const [key, value] of Object.entries({ deltaY: -100, ctrlKey: true, clientX: 400, clientY: 560 })) Object.defineProperty(wheel, key, { value });
+    h.document.querySelector(".media-viewer-toolbar")!.dispatchEvent(wheel);
+    expect(wheel.defaultPrevented).toBe(true);
+    press("Zoom out");
+    press("Zoom in");
+    expect(state().scale).toBeGreaterThan(fitted.scale);
+  });
+
   test("a request for the source on show abandons a different replacement still loading", () => {
     runFrames();
     const images = recordImages();

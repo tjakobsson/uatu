@@ -679,7 +679,86 @@ describe("inline controller", () => {
   });
 });
 
+describe("a controller whose surface no longer presents its media", () => {
+  test("writes nothing to its frame, whatever loads, resizes, scrolls or is pressed", () => {
+    const { window, document, resize, nextFrame } = dom('<p><img id="i" alt="Shot" width="50%" src="a.png"></p>');
+    window.innerWidth = 400;
+    window.innerHeight = 600;
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    layOut(frame, { width: 120, height: 300 });
+    setRect(frame.parentElement!, { width: 400, height: 300 });
+    let active = true;
+    const zoom = attachInlineZoom(frame, { kind: "raster", open: () => {}, active: () => active });
+    control(frame, "Zoom in").click();
+    expect(zoom.transform().scale).toBeCloseTo(1.25, 9);
+    // Another file is selected; this body stays on screen while it loads.
+    active = false;
+    const before = frame.outerHTML;
+    Object.defineProperties(image, { complete: { configurable: true, value: true }, naturalWidth: { configurable: true, value: 800 }, naturalHeight: { configurable: true, value: 600 } });
+    image.dispatchEvent(new window.Event("load"));
+    layOut(frame, { width: 60, height: 150 });
+    setRect(frame.parentElement!, { width: 200, height: 150 });
+    resize(frame);
+    resize(frame.parentElement!);
+    document.dispatchEvent(new window.Event("scroll"));
+    for (const type of ["pointerenter", "focusin"]) frame.dispatchEvent(event(window, type));
+    const touch = (identifier: number, clientX: number) => ({ identifier, clientX, clientY: 150, target: image });
+    image.dispatchEvent(event(window, "touchstart", { touches: [touch(1, 10), touch(2, 50)], changedTouches: [touch(1, 10), touch(2, 50)], timeStamp: 0 }));
+    image.dispatchEvent(event(window, "pointerdown", { pointerType: "mouse", button: 0, pointerId: 1, clientX: 30, clientY: 30, timeStamp: 0 }));
+    image.dispatchEvent(event(window, "keydown", { key: "ArrowLeft" }));
+    control(frame, "Zoom in").click();
+    nextFrame();
+    nextFrame();
+    expect(frame.outerHTML).toBe(before);
+  });
+
+  test("a frame taken out of the document lets go of its observers and listeners at its next notification", () => {
+    const { window, document, resize, observing } = dom('<p id="p"><img id="i" alt="Shot" src="a.png"></p>');
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    layOut(frame, { width: 120, height: 300 });
+    setRect(frame.parentElement!, { width: 400, height: 300 });
+    const zoom = attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    control(frame, "Zoom in").click();
+    expect(observing()).toBeGreaterThan(0);
+    // A conversation switch clears the timeline holding the visual.
+    const state = zoom.snapshot();
+    document.getElementById("p")!.remove();
+    resize(frame);
+    expect(observing()).toBe(0);
+    // What it carried is still readable.
+    expect(zoom.snapshot()).toEqual(state);
+    void window;
+  });
+});
+
 describe("inline controls for narrow media", () => {
+  test("narrow media taller than the view, with no room above or below, gets its toolbar beside it at the top of the view", () => {
+    const { window, document } = dom('<p><img id="i" alt="Tall" src="a.png"></p>');
+    window.innerWidth = 400;
+    window.innerHeight = 600;
+    // Everything on screen is the page's own content.
+    (document as any).elementFromPoint = (x: number, y: number) => (x >= 0 && y >= 0 && x <= 400 && y <= 600 ? document.body : null);
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    const at = (element: Element, x: number, y: number, width: number, height: number) =>
+      Object.defineProperty(element, "getBoundingClientRect", {
+        configurable: true,
+        value: () => ({ left: x, top: y, x, y, right: x + width, bottom: y + height, width, height }),
+      });
+    // 100px wide, from 500px above the view to 900px below it.
+    at(frame, 40, -500, 100, 2000);
+    at(image, 40, -500, 100, 2000);
+    at(frame.querySelector(".media-zoom-toolbar")!, 40, -548, 190, 48);
+    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    frame.dispatchEvent(event(window, "focusin"));
+    expect(frame.classList.contains("has-toolbar-beside")).toBe(true);
+    // Just right of the media, and at the top of the view: 500px down the frame.
+    expect(frame.style.getPropertyValue("--media-zoom-toolbar-left")).toBe("100px");
+    expect(frame.style.getPropertyValue("--media-zoom-toolbar-top")).toBe("504px");
+  });
+
   test("media narrower than the compact width gets its toolbar outside its box, wider media inside", () => {
     for (const [width, compact] of [[134, true], [199, true], [200, false], [400, false]] as const) {
       const { document } = dom('<p><img id="i" alt="Shot" src="a.png"></p>');

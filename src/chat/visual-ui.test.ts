@@ -265,6 +265,46 @@ describe("chat visual controls", () => {
     }
   });
 
+  test("a visual a conversation switch clears lets go of its observers; one streaming retains keeps them", () => {
+    const { document, window } = parseHTML('<div id="root"></div>');
+    // linkedom has no ResizeObserver: count what is observed, and notify the
+    // way a browser does when an observed element leaves the document.
+    const saved = Object.getOwnPropertyDescriptor(globalThis, "ResizeObserver");
+    const observed = new Map<Element, () => void>();
+    (window as any).ResizeObserver = class {
+      private readonly targets: Element[] = [];
+      constructor(private readonly callback: (entries: unknown[]) => void) {}
+      observe(target: Element) {
+        this.targets.push(target);
+        observed.set(target, () => this.callback([{ target, contentRect: { width: 0, height: 0 } }]));
+      }
+      disconnect() { for (const target of this.targets) observed.delete(target); }
+    };
+    try {
+      const root = document.querySelector("#root") as unknown as HTMLElement;
+      const visuals = [{ index: 0, status: "ready" as const, id: VISUAL_ID, mimeType: "image/png" }];
+      const markdown = "![Shot](./shot.png)";
+      root.innerHTML = renderChatMarkdown(markdown, { streaming: true, visuals });
+      decorateChatVisuals(root);
+      const count = observed.size;
+      expect(count).toBeGreaterThan(0);
+      // Streaming retains the visual's node: its observers stay.
+      const stage = document.createElement("div") as unknown as HTMLElement;
+      stage.innerHTML = renderChatMarkdown(`${markdown}\n\nMore prose.`, { streaming: true, visuals });
+      reconcileChatVisuals(root, stage);
+      root.replaceChildren(...Array.from(stage.childNodes));
+      for (const notify of Array.from(observed.values())) notify();
+      expect(observed.size).toBe(count);
+      // Another conversation: the timeline is cleared.
+      root.replaceChildren();
+      for (const notify of Array.from(observed.values())) notify();
+      expect(observed.size).toBe(0);
+    } finally {
+      if (saved) Object.defineProperty(globalThis, "ResizeObserver", saved);
+      else Reflect.deleteProperty(globalThis, "ResizeObserver");
+    }
+  });
+
   for (const attributes of ['id="chat-aside-answer"', 'class="chat-request-plan"', 'class="chat-subagent-result"']) {
     test(`uncaptured ${attributes} keeps visible source and idempotent ordinary code-copy controls`, () => {
       const previousDocument = Reflect.get(globalThis, "document");

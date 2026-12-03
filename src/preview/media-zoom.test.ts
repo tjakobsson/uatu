@@ -209,6 +209,28 @@ describe("matching media across a re-render", () => {
     expect(scaleOf(frameOf("responsive"))).toBe(1);
   });
 
+  test("a zoomed image scrolled off-screen onto its placeholder still carries its zoom to the next render", () => {
+    (globalThis as any).IntersectionObserver = class {};
+    const key = newSession();
+    const body = `<p><img src="./figure.svg?revision=1" alt="figure"></p>`;
+    mount(key, body);
+    const image = frameOf("figure").querySelector("img")!;
+    const placeholder = image.getAttribute("src")!;
+    // In view: the real source loads, and the reader zooms it.
+    image.setAttribute("src", previewImageSource(image));
+    load("figure");
+    zoomIn("figure");
+    // Scrolled away: the loader swaps the placeholder back in, and it loads.
+    image.setAttribute("src", placeholder);
+    load("figure", placeholder);
+    // An edit that leaves the image alone re-renders the document.
+    mount(key, body);
+    const copy = frameOf("figure").querySelector("img")!;
+    copy.setAttribute("src", previewImageSource(copy));
+    load("figure");
+    expect(scaleOf(frameOf("figure"))).toBeCloseTo(1.25, 9);
+  });
+
   test("an image on its placeholder takes no zoom, and keeps what is carried for it until its real source loads", () => {
     (globalThis as any).IntersectionObserver = class {};
     const key = newSession();
@@ -247,6 +269,17 @@ describe("what a framed image's control says", () => {
     mount(newSession(), renderMarkdownToHtml('![chart](./a.png)\n\n<img src="./b.png" alt="described" aria-description="Quarterly sales">').html);
     expect(activatorOf("chart").getAttribute("aria-description")).toBe("Opens in the fullscreen viewer");
     expect(activatorOf("described").getAttribute("aria-description")).toBe("Opens in the fullscreen viewer");
+  });
+
+  test("an image inside its link or <picture> is no tab stop of its own: the wrapper is the media's one control", () => {
+    mount(newSession(), renderMarkdownToHtml([
+      '<a href="./t.md"><img src="./a.png" alt="linked" tabindex="0"></a>',
+      '<picture><source srcset="./w.png"><img src="./a.png" alt="responsive" tabindex="0"></picture>',
+    ].join("\n\n")).html);
+    for (const alt of ["linked", "responsive"]) {
+      expect(frameOf(alt).querySelector("img")!.hasAttribute("tabindex")).toBe(false);
+      expect(frameOf(alt).querySelectorAll('[tabindex]:not([tabindex="-1"]), a[href], button').length).toBe(1 + 4);
+    }
   });
 
   test("a description the author linked to the image stays its description, on the link or picture that takes focus", () => {

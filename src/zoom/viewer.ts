@@ -153,7 +153,7 @@ type ViewerInternals = {
   // Bumped on every open: identifies the open a MediaViewerSession belongs to.
   session: number;
   // The last open whose close has been finished (see finishClose).
-  finished: number;
+  lastClosedSession: number;
   // A backdrop tap waiting to settle before it closes (see settleBackdropTap).
   pendingClose: ReturnType<typeof setTimeout> | null;
   // A Safari trackpad pinch in progress (WebKit gesture events): the
@@ -179,6 +179,9 @@ export function openMediaViewer(descriptor: ViewerDescriptor, options: ViewerOpe
     },
     retarget: ({ link, returnFocusTo }) => {
       if (!current()) return;
+      // A replacement the previous copy asked for is superseded too; what is
+      // on show stays until the new copy's source is known.
+      internals.pending = null;
       internals.link = link;
       internals.returnFocusTo = returnFocusTo;
       syncToolbar(internals);
@@ -281,7 +284,7 @@ function createViewer(): ViewerInternals {
     returnFocusTo: null,
     afterClose: null,
     session: 0,
-    finished: 0,
+    lastClosedSession: 0,
     pendingClose: null,
     trackpadPinch: null,
   };
@@ -397,7 +400,10 @@ function createViewer(): ViewerInternals {
     releasePointer(viewport, event.pointerId);
   });
 
-  viewport.addEventListener(
+  // On the whole dialog, not only the viewport: over the toolbar or the
+  // caption too, a wheel or a trackpad pinch (Ctrl+wheel) zooms the media and
+  // never reaches the page, whose zoom it would otherwise change.
+  dialog.addEventListener(
     "wheel",
     event => {
       event.preventDefault();
@@ -601,8 +607,8 @@ function closeViewer(internals: ViewerInternals): void {
 // trailing single tap would pair with the first tap of the next open into a
 // double-tap.
 function finishClose(internals: ViewerInternals): void {
-  if (internals.finished === internals.session) return;
-  internals.finished = internals.session;
+  if (internals.lastClosedSession === internals.session) return;
+  internals.lastClosedSession = internals.session;
   cancelPendingClose(internals);
   internals.tracker.reset();
   internals.visible.detach();
