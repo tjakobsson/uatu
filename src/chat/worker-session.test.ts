@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { workerSessionReport, formatWorkerCost, type WorkerMessageModel } from "./worker-session";
+import { listPricedSteps, workerSessionReport, formatWorkerCost, type WorkerMessageModel } from "./worker-session";
 
 test("only an authoritative aggregate prices a session, preserving zero and rejecting malformed totals", () => {
   const models = new Map([["a", { model: "one", createdAt: 1, effort: "high" }]]);
@@ -12,11 +12,23 @@ test("only an authoritative aggregate prices a session, preserving zero and reje
 test("the session cost is OpenCode's total plus the steps Uatu priced at list prices; a reported total is never lowered (#591)", () => {
   const models = new Map([["a", { model: "one", createdAt: 1 }]]);
   const steps = new Map([["a", { input: 10, costUsd: 0.003, listPriced: true as const }], ["b", { input: 10, costUsd: 0 }], ["c", { input: 10 }], ["d", { input: 10, costUsd: 0.001, listPriced: true as const }], ["e", { input: 10, costUsd: 0.002 }]]);
-  expect(workerSessionReport(0, models, steps).costUsd).toBeCloseTo(0.004, 12);
+  const listed = listPricedSteps(undefined, steps);
+  expect(workerSessionReport(0, models, listed).costUsd).toBeCloseTo(0.004, 12);
   // OpenCode's own figure for the priced step is already in its total.
-  expect(workerSessionReport(0.05, models, steps).costUsd).toBeCloseTo(0.054, 12);
-  expect(workerSessionReport(undefined, models, steps).costUsd).toBeNull();
-  expect(workerSessionReport(0, models, new Map([["b", { input: 10, costUsd: 0 }], ["e", { input: 10, costUsd: 0.002 }]])).costUsd).toBe(0);
+  expect(workerSessionReport(0.05, models, listed).costUsd).toBeCloseTo(0.054, 12);
+  expect(workerSessionReport(undefined, models, listed).costUsd).toBeNull();
+  expect(workerSessionReport(0, models, listPricedSteps(undefined, new Map([["b", { input: 10, costUsd: 0 }], ["e", { input: 10, costUsd: 0.002 }]]))).costUsd).toBe(0);
+});
+
+test("list-priced steps outlive a revert, like OpenCode's own total, so the session cost never falls (#591)", () => {
+  const before = listPricedSteps(undefined, new Map([["a", { input: 10, costUsd: 0.003, listPriced: true as const }], ["b", { input: 10, costUsd: 0.001, listPriced: true as const }]]));
+  // A revert rebuilds the visible steps without "b"; its spend stays counted.
+  const after = listPricedSteps(before, new Map([["a", { input: 10, costUsd: 0.003, listPriced: true as const }]]));
+  expect(workerSessionReport(0, undefined, after).costUsd).toBeCloseTo(0.004, 12);
+  // A step later reported with OpenCode's own price is no longer a list price.
+  const repriced = listPricedSteps(after, new Map([["a", { input: 10, costUsd: 0.002 }]]));
+  expect([...repriced]).toEqual([["b", 0.001]]);
+  expect(before.size).toBe(2);
 });
 
 test("latest execution model and effort travel together; opaque and explicit none/default survive", () => {

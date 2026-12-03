@@ -21,7 +21,7 @@ import { OPENCODE_TEXT_START_FALLBACK, type OpenCodeTextStart } from "./opencode
 import { CHAT_REPEAT_CONTINUES, CHAT_STATUS_REPEAT, CHAT_TURN, CHAT_TURN_CONTINUES, isTerminalStatus, withRetainedReplyFacts, type ChatStatusLiveness, type ChatTurnIdentity, type ChatTurnToken } from "./turn-liveness";
 import type { ChatActionContext, NoticeItem, AutomaticBackgroundOutcome, AutomaticBackgroundFeedback, WorkerActivity } from "./types";
 import { hasVerifiedBlockingWork } from "./blocking-work";
-import { workerSessionReport, type WorkerMessageModel } from "./worker-session";
+import { listPricedSteps, workerSessionReport, type WorkerMessageModel } from "./worker-session";
 import { unverifyWorkerTask, workerExecutionClockRuns, workerState } from "./worker-state";
 import type {
   BackgroundTaskOutput,
@@ -998,6 +998,10 @@ export class ChatAdapter {
   // mark, and only the mark lets history() skip the read.
   private readonly completeAttributions = new Map<string, number>();
   private readonly childSessionCosts = new Map<string, { costUsd: number | null; highest: number; sequence: number }>();
+  // A child's list-priced step figures by message (worker-session.ts
+  // `listPricedSteps`), kept like the native total: a revert that rebuilds
+  // `childUsage` does not take them off the worker's session cost.
+  private readonly childListPriced = new Map<string, Map<string, number>>();
   private eventCoalescer: ProviderUpdateCoalescer | null = null;
   private pumpController: AbortController | null = null;
   private pumpPromise: Promise<void> | null = null;
@@ -1509,7 +1513,7 @@ export class ChatAdapter {
             // Preserve only this surviving occurrence's session metadata; any
             // current cached component or returned accounting page wins. Never
             // copy result usage, summary, activity, visibility or Stop proof.
-            const report = item.workerSession ?? workerSessionReport(this.childSessionCosts.get(key)?.costUsd, this.childModels.get(key), this.childUsage.get(key));
+            const report = item.workerSession ?? workerSessionReport(this.childSessionCosts.get(key)?.costUsd, this.childModels.get(key), this.childListPriced.get(key));
             const priorModel = report.model === undefined && !this.childModels.has(key) && prior.workerSession.model !== undefined;
             items[index] = { ...item, workerSession: { ...report,
               ...(priorModel ? { model: prior.workerSession.model, effort: prior.workerSession.effort } : {}),
@@ -4774,7 +4778,7 @@ export class ChatAdapter {
     this.attributionReadEpoch(key, true);
     this.nativeAccountingReads.get(key)?.controller.abort();
     this.childUsage.delete(key); this.childModels.delete(key); this.childPrompts.delete(key); this.childTranscripts.delete(key);
-    this.childSessionCosts.delete(key); this.completeAttributions.delete(key);
+    this.childSessionCosts.delete(key); this.childListPriced.delete(key); this.completeAttributions.delete(key);
   }
 
   private watchCachedAssociations(read: CachedAssociationRead, pending?: { key: string; transcript: ChildTranscript }): void {
@@ -5077,6 +5081,8 @@ export class ChatAdapter {
       owned.allocationOwner = this.attributionEpochs.get(key);
     }
     this.bankAttribution(this.childUsage, key, owned);
+    const listed = listPricedSteps(this.childListPriced.get(key), usage);
+    if (listed.size > 0 || this.childListPriced.has(key)) this.bankAttribution(this.childListPriced, key, listed);
   }
 
   private attributionReadEpoch(key: string, renew = false): number {
@@ -5810,7 +5816,7 @@ export class ChatAdapter {
       && (rewriteOwner.allocationOccurrences === undefined || rewriteOwner.allocationOccurrences === occurrenceSignature(tasks))
       && rows.every(row => sameLauncherBinding(launcherBinding(row), this.accountedTask(parentId, conversationId, row)?.binding));
     const attributions = unresolved || blocked && !currentRewrite ? [] : this.rowAttributions(parentId, conversationId, tasks, sources);
-    const workerSession = workerSessionReport(this.childSessionCosts.get(key)?.costUsd, this.childModels.get(key), this.childUsage.get(key));
+    const workerSession = workerSessionReport(this.childSessionCosts.get(key)?.costUsd, this.childModels.get(key), this.childListPriced.get(key));
     const backgroundUpdates: NormalizedProviderUpdate[][] = parent.filter(item => item.type === "background_task" && item.childConversationId === conversationId).flatMap(row =>
       row.type === "background_task" && (this.childSessionCosts.get(key)?.costUsd != null || this.childUsage.get(key)?.size || this.childModels.get(key)?.size || row.workerSession) && !sameWorkerSession(row.workerSession, workerSession)
         ? [[{ kind: "upsert" as const, item: { ...row, workerSession } }]] : []);
@@ -6728,7 +6734,7 @@ export class ChatAdapter {
       const item = items[index]!;
       if ((item.type === "tool" || item.type === "background_task") && item.childConversationId) {
         const key = attributionKey(id, item.childConversationId);
-        if (this.childSessionCosts.get(key)?.costUsd != null || this.childUsage.get(key)?.size || this.childModels.get(key)?.size || item.workerSession) items[index] = { ...item, workerSession: workerSessionReport(this.childSessionCosts.get(key)?.costUsd, this.childModels.get(key), this.childUsage.get(key)) };
+        if (this.childSessionCosts.get(key)?.costUsd != null || this.childUsage.get(key)?.size || this.childModels.get(key)?.size || item.workerSession) items[index] = { ...item, workerSession: workerSessionReport(this.childSessionCosts.get(key)?.costUsd, this.childModels.get(key), this.childListPriced.get(key)) };
       }
       if (item.type !== "tool") continue;
       if (item.childConversationId && incomplete.has(item.childConversationId)) {
@@ -7194,6 +7200,7 @@ export class ChatAdapter {
       forgetAttributions(this.attributionArrivals, candidateId);
       forgetAttributions(this.childUsage, candidateId);
       forgetAttributions(this.childSessionCosts, candidateId);
+      forgetAttributions(this.childListPriced, candidateId);
       forgetAttributions(this.childModels, candidateId);
       forgetAttributions(this.childPrompts, candidateId);
       forgetAttributions(this.childTranscripts, candidateId);
