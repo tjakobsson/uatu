@@ -51,9 +51,10 @@ export default defineConfig({
   testMatch: "**/*.e2e.ts",
   fullyParallel: true,
   // One worker per available core, capped; UATU_TEST_WORKERS overrides
-  // (scripts/test-workers.ts). Each worker checks that the ports for the
-  // resolved count fit (tests/e2e/ports.ts).
+  // (scripts/test-workers.ts). The global setup checks that the ports for
+  // the resolved count fit (tests/e2e/ports.ts).
   workers: testWorkers(),
+  globalSetup: "./tests/e2e/global-setup.ts",
   // CI re-runs failed tests up to twice so parallel-worker flakes don't
   // block PRs; real regressions still fail consistently. Locally `retries:
   // 0` keeps tests strict so flakes surface immediately. The per-project

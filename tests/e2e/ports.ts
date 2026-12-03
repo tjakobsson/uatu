@@ -30,27 +30,23 @@ export const HUB_BASE_PORT = Number.parseInt(process.env.UATU_E2E_HUB_BASE_PORT 
 // With the defaults the harness family (20000 + slot) stays below the hub
 // family (21000 + 10 × slot) for any worker count under 1000.
 export const HUB_PORTS_PER_WORKER = 10;
-// Each worker's slot and Playwright's resolved worker count (`workerInfo`:
-// `config.workers` already reflects --workers and --debug).
-type WorkerSlot = { parallelIndex: number; config: { workers: number } };
 
-export function workerServerPort(slot: WorkerSlot): number {
-  checkPortLayout(slot.config.workers);
-  return BASE_PORT + slot.parallelIndex;
+export function workerServerPort(parallelIndex: number): number {
+  return BASE_PORT + parallelIndex;
 }
 
-export function hubPortBlock(slot: WorkerSlot): { hubPort: number; end: number } {
-  checkPortLayout(slot.config.workers);
-  const hubPort = HUB_BASE_PORT + slot.parallelIndex * HUB_PORTS_PER_WORKER;
+export function hubPortBlock(parallelIndex: number): { hubPort: number; end: number } {
+  const hubPort = HUB_BASE_PORT + parallelIndex * HUB_PORTS_PER_WORKER;
   return { hubPort, end: hubPort + HUB_PORTS_PER_WORKER };
 }
 
 // Throws unless `workers` slots fit: valid ports, the harness and hub ranges
-// disjoint, and above the browser-blocked ports. More workers lengthen both
-// ranges, so bases that fit four workers may not fit eight. Not checked: the
-// host's ephemeral range. Overlapping it risks, rather than causes, a
-// collision, and some hosts widen it to nearly every port; the defaults sit
-// below Linux's and macOS's default ranges (32768 and 49152).
+// disjoint, and above the browser-blocked ports. global-setup.ts checks every
+// run. More workers lengthen both ranges, so bases that fit four workers may
+// not fit eight. Not checked: the host's ephemeral range. Overlapping it
+// risks, rather than causes, a collision, and some hosts widen it to nearly
+// every port; the defaults sit below Linux's and macOS's default ranges
+// (32768 and 49152).
 export function checkPortLayout(workers: number, basePort = BASE_PORT, hubBasePort = HUB_BASE_PORT): void {
   if (!Number.isInteger(basePort)) throw new Error("UATU_E2E_BASE_PORT must be a port number");
   if (!Number.isInteger(hubBasePort)) throw new Error("UATU_E2E_HUB_BASE_PORT must be a port number");

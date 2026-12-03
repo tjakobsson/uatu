@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
 import packageJson from "../package.json";
-import { checkPortLayout, hubPortBlock, workerServerPort } from "../tests/e2e/ports";
+import { checkPortLayout } from "../tests/e2e/ports";
 import { unitTestCommand } from "./test-ci";
 import { availableCores, MAX_WORKERS, testWorkers } from "./test-workers";
 
@@ -106,10 +106,21 @@ test("e2e port ranges must be valid, disjoint, and above the browser-blocked por
   expect(() => checkPortLayout(4, 20000, Number.NaN)).toThrow("UATU_E2E_HUB_BASE_PORT");
 });
 
-test("a worker's ports are checked against the worker count Playwright resolved", () => {
-  // Fixtures pass workerInfo, whose config.workers already reflects
-  // --workers and --debug. No base ports fit 5000 slots on any platform.
-  const slot = (workers: number) => ({ parallelIndex: 0, config: { workers } });
-  expect(() => workerServerPort(slot(5000))).toThrow("UATU_TEST_WORKERS");
-  expect(() => hubPortBlock(slot(5000))).toThrow("UATU_TEST_WORKERS");
+test("every Playwright run checks the port layout for the worker count it resolved", () => {
+  // A global setup runs once per run, before any worker, with the config
+  // Playwright resolved (--workers and --debug included).
+  expect(config(false).globalSetup).toMatch(/tests\/e2e\/global-setup\.ts$/);
+  const setup = (workers: number) => {
+    const env: Record<string, string | undefined> = {
+      ...process.env, UATU_E2E_BASE_PORT: "20000", UATU_E2E_HUB_BASE_PORT: "20004",
+    };
+    return Bun.spawnSync([
+      process.execPath, "--no-env-file", "--eval",
+      `import setup from "./tests/e2e/global-setup.ts"; setup({ workers: ${workers} });`,
+    ], { cwd: fileURLToPath(new URL("..", import.meta.url)), env });
+  };
+  expect(setup(4).exitCode).toBe(0);
+  const refused = setup(5);
+  expect(refused.exitCode).not.toBe(0);
+  expect(refused.stderr.toString()).toContain("overlap");
 });

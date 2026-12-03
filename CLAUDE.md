@@ -309,7 +309,7 @@ is path-filtered (`.github/workflows/desktop-ci.yml`); it builds with plain
   `UATU_TEST_WORKERS=<n>` sets it exactly, past 8 too (up to 1000). One helper,
   `scripts/test-workers.ts`; `scripts/playwright-policy.test.ts` holds the
   policy. The ceiling limits load, not ports: e2e ports are per worker slot,
-  and each e2e worker refuses a resolved count (including `--workers`) whose
+  and every e2e run refuses a resolved count (including `--workers`) whose
   port ranges would overlap or include browser-blocked ports (≤ 10080)
   (`checkPortLayout` in `tests/e2e/ports.ts`); the host's ephemeral range is
   not checked
