@@ -2425,7 +2425,7 @@ export class OpenCodeV2Provider implements ChatProvider {
    */
   private deferUnpriced(conversationId: string, item: import("../../types").ConversationItem, promptId?: string): void {
     if (!this.listPrices || item.type !== "assistant_message" || !item.id.startsWith("usage:")) return;
-    if (item.usage?.costUsd !== 0 || !item.model || totalTokens(item.usage) === 0) return;
+    if (item.usage?.costUsd !== 0 || !this.listPrices.covers(item.model) || totalTokens(item.usage) === 0) return;
     const key = JSON.stringify([conversationId, item.id]);
     this.unpricedCarriers.delete(key);
     this.unpricedCarriers.set(key, { conversationId, carrier: item, ...(promptId === undefined ? {} : { promptId }) });

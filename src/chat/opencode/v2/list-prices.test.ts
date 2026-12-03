@@ -102,6 +102,8 @@ describe("ListPrices", () => {
     const prices = new ListPrices(async () => { loads += 1; return { table: priceTable(CATALOG) }; });
     expect(prices.price(usage, { providerId: "anthropic", modelId: "claude-opus-5-5" })).toBe(usage);
     expect(loads).toBe(0);
+    expect(prices.covers({ providerId: "anthropic", modelId: "claude-opus-5-5" })).toBe(false);
+    expect(prices.covers(SOL)).toBe(true);
   });
 
   test("never overrides a reported price, and leaves usage without tokens, model or catalog match unpriced", async () => {

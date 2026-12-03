@@ -192,6 +192,11 @@ export class ListPrices {
     return () => { this.listeners.delete(listener); };
   }
 
+  /** Whether this model's zero is one a list price can replace: only the `openai` provider's (see above). */
+  covers(model: ModelRef | undefined): boolean {
+    return model?.providerId === PRICED_PROVIDER;
+  }
+
   /** Settles when the load in flight has. */
   settled(): Promise<void> {
     return this.loading ?? Promise.resolve();
@@ -199,9 +204,9 @@ export class ListPrices {
 
   /** `usage` with OpenCode's zero replaced by its list price, where the exact model has one; otherwise `usage` itself. */
   price(usage: TokenUsage, model: ModelRef | undefined): TokenUsage {
-    if (usage.costUsd !== 0 || model?.providerId !== PRICED_PROVIDER || totalTokens(usage) === 0) return usage;
+    if (usage.costUsd !== 0 || !this.covers(model) || totalTokens(usage) === 0) return usage;
     this.warm();
-    const rates = this.available() ? ratesFor(this.table!, model.providerId, model.modelId) : undefined;
+    const rates = this.available() ? ratesFor(this.table!, model!.providerId, model!.modelId) : undefined;
     const costUsd = rates ? stepCost(rates, usage) : 0;
     return costUsd > 0 ? { ...usage, costUsd, listPriced: true } : usage;
   }

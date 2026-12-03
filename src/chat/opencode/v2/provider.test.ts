@@ -13395,3 +13395,19 @@ test("republishing runs in small batches, and a quiet stream still drains every 
     expect(new Set(events.filter(event => event.assistantUsage?.usage.listPriced).map(event => event.assistantUsage!.messageId)).size).toBe(40);
   } finally { controller.abort(); await pump; await provider.dispose(); }
 }, 10_000);
+
+test("only usage the pricer covers is remembered for republishing (#591)", async () => {
+  const prices = new ListPrices(() => new Promise(() => {}));
+  const tokens = { input: 1_000, output: 100, reasoning: 20, cache: { read: 0, write: 0 } };
+  const step = (id: string, providerID: string) => ({ id, type: "assistant", time: { created: 10, completed: 11 }, model: { providerID, id: "listed" }, agent: "build", content: [], tokens, cost: 0 });
+  const server = fakeOpenCode({
+    "GET /api/session/ses_mixed": () => session("ses_mixed"),
+    "GET /api/session/ses_mixed/message": () => ({ data: [step("msg_openai", "openai"), step("msg_other", "anthropic")], cursor: {} }),
+  });
+  const provider = server.provider(WORKSPACE, { listPrices: prices });
+  try {
+    await provider.listMessages("ses_mixed", { limit: 100 });
+    const queued = (provider as unknown as { unpricedCarriers: Map<string, { carrier: { id: string } }> }).unpricedCarriers;
+    expect([...queued.values()].map(entry => entry.carrier.id)).toEqual(["usage:msg_openai"]);
+  } finally { await provider.dispose(); }
+});
