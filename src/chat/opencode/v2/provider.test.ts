@@ -13347,3 +13347,51 @@ test("usage outside the requested page but in the complete visible history is re
     expect(events.filter(event => event.assistantUsage?.usage.listPriced).map(event => event.assistantUsage!.messageId).sort()).toEqual(["msg_newer", "msg_older"]);
   } finally { controller.abort(); await pump; await provider.dispose(); }
 }, 10_000);
+
+test("republishing runs in small batches, and a quiet stream still drains every batch (#591)", async () => {
+  const gated = () => {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const prices = new ListPrices(async () => {
+      await gate;
+      return { table: priceTable({ fixture: { id: "fixture", models: { listed: { id: "listed", cost: { text: { input: { price: 2 }, output: { price: 10 } } } } } } }) };
+    });
+    return { prices, release };
+  };
+  const tokens = { input: 1_000, output: 100, reasoning: 20, cache: { read: 0, write: 0 } };
+  const steps = Array.from({ length: 40 }, (_, index) => ({ id: `msg_${index}`, type: "assistant", time: { created: 10 + index, completed: 11 + index }, model: { providerID: "fixture", id: "listed" }, agent: "build", content: [], tokens, cost: 0 }));
+  const server = fakeOpenCode({
+    "GET /api/event": ({ signal }) => new Response(new ReadableStream<Uint8Array>({ start(controller) {
+      controller.enqueue(new TextEncoder().encode('data: {"type":"server.connected","data":{}}\n\n'));
+      signal.addEventListener("abort", () => controller.close(), { once: true });
+    } }), { headers: { "content-type": "text/event-stream" } }),
+    "GET /api/session/:id": call => session(call.path.split("/").at(-1)!),
+    "GET /api/session/:id/message": () => ({ data: steps, cursor: {} }),
+  });
+  type Republisher = { republishListPriced(): Generator<import("../../provider").NormalizedProviderEvent> };
+  // One batch at a time, so a live event waits for at most one batch.
+  const first = gated();
+  const direct = server.provider(WORKSPACE, { listPrices: first.prices });
+  await direct.listMessages("ses_batch", { limit: 100 });
+  first.release();
+  await first.prices.settled();
+  const batches = [0, 1, 2, 3].map(() => [...(direct as unknown as Republisher).republishListPriced()].length);
+  expect(batches).toEqual([16, 16, 8, 0]);
+  await direct.dispose();
+
+  // Through the stream, with nothing else arriving, every batch is published.
+  const second = gated();
+  const provider = server.provider(WORKSPACE, { listPrices: second.prices });
+  const controller = new AbortController();
+  const events: import("../../provider").NormalizedProviderEvent[] = [];
+  let seen: (() => void) | undefined;
+  const pump = (async () => { for await (const event of provider.events(controller.signal)) { events.push(event); seen?.(); } })();
+  const until = async (check: () => boolean) => { while (!check()) await new Promise<void>(resolve => { seen = resolve; }); };
+  try {
+    await until(() => events.some(event => event.eventType === "server.connected"));
+    await provider.listMessages("ses_stream", { limit: 100 });
+    second.release();
+    await until(() => events.filter(event => event.assistantUsage?.usage.listPriced).length >= 40);
+    expect(new Set(events.filter(event => event.assistantUsage?.usage.listPriced).map(event => event.assistantUsage!.messageId)).size).toBe(40);
+  } finally { controller.abort(); await pump; await provider.dispose(); }
+}, 10_000);

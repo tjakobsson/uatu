@@ -175,6 +175,8 @@ export class OpenCodeV2Provider implements ChatProvider {
   // oldest are forgotten and keep their zero until read again.
   private readonly unpricedCarriers = new Map<string, { conversationId: string; carrier: import("../../types").AssistantMessageItem; promptId?: string }>();
   private static readonly UNPRICED_CARRIER_LIMIT = 1_024;
+  // Republished per pass of the stream loop, so a live event waits for at most one batch.
+  private static readonly REPUBLISH_BATCH = 16;
   private readonly stopListPrices: (() => void) | undefined;
   private wake: (() => void) | undefined;
   // Reloads waiting for the workspace's rebuilt catalogs to be announced.
@@ -2007,7 +2009,9 @@ export class OpenCodeV2Provider implements ChatProvider {
         while (this.injected.length > 0) yield this.injected.shift()!;
         yield* this.republishListPriced();
         next ??= source.next();
-        const woken = new Promise<undefined>(resolve => { this.wake = () => resolve(undefined); });
+        // More to republish: take the next batch unless a native event is already here.
+        const woken = this.listPrices?.available() && this.unpricedCarriers.size > 0 ? Promise.resolve(undefined)
+          : new Promise<undefined>(resolve => { this.wake = () => resolve(undefined); });
         const arrived = await Promise.race([next, woken]);
         this.wake = undefined;
         if (!arrived) continue;
@@ -2434,15 +2438,15 @@ export class OpenCodeV2Provider implements ChatProvider {
   }
 
   /**
-   * Once a catalog is available, the remembered carriers it prices, each as
+   * Once a catalog is available, the next batch of remembered carriers it prices, each as
    * the event a live step's end would have been: the carrier for the
    * conversation's receipt, and the message's usage for its launcher's rows.
    */
   private *republishListPriced(): Generator<NormalizedProviderEvent> {
     if (!this.listPrices?.available() || this.unpricedCarriers.size === 0) return;
-    const pending = [...this.unpricedCarriers.values()];
-    this.unpricedCarriers.clear();
-    for (const { conversationId, carrier, promptId } of pending) {
+    const pending = [...this.unpricedCarriers].slice(0, OpenCodeV2Provider.REPUBLISH_BATCH);
+    for (const [key] of pending) this.unpricedCarriers.delete(key);
+    for (const [, { conversationId, carrier, promptId }] of pending) {
       const usage = this.listPrices.price(carrier.usage!, carrier.model);
       if (!usage.listPriced) continue;
       const messageId = carrier.id.slice("usage:".length);
