@@ -107,11 +107,15 @@ on a Pro/Max plan, where the CLI computes the figure. Neither is a bill.
   refreshes it at most hourly, revalidating with its ETag. If refreshes keep
   failing, it stops using a copy that no fetch has validated for a day. Tests
   use a fake catalog and make no request.
-- **Arithmetic.** OpenCode's own: per step, with the step's context (input plus
-  cache read and write) choosing a long-context tier, reasoning priced as
-  output, and the first listed cache-write rate.
-- **What stays unpriced.** Only the exact provider and model are priced, never
-  another provider's price for the same model id. Modes and speeds such as
+- **Arithmetic.** OpenCode's own, as of the 2.4.4 client Uatu pins: per step,
+  with the step's context (input plus cache read and write) choosing a
+  long-context tier, reasoning priced as output, and the first listed
+  cache-write rate.
+- **What stays unpriced.** Only OpenAI's own models (provider `openai`) are
+  priced: they are the only ones OpenCode zeroes for a subscription, and on
+  their protocols the tokens a step records are the tokens OpenCode bills.
+  Another provider's zero stays unpriced, and so does another provider's price
+  for the same model id. Modes and speeds such as
   `gpt-6.1-sol-fast` stay unpriced: OpenCode 2.3 and 2.4 derive their prices
   differently. A model the catalog does not list keeps OpenCode's zero, which
   reads as **no price reported**, and so does all such usage while the catalog

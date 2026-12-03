@@ -95,7 +95,7 @@ test("private native shell identity hashes fixed Info fields and keeps its envel
 });
 
 test("usage OpenCode reports as zero is priced at list prices, live and stored, where the catalog has the exact model (#591)", async () => {
-  const table = priceTable({ fixture: { id: "fixture", models: { listed: { id: "listed", cost: { text: { input: { price: 2 }, output: { price: 10 } } } } } } });
+  const table = priceTable({ openai: { id: "openai", models: { listed: { id: "listed", cost: { text: { input: { price: 2 }, output: { price: 10 } } } } } } });
   const prices = new ListPrices(async () => ({ table }));
   prices.warm();
   await prices.settled();
@@ -104,7 +104,7 @@ test("usage OpenCode reports as zero is priced at list prices, live and stored, 
   const normalize = createOpenCodeV2Normalizer(process.cwd());
   const memory = createOpenCodeV2Memory({ prices });
   const step = (id: string, model: string, cost: number) => {
-    normalize({ id: `start-${id}`, type: "session.step.started", created: 1, data: { sessionID: "child", assistantMessageID: id, started: 1, model: { providerID: "fixture", id: model } } }, memory);
+    normalize({ id: `start-${id}`, type: "session.step.started", created: 1, data: { sessionID: "child", assistantMessageID: id, started: 1, model: { providerID: "openai", id: model } } }, memory);
     return normalize({ id: `end-${id}`, type: "session.step.ended", created: 2, data: { sessionID: "child", assistantMessageID: id, finish: "stop", tokens, cost } }, memory);
   };
   const carrier = (event: NormalizedProviderEvent) => event.updates.flatMap(update => update.kind === "upsert" && update.item.id.startsWith("usage:") ? [update.item as AssistantMessageItem] : [])[0];
@@ -116,7 +116,7 @@ test("usage OpenCode reports as zero is priced at list prices, live and stored, 
   // Without a price list, OpenCode's figure stands.
   expect(carrier(normalize({ id: "end-d", type: "session.step.ended", created: 2, data: { sessionID: "child", assistantMessageID: "a", finish: "stop", tokens, cost: 0 } }))?.usage?.costUsd).toBe(0);
 
-  const stored = { id: "s", type: "assistant", time: { created: 4 }, model: { providerID: "fixture", id: "listed" }, content: [], tokens, cost: 0 };
+  const stored = { id: "s", type: "assistant", time: { created: 4 }, model: { providerID: "openai", id: "listed" }, content: [], tokens, cost: 0 };
   expect(storedAccounting(stored, prices)?.usage?.costUsd).toBeCloseTo(listed, 12);
   expect(storedAccounting(stored)?.usage?.costUsd).toBe(0);
   const history = normalizeStoredMessage(stored, true, undefined, undefined, undefined, prices).find(item => item.id === "usage:s") as AssistantMessageItem | undefined;

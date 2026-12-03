@@ -13215,15 +13215,15 @@ test("usage read before the list-price catalog arrives is priced and republished
   const gate = new Promise<void>(resolve => { release = resolve; });
   const prices = new ListPrices(async () => {
     await gate;
-    return { table: priceTable({ fixture: { id: "fixture", models: { listed: { id: "listed", cost: { text: { input: { price: 2 }, output: { price: 10 } } } } } } }) };
+    return { table: priceTable({ openai: { id: "openai", models: { listed: { id: "listed", cost: { text: { input: { price: 2 }, output: { price: 10 } } } } } } }) };
   });
   const tokens = { input: 1_000, output: 100, reasoning: 20, cache: { read: 0, write: 0 } };
   const listed = (1_000 * 2 + 120 * 10) / 1e6;
-  const model = { providerID: "fixture", id: "listed" };
+  const model = { providerID: "openai", id: "listed" };
   const stored = [
     { id: "msg_read", type: "assistant", time: { created: 10, completed: 11 }, model, agent: "build", content: [], tokens, cost: 0 },
     { id: "msg_paid", type: "assistant", time: { created: 12, completed: 13 }, model, agent: "build", content: [], tokens, cost: 0.5 },
-    { id: "msg_unlisted", type: "assistant", time: { created: 14, completed: 15 }, model: { providerID: "fixture", id: "unlisted" }, content: [], tokens, cost: 0 },
+    { id: "msg_unlisted", type: "assistant", time: { created: 14, completed: 15 }, model: { providerID: "openai", id: "unlisted" }, content: [], tokens, cost: 0 },
   ];
   let wire!: ReadableStreamDefaultController<Uint8Array>;
   const frame = (type: string, data: Record<string, unknown>) => wire.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ type, data, location: { directory: WORKSPACE }, created: 30 })}\n\n`));
@@ -13260,7 +13260,7 @@ test("usage read before the list-price catalog arrives is priced and republished
       const id = event.assistantUsage!.messageId;
       expect(event.conversationId).toBe("ses_spend");
       expect(event.assistantUsage!.usage.costUsd).toBeCloseTo(listed, 12);
-      expect(carrier(event, id)).toMatchObject({ type: "assistant_message", markdown: "", model: { providerId: "fixture", modelId: "listed" }, usage: { costUsd: event.assistantUsage!.usage.costUsd, listPriced: true } });
+      expect(carrier(event, id)).toMatchObject({ type: "assistant_message", markdown: "", model: { providerId: "openai", modelId: "listed" }, usage: { costUsd: event.assistantUsage!.usage.costUsd, listPriced: true } });
     }
     // Neither a reported price nor an unlisted model is republished, and nothing is republished twice.
     expect(events.some(event => event.assistantUsage?.messageId === "msg_paid" || event.assistantUsage?.messageId === "msg_unlisted")).toBe(false);
@@ -13272,10 +13272,10 @@ test("only visible usage is republished, and a revert retires what was remembere
   const gate = new Promise<void>(resolve => { release = resolve; });
   const prices = new ListPrices(async () => {
     await gate;
-    return { table: priceTable({ fixture: { id: "fixture", models: { listed: { id: "listed", cost: { text: { input: { price: 2 }, output: { price: 10 } } } } } } }) };
+    return { table: priceTable({ openai: { id: "openai", models: { listed: { id: "listed", cost: { text: { input: { price: 2 }, output: { price: 10 } } } } } } }) };
   });
   const tokens = { input: 1_000, output: 100, reasoning: 20, cache: { read: 0, write: 0 } };
-  const step = (id: string, created: number) => ({ id, type: "assistant", time: { created, completed: created + 1 }, model: { providerID: "fixture", id: "listed" }, agent: "build", content: [], tokens, cost: 0 });
+  const step = (id: string, created: number) => ({ id, type: "assistant", time: { created, completed: created + 1 }, model: { providerID: "openai", id: "listed" }, agent: "build", content: [], tokens, cost: 0 });
   let wire!: ReadableStreamDefaultController<Uint8Array>;
   const frame = (type: string, data: Record<string, unknown>) => wire.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ type, data, location: { directory: WORKSPACE }, created: 30 })}\n\n`));
   const server = fakeOpenCode({
@@ -13317,10 +13317,10 @@ test("usage outside the requested page but in the complete visible history is re
   const gate = new Promise<void>(resolve => { release = resolve; });
   const prices = new ListPrices(async () => {
     await gate;
-    return { table: priceTable({ fixture: { id: "fixture", models: { listed: { id: "listed", cost: { text: { input: { price: 2 }, output: { price: 10 } } } } } } }) };
+    return { table: priceTable({ openai: { id: "openai", models: { listed: { id: "listed", cost: { text: { input: { price: 2 }, output: { price: 10 } } } } } } }) };
   });
   const tokens = { input: 1_000, output: 100, reasoning: 20, cache: { read: 0, write: 0 } };
-  const step = (id: string, created: number) => ({ id, type: "assistant", time: { created, completed: created + 1 }, model: { providerID: "fixture", id: "listed" }, agent: "build", content: [], tokens, cost: 0 });
+  const step = (id: string, created: number) => ({ id, type: "assistant", time: { created, completed: created + 1 }, model: { providerID: "openai", id: "listed" }, agent: "build", content: [], tokens, cost: 0 });
   const server = fakeOpenCode({
     "GET /api/event": ({ signal }) => new Response(new ReadableStream<Uint8Array>({ start(controller) {
       controller.enqueue(new TextEncoder().encode('data: {"type":"server.connected","data":{}}\n\n'));
@@ -13354,12 +13354,12 @@ test("republishing runs in small batches, and a quiet stream still drains every 
     const gate = new Promise<void>(resolve => { release = resolve; });
     const prices = new ListPrices(async () => {
       await gate;
-      return { table: priceTable({ fixture: { id: "fixture", models: { listed: { id: "listed", cost: { text: { input: { price: 2 }, output: { price: 10 } } } } } } }) };
+      return { table: priceTable({ openai: { id: "openai", models: { listed: { id: "listed", cost: { text: { input: { price: 2 }, output: { price: 10 } } } } } } }) };
     });
     return { prices, release };
   };
   const tokens = { input: 1_000, output: 100, reasoning: 20, cache: { read: 0, write: 0 } };
-  const steps = Array.from({ length: 40 }, (_, index) => ({ id: `msg_${index}`, type: "assistant", time: { created: 10 + index, completed: 11 + index }, model: { providerID: "fixture", id: "listed" }, agent: "build", content: [], tokens, cost: 0 }));
+  const steps = Array.from({ length: 40 }, (_, index) => ({ id: `msg_${index}`, type: "assistant", time: { created: 10 + index, completed: 11 + index }, model: { providerID: "openai", id: "listed" }, agent: "build", content: [], tokens, cost: 0 }));
   const server = fakeOpenCode({
     "GET /api/event": ({ signal }) => new Response(new ReadableStream<Uint8Array>({ start(controller) {
       controller.enqueue(new TextEncoder().encode('data: {"type":"server.connected","data":{}}\n\n'));

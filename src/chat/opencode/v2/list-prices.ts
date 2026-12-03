@@ -1,14 +1,22 @@
 // What OpenCode usage costs at pay-per-token list prices, for the steps
 // OpenCode itself reports as costing 0.
 //
-// Signed in with a ChatGPT plan, OpenCode 2.x clears the price of the models
-// the plan covers (anomalyco/opencode v2.3.0 and v2.4.4,
-// packages/core/src/plugin/provider/openai.ts and chatgpt.ts), so every step
-// reports cost 0 and no OpenCode API exposes the list price it cleared. Uatu
-// prices those steps itself from the catalog OpenCode reads, with OpenCode's
-// arithmetic, so a subscription conversation shows a cost the way Claude Code's
-// estimate does on a Pro/Max plan. A reported nonzero cost is never touched; a
-// model the catalog does not list under the exact provider stays unpriced.
+// Signed in with a ChatGPT plan, OpenCode 2.x clears the price of the `openai`
+// models the plan covers (anomalyco/opencode v2.4.4, matching the
+// @opencode/client Uatu pins; packages/core/src/plugin/provider/openai.ts and
+// chatgpt.ts), so every step reports cost 0 and no OpenCode API exposes the
+// list price it cleared. Uatu prices those steps itself from the catalog
+// OpenCode reads, with OpenCode's arithmetic, so a subscription conversation
+// shows a cost the way Claude Code's estimate does on a Pro/Max plan. A reported
+// nonzero cost is never touched; a model the catalog does not list stays
+// unpriced.
+//
+// Only the `openai` provider is priced. It is the only one OpenCode zeroes for
+// a subscription, and its protocols (Responses, Chat Completions) report no
+// context size, so the tokens a step records are the tokens OpenCode bills and
+// this arithmetic is OpenCode's exactly. From 2.4 the Anthropic and Google
+// protocols resize recorded tokens to the reported context
+// (packages/core/src/session/usage.ts `record`), where it would not be.
 //
 // The catalog is fetched lazily, the first time a zero needs pricing, and
 // never waited for: until it arrives, and whenever it cannot be had, usage
@@ -24,6 +32,9 @@ type Rates = { input: number; output: number; cacheRead: number; cacheWrite: num
 
 /** Each model's base rates and context tiers, keyed by the exact provider and model pair (`ratesFor`). */
 export type PriceTable = ReadonlyMap<string, readonly Rates[]>;
+
+// The provider whose subscription-covered models OpenCode zeroes (see above).
+const PRICED_PROVIDER = "openai";
 
 // A tuple, not `<provider>/<model>`: ids may themselves contain a slash.
 const key = (providerId: string, modelId: string) => JSON.stringify([providerId, modelId]);
@@ -105,7 +116,7 @@ export function priceTable(catalog: unknown): PriceTable {
   const table = new Map<string, Rates[]>();
   for (const value of Object.values(object(catalog) ?? {})) {
     const provider = object(value);
-    if (typeof provider?.id !== "string") continue;
+    if (provider?.id !== PRICED_PROVIDER) continue;
     for (const entry of Object.values(object(provider.models) ?? {})) {
       const model = object(entry);
       const rates = typeof model?.id === "string" ? modelRates(model.cost) : undefined;
@@ -116,12 +127,11 @@ export function priceTable(catalog: unknown): PriceTable {
 }
 
 /**
- * One step's cost, as OpenCode computes it (packages/core/src/session/usage.ts
- * `calculateCost`, the same in v2.3.0 and v2.4.4): the step's context — input
- * plus cache read and write — picks the largest tier it exceeds, and reasoning
- * is priced as output. From 2.4, a protocol that reports the context size
- * (Anthropic, Google, not OpenAI) has its recorded tokens resized to it, so
- * there the figure can differ slightly from OpenCode's billed-token arithmetic.
+ * One step's cost, as OpenCode computes it (v2.4.4
+ * packages/core/src/session/usage.ts `calculateCost`, with no reported
+ * context size, as on OpenAI's protocols): the step's context — input plus
+ * cache read and write — picks the largest tier it exceeds, and reasoning is
+ * priced as output.
  */
 export function stepCost(rates: readonly Rates[], usage: TokenUsage): number {
   const input = usage.input ?? 0, cacheRead = usage.cacheRead ?? 0, cacheWrite = usage.cacheWrite ?? 0;
@@ -189,7 +199,7 @@ export class ListPrices {
 
   /** `usage` with OpenCode's zero replaced by its list price, where the exact model has one; otherwise `usage` itself. */
   price(usage: TokenUsage, model: ModelRef | undefined): TokenUsage {
-    if (usage.costUsd !== 0 || !model || totalTokens(usage) === 0) return usage;
+    if (usage.costUsd !== 0 || model?.providerId !== PRICED_PROVIDER || totalTokens(usage) === 0) return usage;
     this.warm();
     const rates = this.available() ? ratesFor(this.table!, model.providerId, model.modelId) : undefined;
     const costUsd = rates ? stepCost(rates, usage) : 0;

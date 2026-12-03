@@ -65,13 +65,18 @@ describe("priceTable and stepCost replicate OpenCode's catalog pricing", () => {
   });
 
   test("provider and model ids stay separate: a model id with a slash cannot price another provider's model", () => {
-    const ambiguous = priceTable({ a: { id: "a", models: { "b/c": { id: "b/c", cost: { text: { input: { price: 1 }, output: { price: 1 } } } } } } });
-    expect(ratesFor(ambiguous, "a", "b/c")).toBeDefined();
-    expect(ratesFor(ambiguous, "a/b", "c")).toBeUndefined();
+    const ambiguous = priceTable({ openai: { id: "openai", models: { "b/c": { id: "b/c", cost: { text: { input: { price: 1 }, output: { price: 1 } } } } } } });
+    expect(ratesFor(ambiguous, "openai", "b/c")).toBeDefined();
+    expect(ratesFor(ambiguous, "openai/b", "c")).toBeUndefined();
   });
 
-  test("entries are keyed by provider and model id; a malformed catalog prices nothing", () => {
-    expect(stepCost(ratesFor(table, "reseller", "gpt-6.1-sol")!, { input: 1_000_000 })).toBe(9);
+  test("only OpenAI's own models are priced: the only ones OpenCode zeroes for a subscription, on protocols that keep its arithmetic exact", () => {
+    // OpenCode 2.4 resizes recorded tokens on Anthropic and Google protocols, so another provider's figure could differ.
+    expect(ratesFor(table, "reseller", "gpt-6.1-sol")).toBeUndefined();
+    expect(table.size).toBe(2);
+  });
+
+  test("a malformed catalog prices nothing", () => {
     for (const value of [undefined, null, [], "catalog", { openai: { id: "openai", models: { x: { id: "x", cost: { text: { input: { price: "2" }, output: { price: 1 } } } } } } }]) {
       expect(priceTable(value).size).toBe(0);
     }
@@ -92,6 +97,13 @@ describe("ListPrices", () => {
     expect(priced.listPriced).toBe(true);
   });
 
+  test("another provider's zero neither starts a catalog load nor is priced", () => {
+    let loads = 0;
+    const prices = new ListPrices(async () => { loads += 1; return { table: priceTable(CATALOG) }; });
+    expect(prices.price(usage, { providerId: "anthropic", modelId: "claude-opus-5-5" })).toBe(usage);
+    expect(loads).toBe(0);
+  });
+
   test("never overrides a reported price, and leaves usage without tokens, model or catalog match unpriced", async () => {
     const prices = new ListPrices(loaded());
     prices.warm();
@@ -109,10 +121,10 @@ describe("ListPrices", () => {
   });
 
   test("a zero list price stays unpriced", async () => {
-    const prices = new ListPrices(loaded(priceTable({ free: { id: "free", models: { m: { id: "m", cost: { text: { input: { price: 0 }, output: { price: 0 } } } } } } })));
+    const prices = new ListPrices(loaded(priceTable({ openai: { id: "openai", models: { m: { id: "m", cost: { text: { input: { price: 0 }, output: { price: 0 } } } } } } })));
     prices.warm();
     await prices.settled();
-    expect(prices.price(usage, { providerId: "free", modelId: "m" })).toBe(usage);
+    expect(prices.price(usage, { providerId: "openai", modelId: "m" })).toBe(usage);
   });
 
   test("a failed load prices nothing and is retried only after the TTL, revalidating with the stored ETag", async () => {
