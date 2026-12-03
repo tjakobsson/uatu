@@ -307,6 +307,13 @@ is part of the saved state (`InlineZoomState.touch`), so a width change or a
 re-render keeps fit and expand showing on a touchscreen laptop after the
 fingers have lifted.
 
+A frame taken out of the document needs nothing more: its controller
+releases its observers and listeners at their next call (a ResizeObserver
+reports an element that leaves the document), so a chat conversation switch
+or a cleared timeline leaves nothing holding its visuals, while a visual
+streaming retains, moved through a staging tree within one task, is back in
+the document before any of them runs.
+
 A container that becomes hidden (the touch preview behind another tab) has
 no width: that observation changes nothing, and the zoom waits for the
 container to be laid out again. A zoom carried to a copy that has no box yet
@@ -470,6 +477,27 @@ fits.
 `#chat-image-viewer` and its CSS are removed from `index.html` and
 `styles.css`.
 
+The wheel is handled on the whole dialog, so a wheel or a trackpad pinch
+over the toolbar or the caption zooms the media too and never reaches the
+page. `retarget` also abandons a replacement the previous copy asked for,
+so a superseded candidate can never be swapped in.
+
+Narrow media taller than the view, with no room above or below in view,
+gets its toolbar beside it, touching it, at the top of the part in view (a
+hit test steps down past a sticky header), on the right or else the left;
+with no room on either side, over that top, the only place left in view.
+
+An image inside the link or `<picture>` that activates for it keeps no tab
+stop of its own (an author's `tabindex` on it survives sanitizing), so the
+media has one. An image stays settled once it has loaded its real source: a
+placeholder swapped back in off-screen does not stop its zoom from being
+saved.
+
+Chat media is the documented exception to the raster rule: its URLs (`blob:`
+previews, extensionless serving routes) name no format, so the viewer and
+inline zoom take the MIME type chat recorded for an attachment or a captured
+visual (`chatMediaKind`), and an unknown type is vector.
+
 Safari's trackpad pinch reaches the page as WebKit `gesturestart`,
 `gesturechange` and `gestureend` events, not as Ctrl+wheel: the dialog
 cancels them, so the page behind never zooms, and zooms the media about the
@@ -536,6 +564,14 @@ call `closeMermaidViewer()`:
   that file is selected again before the next one mounts: a mount makes the
   shown media current again, as does the image preview keeping its element
   in place for a file selected again.
+- **The controller's own gate.** The inline controller keeps the rule
+  itself: every listener, observer, scroll placement, deferred frame and
+  bitmap probe it runs on its own goes through one gate (`owned`, reading
+  `InlineZoomOptions.active`) before it writes anything; a click or a key
+  still has its default prevented, but writes nothing, until the surface
+  accepts it. The surface's commands (`fit`, `restore`, `dispose`) are not
+  gated. A settle commit still pending when the surface lets go is the one
+  write left outside it, and the surface's `fit()` cancels it.
 - **One owner, every write.** No zoom markup, zoom state or cache entry is
   written for a body the preview does not present. A rendered diagram is
   framed for zoom by the preview adapter, in its render hook, only when its

@@ -2169,7 +2169,8 @@ narrower than 200 CSS px (`COMPACT_MEDIA_PX`) it sits outside the frame,
 above it or, where that space is out of view (a sticky header, the top of the
 scroller), below it, moved left as far as it would otherwise run past the
 visible area (a right-aligned image), and placed again on each scroll while
-it shows. It
+it shows; media running past both edges of the view gets it beside it at the
+top of the part in view, or over that top as a last resort. It
 registers no `wheel` listener, so it never holds up a scroll. Touch gets a
 pinch through `touch-action: pan-x pan-y` at fit plus a non-passive listener
 that claims a second finger, and `touch-action: none` once zoomed; media a
@@ -2199,9 +2200,20 @@ viewer-only at any size (they preview a larger image) and get no frame. An image
 with other content stays a plain link, unframed. `imageKind` (`media.ts`)
 decides raster against vector: only an image whose URL names a raster
 extension (or a raster `data:` URL) is raster; any other, of whatever origin,
-is treated as vector, so it gets no "1:1 actual pixels" or pixelation. A
-responsive image's own bitmap is measured only for raster media zoomed past
-fit, so zooming never loads an SVG again.
+is treated as vector, so it gets no "1:1 actual pixels" or pixelation. Chat
+is the documented exception: its URLs (`blob:` previews, extensionless
+serving routes) name no format, so it passes the kind from the MIME type it
+recorded for the attachment or the captured visual (`chatMediaKind`,
+`src/chat/media-viewer.ts`), unknown being vector. A responsive image's own
+bitmap is measured only for raster media zoomed past fit, so zooming never
+loads an SVG again. The inline controller has one gate
+(`InlineZoomOptions.active`): every listener, observer, scroll placement,
+deferred frame and bitmap probe of its own acts, and writes to the frame,
+only while the surface presents the media; only the surface's own commands
+(`fit`, `restore`, `dispose`) are not gated. A frame taken out of the
+document (a cleared timeline, a replaced body) releases its observers and
+listeners at their next call, so a chat conversation switch leaves nothing
+watching its visuals.
 
 **Zoom session and identity.** Preview zoom lives for one session: the
 selected document, view mode and layout. A watched-file edit re-renders the
@@ -2249,8 +2261,10 @@ fallback's real source (`showsPreviewPlaceholder`); a new source the
 viewer swaps in brings its own format's actions (a picked SVG drops "1:1
 actual pixels"). A changed file only a `<source>` names is not refreshed
 live (see the `?revision=` paragraph above).
-Chat visuals keep their zoom across streamed text because the retained visual
-node, keyed by its resolved source, keeps its frame. Zoom is never persisted:
+Every preview mount path goes through `mountPreviewMedia` (save, replace,
+then the visibility loader and inline zoom). Chat visuals keep their zoom
+across streamed text because the retained visual node, keyed by its resolved
+source, keeps its frame. Zoom is never persisted:
 no `appState`, storage or URL.
 
 **Commit at rest.** While input runs, the stage moves only through
@@ -2292,7 +2306,8 @@ fitted media fits again whenever the toolbar or the caption changes size (a
 toolbar wrapping into a second row), so outside that exception the toolbar
 never covers it. Any further press in the viewer, a toolbar control's too,
 keeps a backdrop tap from closing it, and a Safari trackpad pinch (WebKit
-`gesture*` events) zooms the media rather than the page. A step
+`gesture*` events), like the wheel anywhere in the dialog, zooms the media
+rather than the page. A step
 that cannot change the scale (zoom out at the minimum) leaves fitted media
 fitted, and the zoom keys with Ctrl, Cmd or Alt stay the browser's. Both toolbars draw one
 CSS icon per action from `data-zoom-action`.

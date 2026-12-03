@@ -332,6 +332,25 @@ E2E fixtures go through `/__e2e/reset` extras, as in
   `writeZoomState`, `capturePointer` and `Point`; one optional actual-pixels
   scale in `viewerScaleLimits`; unit tests no longer leak globals.
 
+## 12. Fifth review fixes
+
+- [x] 12.1 One gate inside the inline controller for every callback and
+  observer, and self-release of a frame taken out of the document. Verified
+  with `inline.test.ts` (an inactive frame stays byte-for-byte unchanged
+  across load, resize, scroll and input) and `visual-ui.test.ts` (a
+  conversation switch releases a visual's observers; streaming keeps them).
+- [x] 12.2 Narrow media taller than the view gets its toolbar beside it at
+  the top of the view. Verified with `inline.test.ts`.
+- [x] 12.3 `retarget` abandons a superseded replacement; the wheel zooms
+  anywhere in the dialog. Verified with `viewer.test.ts`.
+- [x] 12.4 A placeholder load no longer unsettles an image; an image inside
+  its link or `<picture>` keeps no tab stop. Verified with
+  `src/preview/media-zoom.test.ts`.
+- [x] 12.5 Chat media kinds come from the recorded MIME type
+  (`chatMediaKind`). Verified with `media-viewer.test.ts`,
+  `markdown.test.ts` and `timeline-renderer.test.ts`.
+- [x] 12.6 One preview mount helper (`mountPreviewMedia`); smaller cleanups.
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with

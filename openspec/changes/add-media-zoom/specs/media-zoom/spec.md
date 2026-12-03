@@ -103,7 +103,7 @@ On desktop, zoomable inline media SHALL show an overlay toolbar with zoom in, zo
 - **THEN** the fullscreen viewer opens with that media at fit
 
 ### Requirement: Inline controls never hide narrow media
-Zoomable media narrower than 200 CSS pixels SHALL show its inline toolbar outside its box, above it or, where the space above is out of view, below it, both at fit and zoomed. That toolbar MUST NOT cover the media and SHALL stay within the visible area. Wider media SHALL show the toolbar over its top-right corner.
+Zoomable media narrower than 200 CSS pixels SHALL show its inline toolbar outside its box, above it or, where the space above is out of view, below it, or, where neither is in view, beside it at the top of its visible part, at fit and zoomed. That toolbar SHALL stay within the visible area and MUST NOT cover the media, unless no place beside it is in view either; it then SHALL sit over the top of the visible part. Wider media SHALL show the toolbar over its top-right corner.
 
 #### Scenario: A narrow diagram shows its toolbar above it
 - **WHEN** the pointer hovers a rendered Mermaid diagram 134 CSS pixels wide, at fit or zoomed
@@ -118,6 +118,11 @@ Zoomable media narrower than 200 CSS pixels SHALL show its inline toolbar outsid
 #### Scenario: A scroll that hides the space above moves the toolbar below
 - **WHEN** narrow media's toolbar is shown above it and the page scrolls, such as by a touch pan handing off to the page, until that space is under the sticky header while the media is still in view
 - **THEN** the toolbar moves just below the media, inside the visible area
+
+#### Scenario: Narrow media taller than the view shows its toolbar beside it
+- **WHEN** narrow media runs past both the top and the bottom of the visible area and the pointer hovers its middle
+- **THEN** its toolbar is shown beside the media at the top of the visible area, inside it
+- **AND** no control covers the media
 
 #### Scenario: Narrow media at the top of the view shows its toolbar below it
 - **WHEN** narrow media sits just below the top of the visible area, such as under the preview's sticky header, and the pointer hovers it
@@ -253,6 +258,10 @@ Each zoomable media SHALL be reachable by keyboard as one interactive element wi
 - **THEN** the diagram receives focus as a single interactive element announced as a button named "Open diagram in fullscreen viewer"
 - **AND** pressing Enter or Space opens the fullscreen viewer
 
+#### Scenario: An image inside its link is no tab stop of its own
+- **WHEN** a document image the author gave a `tabindex` is the only content of a link or a `<picture>`
+- **THEN** Tab reaches the link or the `<picture>` once, and not the image inside it
+
 #### Scenario: Inline controls are reachable by keyboard
 - **WHEN** keyboard focus is on zoomable inline media and the user presses Tab
 - **THEN** focus moves through the visible inline zoom controls
@@ -321,6 +330,11 @@ The viewer SHALL support single-pointer drag-to-pan, cursor-anchored wheel and t
 #### Scenario: A Safari trackpad pinch zooms the viewer, not the page
 - **WHEN** the viewer is open in Safari on a Mac and the user pinches on the trackpad
 - **THEN** the media zooms about the point under the pinch
+- **AND** the page behind the viewer is not zoomed
+
+#### Scenario: The wheel over the toolbar zooms the media, not the page
+- **WHEN** the viewer is open and the user scrolls the wheel, or pinches on a trackpad, over its toolbar
+- **THEN** the media zooms
 - **AND** the page behind the viewer is not zoomed
 
 #### Scenario: Wheel zoom centers on the cursor
@@ -473,7 +487,7 @@ For raster media, the viewer SHALL offer a "1:1 actual pixels" action that shows
 - **THEN** the viewer shows the SVG, not a placeholder
 
 ### Requirement: Images of unknown format are treated as vector
-An image SHALL count as raster only when its format is known: a URL whose path has a raster file extension, from the workspace or from another origin, or a `data:` URL with a raster image MIME type. Any other image, such as one whose URL has no recognizable extension, from the workspace's origin or another, SHALL be treated as vector: no "1:1 actual pixels" action and smooth scaling.
+An image SHALL count as raster only when its format is known: a URL whose path has a raster file extension, of any origin, or a `data:` URL with a raster image MIME type. Chat media, whose URLs name no format, SHALL instead count as raster only when chat recorded a raster MIME type for it. Any other image SHALL be treated as vector: no "1:1 actual pixels" action and smooth scaling.
 
 #### Scenario: A badge service image is treated as vector
 - **WHEN** the viewer shows a cross-origin image whose URL has no recognizable SVG or raster extension
@@ -483,6 +497,10 @@ An image SHALL count as raster only when its format is known: a URL whose path h
 #### Scenario: A same-origin image without an extension is treated as vector
 - **WHEN** the viewer shows an image from the workspace's origin whose URL has no file extension
 - **THEN** no "1:1 actual pixels" action is offered
+
+#### Scenario: Chat media is classified by its recorded type
+- **WHEN** the viewer shows a chat attachment or visual whose recorded MIME type is a raster type, or SVG, or unknown
+- **THEN** "1:1 actual pixels" is offered for the raster type only
 
 #### Scenario: A cross-origin PNG keeps actual pixels
 - **WHEN** the viewer shows a cross-origin image whose URL ends in `.png`
@@ -508,6 +526,10 @@ Zooming MUST NOT change how SVG content is loaded. SVG files, document SVGs and 
 
 ### Requirement: Zoom survives edits to the shown file
 When the shown file changes on disk and the preview re-renders, inline zoom and an open viewer SHALL keep their scale and pan and show the new content. Images SHALL match by resolved source without its revision and by link, a responsive image also by each `<source>`'s `srcset` and `media`, copies by order, diagrams by position. Media whose shape changed, or that cannot be matched, SHALL reset to fit; the viewer SHALL stay open. A file only a `srcset` names is not refreshed live.
+
+#### Scenario: A zoomed image scrolled off-screen keeps its zoom through an edit
+- **WHEN** a zoomed document SVG is scrolled off-screen, so its placeholder loads, and the document is edited without changing the image
+- **THEN** the re-rendered image is shown with the zoom it had
 
 #### Scenario: An edited image keeps its zoom
 - **WHEN** a raster image file is zoomed inline to 3× and is rewritten on disk with the same aspect ratio
