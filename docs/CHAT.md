@@ -125,6 +125,8 @@ on a Pro/Max plan, where the CLI computes the figure. Neither is a bill.
   environment: `OPENCODE_MODELS_URL` names another source,
   `OPENCODE_MODELS_PATH` reads a local file instead of the network, and
   `OPENCODE_DISABLE_MODELS_FETCH=1` turns the fetch off, so these costs stay
+  unpriced. Chat reads only the v2 catalog format: a file or mirror that serves
+  only the older v1 format, which OpenCode itself converts, leaves these costs
   unpriced. OpenCode 1.x usage is not priced this way.
 
 ### Claude Code
