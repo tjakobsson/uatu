@@ -328,10 +328,10 @@ is path-filtered (`.github/workflows/desktop-ci.yml`); it builds with plain
   `bun run test:e2e:no-perf` (the `e2e` project) skips them. Tag a new
   budget test `@perf`; make deterministic work counters its pass criterion
   and keep wall-clock time as evidence or a loose guard.
-  The 2-worker cap counts only perf workers: in a combined
+  The 2-worker cap counts only perf workers. In a combined
   `bun run test:e2e`, perf tests share the machine with the functional
-  workers, up to 6 of them on an 8-core machine (2 on CI's 4-core runners,
-  which run `perf` in its own job). For the old load, run
+  workers: on an 8-core machine up to 7 beside one perf worker, 6 beside two
+  (CI's 4-core runners run `perf` in its own job). For the old load, run
   `bun run test:e2e:perf` alone or set `UATU_TEST_WORKERS=4`.
 - `bun run build` — compile the single-file `dist/uatu` binary
 - `bun run check:licenses` — license audit
