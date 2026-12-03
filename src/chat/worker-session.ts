@@ -20,18 +20,18 @@ export function workerSessionReport(costUsd: number | null | undefined, models: 
 
 /**
  * A session's list-priced step figures by message, updated from its current
- * per-message usage. A step that leaves the usage, as a revert removes it,
- * stays counted, as OpenCode's own total keeps reverted spend, and so does
- * one read again with OpenCode's zero; a step now carrying OpenCode's own
- * price is no longer a list price.
+ * per-message usage. A visible step follows its current read, so the worker
+ * row and the receipt agree: a new catalog rate reprices it, and a read with
+ * OpenCode's zero (the catalog unavailable or expired) or OpenCode's own price
+ * leaves it no list price. A step that leaves the usage, as a revert removes
+ * it, stays counted, as OpenCode's own total keeps reverted spend.
  */
 export function listPricedSteps(previous: ReadonlyMap<string, number> | undefined, steps: ReadonlyMap<string, TokenUsage>): Map<string, number> {
   const listed = new Map(previous);
   for (const [messageId, usage] of steps) {
+    // A visible step follows its current read, as the receipt does.
     if (usage.listPriced && usage.costUsd !== undefined) listed.set(messageId, usage.costUsd);
-    // Only OpenCode's own price replaces a list price; reading the step again
-    // with its zero, as while the catalog is unavailable, changes nothing.
-    else if (hasPrice(usage.costUsd)) listed.delete(messageId);
+    else listed.delete(messageId);
   }
   return listed;
 }

@@ -349,9 +349,11 @@ The native total includes compaction usage and retains spend hidden by revert;
 visible assistant-message sums cannot establish that total and are never a fallback.
 Steps OpenCode reported as costing 0 and Chat priced at list prices (see
 [Cost on a subscription](#opencode)) are not in that total, so their figures are
-added to it, and like the native total they stay counted when a revert hides
-their steps. OpenCode's own figure always stands; without reverts or compaction
-the worker row agrees with the receipt. List-priced compaction usage, and list-priced steps outside the
+added to it. A visible step's figure follows the current read in both the
+worker row and the receipt, so they agree: a new catalog rate reprices it, and
+once the catalog has expired both show the dash. Only a step a revert hides
+keeps its figure, as OpenCode's own total keeps reverted spend. OpenCode's
+reported cost never falls; an estimate can. List-priced compaction usage, and list-priced steps outside the
 child-history read, are not added.
 Current Claude and OpenCode 1.x integrations do not provide this authoritative
 aggregate, so their worker session cost is not reported even when task/message

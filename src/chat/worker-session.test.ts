@@ -20,7 +20,7 @@ test("the session cost is OpenCode's total plus the steps Uatu priced at list pr
   expect(workerSessionReport(0, models, listPricedSteps(undefined, new Map([["b", { input: 10, costUsd: 0 }], ["e", { input: 10, costUsd: 0.002 }]]))).costUsd).toBe(0);
 });
 
-test("list-priced steps outlive a revert, like OpenCode's own total, so the session cost never falls (#591)", () => {
+test("list-priced steps outlive a revert, like OpenCode's own total; visible steps follow their current read (#591)", () => {
   const before = listPricedSteps(undefined, new Map([["a", { input: 10, costUsd: 0.003, listPriced: true as const }], ["b", { input: 10, costUsd: 0.001, listPriced: true as const }]]));
   // A revert rebuilds the visible steps without "b"; its spend stays counted.
   const after = listPricedSteps(before, new Map([["a", { input: 10, costUsd: 0.003, listPriced: true as const }]]));
@@ -28,8 +28,12 @@ test("list-priced steps outlive a revert, like OpenCode's own total, so the sess
   // A step later reported with OpenCode's own price is no longer a list price.
   const repriced = listPricedSteps(after, new Map([["a", { input: 10, costUsd: 0.002 }]]));
   expect([...repriced]).toEqual([["b", 0.001]]);
-  // A step read again with OpenCode's zero (the catalog unavailable or expired) keeps its figure.
-  expect([...listPricedSteps(after, new Map([["a", { input: 10, costUsd: 0 }], ["b", { input: 10 }]]))]).toEqual([["a", 0.003], ["b", 0.001]]);
+  // A visible step follows its current read, as the receipt does: read again with
+  // OpenCode's zero (the catalog unavailable or expired), it is unpriced in both.
+  // Only a step that left the visible usage (a revert) keeps its figure.
+  expect([...listPricedSteps(after, new Map([["a", { input: 10, costUsd: 0 }]]))]).toEqual([["b", 0.001]]);
+  // A catalog with a new rate reprices a visible step in both views.
+  expect([...listPricedSteps(after, new Map([["a", { input: 10, costUsd: 0.002, listPriced: true as const }]]))]).toEqual([["a", 0.002], ["b", 0.001]]);
   expect(before.size).toBe(2);
 });
 
