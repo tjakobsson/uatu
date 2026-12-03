@@ -35,6 +35,61 @@ type Context = { url: string; peer: SocketAddress | null };
  * held for a 101. A client that sends more is closed. */
 const HELD_UPGRADE_INPUT_LIMIT = 64 * 1024;
 
+/** Tracks where an HTTP/1.1 answer's body ends as its bytes pass through.
+ * `feed` returns how many leading bytes of `data` belong to the body; `done`
+ * turns true at its end. */
+type BodyEnd = { feed: (data: Buffer) => number; readonly done: boolean };
+
+/** The end of a final answer's body (RFC 9112 6.3): none for a HEAD request
+ * or a 204/304, the chunked framing when it is the last transfer coding, or
+ * a single Content-Length. Anything else is delimited by the connection's
+ * close, which `undefined` stands for. */
+function bodyEnd(method: string | undefined, status: string | undefined, headerLines: string[]): BodyEnd | undefined {
+  if (method === "HEAD" || status === "204" || status === "304") return fixedBodyEnd(0);
+  const values = (name: string) => headerLines.flatMap(line => {
+    const colon = line.indexOf(":");
+    return colon > 0 && line.slice(0, colon).trim().toLowerCase() === name ? [line.slice(colon + 1).trim()] : [];
+  });
+  const codings = values("transfer-encoding").join(",").split(",").map(coding => coding.trim().toLowerCase()).filter(Boolean);
+  if (codings.length) return codings.at(-1) === "chunked" ? chunkedBodyEnd() : undefined;
+  const lengths = values("content-length");
+  return lengths.length === 1 && /^\d+$/.test(lengths[0]!) ? fixedBodyEnd(Number(lengths[0])) : undefined;
+}
+function fixedBodyEnd(length: number): BodyEnd {
+  let remaining = length;
+  return { get done() { return remaining === 0; },
+    feed: data => { const taken = Math.min(remaining, data.length); remaining -= taken; return taken; } };
+}
+/** Chunk-size lines (extensions allowed), chunk data with its CRLF, then
+ * trailer lines up to an empty one. A malformed or overlong line stops the
+ * tracking, leaving the answer to end with the connection. */
+function chunkedBodyEnd(): BodyEnd {
+  let state: "size" | "data" | "data-end" | "trailer" | "done" | "unframed" = "size";
+  let line = "", remaining = 0;
+  return { get done() { return state === "done"; }, feed: data => {
+    let i = 0;
+    while (i < data.length && state !== "done") {
+      if (state === "unframed") return data.length;
+      if (state === "data") {
+        const taken = Math.min(remaining, data.length - i); i += taken; remaining -= taken;
+        if (remaining === 0) state = "data-end";
+        continue;
+      }
+      const byte = data[i++]!;
+      if (byte !== 0x0a) { line += String.fromCharCode(byte); if (line.length > 16 * 1024) state = "unframed"; continue; }
+      const text = line.endsWith("\r") ? line.slice(0, -1) : line; line = "";
+      if (state === "size") {
+        const size = /^\s*([0-9a-fA-F]+)\s*(;.*)?$/.exec(text)?.[1];
+        if (size === undefined) state = "unframed";
+        else if ((remaining = Number.parseInt(size, 16)) === 0) state = "trailer";
+        else state = "data";
+      } else if (state === "data-end") state = text === "" ? "size" : "unframed";
+      else if (text === "") state = "done";
+    }
+    return i;
+  } };
+}
+
 /** Only GET/HEAD media use the Node response writer. Other traffic is streamed
  * to the original Bun server, upgrades included. Peer provenance is correlated
  * by private upstream connection port, never by caller-supplied trust headers.
@@ -188,8 +243,8 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
   // An upgrade's connection, by phase: `connecting` (private connection not
   // up), `pending` (upgrade request written, headers only; no final answer
   // yet), then `accepted` (a 101: a tunnel) or `refused` (any other final
-  // answer, relayed with `Connection: close`; Bun, asked to close after it,
-  // delimits it). Per event:
+  // answer, relayed with `Connection: close` up to the end its framing gives).
+  // Per event:
   //
   //   client bytes     connecting/pending: hold (past the limit: close both)
   //                    accepted: forward; refused: discard
@@ -199,6 +254,8 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
   //   private 1xx      relay as is, stay pending
   //   private 101      relay, write the held bytes -> accepted
   //   private final    relay with Connection: close, drop held -> refused
+  //   answer complete  refused: end the client side, destroy it once the
+  //                    answer has drained, and destroy the private side
   //   private close    accepted: destroy the client side; otherwise end it
   //                    and destroy it once the answer has drained
   //   client close     destroy the private side
@@ -209,6 +266,8 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
   // protocols are always refused. Clients may not send data before a 101
   // (RFC 6455 4.1, RFC 9113 3.2), so the hold is bounded and excess closes
   // the connection rather than pausing reads, which would hide a later EOF.
+  // The forwarded request still asks Bun to close after a refusal; the
+  // boundary does not depend on it.
   front.on("upgrade", (request, socket, head) => {
     try {
       // Browsers never send an upgrade with a body (a WebSocket handshake is
@@ -225,6 +284,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     // Resolved first: a Host that forms no URL throws before any private
     // connection exists, and the caller destroys the public socket.
     const context = incomingContext(request);
+    if (head.length > HELD_UPGRADE_INPUT_LIMIT) { socket.destroy(); return; }
     const upstream = connect({ host: innerHost, port: innerPort });
     try { relayPhases(request, socket, head, upstream, context); } catch (error) { upstream.destroy(); throw error; }
   }
@@ -238,21 +298,23 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     const holdEnd = (holding: boolean) => {
       if (holding !== endHeld) { endHeld = holding; options.metrics?.inc("media.upgrade_held_ends", holding ? 1 : -1); }
     };
+    const releaseHeld = () => { dropHeld(); holdEnd(false); };
     const forwardEnd = () => {
       if (!clientEnded || upstream.writableEnded) return;
-      const due = phase === "accepted" || phase === "refused" || (phase === "pending" && heldBytes === 0);
-      if (due) upstream.end();
-      holdEnd(!due);
+      const canForwardClientEof = phase === "accepted" || phase === "refused" || (phase === "pending" && heldBytes === 0);
+      if (canForwardClientEof) upstream.end();
+      holdEnd(!canForwardClientEof);
     };
     const hold = (chunk: Buffer) => {
+      if (heldBytes + chunk.length > HELD_UPGRADE_INPUT_LIMIT) { socket.destroy(); upstream.destroy(); return; }
       held.push(chunk); heldBytes += chunk.length; options.metrics?.inc("media.upgrade_held_bytes", chunk.length);
-      if (heldBytes > HELD_UPGRADE_INPUT_LIMIT) { socket.destroy(); upstream.destroy(); }
     };
-    upstream.on("error", () => socket.destroy()); socket.on("error", () => upstream.destroy());
-    socket.on("close", () => { upstream.destroy(); dropHeld(); holdEnd(false); });
     // An upgrade socket allows half-open, so ending it alone would leave a
     // client that keeps its side open holding the connection (and stop).
-    upstream.on("close", () => { dropHeld(); holdEnd(false); if (phase === "accepted") socket.destroy(); else socket.end(() => socket.destroy()); });
+    const endClient = () => socket.end(() => socket.destroy());
+    upstream.on("error", () => socket.destroy()); socket.on("error", () => upstream.destroy());
+    socket.on("close", () => { upstream.destroy(); releaseHeld(); });
+    upstream.on("close", () => { releaseHeld(); if (phase === "accepted") socket.destroy(); else endClient(); });
     if (head.length) hold(head);
     socket.on("data", hold);
     socket.once("end", () => { clientEnded = true; forwardEnd(); });
@@ -283,17 +345,33 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
           phase = "accepted"; socket.write(responseBuffer);
           for (const chunk of held) upstream.write(chunk);
           socket.pipe(upstream, { end: false });
-        } else {
-          phase = "refused";
-          socket.write(Buffer.concat([Buffer.from(`${lines.filter(line => !/^connection\s*:/i.test(line)).join("\r\n")}\r\nConnection: close\r\n\r\n`, "latin1"), responseBuffer.subarray(end + 4)]));
-          socket.resume(); // discard what the browser sends next
+          dropHeld(); forwardEnd();
+          upstream.pipe(socket);
+          return;
         }
+        phase = "refused";
+        socket.write(`${lines.filter(line => !/^connection\s*:/i.test(line)).join("\r\n")}\r\nConnection: close\r\n\r\n`, "latin1");
+        socket.resume(); // discard what the browser sends next
         dropHeld(); forwardEnd();
-        upstream.pipe(socket);
+        relayRefusedBody(bodyEnd(request.method, status, lines.slice(1)), responseBuffer.subarray(end + 4));
         return;
       }
     };
     upstream.on("data", onUpgradeResponseData);
+    // Relays a refused answer's body with backpressure. At the end its framing
+    // gives, the client side is ended and the private side destroyed, so
+    // neither waits for the application to close; without framing, the
+    // private side's close ends it.
+    const relayRefusedBody = (body: BodyEnd | undefined, first: Buffer) => {
+      const relay = (data: Buffer) => {
+        const taken = body ? body.feed(data) : data.length;
+        if (taken > 0 && !socket.write(data.subarray(0, taken))) { upstream.pause(); socket.once("drain", () => upstream.resume()); }
+        if (body?.done) { upstream.off("data", relay); endClient(); upstream.destroy(); }
+      };
+      upstream.on("data", relay);
+      relay(first);
+      if (!body?.done) upstream.resume();
+    };
   }
   const readiness = Promise.withResolvers<void>();
   // Callers that preserve Bun's synchronous start API can inspect port/url

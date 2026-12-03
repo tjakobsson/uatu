@@ -643,31 +643,34 @@ buffering clips or introducing another browser-facing origin/port.
 Other HTTP requests, early-flushed live streams, and WebSocket upgrades retain
 the private loopback Bun listener and its literal HTMLBundle assembly. An
 upgrade's connection moves through four phases, whose per-event rules are
-tabled beside its upgrade handler: connecting, pending (the request, headers only,
-is written), then accepted on a final 101 or refused on any other final
+tabled beside its upgrade handler: connecting, pending (the request, headers
+only, is written), then accepted on a final 101 or refused on any other final
 answer. Informational answers (Bun sends 100 Continue for an `Expect`) are
 relayed as they are. What the browser sends after its handshake is held until
 the final answer, forwarded in order after a 101 and discarded on refusal;
-clients may not send data before a 101, so more than 64 KiB closes the
-connection. The browser's EOF follows everything Bun receives: it is passed on
-once the request is written if nothing is held, after the held bytes on a 101,
-and at once after a refusal, so it still ends a refused answer that streams. A
-refused upgrade is relayed with `Connection: close`. The forwarded request
-asked Bun to close after answering, and when Bun closes the private
-connection, the public one closes completely once that answer has drained,
-even if the client keeps its side open. The boundary does not find the
-answer's end itself, so this relies on Bun closing, which it does after every
-answer probed. A refused connection is never reused, because a browser that
-reuses it (WebKit does) would otherwise send its next request into the
-refused upgrade's tunnel and get the upgrade's answer. This holds for
-every `Upgrade` protocol; Bun accepts only WebSocket, so the others are always
-refused. An upgrade request that declares a body (any `Transfer-Encoding`, or
-a `Content-Length` that is not zero, however spelled) gets a 400 from the
-boundary: browsers cannot send one (a WebSocket handshake is a bodyless GET,
-and `fetch` forbids the `Upgrade` header), and Bun's node:http hands that body
-over on a stream the relay does not carry. The `media.upgrade_held_bytes` and
-`media.upgrade_held_ends` gauges show what upgrades awaiting their answer
-hold. Public
+clients may not send data before a 101, so input that would take the hold past
+64 KiB, including bytes sent with the handshake, closes the connection. The
+browser's EOF follows everything Bun receives: it is passed on once the request
+is written if nothing is held, after the held bytes on a 101, and at once after
+a refusal, so it still ends a refused answer that streams. A refused upgrade is
+relayed with `Connection: close`, and the boundary finds the answer's end from
+its framing: none for HEAD, 204 and 304, a single Content-Length, the last
+chunk and trailers of a chunked body, or else Bun closing. It then ends the
+public connection, destroying it once the answer has drained, and destroys the
+private one, even if the client keeps its side open. The forwarded request
+still asks Bun to close, but some supported Bun versions ignore `Connection:
+Upgrade, close`. A refused connection is never reused, because a browser that
+reuses it (WebKit does) would otherwise send its next request into the refused
+upgrade's tunnel and get the upgrade's answer. This holds for every `Upgrade`
+protocol; Bun accepts only WebSocket, so the others are always refused. An
+upgrade request that declares a body (any `Transfer-Encoding`, more than one
+`Content-Length` even if all are zero, or a `Content-Length` that is not zero,
+however spelled) gets a 400 from the boundary: browsers cannot send one (a
+WebSocket handshake is a bodyless GET, and `fetch` forbids the `Upgrade`
+header), and Bun's node:http hands that body over on a stream the relay does
+not carry. An upgrade whose Host forms no URL is closed before any private
+connection opens. The `media.upgrade_held_bytes` and `media.upgrade_held_ends`
+gauges show what upgrades awaiting their answer hold. Public
 URL/TLS and peer context are restored using private connection correlation;
 untrusted forwarding headers grant no authority. The listener facade retains
 readiness, request-IP, upgrade, and graceful/forced shutdown semantics. Production,
