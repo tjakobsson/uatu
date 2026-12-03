@@ -610,7 +610,7 @@ tail -f /tmp/uatu-hub.log
   cookie to every port on that host (cookies never isolate by port), so
   forward only hubs you would hand your password to. A fronting proxy must
   still pass `Host` through unchanged (see Path C).
-- **Egress for subscription costs**: when OpenCode 2.x reports a zero cost,
+- **Egress for subscription costs**: when OpenCode 2.x reports a zero cost for an OpenAI model (as under a ChatGPT plan),
   a session fetches OpenCode's model catalog from `models.opencode.ai` (about
   11 MB, at most hourly) to price that usage at list prices. Blocked or
   offline, those costs read as "no price reported". OpenCode's own
