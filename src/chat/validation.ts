@@ -224,9 +224,16 @@ export function parseActivityStatus(value: unknown): ActivityStatus {
 
 export function parseChatAgentDescriptor(value: unknown): ChatAgentDescriptor {
   const record = expectRecord(value, "chat agent");
-  expectKeys(record, ["id", "name"], "chat agent");
+  expectKeys(record, ["id", "name", "login"], "chat agent");
   expectIdentity(record.id, "agent id");
   expectString(record.name, "agent name");
+  // Required: every descriptor comes from the server, which declares each
+  // agent's login, so a client never invents a fallback command.
+  const login = expectRecord(record.login, "agent login");
+  expectKeys(login, ["command", "hubManaged"], "agent login");
+  // Counted in code points, as the contract's `maxLength` is.
+  if ([...expectNonEmptyString(login.command, "agent login command")].length > 512) throw new Error("agent login command is too long");
+  if (typeof login.hubManaged !== "boolean") throw new Error("agent login hubManaged must be a boolean");
   return value as ChatAgentDescriptor;
 }
 
@@ -556,7 +563,7 @@ export function parseConversationItem(value: unknown): ConversationItem {
       expectContextWindow(record.window);
       break;
     case "background_task":
-      expectKeys(record, ["id", "type", "createdAt", "taskId", "description", "taskType", "toolUseId", "status", "progress", "summary", "subagentType", "prompt", "usage", "outputFile", "childConversationId", "foreground", "stateUncertain", "resultId", "toolUseIds", "workerSession", "terminalReportedAt", "activity", "control"], type);
+      expectKeys(record, ["id", "type", "createdAt", "taskId", "description", "taskType", "toolUseId", "status", "progress", "summary", "subagentType", "prompt", "usage", "outputFile", "childConversationId", "foreground", "stateUncertain", "outcomeWithheld", "resultId", "toolUseIds", "workerSession", "terminalReportedAt", "activity", "control"], type);
       if (record.activity !== undefined) {
         const activity = expectRecord(record.activity, "worker activity");
         expectKeys(activity, ["kind", "launchRef", "observedAt", "endedAt", "executionId", "executionAliases", "generation", "reason", "request"], "worker activity");
@@ -592,6 +599,7 @@ export function parseConversationItem(value: unknown): ConversationItem {
       expectOptionalTimestamp(record.terminalReportedAt, "terminalReportedAt");
       expectWorkerSession(record.workerSession);
       if (record.stateUncertain !== undefined && typeof record.stateUncertain !== "boolean") throw new Error("background task uncertainty must be a boolean");
+      if (record.outcomeWithheld !== undefined && typeof record.outcomeWithheld !== "boolean") throw new Error("background task withheld outcome must be a boolean");
       expectOptionalIdentity(record.resultId, "background result id");
       if (record.toolUseIds !== undefined) {
         expectStringArray(record.toolUseIds, "background launch ids", true);
@@ -912,8 +920,9 @@ function expectRecord(value: unknown, field: string): Record<string, unknown> {
 
 function expectKeys(record: Record<string, unknown>, allowed: string[], field: string): void {
   const allowedKeys = new Set(allowed);
+  // By presence, not truthiness: an empty-string key is unknown too.
   const unknown = Object.keys(record).find(key => !allowedKeys.has(key));
-  if (unknown) throw new Error(`unknown ${field} field: ${unknown}`);
+  if (unknown !== undefined) throw new Error(`unknown ${field} field: ${unknown}`);
 }
 
 function expectString(value: unknown, field: string): string {

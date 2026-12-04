@@ -1473,14 +1473,16 @@ Every answered question request SHALL contain exactly one answer array for each 
 Chat timelines and shell viewports SHALL preserve reading anchors and independent follow intent through streaming, navigation, layout, and command lifecycle changes. Latest controls SHALL resume stable following; manual upward scrolling SHALL immediately pause it without moving unrelated views.
 
 #### Scenario: Content streams, older history is prepended, activity expands, or a conversation opens
-- **WHEN** content streams, older history is prepended, activity expands, or a conversation opens
-- **THEN** The Chat timeline SHALL remain pinned to the latest content only while the user is at or near its end.
-- **AND** Once the user scrolls away, streaming, tool updates, image or code layout, and activity expansion MUST NOT steal the reading position; an accessible latest-content affordance SHALL indicate unseen updates and return to the end.
+- **WHEN** the reader scrolls, submits a message, receives streaming content, prepends older history, expands activity, opens or navigates between conversation and task views, or reloads the client
+- **THEN** The Chat timeline SHALL follow the latest content until the reader deliberately scrolls upward.
+- **AND** Following SHALL resume when deliberate downward reader movement returns within 48 CSS pixels of the bottom, including the boundary, or the reader activates the accessible latest-content affordance.
+- **AND** Once following is paused, streaming, message submission, tool updates, image or code layout, and activity expansion MUST NOT steal the reading position; the latest-content affordance SHALL indicate unseen updates and return to the end.
 - **AND** Prepending older history SHALL preserve the same visible content and offset.
-- **AND** Opening a conversation SHALL restore that client's last reading position when possible, otherwise it SHALL open at the latest turn.
+- **AND** During a client session, each conversation and task view SHALL retain its own reading anchor and follow state across navigation: paused views restore their reading position, following views catch up to latest, and first-time views open at latest.
+- **AND** Existing client-local restoration across reloads remains supported where possible.
 
 #### Scenario: The reader scrolls a shell viewport upward, returns to its bottom, or activates latest output
-- **WHEN** the reader scrolls a shell viewport upward, returns to its bottom, or activates latest output
+- **WHEN** a shell viewport first shows or receives output, the reader scrolls it upward, returns to its bottom, or activates latest output
 - **THEN** Each shell viewport SHALL have a follow state independent of the outer timeline and other shell items.
 - **AND** It SHALL initially follow the bottom.
 - **AND** Any upward reader scroll SHALL stop following, including a movement smaller than a near-bottom threshold.
@@ -1498,17 +1500,52 @@ Chat timelines and shell viewports SHALL preserve reading anchors and independen
 - **AND** Long shell output SHALL preserve long-chat responsiveness, text selection, copying, and find over available rendered output.
 
 #### Scenario: Parent or child timelines or shell viewports follow append-only streaming or latest-control movement
-- **WHEN** parent or child timelines or shell viewports follow append-only streaming or latest-control movement
-- **THEN** Following SHALL be stable in both parent and child outer timelines and in each shell output viewport, whether inline or popped out.
+- **WHEN** parent or child timelines or shell viewports follow incoming content or latest-control movement, initially present or restore a reading position, resize, change motion preference, or receive manual upward input
+- **THEN** Following SHALL be smooth and stable in both parent and child outer timelines and in each shell output viewport, whether inline or popped out.
+- **AND** Brief catch-up behind incoming content is permitted; repeated updates MUST NOT restart native smooth scrolling or introduce competing position writers.
 - **AND** While following during passive append-only updates, automatic movement MUST NOT alternate upward and downward when the scroll extent is not shrinking.
+- **AND** In controlled regression fixtures, following SHALL settle within 300ms after the final layout update.
+- **AND** The reduced-motion preference SHALL disable follow animation.
+- **AND** Initial presentation and reading-position restoration SHALL place content directly rather than animate from an unrelated position.
 - **AND** Activating the relevant latest-content or latest-output control during streaming SHALL settle at the current bottom and continue following without oscillation between smooth movement and snapping.
 - **AND** Any upward manual scroll SHALL interrupt automatic movement immediately and pause following, even during movement initiated by a latest control.
 - **AND** Resize effects and programmatic scroll echoes MUST NOT change the reader's follow intent.
 - **AND** A shrinking layout or content extent MAY cause a legitimate position clamp without being treated as follow jitter or resuming paused following.
 
+#### Scenario: Paused reading or activated controls encounter layout changes
+- **WHEN** following is paused and layout changes elsewhere, or the reader explicitly activates an expanding or collapsing control
+- **THEN** while following is paused, layout changes elsewhere SHALL preserve the unchanged visible reading anchor within a 2px tolerance in controlled regression fixtures, rather than merely preserving a raw scroll offset
+- **AND** explicitly activated expanding or collapsing controls SHALL remain stable and visible where the available viewport permits
+
+#### Scenario: Already loaded ordinary assistant text enters a reading viewport
+- **WHEN** already loaded ordinary assistant text enters a parent or child reading viewport, the reader scrolls, or subsequent unseen output arrives
+- **THEN** that text SHALL retain real layout geometry rather than skipped-body placeholder heights
+- **AND** this SHALL NOT require fetching additional history, materializing closed tool bodies, or changing independent shell scrolling
+- **AND** deferred activity SHALL retain its existing presentation policy
+- **AND** scrolling and subsequent unseen output SHALL preserve the same visible word and paused follow intent
+
+#### Scenario: Loaded text remains ready and anchored during history reading
+
+- **GIVEN** a long parent or child timeline whose ordinary assistant message bodies are already loaded
+- **WHEN** the reader scrolls upward and then pauses
+- **THEN** those message bodies are browser-layout-ready as they occupy the viewport
+- **AND** the same visible word retains its offset within 2px through settling and later unseen output
+- **AND** preparation does not countersteer toward later text or resume following
+- **AND** closed tools remain deferred and their shell viewports keep independent scrolling
+
 #### Scenario: Active reader follows streaming output
 - **WHEN** the user is at the end of the timeline as assistant content streams
 - **THEN** new content remains visible without repeated manual scrolling
+
+#### Scenario: Fresh loaded text keeps its initial bottom placement
+- **GIVEN** a parent or child view opens without a saved reading anchor
+- **WHEN** its loaded transcript is first rendered
+- **THEN** initial instant placement occurs after the rendering layout boundary and remains at the bottom through subsequent layout
+- **AND** a snapshot replacement before placement retains the owed instant placement using the replacement's current geometry rather than animating from an unrelated position
+- **AND** upward reader input before placement cancels that automatic movement and later output preserves the chosen reading position
+- **AND** hiding or leaving the view prevents stale placement callbacks
+- **AND** hiding retains the owed instant placement for the same view, which uses current geometry when shown again, while leaving the view or newer reader input clears it
+- **AND** saved reading-anchor restoration and ordinary updates retain their existing atomic correction behavior
 
 #### Scenario: Reading older content is not interrupted
 - **WHEN** the user scrolls above the end while content continues streaming
@@ -1519,9 +1556,30 @@ Chat timelines and shell viewports SHALL preserve reading anchors and independen
 - **WHEN** the user scrolls upward by less than the near-end distance while content continues streaming
 - **THEN** the timeline is no longer pinned and the next update does not return it to the end
 
-#### Scenario: Sending returns the reader to the end
+#### Scenario: Downward arrival within 48px resumes timeline following
+- **GIVEN** following is paused in a parent or child outer timeline
+- **WHEN** deliberate downward reader movement reaches a bottom gap of 48 CSS pixels or less
+- **THEN** following resumes, including arrival exactly at 48px
+- **AND** subsequent content follows without requiring actual-bottom arrival or a Latest activation
+- **AND** deliberate downward movement that leaves a gap greater than 48px keeps following paused
+- **AND** upward input inside the band still pauses immediately
+
+#### Scenario: Near-bottom restoration and layout do not impersonate arrival
+- **WHEN** a paused parent or child timeline is restored, corrected or clamped into the 48px band, or a scroll event reports no actual movement
+- **THEN** following remains paused until deliberate downward reader arrival or activation of Latest
+- **AND** repeated programmatic echoes do not change that intent
+
+#### Scenario: Fractional downward arrival can resume following
+- **GIVEN** a paused parent or child timeline near the resumption boundary
+- **WHEN** actual downward reader movement of less than one CSS pixel enters the 48px band
+- **THEN** following resumes without confusing the fractional arrival with a no-movement event or a correction echo
+- **AND** the restored tolerance does not cause idle rounding of native bottom settling
+
+#### Scenario: Sending preserves a paused reader's position
 - **WHEN** the user submits a message while scrolled above the end
-- **THEN** the timeline moves to the end so the sent message and the reply that follows are in view
+- **THEN** the same visible content remains anchored and following remains paused
+- **AND** the sent message and subsequent reply do not pull the reader to the end
+- **AND** deliberate downward arrival within 48px of the bottom or activating the latest-content affordance resumes following
 
 #### Scenario: Loading older history preserves the viewport
 - **WHEN** the user requests an older history page at the top of the loaded timeline
@@ -1530,6 +1588,79 @@ Chat timelines and shell viewports SHALL preserve reading anchors and independen
 #### Scenario: Expanding activity does not cause an unrelated jump
 - **WHEN** the user expands or collapses a tool entry away from the timeline end
 - **THEN** the chosen entry remains anchored in the viewport
+- **AND** while following is paused, the activated row stays anchored through already-queued passive corrections, transcript renders, scroll echoes and same-view snapshot refreshes
+- **AND** a disclosure opened or toggled by rendering rather than by reader activation does not take that priority
+
+#### Scenario: Keyboard and accessibility focus remain navigable
+- **WHEN** keyboard or accessibility navigation reveals a control outside the paused viewport
+- **THEN** the control remains visible
+- **AND** an ordinary timeline correction does not undo the requested navigation
+- **AND** a focused button alone is not treated as a temporary shell handoff
+- **AND** jumping to a pending request disclosure focuses its summary so keyboard navigation reaches the request's controls
+
+#### Scenario: Collapsed activity does not steal the reading anchor
+- **WHEN** a paused reader views a message after a collapsed activity group and the viewport width changes
+- **THEN** unchanged visible text retains its reading position
+- **AND** hidden activity descendants are excluded from reading anchors even if the browser reports placeholder layout boxes
+- **AND** the collapsed group's visible summary remains available as an anchor
+
+#### Scenario: Appending text during rewrap preserves an unchanged visible word
+- **WHEN** a paragraph appends text while viewport width changes and a paused reader's visible word remains unchanged
+- **THEN** the same visible word retains its offset within 2px in controlled regression fixtures
+- **AND** changed text elsewhere in that paragraph does not itself discard the reading position or resume following
+
+#### Scenario: History gestures avoid redundant anchor work
+- **WHEN** a paused reader scrolls through loaded conversation history
+- **THEN** each native scroll event performs at most one semantic reading-anchor measurement
+- **AND** continuous upward touch movement does not repeat the same pause-intent capture without new work
+- **AND** actual native movement, renewed gestures, direction changes and layout corrections still capture fresh intent where needed
+- **AND** upward input interrupts a new latest-content request immediately
+
+#### Scenario: History geometry avoids measuring every loaded row
+- **WHEN** browser hit testing can resolve the viewport's reading row
+- **THEN** semantic geometry measures the viewport row, retained row and explicitly activated row rather than all loaded history
+- **AND** offscreen retained and explicitly activated rows remain available for anchoring
+- **AND** unavailable or unusable hit testing falls back without discarding the reading anchor
+- **AND** ordinary controlled row-lookup fixtures use at most four item-rectangle reads and twelve point queries per semantic measurement, with correctness fallback assessed separately
+
+#### Scenario: Manual arrival settles at the native bottom
+- **WHEN** a manual flick reaches the newest message with elastic overscroll or subpixel settling
+- **THEN** idle follow frames do not clamp or round that native motion
+- **AND** elastic rebound alone does not pause following
+- **AND** deliberate upward input still pauses immediately
+- **AND** subsequent appended content follows normally
+
+#### Scenario: Newer input outranks pending snapshot placement
+- **GIVEN** a parent or child snapshot is installed but its first render has not occurred
+- **WHEN** the reader deliberately scrolls upward or activates Latest before that render
+- **THEN** the newer paused reading position or explicit following choice survives first render and later updates
+- **AND** the pending navigation restore or initial latest placement does not overwrite that intent
+
+#### Scenario: Navigation retains intent beneath temporary answer positioning
+- **GIVEN** a parent or child view temporarily positions a focused answer field
+- **WHEN** the reader leaves and later reopens that view
+- **THEN** the view restores its durable reading position and follow intent rather than persisting the temporary answer-field position
+- **AND** header Back and browser Back preserve the same intent
+
+#### Scenario: Departure before a loading transcript arrives preserves saved intent
+- **GIVEN** a view has a saved reading position and its reopened transcript is still loading
+- **WHEN** the surface changes layout and the reader leaves before the snapshot arrives
+- **THEN** the next reopening retains the saved reading position rather than replacing it with empty or outgoing geometry
+- **AND** a newer deliberate paused or following choice supersedes that saved intent
+
+#### Scenario: Loading child restoration survives visibility and layout changes
+- **GIVEN** a child transcript snapshot is still loading
+- **WHEN** Chat is hidden and reopened, or the empty child surface changes size, before that snapshot arrives
+- **THEN** the loading presentation does not consume the pending saved reading position or first-time latest placement
+- **AND** layout-only callbacks do not impersonate newer reader input
+- **AND** once content arrives, a paused child restores its saved visible anchor while a first-time child places directly at latest
+- **AND** the outer timeline retains its independent reading position
+
+#### Scenario: A question arrives while the reader follows or reads earlier content
+- **WHEN** a pending question arrives through the live conversation stream in a parent or child view
+- **THEN** an already-following reader continues to follow the newly rendered content
+- **AND** a paused reader retains the same visible reading anchor within 2px in controlled regression fixtures
+- **AND** paused following stays paused and its latest-content affordance remains available for unseen content
 
 #### Scenario: Shell output initially follows independently
 - **WHEN** a shell viewport first shows output and further output arrives
@@ -1552,6 +1683,11 @@ Chat timelines and shell viewports SHALL preserve reading anchors and independen
 - **THEN** the same rendered content remains at the same vertical offset and the horizontal offset is preserved wherever the content and layout permit
 - **AND** the chosen inline height is retained with its applied size clamped to the available layout
 - **AND** following remains paused even if clamping places the viewport at the bottom
+
+#### Scenario: Diagonal shell reading retains horizontal progress
+- **WHEN** downward and rightward native reader movement occurs together while shell output is following
+- **THEN** the next follow correction and subsequent output preserve the new horizontal offset within available bounds, including when a height change coincides with that movement
+- **AND** the shell and outer timeline retain their independent follow intent
 
 #### Scenario: Following survives resize and completion
 - **WHEN** a shell viewport is following and is resized, popped out, maximized, restored to floating size, returned inline, changes between desktop and touch presentation, or receives completion or failure
@@ -1584,6 +1720,37 @@ Chat timelines and shell viewports SHALL preserve reading anchors and independen
 - **THEN** they do not change whether the reader has chosen to follow
 - **AND** a legitimate position clamp after layout or content shrink is allowed
 - **AND** clamping a paused view to the bottom does not resume following
+
+#### Scenario: Automatic correction has one frame owner
+- **WHEN** streaming, resize and a control reveal request automatic vertical correction in the same frame
+- **THEN** each scrollport receives at most one automatic vertical position write in that animation frame in controlled regression fixtures
+- **AND** upward reader input can cancel queued and in-flight movement
+
+### Requirement: Chat Find pauses timeline catch-up when revealing a match
+
+Chat Find range reveals on coordinated parent and child timelines SHALL route through the timeline's `CoordinatedScrollOwner` so active or pending smooth catch-up stops and following pauses at the revealed match. Already-visible matches revealed while settled at the bottom with no catch-up SHALL preserve following.
+
+#### Scenario: Find Next reveals a match below the viewport during smooth catch-up
+- **GIVEN** a parent or child chat timeline is smoothly catching up to newer output while focus stays in the Find bar
+- **WHEN** Find or Find Next reveals a match below the viewport
+- **THEN** active catch-up stops immediately and following pauses with the match inside the viewport
+- **AND** subsequent streamed output preserves the revealed match position instead of scrolling it out of view
+
+#### Scenario: Find reveals an already-visible match during active catch-up
+- **GIVEN** a coordinated chat timeline has an in-flight or pending smooth catch-up animation
+- **WHEN** Find reveals a match that is currently inside the viewport
+- **THEN** active catch-up stops and following pauses at the current position so the animation does not scroll the match away
+
+#### Scenario: Find reveal landing inside the near-bottom band does not re-pin on scroll echo
+- **GIVEN** a coordinated chat timeline reveals a Find match whose landed position falls within 48 CSS pixels of the bottom
+- **WHEN** the browser delivers the asynchronous scroll event for that reveal
+- **THEN** following remains paused at the revealed match
+- **AND** a subsequent deliberate manual downward scroll to the bottom resumes following
+
+#### Scenario: Find reveals an already-visible match while settled at the bottom
+- **GIVEN** a coordinated chat timeline is following and settled at the bottom with no active or pending catch-up
+- **WHEN** Find highlights a match that is already inside the viewport
+- **THEN** following remains active without scrolling
 
 ### Requirement: Desktop presents Preview and Chat as a persistent split
 
@@ -2310,7 +2477,7 @@ Completed assistant code blocks SHALL offer safe, accessible, code-only copying 
 
 #### Scenario: A completed assistant message contains a fenced code block
 - **WHEN** a completed assistant message contains a fenced code block
-- **THEN** Each fenced code block inside completed assistant content SHALL offer an accessible copy action that writes only the code content with its source line breaks, excluding syntax markup, fence delimiters, and controls.
+- **THEN** Each fenced code block inside completed assistant content SHALL offer an accessible copy action that writes only the code content with its source line breaks, excluding syntax markup, fence delimiters, controls, and the parser-synthesized trailing newline.
 - **AND** Completed assistant messages MUST NOT present a whole-answer copy action.
 
 #### Scenario: A keyboard or coarse-pointer reader copies code and clipboard access succeeds or fails
@@ -2325,9 +2492,10 @@ Completed assistant code blocks SHALL offer safe, accessible, code-only copying 
 - **AND** each completed fenced code block retains its own scoped copy action
 
 #### Scenario: Copy one fenced code block
-- **WHEN** the user activates copy for a fenced code block in completed assistant content
-- **THEN** the clipboard receives only that block's code with its source line breaks
+- **WHEN** the user activates copy for a fenced code block in completed assistant content or uncaptured Markdown surfaces such as side-reader answers, request plans, or subagent results
+- **THEN** the clipboard receives only that block's code with its internal line breaks preserved and the single parser-synthesized trailing newline omitted
 - **AND** syntax markup, fences, and control labels are excluded
+- **AND** captured inline SVG visual source copies remain byte-exact
 
 #### Scenario: Streaming answer is not presented as complete
 - **WHEN** an assistant message is still streaming
@@ -3522,7 +3690,7 @@ OpenCode 2.x SHALL declare steering and support fixed steer/queue actions, safe 
 - **AND** Any paused-steer batch Send action SHALL retain a 44px target, and the count-only replacement warning SHALL remain readable while typing or editing a pending entry.
 - **AND** Entry details and the routine model-at-delivery note MAY be hidden in this compact state; the replacement warning SHALL NOT be hidden.
 - **AND** Dock growth SHALL reserve its final bounded layout height before a visual reveal, respect reduced motion, and preserve a remote-update reading anchor and deliberate bottom pinning.
-- **AND** Sending a prompt SHALL retain the existing explicit jump-to-latest behavior.
+- **AND** Sending a prompt SHALL preserve the current reading position and follow intent: paused readers remain paused, while readers already following continue to follow latest content.
 
 #### Scenario: The workspace attaches to a conversation or reconnects to the owning agent
 - **WHEN** the workspace attaches to a conversation or reconnects to the owning agent
@@ -5068,11 +5236,11 @@ These desktop target exceptions supersede the comfortable 44px target rules abov
 - **AND** idle or non-choice drafts SHALL show ordinary send/newline guidance without changing pointer hold timing
 
 ### Requirement: Desktop expanded work retains a useful conversation band
-Compact desktop expanded cards SHALL prefer 35% of measured remaining layout height for conversation, bounded to 200–280px, rather than the comfortable 20%/32–96px reserve above. Whole measured headers/actions MAY reduce this reserve to the existing lesser-of-16px-or-10% emergency floor. Independent panel scrolling, headers, selected-pane short-window priority and reachable composer/Stop SHALL remain intact. Comfortable/touch expanded allocation SHALL remain unchanged.
+Compact desktop expanded cards SHALL prefer 50% of measured remaining layout height for conversation, bounded to 200–420px, rather than the comfortable 20%/32–96px reserve above. Whole measured headers/actions MAY reduce this reserve to the existing lesser-of-16px-or-10% emergency floor. Independent panel scrolling, headers, selected-pane short-window priority and reachable composer/Stop SHALL remain intact. Comfortable/touch expanded allocation SHALL remain unchanged.
 
 #### Scenario: Expanded desktop work shares remaining space with conversation
 - **WHEN** two long work panels expand with 720px remaining after fixed chrome and fitting action minima
-- **THEN** conversation retains 252px and the cards share 468px through separate scrollports
+- **THEN** conversation retains 360px and the cards share 360px through separate scrollports
 - **AND** short windows yield conversation space to measured whole headers/actions rather than clipping Stop
 
 ### Requirement: Side answers minimise without losing their answer
@@ -5251,3 +5419,51 @@ Pending native tool questions SHALL remain explicit forms, not automatically ans
 - **WHEN** a native foreground question awaits an answer while detached children run or settle
 - **THEN** the question remains available for an explicit answer and is neither answered nor cancelled automatically
 - **AND** no Continue UI is offered; detached children can continue independently and existing child-question mirroring remains intact
+
+### Requirement: Complete native worker history repairs recoverable unresolved state
+
+Fresh complete owned OpenCode V2 agent history and current execution evidence SHALL recover Working for a uniquely attributable active occurrence after an event-stream reconnect. Finished occurrences SHALL NOT compete with the current run; ambiguous running occurrences SHALL compete. Recovery SHALL preserve native notification ordering, revoked Stop authorization, post-gap observation verification and shell identity restrictions.
+
+#### Scenario: Every recovery preserves ordering and authorization
+- **WHEN** native worker recovery is evaluated
+- **THEN** an older dated pending notification SHALL NOT invalidate a launch that begins after that notification
+- **AND** recovered activity SHALL NOT restore revoked Stop authorization
+- **AND** inventory-only last-seen observations SHALL NOT survive an observation gap without fresh verification
+- **AND** shell recovery SHALL retain its existing native identity restrictions
+
+#### Scenario: Same active execution after reconnect
+- **WHEN** fresh complete owned history and active inventory uniquely identify the same agent execution after reconnect
+- **THEN** its row becomes Working without duplicating the worker or restoring revoked Stop authority
+
+#### Scenario: Resumed child with an older finished occurrence
+- **WHEN** a child resumes after a completed occurrence and its older dated notification remains pending
+- **THEN** the new unambiguous execution can remain Working beside the finished occurrence
+- **AND** tied, straddling or clock-incomplete competing executions remain conservative
+
+#### Scenario: Inventory observation becomes unavailable after disconnect
+- **WHEN** the stream closes and fresh evidence cannot verify current activity
+- **THEN** a cached inventory-only last-seen timestamp is not presented as continuing evidence
+
+### Requirement: Explicit child outcomes settle only their uniquely attributed occurrence
+
+Complete owned child history with an explicit native idle outcome SHALL recover Completed for `succeeded`, Failed for `failed`, and Stopped for `interrupted` only when exactly one unambiguous agent occurrence belongs to that execution interval. Recovery SHALL fabricate neither a parent result ID nor summary nor report timestamp, and SHALL NOT override an explicit parent report.
+
+#### Scenario: Every outcome attribution enforces execution boundaries
+- **WHEN** a child outcome is evaluated for attribution
+- **THEN** its complete admission window MUST lie strictly after the preceding idle boundary, if any, and before the first enclosing idle boundary
+- **AND** potentially overlapping occurrences, including already-terminal occurrences and unknown admission windows, MUST block attribution
+- **AND** a later invocation positively separated by its native start and an intervening boundary SHALL NOT block an earlier proven outcome merely because its acceptance clock is missing
+- **AND** bare idle, unknown outcomes and aggregate session activity SHALL NOT prove a task result
+
+#### Scenario: Parent notification is missing
+- **WHEN** complete owned child history uniquely attributes an explicit succeeded, failed or interrupted outcome to a launcher with no parent notification
+- **THEN** reload and reconnect recover its corresponding terminal status without an extra unresolved row or invented report content
+
+#### Scenario: Attribution is ambiguous
+- **WHEN** clocks are missing, tied, malformed or straddling, ownership is unverified, or another occurrence could share the interval
+- **THEN** the outcome does not settle that occurrence
+
+#### Scenario: Child has separate executions
+- **WHEN** native admission windows and idle boundaries uniquely separate multiple executions of one child
+- **THEN** each explicit outcome settles only its matching occurrence
+- **AND** a later clock-incomplete invocation with a proven later native start remains unresolved without blocking the earlier outcome
