@@ -562,6 +562,23 @@ restarts it. Don't set a negative `OOMScoreAdjust` to protect the hub: the
 value is inherited by child processes, so it would shield the session
 workloads too and push the OOM killer onto other host processes.
 
+Upgrading `uatu` doesn't change a unit file you've already installed. If
+yours doesn't set `OOMPolicy`, add it with a drop-in:
+
+```sh
+sudo systemctl edit uatu-hub
+```
+
+In the editor, add:
+
+```ini
+[Service]
+OOMPolicy=continue
+```
+
+Then check that it applies: `systemctl show -p OOMPolicy uatu-hub` should
+print `OOMPolicy=continue`.
+
 When the hub stops, its journal line names the signal it received, for
 example `uatu hub: shutting down (SIGTERM)`. The line can't tell you why the
 signal was sent: under the default `stop` policy, systemd sends the same
