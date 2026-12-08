@@ -1154,9 +1154,14 @@ async function caretVisibility(page: Page) {
     const mirror = document.createElement("div");
     for (const property of ["boxSizing", "width", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "borderTopWidth", "borderRightWidth", "borderBottomWidth", "borderLeftWidth", "fontFamily", "fontSize", "fontWeight", "letterSpacing", "lineHeight", "wordSpacing"] as const) mirror.style[property] = css[property];
     Object.assign(mirror.style, { position: "absolute", visibility: "hidden", top: "0", left: "-9999px", whiteSpace: "pre-wrap", overflowWrap: "break-word" });
-    // The active end of the selection: its start when made backwards.
-    mirror.textContent = input.value.slice(0, input.selectionDirection === "backward" ? input.selectionStart : input.selectionEnd);
-    const marker = document.createElement("span"); marker.textContent = "\u200b"; mirror.append(marker);
+    // The active end of the selection: its start when made backwards. The
+    // text after it is mirrored too, so a word wrapping at the caret lands
+    // on the line the browser draws it on.
+    const offset = input.selectionDirection === "backward" ? input.selectionStart : input.selectionEnd;
+    // A word joiner, not a zero-width space: the marker must not itself be a
+    // line-break opportunity inside the word.
+    const marker = document.createElement("span"); marker.textContent = "\u2060";
+    mirror.append(document.createTextNode(input.value.slice(0, offset)), marker, document.createTextNode(input.value.slice(offset)));
     document.body.append(mirror);
     const line = parseFloat(css.lineHeight);
     const top = marker.offsetTop; // includes the top padding, as the textarea's scroll does
@@ -1346,6 +1351,49 @@ for (const engine of ["chromium", "webkit"] as const) test.describe(`touch compo
     await expect(page.getByRole("button", { name: "2 images", exact: true })).toBeVisible();
     await input.focus();
     await expect.poll(async () => { const caret = await caretVisibility(page); return caret.caretTop >= caret.boxTop - 0.5 && caret.caretBottom <= caret.boxBottom + 0.5; }).toBe(true);
+  });
+
+  test("a caret inside a word that wraps to the next line is revealed on that line", async ({ page, request }) => {
+    await bootComposer(page, request);
+    const input = page.locator("#chat-input");
+    // Eleven short lines, then a short word and a long one that cannot fit
+    // after it, so the long word wraps whole onto the next line.
+    const lines = Array.from({ length: 11 }, (_, index) => `Line ${index + 1}`);
+    const last = `aaaaaaaaaaaaaaaa ${"b".repeat(30)}`;
+    await input.fill([...lines, last].join("\n"));
+    await input.focus();
+    // The caret three letters into the long word.
+    await input.evaluate((element: HTMLTextAreaElement, at) => element.setSelectionRange(at, at), [...lines, ""].join("\n").length + 17 + 3);
+    await visualHeight(page, 380);
+    await expect(page.locator("html")).toHaveAttribute("data-chat-keyboard", "");
+    await expect.poll(async () => { const caret = await caretVisibility(page); return caret.max > 0 && caret.caretTop >= caret.boxTop - 0.5 && caret.caretBottom <= caret.boxBottom + 0.5; }).toBe(true);
+  });
+
+  test("under the one-line fallback a refit does not scroll away from a caret inside a wrapped word", async ({ page, request }) => {
+    await bootComposer(page, request);
+    await page.setViewportSize({ width: 844, height: 390 });
+    await visualHeight(page, 390);
+    const input = page.locator("#chat-input");
+    const before = ["First line", "Second line", "Third line"].join("\n");
+    const last = `aaaaaaaaaaaaaaaa ${"b".repeat(30)}`;
+    await input.fill(`${before}\n${last}`);
+    await input.focus();
+    // A keyboard band so short that only one line of input fits.
+    await visualHeight(page, 70);
+    await expect(page.locator("#chat-surface")).toHaveAttribute("data-chat-input-one-line", "");
+    // The caret three letters into the long word, which wraps whole onto the
+    // next line; scroll so that line is the one showing.
+    await input.evaluate((element: HTMLTextAreaElement, at) => element.setSelectionRange(at, at), before.length + 1 + 17 + 3);
+    const shown = await caretVisibility(page);
+    await input.evaluate((element: HTMLTextAreaElement, delta) => { element.scrollTop += delta; }, shown.caretTop - shown.boxTop - 6);
+    await expect.poll(async () => { const caret = await caretVisibility(page); return caret.caretTop >= caret.boxTop - 0.5 && caret.caretBottom <= caret.boxBottom + 0.5; }).toBe(true);
+    // A width-only refit: the image count joins the row and narrows the input.
+    await stageImages(page, 1);
+    await expect(input).toBeFocused();
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    const after = await caretVisibility(page);
+    expect(after.caretTop, JSON.stringify(after)).toBeGreaterThanOrEqual(after.boxTop - 0.5);
+    expect(after.caretBottom, JSON.stringify(after)).toBeLessThanOrEqual(after.boxBottom + 0.5);
   });
 
   test("a backward selection keeps its active caret visible when the input shrinks", async ({ page, request }) => {

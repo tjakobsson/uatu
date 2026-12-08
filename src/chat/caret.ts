@@ -28,10 +28,14 @@ export function caretLine(input: HTMLTextAreaElement): { caretTop: number; caret
   const mirror = document.createElement("div");
   for (const property of MIRRORED) mirror.style[property] = css[property];
   Object.assign(mirror.style, { position: "absolute", visibility: "hidden", top: "0", left: "-9999px", whiteSpace: "pre-wrap", overflowWrap: "break-word", wordBreak: css.wordBreak, height: "auto", overflow: "hidden" });
-  mirror.textContent = input.value.slice(0, activeCaretOffset(input));
+  // The whole text with a marker at the caret: a word wrapping at the caret
+  // keeps the text that follows it, so it lands on the line the browser draws
+  // it on. The marker is a word joiner (U+2060), not a zero-width space,
+  // which would itself be a break opportunity inside the word.
+  const offset = activeCaretOffset(input);
   const marker = document.createElement("span");
-  marker.textContent = "​";
-  mirror.append(marker);
+  marker.textContent = "\u2060";
+  mirror.append(document.createTextNode(input.value.slice(0, offset)), marker, document.createTextNode(input.value.slice(offset)));
   document.body.append(mirror);
   const line = parseFloat(css.lineHeight) || marker.offsetHeight;
   const caretTop = marker.offsetTop - (parseFloat(css.paddingTop) || 0);
