@@ -23,11 +23,18 @@ test("unsaved personal preference survives refresh and competing saves until exp
   expect(initial).toMatchObject({ version: 1, autoBackgroundOnSteer: true });
   await toggleA.uncheck();
   await expect(status).toHaveText("Unsaved changes — Save to apply.");
-  const refreshed = a.waitForResponse(response => response.url().endsWith("/api/hub/settings/chat-preferences") && response.request().method() === "GET");
+  // Two refreshes, each with an effect to wait for: one that fails (the
+  // page says it cannot confirm the setting), then one that succeeds and
+  // must bring the draft back as it was, not the saved value.
+  await a.route(url => url.pathname === "/api/hub/settings/chat-preferences", route => route.fulfill({ status: 503 }), { times: 1 });
   await a.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await refreshed;
-  await expect(toggleA).not.toBeChecked();
+  await expect(status).toHaveText("Personal chat preferences are unavailable.");
+  await expect(toggleA).toBeDisabled();
+  await a.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect(status).toHaveText("Unsaved changes — Save to apply.");
+  await expect(toggleA).toBeEnabled();
+  await expect(a.locator("#personal-chat-preferences-error")).toBeHidden();
+  await expect(toggleA).not.toBeChecked();
   expect(await persisted()).toEqual(initial);
   await captureScreenshot(a, info, "personal-chat-unsaved-desktop");
   await saveA.click();
