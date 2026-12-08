@@ -33,7 +33,7 @@ Media GET/HEAD SHALL use revision-bound routes under the workspace base path, en
 
 #### Scenario: A failing application connection still lets the client drain
 - **WHEN** the application connection fails, for example with a reset, while bytes are queued for the client, whether or not its close has followed yet
-- **THEN** the boundary ends the client connection the same way as when the application closes it: what is already queued reaches the client before its connection ends
+- **THEN** the boundary ends the client connection the same way as when the application closes it: what is already queued reaches the client before its connection ends, and whatever client input was held for an answer is released
 - **AND** from then on, client input is read and discarded instead of held, so it cannot trigger the hold limit and cut what is queued, including informational answers sent before any final answer
 
 #### Scenario: The boundary finds the end of a refused answer

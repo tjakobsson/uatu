@@ -12,11 +12,16 @@ import { createAnswerHeadScanner, createBodyFramingTracker, statusOf, withoutCon
  */
 /** The upgrade relay's gauges and counter in the metrics registry. */
 export const UPGRADE_METRICS = {
-  /** Client bytes held for upgrades awaiting their final answer. */
+  /** Client bytes held for upgrades awaiting their final answer; released at
+   * the answer or as soon as retiring starts. */
   heldBytes: "media.upgrade_held_bytes",
-  /** Client EOFs held until the final answer. */
+  /** Client EOFs held until the final answer; released the same way. */
   heldEnds: "media.upgrade_held_ends",
-  /** Upgrades whose private side is paused for a slow client. */
+  /** Upgrades whose private side the boundary itself has paused until a write
+   * toward the client is accepted: an informational or refused answer until
+   * the client drains, and the 101 handoff until it is flushed (every 101
+   * passes through this, however fast the client). Established tunnels use
+   * pipe backpressure and are not counted. */
   backpressure: "media.upgrade_backpressure_active",
   /** Bytes of unfinished answer header blocks. */
   answerHeadBytes: "media.upgrade_answer_head_bytes",
@@ -366,9 +371,12 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     // client input and unpipes both ways.
     // Once retiring, nothing more is relayed either way: the client's input
     // is discarded and the private side is no longer read.
+    // What was held for a final answer is released too: it will not be
+    // forwarded anymore.
     const clientRetirement = createUpgradeClientRetirement(socket, () => {
       socket.off("data", hold); socket.unpipe(upstream); upstream.unpipe(socket);
       drainMayResumeUpstream = false; upstream.pause();
+      dropHeld(); holdEnd(false);
     });
     // A private error retires the client side through the draining path at
     // once, rather than discarding queued bytes, and without waiting for the

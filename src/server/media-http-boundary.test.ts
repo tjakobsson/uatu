@@ -9,7 +9,7 @@ import type { Server } from "bun";
 import { startMediaHttpBoundary, type MediaHttpBoundary } from "./media-http-boundary";
 import { bodyAfterHead, expectRefusedConnectionNotReused, maskedTextFrame, openRawHttpConnection, websocketUpgradeRequest } from "../../tests/raw-http-connection";
 import { MetricsRegistry } from "../debug/metrics";
-import { capturePrivateConnections, PeakMetrics, startPrivateListenerBoundary, upgradeGauges, type PrivateAnswer } from "../../tests/private-listener-boundary";
+import { ACCEPTED_101, capturePrivateConnections, PeakMetrics, startPrivateListenerBoundary, upgradeGauges, type PrivateAnswer } from "../../tests/private-listener-boundary";
 
 const disposals: (() => unknown | Promise<unknown>)[] = [];
 /** Every message a fixture's WebSocket handler received. */
@@ -344,12 +344,12 @@ test("bytes written while a refused upgrade's answer is pending never reach the 
   await until(() => app.wire.requested);
   const followUp = afterHandshakeRequest(app.host);
   connection.socket.write(followUp);
-  await until(() => app.held() === followUp.length); // the boundary has read it
+  await until(() => app.heldBytes() === followUp.length); // the boundary has read it
   app.wire.answer();
   await until(() => connection.closed() && app.wire.closed);
   expect(connection.contentLengthResponse()?.body).toBe("refused");
   expect(app.afterRequest()).toBe("");
-  expect(app.held()).toBe(0);
+  expect(app.heldBytes()).toBe(0);
 });
 
 test("an upgrade request with a body is refused before it reaches the application", async () => {
@@ -401,13 +401,13 @@ test("held input up to the limit is kept, and one byte more closes the connectio
   kept.socket.write(websocketUpgradeRequest("/stream", app.host));
   await until(() => app.seen.streamRequested);
   kept.socket.write(Buffer.alloc(64 * 1024));
-  await until(() => app.held() === 64 * 1024);
+  await until(() => app.heldBytes() === 64 * 1024);
   expect(kept.closed()).toBe(false); expect(app.seen.streamAborted).toBe(false);
   kept.socket.write(Buffer.alloc(1));
   await until(() => kept.closed() && app.seen.streamAborted);
   expect(kept.received()).toBe("");
-  expect(app.held()).toBe(0);
-  expect(app.peakHeld()).toBe(64 * 1024);
+  expect(app.heldBytes()).toBe(0);
+  expect(app.peakHeldBytes()).toBe(64 * 1024);
 });
 
 test("bytes past the limit sent with the handshake close the connection without holding them", async () => {
@@ -416,7 +416,7 @@ test("bytes past the limit sent with the handshake close the connection without 
   connection.socket.write(Buffer.concat([Buffer.from(websocketUpgradeRequest("/stream", app.host)), Buffer.alloc(64 * 1024 + 1)]));
   await until(() => connection.closed());
   expect(connection.received()).toBe("");
-  expect(app.peakHeld()).toBeLessThanOrEqual(64 * 1024);
+  expect(app.peakHeldBytes()).toBeLessThanOrEqual(64 * 1024);
 });
 
 test("held input past the limit closes the connection, so its EOF cannot wait behind unread bytes", async () => {
@@ -703,6 +703,11 @@ test("a client that keeps sending gets the whole refusal, the boundary lingering
 
 // Retiring the client side: open -> draining -> lingering -> destroyed.
 
+/** Keeps writing as a client would until the boundary's side is gone and a
+ * write is reset: while the connection lingers, writes are discarded. */
+const waitForResetWhileWriting = (connection: ReturnType<typeof openRawHttpConnection>) =>
+  until(() => { if (!connection.socket.destroyed) connection.socket.write("x"); return connection.closed(); });
+
 const smallRefusal = "HTTP/1.1 404 Not Found\r\nContent-Length: 7\r\n\r\nrefused";
 
 test("lingering: a longer injected linger is clamped to the default 2 seconds", async () => {
@@ -712,7 +717,7 @@ test("lingering: a longer injected linger is clamped to the default 2 seconds", 
   connection.socket.write(websocketUpgradeRequest("/refused", app.host));
   await until(() => connection.ended());
   const ended = Date.now();
-  await until(() => { if (!connection.socket.destroyed) connection.socket.write("x"); return connection.closed(); });
+  await waitForResetWhileWriting(connection);
   expect(Date.now() - ended).toBeLessThan(3000);
 });
 
@@ -735,7 +740,7 @@ test("lingering: the linger timer destroys a connection whose client never ends 
   await until(() => connection.ended());
   const ended = Date.now();
   // Writes are discarded while it lingers, and reset once it is destroyed.
-  await until(() => { if (!connection.socket.destroyed) connection.socket.write("x"); return connection.closed(); });
+  await waitForResetWhileWriting(connection);
   expect(Date.now() - ended).toBeGreaterThanOrEqual(250);
   expect(Date.now() - ended).toBeLessThan(1500);
 });
@@ -770,7 +775,7 @@ test("draining: a connection still draining when stop starts is destroyed once f
 });
 
 test("accepted: an application that closes its tunnel retires a client that keeps its side open", async () => {
-  const app = await privateListenerBoundary(socket => socket.end("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\nlast words"));
+  const app = await privateListenerBoundary(socket => socket.end(`${ACCEPTED_101}last words`));
   app.wire.answer();
   const connection = openConnectionWithTeardown(app, { allowHalfOpen: true });
   connection.socket.write(websocketUpgradeRequest("/socket", app.host));
@@ -809,13 +814,17 @@ test("pending: a private error starts retirement at once, before its close, so l
   const { app, connection } = await informationalFloodToPausedClient({ connectPrivate: privateConnections.connectPrivate });
   // Some input is already held, so about 64 KiB more would pass the limit.
   connection.socket.write(Buffer.alloc(4 * 1024));
-  await until(() => app.held() === 4 * 1024);
+  await until(() => app.heldBytes() === 4 * 1024);
   // Drive the boundary's private socket: an error now, its close later.
   privateConnections.opened[0]!.emit("error", new Error("injected private error"));
+  // Retiring has started, and what was held for an answer is released.
   expect(app.retiring()).toBe(1);
+  expect(app.heldBytes()).toBe(0);
   connection.socket.write(Buffer.alloc(128 * 1024));
   connection.socket.resume();
-  await until(() => connection.received().length === app.answerBytes() && app.held() === 4 * 1024);
+  await until(() => connection.received().length === app.answerBytes());
+  expect(app.peakHeldBytes()).toBe(4 * 1024);
+  expect(app.heldBytes()).toBe(0);
   expect(connection.closed()).toBe(false);
   privateConnections.opened[0]!.destroy();
   await until(() => connection.ended());
@@ -859,20 +868,21 @@ test("an answer whose head never ends with CRLF CRLF is relayed as it came when 
 
 test("the application's end of a tunnel reaches the client while writes toward the application are blocked", async () => {
   let privateSide!: NetSocket;
+  const privateConnections = capturePrivateConnections();
   const app = await privateListenerBoundary(socket => {
     privateSide = socket;
-    socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n");
+    socket.write(ACCEPTED_101);
     socket.pause(); // the application stops reading
-  });
+  }, { connectPrivate: privateConnections.connectPrivate });
   app.wire.answer();
   const connection = openConnectionWithTeardown(app, { allowHalfOpen: true });
   connection.socket.write(websocketUpgradeRequest("/socket", app.host));
   await until(() => connection.received().startsWith("HTTP/1.1 101"));
-  // Fill every buffer toward the application, which reads nothing.
-  let blocked = false;
-  const filler = Buffer.alloc(1024 * 1024);
-  for (let i = 0; i < 64 && !blocked; i++) blocked = !connection.socket.write(filler);
-  expect(blocked).toBe(true);
+  // Keep writing toward the application, which reads nothing, until the
+  // boundary's own write to it is backpressured.
+  const boundarySide = privateConnections.opened[0]!;
+  const filler = Buffer.alloc(256 * 1024);
+  await until(() => { if (!boundarySide.writableNeedDrain) connection.socket.write(filler); return boundarySide.writableNeedDrain; });
   privateSide.end("last words");
   await until(() => connection.ended());
   expect(bodyAfterHead(connection.received())).toBe("last words");
@@ -885,7 +895,7 @@ test("tunnel bytes sent with the 101 stay unread until the 101 handoff has been 
   const tunnelStarts: { paused: boolean; waiting: number }[] = [];
   const privateConnections = capturePrivateConnections(socket => tunnelStarts.push({ paused: socket.isPaused(), waiting: app.backpressure() }));
   const app = await privateListenerBoundary(socket => {
-    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n${tunnel}`);
+    socket.write(`${ACCEPTED_101}${tunnel}`);
   }, { connectPrivate: privateConnections.connectPrivate });
   app.wire.answer();
   const connection = openConnectionWithTeardown(app);
@@ -901,7 +911,7 @@ test("tunnel bytes sent with the 101 stay unread until the 101 handoff has been 
 test("a 101 and a tunnel the application sends and closes at once reach a slow client whole", async () => {
   const tunnel = "t".repeat(8 * 1024 * 1024);
   const app = await privateListenerBoundary(socket => {
-    socket.end(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n${tunnel}`);
+    socket.end(`${ACCEPTED_101}${tunnel}`);
   });
   app.wire.answer();
   const connection = openConnectionWithTeardown(app, { allowHalfOpen: true });
@@ -939,9 +949,9 @@ test("bytes and an EOF held while a 101 is pending reach the tunnel in order, th
   connection.socket.write(websocketUpgradeRequest("/socket", app.host));
   await until(() => app.wire.requested);
   connection.socket.write("first ");
-  await until(() => app.held() === "first ".length);
+  await until(() => app.heldBytes() === "first ".length);
   connection.socket.end("second");
-  await until(() => app.held() === "first second".length && app.heldEnds() === 1);
+  await until(() => app.heldBytes() === "first second".length && app.heldEnds() === 1);
   expect(app.wire.ended).toBe(false);
   app.wire.answer();
   await until(() => app.wire.ended && connection.received().startsWith("HTTP/1.1 101"));
@@ -1030,7 +1040,7 @@ test("a client's EOF behind held bytes reaches the application when the upgrade 
   await until(() => app.seen.streamRequested);
   const followUp = afterHandshakeRequest(app.host);
   stream.connection.socket.end(followUp);
-  await until(() => app.held() === followUp.length && app.heldEnds() === 1);
+  await until(() => app.heldBytes() === followUp.length && app.heldEnds() === 1);
   expect(app.seen.streamAborted).toBe(false);
   app.releaseStreamResponse();
   await stream.waitForCancellationAndClose();

@@ -22,9 +22,9 @@ export class PeakMetrics extends MetricsRegistry {
  * upgrades paused for a slow client. */
 export function upgradeGauges(metrics: PeakMetrics) {
   return {
-    held: () => metrics.get(UPGRADE_METRICS.heldBytes),
+    heldBytes: () => metrics.get(UPGRADE_METRICS.heldBytes),
     heldEnds: () => metrics.get(UPGRADE_METRICS.heldEnds),
-    peakHeld: () => metrics.peaks.get(UPGRADE_METRICS.heldBytes) ?? 0,
+    peakHeldBytes: () => metrics.peaks.get(UPGRADE_METRICS.heldBytes) ?? 0,
     backpressure: () => metrics.get(UPGRADE_METRICS.backpressure),
     peakBackpressure: () => metrics.peaks.get(UPGRADE_METRICS.backpressure) ?? 0,
     answerHead: () => metrics.get(UPGRADE_METRICS.answerHeadBytes),
@@ -46,6 +46,9 @@ export function capturePrivateConnections(onPipe: (socket: Socket) => void = () 
     opened.push(socket); return socket;
   } };
 }
+
+/** A well-formed 101 for a WebSocket upgrade, as an application sends it. */
+export const ACCEPTED_101 = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n";
 
 /** How the private listener answers the upgrade request: `refuseAndClose`
  * sends a complete 404 and closes its socket, `accept` sends a 101 and keeps
@@ -73,7 +76,7 @@ export async function startPrivateListenerBoundary(answerWith: PrivateAnswer,
       void answer.promise.then(() => {
         if (typeof answerWith === "function") answerWith(socket);
         else if (answerWith === "refuseAndClose") socket.end("HTTP/1.1 404 Not Found\r\nContent-Length: 7\r\nConnection: close\r\n\r\nrefused");
-        else socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n");
+        else socket.write(ACCEPTED_101);
       });
     });
     socket.on("error", () => {});
