@@ -244,6 +244,28 @@ test.describe("desktop", () => {
     }
   });
 
+  test("a terminal credential left in the URL is never remembered", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    // The terminal hoists `t` out of the URL into sessionStorage; when that
+    // write fails, the credential stays in the address bar, and a missing
+    // document keeps the URL as it came.
+    await page.addInitScript(() => {
+      const setItem = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (this: Storage, key: string, value: string) {
+        if (this === window.sessionStorage) throw new DOMException("sessionStorage is full", "QuotaExceededError");
+        setItem.call(this, key, value);
+      };
+    });
+    await openSession(hub, page, "/s/atlas/missing.md?t=e2e-secret-credential&view=source#install");
+    await expect(page).toHaveURL(/[?&]t=e2e-secret-credential/);
+    const remembered = () => page.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith("uatu.hub.return-v1:"))
+      .map(key => (JSON.parse(localStorage.getItem(key)!) as { href: string }).href));
+    await expect.poll(remembered).toEqual(["/s/atlas/missing.md?view=source#install"]);
+
+    await page.goto(`${hub.origin}/`);
+    await expect(back(page)).toHaveAttribute("href", "/s/atlas/missing.md?view=source#install");
+  });
+
   test("Add workspace offers the same Back, and it reopens the document", async ({ hub, hubContext }) => {
     const page = await hubContext.newPage();
     const location = await openNotes(hub, page);

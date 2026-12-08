@@ -30,11 +30,23 @@ export function hubLocationLabel(name: string, detail: string | null): string {
   return detail ? `${name} · ${detail}` : name;
 }
 
+// Query parameters that carry a credential: the workspace token `t`
+// (terminal/client.ts hoists it out of the URL, but leaves it there when its
+// sessionStorage write fails). The record must never hold one.
+const CREDENTIAL_PARAMS: readonly string[] = ["t"];
+
+// The in-app location without its credentials.
+export function hubReturnHref(url: URL): string {
+  const clean = new URL(url);
+  for (const name of CREDENTIAL_PARAMS) clean.searchParams.delete(name);
+  return `${clean.pathname}${clean.search}${clean.hash}`;
+}
+
 export function hubReturnLocation(workspace: string, name: string, url: URL, basePath: string): HubReturnLocation {
   return {
     workspace,
     label: hubLocationLabel(name, hubLocationDetail(url, basePath)),
-    href: `${url.pathname}${url.search}${url.hash}`,
+    href: hubReturnHref(url),
   };
 }
 

@@ -24,4 +24,10 @@ describe("what the Back control names", () => {
       href: "/s/uatu-sandbox/docs/guide.md?view=source#install",
     });
   });
+
+  test("a credential in the URL is never part of the record", () => {
+    expect(hubReturnLocation("uatu", "uatu", url("/s/uatu/docs/a.md?t=secret&view=source#install"), base).href).toBe("/s/uatu/docs/a.md?view=source#install");
+    expect(hubReturnLocation("uatu", "uatu", url("/s/uatu/?t=secret"), base).href).toBe("/s/uatu/");
+    expect(hubReturnLocation("uatu", "uatu", url("/s/uatu/?commit=0123456&t=a&t=b"), base).href).toBe("/s/uatu/?commit=0123456");
+  });
 });
