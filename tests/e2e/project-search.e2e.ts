@@ -145,6 +145,41 @@ test("activating a prose match opens the document and highlights it", async ({ p
     .toBe(1);
 });
 
+test("a search hit whose document cannot be reloaded is not revealed in the kept render", async ({ page }) => {
+  // beta.md changed on disk and its reload is failing, so the preview keeps
+  // the older render. The search answers from the new file, whose matches
+  // sit elsewhere; revealing a hit's ordinal in the old render would mark the
+  // wrong place, so nothing is marked until the file loads.
+  await openTreeFile(page, "beta.md");
+  await expect(page.locator("#preview")).toContainText("compare-target again");
+  let failing = false;
+  await page.route("**/api/document?*", route => {
+    const id = new URL(route.request().url()).searchParams.get("id") ?? "";
+    if (failing && id.endsWith("/beta.md")) return route.fulfill({ status: 500, json: { error: "document render failed" } });
+    return route.continue();
+  });
+  failing = true;
+  await fs.writeFile(workspacePath("beta.md"), "# Beta\n\ncompare-target first.\n\nThen compare-target last.\n", "utf8");
+  // Let the retry schedule run out, so the only beta.md request after the
+  // click below is the click's own.
+  await expect(page.getByRole("button", { name: "Retry loading this file" })).toBeVisible({ timeout: 20_000 });
+
+  await openSearch(page);
+  await page.locator("#search-query").fill("compare-target");
+  const betaHit = page.locator(".search-hit").filter({ hasText: "Then compare-target last." });
+  await expect(betaHit).toBeVisible({ timeout: 10_000 });
+  const failedLoad = page.waitForResponse(response =>
+    response.url().includes("beta.md") && response.url().includes("/api/document?") && response.status() === 500);
+  await betaHit.click();
+  await failedLoad;
+  // Let the page handle that answer before reading the highlight registry once.
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const marked = await page.evaluate(() =>
+    (CSS as unknown as { highlights: Map<string, { size: number }> }).highlights.get("uatu-find-current")?.size ?? 0);
+  expect(marked).toBe(0);
+  await expect(page.locator("#preview")).toContainText("compare-target again");
+});
+
 test("a match that exists only in source falls back to Source view", async ({ page }) => {
   // The link's URL is in the file but never rendered as text, so landing in
   // Rendered view would scroll to nothing.
