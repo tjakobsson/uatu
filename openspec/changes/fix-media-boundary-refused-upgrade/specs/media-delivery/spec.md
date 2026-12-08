@@ -29,11 +29,12 @@ Media GET/HEAD SHALL use revision-bound routes under the workspace base path, en
 - **THEN** the client receives any informational (1xx) answers before it unchanged, then that complete final answer with its `Connection` field, continuation lines included, replaced by `Connection: close`
 - **AND** a request the client sends next on that connection SHALL NOT be answered as, or correlated with, the refused upgrade
 - **AND** once that answer is complete, the boundary closes the application connection at once, since the application has nothing more to send on it, and ends the client connection after the answer has drained to the client, even if either keeps its side open
-- **AND** the ended client connection lingers, reading and discarding what the client still sends, until the client ends or closes it or for at most 2 seconds, so input the client sent after the upgrade does not reset the connection before the answer arrives; graceful shutdown destroys lingering connections instead of waiting for them
+- **AND** the ended client connection lingers, reading and discarding what the client still sends, until the client ends or closes it or for at most 2 seconds, so input the client sent after the upgrade does not reset the connection before the answer arrives; graceful shutdown destroys lingering connections instead of waiting for them, and a connection still draining when shutdown starts is destroyed once drained instead of lingering
 
 #### Scenario: A failing application connection still lets the client drain
 - **WHEN** the application connection fails, for example with a reset, while bytes are queued for the client
 - **THEN** the boundary ends the client connection the same way as when the application closes it: what is already queued reaches the client before its connection ends
+- **AND** from then on, client input is read and discarded instead of held, so it cannot trigger the hold limit and cut what is queued, including informational answers sent before any final answer
 
 #### Scenario: The boundary finds the end of a refused answer
 - **WHEN** a refused upgrade's final answer is complete, whether or not the application closes its connection afterwards
@@ -84,7 +85,7 @@ Media GET/HEAD SHALL use revision-bound routes under the workspace base path, en
 #### Scenario: An accepted upgrade is unchanged
 - **WHEN** the application accepts an upgrade request with `101 Switching Protocols`, after any informational answers
 - **THEN** the connection carries the upgraded protocol in both directions, including bytes the client sent after its handshake, in order, with the same handlers, public context and close behavior as before
-- **AND** the `101` and what followed it are flushed to the client before the application's side is read further, and when the application closes, what is already queued for the client still reaches it before the client connection closes
+- **AND** the `101` and what followed it are flushed to the client before the application's side is read further, and when the application closes, what is already queued for the client still reaches it, after which the client connection is retired like a refused one (lingering at most 2 seconds), even if the client keeps its side open
 
 #### Scenario: An ignored audio file is requested
 - **WHEN** an authenticated client requests an indexed, permitted ignored audio file

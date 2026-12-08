@@ -492,16 +492,6 @@ test("a complete refused answer releases the application at once, and a client t
   await until(() => connection.closed());
 });
 
-test("graceful stop completes after a complete refused answer whose application and client keep their sides open", async () => {
-  const app = await privateListenerBoundary(socket => socket.write("HTTP/1.1 404 Not Found\r\nContent-Length: 7\r\n\r\nrefused"));
-  app.wire.answer();
-  const connection = openConnectionWithTeardown(app, { allowHalfOpen: true });
-  connection.socket.write(websocketUpgradeRequest("/refused", app.host));
-  await until(() => connection.ended());
-  expect(connection.contentLengthResponse()?.body).toBe("refused");
-  await stopGracefully(app.server);
-});
-
 /** A chunked refusal with `body`, sent whole by an application that keeps its
  * connection open, ends both connections and reaches the client unchanged. */
 async function expectChunkedRefusalEnds(body: string) {
@@ -711,15 +701,75 @@ test("a client that keeps sending gets the whole refusal, the boundary lingering
   await stopGracefully(app.server);
 });
 
-test("graceful stop does not wait out a lingering refused connection", async () => {
+// Retiring the client side: open -> draining -> lingering -> destroyed.
+
+test("lingering: graceful stop ends it at once, well before the linger timer", async () => {
+  // The application and the client both keep their sides open.
   const app = await privateListenerBoundary(socket => socket.write("HTTP/1.1 404 Not Found\r\nContent-Length: 7\r\n\r\nrefused"));
   app.wire.answer();
   const connection = openConnectionWithTeardown(app, { allowHalfOpen: true });
   connection.socket.write(websocketUpgradeRequest("/refused", app.host));
   await until(() => connection.ended());
+  expect(connection.contentLengthResponse()?.body).toBe("refused");
   const started = Date.now();
   await stopGracefully(app.server);
   expect(Date.now() - started).toBeLessThan(1000);
+});
+
+test("lingering: the linger timer destroys a connection whose client never ends it", async () => {
+  const app = await privateListenerBoundary(socket => socket.write("HTTP/1.1 404 Not Found\r\nContent-Length: 7\r\n\r\nrefused"));
+  app.wire.answer();
+  const connection = openConnectionWithTeardown(app, { allowHalfOpen: true });
+  connection.socket.write(websocketUpgradeRequest("/refused", app.host));
+  await until(() => connection.ended());
+  const ended = Date.now();
+  // Writes are discarded while it lingers, and reset once it is destroyed.
+  await until(() => { if (!connection.socket.destroyed) connection.socket.write("x"); return connection.closed(); });
+  expect(Date.now() - ended).toBeGreaterThanOrEqual(1900);
+});
+
+test("draining: a refusal still draining when stop starts is destroyed once flushed, without lingering", async () => {
+  const body = "x".repeat(8 * 1024 * 1024);
+  const { app, connection } = await refusalToPausedClient(body);
+  await until(() => app.backpressure() === 1);
+  let stopped = false;
+  const stopping = app.server.stop(false).then(() => { stopped = true; });
+  connection.socket.resume();
+  await until(() => connection.ended());
+  const ended = Date.now();
+  expect(connection.contentLengthResponse()?.body.length).toBe(body.length);
+  await until(() => stopped); await stopping;
+  expect(Date.now() - ended).toBeLessThan(1000);
+});
+
+test("accepted: an application that closes its tunnel retires a client that keeps its side open", async () => {
+  const app = await privateListenerBoundary(socket => socket.end("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\nlast words"));
+  app.wire.answer();
+  const connection = openConnectionWithTeardown(app, { allowHalfOpen: true });
+  connection.socket.write(websocketUpgradeRequest("/socket", app.host));
+  await until(() => connection.ended());
+  expect(bodyAfterHead(connection.received())).toBe("last words");
+  await stopGracefully(app.server);
+  connection.socket.write("after stop");
+  await until(() => connection.closed());
+});
+
+test("pending: a failure with informational output queued drains it, discarding later client input", async () => {
+  const hint = `HTTP/1.1 103 Early Hints\r\nLink: <${"l".repeat(60 * 1024)}>\r\n\r\n`;
+  let privateSide!: NetSocket;
+  const app = await privateListenerBoundary(socket => { privateSide = socket; for (let i = 0; i < 128; i++) socket.write(hint); });
+  app.wire.answer();
+  const connection = openConnectionWithTeardown(app, { allowHalfOpen: true });
+  connection.socket.pause();
+  connection.socket.write(websocketUpgradeRequest("/refused", app.host));
+  await until(() => app.backpressure() === 1);
+  privateSide.resetAndDestroy();
+  await until(() => app.wire.closed);
+  // More than the hold limit, sent after the application is gone.
+  connection.socket.write(Buffer.alloc(128 * 1024));
+  connection.socket.resume();
+  await until(() => connection.ended());
+  expect(connection.received().length).toBe(app.answerBytes());
 });
 
 test("a reset of the private side still lets the client drain what was queued for it", async () => {

@@ -179,8 +179,10 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
   const originals = new WeakMap<Request, Request>();
   const timeouts = new WeakMap<Request, (seconds: number) => void>();
   const sockets = new Set<Socket>();
-  /** Ended upgrade connections still discarding client input; stop ends them. */
+  /** Retired upgrade connections still discarding client input; stop ends
+   * them, and once it has started no connection starts lingering. */
   const lingering = new Set<Duplex>();
+  let shuttingDown = false;
   const upstreams = new Set<Duplex>();
   const media = new Set<AbortController>();
   const agent = new Agent({ keepAlive: false });
@@ -329,15 +331,13 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
   //   private 101      relay, write the held bytes -> accepted; the private
   //                    side stays paused until the 101 has been flushed
   //   private final    relay with Connection: close, drop held -> refused
-  //   answer complete  refused: destroy the private side and end the
-  //                    client side (see "end the client side" below)
-  //   private close    end the client side (a private error is followed by
-  //   or error         its close, so it takes the same path)
-  //
-  // Ending the client side: once what is queued has drained, the connection
-  // lingers, discarding client input until the client ends or closes it or
-  // UPGRADE_LINGER_MS passes, then it is destroyed; stop() destroys it early.
+  //   answer complete  refused: destroy the private side, retire the
+  //                    client side
+  //   private close    retire the client side (a private error is followed
+  //   or error         by its close, so it takes the same path)
   //   client close     destroy the private side
+  //
+  // Retiring the client side has its own states, tabled at retireClient.
   //
   // A refused connection is never reused: reused, the browser's next request
   // (WebKit sends one) would skip the media writer and be correlated with the
@@ -365,9 +365,9 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     const context = incomingContext(request);
     if (head.length > HELD_UPGRADE_INPUT_LIMIT) { socket.destroy(); return; }
     const upstream = connect({ host: innerHost, port: innerPort });
-    try { relayPhases(request, socket, head, upstream, context); } catch (error) { upstream.destroy(); throw error; }
+    try { runUpgradeRelay(request, socket, head, upstream, context); } catch (error) { upstream.destroy(); throw error; }
   }
-  function relayPhases(request: IncomingMessage, socket: Duplex, head: Buffer, upstream: Socket, context: Context): void {
+  function runUpgradeRelay(request: IncomingMessage, socket: Duplex, head: Buffer, upstream: Socket, context: Context): void {
     correlate(upstream, context);
     let phase: "connecting" | "pending" | "accepted" | "refused" = "connecting";
     let clientEnded = false, endHeld = false, heldBytes = 0;
@@ -380,13 +380,14 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     // Writes to the client honour backpressure: the private side pauses
     // until the client drains, and resumes only if it is still being read.
     let waitingForClientDrain = false, readingUpstream = true;
+    const markClientBackpressure = () => { if (!waitingForClientDrain) { waitingForClientDrain = true; options.metrics?.inc("media.upgrade_backpressure_active", 1); } };
     const clearClientBackpressure = () => { if (waitingForClientDrain) { waitingForClientDrain = false; options.metrics?.inc("media.upgrade_backpressure_active", -1); } };
     // Every answer byte written toward the client is counted, so tests can
     // compare what was queued with what arrived.
     const countAnswer = (data: Buffer) => { options.metrics?.inc("media.upgrade_answer_bytes_total", data.length); return data; };
     const writeClient = (data: Buffer) => {
       if (socket.write(countAnswer(data)) || waitingForClientDrain) return;
-      waitingForClientDrain = true; upstream.pause(); options.metrics?.inc("media.upgrade_backpressure_active", 1);
+      markClientBackpressure(); upstream.pause();
       socket.once("drain", () => { clearClientBackpressure(); if (readingUpstream) upstream.resume(); });
     };
     const resetUpgradeBookkeeping = () => { dropHeld(); holdEnd(false); clearClientBackpressure(); answerHead.reset(); };
@@ -396,36 +397,57 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
       if (canForwardClientEof) upstream.end();
       holdEnd(!canForwardClientEof);
     };
-    const closeBoth = () => { socket.destroy(); upstream.destroy(); };
+    const closeBoth = () => { retireClient("abort"); upstream.destroy(); };
     const hold = (chunk: Buffer) => {
       if (heldBytes + chunk.length > HELD_UPGRADE_INPUT_LIMIT) { closeBoth(); return; }
       held.push(chunk); heldBytes += chunk.length; options.metrics?.inc("media.upgrade_held_bytes", chunk.length);
     };
+    // Retiring the client side, owned by retireClient for every phase:
+    //
+    //   state      event                                     next
+    //   open       private close or error, refused answer    draining: stop
+    //              complete ("drain")                        holding input, discard
+    //                                                        it, end the write side
+    //   open       overflow, client error ("abort")          destroyed
+    //   draining   write side flushed, and shutdown started  destroyed
+    //              or the client already ended its side
+    //   draining   write side flushed, otherwise             lingering
+    //   lingering  client end or close, UPGRADE_LINGER_MS,   destroyed
+    //              stop()
+    //   any        public socket closed                      destroyed
+    //
     // An upgrade socket allows half-open, so ending it alone would leave a
-    // client that keeps its side open holding the connection (and stop).
-    // Once the answer has drained, the connection lingers: it reads and
-    // discards client input until the client ends or closes, or for at most
-    // UPGRADE_LINGER_MS, then is destroyed.
-    const endClient = () => {
-      if (socket.writableEnded) return;
-      socket.unpipe(upstream);
-      socket.end(() => {
-        if (socket.destroyed) return;
-        lingering.add(socket);
-        const destroy = () => { clearTimeout(timer); lingering.delete(socket); socket.destroy(); };
-        const timer = setTimeout(destroy, UPGRADE_LINGER_MS);
-        if (socket.readableEnded) { destroy(); return; }
-        socket.once("end", destroy); socket.once("close", destroy);
-        socket.off("data", hold); socket.resume();
-      });
+    // client that keeps its side open holding the connection (and stop);
+    // lingering instead of destroying at once keeps late client input from
+    // resetting the connection before the answer arrives (RFC 9112 9.6).
+    let clientState: "open" | "draining" | "lingering" | "destroyed" = "open";
+    let lingerTimer: ReturnType<typeof setTimeout> | undefined;
+    const destroyClient = () => {
+      clientState = "destroyed"; clearTimeout(lingerTimer); lingering.delete(socket); socket.destroy();
     };
-    // A private error is followed by its close, which ends the client side
-    // through the same draining path rather than discarding queued bytes.
-    upstream.on("error", () => {}); socket.on("error", () => upstream.destroy());
-    socket.on("close", () => { upstream.destroy(); resetUpgradeBookkeeping(); });
-    // When the private side closes, what is already queued for the client
-    // still drains before the client side is destroyed, tunnel or not.
-    upstream.on("close", () => { resetUpgradeBookkeeping(); endClient(); });
+    const linger = () => {
+      if (clientState !== "draining") return;
+      if (shuttingDown || socket.readableEnded) { destroyClient(); return; }
+      clientState = "lingering"; lingering.add(socket);
+      lingerTimer = setTimeout(destroyClient, UPGRADE_LINGER_MS);
+      socket.once("end", destroyClient);
+    };
+    function retireClient(how: "drain" | "abort") {
+      if (clientState === "destroyed") return;
+      if (how === "abort") { destroyClient(); return; }
+      if (clientState !== "open") return;
+      clientState = "draining";
+      socket.off("data", hold); socket.unpipe(upstream); upstream.unpipe(socket);
+      socket.resume(); // no listener: client input is read and discarded
+      if (socket.writableFinished) linger();
+      else if (socket.writableEnded) socket.once("finish", linger);
+      else socket.end(linger);
+    }
+    // A private error is followed by its close, which retires the client side
+    // through the draining path rather than discarding queued bytes.
+    upstream.on("error", () => {}); socket.on("error", () => { retireClient("abort"); upstream.destroy(); });
+    socket.on("close", () => { if (clientState !== "destroyed") destroyClient(); upstream.destroy(); resetUpgradeBookkeeping(); });
+    upstream.on("close", () => { resetUpgradeBookkeeping(); retireClient("drain"); });
     if (head.length) hold(head);
     socket.on("data", hold);
     socket.once("end", () => { clientEnded = true; forwardEnd(); });
@@ -467,10 +489,12 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
           // the handoff has been flushed; write() returning true only means
           // it is below the high-water mark.
           socket.pause();
-          if (!waitingForClientDrain) { waitingForClientDrain = true; options.metrics?.inc("media.upgrade_backpressure_active", 1); }
+          markClientBackpressure();
           socket.write(countAnswer(Buffer.concat([block, rest])), error => {
             clearClientBackpressure();
-            if (!error && !socket.destroyed) { socket.pipe(upstream, { end: false }); upstream.pipe(socket); }
+            // Neither pipe ends the other side: the private side's close retires
+            // the client side, the client's EOF is forwarded by forwardEnd.
+            if (!error && clientState === "open") { socket.pipe(upstream, { end: false }); upstream.pipe(socket, { end: false }); }
           });
           return;
         }
@@ -498,7 +522,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
       const relay = (data: Buffer) => {
         const taken = body ? body.feed(data) : data.length;
         if (taken > 0) writeClient(data.subarray(0, taken));
-        if (body?.done) { readingUpstream = false; upstream.off("data", relay); endClient(); upstream.destroy(); }
+        if (body?.done) { readingUpstream = false; upstream.off("data", relay); retireClient("drain"); upstream.destroy(); }
       };
       upstream.on("data", relay);
       readingUpstream = true;
@@ -514,7 +538,8 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
   front.on("error", error => readiness.reject(error));
   const stop = (force = false): Promise<void> => {
     // A shutdown does not wait out lingering connections; their answers have
-    // already been flushed.
+    // already been flushed. Connections still draining skip lingering.
+    shuttingDown = true;
     for (const socket of lingering) socket.destroy();
     if (force) {
       for (const controller of media) controller.abort();
