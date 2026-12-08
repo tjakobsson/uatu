@@ -314,6 +314,31 @@ test.describe("desktop", () => {
     await expect(menu(page)).toBeVisible();
   });
 
+  test("an unavailable current checkout says why in the status card, and offers no Start", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    expect(await page.evaluate(async () => (await fetch("/api/hub/sessions/atlas/stop", { method: "POST" })).ok)).toBe(true);
+    // The Hub reports the checkout missing, then replaced, as it would once
+    // its folder went away or another checkout took its path.
+    let availability: "missing" | "replaced" = "missing";
+    await page.route(url => url.pathname === "/api/hub/state", async route => {
+      const answer = await route.fetch();
+      const state = await answer.json() as { workspaces: { id: string; availability?: string }[] };
+      for (const workspace of state.workspaces) if (workspace.id === "atlas") workspace.availability = availability;
+      await route.fulfill({ response: answer, json: state });
+    });
+    await openSwitcher(page);
+    const status = page.locator("#switcher-status");
+    await expect(status).toHaveText(/Working in\s*atlas\s*·\s*main\s*·\s*Missing checkout/);
+    await expect(status.getByRole("button")).toHaveCount(0);
+
+    await page.keyboard.press("Escape");
+    availability = "replaced";
+    await openSwitcher(page);
+    await expect(status).toHaveText(/Working in\s*atlas\s*·\s*main\s*·\s*Identity conflict/);
+    await expect(status.getByRole("button")).toHaveCount(0);
+  });
+
   test("repositories that share a name are told apart by their paths", async ({ hub, hubContext }) => {
     const page = await hubContext.newPage();
     await openAtlas(hub, page);

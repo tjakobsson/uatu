@@ -17,8 +17,9 @@
 //
 // The dialog is a body-level `role="dialog"` element rather than a modal
 // <dialog>: a top-layer modal would make the worktree fork menu (a fixed
-// menu appended to <body>) inert. Its focus stays inside by Tab wrapping;
-// Escape closes it, returning focus to the control that opened it.
+// menu, which + New mounts inside the panel) inert. Its focus stays inside
+// by Tab wrapping; Escape closes it, returning focus to the control that
+// opened it.
 
 import { escapeHtml, escapeHtmlAttribute } from "../shared/html";
 import { createVisualViewportSizer, type VisualViewportSizer } from "../shared/visual-viewport";
@@ -39,6 +40,10 @@ export type SwitcherHubFacts = {
   badge: { kind: "awaiting" | "finished" | "working"; count: number } | null;
   badgeLabel: string;
   start: "starting" | "unlock" | "failed" | null;
+  // Why the current checkout cannot run (`Missing checkout`, `Missing
+  // folder`, `Identity conflict`), or null: the card says it and offers no
+  // Start.
+  unavailable: string | null;
 };
 export type SwitcherHub = {
   facts(): SwitcherHubFacts;
@@ -420,7 +425,8 @@ function renderStatus(panel: HTMLElement, current: SwitcherHub): void {
   const status = panel.querySelector<HTMLElement>("#switcher-status");
   if (!status) return;
   const facts = current.facts();
-  const stopped = facts.running === false;
+  const unavailable = facts.unavailable;
+  const stopped = facts.running === false && unavailable === null;
   let row = status.querySelector<HTMLElement>(".switcher-status-row");
   if (!row) {
     status.innerHTML = `<div class="switcher-status-row">
@@ -433,7 +439,8 @@ function renderStatus(panel: HTMLElement, current: SwitcherHub): void {
   const where = facts.repository && facts.repository !== facts.name
     ? `<span class="switcher-status-repo">${escapeHtml(facts.repository)}</span><span class="switcher-sep" aria-hidden="true">·</span><strong>${escapeHtml(facts.name)}</strong>`
     : `<strong>${escapeHtml(facts.name)}</strong>`;
-  const valueHtml = `${where}${stopped ? `<span class="switcher-sep" aria-hidden="true">·</span><span class="switcher-status-stopped">Stopped</span>` : ""}`;
+  const state = unavailable ?? (stopped ? "Stopped" : null);
+  const valueHtml = `${where}${state ? `<span class="switcher-sep" aria-hidden="true">·</span><span class="switcher-status-stopped">${escapeHtml(state)}</span>` : ""}`;
   if (value.dataset.html !== valueHtml) {
     value.dataset.html = valueHtml;
     value.innerHTML = valueHtml;

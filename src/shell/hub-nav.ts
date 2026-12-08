@@ -933,6 +933,7 @@ export function initHubNav(): void {
       badge,
       badgeLabel: switcherBadgeLabel(badge),
       start: rowStart.get(currentId) ?? null,
+      unavailable: current?.availability ? workspaceMenuState(current, activity, latest)?.text ?? null : null,
     };
   };
 

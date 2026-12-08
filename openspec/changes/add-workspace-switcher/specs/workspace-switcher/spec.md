@@ -34,6 +34,7 @@ Activating the switcher SHALL open one labelled modal dialog titled `Switch`: a 
 - **WHEN** the switcher opens on `uatu · feat/switcher`
 - **THEN** the card reads `Working in uatu · feat/switcher`
 - **AND** while the current session is stopped the card reads `Working in … · Stopped` with Start, which starts the session in place without navigating
+- **AND** when the current checkout is missing or replaced, the card names that in place of `Stopped` (`Missing checkout`, `Missing folder` or `Identity conflict`) and offers no Start
 
 #### Scenario: One search
 - **WHEN** the user types `feat` in the search field
