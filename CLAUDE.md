@@ -108,7 +108,9 @@ src/
 │                   hub-nav's picker and the Hub dashboard) + worktree-live
 │                   (its `worktrees` live-invalidation subscription),
 │                   attention-notice (the in-page "needs your answer"
-│                   notice for other workspaces) — the app-wide chrome and
+│                   notice for other workspaces), front-surface (whether
+│                   the Preview is the surface in front, and its change
+│                   event) — the app-wide chrome and
 │                   the appState singleton
 ├── preview/        the right pane — mounting rendered HTML, view-mode
 │                   chooser, layout (split/stacked), diff view,
