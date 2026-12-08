@@ -105,10 +105,12 @@ src/
 │                   bottom Files/Preview/Chat/Terminal tabs), switcher (the
 │                   workspace switcher: the tab bar's fifth button, the
 │                   desktop chip, one dialog saying where you work;
-│                   switcher-model holds its pure rules) + hub-nav (the
-│                   Hub's part: workspace list, live activity, the
-│                   Checkouts rows) + hub-return (remembers this page's
-│                   location for the Hub pages' Back), worktree-dialog
+│                   switcher-model holds its own pure rules) + hub-nav (the
+│                   Hub's part: workspace list, live activity, and the
+│                   switcher's Hub-side rules — badge, labels, ordering,
+│                   grouping, the Checkouts rows) + hub-return
+│                   (remembers this page's location for the Hub pages'
+│                   Back), worktree-dialog
 │                   (the one client worktree dialog, embedded in both
 │                   the switcher's + New and the Hub dashboard) + worktree-live
 │                   (its `worktrees` live-invalidation subscription),
