@@ -58,7 +58,7 @@ Activating the switcher SHALL open one labelled modal dialog titled `Switch`: a 
 #### Scenario: Two lines and an order
 - **WHEN** the switcher lists other checkouts
 - **THEN** line 1 is the checkout's name: the repository for a main checkout, the branch for a worktree, the display name otherwise
-- **AND** line 2, muted, is the branch unless line 1 already is the branch, then one state
+- **AND** line 2, muted, is the branch unless line 1 already is the branch; then, when another workspace has the same name (for a worktree, another of its repository's), the workspace's path, or its stable id when no path is known; then one state
 - **AND** rows are ordered awaiting you, working, finished, idle, stopped, then unavailable
 
 #### Scenario: Checkouts of two repositories

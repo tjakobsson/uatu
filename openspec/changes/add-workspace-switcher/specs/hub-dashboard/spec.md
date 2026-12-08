@@ -152,6 +152,37 @@ The in-session switcher SHALL report other accessible workspaces' live activity,
 - **THEN** the collapsed chip shows the awaiting badge
 - **AND** each Checkouts row still names its own state
 
+### Requirement: Worktree-capable dashboard uses selected Active groups layout
+Active groups SHALL be the sole worktree-capable dashboard layout, preserving original presentation, lifecycle actions, exact branches, provenance, and safety. Repository headings SHALL own parent Rename and fork; main checkouts SHALL have independent rows and lifecycle. No-capability product behavior SHALL remain unchanged.
+
+#### Scenario: Active groups remain stable across dashboard operations
+- **WHEN** the dashboard loads, reloads, creates, deletes, starts, or stops a checkout
+- **THEN** it SHALL use reusable actual dashboard presentation with no discarded alternative or layout toggle
+- **AND** original row styling/actions, exact branches, provenance, and safety SHALL remain, with no-capability behavior unchanged
+- **AND** a separate main row SHALL expose its actual branch and independent lifecycle
+
+#### Scenario: Repository actions align and share the fork glyph
+- **WHEN** a repository heading renders at desktop or narrow width
+- **THEN** parent Rename and fork SHALL be grouped at the trailing edge aligned with subordinate rows' Open/Stop edge, with fork last, wrapping beneath the name without horizontal overflow
+
+#### Scenario: Every fork control uses the same single-definition glyph
+- **WHEN** a fork control renders on a dashboard repository heading
+- **THEN** it SHALL draw one shared glyph defined in a single place
+
+#### Scenario: The switcher offers + New in place of group-header forks
+- **WHEN** the workspace switcher (workspace-switcher) offers creation, in place of the old dropdown's per-repository group-header forks
+- **THEN** its Checkouts heading carries a text **+ New** button, named `New worktree in <repository>`, for the current repository's main checkout only, without the glyph; other repositories' forks remain on the dashboard
+
+#### Scenario: Main stops while a child runs
+- **WHEN** main Stop is activated
+- **THEN** only main stops and child runtime remains unchanged; children can also start while main is stopped
+- **AND** the repository stays under Active with a clearly stopped main row until the last running checkout stops
+
+#### Scenario: Active and inactive group treatment
+- **WHEN** the worktree-capable dashboard loads
+- **THEN** groups with any running checkout appear first under Active, stopped children are under expandable `N stopped worktrees`, and entirely stopped repositories are under collapsed Inactive groups with clear expand-to-Start/fork affordance
+- **AND** desktop/touch keyboard disclosures and mixed/all-stopped evidence are required
+
 ### Requirement: Hub offers explicit worktree lifecycle navigation
 The workspace switcher SHALL focus on switching and on creating worktrees in the current repository through **+ New**, with explicit checkout identity. Real switcher and dashboard surfaces SHALL preserve lifecycle, provenance, safety, accessible interaction, and independent workspace context without generic Details navigation.
 
