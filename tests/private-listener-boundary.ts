@@ -7,7 +7,8 @@ import type { Server } from "bun";
 import { connect, createServer, type AddressInfo, type Socket } from "node:net";
 import { MetricsRegistry } from "../src/debug/metrics";
 import { startMediaHttpBoundary, UPGRADE_METRICS, type MediaHttpBoundaryOptions } from "../src/server/media-http-boundary";
-import { bodyAfterHead, loopbackEndpoint } from "./raw-http";
+import { bodyAfterHead, loopbackEndpoint, openRawHttpConnection, websocketUpgradeRequest, type HttpEndpoint } from "./raw-http";
+import { waitFor } from "./wait";
 
 /** A registry that also records the highest value each gauge reached. */
 export class PeakMetrics extends MetricsRegistry {
@@ -112,4 +113,58 @@ export async function startPrivateListenerBoundary(answerWith: PrivateAnswer,
   // The application's sockets that are still open.
   const applicationSockets = () => [...accepted];
   return { ...boundary, wire, ...upgradeGauges(metrics), afterRequest, applicationSockets, ...loopbackEndpoint(boundary.server.port) };
+}
+
+type AddDisposal = (dispose: () => unknown) => void;
+type BoundaryOptions = Parameters<typeof startPrivateListenerBoundary>[2];
+
+/** A raw client connection to `endpoint`, destroyed by `addDisposal`'s
+ * dispose. */
+export function openClientConnection(endpoint: HttpEndpoint, addDisposal: AddDisposal, options?: { allowHalfOpen?: boolean }) {
+  const connection = openRawHttpConnection(endpoint.port, options);
+  addDisposal(() => connection.socket.destroy());
+  return connection;
+}
+
+/** A client that reads nothing yet and asks `endpoint` to upgrade `target`;
+ * it keeps its side open unless `allowHalfOpen` is false. */
+export function pausedUpgradeClient(endpoint: HttpEndpoint, addDisposal: AddDisposal, target = "/refused", allowHalfOpen = true) {
+  const connection = openClientConnection(endpoint, addDisposal, { allowHalfOpen });
+  connection.socket.pause();
+  connection.socket.write(websocketUpgradeRequest(target, endpoint.host));
+  return connection;
+}
+
+/** The application answers an upgrade of `/refused` by running `write` on
+ * its socket, for a client that keeps its side open and reads nothing yet;
+ * `privateSide()` is the application's socket once it has answered. */
+export async function answerToPausedClient(write: (socket: Socket) => void, addDisposal: AddDisposal, boundaryOptions?: BoundaryOptions) {
+  let privateSide: Socket | undefined;
+  const app = await startPrivateListenerBoundary(socket => { privateSide = socket; write(socket); }, addDisposal, boundaryOptions);
+  app.wire.answer();
+  const connection = pausedUpgradeClient(app, addDisposal);
+  return { app, connection, privateSide: () => privateSide };
+}
+
+/** As answerToPausedClient, resolving once the boundary has paused the
+ * application for that client, with the application's socket. */
+export async function answerQueuedForPausedClient(write: (socket: Socket) => void, addDisposal: AddDisposal, boundaryOptions?: BoundaryOptions) {
+  const { app, connection, privateSide } = await answerToPausedClient(write, addDisposal, boundaryOptions);
+  await waitFor(() => app.backpressure() === 1, "the boundary to pause for the client");
+  return { app, connection, privateSide: privateSide()! };
+}
+
+/** An upgrade of `/socket` the application answers with `answer`, for a
+ * client that is paused until the 101 handoff counts as waiting; records,
+ * where the boundary starts relaying the tunnel, whether the private side
+ * was still paused and the handoff still counted as waiting. */
+export async function observeTunnelStart(answer: string, addDisposal: AddDisposal) {
+  const tunnelStarts: { paused: boolean; waiting: number }[] = [];
+  const privateConnections = capturePrivateConnections(socket => tunnelStarts.push({ paused: socket.isPaused(), waiting: app.backpressure() }));
+  const app = await startPrivateListenerBoundary(socket => socket.write(answer), addDisposal, { connectPrivate: privateConnections.connectPrivate });
+  app.wire.answer();
+  const connection = pausedUpgradeClient(app, addDisposal, "/socket", false);
+  await waitFor(() => app.peakBackpressure() === 1, "the 101 handoff to wait");
+  connection.socket.resume();
+  return { app, connection, tunnelStarts };
 }

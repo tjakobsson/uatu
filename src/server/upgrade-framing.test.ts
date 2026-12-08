@@ -125,17 +125,16 @@ test("chunk extensions need a token name, and trailers must be field lines", () 
 });
 
 test("a framing value with a long run of interior spaces is judged in linear time", () => {
-  // Within the 64 KiB head limit; a backtracking trim took seconds here.
-  const spaces = " ".repeat(60_000);
-  // The pass criterion: the trim inspects each character at most once.
-  for (const value of [`1${spaces}2`, `${spaces}5${spaces}`, spaces]) {
-    let steps = 0;
-    trimOws(value, () => { steps++; });
-    expect(steps).toBeLessThanOrEqual(value.length + 2);
-  }
-  expect(trimOws(` \t5 ${spaces}6\t `)).toBe(`5 ${spaces}6`);
-  // Through the tracker, with wall time only as a loose guard.
+  // 1 MiB of interior spaces, sixteen times what any head can hold (64 KiB).
+  // A linear trim takes milliseconds; a quadratic one would take hours, so
+  // the 2 s guard is orders of magnitude from either and does not flake.
+  const spaces = " ".repeat(1024 * 1024);
   const started = performance.now();
+  expect(trimOws(`1${spaces}2`)).toBe(`1${spaces}2`);
+  expect(trimOws(`${spaces}5${spaces}`)).toBe("5");
+  expect(trimOws(spaces)).toBe("");
+  expect(trimOws(` \t5 ${spaces}6\t `)).toBe(`5 ${spaces}6`);
+  // Through the tracker too.
   expect(framed(`Content-Length: 1${spaces}2`)).toBe(false);
   expect(framed(`Transfer-Encoding: gzip${spaces}x, chunked`)).toBe(false);
   expect(framed(`Content-Length: ${spaces}5${spaces}`)).toBe(true);

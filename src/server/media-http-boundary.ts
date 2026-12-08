@@ -450,12 +450,13 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     const clientWait = createClientBackpressureWait(socket, upstream, delta => options.metrics?.inc(UPGRADE_METRICS.backpressure, delta));
     // Answer bytes written toward the client are counted (tunnel bytes are
     // not), so tests can compare what was queued with what arrived.
-    const recordAnswerBytes = (data: Buffer) => { options.metrics?.inc(UPGRADE_METRICS.answerBytes, data.length); return data; };
+    const recordAnswerBytes = (data: Buffer) => { options.metrics?.inc(UPGRADE_METRICS.answerBytes, data.length); };
     // Nothing is relayed, or counted, once retiring has started (an abort
     // included) or the public socket is destroyed.
     const writeClient = (data: Buffer) => {
       if (clientRetirement.started || socket.destroyed) return;
-      if (socket.write(recordAnswerBytes(data)) || clientWait.active) return;
+      recordAnswerBytes(data);
+      if (socket.write(data) || clientWait.active) return;
       clientWait.pausePrivateUntilDrain();
     };
     /** Cleanup when either socket closes: held input, the wait, a head. */
@@ -468,7 +469,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
       if (canForwardClientEof) upstream.end();
       heldInput.holdEof(!canForwardClientEof);
     };
-    const closeBoth = () => { clientRetirement.retire("abort"); upstream.destroy(); };
+    const closeBoth = () => { clientRetirement.retire("abort"); upstream.off("data", onUpgradeResponseData); upstream.destroy(); };
     const hold = (chunk: Buffer) => { if (!heldInput.add(chunk)) closeBoth(); };
     // The client side is retired through one state machine (see
     // createUpgradeClientRetirement); before draining starts, the relay stops holding
@@ -479,6 +480,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     // forwarded anymore.
     const clientRetirement = createUpgradeClientRetirement(socket, () => {
       socket.off("data", hold); socket.unpipe(upstream); upstream.unpipe(socket);
+      upstream.off("data", onUpgradeResponseData);
       clientWait.resumeOnDrain = false; upstream.pause();
       heldInput.release();
     });
@@ -529,7 +531,12 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     const answerHead = createAnswerHeadScanner(UPGRADE_ANSWER_HEAD_LIMIT, length => {
       options.metrics?.inc(UPGRADE_METRICS.answerHeadBytes, length - answerHeadLength); answerHeadLength = length;
     });
-    const onUpgradeResponseData = (data: Buffer) => {
+    // Declared as a function so retirement, set up above, can remove it.
+    // Once retiring has started (an abort included) or the public socket is
+    // destroyed, nothing more of the answer is processed: a late read, even
+    // one carrying a 101, is ignored.
+    function onUpgradeResponseData(data: Buffer): void {
+      if (clientRetirement.started || socket.destroyed) return;
       for (;;) {
         const scanned = answerHead.feed(data);
         if (scanned === "pending") return;
@@ -566,7 +573,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
         relayRefusedBody(status === undefined ? undefined : createBodyFramingTracker(request.method, status, lines.slice(1)), rest);
         return;
       }
-    };
+    }
     upstream.on("data", onUpgradeResponseData);
     // Relays a refused answer's body with backpressure. At the end its framing
     // gives, the private side is destroyed at once (the application has given

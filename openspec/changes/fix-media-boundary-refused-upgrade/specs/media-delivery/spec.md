@@ -60,7 +60,7 @@ Media GET/HEAD SHALL use revision-bound routes under the workspace base path, en
 #### Scenario: Some failures abort the connection at once
 - **WHEN** held client input would pass 64 KiB (including bytes that arrive with the handshake), an answer's header block would pass 64 KiB, the client connection fails, or an upgrade request's Host forms no URL (and it declares no body; one that does gets the boundary's 400 instead)
 - **THEN** the boundary destroys the client connection at once, without draining what is queued or lingering, and closes any application connection with it
-- **AND** this takes precedence over every graceful ending: an abort during a refused answer's relay, its drain or its linger destroys the connection at once, and nothing more is written toward the client or counted as answer bytes after it, not even an unfinished answer head the application's end would otherwise relay
+- **AND** this takes precedence over every graceful ending: an abort during a refused answer's relay, its drain or its linger destroys the connection at once, and nothing more of the application's answer is processed after it, not even a late `101` or an unfinished answer head the application's end would otherwise relay, so nothing more is written toward the client or counted as answer bytes
 
 #### Scenario: A connection the relay ends otherwise retires gracefully
 - **WHEN** a connection the boundary's relay owns ends for any reason other than those aborts: a refused answer is complete, the application connection fails or closes, the application ends its side of a tunnel, or the boundary has answered an upgrade request that declares a body with its 400

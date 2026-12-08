@@ -89,9 +89,9 @@ export function withoutConnectionFields(headerLines: string[]): string[] {
 
 /** Strips HTTP optional whitespace (SP and HTAB) only, unlike `trim()`, by
  * scanning inward from both ends: linear, whatever runs of spaces the value
- * holds inside. `onStep`, for tests, counts the characters it inspects. */
-export function trimOws(text: string, onStep?: () => void): string {
-  const isOws = (index: number) => { onStep?.(); return text[index] === " " || text[index] === "\t"; };
+ * holds inside. */
+export function trimOws(text: string): string {
+  const isOws = (index: number) => text[index] === " " || text[index] === "\t";
   let start = 0, end = text.length;
   while (start < end && isOws(start)) start++;
   while (end > start && isOws(end - 1)) end--;
