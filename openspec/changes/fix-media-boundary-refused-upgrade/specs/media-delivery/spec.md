@@ -45,7 +45,7 @@ Media GET/HEAD SHALL use revision-bound routes under the workspace base path, en
 - **AND** a `Transfer-Encoding` frames the body as chunked only if every listed coding is a plain token, without parameters or empty elements, and `chunked` appears only as the last; a `Content-Length` beside it is still validated, and when both are valid the `Transfer-Encoding` delimits the body of an answer that can carry one (a HEAD request or a 204 or 304 status has none either way)
 
 #### Scenario: A refused answer without usable framing ends when the application closes
-- **WHEN** the boundary receives a refused upgrade's final answer that has no body framing (no `Content-Length` or `Transfer-Encoding` on an answer that can carry a body, or a `Transfer-Encoding` whose last coding is not `chunked`), or whose framing is malformed
+- **WHEN** the boundary receives a refused upgrade's final answer that can carry a body (not one to a HEAD request or with a 204 or 304 status) and has no body framing (no `Content-Length` or `Transfer-Encoding`, or a `Transfer-Encoding` whose last coding is not `chunked`), or any final answer whose framing is malformed
 - **THEN** the boundary relays the answer until the application closes its connection, and the answer is complete then
 - **AND** malformed framing counts even for a HEAD request or a 204 or 304 status: a folded (obs-fold) header line anywhere in the answer's header block, a bare CR or LF anywhere in it, a header line that is not a field name directly followed by a colon (such as a name with whitespace before its colon), a field value with a byte the field-value rule excludes, or an invalid `Transfer-Encoding` or `Content-Length` value; only well-formed framing on those answers means no body
 
@@ -55,9 +55,9 @@ Media GET/HEAD SHALL use revision-bound routes under the workspace base path, en
 - **AND** the client receives the complete answer before its connection closes
 
 #### Scenario: Some failures abort the connection at once
-- **WHEN** held client input would pass 64 KiB (including bytes that arrive with the handshake), an answer's header block would pass 64 KiB, the client connection fails, or an upgrade request's Host forms no URL
+- **WHEN** held client input would pass 64 KiB (including bytes that arrive with the handshake), an answer's header block would pass 64 KiB, the client connection fails, or an upgrade request's Host forms no URL (and it declares no body; one that does gets the boundary's 400 instead)
 - **THEN** the boundary destroys the client connection at once, without draining what is queued or lingering, and closes any application connection with it
-- **AND** every other way an upgrade connection ends, including a failing application connection, is a graceful retirement: what is queued drains, then the connection lingers at most 2 seconds
+- **AND** every other ending of a connection the boundary's relay owns, including a failing application connection and the application's end of a tunnel, is a graceful retirement: what is queued drains, then the connection lingers at most 2 seconds; a forced shutdown destroys connections directly, and requests the public HTTP parser rejects never reach the relay
 
 #### Scenario: A malformed status line never opens a tunnel
 - **WHEN** the application's answer to an upgrade request has a status line that is not `HTTP/1.` and one digit, a space and a three-digit status, optionally followed by a space and a reason phrase of only visible characters, obs-text, spaces and tabs
@@ -86,7 +86,7 @@ Media GET/HEAD SHALL use revision-bound routes under the workspace base path, en
 #### Scenario: An upgrade request with a body is refused at the boundary
 - **WHEN** an upgrade request that reaches the boundary carries a `Transfer-Encoding`, more than one `Content-Length` (even if all are zero), or a `Content-Length` that is not a run of decimal digits worth zero (`0` and `00` are both zero)
 - **THEN** the boundary answers `400 Bad Request` with `Connection: close` and retires the connection like a refused upgrade's: the body the client is still sending is read and discarded, and the connection closes when the client ends it or after at most 2 seconds
-- **AND** nothing reaches the application
+- **AND** nothing reaches the application, and this rule applies before the Host is checked, so a request that declares a body is refused with this 400 even if its Host forms no URL
 
 #### Scenario: The public HTTP parser rejects an upgrade request's framing first
 - **WHEN** the public listener's HTTP parser rejects an upgrade request before the boundary sees it, as it does for a non-numeric `Content-Length`
@@ -103,7 +103,7 @@ Media GET/HEAD SHALL use revision-bound routes under the workspace base path, en
 - **WHEN** the application accepts an upgrade request with `101 Switching Protocols`, after any informational answers
 - **THEN** the connection carries the upgraded protocol in both directions, including bytes the client sent after its handshake, in order, with the same handlers and public context, and the WebSocket protocol and the application's close semantics are unchanged
 - **AND** the TCP retirement of the client connection follows the same drain-and-linger rule as a refused upgrade's
-- **AND** on the `101`, the client bytes held so far (at most 64 KiB) and then any held end of input are forwarded to the application, the `101` and what followed it are written to the client with backpressure, and the tunnel starts only once that write has been flushed to the client, the application's side not being read further before then; and when the application ends its side, that end of input reaches the client after what was relayed before it, without waiting for writes toward the application to drain, and the application connection then closes, as it did before the boundary (an application's half-close ends the tunnel; client bytes after it are not delivered); when the application closes, what is already queued for the client still reaches it, after which the client connection is retired like a refused one (lingering at most 2 seconds), even if the client keeps its side open
+- **AND** on the `101`, the client bytes held so far (at most 64 KiB) and then any held end of input are forwarded to the application, the `101` and what followed it are written to the client with backpressure, and the tunnel starts only once that write has been flushed to the client, the application's side not being read further before then; and when the application ends its side, that end of input reaches the client after what was relayed before it, without waiting for writes toward the application to drain, and the tunnel ends there, as it did before the boundary (an application's half-close ends the tunnel; client bytes after it are not delivered): the client connection starts retiring at once and the application connection is closed, without waiting for writes toward the application to flush; when the application closes, what is already queued for the client still reaches it, after which the client connection is retired like a refused one (lingering at most 2 seconds), even if the client keeps its side open
 
 #### Scenario: An ignored audio file is requested
 - **WHEN** an authenticated client requests an indexed, permitted ignored audio file

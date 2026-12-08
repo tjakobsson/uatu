@@ -170,6 +170,9 @@ function chunkedBodyEnd(): BodyFramingTracker {
     else if (trailerPart !== "value") state = "unframed";
     sizePart = "digits"; trailerPart = "name"; significantHex = ""; sawSizeDigit = false; lineHasBytes = false;
   };
+  // After an extension name: spaces or tabs, another `;`, or `=` and a value.
+  const afterName = (char: string) => isBws(char) ? "after-name" as const : char === ";" ? "before-name" as const
+    : char === "=" ? "before-value" as const : "unframed" as const;
   // After an extension value: spaces or tabs, then only another `;`.
   const afterValue = (char: string) => isBws(char) ? "after-value" as const : char === ";" ? "before-name" as const : "unframed" as const;
   const sizeByte = (byte: number) => {
@@ -186,8 +189,8 @@ function chunkedBodyEnd(): BodyFramingTracker {
           return isBws(char) ? "space" : char === ";" ? "before-name" : "unframed";
         case "space": return isBws(char) ? "space" : char === ";" ? "before-name" : "unframed";
         case "before-name": return isBws(char) ? "before-name" : isToken(char) ? "name" : "unframed";
-        case "name": return isToken(char) ? "name" : isBws(char) ? "after-name" : char === ";" ? "before-name" : char === "=" ? "before-value" : "unframed";
-        case "after-name": return isBws(char) ? "after-name" : char === ";" ? "before-name" : char === "=" ? "before-value" : "unframed";
+        case "name": return isToken(char) ? "name" : afterName(char);
+        case "after-name": return afterName(char);
         case "before-value": return isBws(char) ? "before-value" : char === "\"" ? "quoted" : isToken(char) ? "token-value" : "unframed";
         case "token-value": return isToken(char) ? "token-value" : afterValue(char);
         case "quoted":

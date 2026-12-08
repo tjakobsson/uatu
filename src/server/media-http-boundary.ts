@@ -29,6 +29,8 @@ export const UPGRADE_METRICS = {
   answerBytes: "media.upgrade_answer_bytes_total",
   /** Client sides draining or lingering. */
   retiring: "media.upgrade_retiring",
+  /** Client bytes read and discarded by retiring upgrade connections. */
+  discardedBytes: "media.upgrade_discarded_bytes_total",
 } as const;
 
 export type MediaHttpBoundaryOptions<S extends Server<any>> = {
@@ -294,9 +296,9 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
   // boundary's own 400, owned by this one function:
   //
   //   state      event                                     next
-  //   open       private close or error, refused answer    draining: stop the
-  //              complete, the boundary's 400 ("drain")    relay's input, read and
-  //                                                        discard input, end the
+  //   open       private close or error, the private EOF   draining: stop the
+  //              on a tunnel, refused answer complete,     relay's input, read and
+  //              the boundary's 400 ("drain")              discard input, end the
   //                                                        write side
   //   open       overflow, client error ("abort")          destroyed
   //   draining   write side flushed, and shutdown started  destroyed
@@ -333,12 +335,19 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
       if (state !== "open") return;
       state = "draining"; options.metrics?.inc(UPGRADE_METRICS.retiring, 1);
       stopRelayInput();
-      socket.resume(); // no listener: client input is read and discarded
+      // Client input is read and discarded from here on, and counted.
+      socket.on("data", chunk => options.metrics?.inc(UPGRADE_METRICS.discardedBytes, (chunk as Buffer).length));
+      socket.resume();
       if (socket.writableFinished) linger();
       else if (socket.writableEnded) socket.once("finish", linger);
       else socket.end(linger);
     };
-    return { retire };
+    return {
+      retire,
+      /** Whether retirement has started: the relay no longer owns the
+       * client's input (or its EOF). */
+      get started() { return state !== "open"; },
+    };
   }
   front.on("upgrade", (request, socket, head) => {
     try {
@@ -402,18 +411,17 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     const clientWait = createClientBackpressureWait(socket, upstream, delta => options.metrics?.inc(UPGRADE_METRICS.backpressure, delta));
     // Every answer byte written toward the client is counted, so tests can
     // compare what was queued with what arrived.
-    const countAnswer = (data: Buffer) => { options.metrics?.inc(UPGRADE_METRICS.answerBytes, data.length); return data; };
+    const recordAnswerBytes = (data: Buffer) => { options.metrics?.inc(UPGRADE_METRICS.answerBytes, data.length); return data; };
     const writeClient = (data: Buffer) => {
-      if (socket.write(countAnswer(data)) || clientWait.active) return;
+      if (socket.write(recordAnswerBytes(data)) || clientWait.active) return;
       clientWait.pausePrivateUntilDrain();
     };
     /** Cleanup when either socket closes: held input, the wait, a head. */
     const cleanUpOnSocketClose = () => { heldInput.release(); clientWait.clearClientWait(); answerHead.reset(); };
     // Once retiring starts, a client EOF is only observed by the retirement
     // itself: it is neither held nor forwarded.
-    let retiring = false;
     const forwardOrHoldClientEof = () => {
-      if (retiring || !heldInput.clientEnded || upstream.writableEnded) return;
+      if (clientRetirement.started || !heldInput.clientEnded || upstream.writableEnded) return;
       const canForwardClientEof = phase === "accepted" || phase === "refused" || (phase === "pending" && heldInput.bytes === 0);
       if (canForwardClientEof) upstream.end();
       heldInput.holdEof(!canForwardClientEof);
@@ -430,7 +438,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     const clientRetirement = createUpgradeClientRetirement(socket, () => {
       socket.off("data", hold); socket.unpipe(upstream); upstream.unpipe(socket);
       clientWait.resumeOnDrain = false; upstream.pause();
-      retiring = true; heldInput.release();
+      heldInput.release();
     });
     // A private error retires the client side through the draining path at
     // once, rather than discarding queued bytes, and without waiting for the
@@ -451,7 +459,11 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     // On a tunnel, the application's end of its side reaches the client as
     // soon as it arrives (after what was piped before it); retirement still
     // owns destroying the connection once the private side closes.
-    upstream.on("end", () => { if (phase === "accepted" && !socket.writableEnded) socket.end(); });
+    // The application's EOF ends the tunnel: what it sent before is already
+    // queued for the client, so the client side is retired at once and the
+    // private side destroyed, rather than waiting for its close, which
+    // writes the application no longer reads could hold back forever.
+    upstream.on("end", () => { if (phase === "accepted") { clientRetirement.retire("drain"); upstream.destroy(); } });
     if (head.length) hold(head);
     socket.on("data", hold);
     socket.once("end", () => { heldInput.clientEnded = true; forwardOrHoldClientEof(); });
@@ -496,13 +508,13 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
           // it is below the high-water mark.
           socket.pause();
           clientWait.holdPrivateUntilHandoffWritten();
-          socket.write(countAnswer(Buffer.concat([block, rest])), error => {
+          socket.write(recordAnswerBytes(Buffer.concat([block, rest])), error => {
             clientWait.clearClientWait();
             // Neither pipe ends the other side: the private side's close retires
             // the client side, the client's EOF is forwarded by forwardOrHoldClientEof.
-            // If the application ended its side first, the private socket
-            // (not half-open) has ended too and closes, retiring the client
-            // side; no direction is left to start.
+            // If the application ended its side first, its EOF has already
+            // retired the client side and destroyed the private one; no
+            // direction is left to start.
             if (!error && !socket.writableEnded) { socket.pipe(upstream, { end: false }); upstream.pipe(socket, { end: false }); }
           });
           return;

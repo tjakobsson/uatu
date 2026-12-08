@@ -32,6 +32,7 @@ export function upgradeGauges(metrics: PeakMetrics) {
     peakAnswerHead: () => metrics.peaks.get(UPGRADE_METRICS.answerHeadBytes) ?? 0,
     answerBytes: () => metrics.get(UPGRADE_METRICS.answerBytes),
     retiring: () => metrics.get(UPGRADE_METRICS.retiring),
+    discardedBytes: () => metrics.get(UPGRADE_METRICS.discardedBytes),
   };
 }
 

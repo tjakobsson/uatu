@@ -830,6 +830,8 @@ test("pending: a private error starts retirement at once, before its close, so l
   expect(app.heldBytes()).toBe(0);
   connection.socket.write(Buffer.alloc(128 * 1024));
   connection.socket.resume();
+  // The boundary has read the late input and discarded it.
+  await until(() => app.discardedBytes() >= 128 * 1024);
   await until(() => connection.received().length === app.answerBytes());
   expect(app.peakHeldBytes()).toBe(4 * 1024);
   expect(app.heldBytes()).toBe(0);
@@ -938,14 +940,14 @@ test("a 101 behind a backpressured informational answer is delivered whole, the 
   expect(connection.received()).toBe(`${hint}${ACCEPTED_101}${tunnel}`);
 });
 
-test("the application's end of a tunnel reaches the client while writes toward the application are blocked", async () => {
+test("the application's end of a tunnel retires the client side while writes toward the application are blocked", async () => {
   let privateSide!: NetSocket;
   const privateConnections = capturePrivateConnections();
   const app = await privateListenerBoundary(socket => {
     privateSide = socket;
     socket.write(ACCEPTED_101);
     socket.pause(); // the application stops reading
-  }, { connectPrivate: privateConnections.connectPrivate });
+  }, { connectPrivate: privateConnections.connectPrivate, upgradeLingerMs: 300 });
   app.wire.answer();
   const connection = openConnectionWithTeardown(app, { allowHalfOpen: true });
   connection.socket.write(websocketUpgradeRequest("/socket", app.host));
@@ -958,6 +960,19 @@ test("the application's end of a tunnel reaches the client while writes toward t
   privateSide.end("last words");
   await until(() => connection.ended());
   expect(bodyAfterHead(connection.received())).toBe("last words");
+  // Retirement started at the application's EOF, not at a close that the
+  // blocked writes would hold back: the client side lingers, then goes.
+  expect(app.retiring()).toBe(1);
+  await waitForClosureWhileWriting(connection);
+  await stopGracefully(app.server);
+});
+
+test("a request that declares a body is refused with 400 even if its Host forms no URL", async () => {
+  const app = await privateListenerBoundary();
+  const connection = openConnectionWithTeardown(app);
+  connection.socket.write(h2cUpgradeRequest("POST", "/state", "[", "Content-Length: 5\r\n", "hello"));
+  await expectClosedWith400(connection, app);
+  expect(connection.contentLengthResponse()?.head).toMatch(/^content-length: 0$/im);
 });
 
 test("tunnel bytes sent with the 101 stay unread until the 101 handoff has been flushed to the client", async () => {
