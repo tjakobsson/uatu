@@ -85,14 +85,16 @@ export function initFollowToggle(): void {
     if (target && (sidebarMenuToggleElement.contains(target) || sidebarModeRowElement?.contains(target))) return;
     setSidebarMenuOpen(false);
   });
-  const closeOnEscape = (event: KeyboardEvent) => {
-    if (event.key !== "Escape" || sidebarMenuToggleElement?.getAttribute("aria-expanded") !== "true") return;
+  // Escape closes the open menu wherever focus went meanwhile (Tab moves it
+  // out of the menu without closing it), unless another control already
+  // answered that Escape; focus returns to the menu's button.
+  document.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || event.defaultPrevented || sidebarMenuToggleElement?.getAttribute("aria-expanded") !== "true") return;
+    event.preventDefault();
     event.stopPropagation();
     setSidebarMenuOpen(false);
     sidebarMenuToggleElement.focus();
-  };
-  sidebarModeRowElement?.addEventListener("keydown", closeOnEscape);
-  sidebarMenuToggleElement?.addEventListener("keydown", closeOnEscape);
+  });
   onUiModeChange(() => setSidebarMenuOpen(false));
 }
 

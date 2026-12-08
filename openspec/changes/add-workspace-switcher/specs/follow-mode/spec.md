@@ -32,7 +32,7 @@ The browser UI SHALL expose a Follow toggle that controls one piece of session s
 - **THEN** no full-width Follow row takes space under the sidebar header; the header's menu button (`aria-expanded`, named `Sidebar menu, Follow on` or `… off`) shows a dot while Follow is on
 - **AND** opening the menu shows the Follow chip, and switching it keeps the menu open with the chip and the button's dot updated
 - **AND** opening the menu from the keyboard moves focus to the chip
-- **AND** a tap outside the menu or Escape closes it, Escape returning focus to the button
+- **AND** a tap outside the menu or Escape closes it, Escape doing so wherever focus has moved meanwhile and returning focus to the button
 
 #### Scenario: Desktop keeps its Follow row
 - **WHEN** the sidebar is expanded in desktop mode

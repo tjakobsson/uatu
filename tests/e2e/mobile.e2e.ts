@@ -331,6 +331,22 @@ test.describe("touch tab navigation", () => {
     await page.keyboard.press("Escape");
     await expect(menu).toHaveAttribute("aria-expanded", "false");
     await expect(menu).toBeFocused();
+
+    // Tab leaves the open menu without closing it; Escape still closes it
+    // and returns focus to its button.
+    await page.keyboard.press("Enter");
+    await expect(chip).toBeFocused();
+    const focusOutsideMenu = () => page.evaluate(() => {
+      const active = document.activeElement;
+      return active !== null && active !== document.body
+        && !active.closest(".sidebar-mode-row") && active.id !== "sidebar-menu-toggle";
+    });
+    for (let presses = 0; presses < 8 && !(await focusOutsideMenu()); presses += 1) await page.keyboard.press("Tab");
+    expect(await focusOutsideMenu()).toBe(true);
+    await expect(menu).toHaveAttribute("aria-expanded", "true");
+    await page.keyboard.press("Escape");
+    await expect(menu).toHaveAttribute("aria-expanded", "false");
+    await expect(menu).toBeFocused();
   });
 
   // A coarse-pointer device in desktop mode (an iPad) keeps the header
