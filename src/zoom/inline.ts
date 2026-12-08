@@ -532,7 +532,7 @@ class InlineController implements InlineZoom {
       set: (callback, ms) => setTimeout(this.guardCallback(callback), ms),
       clear: handle => clearTimeout(handle as ReturnType<typeof setTimeout>),
     });
-    this.writeState();
+    writeZoomState(this.frame, this.current);
     this.syncControls();
     this.syncTouchAction();
     this.syncFluid();
@@ -1204,14 +1204,10 @@ class InlineController implements InlineZoom {
       this.frame.style.removeProperty(property);
     }
     this.frame.removeAttribute("data-zoom-pending");
-    this.writeState();
+    writeZoomState(this.frame, this.current);
     this.syncControls();
     this.syncTouchAction();
     this.syncFluid();
-  }
-
-  private writeState(): void {
-    writeZoomState(this.frame, this.current);
   }
 
   // The size of the bitmap a raster image shows. A responsive image (in a

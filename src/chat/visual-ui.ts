@@ -164,11 +164,13 @@ export function releaseChatVisuals(root: ParentNode): void {
 
 // A zoomed visual's touch pan, handed on at its edge, scrolls the transcript
 // for the reader. The transcript's coordinated scroll owner is its one
-// position writer, so the scroll goes through it, as the reader's own
-// movement (never as auto-follow); any other scroller scrolls itself.
+// position writer, active or not, so the scroll goes through it, as the
+// reader's own movement (never as auto-follow); only a scroller with no
+// owner scrolls itself.
 export function scrollTranscriptForReader(scroller: HTMLElement, by: number): void {
-  if (coordinatedScrollOwner(scroller)?.readerScrollBy(by)) return;
-  scroller.scrollBy({ top: by, behavior: "instant" });
+  const owner = coordinatedScrollOwner(scroller);
+  if (owner) owner.readerScrollBy(by);
+  else scroller.scrollBy({ top: by, behavior: "instant" });
 }
 
 // Inline zoom for a visual, with the shared viewer behind its click at fit and

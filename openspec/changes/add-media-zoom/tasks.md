@@ -684,6 +684,24 @@ E2E fixtures go through `/__e2e/reset` extras, as in
 - [x] 33.6 One fake wrapping toolbar in the inline tests; the 320×60 e2e
   reuses the short-view invariants; `hasLoadedRealSource`.
 
+## 34. Twenty-seventh review fixes
+
+- [x] 34.1 Every key the open viewer consumes stops at the dialog: Escape
+  closes the viewer and leaves the outline and Find open (e2e).
+- [x] 34.2 A picture unframed because its only source stopped matching
+  forgets its carried zoom.
+- [x] 34.3 A deferred picture open looks for `currentSrc` each animation
+  frame while it waits, keeping the round 21–26 ownership rules.
+- [x] 34.4 A zoom the reader set before the first load is carried, and wins
+  over a carried zoom still waiting for the copy's load.
+- [x] 34.5 Overflow is any pixel past the box; a fitting caption and toolbar
+  are never overflowing at whole or fractional root fonts (e2e).
+- [x] 34.6 The preview passes a diagram's position (zoom/ queries no surface
+  markup, boundary test); chat scrolls through an inactive owner too; the
+  proposal names the small-media reset.
+- [x] 34.7 Commands own ending a gesture; the viewer is placed from the
+  metrics it is handed; `writeState` inlined.
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with

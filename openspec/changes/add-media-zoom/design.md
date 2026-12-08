@@ -367,7 +367,14 @@ without the level would leave the second row over the media's foot. Fitted
 media also fits again whenever the toolbar or the caption changes size; a
 zoom the reader chose keeps its scale, is bounded again, and its level is
 shown against the new fit (`fitChanged`, shared with a viewport change; a
-gesture under way goes on). The stage has an edge and a shadow in
+gesture under way goes on). A command (a control, a key, a swap, a
+viewport change) ends any gesture under way first thing, before anything
+that can return early; `apply` no longer does, so that is owned in one
+place. The dialog is placed on the visible rectangle the visual viewport
+sizer reports (`fitDialogToVisible`), not one read again from the window.
+Every key the viewer consumes (Escape, a pan, zoom or fit key, a caption
+scroll key) stops at the dialog, so page-level handlers behind the modal
+(the outline's and Find's Escape) never see it. The stage has an edge and a shadow in
 both themes. Content comes from the descriptor:
 
 - **Mermaid:** cloned SVG with remapped ids, as today.
@@ -655,7 +662,7 @@ ring follows the activation itself (`viaKeyboard`), which each surface
 passes from the triggering event, since the focus left behind can belong to
 an earlier keyboard use. A double-tap or double-click pairs by the second
 press, within the window after the first release, the same moment a
-settling backdrop tap is cancelled. An image stays settled once it has loaded its real source: a
+settling backdrop tap is cancelled. An image keeps `hasLoadedRealSource` once it has loaded its real source: a
 placeholder swapped back in off-screen does not stop its zoom from being
 saved.
 
@@ -797,9 +804,10 @@ Identity:
   refreshes only an `<img>`'s `src`), so a change to a file only a
   `<source>` names is not refreshed live: the existing document-watch-index
   `srcset`/`<picture>` exclusion stands.
-- **Mermaid:** `mermaid:<index>` among the document's `.mermaid` blocks. If
-  the block count differs between snapshot and new mount, all Mermaid states
-  are dropped.
+- **Mermaid:** `mermaid:<index>` among the document's `.mermaid` blocks;
+  the preview finds its blocks and passes the position (`mermaidIdentityAt`),
+  so zoom/ never queries a surface's markup. If the block count differs
+  between snapshot and new mount, all Mermaid states are dropped.
 
 Restore is deferred until the new media knows its size: image `load`, or
 the diagram rendering out of the lazy queue. It applies the saved
@@ -813,8 +821,15 @@ now under the small-media size: such a copy stays at fit with no inline
 controls. The standalone image preview already keeps its element and swaps
 the source in place, so it goes through the same check on `load`. Until an
 image has loaded its real source (an off-screen SVG holds its placeholder),
-its controller is at fit only because the restore has not happened, so a
-further re-render keeps what was saved for it rather than saving that fit.
+a controller at fit may be so only because the restore has not happened, so
+a further re-render keeps what was saved for it rather than saving that fit.
+A zoom the reader set is theirs, loaded or not: it is what an edit carries,
+and set on a copy whose carried zoom still waits for the load, it wins over
+that one, which is let go. A picture unframed because its only source
+stopped matching forgets its carried zoom, as removed media does. A picture
+activated before its pick opens as soon as `currentSrc` names the pick,
+looked for each animation frame while the open waits (no event announces
+it), as well as on the load or error that ends the wait.
 The controllers of a body about to be replaced are disposed once their zoom
 is saved, so their observers (a frame watches itself and its container) do
 not keep the old copy alive. That holds for every replacement, including a

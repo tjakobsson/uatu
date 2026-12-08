@@ -106,12 +106,9 @@ export function enclosingLink(element: Element): HTMLAnchorElement | null {
 
 const MERMAID_PREFIX = "mermaid:";
 
-export function mermaidIdentity(node: Element, root: ParentNode): string {
-  return mermaidIdentityAt(Array.from(root.querySelectorAll(".mermaid")).indexOf(node));
-}
-
-// The identity of the diagram at `index` in document order, for a surface
-// that walks every diagram (one query, not one per diagram).
+// The identity of the diagram at `index` among its surface's diagrams in
+// document order. The surface finds its diagrams and passes the position:
+// zoom knows nothing of its markup.
 export function mermaidIdentityAt(index: number): string {
   return `${MERMAID_PREFIX}${index}`;
 }

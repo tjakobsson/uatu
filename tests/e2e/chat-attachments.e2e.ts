@@ -602,6 +602,27 @@ test.describe("attachment viewer", () => {
     }
   }
 
+  // Overflow is read as scrollHeight past clientHeight, with no tolerance:
+  // a caption and a toolbar that fit, whatever fractional sizes the root
+  // font gives them, are never taken for overflowing (no needless tab stop).
+  test("a caption and a toolbar that fit are not overflowing, at whole and fractional root fonts", async ({ page }) => {
+    await newConversation(page);
+    await attachViaPicker(page, "shot.png", checkerboardPng(400, 300));
+    await page.locator("#chat-attachments .chat-attachment-view").click();
+    await expectViewerOpen(page);
+    for (const rootFont of [16, 16.25, 17.3, 20, 22.7]) {
+      await page.addStyleTag({ content: `html { font-size: ${rootFont}px !important; }` });
+      for (const height of [400, 643, 900]) {
+        await page.setViewportSize({ width: 1280, height });
+        await afterAnimationFrames(page);
+        for (const part of [".media-viewer-caption", ".media-viewer-toolbar"]) {
+          await expect(page.locator(part), `${part} at ${rootFont}px, ${height}px tall`).not.toHaveClass(/is-overflowing/);
+        }
+        await expect(page.locator(".media-viewer-caption")).not.toHaveAttribute("tabindex");
+      }
+    }
+  });
+
   test("a cross-origin thumbnail source never opens the viewer", async ({ page }) => {
     await newConversation(page);
     await attachViaPicker(page);

@@ -12,7 +12,8 @@ import {
   isRasterMimeType,
   isSmallMedia,
   isMermaidIdentity,
-  mermaidIdentity,
+  mermaidIdentityAt,
+  mermaidIndexOf,
   occurrenceIdentities,
   sameAspectRatio,
   SMALL_MEDIA_PX,
@@ -176,14 +177,10 @@ describe("descriptors", () => {
     expect(descriptor.link).toBeNull();
   });
 
-  test("Mermaid diagrams are identified by their position among the document's diagrams", () => {
-    const document = dom(
-      '<div id="root"><div class="mermaid" id="a"></div><p>text</p><div class="mermaid" id="b"></div><div><div class="mermaid" id="c"></div></div></div>',
-    );
-    const root = document.getElementById("root")!;
-    expect(mermaidIdentity(document.getElementById("a")!, root)).toBe("mermaid:0");
-    expect(mermaidIdentity(document.getElementById("b")!, root)).toBe("mermaid:1");
-    expect(mermaidIdentity(document.getElementById("c")!, root)).toBe("mermaid:2");
+  test("a Mermaid diagram is identified by the position its surface gives it, and the identity gives the position back", () => {
+    expect([0, 1, 2].map(mermaidIdentityAt)).toEqual(["mermaid:0", "mermaid:1", "mermaid:2"]);
+    expect(mermaidIndexOf(mermaidIdentityAt(2))).toBe(2);
+    expect(mermaidIndexOf("img:a")).toBeNull();
   });
 });
 

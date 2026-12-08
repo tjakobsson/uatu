@@ -347,6 +347,30 @@ test.describe("media viewer dismissal", () => {
     await standardBeforeEach(page, request);
   });
 
+  test("the keys the viewer consumes never reach the page: Escape closes the viewer and leaves the outline and Find open", async ({ page }) => {
+    await openTreeFile(page, "diagram.md");
+    // Find opens on the preview, the surface last worked in.
+    await page.locator("#preview h1").click();
+    await page.keyboard.press("ControlOrMeta+f");
+    await expect(page.locator("#find-query")).toBeVisible();
+    await page.locator("#outline-toggle").click();
+    await expect(page.locator(".uatu-outline")).toBeVisible();
+    await page.locator("#preview .mermaid-trigger").click();
+    await expectViewerOpen(page);
+    // Every key the page itself sees from here on, a modifier alone aside.
+    await page.evaluate(() => {
+      (window as unknown as { pageKeys: string[] }).pageKeys = [];
+      document.addEventListener("keydown", event => {
+        if (!["Shift", "Control", "Meta", "Alt"].includes(event.key)) (window as unknown as { pageKeys: string[] }).pageKeys.push(event.key);
+      });
+    });
+    for (const key of ["+", "-", "0", "ArrowLeft", "Shift+ArrowUp", "Escape"]) await page.keyboard.press(key);
+    await expectViewerClosed(page);
+    expect(await page.evaluate(() => (window as unknown as { pageKeys: string[] }).pageKeys)).toEqual([]);
+    await expect(page.locator(".uatu-outline")).toBeVisible();
+    await expect(page.locator("#find-query")).toBeVisible();
+  });
+
   test("a click on the empty backdrop closes the viewer", async ({ page }) => {
     await openDiagramViewer(page);
     const point = await backdropPoint(page);

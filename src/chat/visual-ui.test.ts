@@ -413,8 +413,9 @@ describe("chat visual controls", () => {
     };
     const timeline = scroller("timeline", 300);
     const anchor = new TimelineAnchorController();
+    let active = true;
     const owner = new CoordinatedScrollOwner(timeline.element, {
-      anchor, active: () => true,
+      anchor, active: () => active,
       measure: () => ({ scrollTop: timeline.element.scrollTop, scrollHeight: 600, clientHeight: 300, items: [] }),
       requestFrame: () => 0, cancelFrame: () => {},
     });
@@ -424,6 +425,12 @@ describe("chat visual controls", () => {
       // The owner took it as the reader's: following paused, position moved.
       expect(anchor.isPinned()).toBe(false);
       expect(timeline.element.scrollTop).toBe(260);
+      // An owner that is not active now is still the one writer: it scrolls,
+      // never the scroller by itself.
+      active = false;
+      (timeline.element as any).scrollBy = () => { throw new Error("scrolled around its owner"); };
+      scrollTranscriptForReader(timeline.element, -20);
+      expect(timeline.element.scrollTop).toBe(240);
     } finally { owner.dispose(); }
     const other = scroller("other", 100);
     scrollTranscriptForReader(other.element, 30);

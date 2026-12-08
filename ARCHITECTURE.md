@@ -2191,9 +2191,10 @@ neither a key nor a touch move the media consumed as the reader scrolling,
 so following continues (`coordinated-scroll.ts`). The scroll a pan hands on
 at the edge goes through the surface's `scrollForReader` where it gives one:
 chat's passes it to the transcript's coordinated scroll owner
-(`readerScrollBy`), which stays its one position writer and counts it as the
-reader's movement (upward pauses following, arrival near the bottom resumes
-it), never as placement the way `revealBy` does. A preview that changes
+(`readerScrollBy`), which stays its one position writer, active or not, and
+counts it as the reader's movement (upward pauses following, arrival near
+the bottom resumes it), never as placement the way `revealBy` does; only a
+scroller with no owner scrolls itself. A preview that changes
 width (a sidebar drag, a rotation, a window resize) lays zoomed media out at
 fit again and keeps its zoom against the new fit box, the same level with
 the same media point centred, unless its shape changed (a hidden container,

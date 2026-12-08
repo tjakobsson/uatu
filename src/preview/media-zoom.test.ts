@@ -235,6 +235,44 @@ describe("matching media across a re-render", () => {
     expect(scaleOf(frameOf("responsive"))).toBeCloseTo(1.25, 9);
   });
 
+  test("a zoom the reader set before the image first loaded is carried by an edit like any other", () => {
+    const key = newSession();
+    const body = '<p><img src="./a.png" alt="early" width="400" height="300"></p>';
+    mount(key, body);
+    layOutAll();
+    // Laid out from its width and height, still loading: the reader zooms it.
+    zoomIn("early");
+    expect(scaleOf(frameOf("early"))).toBeCloseTo(1.25, 9);
+    mount(key, `<p>Edited.</p>${body}`);
+    layOutAll();
+    load("early");
+    expect(scaleOf(frameOf("early"))).toBeCloseTo(1.25, 9);
+  });
+
+  test("a zoom the reader sets while a carried zoom waits for the load wins over it", () => {
+    const key = newSession();
+    const body = '<p><img src="./a.png" alt="waiting" width="400" height="300"></p>';
+    mount(key, body);
+    layOutAll();
+    load("waiting");
+    zoomIn("waiting");
+    // An edit: the copy waits for its load to take the carried 1.25×.
+    const prototype = window.HTMLImageElement.prototype;
+    Object.defineProperty(prototype, "naturalWidth", { configurable: true, get: () => 0 });
+    try {
+      mount(key, `<p>Edited.</p>${body}`);
+      layOutAll();
+    } finally {
+      delete (prototype as any).naturalWidth;
+    }
+    // Before it loads, the reader zooms it further.
+    zoomIn("waiting", 2);
+    const chosen = scaleOf(frameOf("waiting"));
+    expect(chosen).toBeCloseTo(1.25 ** 2, 9);
+    load("waiting");
+    expect(scaleOf(frameOf("waiting"))).toBeCloseTo(chosen, 9);
+  });
+
   test("a zoomed image scrolled off-screen onto its placeholder still carries its zoom to the next render", () => {
     (globalThis as any).IntersectionObserver = InertObserver;
     const key = newSession();
@@ -450,6 +488,52 @@ describe("what a framed image's control says", () => {
     }
   });
 
+  test("a picture unframed while its carried zoom waits for its load forgets that zoom: framed again, it loads at fit", () => {
+    const media = flippableMedia({ "(min-width: 600px)": true });
+    // linkedom ignores a listener's `signal`; a browser removes the listener
+    // once it aborts, as a frame let go of relies on.
+    const owner = (() => {
+      let prototype = Object.getPrototypeOf(document.createElement("img"));
+      while (!Object.prototype.hasOwnProperty.call(prototype, "addEventListener")) prototype = Object.getPrototypeOf(prototype);
+      return prototype;
+    })();
+    const add = owner.addEventListener;
+    owner.addEventListener = function (this: EventTarget, type: string, listener: EventListener, options?: AddEventListenerOptions | boolean) {
+      add.call(this, type, listener, options);
+      const signal = typeof options === "object" ? options.signal : undefined;
+      signal?.addEventListener("abort", () => this.removeEventListener(type, listener, options));
+    };
+    try {
+      const key = newSession();
+      const body = '<p><picture><source media="(min-width: 600px)" srcset="./wide.png"><img alt="carried" width="400" height="300"></picture></p>';
+      mount(key, body);
+      layOutAll();
+      load("carried", `${BASE}wide.png`);
+      zoomIn("carried");
+      // An edit re-renders it; the new copy holds the zoom carried to it
+      // until it loads, and before it does, its only source stops matching.
+      // The new copy is still loading: not complete, no bitmap yet.
+      const prototype = window.HTMLImageElement.prototype;
+      for (const [name, value] of Object.entries({ complete: false, naturalWidth: 0 })) Object.defineProperty(prototype, name, { configurable: true, get: () => value });
+      try {
+        mount(key, `<p>Edited.</p>${body}`);
+        layOutAll();
+      } finally {
+        for (const name of ["complete", "naturalWidth"]) delete (prototype as any)[name];
+      }
+      media.set("(min-width: 600px)", false);
+      expect(preview.querySelector(".media-zoom-frame")).toBeNull();
+      // It matches again and loads: nothing stale is restored.
+      media.set("(min-width: 600px)", true);
+      layOutAll();
+      load("carried", `${BASE}wide.png`);
+      expect(scaleOf(frameOf("carried"))).toBe(1);
+    } finally {
+      owner.addEventListener = add;
+      delete (window as any).matchMedia;
+    }
+  });
+
   test("an activation waiting for a picture's source goes with its frame: unframed and framed again, the picture's load opens nothing", () => {
     const media = flippableMedia({ "(min-width: 600px)": true });
     try {
@@ -593,6 +677,23 @@ describe("an open viewer across a re-render", () => {
       expect(viewerOpen()).toBe(true);
       expect(document.querySelector(".media-viewer-stage img")!.getAttribute("src")).toBe(`${BASE}wide.png`);
     });
+  });
+
+  test("a responsive image activated before its pick opens as soon as the browser names what it picked, before that has loaded", () => {
+    mount(newSession(), '<p><picture><source srcset="./wide.png" media="(min-width: 1px)"><img src="./a.png" alt="slow pick" width="400" height="300"></picture></p>');
+    layOutAll();
+    pressEnter("slow pick");
+    nextFrame();
+    expect(viewerOpen()).toBe(false);
+    // A slow connection: the browser has picked (`currentSrc`) long before
+    // the source loads.
+    Object.defineProperty(frameOf("slow pick").querySelector("img")!, "currentSrc", { configurable: true, value: `${BASE}wide.png` });
+    nextFrame();
+    expect(viewerOpen()).toBe(true);
+    expect(document.querySelector(".media-viewer-stage img")!.getAttribute("src")).toBe(`${BASE}wide.png`);
+    // Its later load opens nothing a second time.
+    load("slow pick", `${BASE}wide.png`);
+    expect(document.querySelectorAll(".media-viewer").length).toBe(1);
   });
 
   test("a responsive image whose pick fails opens on the candidate that failed, and nothing when the browser names none", () => {

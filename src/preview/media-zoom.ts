@@ -44,7 +44,6 @@ import {
   describeImage,
   enclosingLink,
   imageKind,
-  mermaidIdentity,
   mermaidIdentityAt,
   mermaidIndexOf,
   occurrenceIdentities,
@@ -67,9 +66,11 @@ const diagramZoom = new WeakMap<HTMLElement, InlineZoom>();
 //   and its occurrence among the images that share that;
 // - `hasLoadedRealSource`, once it has, for good: it then holds the zoom
 //   carried to it, also when a placeholder is swapped back in off-screen,
-//   which changes nothing about that zoom. Until then (an off-screen SVG on its placeholder, a source
-//   still loading) its controller is at fit only because the carried zoom
-//   has not been applied, so it must not overwrite what is saved for it;
+//   which changes nothing about that zoom. Until then (an off-screen SVG on
+//   its placeholder, a source still loading) a controller at fit may be so
+//   only because the carried zoom has not been applied yet, so it must not
+//   overwrite what is saved for it; a zoom the reader set is theirs, loaded
+//   or not, and is what is carried (see previewMedia);
 // - `checkLoaded`, its check for a load it has already finished;
 // - `detach`, which undoes what attachImage did (its listeners, its float)
 //   for an image unframed again, the record going with it.
@@ -246,14 +247,27 @@ function reconcilePicture(image: HTMLImageElement): void {
     if (root) assignImageIdentities(root);
     onLoad();
   } else if (!usable && frame) {
-    // It is no media now: a viewer on it keeps what it shows, at fit, and
-    // the link (or the picture) is plain again.
-    if (viewer?.identity && viewer.identity === identityOf(image)) orphanViewer();
+    // It is no media now: a viewer on it keeps what it shows, at fit, the
+    // zoom carried to it is forgotten, as for media an edit removed (framed
+    // again, it starts at fit), and the link (or the picture) is plain again.
+    const identity = identityOf(image);
+    if (viewer?.identity && viewer.identity === identity) orphanViewer();
+    carry.forget(identity);
     cancelPendingOpen(frame);
     framedImageRecords.get(image)?.detach?.();
     framedImageRecords.delete(image);
     releaseInlineFrame(frame);
   }
+}
+
+// The body's Mermaid blocks, in document order: a diagram's position among
+// them is its identity (mermaidIdentityAt).
+function previewDiagrams(root: ParentNode): HTMLElement[] {
+  return Array.from(root.querySelectorAll<HTMLElement>(".mermaid"));
+}
+
+function diagramIdentity(node: HTMLElement, root: ParentNode): string {
+  return mermaidIdentityAt(previewDiagrams(root).indexOf(node));
 }
 
 // Every controller of the body on screen: each frame's, and the last one a
@@ -264,7 +278,7 @@ function shownControllers(root: HTMLElement): Set<InlineZoom> {
     const zoom = inlineZoomOf(frame);
     if (zoom) controllers.add(zoom);
   }
-  for (const node of Array.from(root.querySelectorAll<HTMLElement>(".mermaid"))) {
+  for (const node of previewDiagrams(root)) {
     const zoom = diagramZoom.get(node);
     if (zoom) controllers.add(zoom);
   }
@@ -348,7 +362,8 @@ export function initPreviewMediaZoom(): void {
     const index = identity ? mermaidIndexOf(identity) : null;
     if (!identity || index === null || !viewer?.session.isOpen()) return false;
     if (!priority || priority.mount !== mountGeneration || priority.identity !== identity) {
-      priority = { mount: mountGeneration, identity, node: previewRoot()?.querySelectorAll(".mermaid")[index] ?? null };
+      const root = previewRoot();
+      priority = { mount: mountGeneration, identity, node: (root && previewDiagrams(root)[index]) ?? null };
     }
     return priority.node === node;
   });
@@ -395,13 +410,16 @@ function identityOf(image: HTMLImageElement): string {
 // still has the zoom its last frame held; one never rendered is null.
 function previewMedia(root: HTMLElement): [string, InlineZoom | null][] {
   const media: [string, InlineZoom | null][] = [];
-  root.querySelectorAll<HTMLElement>(".mermaid").forEach((node, index) => {
+  previewDiagrams(root).forEach((node, index) => {
     const frame = node.querySelector<HTMLElement>(`:scope > .${FRAME_CLASS}`);
     media.push([mermaidIdentityAt(index), frame ? inlineZoomOf(frame) : diagramZoom.get(node) ?? null]);
   });
   for (const image of framedImages(root)) {
     const frame = image.closest<HTMLElement>(`.${FRAME_CLASS}`);
-    media.push([identityOf(image), frame && framedImageRecords.get(image)?.hasLoadedRealSource ? inlineZoomOf(frame) : null]);
+    // The zoom the reader set, loaded or not; at fit, only once its real
+    // source has loaded (see FramedImageRecord).
+    const zoom = frame ? inlineZoomOf(frame) : null;
+    media.push([identityOf(image), zoom && (framedImageRecords.get(image)?.hasLoadedRealSource || zoom.snapshot()) ? zoom : null]);
   }
   return media;
 }
@@ -596,6 +614,9 @@ function attachImage({ image, activator, verticalAlign, float }: ImageCandidate)
     // For good (see FramedImageRecord).
     const placeholder = showsPreviewPlaceholder(image);
     if (!placeholder) record.hasLoadedRealSource = true;
+    // A zoom the reader set before this load wins over the one carried to
+    // the copy, which is let go.
+    if (!placeholder && zoom.snapshot()) carry.forget(identity());
     if (!placeholder && !carry.restore(identity(), zoom)) zoom.refit();
     // A responsive image's source is known now (see syncPreviewViewer), also
     // when it is a fallback still on its placeholder: the viewer loads the
@@ -617,9 +638,11 @@ function attachImage({ image, activator, verticalAlign, float }: ImageCandidate)
 }
 
 // A responsive image activated before the browser has picked its source
-// (no `currentSrc` yet) opens the viewer once it has (its load, or its
-// error), on what it picked: the viewer shows the real content, never a
-// guess at it. A pick that fails opens on the candidate that failed, as the
+// (no `currentSrc` yet) opens the viewer once it has, on what it picked: the
+// viewer shows the real content, never a guess at it. The pick shows first
+// as `currentSrc`, which no event announces (on a slow connection long
+// before the load), so it is looked for each animation frame while the open
+// waits, and on the load or the error that ends the wait in any case. A pick that fails opens on the candidate that failed, as the
 // viewer shows any image that fails, where the browser names it; where it
 // names none, there is nothing but a guess to open, and nothing opens. Any
 // other image opens at once. At most one open waits, and
@@ -649,6 +672,12 @@ function openOnceSourcePicked(image: HTMLImageElement, frame: HTMLElement, open:
   };
   image.addEventListener("load", picked, { signal: waiting.signal });
   image.addEventListener("error", picked, { signal: waiting.signal });
+  const look = () => {
+    if (waiting.signal.aborted) return;
+    if (image.currentSrc) picked();
+    else requestAnimationFrame(look);
+  };
+  requestAnimationFrame(look);
 }
 
 // The one open waiting for a picture's source, with the frame it was
@@ -682,7 +711,7 @@ function imageDescriptor(image: HTMLImageElement, frame: HTMLElement): ViewerDes
 function attachDiagram(node: HTMLElement, outcome: DiagramOutcome): void {
   const root = previewRoot();
   if (!root || !presents(node)) return;
-  const identity = mermaidIdentity(node, root);
+  const identity = diagramIdentity(node, root);
   // A render with no valid diagram, a syntax error drawn as one or nothing
   // drawn at all, is the diagram gone, as if removed: no zoom, and every
   // place its zoom is kept lets it go (the carry across a re-render and the
@@ -703,7 +732,7 @@ function attachDiagram(node: HTMLElement, outcome: DiagramOutcome): void {
   const frame = framed ?? createInlineFrame(trigger, svg, "diagram");
   const zoom = attachInlineZoom(frame, {
     kind: "mermaid",
-    open: (opener, viaKeyboard) => openPreviewViewer({ kind: "mermaid", svg }, mermaidIdentity(node, root), opener, viaKeyboard),
+    open: (opener, viaKeyboard) => openPreviewViewer({ kind: "mermaid", svg }, diagramIdentity(node, root), opener, viaKeyboard),
     active: () => presents(frame),
   });
   // The same node rendered again (a theme change) keeps the zoom its last

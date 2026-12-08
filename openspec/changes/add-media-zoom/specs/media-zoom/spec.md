@@ -380,7 +380,7 @@ A single fullscreen viewer SHALL present media from every zoomable surface. It S
 - **WHEN** the viewer shows a linked raster image with all six controls, or an attachment with a long name, in a visible viewport 320 CSS pixels wide and 100 tall
 - **THEN** the toolbar and the caption stay inside it without overlapping: the toolbar takes at most three fifths of the height left between their margins, never less than one row of controls, and the caption at most a third, never more than the toolbar leaves, but never less than one full line, the toolbar's bottom margin giving way for it
 - **AND** that holds whatever the root font, the insets or the pointer wherever the height above the insets has room for the caption's band (its margin, one line, the gap below) and a row of controls at their floor, which is 44 CSS pixels on a coarse pointer and 2rem on a fine one but never above 44, a fractional floor rounded up to a whole pixel and never undercut: the controls shrink toward it before the caption and the toolbar may overlap
-- **AND** each scrolls inside itself past that share, so every control and every line of the caption can be reached
+- **AND** each scrolls inside itself past that share, so every control and every line of the caption can be reached; a single pixel past its box is overflow, and one that fits, at any root font, is never taken for overflowing
 - **AND** an overflowing caption is a tab stop whose arrow, page, Home and End keys scroll it rather than pan the media, and a mouse drag that starts on it pans the media
 
 #### Scenario: A view shorter than its chrome keeps the toolbar and some media in view
@@ -505,6 +505,10 @@ The viewer SHALL support drag-to-pan, cursor-anchored wheel and trackpad-pinch z
 
 ### Requirement: The viewer closes only on deliberate dismissal
 The viewer SHALL close on Escape, on its close control, or on a single click or tap on the empty backdrop around the media once no further press in the viewer has followed within the double-tap interval. A drag, a pan, a pinch, a double-click or double-tap, or a click or tap on the media MUST NOT close it, and the press that closes it MUST NOT reach the page beneath. Closing SHALL return keyboard focus to the element that opened it when that element still exists.
+
+#### Scenario: Keys the viewer consumes never reach the page
+- **WHEN** the outline and Find are open behind the viewer and the user presses a zoom, fit or pan key and then Escape in the viewer
+- **THEN** the viewer acts on each and closes on Escape, and no page-level handler sees any of them: the outline and Find stay open
 
 #### Scenario: Escape closes the viewer and returns focus
 - **WHEN** the viewer is open and the user presses Escape
@@ -636,6 +640,7 @@ For raster media, the viewer SHALL offer a "1:1 actual pixels" action that shows
 #### Scenario: A responsive image activated before its source is picked opens on what is picked
 - **WHEN** the user activates a sized `<picture>` before the browser has picked its source
 - **THEN** the viewer opens once the browser has picked it, showing that source, never the fallback or another candidate guessed in its place
+- **AND** it opens as soon as the browser names what it picked (`currentSrc`), before that source has loaded
 - **AND** where the source it picked fails to load, the viewer opens on that source, failed as it is, if the browser names it, and does not open if the browser names none
 - **AND** if anything happens to the viewer before then (another image opens it, or it is opened and closed), or the picture is no longer presented, that activation does nothing: only the latest one ever acts
 - **AND** the activation belongs to the frame it came from: when that frame goes (the picture's only source stops matching), it goes too, and the picture framed again later opens nothing until it is activated again
@@ -688,11 +693,19 @@ Zooming MUST NOT change how SVG content is loaded. SVG files, document SVGs and 
 - **THEN** the viewer does not open for it
 
 ### Requirement: Zoom survives edits to the shown file
-When the shown file changes on disk and the preview re-renders, inline zoom and an open viewer SHALL keep their scale and pan and show the new content. Images SHALL match by resolved source without its revision and by link, a responsive image also by its `<source>`s before the `<img>` (`srcset`, `media`), copies by order, diagrams by position. Media whose shape changed, or that cannot be matched, SHALL reset to fit; the viewer SHALL stay open. A file only a `srcset` names is not refreshed live.
+When the shown file changes on disk and the preview re-renders, inline zoom and an open viewer SHALL keep their scale and pan and show the new content. Images SHALL match by resolved source without its revision and by link, a responsive image also by its `<source>`s before the `<img>` (`srcset`, `media`), copies by order, diagrams by position. Media whose shape changed, now small, or unmatched SHALL reset to fit; the viewer SHALL stay open. A file only a `srcset` names is not refreshed live.
 
 #### Scenario: A zoomed image scrolled off-screen keeps its zoom through an edit
 - **WHEN** a zoomed document SVG is scrolled off-screen, so its placeholder loads, and the document is edited without changing the image
 - **THEN** the re-rendered image is shown with the zoom it had
+
+#### Scenario: A zoom set before the image loaded is the reader's
+- **WHEN** the reader zooms an image laid out from its `width` and `height` before it has loaded, and the document is then edited, or zooms a re-rendered copy whose carried zoom is still waiting for its load
+- **THEN** the edit carries the zoom they set, and their zoom on the copy wins over the carried one when the copy loads
+
+#### Scenario: Media no longer zoomable forgets its carried zoom
+- **WHEN** a re-rendered `<picture>` with no fallback source is still waiting to take its carried zoom when its only `<source>` stops matching, and it later matches again
+- **THEN** it is framed again at fit, the carried zoom forgotten
 
 #### Scenario: A replacement still loading waits for the new copy to confirm it
 - **WHEN** the viewer is loading a new copy of a responsive image's source, and an edit re-renders the image before that copy has picked its source

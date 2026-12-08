@@ -337,7 +337,7 @@ describe("coordinated scrolling", () => {
   test("a reader scroll upward pauses following at once, and the owner does not write over it", () => {
     const f = fixture(() => "smooth");
     expect(f.anchor.isPinned()).toBe(true);
-    expect(f.owner.readerScrollBy(-40)).toBe(true);
+    f.owner.readerScrollBy(-40);
     expect(f.anchor.isPinned()).toBe(false);
     expect(f.element.scrollTop).toBe(260);
     f.event("scroll");
@@ -352,18 +352,20 @@ describe("coordinated scrolling", () => {
       const f = fixture(() => "smooth");
       f.move(200); f.owner.pause();
       f.move(199); f.event("scroll");
-      if (scroll === "reader") expect(f.owner.readerScrollBy(70)).toBe(true);
+      if (scroll === "reader") f.owner.readerScrollBy(70);
       else expect(f.owner.revealBy(70)).toBe(true);
       f.event("scroll");
       expect(f.element.scrollTop).toBe(269);
       expect(f.anchor.isPinned()).toBe(scroll === "reader");
     }
   });
-  test("a reader scroll through an inactive owner is the caller's to make", () => {
+  test("an inactive owner still scrolls for the reader, with no following to pause", () => {
     const f = fixture();
     f.hide();
-    expect(f.owner.readerScrollBy(-40)).toBe(false);
-    expect(f.element.scrollTop).toBe(300);
+    f.owner.readerScrollBy(-40);
+    expect(f.element.scrollTop).toBe(260);
+    f.show();
+    expect(f.anchor.isPinned()).toBe(true);
   });
   test("native downward timeline arrival respects the 48px boundary", () => {
     for (const gap of [49, 48, 47.9, 20, 0.4, 0]) {

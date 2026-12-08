@@ -785,6 +785,26 @@ describe("a viewer session across re-renders", () => {
     expect(images).toHaveLength(3);
   });
 
+  test("the open viewer is placed on the visible viewport as it moves, and back on the CSS geometry once closed", () => {
+    const listeners: (() => void)[] = [];
+    const visible = {
+      scale: 2, width: 400, height: 300, offsetLeft: 10, offsetTop: 20,
+      addEventListener(_type: string, listener: () => void) { listeners.push(listener); },
+      removeEventListener(_type: string, listener: () => void) { listeners.splice(listeners.indexOf(listener), 1); },
+    };
+    (h.window as any).visualViewport = visible;
+    h.viewer.openMediaViewer({ kind: "mermaid", svg: diagram("0 0 400 200", "One") }, {});
+    const dialog = h.document.querySelector<HTMLElement>(".media-viewer")!;
+    const placed = () => [dialog.style.left, dialog.style.top, dialog.style.width, dialog.style.height, dialog.style.getPropertyValue("--media-viewer-page-zoom")];
+    expect(placed()).toEqual(["10px", "20px", "400px", "300px", "2"]);
+    // The reader pans the pinch-zoomed page: the viewer follows.
+    Object.assign(visible, { offsetLeft: 60, offsetTop: 90, width: 380 });
+    for (const listener of [...listeners]) listener();
+    expect(placed()).toEqual(["60px", "90px", "380px", "300px", "2"]);
+    h.document.querySelector<HTMLButtonElement>(".media-viewer-close")!.click();
+    expect(placed()).toEqual(["", "", "", "", ""]);
+  });
+
   test("actual pixels is reachable below the usual minimum scale", () => {
     runFrames();
     (h.window as any).devicePixelRatio = 3;
@@ -1127,6 +1147,13 @@ describe("a viewer session across re-renders", () => {
       });
       // It fits its share: no tab stop.
       Object.defineProperties(caption, { scrollHeight: { configurable: true, value: 30 }, clientHeight: { configurable: true, value: 30 } });
+      for (const callback of resized) callback();
+      expect(caption.hasAttribute("tabindex")).toBe(false);
+      // A pixel past it is overflow too: that pixel has to be reached.
+      Object.defineProperty(caption, "scrollHeight", { configurable: true, value: 31 });
+      for (const callback of resized) callback();
+      expect(caption.getAttribute("tabindex")).toBe("0");
+      Object.defineProperty(caption, "scrollHeight", { configurable: true, value: 30 });
       for (const callback of resized) callback();
       expect(caption.hasAttribute("tabindex")).toBe(false);
       // It overflows: a tab stop.

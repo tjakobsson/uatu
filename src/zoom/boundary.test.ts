@@ -77,6 +77,19 @@ describe("src/zoom/ import boundary", () => {
     expect(forbiddenImports(`import { expect } from "bun:test";`)).toEqual([]);
   });
 
+  // Nor does zoom find media in a surface's own markup: the surface passes
+  // what it knows (a diagram's position, see mermaidIdentityAt).
+  test("no product module in src/zoom/ queries a surface's markup by its classes", () => {
+    const SURFACE_QUERY = /(?:querySelector(?:All)?|closest|matches)\s*(?:<[^>]*>)?\(\s*[`"'][^`"']*\.(?:mermaid|chat-|image-preview)/;
+    expect(SURFACE_QUERY.test(`root.querySelectorAll(".mermaid")`)).toBe(true);
+    expect(SURFACE_QUERY.test(`node.closest<HTMLElement>(".chat-visual")`)).toBe(true);
+    expect(SURFACE_QUERY.test(`frame.querySelector(".media-zoom-stage")`)).toBe(false);
+    const violations = zoomModules()
+      .filter(file => !file.endsWith(".test.ts"))
+      .filter(file => SURFACE_QUERY.test(readFileSync(path.join(SRC_ROOT, file), "utf8")));
+    expect(violations).toEqual([]);
+  });
+
   test("no module in src/zoom/ crosses the boundary", () => {
     const modules = zoomModules();
     expect(modules.length).toBeGreaterThan(0);

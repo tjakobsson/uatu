@@ -577,14 +577,12 @@ export class CoordinatedScrollOwner {
    * is the reader's movement, never placement: upward pauses following at
    * once, as upward touch input does, and downward is classified by the
    * scroll it produces, so deliberate arrival near the bottom resumes
-   * following. Returns `false` when this owner is inactive, so callers
-   * scroll directly.
+   * following. An inactive owner still scrolls for the reader (there is no
+   * following then to pause): it stays the scroller's one writer.
    */
-  readerScrollBy(delta: number): boolean {
-    if (!this.active()) return false;
+  readerScrollBy(delta: number): void {
     if (delta < 0) this.pause();
     this.scroller.scrollTop = this.scroller.scrollTop + delta;
-    return true;
   }
 
   private pauseAtCurrent(upwardPending: boolean): void {

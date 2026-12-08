@@ -16,7 +16,7 @@
 // Surfaces pass in what they know (the real image source, an enclosing link,
 // where to return focus); this module imports nothing from them.
 
-import { createVisualViewportSizer, type VisualViewportSizer } from "../shared/visual-viewport";
+import { createVisualViewportSizer, type VisualViewportMetrics, type VisualViewportSizer } from "../shared/visual-viewport";
 import { viewerActionLabel, type ZoomAction } from "./actions";
 import { announceZoom, createZoomStatus, zoomLevelLabel } from "./announce";
 import { capturePointer, classifyPress, DOUBLE_TAP_MAX_GAP_MS, GestureTracker, movedPastSlop, pointerPoint } from "./gestures";
@@ -295,7 +295,7 @@ function createViewer(): ViewerInternals {
     }),
     visible: createVisualViewportSizer({
       viewport: window.visualViewport ?? null,
-      onMetrics: metrics => fitDialogToVisible(dialog, metrics !== null),
+      onMetrics: metrics => fitDialogToVisible(dialog, metrics),
     }),
     transform: { tx: 0, ty: 0, scale: 1 },
     fitted: true,
@@ -476,19 +476,21 @@ function createViewer(): ViewerInternals {
     if (!dialog.open) finishClose(internals);
   });
 
-  dialog.addEventListener("keydown", event => {
-    // The keyboard is in use: focus rings show from here on (see openViewer).
-    dialog.removeAttribute("data-pointer-opened");
+  // A key the viewer consumes: Escape (the dialog's `cancel` closes it), a
+  // caption scroll key, a pan, zoom or fit key. True when it was one.
+  const consumeKey = (event: KeyboardEvent): boolean => {
+    if (event.key === "Escape") return true;
     // An overflowing caption with focus scrolls itself (see syncOverflow).
-    if (event.target === caption && CAPTION_SCROLL_KEYS.has(event.key)) return;
+    if (event.target === caption && CAPTION_SCROLL_KEYS.has(event.key)) return true;
     const pan = keyPan(event);
     if (pan) {
       event.preventDefault();
+      endGesture(internals);
       apply(internals, panBy(internals.transform, pan), "now");
     } else if (event.ctrlKey || event.metaKey || event.altKey) {
       // The browser's own shortcuts (Ctrl/Cmd+0 resets its zoom). Shift
       // stays: on many layouts it is what makes `+`.
-      return;
+      return false;
     } else if (event.key === "+" || event.key === "=") {
       event.preventDefault();
       zoomIn();
@@ -498,7 +500,17 @@ function createViewer(): ViewerInternals {
     } else if (event.key === "0" || event.key.toLowerCase() === "f") {
       event.preventDefault();
       fit();
+    } else {
+      return false;
     }
+    return true;
+  };
+  dialog.addEventListener("keydown", event => {
+    // The keyboard is in use: focus rings show from here on (see openViewer).
+    dialog.removeAttribute("data-pointer-opened");
+    // What the viewer consumes is its own: no page-level handler behind the
+    // modal (Escape closing the outline or Find) sees it.
+    if (consumeKey(event)) event.stopPropagation();
   });
 
   // Any further press in the viewer, on the media, the backdrop or a toolbar
@@ -579,7 +591,6 @@ function createViewer(): ViewerInternals {
     new Observer(() => {
       if (!dialog.open) return;
       syncOverflow(internals);
-      endGesture(internals);
       fitChanged(internals, "now");
     }).observe(viewport);
     // Fit keeps clear of the toolbar and the caption (fitBandsOf), so it
@@ -602,9 +613,14 @@ function createViewer(): ViewerInternals {
 // media fits again; a zoom the reader chose keeps its scale, is brought back
 // within the pan bound, and shows its level against the new fit.
 function fitChanged(internals: ViewerInternals, mode: CommitMode): void {
-  if (!internals.content.base) return;
-  if (internals.fitted) fitToViewport(internals);
-  else apply(internals, internals.transform, mode);
+  if (internals.fitted) {
+    fitToViewport(internals);
+    return;
+  }
+  // A viewport change is a command (see apply); a change of the chrome
+  // alone lets a gesture under way go on.
+  if (mode === "now") endGesture(internals);
+  if (internals.content.base) apply(internals, internals.transform, mode);
 }
 
 // The dialog's CSS fills the layout viewport (100dvw × 100dvh). After a page
@@ -613,17 +629,18 @@ function fitChanged(internals: ViewerInternals, mode: CommitMode): void {
 // open it is therefore placed on the visual viewport, with the page's zoom in
 // `--media-viewer-page-zoom` so the toolbar can keep its usual on-screen size
 // (styles.css); on close it falls back to the CSS geometry.
-function fitDialogToVisible(dialog: HTMLDialogElement, attached: boolean): void {
-  const visible = window.visualViewport;
-  if (!attached || !visible) {
+// `visible` is what the visual viewport sizer reports (null once detached).
+function fitDialogToVisible(dialog: HTMLDialogElement, visible: VisualViewportMetrics | null): void {
+  if (!visible || visible.width === undefined) {
     for (const property of ["left", "top", "width", "height", "--media-viewer-page-zoom"]) dialog.style.removeProperty(property);
     return;
   }
-  dialog.style.left = `${visible.offsetLeft}px`;
+  const scale = visible.scale ?? 1;
+  dialog.style.left = `${visible.offsetLeft ?? 0}px`;
   dialog.style.top = `${visible.offsetTop}px`;
   dialog.style.width = `${visible.width}px`;
   dialog.style.height = `${visible.height}px`;
-  dialog.style.setProperty("--media-viewer-page-zoom", String(visible.scale > 0 ? visible.scale : 1));
+  dialog.style.setProperty("--media-viewer-page-zoom", String(scale > 0 ? scale : 1));
 }
 
 function releasePointer(viewport: HTMLElement, pointerId: number): void {
@@ -859,7 +876,7 @@ function syncToolbar(internals: ViewerInternals): void {
 // overflowing hands its focus to close.
 function syncOverflow(internals: ViewerInternals): void {
   for (const element of [internals.caption, internals.toolbar]) {
-    element.classList.toggle("is-overflowing", !element.hidden && element.scrollHeight > element.clientHeight + 1);
+    element.classList.toggle("is-overflowing", !element.hidden && element.scrollHeight > element.clientHeight);
   }
   const { caption } = internals;
   if (caption.classList.contains("is-overflowing")) caption.setAttribute("tabindex", "0");
@@ -1106,16 +1123,17 @@ function mediaRect(internals: ViewerInternals) {
 // The single choke point for moving the media: every route — drag, pinch,
 // wheel, toolbar, keyboard — is bounded here by construction, keeping at
 // least PAN_KEEP_VISIBLE of it on screen, in both input modes. A transform
-// set at once ("now") is set from outside a gesture (a fit, a step, a key,
-// actual pixels, a swap, a resize), so it ends any gesture under way, even
-// before the media has a size: no caller can leave one measuring from a
-// baseline that no longer holds.
+// set at once ("now") is set by a command from outside a gesture (a fit, a
+// step, a key, actual pixels, a swap, a resize). Each command ends any
+// gesture under way itself, first thing, before anything that can return
+// early (no media size yet, a step at a limit): the command is the one
+// owner of that, so no gesture goes on measuring from a baseline that no
+// longer holds.
 // `clearOf` is what the pan bound keeps the media clear of: the chrome as it
 // is, for every pan and zoom; a fit passes the bands it fitted between, so
 // the bound never moves a fit off the place it chose (in a view too short
 // for fit to keep clear of the chrome, it centres the media in the whole).
 function apply(internals: ViewerInternals, next: ZoomTransform, mode: CommitMode, measured?: Geometry, clearOf?: Bands): void {
-  if (mode === "now") endGesture(internals);
   if (!internals.content.base) {
     return;
   }

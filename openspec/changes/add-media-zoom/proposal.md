@@ -37,8 +37,9 @@ separate, non-zooming dialog that any click dismisses.
   stay vector.
 - **Behaviour change:** editing the shown file no longer closes the viewer.
   Inline and viewer zoom keep their scale and pan, swap in the new content,
-  and reset to fit only when the media's aspect ratio changes or it can no
-  longer be matched. Selecting a different file still closes the viewer and
+  and reset to fit only when the media's aspect ratio changes, it can no
+  longer be matched, or (inline) its new copy is under 96 CSS pixels on a
+  side, which has no inline zoom. Selecting a different file still closes the viewer and
   discards inline zoom.
 - **Behaviour change:** chat's `#chat-image-viewer` dialog is replaced by the
   shared viewer. It closes with Escape, its close button, or a click on the

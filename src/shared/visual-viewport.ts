@@ -18,6 +18,11 @@
 export type VisualViewportLike = {
   readonly height: number;
   readonly offsetTop: number;
+  // A real `VisualViewport` has these too; a consumer that places itself on
+  // the whole visible rectangle (the media viewer) reads them.
+  readonly width?: number;
+  readonly offsetLeft?: number;
+  readonly scale?: number;
   addEventListener(type: "resize" | "scroll", listener: () => void): void;
   removeEventListener(type: "resize" | "scroll", listener: () => void): void;
 };
@@ -25,6 +30,9 @@ export type VisualViewportLike = {
 export type VisualViewportMetrics = {
   height: number;
   offsetTop: number;
+  width?: number;
+  offsetLeft?: number;
+  scale?: number;
 };
 
 export type VisualViewportSizer = {
@@ -47,7 +55,8 @@ export function createVisualViewportSizer(options: {
 
   const emit = () => {
     if (!viewport) return;
-    onMetrics({ height: viewport.height, offsetTop: viewport.offsetTop });
+    const { height, offsetTop, width, offsetLeft, scale } = viewport;
+    onMetrics({ height, offsetTop, width, offsetLeft, scale });
   };
 
   return {
