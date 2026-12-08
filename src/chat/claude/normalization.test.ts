@@ -15,6 +15,33 @@ import path from "node:path";
 import { readSessionTranscript } from "./transcript";
 
 describe("Claude native text-block capture identity", () => {
+  test.each(["after the prefix", "before the block start"] as const)("completion %s keeps late stream events from bringing back the text", timing => {
+    const memory = createClaudeEventMemory();
+    let frame = 0;
+    const stream = (event: Record<string, unknown>) => normalizeClaudeMessage({ type: "stream_event", uuid: `stream-${++frame}`, timestamp: frame, event }, memory, "live").updates;
+    const start = (index: number) => stream({ type: "content_block_start", index, content_block: { type: "text" } });
+    const delta = (index: number, text: string) => stream({ type: "content_block_delta", index, delta: { type: "text_delta", text } });
+    const complete = (uuid: string, text: string) => normalizeClaudeMessage({ type: "assistant", uuid, timestamp: ++frame, message: { id: "api", content: [{ type: "text", text }] } }, memory, "live").updates;
+    stream({ type: "message_start", message: { id: "api" } });
+    if (timing === "after the prefix") {
+      expect(start(1)).toHaveLength(1);
+      expect(delta(1, "First half")).toHaveLength(1);
+    }
+    const first = complete("first", "First half and second half.");
+    expect(first).toContainEqual({ kind: "upsert", item: expect.objectContaining({ id: "message:first", markdown: "First half and second half." }) });
+    if (timing === "after the prefix") expect(first).toContainEqual({ kind: "remove", itemId: "message:stream:api:1" });
+    else expect(start(1)).toEqual([]);
+    expect(stream({ type: "content_block_stop", index: 1 })).toEqual([]);
+    expect(delta(1, " and second half.")).toEqual([]);
+
+    // A replay of the first completion must not retire the next block.
+    expect(start(3)).toHaveLength(1);
+    expect(complete("first", "First half and second half.").filter(update => update.kind === "remove")).toEqual([]);
+    expect(delta(3, "Next")).toHaveLength(1);
+    const second = complete("second", "Next block.");
+    expect(second).toContainEqual({ kind: "remove", itemId: "message:stream:api:3" });
+  });
+
   test("native text-block stop publishes an immutable syntax boundary without sealing the shared turn", () => {
     const memory = createClaudeEventMemory();
     let frame = 0;
