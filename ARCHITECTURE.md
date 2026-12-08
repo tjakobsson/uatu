@@ -220,9 +220,9 @@ with no fetch handler or offline content cache. `notification-client.js` is a
 shared browser module, bundled into the SPA and served directly to hub pages;
 its declaration file supplies the TypeScript interface. Hosts inject URLs, and
 workspace boot requires the proxy's explicit `uatu-hub` marker before using
-`hubUrl()`. Enrollment (the dialog and its trigger) lives in the Hub pages'
-navigation, Settings included; a workspace page offers no trigger and only
-reconciles an existing enrollment's worker registration
+`hubUrl()`. Enrollment (the dialog and its trigger) lives in the navigation of the
+Hub's Settings page only; the Hub's other pages and a workspace page offer no
+trigger and only reconcile an existing enrollment's worker registration
 (`reconcileNotifications`). Legacy cleanup preserves active, waiting, and installing push workers.
 
 The 192px and 512px Home Screen icons have opaque white backgrounds and keep

@@ -443,6 +443,18 @@ function brandHeader(): string {
 
 type AuthenticatedPage = "dashboard" | "clone" | "settings";
 
+// Notification enrollment (the Notifications button and its dialog) lives on
+// Settings only. Every Hub page keeps an existing enrollment's push worker
+// registered, without prompting.
+function notificationsScript(current: AuthenticatedPage): string {
+  const options = `{ apiUrl: "/api/hub/notifications", stateUrl: "/api/hub/state", workerUrl: "/push-worker.js", hosts: ".hub-nav" }`;
+  const call = current === "settings" ? "mountNotifications" : "reconcileNotifications";
+  return `<script type="module">
+import { ${call} } from "/hub-assets/notifications.js";
+${call}(${options});
+</script>`;
+}
+
 // With the signed-in user known, the chrome carries the pinned Back control to
 // the workspace location this user last had open on this device (hub-return.ts).
 function authenticatedChrome(current: AuthenticatedPage, user?: string): string {
@@ -454,10 +466,7 @@ function authenticatedChrome(current: AuthenticatedPage, user?: string): string 
   ${link("clone", "/clone", "Add workspace")}
   ${link("settings", "/settings", "Settings")}
   <form class="sign-out" method="post" action="/logout"><button type="submit">Sign out</button></form>
-</nav><script type="module">
-import { mountNotifications } from "/hub-assets/notifications.js";
-mountNotifications({ apiUrl: "/api/hub/notifications", stateUrl: "/api/hub/state", workerUrl: "/push-worker.js", hosts: ".hub-nav" });
-</script>${user === undefined ? "" : `
+</nav>${notificationsScript(current)}${user === undefined ? "" : `
 <script type="module">(${mountHubReturn.toString()})(document, window, ${JSON.stringify(hubReturnKey(user))}, ${JSON.stringify(HUB_STATE_EVENT)});</script>`}`;
 }
 

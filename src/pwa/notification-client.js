@@ -1,8 +1,8 @@
 // Served directly to hub pages and bundled into the workspace SPA. URLs are
 // injected by each host's shared URL helper; this module owns no mount paths.
-// Enrollment (the dialog and its trigger) lives on the Hub's own pages, in
-// the site navigation that Settings shares; a workspace page only keeps an
-// existing enrollment's worker registered (reconcileNotifications).
+// Enrollment (the dialog and its trigger) lives in the Hub's Settings page,
+// in its site navigation; the Hub's other pages and a workspace page only keep
+// an existing enrollment's worker registered (reconcileNotifications).
 
 function notificationRuntime(options) {
   let deviceId;

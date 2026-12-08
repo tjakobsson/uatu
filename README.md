@@ -197,8 +197,8 @@ instead.
 ## Web notifications
 
 The hub can send Web Push notifications when an agent asks a question, requests
-permission, or successfully finishes a turn. Open **Notifications** in the hub
-navigation or workspace sidebar to choose workspaces and event categories for
+permission, or successfully finishes a turn. Open **Notifications** in the hub's
+Settings (a workspace reaches it from its workspace switcher) to choose workspaces and event categories for
 that browser or installed app. Tick **All workspaces** to cover every workspace
 on the hub, including ones registered later, or pick workspaces one by one;
 turning All workspaces off brings back the workspaces you had picked.

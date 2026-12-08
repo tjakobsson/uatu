@@ -38,7 +38,7 @@ See `proposal.md` for why. Before this change:
 
 **D7. Pane minimums in the desktop stack.** `allocatePaneHeights` (pure, in `pane-stack.ts`) gives every expanded pane its chrome plus 120px first; requests that fit are kept and the grow pane takes the rest; requests that do not fit share the space above the minimums in proportion; minimums that do not fit split the stack in proportion to them. Both resize gestures stop at the same minimum.
 
-**D8. Notifications: enrollment on the Hub's pages only.** The workspace page calls `reconcileNotifications`, which keeps an existing enrollment's push worker registered without prompting (and removes it when permission was denied), and renders no trigger. Enrollment from Settings preselects no workspace.
+**D8. Notifications: enrollment on the Hub's Settings only.** The Hub dashboard, Add workspace and the workspace page call `reconcileNotifications`, which keeps an existing enrollment's push worker registered without prompting (and removes it when permission was denied), and renders no trigger. Enrollment from Settings preselects no workspace.
 
 ## Risks / Trade-offs
 

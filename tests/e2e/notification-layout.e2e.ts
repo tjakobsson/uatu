@@ -20,7 +20,7 @@ async function expectSidebarHeaderFits(page: Page) {
 attachPageDiagnosticsOnFailure(test);
 
 for (const engine of ["chromium", "webkit"] as const) {
-  test(`${engine} a workspace offers no notification control in any layout; the Hub's Settings does`, async ({ launchBrowser, hub, hubContext }, testInfo) => {
+  test(`${engine} a workspace and the Hub's dashboard offer no notification control in any layout; only the Hub's Settings does`, async ({ launchBrowser, hub, hubContext }, testInfo) => {
     const workspace = hub.workspaces[0]!;
     const browser = await launchBrowser(engine);
     const context = await browser.newContext({ storageState: await hubContext.storageState(),
@@ -51,7 +51,13 @@ for (const engine of ["chromium", "webkit"] as const) {
       await expect(notifications).toHaveCount(0);
       await captureScreenshot(page, testInfo, `${engine}-touch-files-without-notifications`);
 
-      await page.goto(`${new URL(workspace.sessionUrl).origin}/settings`);
+      const origin = new URL(workspace.sessionUrl).origin;
+      for (const pagePath of ["/", "/clone"]) {
+        await page.goto(`${origin}${pagePath}`);
+        await expect(page.locator(".hub-nav")).toBeVisible();
+        await expect(notifications).toHaveCount(0);
+      }
+      await page.goto(`${origin}/settings`);
       await notifications.click();
       await expect(page.getByRole("dialog", { name: "Notifications", exact: true })).toBeVisible();
     } finally { await browser.close(); }

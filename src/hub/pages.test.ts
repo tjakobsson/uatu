@@ -20,12 +20,15 @@ test("standalone help distinguishes native/API facilities from absent chat autom
   expect(help).not.toContain("Standalone keeps explicit Continue");
 });
 
-test("authenticated navigation wraps dynamic notifications without losing labelled actions", () => {
-  for (const render of Object.values(htmlFor)) {
+test("authenticated navigation wraps dynamic notifications without losing labelled actions; only Settings mounts enrollment", () => {
+  for (const [name, render] of Object.entries(htmlFor)) {
     const html = render();
     expect(html).toMatch(/\.hub-nav \{[^}]*flex-wrap: wrap/);
     expect(html).toContain('.hub-nav a, .hub-nav button { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; }');
     expect(html).toContain('hosts: ".hub-nav"');
+    // Enrollment on Settings; every page keeps an existing enrollment's worker.
+    expect(html.includes("mountNotifications(")).toBe(name === "settings");
+    expect(html.includes("reconcileNotifications(")).toBe(name !== "settings");
     const nav = parseHTML(html).document.querySelector(".hub-nav")!;
     expect([...nav.querySelectorAll("a, button")].map(node => node.textContent)).toEqual(["Dashboard", "Add workspace", "Settings", "Sign out"]);
   }
