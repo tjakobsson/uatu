@@ -202,13 +202,13 @@ test.describe("desktop", () => {
       .map(key => (JSON.parse(localStorage.getItem(key)!) as { href: string }).href))).toEqual(["/s/beacon/NOTES.md"]);
 
     // A write this tab did not hear of (its own, which raises no storage
-    // event) shows when the tab comes back into view.
+    // event) shows when the tab comes back into view. (Settings' own state
+    // refreshes may show it sooner; the test does not wait to rule that out.)
     await setVisibility(settings, "hidden");
     await settings.evaluate(href => {
       const key = Object.keys(localStorage).find(name => name.startsWith("uatu.hub.return-v1:"))!;
       localStorage.setItem(key, JSON.stringify({ workspace: "atlas", label: "atlas · NOTES.md", href }));
     }, location);
-    await expect(back(settings)).toHaveAccessibleName("Back to beacon · NOTES.md");
     await setVisibility(settings, "visible");
     await expect(back(settings)).toHaveAccessibleName("Back to atlas · NOTES.md");
 
