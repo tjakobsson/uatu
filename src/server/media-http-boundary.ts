@@ -82,7 +82,9 @@ const UPGRADE_ANSWER_HEAD_LIMIT = 64 * 1024;
 export const UPGRADE_LINGER_MS = 2000;
 
 /** What the backpressure wait needs of the client socket, typed by the
- * private side it pipes to. */
+ * private side it pipes to. The two types refer to each other generically
+ * because node's `pipe<T extends WritableStream>` will not accept a
+ * non-generic socket interface as its destination. */
 type WaitClient<Private> = {
   once(event: "drain", listener: () => void): unknown; off(event: "drain", listener: () => void): unknown;
   pause(): unknown; write(data: Buffer, callback: (error?: Error | null) => void): unknown;
@@ -414,9 +416,11 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
         // resumed here; those bytes are not counted as discarded (once the
         // 400's side has ended, Bun may not deliver them at all).
         request.resume();
-        socket.on("error", () => socket.destroy());
-        socket.write("HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+        // A client error aborts through the same retirement as every other
+        // abort, so its state, gauge and linger are left at once.
         const retirement = createUpgradeClientRetirement(socket, () => {});
+        socket.on("error", () => retirement.retire("abort"));
+        socket.write("HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
         retirement.retire("drain");
         return;
       }

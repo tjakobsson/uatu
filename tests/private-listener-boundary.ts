@@ -264,3 +264,17 @@ export async function upgradeWithWritesTowardApplicationHeld(addDisposal: AddDis
  * side open, so it does not close). */
 export const waitForClientClosedAndApplicationEof = (connection: RawHttpConnection, app: { wire: { ended: boolean } }) =>
   waitFor(() => connection.closed() && app.wire.ended, "the client connection to close and the application to see its EOF");
+
+/** An upgrade of `target` the application has received but not answered,
+ * with the boundary's private connection captured (`onPipe` runs as in
+ * capturePrivateConnections), so the test can answer by feeding reads to
+ * `boundaryUpstream`. */
+export async function pendingUpgradeWithCapturedUpstream(target: string, addDisposal: AddDisposal, onPipe?: (socket: Socket) => void) {
+  const privateConnections = capturePrivateConnections(onPipe);
+  const app = await startPrivateListenerBoundary(() => {}, addDisposal, { connectPrivate: privateConnections.connectPrivate });
+  app.wire.answer();
+  const connection = openClientConnection(app, addDisposal);
+  connection.socket.write(websocketUpgradeRequest(target, app.host));
+  await waitFor(() => app.wire.requested, "the application to receive the upgrade request");
+  return { app, connection, boundaryUpstream: privateConnections.opened[0]! };
+}

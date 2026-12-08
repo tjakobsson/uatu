@@ -69,13 +69,40 @@ export function holdEndCallbacks(match: (socket: Socket) => boolean, addDisposal
 
 /** Makes `socket`'s low-level writes never complete: the bytes are never
  * sent, and their callbacks are kept, so the socket's own buffer fills and
- * it needs a drain that never comes. Uncorking or ending the socket does not
- * release them. */
-export function holdLowLevelWrites(socket: Socket): void {
-  const held: unknown[] = [];
-  const writable = socket as unknown as { _write: unknown; _writev: unknown };
-  writable._write = (_chunk: unknown, _encoding: unknown, callback: unknown) => { held.push(callback); };
-  writable._writev = (_chunks: unknown, callback: unknown) => { held.push(callback); };
+ * it needs a drain that never comes until `release()`. Uncorking or ending
+ * the socket does not release them. */
+export function holdLowLevelWrites(socket: Socket) {
+  type LowLevel = { _write?: (...args: unknown[]) => unknown; _writev?: (...args: unknown[]) => unknown };
+  const writable = socket as unknown as LowLevel;
+  const own = { _write: Object.hasOwn(writable, "_write"), _writev: Object.hasOwn(writable, "_writev") };
+  const real = { _write: writable._write, _writev: writable._writev };
+  const held: (() => void)[] = [];
+  writable._write = (...args: unknown[]) => { held.push(() => real._write!.apply(socket, args)); };
+  if (real._writev) writable._writev = (...args: unknown[]) => { held.push(() => real._writev!.apply(socket, args)); };
+  return {
+    /** Restores the socket's own writes and performs the held ones, in
+     * order, so their bytes are sent and their callbacks run. */
+    release() {
+      for (const name of ["_write", "_writev"] as const) {
+        if (own[name]) writable[name] = real[name]; else delete writable[name];
+      }
+      for (const run of held.splice(0)) run();
+    },
+  };
+}
+
+/** Runs `then` once for each socket `match` picks, when the code under
+ * test first registers a `data` listener on it: for a server's sockets,
+ * before it answers. Patches `net.Socket.prototype.on` until
+ * `addDisposal`'s dispose runs. */
+export function whenSocketListens(match: (socket: Socket) => boolean, addDisposal: (dispose: () => void) => void, then: (socket: Socket) => void): void {
+  const seen = new WeakSet<Socket>();
+  const realOn = Socket.prototype.on;
+  Socket.prototype.on = function (this: Socket, event: string | symbol, listener: (...args: unknown[]) => void) {
+    if (event === "data" && !seen.has(this) && match(this)) { seen.add(this); then(this); }
+    return realOn.call(this, event, listener);
+  } as typeof Socket.prototype.on;
+  addDisposal(() => { Socket.prototype.on = realOn; });
 }
 
 /** Waits until retirement has reached its linger: the client has seen the

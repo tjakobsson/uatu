@@ -71,16 +71,13 @@ export function recordStops(inner: { stop: (force?: boolean) => Promise<void> })
   return forces;
 }
 
-/** Starts a graceful stop of `server`; the returned wait requires it to
- * finish within the usual wait. */
-export function startGracefulStop(server: { stop: (force?: boolean) => Promise<void> }) {
+/** Starts a graceful stop of `server`; the returned promise settles when
+ * it finishes, and rejects if it does not within the usual wait. */
+export function stopGracefully(server: { stop: (force?: boolean) => Promise<void> }): Promise<void> {
   let stopped = false;
   const stopping = server.stop(false).then(() => { stopped = true; });
-  return async () => { await waitFor(() => stopped, "the graceful stop to finish"); await stopping; };
+  return waitFor(() => stopped, "the graceful stop to finish").then(() => stopping);
 }
-
-/** A graceful stop of `server` that must finish within the usual wait. */
-export const stopGracefully = (server: { stop: (force?: boolean) => Promise<void> }) => startGracefulStop(server)();
 
 /** A refused `/stream` upgrade from a client that keeps reading after its
  * EOF; `waitForCancellationAndClose` waits until the application's stream
