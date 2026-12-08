@@ -150,6 +150,8 @@ test("a search hit whose document cannot be reloaded is not revealed in the kept
   // the older render. The search answers from the new file, whose matches
   // sit elsewhere; revealing a hit's ordinal in the old render would mark the
   // wrong place, so nothing is marked until the file loads.
+  // The retry schedule runs in real time (about 14 s) before the click.
+  test.setTimeout(60_000);
   await openTreeFile(page, "beta.md");
   await expect(page.locator("#preview")).toContainText("compare-target again");
   let failing = false;
@@ -160,20 +162,20 @@ test("a search hit whose document cannot be reloaded is not revealed in the kept
   });
   failing = true;
   await fs.writeFile(workspacePath("beta.md"), "# Beta\n\ncompare-target first.\n\nThen compare-target last.\n", "utf8");
-  // Let the retry schedule run out, so the only beta.md request after the
-  // click below is the click's own.
+  // Let the retry schedule run out, so the notice reads "Retrying…" again
+  // only once the click's own load below has failed.
   await expect(page.getByRole("button", { name: "Retry loading this file" })).toBeVisible({ timeout: 20_000 });
 
   await openSearch(page);
   await page.locator("#search-query").fill("compare-target");
   const betaHit = page.locator(".search-hit").filter({ hasText: "Then compare-target last." });
   await expect(betaHit).toBeVisible({ timeout: 10_000 });
-  const failedLoad = page.waitForResponse(response =>
-    response.url().includes("beta.md") && response.url().includes("/api/document?") && response.status() === 500);
   await betaHit.click();
-  await failedLoad;
-  // Let the page handle that answer before reading the highlight registry once.
-  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  // The page has handled the click's failed load once the notice says it is
+  // retrying; the search's reveal would have run by then.
+  await expect(page.locator("#preview-reload-notice .preview-reload-message"))
+    .toHaveText("This file couldn't be reloaded. Retrying…");
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
   const marked = await page.evaluate(() =>
     (CSS as unknown as { highlights: Map<string, { size: number }> }).highlights.get("uatu-find-current")?.size ?? 0);
   expect(marked).toBe(0);
