@@ -332,6 +332,39 @@ describe("coordinated scrolling", () => {
     expect(f.owner.capturePosition()).toEqual(expected);
   });
 
+  // A gesture the browser could not scroll natively (a touch pan a zoomed
+  // visual hands on at its edge) is still the reader's own movement.
+  test("a reader scroll upward pauses following at once, and the owner does not write over it", () => {
+    const f = fixture(() => "smooth");
+    expect(f.anchor.isPinned()).toBe(true);
+    expect(f.owner.readerScrollBy(-40)).toBe(true);
+    expect(f.anchor.isPinned()).toBe(false);
+    expect(f.element.scrollTop).toBe(260);
+    f.event("scroll");
+    const before = f.writes.length;
+    f.grow(900); f.owner.request(true); f.flush(16); f.flush(320);
+    expect(f.writes.slice(before)).toEqual([]);
+    expect(f.element.scrollTop).toBe(260);
+    expect(f.anchor.isPinned()).toBe(false);
+  });
+  test("a reader scroll downward to within 48px of the bottom resumes following, unlike a navigation reveal", () => {
+    for (const scroll of ["reader", "reveal"] as const) {
+      const f = fixture(() => "smooth");
+      f.move(200); f.owner.pause();
+      f.move(199); f.event("scroll");
+      if (scroll === "reader") expect(f.owner.readerScrollBy(70)).toBe(true);
+      else expect(f.owner.revealBy(70)).toBe(true);
+      f.event("scroll");
+      expect(f.element.scrollTop).toBe(269);
+      expect(f.anchor.isPinned()).toBe(scroll === "reader");
+    }
+  });
+  test("a reader scroll through an inactive owner is the caller's to make", () => {
+    const f = fixture();
+    f.hide();
+    expect(f.owner.readerScrollBy(-40)).toBe(false);
+    expect(f.element.scrollTop).toBe(300);
+  });
   test("native downward timeline arrival respects the 48px boundary", () => {
     for (const gap of [49, 48, 47.9, 20, 0.4, 0]) {
       const f = fixture(() => "smooth");

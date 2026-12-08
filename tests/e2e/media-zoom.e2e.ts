@@ -614,36 +614,41 @@ test.describe("responsive images whose source changes after the mount", () => {
   });
 });
 
-test.describe("the media viewer's chrome across short views, without a caption", () => {
-  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+// The linked photo's viewer, opened from media.md the way the device does it:
+// a tap once its layout holds on touch, a click otherwise.
+async function openLinkedPhotoViewer(page: Page, request: APIRequestContext, pointer: "coarse" | "fine"): Promise<void> {
+  await seed(page, request);
+  if (pointer === "coarse") await openTouchFile(page, "media.md");
+  else await openTreeFile(page, "media.md");
+  const linked = page.locator('#preview .media-zoom-frame:has(> .media-zoom-clip > a > img[alt="linked photo"])');
+  await expectLaidOut(linked);
+  if (pointer === "coarse") await tapOnceStill(page, linked);
+  else await linked.click();
+  await expectViewerOpen(page);
+}
 
-  for (const rootFont of [16, 20]) {
-    for (const inset of [0, 14]) {
-      for (const height of [60, 100]) {
-        test(`320×${height}, ${inset}px inset, ${rootFont}px root font`, async ({ page, request }) => {
-          await seed(page, request);
-          await openTouchFile(page, "media.md");
-          const linked = page.locator('#preview .media-zoom-frame:has(> .media-zoom-clip > a > img[alt="linked photo"])');
-          await expectLaidOut(linked);
-          await tapOnceStill(page, linked);
-          await expectViewerOpen(page);
-          await expectShortViewerInvariants(page, { rootFont, inset, height });
-        });
+for (const pointer of ["coarse", "fine"] as const) {
+  test.describe(`the media viewer's chrome across short views, without a caption, on a ${pointer} pointer`, () => {
+    if (pointer === "coarse") test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+
+    for (const rootFont of [16, 20, 24]) {
+      for (const inset of [0, 14]) {
+        for (const height of [60, 100]) {
+          test(`320×${height}, ${inset}px inset, ${rootFont}px root font`, async ({ page, request }) => {
+            await openLinkedPhotoViewer(page, request, pointer);
+            await expectShortViewerInvariants(page, { rootFont, inset, height, pointer });
+          });
+        }
       }
     }
-  }
-});
+  });
+}
 
 test.describe("the media viewer in a very short view", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
 
   test("a linked raster's six controls all stay reachable at 320×100", async ({ page, request }) => {
-    await seed(page, request);
-    await openTouchFile(page, "media.md");
-    const linked = page.locator('#preview .media-zoom-frame:has(> .media-zoom-clip > a > img[alt="linked photo"])');
-    await expectLaidOut(linked);
-    await tapOnceStill(page, linked);
-    await expectViewerOpen(page);
+    await openLinkedPhotoViewer(page, request, "coarse");
     await expect(page.locator(".media-viewer-toolbar button")).toHaveCount(6);
     await page.setViewportSize({ width: 320, height: 100 });
     await afterAnimationFrames(page);
@@ -651,12 +656,7 @@ test.describe("the media viewer in a very short view", () => {
   });
 
   test("at 320×60, shorter than a row of controls with its margins, the toolbar stays in view and the media never pans out of it", async ({ page, request }) => {
-    await seed(page, request);
-    await openTouchFile(page, "media.md");
-    const linked = page.locator('#preview .media-zoom-frame:has(> .media-zoom-clip > a > img[alt="linked photo"])');
-    await expectLaidOut(linked);
-    await tapOnceStill(page, linked);
-    await expectViewerOpen(page);
+    await openLinkedPhotoViewer(page, request, "coarse");
     await page.setViewportSize({ width: 320, height: 60 });
     await afterAnimationFrames(page);
     await expectViewerChromeReachable(page);
@@ -674,12 +674,7 @@ test.describe("the media viewer in a very short view", () => {
   });
 
   test("however short the view, the toolbar's margin gives way but never the device's bottom safe area", async ({ page, request }) => {
-    await seed(page, request);
-    await openTouchFile(page, "media.md");
-    const linked = page.locator('#preview .media-zoom-frame:has(> .media-zoom-clip > a > img[alt="linked photo"])');
-    await expectLaidOut(linked);
-    await tapOnceStill(page, linked);
-    await expectViewerOpen(page);
+    await openLinkedPhotoViewer(page, request, "coarse");
     // A device with a 20px home indicator, as `env(safe-area-inset-bottom)`
     // would report it (the viewer reads its insets through these properties).
     await page.addStyleTag({ content: ".media-viewer-toolbar, .media-viewer-caption { --media-viewer-safe-bottom: 20px !important; }" });
@@ -691,12 +686,7 @@ test.describe("the media viewer in a very short view", () => {
   });
 
   test("with a 14px root font on a touch screen, every viewer control is still at least 44px square", async ({ page, request }) => {
-    await seed(page, request);
-    await openTouchFile(page, "media.md");
-    const linked = page.locator('#preview .media-zoom-frame:has(> .media-zoom-clip > a > img[alt="linked photo"])');
-    await expectLaidOut(linked);
-    await tapOnceStill(page, linked);
-    await expectViewerOpen(page);
+    await openLinkedPhotoViewer(page, request, "coarse");
     await page.addStyleTag({ content: "html { font-size: 14px !important; }" });
     await afterAnimationFrames(page);
     const sizes = await page.locator(".media-viewer-toolbar button").evaluateAll(buttons =>
@@ -710,12 +700,7 @@ test.describe("the media viewer in a very short view", () => {
 
   for (const rootFont of [16, 20]) {
   test(`at 320×60 above a 14px safe area, with a ${rootFont}px root font, a whole row of controls of at least 44px fits`, async ({ page, request }) => {
-    await seed(page, request);
-    await openTouchFile(page, "media.md");
-    const linked = page.locator('#preview .media-zoom-frame:has(> .media-zoom-clip > a > img[alt="linked photo"])');
-    await expectLaidOut(linked);
-    await tapOnceStill(page, linked);
-    await expectViewerOpen(page);
+    await openLinkedPhotoViewer(page, request, "coarse");
     await page.addStyleTag({ content: `html { font-size: ${rootFont}px !important; } .media-viewer-toolbar, .media-viewer-caption { --media-viewer-safe-bottom: 14px !important; }` });
     await page.setViewportSize({ width: 320, height: 60 });
     await afterAnimationFrames(page);
@@ -742,12 +727,7 @@ test.describe("the media viewer in a very short view", () => {
   }
 
   test("on a toolbar that overflows, a vertical touch drag scrolls it and a sideways one pans the media", async ({ page, request }) => {
-    await seed(page, request);
-    await openTouchFile(page, "media.md");
-    const linked = page.locator('#preview .media-zoom-frame:has(> .media-zoom-clip > a > img[alt="linked photo"])');
-    await expectLaidOut(linked);
-    await tapOnceStill(page, linked);
-    await expectViewerOpen(page);
+    await openLinkedPhotoViewer(page, request, "coarse");
     await page.setViewportSize({ width: 320, height: 100 });
     await afterAnimationFrames(page);
     const toolbar = page.locator(".media-viewer-toolbar");
@@ -769,12 +749,7 @@ test.describe("the media viewer on a narrow touch screen", () => {
   test.use({ viewport: { width: 320, height: 844 }, hasTouch: true, isMobile: true });
 
   test("a linked raster image's six controls stay inside the visible viewport", async ({ page, request }, testInfo) => {
-    await seed(page, request);
-    await openTouchFile(page, "media.md");
-    const linked = page.locator('#preview .media-zoom-frame:has(> .media-zoom-clip > a > img[alt="linked photo"])');
-    await expectLaidOut(linked);
-    await tapOnceStill(page, linked);
-    await expectViewerOpen(page);
+    await openLinkedPhotoViewer(page, request, "coarse");
     await expect(page.locator(".media-viewer-toolbar button")).toHaveCount(6);
     await expectViewerControlsVisible(page);
     await captureScreenshot(page, testInfo, "media-zoom-viewer-touch");

@@ -2,7 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { parseHTML } from "linkedom";
 import { renderChatMarkdown } from "./markdown";
 import { inlineZoomOf } from "../zoom/inline";
-import { decorateChatVisuals, reconcileChatVisuals, releaseChatVisuals } from "./visual-ui";
+import { decorateChatVisuals, reconcileChatVisuals, releaseChatVisuals, scrollTranscriptForReader } from "./visual-ui";
+import { TimelineAnchorController } from "./anchor";
+import { CoordinatedScrollOwner } from "./coordinated-scroll";
 const VISUAL_ID = "a".repeat(64);
 
 describe("chat visual controls", () => {
@@ -394,5 +396,37 @@ describe("chat visual controls", () => {
       root.querySelector('[data-visual-tab="source"]')!.dispatchEvent(new window.Event("click", { bubbles: true }));
       expect(requests).toHaveLength(1);
     } finally { globalThis.fetch = oldFetch; }
+  });
+
+  test("a visual's edge handoff scrolls a managed transcript through its scroll owner, and any other scroller itself", () => {
+    const { document } = parseHTML('<div id="timeline"></div><div id="other"></div>');
+    const scroller = (id: string, start: number) => {
+      const element = document.getElementById(id) as unknown as HTMLElement;
+      let top = start;
+      const writes: number[] = [];
+      Object.defineProperties(element, {
+        scrollTop: { get: () => top, set: value => { top = Math.max(0, Math.min(value, 300)); writes.push(top); } },
+        scrollHeight: { get: () => 600 }, clientHeight: { get: () => 300 },
+      });
+      (element as any).scrollBy = ({ top: by }: ScrollToOptions) => { element.scrollTop = top + (by ?? 0); };
+      return { element, writes };
+    };
+    const timeline = scroller("timeline", 300);
+    const anchor = new TimelineAnchorController();
+    const owner = new CoordinatedScrollOwner(timeline.element, {
+      anchor, active: () => true,
+      measure: () => ({ scrollTop: timeline.element.scrollTop, scrollHeight: 600, clientHeight: 300, items: [] }),
+      requestFrame: () => 0, cancelFrame: () => {},
+    });
+    try {
+      expect(anchor.isPinned()).toBe(true);
+      scrollTranscriptForReader(timeline.element, -40);
+      // The owner took it as the reader's: following paused, position moved.
+      expect(anchor.isPinned()).toBe(false);
+      expect(timeline.element.scrollTop).toBe(260);
+    } finally { owner.dispose(); }
+    const other = scroller("other", 100);
+    scrollTranscriptForReader(other.element, 30);
+    expect(other.element.scrollTop).toBe(130);
   });
 });

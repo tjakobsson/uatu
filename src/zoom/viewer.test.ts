@@ -1159,6 +1159,33 @@ describe("a viewer session across re-renders", () => {
       expect(dialogOpen()).toBe(true);
     });
 
+    test("a sideways flick on an overflowing toolbar reported only by its release still pans; a vertical one does not", () => {
+      fitted();
+      press("Zoom in");
+      settle();
+      const toolbar = h.document.querySelector<HTMLElement>(".media-viewer-toolbar")!;
+      toolbar.classList.add("is-overflowing");
+      const onToolbar = (type: string, id: number, x: number, y: number, time: number) => {
+        const event = new h.window.Event(type, { bubbles: true });
+        for (const [key, value] of Object.entries({ pointerId: id, clientX: x, clientY: y, timeStamp: time, pointerType: "touch", button: 0 })) {
+          Object.defineProperty(event, key, { value });
+        }
+        toolbar.dispatchEvent(event);
+      };
+      const before = state();
+      // Pressed and released 60px to the left, with no move between.
+      onToolbar("pointerdown", 1, 400, 565, 0);
+      onToolbar("pointerup", 1, 340, 565, 16);
+      settle();
+      expect(state().tx).toBeLessThan(before.tx - 50);
+      // Upward instead: the toolbar's own scroll, so the media stays put.
+      const panned = state();
+      onToolbar("pointerdown", 2, 400, 565, 1000);
+      onToolbar("pointerup", 2, 400, 505, 1016);
+      settle();
+      expect(state()).toEqual(panned);
+    });
+
     test("a finger resting on an overflowing toolbar and one moving on the media pinch, rather than one of them panning", () => {
       fitted();
       const toolbar = h.document.querySelector<HTMLElement>(".media-viewer-toolbar")!;

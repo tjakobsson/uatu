@@ -57,26 +57,30 @@ export async function backdropPoint(page: Page): Promise<{ x: number; y: number 
 
 // A very short view's layout, as the spec promises it, for a viewer shown
 // in a view `height` CSS px tall above a bottom safe-area inset `inset` px
-// tall (the helper sets both, and the root font size `rootFont`):
-// - every control is whole, at least `floor` px square, inside the view and
+// tall (the helper sets both, and the root font size `rootFont`), on a
+// `pointer` of either kind:
+// - every control is whole, at least its floor square (44px on a coarse
+//   pointer, else 2rem but never above 44px), inside the view and
 //   above the inset when scrolled into the toolbar's view;
 // - the toolbar lies inside the view and above the inset;
 // - a caption shows at least one whole line, inside the view;
 // - and where the height above the inset has room for the caption's band
-//   and a row of `floor` px controls, the caption and the toolbar do not
+//   and a row of controls at their floor, the caption and the toolbar do not
 //   overlap (with less, the toolbar comes first and may sit over it).
 export async function expectShortViewerInvariants(
   page: Page,
-  { rootFont, inset, height, floor = 44 }: { rootFont: number; inset: number; height: number; floor?: number },
+  { rootFont, inset, height, pointer = "coarse" }: { rootFont: number; inset: number; height: number; pointer?: "coarse" | "fine" },
 ): Promise<void> {
   await page.addStyleTag({
     content: `html { font-size: ${rootFont}px !important; } .media-viewer-toolbar, .media-viewer-caption { --media-viewer-safe-bottom: ${inset}px !important; }`,
   });
   await page.setViewportSize({ width: 320, height });
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-  const report = await page.evaluate(({ inset, height, floor }) => {
+  const report = await page.evaluate(({ inset, height, pointer }) => {
     const problems: string[] = [];
     const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
+    // A control's floor: 44px on a coarse pointer, else 2rem, never above 44px.
+    const floor = pointer === "coarse" ? 44 : Math.min(2 * rem, 44);
     const toolbar = document.querySelector<HTMLElement>(".media-viewer-toolbar")!;
     const caption = document.querySelector<HTMLElement>(".media-viewer-caption")!;
     const bar = toolbar.getBoundingClientRect();
@@ -105,7 +109,7 @@ export async function expectShortViewerInvariants(
       if (height - inset - band >= floor && box.bottom > bar.top + 0.5) problems.push(`caption ${box.top}–${box.bottom} overlaps the toolbar from ${bar.top}`);
     }
     return problems;
-  }, { inset, height, floor });
+  }, { inset, height, pointer });
   expect(report).toEqual([]);
 }
 

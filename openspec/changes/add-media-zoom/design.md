@@ -321,12 +321,15 @@ is part of the saved state (`InlineZoomState.touch`), so a width change or a
 re-render keeps fit and expand showing on a touchscreen laptop after the
 fingers have lifted.
 
-A frame taken out of the document needs nothing more: its controller
-releases its observers and listeners at their next call (a ResizeObserver
-reports an element that leaves the document), so a chat conversation switch
-or a cleared timeline leaves nothing holding its visuals, while a visual
-streaming retains, moved through a staging tree within one task, is back in
-the document before any of them runs.
+A frame taken out of the document is let go of by whoever takes it out.
+Chat disposes the controller of every visual it discards there and then
+(`releaseChatVisuals`: a re-render's unused visual, a removed entry, a
+cleared timeline or a conversation switch), so nothing waits for an observer
+to fire after detachment; a visual streaming retains, moved through a
+staging tree within one task, is never discarded and keeps its controller.
+A controller also releases its observers and listeners at its next call
+once its frame has left the document, as a backstop for a surface that
+removes a frame without disposing it.
 
 A container that becomes hidden (the touch preview behind another tab) has
 no width: that observation changes nothing, and the zoom waits for the
@@ -368,7 +371,7 @@ both themes. Content comes from the descriptor:
   origin: a workspace file is served with the type its extension gives it,
   but a same-origin URL without one (a route) can serve an SVG. Extensions
   and MIME types come from one table of raster formats (every JPEG
-  extension, JPEG XL and TIFF included), which `isRasterMimeType` and the extension test share. They
+  extension, JPEG XL, TIFF, HEIC/HEIF and the `.cur` icon included), which `isRasterMimeType` and the extension test share. They
   are read from the decoded path, as the server reads it (`figure%2Esvg` is
   `figure.svg`); a malformed encoding is read as written. Otherwise its
   format cannot be told before it is shown, so it is treated as vector:
@@ -472,7 +475,9 @@ safe-area inset below it never does), and past that the toolbar comes
 first: it stays in view, over the caption. One height budget holds every band: the safe areas, which never
 give way; a shown caption's band (its margin, one line at least, the gap
 below it); and the toolbar's row, which gets what is left, its control
-shrinking toward its floor and its padding, border and bottom margin giving
+shrinking toward its floor (44px on a coarse pointer; 2rem on a fine one,
+but never above 44px, so a large root font cannot raise it past a row's
+room) and its padding, border and bottom margin giving
 way, all in whole pixels (a row a scroll lands on is shown whole). The pan bound keeps media in
 the largest stretch of the view's height the caption and toolbar leave
 uncovered (`panArea`): between them, or above the caption or below the
@@ -627,7 +632,9 @@ the link would carry Tab away from its toolbar. An image inside a disclosure's
 `<summary>` is left plain, as one sharing its link with other content is:
 that is the one interactive element besides a link that sanitizing keeps
 around an image (it strips `<button>`, `<label>`, `role` and
-`contenteditable`, leaving their images plain images). A Mermaid syntax
+`contenteditable`, leaving their images plain images). So is a server-side
+image map (`<img ismap>` in a link): its click sends the link the point
+clicked, which only the browser's own click does. A Mermaid syntax
 error, which Mermaid draws as a diagram, gets no viewer trigger and no zoom,
 so it offers no control that opens nothing; for an open viewer it counts as
 its diagram gone, so the viewer keeps the last valid drawing at fit. When

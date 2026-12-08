@@ -647,6 +647,25 @@ E2E fixtures go through `/__e2e/reset` extras, as in
 - [x] 31.5 One per-image record in the preview adapter, the SVG found once,
   `guardCallback`; the WebKit gesture path left to task 6.5 (see there).
 
+## 32. Twenty-fifth review fixes
+
+- [x] 32.1 A deferred press on overflowing chrome is decided on its release
+  too: a sideways flick reported only by its release pans the media.
+- [x] 32.2 Every change of the inline controls shown (hover and focus coming
+  and going, a touch zoom) places the toolbar again, through one trigger.
+- [x] 32.3 A server-side image map (`ismap`) stays plain, keeping the native
+  click that sends its coordinates.
+- [x] 32.4 The fine-pointer control floor is `min(2rem, 44px)`; the short-view
+  sweep covers root font 16/20/24 on coarse and fine pointers, with and
+  without a caption.
+- [x] 32.5 HEIC/HEIF and the `.cur` icon join the raster table.
+- [x] 32.6 Chat's edge handoff scrolls the transcript through its coordinated
+  scroll owner (`readerScrollBy`, via the inline `scrollForReader` option),
+  as reader movement.
+- [x] 32.7 The mermaid delta keeps the backgrounded page; design on chat's
+  synchronous release; the short-view e2e setup in one helper;
+  `reconcileMountedMedia`.
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with

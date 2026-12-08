@@ -389,22 +389,30 @@ function createViewer(): ViewerInternals {
       }
       begin(event, captor(event));
     });
+    // A waiting press at `event`, moved or released: still undecided (under
+    // 8 px), the chrome's (mostly vertical, dropped), or the viewer's
+    // (handed to the tracker from where it began). The same check on a move
+    // and on the release, so a flick reported only by its release decides too.
+    const decideDeferred = (event: PointerEvent): "waiting" | "chrome" | "viewer" => {
+      const pending = deciding.get(event.pointerId);
+      if (!pending) return "viewer";
+      const dx = event.clientX - pending.start.clientX;
+      const dy = event.clientY - pending.start.clientY;
+      if (Math.hypot(dx, dy) < SCROLL_DECISION_PX) return "waiting";
+      deciding.delete(event.pointerId);
+      if (Math.abs(dy) > Math.abs(dx)) return "chrome";
+      begin(pending.start, pending.captor);
+      return "viewer";
+    };
     surface.addEventListener("pointermove", event => {
       pressObserver?.move(event);
-      const pending = deciding.get(event.pointerId);
-      if (pending) {
-        const dx = event.clientX - pending.start.clientX;
-        const dy = event.clientY - pending.start.clientY;
-        if (Math.hypot(dx, dy) < SCROLL_DECISION_PX) return;
-        deciding.delete(event.pointerId);
-        if (Math.abs(dy) > Math.abs(dx)) return;
-        begin(pending.start, pending.captor);
-      }
+      if (decideDeferred(event) !== "viewer") return;
       internals.tracker.move(pointerPoint(event));
     });
     surface.addEventListener("pointerup", event => {
       pressObserver?.move(event);
-      deciding.delete(event.pointerId);
+      // Released still undecided: a tap on the chrome, nothing to do.
+      if (decideDeferred(event) === "waiting") deciding.delete(event.pointerId);
       internals.tracker.up(pointerPoint(event));
       releasePointer(event.target as HTMLElement, event.pointerId);
     });

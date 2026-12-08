@@ -244,6 +244,7 @@ On touch, a two-finger pinch on zoomable inline media SHALL zoom that media, anc
 - **WHEN** on a device whose primary pointer hovers, the user pinches inline media past fit with two fingers and nothing hovers it
 - **THEN** its fit and expand controls are shown, and not zoom in or zoom out, as on a touch screen
 - **AND** its toolbar is placed for the controls shown, from that first pinch
+- **AND** whenever the controls shown change, as hover or focus brings the zoom steps back and takes them away again, the toolbar is placed again for the controls then shown
 
 ### Requirement: Activating media at fit opens the viewer
 A click or tap on zoomable media at fit SHALL open the fullscreen viewer. While media is zoomed inline, a drag on it SHALL pan it, a click or tap on it SHALL do nothing, and pointer input SHALL open the viewer only through the expand control; Enter or Space on the media still opens it. Media at fit SHALL show `cursor: zoom-in`.
@@ -286,7 +287,11 @@ An image that is the only content of a link, apart from whitespace, SHALL open t
 - **THEN** no "Open link" action is shown
 
 ### Requirement: An image sharing its link with other content stays a plain link
-An image inside a link that also holds other content, such as text other than whitespace, a caption or another element, SHALL stay part of a plain link. It SHALL offer no inline zoom and no viewer, and activating it SHALL follow the link under the preview's normal link rules. So SHALL an image inside a disclosure's `<summary>`, the one other interactive element document sanitizing keeps around an image.
+An image inside a link that also holds other content, such as text other than whitespace, a caption or another element, SHALL stay part of a plain link. It SHALL offer no inline zoom and no viewer, and activating it SHALL follow the link under the preview's normal link rules. So SHALL an image inside a disclosure's `<summary>`, the one other interactive element document sanitizing keeps around an image, and a server-side image map (`ismap`), whose click sends its link the point clicked.
+
+#### Scenario: A server-side image map stays plain
+- **WHEN** a document has an `ismap` image inside a link
+- **THEN** it offers no inline zoom and no viewer, and a click on it follows the link with the coordinates of the point clicked, as the browser sends them
 
 #### Scenario: An image with no usable source stays plain
 - **WHEN** a document has an image whose source is malformed or was removed by sanitizing, alone or as the only content of a link
@@ -365,7 +370,7 @@ A single fullscreen viewer SHALL present media from every zoomable surface. It S
 #### Scenario: A very short view keeps every control and the whole caption reachable
 - **WHEN** the viewer shows a linked raster image with all six controls, or an attachment with a long name, in a visible viewport 320 CSS pixels wide and 100 tall
 - **THEN** the toolbar and the caption stay inside it without overlapping: the toolbar takes at most three fifths of the height left between their margins, never less than one row of controls, and the caption at most a third, never more than the toolbar leaves, but never less than one full line, the toolbar's bottom margin giving way for it
-- **AND** that holds whatever the root font or the insets wherever the height above the insets has room for the caption's band (its margin, one line, the gap below) and a row of controls at their floor: the controls shrink toward 44 CSS pixels before the caption and the toolbar may overlap
+- **AND** that holds whatever the root font, the insets or the pointer wherever the height above the insets has room for the caption's band (its margin, one line, the gap below) and a row of controls at their floor, which is 44 CSS pixels on a coarse pointer and 2rem on a fine one but never above 44: the controls shrink toward it before the caption and the toolbar may overlap
 - **AND** each scrolls inside itself past that share, so every control and every line of the caption can be reached
 - **AND** an overflowing caption is a tab stop whose arrow, page, Home and End keys scroll it rather than pan the media, and a mouse drag that starts on it pans the media
 
@@ -524,7 +529,7 @@ The viewer SHALL close on Escape, on its close control, or on a single click or 
 #### Scenario: A vertical touch drag on overflowing chrome scrolls it
 - **WHEN** the toolbar or the caption overflows its share of a very short view and the user drags mostly vertically on it with one finger, the only touch down
 - **THEN** it scrolls, and the media does not pan
-- **AND** a sideways touch drag from it, or a mouse drag, pans the media
+- **AND** a sideways touch drag from it, or a mouse drag, pans the media, even a sideways flick reported only by its release
 
 #### Scenario: Two fingers pinch even when one rests on overflowing chrome
 - **WHEN** one finger rests on an overflowing toolbar or caption, not yet moved enough to scroll it, and a second lands on the media and moves away from it
@@ -632,10 +637,10 @@ For raster media, the viewer SHALL offer a "1:1 actual pixels" action that shows
 ### Requirement: Images of unknown format are treated as vector
 An image SHALL count as raster only when its format is known: a URL whose path has a raster file extension, of any origin, or a `data:` URL with a raster image MIME type. Chat media, whose URLs name no format, SHALL instead count as raster only when chat recorded a raster MIME type for it. Any other image SHALL be treated as vector: no "1:1 actual pixels" action and smooth scaling.
 
-#### Scenario: JPEG XL and TIFF are raster
-- **WHEN** an image's URL ends in `.jxl`, `.tif` or `.tiff`, or its `data:` URL or recorded MIME type is `image/jxl` or `image/tiff`
+#### Scenario: JPEG XL, TIFF and HEIC are raster
+- **WHEN** an image's URL ends in `.jxl`, `.tif`, `.tiff`, `.heic` or `.heif`, or its `data:` URL or recorded MIME type is `image/jxl`, `image/tiff`, `image/heic` or `image/heif`
 - **THEN** it counts as raster
-- **AND** so does every JPEG extension: `.jpg`, `.jpeg`, `.jpe`, `.jfif`, `.pjpeg` and `.pjp`
+- **AND** so does every JPEG extension: `.jpg`, `.jpeg`, `.jpe`, `.jfif`, `.pjpeg` and `.pjp`, and a Windows cursor, `.cur`, which browsers decode as an icon
 
 #### Scenario: A badge service image is treated as vector
 - **WHEN** the viewer shows a cross-origin image whose URL has no recognizable SVG or raster extension

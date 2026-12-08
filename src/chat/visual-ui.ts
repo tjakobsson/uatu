@@ -1,6 +1,7 @@
 import { attachCopyButtons } from "../preview/code-block";
 import { appUrl } from "../shared/app-url";
 import { attachInlineZoom, FRAME_CLASS, inlineZoomOf, removeInlineFrame } from "../zoom/inline";
+import { coordinatedScrollOwner } from "./coordinated-scroll";
 import { copyChatText } from "./copy-actions";
 import { chatMediaKind, openChatMedia } from "./media-viewer";
 
@@ -161,6 +162,15 @@ export function releaseChatVisuals(root: ParentNode): void {
   for (const frame of Array.from(root.querySelectorAll<HTMLElement>(`.${FRAME_CLASS}`))) inlineZoomOf(frame)?.dispose();
 }
 
+// A zoomed visual's touch pan, handed on at its edge, scrolls the transcript
+// for the reader. The transcript's coordinated scroll owner is its one
+// position writer, so the scroll goes through it, as the reader's own
+// movement (never as auto-follow); any other scroller scrolls itself.
+export function scrollTranscriptForReader(scroller: HTMLElement, by: number): void {
+  if (coordinatedScrollOwner(scroller)?.readerScrollBy(by)) return;
+  scroller.scrollBy({ top: by, behavior: "instant" });
+}
+
 // Inline zoom for a visual, with the shared viewer behind its click at fit and
 // its expand control. Zoom lives on the frame, and the frame lives on the
 // retained visual: `reconcileChatVisuals` keeps a captured visual's node
@@ -179,6 +189,7 @@ function bindVisualZoom(visual: HTMLElement, image: HTMLImageElement): void {
       const { width, height } = frame.getBoundingClientRect();
       openChatMedia({ source: image.getAttribute("src") ?? "", name: image.alt, kind, opener, viaKeyboard, fallbackSize: { width, height } });
     },
+    scrollForReader: scrollTranscriptForReader,
   });
 }
 

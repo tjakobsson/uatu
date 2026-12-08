@@ -100,6 +100,18 @@ describe("image kind", () => {
     }
   });
 
+  test("HEIC and HEIF, which Safari shows, are raster, by extension, data: MIME type and recorded MIME type", () => {
+    for (const name of ["a.heic", "a.heif", "A.HEIC"]) expect(imageKind(`https://cdn.example.com/img/${name}`, BASE)).toBe("raster");
+    for (const mime of ["image/heic", "image/heif"]) {
+      expect(imageKind(`data:${mime};base64,AAAA`, BASE)).toBe("raster");
+      expect(isRasterMimeType(mime)).toBe(true);
+    }
+  });
+
+  test("a Windows cursor (.cur), which browsers decode as an icon, is raster", () => {
+    for (const name of ["a.cur", "A.CUR"]) expect(imageKind(`https://cdn.example.com/img/${name}`, BASE)).toBe("raster");
+  });
+
   test("every JPEG file extension is raster", () => {
     for (const name of ["a.jpe", "a.jfif", "a.pjpeg", "a.pjp", "A.JFIF"]) {
       expect(imageKind(`https://cdn.example.com/img/${name}`, BASE)).toBe("raster");

@@ -1327,7 +1327,7 @@ test("day separators and wrapped slash-command descriptions fit the touch layout
 });
 
 test.describe("the attachment viewer's chrome across short views, with a caption", () => {
-  for (const rootFont of [16, 20]) {
+  for (const rootFont of [16, 20, 24]) {
     for (const inset of [0, 14]) {
       for (const height of [60, 100]) {
         test(`320×${height}, ${inset}px inset, ${rootFont}px root font`, async ({ page, request }) => {

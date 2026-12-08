@@ -2188,7 +2188,12 @@ with the rest of its movement, counting only what the page really moved
 pinch back to fit, which the browser will not take back mid-gesture. Arrow keys pan
 focused zoomed media and keep their default at fit; chat's transcript takes
 neither a key nor a touch move the media consumed as the reader scrolling,
-so following continues (`coordinated-scroll.ts`). A preview that changes
+so following continues (`coordinated-scroll.ts`). The scroll a pan hands on
+at the edge goes through the surface's `scrollForReader` where it gives one:
+chat's passes it to the transcript's coordinated scroll owner
+(`readerScrollBy`), which stays its one position writer and counts it as the
+reader's movement (upward pauses following, arrival near the bottom resumes
+it), never as placement the way `revealBy` does. A preview that changes
 width (a sidebar drag, a rotation, a window resize) lays zoomed media out at
 fit again and keeps its zoom against the new fit box, the same level with
 the same media point centred, unless its shape changed (a hidden container,
@@ -2207,7 +2212,9 @@ viewer-only at any size (they preview a larger image) and get no frame. An image
 with other content stays a plain link, unframed. `imageKind` (`media.ts`)
 decides raster against vector (an image inside a disclosure's
 `<summary>`, the one interactive element besides a link that sanitizing
-keeps, is left plain like one in a link with other content; a Mermaid
+keeps, is left plain like one in a link with other content, and so is a
+server-side image map, `ismap`, whose native click carries the point
+clicked; a Mermaid
 syntax-error drawing gets no viewer trigger and no zoom; `src/render/`
 only draws and sizes a diagram and reports every outcome to `media-zoom.ts`,
 which makes the viewer button with its frame, for a body the preview
@@ -2220,8 +2227,8 @@ is the documented exception: its URLs (`blob:` previews, extensionless
 serving routes) name no format, so it passes the kind from the MIME type it
 recorded for the attachment or the captured visual (`chatMediaKind`,
 `src/chat/media-viewer.ts`, through `isRasterMimeType` in `media.ts`,
-whose one table of raster formats, every JPEG extension, JPEG XL and TIFF
-included, also gives
+whose one table of raster formats, every JPEG extension, JPEG XL, TIFF,
+HEIC/HEIF and the `.cur` icon included, also gives
 the raster extensions), unknown being vector. A responsive image's own
 bitmap is measured only for raster media zoomed past fit, so zooming never
 loads an SVG again. The inline controller has one gate

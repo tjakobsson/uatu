@@ -4172,13 +4172,15 @@ html[data-ui-mode="touch"] #files-pane-filter button { min-height: 36px; }
      top margin, its one line at least, and the gap below it); and a row of
      controls, which gets what is left (`--media-viewer-row-room`). In that
      row a control is its ideal size, or as much less as the room needs, but
-     never under its floor (44px on a coarse pointer); the toolbar's padding
+     never under its floor (44px on a coarse pointer; else 2rem, but never
+     above 44px, so a large root font cannot raise it past the room a 44px
+     row was promised); the toolbar's padding
      and gaps, then its border, then its bottom margin give way to what is
      left, down to nothing. So the caption and a row of controls never
      overlap while the view has the room for both at their minimum, whatever
      the root font, the insets or the view's height; with less, the toolbar
      comes first, over the caption. */
-  --media-viewer-control-floor: 2rem;
+  --media-viewer-control-floor: min(2rem, 44px);
   --media-viewer-control-ideal: 2rem;
   --media-viewer-toolbar-pad: 0.3rem;
   --media-viewer-toolbar-gap: 0.25rem;

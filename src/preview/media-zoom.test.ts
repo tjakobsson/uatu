@@ -324,6 +324,16 @@ describe("what a framed image's control says", () => {
     expect(frameOf("was in a label")).not.toBeNull();
   });
 
+  test("a server-side image map (an ismap image in a link) stays plain, so its click keeps the coordinates it navigates by", () => {
+    mount(newSession(), renderMarkdownToHtml('<a href="./map"><img src="./a.png" alt="map" ismap></a>').html);
+    expect(preview.querySelector(".media-zoom-frame")).toBeNull();
+    const click = new window.Event("click", { bubbles: true, cancelable: true });
+    for (const [key, value] of Object.entries({ isTrusted: true, detail: 1 })) Object.defineProperty(click, key, { value });
+    preview.querySelector("img")!.dispatchEvent(click);
+    expect(click.defaultPrevented).toBe(false);
+    expect(viewerOpen()).toBe(false);
+  });
+
   test("an image with no usable source, a malformed one or one sanitizing removed, stays plain, and so does its link", () => {
     mount(newSession(), '<p><a href="./t.md"><img src="http://[" alt="malformed"></a></p><p><a href="./u.md"><img alt="removed"></a></p><p><img src="  " alt="blank"></p>');
     expect(preview.querySelector(".media-zoom-frame")).toBeNull();

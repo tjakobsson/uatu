@@ -570,6 +570,23 @@ export class CoordinatedScrollOwner {
     return true;
   }
 
+  /**
+   * Scroll by `delta` for the reader: movement their own gesture asked for
+   * that the browser could not apply natively (a touch pan a zoomed visual
+   * hands on at its edge, under `touch-action: none`). Unlike `revealBy`, it
+   * is the reader's movement, never placement: upward pauses following at
+   * once, as upward touch input does, and downward is classified by the
+   * scroll it produces, so deliberate arrival near the bottom resumes
+   * following. Returns `false` when this owner is inactive, so callers
+   * scroll directly.
+   */
+  readerScrollBy(delta: number): boolean {
+    if (!this.active()) return false;
+    if (delta < 0) this.pause();
+    this.scroller.scrollTop = this.scroller.scrollTop + delta;
+    return true;
+  }
+
   private pauseAtCurrent(upwardPending: boolean): void {
     const geometry = this.options.measure(!this.pendingPosition, false);
     this.options.anchor.pause(geometry);

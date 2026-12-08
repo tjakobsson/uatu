@@ -7,6 +7,7 @@ import {
   backdropPoint,
   centreOf,
   checkerboardPng,
+  expectShortViewerInvariants,
   expectViewerChromeReachable,
   expectViewerClosed,
   expectViewerOpen,
@@ -586,6 +587,20 @@ test.describe("attachment viewer", () => {
       expect(Math.abs(shown - Math.min(PAN_KEEP_VISIBLE, mediaHeight, 30)), `${key}: ${shown}px shown`).toBeLessThanOrEqual(1);
     }
   });
+
+  for (const rootFont of [16, 20, 24]) {
+    for (const inset of [0, 14]) {
+      for (const height of [60, 100]) {
+        test(`with a caption on a fine pointer, 320×${height}, ${inset}px inset, ${rootFont}px root font: the chrome holds the short-view invariants`, async ({ page }) => {
+          await newConversation(page);
+          await attachViaPicker(page, "a long screenshot name.png", checkerboardPng(400, 300));
+          await page.locator("#chat-attachments .chat-attachment-view").click();
+          await expectViewerOpen(page);
+          await expectShortViewerInvariants(page, { rootFont, inset, height, pointer: "fine" });
+        });
+      }
+    }
+  }
 
   test("a cross-origin thumbnail source never opens the viewer", async ({ page }) => {
     await newConversation(page);

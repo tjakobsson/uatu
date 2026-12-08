@@ -151,7 +151,7 @@ export function releasePreviewZoom(): void {
 // way a body becomes the presented one (a mount, an adoption): the identities
 // it matched to what it carries.
 function registerMountedMedia(root: HTMLElement): ReadonlySet<string> {
-  return carry.mounted(previewMedia(root).map(([identity]) => identity));
+  return carry.reconcileMountedMedia(previewMedia(root).map(([identity]) => identity));
 }
 
 // The body on screen is kept, not re-rendered, for the session just begun (an
@@ -457,6 +457,9 @@ function activatorFor(image: HTMLImageElement): HTMLElement | null {
   // sanitizing removed, which would resolve to the document itself) is no
   // media: it and its link stay plain, and a click follows the link.
   if (!hasUsableSource(image)) return null;
+  // A server-side image map (`ismap`) is a control of its own: its click
+  // sends the point clicked to its link, which only the native click does.
+  if (image.hasAttribute("ismap")) return null;
   const media = pictureOf(image) ?? image;
   // Inside a disclosure's <summary>, framing would nest a control in it, as
   // in a link with other content: the image stays plain.

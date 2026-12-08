@@ -13,6 +13,7 @@ import {
   inlineFrameHtml,
   STAGE_CLASS,
   type InlineZoom,
+  type InlineZoomOptions,
 } from "./inline";
 
 type Rect = { width: number; height: number };
@@ -216,7 +217,7 @@ describe("inline frame structure", () => {
 });
 
 describe("inline controller", () => {
-  function setup(rect: Rect = { width: 400, height: 300 }) {
+  function setup(rect: Rect = { width: 400, height: 300 }, options: Partial<InlineZoomOptions> = {}) {
     const { window, document, resize, observing, nextFrame } = dom('<p><img id="i" alt="Shot" src="a.png"></p>');
     const image = document.getElementById("i") as HTMLImageElement;
     const frame = createInlineFrame(image, image);
@@ -226,7 +227,7 @@ describe("inline controller", () => {
     const toolbarButtons = Array.from(frame.querySelectorAll("button"));
     const listeners = recordListeners([frame, image, ...toolbarButtons]);
     let opened = 0;
-    const zoom = attachInlineZoom(frame, { kind: "raster", open: () => { opened += 1; } });
+    const zoom = attachInlineZoom(frame, { kind: "raster", open: () => { opened += 1; }, ...options });
     return { window, document, image, frame, zoom, listeners, resize, observing, nextFrame, opens: () => opened };
   }
 
@@ -716,6 +717,36 @@ describe("inline controller", () => {
     expect(scrollTop).toBe(0);
     expect(scrolls.every(step => step <= 0)).toBe(true);
     finger("touchend", 100 - top + 20);
+  });
+
+  test("a pan past the media's edge scrolls through the surface's reader scroll when it gives one", () => {
+    // The surface's scroll owner (chat's transcript) moves its scroller; the
+    // controller never writes the position itself.
+    let scrollTop = 500;
+    const asked: [Element, number][] = [];
+    const { window, document, image, frame, zoom } = setup(undefined, {
+      scrollForReader: (scroller, by) => { asked.push([scroller, by]); scrollTop = Math.max(0, scrollTop + by); },
+    });
+    const page = document.documentElement as any;
+    Object.defineProperty(page, "scrollTop", { configurable: true, get: () => scrollTop });
+    page.scrollBy = () => { throw new Error("the controller wrote the scroll position itself"); };
+    control(frame, "Zoom in").click();
+    const finger = (type: string, clientY: number) => {
+      const touches = type === "touchend" ? [] : [{ identifier: 1, clientX: 200, clientY, target: image }];
+      image.dispatchEvent(event(window, type, { touches, changedTouches: [{ identifier: 1, clientX: 200, clientY, target: image }], timeStamp: 0 }));
+    };
+    const top = zoom.transform().ty;
+    finger("touchstart", 100);
+    // Down 60px past the media's top edge: the page scrolls up by as much.
+    finger("touchmove", 100 - top + 60);
+    expect(asked).toHaveLength(1);
+    expect(asked[0]![0]).toBe(page);
+    expect(asked[0]![1]).toBeCloseTo(-60, 6);
+    // Back up 20px: it scrolls back by as much, counting what really moved.
+    finger("touchmove", 100 - top + 40);
+    expect(asked[1]![1]).toBeCloseTo(20, 6);
+    expect(scrollTop).toBeCloseTo(460, 6);
+    finger("touchend", 100 - top + 40);
   });
 
   test("modifier clicks on a linked image keep the browser's link behaviour", () => {
@@ -1276,6 +1307,50 @@ describe("inline controls for narrow media", () => {
     expect(frame.style.getPropertyValue("--media-zoom-toolbar-left")).toBe("-190px");
   });
 
+  test("a touch-zoomed toolbar is placed again when hover leaves and the zoom steps hide again", () => {
+    const { window, document, nextFrame } = dom('<p><img id="i" alt="Narrow" src="a.png"></p>');
+    window.innerWidth = 400;
+    window.innerHeight = 600;
+    (document as any).elementFromPoint = (x: number, y: number) => (x >= 0 && y >= 0 && x <= 400 && y <= 600 ? document.body : null);
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    const at = (element: Element, x: number, y: number, width: number, height: number) =>
+      Object.defineProperty(element, "getBoundingClientRect", {
+        configurable: true,
+        value: () => ({ left: x, top: y, x, y, right: x + width, bottom: y + height, width, height }),
+      });
+    at(frame, 300, 300, 100, 100);
+    at(image, 300, 300, 100, 100);
+    // Hovered, every control shows (190px); touch-zoomed and not hovered,
+    // fit and expand only (102px).
+    let hovered = false;
+    const matches = frame.matches.bind(frame);
+    (frame as any).matches = (selector: string) => (selector === ":hover" ? hovered : matches(selector));
+    const toolbar = frame.querySelector<HTMLElement>(".media-zoom-toolbar")!;
+    Object.defineProperty(toolbar, "getBoundingClientRect", {
+      configurable: true,
+      value: () => {
+        const width = frame.classList.contains("is-touch-zoomed") && !hovered ? 102 : 190;
+        return { left: 300, top: 252, x: 300, y: 252, right: 300 + width, bottom: 300, width, height: 48 };
+      },
+    });
+    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    const touch = (identifier: number, clientX: number, clientY: number) => ({ identifier, clientX, clientY, target: image });
+    const fingers = (type: string, touches: object[]) => image.dispatchEvent(event(window, type, { touches, changedTouches: touches, timeStamp: 0 }));
+    fingers("touchstart", [touch(1, 330, 350), touch(2, 370, 350)]);
+    fingers("touchmove", [touch(1, 310, 350), touch(2, 390, 350)]);
+    fingers("touchend", []);
+    // The pointer comes over it: every control, so further left.
+    hovered = true;
+    frame.dispatchEvent(event(window, "pointerenter"));
+    expect(frame.style.getPropertyValue("--media-zoom-toolbar-shift")).toBe("-90px");
+    // It leaves: the zoom steps hide, and the toolbar follows its two controls.
+    hovered = false;
+    frame.dispatchEvent(event(window, "pointerleave"));
+    nextFrame();
+    expect(frame.style.getPropertyValue("--media-zoom-toolbar-shift")).toBe("-2px");
+  });
+
   test("a touch pinch that leaves only fit and expand shown places the toolbar for those, not for every control", () => {
     const { window, document } = dom('<p><img id="i" alt="Narrow" src="a.png"></p>');
     window.innerWidth = 400;
@@ -1474,7 +1549,7 @@ describe("zoom carried across re-renders", () => {
   function carryFor(session: string, identities: string[]) {
     const carry = createZoomCarry();
     expect(carry.begin(session)).toBe(false);
-    carry.mounted(identities);
+    carry.reconcileMountedMedia(identities);
     return carry;
   }
 
@@ -1483,7 +1558,7 @@ describe("zoom carried across re-renders", () => {
     const carry = carryFor("doc", ["img:a"]);
     expect(carry.begin("doc")).toBe(true);
     carry.save([["img:a", before]]);
-    expect(carry.mounted(["img:a"]).has("img:a")).toBe(true);
+    expect(carry.reconcileMountedMedia(["img:a"]).has("img:a")).toBe(true);
 
     const same = media();
     expect(carry.restore("img:a", same.zoom)).toBe(true);
@@ -1499,7 +1574,7 @@ describe("zoom carried across re-renders", () => {
     const carry = carryFor("doc", ["img:a"]);
     carry.begin("doc");
     carry.save([["img:a", before]]);
-    carry.mounted(["img:a"]);
+    carry.reconcileMountedMedia(["img:a"]);
     const larger = media({ width: 800, height: 600 });
     expect(carry.restore("img:a", larger.zoom)).toBe(true);
     const { tx, ty, scale } = before.transform();
@@ -1512,7 +1587,7 @@ describe("zoom carried across re-renders", () => {
     const carry = carryFor("doc", ["img:a", "img:b"]);
     carry.begin("doc");
     carry.save([["img:a", zoomed()], ["img:b", zoomed()]]);
-    carry.mounted(["img:a", "img:b"]);
+    carry.reconcileMountedMedia(["img:a", "img:b"]);
 
     const reshaped = media({ width: 400, height: 400 });
     expect(carry.restore("img:a", reshaped.zoom)).toBe(false);
@@ -1530,7 +1605,7 @@ describe("zoom carried across re-renders", () => {
     carry.begin("doc");
     // An unrendered diagram has no controller yet, and still counts.
     carry.save([["mermaid:0", zoomed()], ["mermaid:1", null], ["img:a", zoomed()]]);
-    const matched = carry.mounted(["mermaid:0", "mermaid:1", "mermaid:2", "img:a"]);
+    const matched = carry.reconcileMountedMedia(["mermaid:0", "mermaid:1", "mermaid:2", "img:a"]);
     expect([...matched].sort()).toEqual(["img:a"]);
     expect(carry.restore("mermaid:0", media().zoom)).toBe(false);
     expect(carry.restore("img:a", media().zoom)).toBe(true);
@@ -1539,7 +1614,7 @@ describe("zoom carried across re-renders", () => {
     const steady = carryFor("doc", ["mermaid:0", "mermaid:1"]);
     steady.begin("doc");
     steady.save([["mermaid:0", null], ["mermaid:1", zoomed()]]);
-    expect(steady.mounted(["mermaid:0", "mermaid:1"]).has("mermaid:1")).toBe(true);
+    expect(steady.reconcileMountedMedia(["mermaid:0", "mermaid:1"]).has("mermaid:1")).toBe(true);
     expect(steady.restore("mermaid:1", media().zoom)).toBe(true);
   });
 
@@ -1547,14 +1622,14 @@ describe("zoom carried across re-renders", () => {
     const carry = carryFor("doc", ["img:a"]);
     carry.begin("doc");
     carry.save([["img:a", zoomed()]]);
-    const matched = carry.mounted(["img:b"]);
+    const matched = carry.reconcileMountedMedia(["img:b"]);
     expect(matched.has("img:a")).toBe(false);
     expect(matched.has("img:b")).toBe(true);
     const fresh = media();
     expect(carry.restore("img:b", fresh.zoom)).toBe(false);
     expect(fresh.zoom.transform()).toEqual(FIT);
     // Gone for good: it does not come back if the media returns later.
-    carry.mounted(["img:a", "img:b"]);
+    carry.reconcileMountedMedia(["img:a", "img:b"]);
     expect(carry.restore("img:a", media().zoom)).toBe(false);
   });
 
@@ -1567,7 +1642,7 @@ describe("zoom carried across re-renders", () => {
     control(frame, "Fit").click();
     carry.begin("doc");
     carry.save([["img:a", zoom]]);
-    carry.mounted(["img:a"]);
+    carry.reconcileMountedMedia(["img:a"]);
     expect(carry.restore("img:a", media().zoom)).toBe(false);
   });
 
@@ -1578,11 +1653,11 @@ describe("zoom carried across re-renders", () => {
     expect(carry.begin("other")).toBe(false);
     // The body on screen still belongs to the old session: nothing is saved.
     carry.save([["img:a", zoomed()]]);
-    carry.mounted(["img:a"]);
+    carry.reconcileMountedMedia(["img:a"]);
     expect(carry.restore("img:a", media().zoom)).toBe(false);
 
     expect(carry.begin("doc")).toBe(false);
-    carry.mounted(["img:a"]);
+    carry.reconcileMountedMedia(["img:a"]);
     expect(carry.restore("img:a", media().zoom)).toBe(false);
 
     // And clearing is a session change of its own.

@@ -115,6 +115,12 @@ export type InlineZoomOptions = {
   // view's height): a zoom is laid out again, relative to fit, when the
   // view's height changes. Omitted, only the container's width counts.
   fitFollowsViewHeight?: boolean;
+  // Scroll `scroller` by `by` px for the reader: a touch pan handed on at the
+  // media's edge (see handOffScroll). A surface whose scroller has its own
+  // position owner (chat's transcript) passes it the scroll, so that owner
+  // stays the one writer and counts it as the reader's. Omitted, the
+  // controller scrolls the scroller itself.
+  scrollForReader?: (scroller: HTMLElement, by: number) => void;
 };
 
 // A zoom away from fit, with the fit box it was taken against and the media's
@@ -537,14 +543,17 @@ class InlineController implements InlineZoom {
     // Each is removed again on dispose (listening's signal).
     const on = <E extends Event>(target: EventTarget, type: string, handler: (event: E) => void, whenNotOwned?: (event: E) => void, options?: AddEventListenerOptions) =>
       target.addEventListener(type, this.guardCallback(event => handler(event as E), event => whenNotOwned?.(event as E)), { ...options, signal: this.listening.signal });
-    // A compact toolbar is placed as it is about to show, and again as the
-    // page scrolls while it shows.
+    // A compact toolbar is placed for the controls it shows whenever that
+    // set changes (shownControlsChanged): as hover or focus comes, as it
+    // goes, and again as the page scrolls while it shows.
     const showing = () => {
-      this.placeToolbar();
+      this.shownControlsChanged();
       this.watchScroll();
     };
     on(frame, "pointerenter", showing);
     on(frame, "focusin", showing);
+    on(frame, "pointerleave", () => this.shownControlsChanged());
+    on(frame, "focusout", () => this.shownControlsChanged());
     on(stage, "load", () => {
       this.syncFluid();
       // Another source can have another bitmap (see bitmapSize).
@@ -1041,14 +1050,16 @@ class InlineController implements InlineZoom {
   // scrolled for some of it already. Only what the page really moved counts:
   // a scroller at its end moves less than asked, or not at all, and
   // reversing the finger must not scroll it back by movement that never
-  // happened. Mouse and pen drags stay on the media.
+  // happened. Mouse and pen drags stay on the media. The surface may scroll
+  // for it (`scrollForReader`).
   private handOffScroll(dy: number): void {
     if (!this.touchOwned || this.tracker.size !== 1) return;
     const step = dy - this.scrolledOverflow;
     const scroller = verticalScroller(this.frame);
     if (step === 0 || !scroller) return;
     const before = scroller.scrollTop;
-    scroller.scrollBy({ top: -step, behavior: "instant" });
+    if (this.options.scrollForReader) this.options.scrollForReader(scroller as HTMLElement, -step);
+    else scroller.scrollBy({ top: -step, behavior: "instant" });
     this.scrolledOverflow += before - scroller.scrollTop;
   }
 
@@ -1163,7 +1174,15 @@ class InlineController implements InlineZoom {
   private setTouchZoomed(on: boolean): void {
     if (this.frame.classList.contains(TOUCH_ZOOMED_CLASS) === on) return;
     this.frame.classList.toggle(TOUCH_ZOOMED_CLASS, on);
+    this.shownControlsChanged();
+  }
+
+  // The one trigger for a change of which controls the toolbar shows (hover
+  // or focus come or gone, a touch zoom marked): it is placed for them now,
+  // and again once the styles that follow the change have applied.
+  private shownControlsChanged(): void {
     this.placeToolbar();
+    this.nextFrame(() => this.placeToolbar());
   }
 
   private reset(): void {
@@ -1352,7 +1371,7 @@ export type ZoomCarry = {
   save(media: Iterable<[string, InlineZoom | null]>): void;
   // After the new body is mounted: every media it holds, by identity. Forgets
   // what it no longer holds and returns the identities whose zoom may carry.
-  mounted(identities: Iterable<string>): Set<string>;
+  reconcileMountedMedia(identities: Iterable<string>): Set<string>;
   // Apply, and forget, the zoom saved for `identity`. False when there was
   // none or its shape changed; the media then stays at fit.
   restore(identity: string, zoom: InlineZoom): boolean;
@@ -1397,7 +1416,7 @@ export function createZoomCarry(): ZoomCarry {
         else saved.delete(identity);
       }
     },
-    mounted(identities) {
+    reconcileMountedMedia(identities) {
       const present = Array.from(identities);
       const matched = new Set(present);
       if (savedDiagrams !== null && savedDiagrams !== diagramCount(present)) {
