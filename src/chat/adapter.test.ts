@@ -3742,6 +3742,41 @@ test("a list-price republish during a native history read does not make it read 
   } finally { await adapter.dispose(); await fake.stop(); }
 });
 
+test("a list-price republish reprices only usage already shown, never usage the conversation does not hold (#591)", async () => {
+  const directory = process.cwd();
+  const fake = startOpenCodeV2Fake({ directory });
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const prices = new ListPrices(async () => {
+    await gate;
+    return { table: priceTable({ openai: { id: "openai", models: { sub: { id: "Subscription Fixture", cost: { text: { input: { price: 2 }, output: { price: 10 } } } } } } }) };
+  });
+  const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory, listPrices: prices });
+  const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0, historyReadTimeoutMs: 10_000 });
+  const held = (id: string) => (adapter as unknown as { projections: Map<string, { has(id: string): boolean; items(): import("./types").ConversationItem[] }> }).projections.get(id);
+  try {
+    const shown = await provider.createSession("Shown");
+    const unseen = await provider.createSession("Read outside the conversation's view");
+    fake.workerReport(shown.id, "Subscription Fixture", "high", 0, "openai");
+    fake.workerReport(unseen.id, "Subscription Fixture", "high", 0, "openai");
+    const pump = adapter.startEventPump();
+    try {
+      // Read by the provider for something other than this view (as an off-page or
+      // accounting read is): its zero is queued, but the conversation holds no carrier.
+      // Queued first, so it is republished before the shown one.
+      await provider.listMessages(unseen.id, { limit: 100 });
+      await adapter.history(shown.id);
+      expect(held(unseen.id)?.items().some(item => item.id.startsWith("usage:")) ?? false).toBe(false);
+      release();
+      await prices.settled();
+      const carrier = () => held(shown.id)?.items().find(item => item.type === "assistant_message" && item.id.startsWith("usage:")) as import("./types").AssistantMessageItem | undefined;
+      await waitUntil(() => carrier()?.usage?.listPriced === true);
+      // The shown carrier is repriced; the unseen one is not published into a receipt.
+      expect(held(unseen.id)?.items().some(item => item.id.startsWith("usage:")) ?? false).toBe(false);
+    } finally { await adapter.stopEventPump(); await pump; }
+  } finally { await adapter.dispose(); await fake.stop(); }
+});
+
 test("real V2 reconnect refreshes child model effort and cost without reusing the previous generation", async () => {
   const directory = process.cwd();
   const fake = startOpenCodeV2Fake({ directory });

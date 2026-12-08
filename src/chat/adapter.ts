@@ -5179,6 +5179,8 @@ export class ChatAdapter {
     sessionCostUsd: number | undefined,
     removedMessageId: string | undefined,
     coalescer: ProviderUpdateCoalescer,
+    // A repriced publication only reprices a step already counted.
+    repriced = false,
   ): Promise<void> {
     if (reported === undefined && assistantModel === undefined && sessionCostUsd === undefined && removedMessageId === undefined) return;
     let parentId: string | null;
@@ -5197,7 +5199,7 @@ export class ChatAdapter {
       this.stampArrival(key, assistantModel.messageId);
       this.removedChildAttribution.get(key)?.delete(assistantModel.messageId);
     }
-    if (reported !== undefined) {
+    if (reported !== undefined && !(repriced && !this.childUsage.get(key)?.has(reported.messageId))) {
       // Keyed by the provider's message id, not by the part the usage
       // decorated: a message can produce several text parts, and its tokens
       // are cumulative for the message. Banking them per part would count one
@@ -6097,6 +6099,14 @@ export class ChatAdapter {
           this.scheduleRevertReconciliation(normalized.conversationId, normalized.revertLifecycle);
           continue;
         }
+        if (normalized.repriced) {
+          // A repriced publication reprices only what is already shown: a
+          // carrier the conversation holds, and a step its launcher counts.
+          // Usage read but never shown (an off-page or accounting read) stays out.
+          const shown = this.projections.get(normalized.conversationId);
+          normalized.updates = normalized.updates.filter(update => update.kind !== "upsert" || shown?.has(update.item.id) === true);
+          if (normalized.updates.length === 0 && !normalized.assistantUsage) continue;
+        }
         await this.observeNotifications(normalized);
         if (normalized.configuration) {
           const current = await this.configuration(normalized.conversationId);
@@ -6174,7 +6184,7 @@ export class ChatAdapter {
         // The same reasoning as the mirror, for cost rather than requests: a
         // subagent's model and token spend live in its own session, which the
         // parent's client never sees.
-        await this.attributeSubagent(normalized.conversationId, normalized.assistantUsage, normalized.assistantModel, normalized.sessionCostUsd, normalized.removedMessageId, coalescer);
+        await this.attributeSubagent(normalized.conversationId, normalized.assistantUsage, normalized.assistantModel, normalized.sessionCostUsd, normalized.removedMessageId, coalescer, normalized.repriced === true);
         // And for the subagents a subagent launches itself: they are rows in
         // ITS timeline, so the conversation above it learns of them here.
         await this.trackLaunchers(normalized.conversationId, normalized.updates, coalescer);
