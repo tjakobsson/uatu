@@ -92,6 +92,46 @@ test.describe("desktop", () => {
     await captureScreenshot(page, testInfo, "switcher-desktop-open");
   });
 
+  test("with the sidebar collapsed, the rail's switcher opens the same dialog and takes focus back", async ({ hub, hubContext }, testInfo) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    await page.locator("#sidebar-collapse").click();
+    await expect(page.locator(".app-shell")).toHaveClass(/is-sidebar-collapsed/);
+    await expect(page.locator("#hub-toggle")).toBeHidden();
+    const rail = page.locator("#rail-switcher");
+    await expect(rail).toBeVisible();
+    await expect(rail).toHaveAccessibleName("Switch. Working in atlas, main.");
+    await expect(rail).toHaveAttribute("aria-haspopup", "dialog");
+    await expect(rail).toHaveAttribute("aria-controls", "hub-menu");
+
+    await rail.click();
+    await expect(menu(page)).toBeVisible();
+    await expect(checkoutRows(page)).toHaveCount(4);
+    await expect(rail).toHaveAttribute("aria-expanded", "true");
+    // Beside the rail, whole in the window.
+    const railBox = (await rail.boundingBox())!;
+    const panelBox = (await menu(page).boundingBox())!;
+    expect(panelBox.x).toBeGreaterThanOrEqual(railBox.x + railBox.width);
+    expect(panelBox.y + panelBox.height).toBeLessThanOrEqual(page.viewportSize()!.height);
+    await captureScreenshot(page, testInfo, "switcher-rail-desktop");
+    await page.keyboard.press("Escape");
+    await expect(menu(page)).toBeHidden();
+    await expect(rail).toBeFocused();
+    await expect(rail).toHaveAttribute("aria-expanded", "false");
+
+    // The keyboard opens it too.
+    await page.keyboard.press("Enter");
+    await expect(menu(page)).toBeVisible();
+    await expect(search(page)).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(rail).toBeFocused();
+
+    // Expanded again, the chip is the opener and the rail is gone.
+    await page.locator("#sidebar-expand").click();
+    await expect(rail).toBeHidden();
+    await expect(page.locator("#hub-toggle")).toBeVisible();
+  });
+
   test("one search over the checkouts: a repository's name or a branch word", async ({ hub, hubContext }) => {
     const page = await hubContext.newPage();
     await openAtlas(hub, page);

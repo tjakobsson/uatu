@@ -19,6 +19,10 @@ The switcher SHALL name the checkout the page works in: its branch for a Git che
 - **THEN** the sidebar header's chip shows the branch glyph with the session's liveness dot and `feat/switcher`, with the same accessible name as the touch button
 - **AND** activating it opens the switcher
 
+#### Scenario: The collapsed sidebar's rail
+- **WHEN** the same workspace is shown in desktop mode with the sidebar collapsed to its rail
+- **THEN** the rail carries a branch-glyph button with the chip's accessible name and attention badge, which opens the same switcher beside the rail and takes focus back when it closes
+
 #### Scenario: Outside a Hub
 - **WHEN** a session is not served by a Hub
 - **THEN** there is no switcher button and the bar has its four tabs, and the sidebar header has no chip

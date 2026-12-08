@@ -373,6 +373,25 @@ body.is-resizing-sidebar {
   display: flex;
 }
 
+/* The rail's switcher: its attention badge sits on the glyph's corner. */
+.rail-switcher {
+  position: relative;
+}
+
+.rail-switcher[hidden] {
+  display: none;
+}
+
+.rail-switcher[data-stopped] .switcher-glyph {
+  opacity: 0.55;
+}
+
+.rail-switcher .hub-activity-badge:not([hidden]) {
+  position: absolute;
+  top: -3px;
+  right: -4px;
+}
+
 /* Titlebar-inset contract with UatuCode Desktop (desktop-titlebar-inset
    spec). The wrapper's full-height window floats the native titlebar and
    glass toolbar OVER the page and announces the covered height by stamping

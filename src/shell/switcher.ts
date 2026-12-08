@@ -82,6 +82,10 @@ const state = {
 
 const $ = <T extends HTMLElement>(selector: string) => document.querySelector<T>(selector);
 
+// Every control that opens the switcher: the desktop chip, touch mode's
+// button, and the collapsed sidebar rail's glyph.
+const OPENERS = "#hub-toggle, #switcher-button, #rail-switcher";
+
 export function initSwitcher(): void {
   if (root === document) return;
   // A new document (tests mount one each): nothing carries over.
@@ -90,9 +94,11 @@ export function initSwitcher(): void {
   Object.assign(state, { open: false, opener: null, query: "", active: null });
   const toggle = $<HTMLButtonElement>("#hub-toggle");
   const button = $<HTMLButtonElement>("#switcher-button");
+  const rail = $<HTMLButtonElement>("#rail-switcher");
   const panel = $<HTMLElement>("#hub-menu");
   toggle?.addEventListener("click", () => toggleSwitcher(toggle));
   button?.addEventListener("click", () => toggleSwitcher(button));
+  rail?.addEventListener("click", () => toggleSwitcher(rail));
   $<HTMLElement>("#switcher-backdrop")?.addEventListener("click", () => closeSwitcher());
   if (!panel) return;
   wirePanel(panel);
@@ -106,7 +112,7 @@ export function initSwitcher(): void {
     if (!state.open) return;
     const target = event.target as Element | null;
     if (!target || panel.contains(target) || ownedOutsidePanel(target)) return;
-    if (target === toggle || target === button) return;
+    if (target === toggle || target === button || target === rail) return;
     panel.focus({ preventScroll: true });
   });
   document.addEventListener("click", event => {
@@ -115,7 +121,7 @@ export function initSwitcher(): void {
     // A control the click itself re-rendered away was inside.
     if (!(target instanceof Node) || !target.isConnected || panel.contains(target)) return;
     // The click that opened it (the chip, the button) is still bubbling.
-    if (toggle?.contains(target) || button?.contains(target) || state.opener?.contains(target)) return;
+    if (toggle?.contains(target) || button?.contains(target) || rail?.contains(target) || state.opener?.contains(target)) return;
     // The worktree fork menu opened from + New sits outside the panel.
     if (ownedOutsidePanel(target)) return;
     closeSwitcher({ restoreFocus: false });
@@ -153,8 +159,10 @@ function renderChrome(): void {
   const control = $<HTMLElement>("#hub-control");
   const toggle = $<HTMLButtonElement>("#hub-toggle");
   const button = $<HTMLButtonElement>("#switcher-button");
+  const rail = $<HTMLButtonElement>("#rail-switcher");
   if (control) control.hidden = facts === null;
   if (button) button.hidden = facts === null;
+  if (rail) rail.hidden = facts === null;
   if (!facts) return;
   const spoken = switcherSpokenName({ repository: facts.repository, name: facts.name, badge: facts.badgeLabel, stopped: facts.running === false });
 
@@ -186,6 +194,13 @@ function renderChrome(): void {
     button.toggleAttribute("data-stopped", facts.running === false);
     button.setAttribute("aria-label", spoken);
   }
+
+  if (rail) {
+    paintBadge(rail.querySelector<HTMLElement>(".hub-activity-badge"), facts.badge);
+    rail.toggleAttribute("data-stopped", facts.running === false);
+    rail.setAttribute("aria-label", spoken);
+    rail.title = spoken;
+  }
 }
 
 function paintBadge(badge: HTMLElement | null, value: SwitcherHubFacts["badge"]): void {
@@ -212,7 +227,7 @@ export function openSwitcher(options: { opener?: HTMLElement } = {}): void {
   panel.hidden = false;
   const backdrop = $<HTMLElement>("#switcher-backdrop");
   if (backdrop) backdrop.hidden = false;
-  for (const control of document.querySelectorAll("#hub-toggle, #switcher-button")) control.setAttribute("aria-expanded", "true");
+  for (const control of document.querySelectorAll(OPENERS)) control.setAttribute("aria-expanded", "true");
   positionPanel();
   renderPanel();
   const scroller = panel.querySelector<HTMLElement>(".switcher-scroll");
@@ -232,7 +247,7 @@ export function closeSwitcher(options: { restoreFocus?: boolean } = {}): void {
   panel.hidden = true;
   const backdrop = $<HTMLElement>("#switcher-backdrop");
   if (backdrop) backdrop.hidden = true;
-  for (const control of document.querySelectorAll("#hub-toggle, #switcher-button")) control.setAttribute("aria-expanded", "false");
+  for (const control of document.querySelectorAll(OPENERS)) control.setAttribute("aria-expanded", "false");
   if (options.restoreFocus !== false) {
     const opener = state.opener;
     const fallback = touchMode() ? $<HTMLElement>("#switcher-button") : $<HTMLElement>("#hub-toggle");
@@ -248,13 +263,22 @@ export function switcherOpen(): boolean {
   return state.open;
 }
 
-// Desktop: a panel under the chip (or the control that opened it).
+// Desktop: a panel under the chip, or beside the collapsed sidebar's
+// vertical rail when that opened it (under it when the rail is a row).
 function positionPanel(): void {
   const panel = $<HTMLElement>("#hub-menu");
   if (!panel) return;
   if (touchMode()) {
     panel.style.removeProperty("--switcher-top");
     panel.style.removeProperty("--switcher-left");
+    return;
+  }
+  const rail = state.opener?.closest?.(".sidebar-rail");
+  if (rail && typeof state.opener!.getBoundingClientRect === "function") {
+    const rect = state.opener!.getBoundingClientRect();
+    const beside = getComputedStyle(rail).flexDirection === "column";
+    panel.style.setProperty("--switcher-top", `${Math.round(beside ? rect.top : rect.bottom + 6)}px`);
+    panel.style.setProperty("--switcher-left", `${Math.round(Math.max(8, beside ? rect.right + 6 : rect.left))}px`);
     return;
   }
   const anchor = $<HTMLElement>("#hub-control");

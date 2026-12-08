@@ -457,6 +457,23 @@
             />
           </svg>
         </button>
+        <!-- The workspace switcher's rail opener (shell/switcher.ts): the
+             chip goes with the collapsed sidebar, so the rail offers the
+             same dialog. Hidden unless the page is served through a hub. -->
+        <button
+          id="rail-switcher"
+          class="rail-button rail-switcher"
+          type="button"
+          aria-haspopup="dialog"
+          aria-expanded="false"
+          aria-controls="hub-menu"
+          aria-label="Switch"
+          title="Switch"
+          hidden
+        >
+          <svg class="switcher-glyph" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="4.5" cy="3.5" r="1.6"/><circle cx="4.5" cy="12.5" r="1.6"/><circle cx="11.5" cy="5.5" r="1.6"/><path d="M4.5 5.1v5.8M11.5 7.1c0 2.6-3.2 2.4-6.2 4"/></svg>
+          <span class="hub-activity-badge" aria-hidden="true" hidden></span>
+        </button>
         <button
           id="rail-follow-toggle"
           class="rail-button"
