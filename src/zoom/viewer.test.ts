@@ -788,6 +788,25 @@ describe("a viewer session across re-renders", () => {
       expect(state()).toEqual({ tx: 16, ty: 108, scale: 1.92 });
     });
 
+    test("a tap on the caption's text is not the empty backdrop: the viewer stays open", () => {
+      h.viewer.openMediaViewer({ kind: "mermaid", svg: diagram("0 0 400 200", "One") }, {});
+      const caption = h.document.querySelector<HTMLElement>(".media-viewer-caption")!;
+      h.viewer.openMediaViewer({ kind: "raster", src: "http://localhost/a.png", caption: "shot.png" }, {});
+      sizeViewport();
+      // The caption sits across the top, 300–500 by 10–40, above the media.
+      Object.defineProperty(caption, "getBoundingClientRect", {
+        configurable: true,
+        value: () => ({ left: 300, right: 500, x: 300, y: 10, top: 10, bottom: 40, width: 200, height: 30 }),
+      });
+      tapAt(1, [400, 25], [401, 25], 0);
+      settle();
+      expect(dialogOpen()).toBe(true);
+      // Beside the caption, the backdrop still closes it.
+      tapAt(2, [100, 25], [101, 25], 1000);
+      settle();
+      expect(dialogOpen()).toBe(false);
+    });
+
     test("any press in the viewer, a toolbar control's too, keeps a backdrop tap from closing it", () => {
       fitted();
       tapAt(1, [400, 60], [404, 58], 0);

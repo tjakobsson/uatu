@@ -1165,15 +1165,17 @@ test.describe("inline zoom on desktop", () => {
       await expect(frame, name).toHaveClass(/\bis-small\b/);
 
       // Sample the toolbar every frame from before the hover until well past
-      // the hide transition.
+      // the hide transition, timed from the hover the page actually received
+      // (its pointerenter), not from when the test asked for one.
       await frame.evaluate(element => {
         const toolbar = element.querySelector(".media-zoom-toolbar")!;
-        const start = performance.now();
+        let entered: number | null = null;
+        element.addEventListener("pointerenter", () => (entered ??= performance.now()), { once: true });
         (window as unknown as { __toolbarSeen: Promise<boolean> }).__toolbarSeen = new Promise(resolve => {
           let seen = false;
           const sample = () => {
             seen ||= getComputedStyle(toolbar).visibility === "visible";
-            if (performance.now() - start > 400) resolve(seen);
+            if (entered !== null && performance.now() - entered > 400) resolve(seen);
             else requestAnimationFrame(sample);
           };
           sample();

@@ -298,11 +298,18 @@ describe("what a framed image's control says", () => {
     }
   });
 
-  test("an image inside another interactive element, such as a disclosure's summary, stays plain", () => {
-    mount(newSession(), renderMarkdownToHtml('<details><summary><img src="./a.png" alt="summary image"> More</summary>Body</details>\n\n![plain](./b.png)').html);
+  test("an image inside a disclosure's summary stays plain; sanitizing leaves no button or label around one", () => {
+    mount(newSession(), renderMarkdownToHtml([
+      '<details><summary><img src="./a.png" alt="summary image"> More</summary>Body</details>',
+      '<button><img src="./b.png" alt="was in a button"></button>',
+      '<label><img src="./b.png" alt="was in a label"></label>',
+    ].join("\n\n")).html);
     expect(preview.querySelector('.media-zoom-frame img[alt="summary image"]')).toBeNull();
-    expect(preview.querySelector("summary button, summary [role=button], summary .media-zoom-toolbar")).toBeNull();
-    expect(frameOf("plain")).not.toBeNull();
+    expect(preview.querySelector("summary [role=button], summary .media-zoom-toolbar")).toBeNull();
+    // The sanitizer strips <button> and <label>, so these are plain images.
+    expect(preview.querySelector("button:not(.media-zoom-button), label")).toBeNull();
+    expect(frameOf("was in a button")).not.toBeNull();
+    expect(frameOf("was in a label")).not.toBeNull();
   });
 
   test("a description the author linked to the image stays its description, on the link or picture that takes focus", () => {
@@ -319,6 +326,18 @@ describe("what a framed image's control says", () => {
     }
     expect(activatorOf("linked").tagName).toBe("A");
     expect(activatorOf("responsive").tagName).toBe("PICTURE");
+  });
+
+  test("a link and the image in it that each have a linked description keep both, the link's first", () => {
+    mount(newSession(), renderMarkdownToHtml([
+      '<a href="./t.md" aria-describedby="where note"><img src="./a.png" alt="both" aria-describedby="note what"></a>',
+      '<p id="where">Where it leads</p>',
+      '<p id="note">Quarterly sales</p>',
+      '<p id="what">What it shows</p>',
+    ].join("\n\n")).html);
+    const link = frameOf("both").querySelector<HTMLElement>(".media-zoom-activator")!;
+    expect(link.getAttribute("aria-describedby")).toBe("user-content-where user-content-note user-content-what");
+    expect(link.hasAttribute("aria-description")).toBe(false);
   });
 });
 
@@ -537,6 +556,40 @@ describe("selecting another file", () => {
     await renderDiagrams(1);
     expect(preview.querySelector(".mermaid svg")).not.toBeNull();
     expect(preview.querySelector(".mermaid .media-zoom-frame")).toBeNull();
+    // Nor a control that opens nothing: no viewer button, no zoom cursor.
+    expect(preview.querySelector(".mermaid button")).toBeNull();
+  });
+
+  test("an edit that breaks the diagram an open viewer shows leaves the viewer open on the last valid one, at fit", async () => {
+    (globalThis as any).mermaid = {
+      initialize() {},
+      async run({ nodes }: { nodes: HTMLElement[] }) {
+        for (const node of nodes) {
+          node.innerHTML = node.textContent?.includes("BROKEN")
+            ? '<svg aria-roledescription="error" viewBox="0 0 400 200"><text class="error-text">Syntax error</text></svg>'
+            : '<svg viewBox="0 0 400 200"><text>Valid diagram</text></svg>';
+        }
+      },
+    };
+    __resetMermaidStateForTests();
+    const key = newSession();
+    mount(key, '<div class="mermaid">graph TD; A-->B;</div>');
+    await renderDiagrams(1);
+    activate(preview.querySelector<HTMLElement>(".mermaid-trigger")!);
+    expect(viewerOpen()).toBe(true);
+    // The viewer fits on its next frame.
+    nextFrame();
+    const stage = document.querySelector(".media-viewer-stage")!;
+    const fitted = stage.getAttribute("data-zoom-state");
+    const press = (name: string) => document.querySelector<HTMLButtonElement>(`.media-viewer-toolbar [aria-label="${name}"]`)!.click();
+    press("Zoom in");
+    expect(stage.getAttribute("data-zoom-state")).not.toBe(fitted);
+    // The watched edit breaks it; the document still has one diagram.
+    mount(key, '<div class="mermaid">graph TD; BROKEN--></div>');
+    await renderDiagrams(1);
+    expect(viewerOpen()).toBe(true);
+    expect(stage.textContent).toContain("Valid diagram");
+    expect(stage.getAttribute("data-zoom-state")).toBe(fitted);
   });
 
   test("a load or a diagram render that lands while the old body waits to be replaced writes nothing and opens nothing", async () => {

@@ -352,9 +352,8 @@ function closePreviewViewer(): void {
 function activatorFor(image: HTMLImageElement): HTMLElement | null {
   if (image.closest(`.${FRAME_CLASS}`)) return null;
   const media = pictureOf(image) ?? image;
-  // Inside another interactive element (a disclosure's <summary>, a button,
-  // a label), framing would nest a control in it, as in a link with other
-  // content: the image stays plain.
+  // Inside a disclosure's <summary>, framing would nest a control in it, as
+  // in a link with other content: the image stays plain.
   if (media.parentElement?.closest(INTERACTIVE_ANCESTOR)) return null;
   const link = enclosingLink(media);
   if (!link) return media;
@@ -363,9 +362,11 @@ function activatorFor(image: HTMLImageElement): HTMLElement | null {
   return isOnlyContent(link, media) ? link : null;
 }
 
-// Interactive elements an image must not be framed inside. A link is judged
-// on its own (it can be the image's activator).
-const INTERACTIVE_ANCESTOR = "summary, button, label, select, textarea, [role=button], [role=link], [role=tab], [role=menuitem], [contenteditable]";
+// The interactive element, besides a link, that document sanitizing keeps
+// around an image: a disclosure's <summary>. (It strips <button>, <label>,
+// `role` and `contenteditable`, leaving their images plain images.) A link is
+// judged on its own, since it can be the image's activator.
+const INTERACTIVE_ANCESTOR = "summary";
 
 function pictureOf(image: HTMLImageElement): HTMLElement | null {
   const parent = image.parentElement;
@@ -455,13 +456,23 @@ function imageDescriptor(image: HTMLImageElement, frame: HTMLElement): ViewerDes
 function attachDiagram(node: HTMLElement): void {
   const root = previewRoot();
   if (!root || !presents(node)) return;
+  const identity = mermaidIdentity(node, root);
+  // A syntax error drawn as a diagram is a message, not media to inspect: no
+  // zoom. For an open viewer it is the diagram gone, as if removed: the viewer
+  // keeps the last valid drawing, at fit (orphan).
+  const drawn = node.querySelector<SVGElement>("svg");
+  if (drawn && isErrorDiagramSvg(drawn)) {
+    if (viewer?.identity === identity) {
+      viewer.identity = null;
+      viewer.session.orphan();
+    }
+    return;
+  }
   const framed = node.querySelector<HTMLElement>(`:scope > .${FRAME_CLASS}`);
   const trigger = framed ? activatorOf(framed) : node.querySelector<HTMLElement>(":scope > button.mermaid-trigger");
   const svg = trigger?.querySelector<SVGElement>(":scope > svg");
-  // A syntax error drawn as a diagram is a message, not media to inspect.
-  if (!trigger?.matches("button.mermaid-trigger") || !svg || isErrorDiagramSvg(svg)) return;
+  if (!trigger?.matches("button.mermaid-trigger") || !svg) return;
   const frame = framed ?? createInlineFrame(trigger, svg, "diagram");
-  const identity = mermaidIdentity(node, root);
   const zoom = attachInlineZoom(frame, {
     kind: "mermaid",
     open: (opener, viaKeyboard) => openPreviewViewer({ kind: "mermaid", svg }, mermaidIdentity(node, root), opener, viaKeyboard),

@@ -406,8 +406,10 @@ export function normalizeRenderedDiagram(node: HTMLElement): void {
   }
   normalizeMermaidSvg(svg);
 
-  // Don't double-wrap if normalize is called twice on the same node.
-  if (node.querySelector("button.mermaid-trigger")) {
+  // Don't double-wrap if normalize is called twice on the same node. A
+  // syntax error drawn as a diagram is a message, not a diagram to open: it
+  // gets no viewer trigger, so no control that opens nothing.
+  if (node.querySelector("button.mermaid-trigger") || isErrorDiagramSvg(svg)) {
     return;
   }
 

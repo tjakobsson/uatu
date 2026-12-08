@@ -27,7 +27,7 @@ Uatu SHALL offer zoom and pan for raster image file previews, SVG file previews,
 
 #### Scenario: A Mermaid syntax error offers no zoom
 - **WHEN** a Mermaid block fails to parse and Mermaid draws its error message in its place
-- **THEN** that drawing gets no inline zoom controls
+- **THEN** that drawing gets no inline zoom controls, no zoom cursor and no control that opens the viewer
 
 ### Requirement: Small media opens the viewer without inline zoom
 Media rendered smaller than 96 CSS pixels in width or height, such as badges, icons and thumbnails, SHALL NOT offer inline zoom. Activating it SHALL open the fullscreen viewer.
@@ -118,6 +118,10 @@ Zoomable media narrower than 200 CSS pixels SHALL show its inline toolbar outsid
 - **WHEN** narrow media sits at the right edge of the visible area and its toolbar, such as with 44px controls, is wider than the media
 - **THEN** the toolbar moves left so that every control is inside the visible area
 - **AND** no control covers any part of the media
+
+#### Scenario: Narrow media near the top of a box that clips shows its toolbar below
+- **WHEN** narrow media sits just below the top edge of an element that clips its overflow, such as an AsciiDoc admonition, and the pointer hovers it
+- **THEN** its toolbar is shown just below the media, where the element does not cut it off
 
 #### Scenario: A scroll that hides the space above moves the toolbar below
 - **WHEN** narrow media's toolbar is shown above it and the page scrolls, such as by a touch pan handing off to the page, until that space is under the sticky header while the media is still in view
@@ -247,12 +251,12 @@ An image that is the only content of a link, apart from whitespace, SHALL open t
 - **THEN** no "Open link" action is shown
 
 ### Requirement: An image sharing its link with other content stays a plain link
-An image inside a link that also holds other content, such as text other than whitespace, a caption or another element, SHALL stay part of a plain link. It SHALL offer no inline zoom and no viewer, and activating it SHALL follow the link under the preview's normal link rules. So SHALL an image inside another interactive element, such as a disclosure's `<summary>`, a button or a label.
+An image inside a link that also holds other content, such as text other than whitespace, a caption or another element, SHALL stay part of a plain link. It SHALL offer no inline zoom and no viewer, and activating it SHALL follow the link under the preview's normal link rules. So SHALL an image inside a disclosure's `<summary>`, the one other interactive element document sanitizing keeps around an image.
 
 #### Scenario: An image inside a disclosure's summary stays plain
-- **WHEN** a document puts an image inside a `<details>` element's `<summary>`, or inside another interactive element such as a button or a label
+- **WHEN** a document puts an image inside a `<details>` element's `<summary>`
 - **THEN** the image shows no inline zoom controls and the viewer does not open from it
-- **AND** activating it does what the element it is in does
+- **AND** activating it opens or closes the disclosure
 
 #### Scenario: A captioned linked image follows its link
 - **WHEN** a document contains a link holding an image and caption text, and the user clicks the image
@@ -299,6 +303,7 @@ An image, responsive image or linked image that activates the viewer SHALL keep 
 #### Scenario: A description the author linked is kept
 - **WHEN** a document links an image to a paragraph "Quarterly sales" with `aria-describedby`, plainly, inside a link, or in a `<picture>`
 - **THEN** the control that takes focus, the image, the link or the `<picture>`, is described as "Quarterly sales"
+- **AND** when the link has a linked description of its own too, it is described by both, the link's first
 
 #### Scenario: A diagram's names are kept
 - **WHEN** a screen reader reaches a rendered Mermaid diagram
@@ -415,6 +420,10 @@ The viewer SHALL close on Escape, on its close control, or on a single click or 
 - **WHEN** on a touch screen the user taps the empty backdrop above media or a link on the page beneath
 - **THEN** the viewer closes
 - **AND** nothing on the page beneath is activated, so no other viewer opens and no link is followed
+
+#### Scenario: A tap on the caption does not close the viewer
+- **WHEN** the viewer shows an attachment's name as a caption across the top and the user clicks or taps that text
+- **THEN** the viewer remains open
 
 #### Scenario: A pan gesture never dismisses the viewer
 - **WHEN** the user drags across the viewer with one finger or the mouse, at any speed and starting anywhere, including the empty backdrop
@@ -586,6 +595,10 @@ When the shown file changes on disk and the preview re-renders, inline zoom and 
 - **WHEN** a document with zoomed Mermaid diagrams is edited so that its number of diagrams changes
 - **THEN** every Mermaid diagram in that document resets to fit
 - **AND** an open viewer showing one of them stays open and resets to fit
+
+#### Scenario: A diagram an edit breaks leaves the viewer on the last valid one
+- **WHEN** the viewer is open and zoomed on a document's Mermaid diagram, and an edit leaves the number of diagrams unchanged but makes that diagram fail to parse
+- **THEN** the viewer stays open, keeps showing the diagram it had, and resets to fit
 
 #### Scenario: Removed media resets an open viewer to fit
 - **WHEN** the viewer is open on a document image and the edit removes that image from the document

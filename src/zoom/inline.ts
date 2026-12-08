@@ -180,8 +180,12 @@ export function createInlineFrame(activator: HTMLElement, stage: Element, mediaN
   // precedence over ours, so ours is not added. Media with no name is named
   // after the action, which then needs no description; so does a button,
   // which names its own.
-  const describedBy = stage.getAttribute("aria-describedby")?.trim();
-  if (describedBy && !activator.hasAttribute("aria-describedby")) activator.setAttribute("aria-describedby", describedBy);
+  // Both descriptions are kept when the wrapper has one too: the wrapper's
+  // first, as it encloses the image, each id once.
+  if (stage !== activator && stage.hasAttribute("aria-describedby")) {
+    const ids = [activator.getAttribute("aria-describedby"), stage.getAttribute("aria-describedby")].flatMap(list => list?.trim().split(/\s+/) ?? []).filter(Boolean);
+    activator.setAttribute("aria-describedby", Array.from(new Set(ids)).join(" "));
+  }
   if (!hasAuthoredName(activator)) activator.setAttribute("aria-label", "Open image in fullscreen viewer");
   else if (activator.tagName !== "BUTTON" && !activator.hasAttribute("aria-describedby")) activator.setAttribute("aria-description", OPENS_VIEWER);
 
@@ -320,40 +324,51 @@ function inView(frame: HTMLElement, x: number, y: number): boolean {
 }
 
 // The top of the part of `frame` (laid out at `rect`) the page shows, in
-// client coordinates: the first row from the top of the window, its scroller
-// or the frame, whichever is lowest, that no sticky header covers and that
-// leaves room for a toolbar `height` tall.
-function visibleTop(frame: HTMLElement, rect: DOMRect, height: number): number {
-  const view = frame.ownerDocument.defaultView;
-  const scroller = verticalScroller(frame);
-  const document = frame.ownerDocument;
-  const scrollerTop = scroller && scroller !== document.scrollingElement && scroller !== document.documentElement
-    ? scroller.getBoundingClientRect().top + scroller.clientTop
-    : view?.visualViewport?.offsetTop ?? 0;
-  const start = Math.max(rect.top, scrollerTop);
-  const end = Math.min(rect.top + rect.height, view?.innerHeight ?? start) - height;
+// client coordinates: the first row from the top of the visible box or the
+// frame, whichever is lower, that no sticky header covers and that leaves
+// room for a toolbar `height` tall.
+function visibleTop(frame: HTMLElement, rect: DOMRect, height: number, visible: Box): number {
+  const start = Math.max(rect.top, visible.top);
+  const end = Math.min(rect.top + rect.height, visible.bottom) - height;
   const x = rect.left + rect.width / 2;
   for (let y = start; y <= end; y += 8) if (inView(frame, x, y + 2)) return y;
   return start;
 }
 
-// The horizontal span the page shows `element`'s content in, in client
-// coordinates: the visual viewport (a phone's layout viewport widens to take
-// in content that overflows it, which is what this keeps a toolbar from
-// doing), cut to its scroller's client box, less its scrollbar, when that is
-// not the page.
-function visibleSpan(element: Element): { left: number; right: number } {
-  const view = element.ownerDocument.defaultView;
+type Box = { left: number; top: number; right: number; bottom: number };
+
+// The box the page can show `element`'s outside content in (a toolbar placed
+// beside the media), in client coordinates: the visual viewport (a phone's
+// layout viewport widens to take in content that overflows it, which is what
+// this keeps a toolbar from doing), cut to the client box, less scrollbars,
+// of every ancestor that clips what overflows it: the scroller, and anything
+// with `overflow` other than visible (an AsciiDoc admonition), whose clip a
+// toolbar placed outside the media would otherwise disappear behind.
+function visibleBox(element: Element): Box {
+  const document = element.ownerDocument;
+  const view = document.defaultView;
   const visual = view?.visualViewport;
-  let left = visual?.offsetLeft ?? 0;
-  let right = visual ? visual.offsetLeft + visual.width : element.ownerDocument.documentElement.clientWidth || (view?.innerWidth ?? 0);
-  const scroller = verticalScroller(element);
-  if (scroller && scroller !== element.ownerDocument.scrollingElement && scroller !== element.ownerDocument.documentElement) {
-    const box = scroller.getBoundingClientRect();
-    left = Math.max(left, box.left + scroller.clientLeft);
-    right = Math.min(right, box.left + scroller.clientLeft + scroller.clientWidth);
+  const box: Box = visual
+    ? { left: visual.offsetLeft, top: visual.offsetTop, right: visual.offsetLeft + visual.width, bottom: visual.offsetTop + visual.height }
+    : { left: 0, top: 0, right: document.documentElement.clientWidth || (view?.innerWidth ?? 0), bottom: view?.innerHeight ?? 0 };
+  for (let node = element.parentElement; node && node !== document.body && node !== document.documentElement; node = node.parentElement) {
+    const style = view?.getComputedStyle?.(node);
+    const clipsX = (style?.getPropertyValue("overflow-x") || "visible") !== "visible";
+    const clipsY = (style?.getPropertyValue("overflow-y") || "visible") !== "visible";
+    if (!clipsX && !clipsY) continue;
+    const rect = node.getBoundingClientRect();
+    const left = rect.left + node.clientLeft;
+    const top = rect.top + node.clientTop;
+    if (clipsX) {
+      box.left = Math.max(box.left, left);
+      box.right = Math.min(box.right, left + node.clientWidth);
+    }
+    if (clipsY) {
+      box.top = Math.max(box.top, top);
+      box.bottom = Math.min(box.bottom, top + node.clientHeight);
+    }
   }
-  return { left, right };
+  return box;
 }
 
 // The box whose width lays out the frame: its nearest ancestor that has a
@@ -506,12 +521,14 @@ class InlineController implements InlineZoom {
   // refit, snapshot, dispose), runs through here: each event listener, both
   // ResizeObservers, every deferred animation frame, the document scroll
   // listener, the bitmap probe's load and the commit timer. The handler runs
-  // only while the surface presents the media (`InlineZoomOptions.active`);
-  // otherwise `whenNotOwned` does, which writes nothing to the frame and
-  // calls nothing on the surface.
+  // only while the frame is in the document and the surface presents the
+  // media (`InlineZoomOptions.active`; chat gives none). Otherwise
+  // `whenNotOwned` does, which writes nothing to the frame and calls nothing
+  // on the surface; and a frame no longer in the document is released first
+  // (disposeIfDetached), whatever reached it, a queued commit included.
   private owned<A extends unknown[]>(handler: (...args: A) => void, whenNotOwned?: (...args: A) => void): (...args: A) => void {
     return (...args: A) => {
-      if (this.active) handler(...args);
+      if (!this.disposeIfDetached() && this.active) handler(...args);
       else whenNotOwned?.(...args);
     };
   }
@@ -537,6 +554,15 @@ class InlineController implements InlineZoom {
   // body replaced) needs nothing more: its controller lets go of its
   // observers and listeners at their next call, which would otherwise keep
   // the frame alive. Its snapshot still answers.
+  // Run `callback` on the next animation frame, through the gate (owned), or
+  // at once where there are no frames (a DOM without layout).
+  private nextFrame(callback: () => void, whenNotOwned?: () => void): void {
+    const gated = this.owned(callback, whenNotOwned);
+    const view = this.frame.ownerDocument.defaultView;
+    if (view?.requestAnimationFrame) view.requestAnimationFrame(gated);
+    else gated();
+  }
+
   private disposeIfDetached(): boolean {
     if (this.frame.isConnected) return false;
     this.dispose();
@@ -618,28 +644,19 @@ class InlineController implements InlineZoom {
     // Fluid sizing resizes the frame, so it waits for the next frame: resizing
     // an observed element inside its own notification makes the browser
     // report a ResizeObserver loop.
-    const nextFrame = (callback: () => void) => {
-      const view = this.frame.ownerDocument.defaultView;
-      const gated = this.owned(callback);
-      if (view?.requestAnimationFrame) view.requestAnimationFrame(gated);
-      else gated();
-    };
     this.sizeWatch = new Observer(this.owned(() => {
-      if (this.disposeIfDetached()) return;
       this.measure();
       if (this.pending && !this.zoomed) {
-        nextFrame(() => {
+        this.nextFrame(() => {
           const state = this.pending;
           const { width, height } = this.mediaBox();
           if (state && width > 0 && height > 0) this.restore(state);
         });
       }
       if (this.frame.classList.contains("is-fluid")) return;
-      nextFrame(() => {
+      this.nextFrame(() => {
         if (this.sizeWatch && !this.frame.classList.contains("is-fluid")) this.syncFluid();
       });
-    }, () => {
-      this.disposeIfDetached();
     }));
     this.sizeWatch.observe(this.frame);
     const container = layoutContainer(this.frame);
@@ -674,21 +691,24 @@ class InlineController implements InlineZoom {
     if (!toolbar) return;
     const frame = this.frame.getBoundingClientRect();
     const { width, height } = toolbar.getBoundingClientRect();
-    const visible = visibleSpan(this.frame);
+    const visible = visibleBox(this.frame);
     const shift = Math.max(visible.left - frame.left, Math.min(0, visible.right - width - frame.left));
     if (shift !== 0) this.frame.style.setProperty(TOOLBAR_SHIFT, `${shift}px`);
     const left = frame.left + shift + 4;
     const right = frame.left + shift + width - 4;
-    const room = (y: number) => inView(this.frame, left, y) && inView(this.frame, right, y);
-    const roomAbove = room(frame.top - height + 2);
-    const roomBelow = room(frame.bottom + height - 2);
+    // Room is a band inside the visible box that the page itself shows (no
+    // sticky header over it).
+    const room = (top: number) =>
+      top >= visible.top - 0.5 && top + height <= visible.bottom + 0.5 && inView(this.frame, left, top + 2) && inView(this.frame, right, top + height - 2);
+    const roomAbove = room(frame.top - height);
+    const roomBelow = room(frame.bottom);
     this.frame.classList.toggle(TOOLBAR_BELOW_CLASS, !roomAbove && roomBelow);
     if (roomAbove || roomBelow) return;
     // Neither is in view: the media runs past both edges of the view. The
     // toolbar goes beside it, touching it, at the top of the part in view,
     // on the right or, without room there, on the left; with room on neither
     // side, over the top of the part in view, the one place left in view.
-    const top = visibleTop(this.frame, frame, height) + 4;
+    const top = visibleTop(this.frame, frame, height, visible) + 4;
     const besideRight = frame.left + frame.width;
     const x = besideRight + width <= visible.right ? besideRight : frame.left - width >= visible.left ? frame.left - width : frame.left + shift;
     this.frame.classList.remove(TOOLBAR_BELOW_CLASS);
@@ -1040,18 +1060,14 @@ class InlineController implements InlineZoom {
       // copy that replaces it. Nor does a container hidden (the touch preview
       // behind another tab), which has no width to lay the media out at: the
       // zoom waits for it.
-      if (this.disposeIfDetached() || width === undefined || width <= 0 || !watch) return;
+      if (width === undefined || width <= 0 || !watch) return;
       if (watch.width === null) watch.width = width;
       else if (Math.abs(width - watch.width) > 0.5) {
         watch.width = width;
-        const relayout = this.owned(() => {
+        this.nextFrame(() => {
           if (this.containerWatch === watch) this.refit();
         });
-        if (view.requestAnimationFrame) view.requestAnimationFrame(relayout);
-        else relayout();
       }
-    }, () => {
-      this.disposeIfDetached();
     }));
     this.containerWatch = { observer, width: null };
     observer.observe(container);
@@ -1070,22 +1086,19 @@ class InlineController implements InlineZoom {
   private watchScroll(): void {
     if (this.scrollWatch || !this.frame.classList.contains(COMPACT_CLASS)) return;
     const document = this.frame.ownerDocument;
-    const view = document.defaultView;
     let queued = false;
-    const place = this.owned(() => {
+    const place = () => {
       queued = false;
-      if (this.disposeIfDetached()) return;
       if (this.toolbarShows()) this.placeToolbar();
       else this.unwatchScroll();
-    }, () => {
-      queued = false;
-      if (!this.disposeIfDetached()) this.unwatchScroll();
-    });
+    };
     const onScroll = () => {
       if (queued) return;
       queued = true;
-      if (view?.requestAnimationFrame) view.requestAnimationFrame(place);
-      else place();
+      this.nextFrame(place, () => {
+        queued = false;
+        this.unwatchScroll();
+      });
     };
     // Scroll does not bubble, but a capturing listener on the document hears
     // every scroller's.

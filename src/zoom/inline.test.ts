@@ -761,6 +761,35 @@ describe("a controller whose surface no longer presents its media", () => {
     }
   });
 
+  test("a frame taken out of the document, with no surface predicate (chat), writes nothing when a pending commit comes due", () => {
+    const { window, document, observing } = dom('<p id="p"><img id="i" alt="Shot" src="a.png"></p>');
+    const timers: (() => void)[] = [];
+    const savedTimeout = Object.getOwnPropertyDescriptor(globalThis, "setTimeout");
+    Object.defineProperty(globalThis, "setTimeout", { configurable: true, writable: true, value: (callback: () => void) => timers.push(callback) });
+    try {
+      const image = document.getElementById("i") as HTMLImageElement;
+      const frame = createInlineFrame(image, image);
+      layOut(frame, { width: 400, height: 300 });
+      setRect(frame.parentElement!, { width: 400, height: 300 });
+      // As chat attaches a visual: no `active` predicate.
+      attachInlineZoom(frame, { kind: "raster", open: () => {} });
+      const touch = (identifier: number, clientX: number) => ({ identifier, clientX, clientY: 150, target: image });
+      const fingers = (type: string, touches: object[], changed = touches) => image.dispatchEvent(event(window, type, { touches, changedTouches: changed, timeStamp: 0 }));
+      fingers("touchstart", [touch(1, 150), touch(2, 250)]);
+      fingers("touchmove", [touch(1, 100), touch(2, 300)]);
+      fingers("touchend", [], [touch(1, 100), touch(2, 300)]);
+      expect(frame.hasAttribute("data-zoom-pending")).toBe(true);
+      // The conversation is switched before the commit comes due.
+      document.getElementById("p")!.remove();
+      const before = frame.outerHTML;
+      for (const run of timers.splice(0)) run();
+      expect(frame.outerHTML).toBe(before);
+      expect(observing()).toBe(0);
+    } finally {
+      if (savedTimeout) Object.defineProperty(globalThis, "setTimeout", savedTimeout);
+    }
+  });
+
   test("a frame taken out of the document lets go of its observers and listeners at its next notification", () => {
     const { window, document, resize, observing } = dom('<p id="p"><img id="i" alt="Shot" src="a.png"></p>');
     const image = document.getElementById("i") as HTMLImageElement;
@@ -782,6 +811,34 @@ describe("a controller whose surface no longer presents its media", () => {
 });
 
 describe("inline controls for narrow media", () => {
+  test("a compact toolbar the media's clipping ancestor would cut off above it goes below instead", () => {
+    const { window, document } = dom('<div id="note"><p><img id="i" alt="Narrow" src="a.png"></p></div>');
+    window.innerWidth = 400;
+    window.innerHeight = 600;
+    (document as any).elementFromPoint = (x: number, y: number) => (x >= 0 && y >= 0 && x <= 400 && y <= 600 ? document.body : null);
+    // An AsciiDoc admonition: it clips what overflows it, from y 200 down.
+    const note = document.getElementById("note")!;
+    window.getComputedStyle = (element: Element) => ({
+      getPropertyValue: (name: string) => (element === note && name.startsWith("overflow") ? "hidden" : ""),
+    });
+    Object.defineProperties(note, { clientLeft: { value: 0 }, clientTop: { value: 0 }, clientWidth: { value: 400 }, clientHeight: { value: 300 } });
+    const at = (element: Element, x: number, y: number, width: number, height: number) =>
+      Object.defineProperty(element, "getBoundingClientRect", {
+        configurable: true,
+        value: () => ({ left: x, top: y, x, y, right: x + width, bottom: y + height, width, height }),
+      });
+    at(note, 0, 200, 400, 300);
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    // 10px below the admonition's top edge: no room above inside it.
+    at(frame, 40, 210, 100, 100);
+    at(image, 40, 210, 100, 100);
+    at(frame.querySelector(".media-zoom-toolbar")!, 40, 162, 190, 48);
+    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    frame.dispatchEvent(event(window, "focusin"));
+    expect(frame.classList.contains("has-toolbar-below")).toBe(true);
+  });
+
   test("narrow media taller than the view, with no room above or below, gets its toolbar beside it at the top of the view", () => {
     const { window, document } = dom('<p><img id="i" alt="Tall" src="a.png"></p>');
     window.innerWidth = 400;

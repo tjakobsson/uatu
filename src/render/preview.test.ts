@@ -96,6 +96,15 @@ describe("rendered diagram normalization", () => {
     expect(div.querySelectorAll("button button").length).toBe(0);
   });
 
+  test("normalizeRenderedDiagram leaves a Mermaid syntax-error drawing without a viewer trigger", () => {
+    const div = doc.createElement("div");
+    div.className = "mermaid";
+    div.innerHTML = '<svg aria-roledescription="error" viewBox="0 0 400 200"><text class="error-text">Syntax error</text></svg>';
+    normalizeRenderedDiagram(div as unknown as HTMLElement);
+    expect(div.querySelector("button")).toBeNull();
+    expect(div.querySelector(":scope > svg")).not.toBeNull();
+  });
+
   test("normalizeRenderedDiagram is idempotent", () => {
     const div = doc.createElement("div");
     div.className = "mermaid";

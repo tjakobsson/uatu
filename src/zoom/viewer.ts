@@ -256,6 +256,9 @@ function createViewer(): ViewerInternals {
       // Before an image has a size nothing is on show, so the whole
       // viewport is empty backdrop.
       tapTarget: press => {
+        // The caption takes no input (a tap passes through it), but its text
+        // is not empty backdrop: a press on it is aimed at what is shown.
+        if (onCaption(internals, press.start) || onCaption(internals, press.end)) return "media";
         const rect = mediaRect(internals);
         return rect ? classifyPress(press, rect) : "backdrop";
       },
@@ -716,7 +719,7 @@ function replaceContent(
   if (descriptor.kind === "mermaid") {
     internals.pending = null;
     const { clone, size } = cloneDiagram(descriptor.svg);
-    swapContent(internals, descriptor.kind, clone, size, null, null);
+    swapContent(internals, { kind: descriptor.kind, element: clone, base: size, natural: null, src: null });
     return;
   }
   if (descriptor.src === internals.src) {
@@ -731,7 +734,7 @@ function replaceContent(
     if (internals.pending !== pending) return;
     const natural = naturalSize(image);
     internals.pending = null;
-    swapContent(internals, descriptor.kind, image, natural ?? descriptor.fallbackSize ?? DEFAULT_SIZE, natural, descriptor.src);
+    swapContent(internals, { kind: descriptor.kind, element: image, base: natural ?? descriptor.fallbackSize ?? DEFAULT_SIZE, natural, src: descriptor.src });
   }, { once: true });
   // A source that fails to load leaves the content shown, at fit.
   image.addEventListener("error", () => {
@@ -754,14 +757,18 @@ function stageImage(descriptor: { src: string; alt?: string }): HTMLImageElement
 
 // The new content can be another format (a <picture> picking an SVG where it
 // showed a PNG): its actions come with it (see syncToolbar).
-function swapContent(internals: ViewerInternals, kind: MediaKind, content: Element, base: Size, natural: Size | null, src: string | null): void {
+// What the stage shows: its element, its kind, its unscaled size, a raster's
+// intrinsic pixel size, and an image's source (null for a diagram).
+type StageContent = { kind: MediaKind; element: Element; base: Size; natural: Size | null; src: string | null };
+
+function swapContent(internals: ViewerInternals, { kind, element, base, natural, src }: StageContent): void {
   const previous = internals.base;
   const keep = previous !== null && !internals.fitted && sameAspectRatio(previous, base);
   const { tx, ty, scale } = internals.transform;
   internals.rest.reset();
   // What was on the stage, still loading or not, is replaced.
   internals.contentGeneration += 1;
-  internals.stage.replaceChildren(content);
+  internals.stage.replaceChildren(element);
   internals.base = base;
   internals.natural = natural;
   internals.src = src;
@@ -827,6 +834,13 @@ function fitScale(internals: ViewerInternals, geometry: Geometry): number {
 function toViewport(internals: ViewerInternals, point: Point): Point {
   const rect = internals.viewport.getBoundingClientRect();
   return { x: point.x - rect.left, y: point.y - rect.top };
+}
+
+// Whether a client point is on the caption shown across the top.
+function onCaption(internals: ViewerInternals, point: Point): boolean {
+  if (internals.caption.hidden) return false;
+  const rect = internals.caption.getBoundingClientRect();
+  return rect.width > 0 && point.x >= rect.left && point.x <= rect.right && point.y >= rect.top && point.y <= rect.bottom;
 }
 
 // The media's displayed rectangle in client coordinates.
