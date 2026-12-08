@@ -25,8 +25,10 @@ export const UPGRADE_METRICS = {
   backpressure: "media.upgrade_backpressure_active",
   /** Bytes of unfinished answer header blocks. */
   answerHeadBytes: "media.upgrade_answer_head_bytes",
-  /** Relayed application answer bytes written toward clients (not the
-   * boundary's own 400). */
+  /** Relayed application answer bytes written toward clients: informational
+   * answers, then the final answer's head and, for a refusal, its body. A
+   * 101's tunnel bytes are never counted, whichever read they arrive in, and
+   * neither is the boundary's own 400. */
   answerBytes: "media.upgrade_answer_bytes_total",
   /** Client sides draining or lingering. */
   retiring: "media.upgrade_retiring",
@@ -443,8 +445,8 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     })();
     // Gauges of what upgrades awaiting their final answer hold.
     const clientWait = createClientBackpressureWait(socket, upstream, delta => options.metrics?.inc(UPGRADE_METRICS.backpressure, delta));
-    // Every answer byte written toward the client is counted, so tests can
-    // compare what was queued with what arrived.
+    // Answer bytes written toward the client are counted (tunnel bytes are
+    // not), so tests can compare what was queued with what arrived.
     const recordAnswerBytes = (data: Buffer) => { options.metrics?.inc(UPGRADE_METRICS.answerBytes, data.length); return data; };
     const writeClient = (data: Buffer) => {
       if (socket.write(recordAnswerBytes(data)) || clientWait.active) return;
@@ -542,7 +544,9 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
           phase = "accepted";
           for (const chunk of heldInput.take()) upstream.write(chunk);
           forwardOrHoldClientEof();
-          clientWait.writeHandoffThenTunnel(recordAnswerBytes(Buffer.concat([block, rest])));
+          // Only the 101's head is answer bytes; what follows it is tunnel.
+          recordAnswerBytes(block);
+          clientWait.writeHandoffThenTunnel(Buffer.concat([block, rest]));
           return;
         }
         phase = "refused";

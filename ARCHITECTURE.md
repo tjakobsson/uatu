@@ -731,8 +731,11 @@ not carry. An upgrade whose Host forms no URL is closed before any private
 connection opens. The `media.upgrade_held_bytes`, `media.upgrade_held_ends` and
 `media.upgrade_answer_head_bytes` gauges show what upgrades awaiting their
 answer hold (held client input is released at the answer or as soon as retiring
-starts); the Hub and the session pass their metrics registries, so these and
-the boundary's other gauges are recorded. Public
+starts), and `media.upgrade_answer_bytes_total` counts the answer bytes relayed
+to clients (informational answers, the final answer's head and a refusal's
+body; never a tunnel's bytes, in whichever read they arrive); the Hub and the
+session pass their metrics registries, so these and the boundary's other gauges
+are recorded. Public
 URL/TLS and peer context are restored using private connection correlation;
 untrusted forwarding headers grant no authority. The listener facade retains
 readiness, request-IP, upgrade, and graceful/forced shutdown semantics. Production,

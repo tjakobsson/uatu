@@ -9,34 +9,10 @@
 // `browserName` cannot be overridden per describe (it forces a new worker),
 // so this journey lives in its own file.
 
-import { connect } from "node:net";
 import { test, expect } from "./hub-fixtures";
+import { finalAnswerHead, openRawHttpConnection, websocketUpgradeRequest } from "../raw-http";
 
 test.use({ browserName: "webkit" });
-
-/** The status line of the Hub's final answer to a WebSocket upgrade of
- * `path`, sent over a raw connection with the browser's cookies. */
-async function upgradeAnswerStatus(origin: string, path: string, cookie: string): Promise<string> {
-  const { hostname, port, host } = new URL(origin);
-  const socket = connect({ host: hostname, port: Number(port) });
-  try {
-    let received = "";
-    return await new Promise<string>((resolve, reject) => {
-      socket.on("error", reject);
-      socket.on("data", chunk => {
-        received += chunk.toString("latin1");
-        // Skip informational answers: the final one decides.
-        for (const block of received.split("\r\n\r\n").slice(0, -1)) {
-          const status = block.split("\r\n")[0]!;
-          if (!/^HTTP\/1\.1 1\d\d /.test(status) || status.startsWith("HTTP/1.1 101 ")) { resolve(status); return; }
-        }
-      });
-      socket.on("close", () => reject(new Error(`no answer to the upgrade: ${JSON.stringify(received)}`)));
-      socket.write(`GET ${path} HTTP/1.1\r\nHost: ${host}\r\nOrigin: ${origin}\r\nCookie: ${cookie}\r\nConnection: Upgrade\r\n`
-        + "Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n");
-    });
-  } finally { socket.destroy(); }
-}
 
 test("after a refused WebSocket upgrade, the page's next fetches get their own answers", async ({ hub, hubContext }) => {
   const page = await hubContext.newPage();
@@ -45,9 +21,14 @@ test("after a refused WebSocket upgrade, the page's next fetches get their own a
   await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
 
   // The Hub refuses this upgrade over HTTP, with a 404 rather than a 101,
-  // as it does for the browser below.
+  // as it does for the browser below: a raw request with the page's cookies.
   const cookie = (await hubContext.cookies(hub.origin)).map(({ name, value }) => `${name}=${value}`).join("; ");
-  expect(await upgradeAnswerStatus(hub.origin, "/_bun/hmr", cookie)).toBe("HTTP/1.1 404 Not Found");
+  const { host, port } = new URL(hub.origin);
+  const raw = openRawHttpConnection(Number(port));
+  try {
+    raw.socket.write(websocketUpgradeRequest("/_bun/hmr", host, { Origin: hub.origin, Cookie: cookie }));
+    await expect.poll(() => finalAnswerHead(raw.received())?.statusLine).toBe("HTTP/1.1 404 Not Found");
+  } finally { raw.socket.destroy(); }
 
   const attempts = await page.evaluate(async stateUrl => {
     const results: { opened: boolean; status: number }[] = [];

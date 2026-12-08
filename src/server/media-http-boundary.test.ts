@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { request as httpRequest } from "node:http";
 import { execFileSync } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { connect, createServer as createNetServer, Socket as NetSocket, type AddressInfo } from "node:net";
+import { Socket as NetSocket } from "node:net";
 import path from "node:path";
 import os from "node:os";
 import type { Server } from "bun";
@@ -202,35 +202,46 @@ test("reload and fetch remain Bun-compatible through the public facade", async (
   expect(await (await fetch(new URL("/api/media", app.server.url))).text()).toBe(`${app.server.port}:${app.server.port}:after`);
 });
 
+/** Records how `inner.stop` is called. A released listener is checked this
+ * way rather than by dialing its port, which another test may bind again. */
+function recordStops(inner: { stop: (force?: boolean) => Promise<void> }) {
+  const forces: (boolean | undefined)[] = [];
+  const stop = inner.stop.bind(inner);
+  inner.stop = force => { forces.push(force); return stop(force); };
+  return forces;
+}
+
 test("force stop releases an upgraded connection and both listeners", async () => {
   const app = fixture((request, server) => server.upgrade(request, { data: { context: "ready" } }) ? undefined : new Response(null, { status: 400 }));
   await app.ready;
+  const innerStops = recordStops(app.inner);
   const address = new URL("/socket", app.server.url); address.protocol = "ws:";
   const socket = new WebSocket(address); let opened = false, closed = false;
   socket.onmessage = () => { opened = true; }; socket.onclose = () => { closed = true; };
+  // The stop resolves once the public listener has closed (its close
+  // callback), and it force-stops the private Bun listener.
   await until(() => opened); await app.server.stop(true); await until(() => closed);
-  await expect(fetch(app.server.url)).rejects.toThrow(); await expect(fetch(app.inner.url)).rejects.toThrow();
+  expect(innerStops).toContain(true);
 });
 
 test("a public bind failure releases the already-created private Bun listener", async () => {
   const occupying = fixture(() => new Response("occupied")); await occupying.ready;
   const inner = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("private") });
-  const privateUrl = new URL(inner.url);
+  const innerStops = recordStops(inner);
   try {
     expect(() => startMediaHttpBoundary({ server: inner, hostname: "127.0.0.1", port: occupying.server.port!,
       isMediaRequest: () => false, fetch: () => new Response("unused") })).toThrow();
-    await until(() => inner.pendingRequests === 0);
-    await expect(fetch(privateUrl)).rejects.toThrow();
+    expect(innerStops).toEqual([true]);
   } finally { await inner.stop(true); }
 });
 
 test("invalid public TLS configuration releases the private Bun listener", async () => {
   const inner = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("private") });
-  const privateUrl = new URL(inner.url);
+  const innerStops = recordStops(inner);
   try {
     expect(() => startMediaHttpBoundary({ server: inner, hostname: "127.0.0.1", port: 0,
       tls: { cert: "not a certificate", key: "not a key" }, isMediaRequest: () => false, fetch: () => new Response("unused") })).toThrow();
-    await expect(fetch(privateUrl)).rejects.toThrow();
+    expect(innerStops).toEqual([true]);
   } finally { await inner.stop(true); }
 });
 
@@ -583,10 +594,10 @@ async function refusedAnswerThatStaysOpen(answer: string, options?: { allowHalfO
  * received up to `tail`; `whileOpen` runs then, before the application
  * closes and the connection with it. */
 async function refusalRelayedUntilApplicationCloses(answer: string, tail: string,
-  whileOpen?: (connection: ReturnType<typeof openRawHttpConnection>) => void) {
+  whileOpen?: (connection: ReturnType<typeof openRawHttpConnection>, app: Awaited<ReturnType<typeof privateListenerBoundary>>) => void) {
   const { app, connection, privateSide } = await refusedAnswerThatStaysOpen(answer);
   await until(() => connection.received().endsWith(tail));
-  whileOpen?.(connection);
+  whileOpen?.(connection, app);
   privateSide.end();
   await until(() => connection.closed());
   return { app, connection };
@@ -605,11 +616,9 @@ test("an answer framing the boundary does not trust ends only when the applicati
   ];
   for (const [name, rest] of cases) {
     const answer = `HTTP/1.1 404 Not Found\r\n${rest}`;
-    const { app, connection, privateSide } = await refusedAnswerThatStaysOpen(answer);
-    await until(() => connection.received().endsWith(bodyAfterHead(answer)));
-    expect({ name, closed: connection.closed(), privateEnded: app.wire.ended }).toEqual({ name, closed: false, privateEnded: false });
-    privateSide.end();
-    await until(() => connection.closed());
+    // Still open once the whole answer has arrived; it ends with the application.
+    await refusalRelayedUntilApplicationCloses(answer, bodyAfterHead(answer), (connection, app) =>
+      expect({ name, closed: connection.closed(), privateEnded: app.wire.ended }).toEqual({ name, closed: false, privateEnded: false }));
   }
 });
 
@@ -623,8 +632,10 @@ test("zero-padded chunk sizes and Content-Length values still frame the answer",
 
 /** An upgrade the application answers with `start`, from a client that
  * reads; resolves with the application's socket, to write more of the
- * answer. `closedWithNothingRelayed` waits until both connections have
- * closed and checks the client received nothing. */
+ * answer. `endedWithNothingRelayed` waits until the client's connection has
+ * closed and the application has seen the boundary end its connection (its
+ * EOF: the listener keeps its own side open, so it does not close), and
+ * checks the client received nothing. */
 async function answerHeadToClient(start: string) {
   let privateSide: NetSocket | undefined;
   const app = await privateListenerBoundary(socket => { privateSide = socket; socket.write(start); });
@@ -632,32 +643,32 @@ async function answerHeadToClient(start: string) {
   const connection = openConnectionWithTeardown(app);
   connection.socket.write(websocketUpgradeRequest("/refused", app.host));
   await until(() => privateSide !== undefined);
-  const closedWithNothingRelayed = async () => {
+  const endedWithNothingRelayed = async () => {
     await until(() => connection.closed() && app.wire.ended);
     expect(connection.received()).toBe("");
   };
-  return { app, connection, privateSide: privateSide!, closedWithNothingRelayed };
+  return { app, connection, privateSide: privateSide!, endedWithNothingRelayed };
 }
 
 test("an answer head that grows past the limit without ending closes both connections", async () => {
-  const { connection, privateSide, closedWithNothingRelayed } = await answerHeadToClient("HTTP/1.1 404 Not Found\r\n");
+  const { connection, privateSide, endedWithNothingRelayed } = await answerHeadToClient("HTTP/1.1 404 Not Found\r\n");
   for (let i = 0; i < 70 && !connection.closed(); i++) privateSide.write(`X-Filler-${i}: ${"v".repeat(1000)}\r\n`);
-  await closedWithNothingRelayed();
+  await endedWithNothingRelayed();
 });
 
 test("an unfinished answer head never holds more than the limit", async () => {
   const start = "HTTP/1.1 404 Not Found\r\nX-Filler: ";
-  const { app, privateSide, closedWithNothingRelayed } = await answerHeadToClient(start + "v".repeat(64 * 1024 - 10 - start.length));
+  const { app, privateSide, endedWithNothingRelayed } = await answerHeadToClient(start + "v".repeat(64 * 1024 - 10 - start.length));
   await until(() => app.answerHead() === 64 * 1024 - 10);
   privateSide.write("v".repeat(1000));
-  await closedWithNothingRelayed();
+  await endedWithNothingRelayed();
   expect(app.peakAnswerHead()).toBeLessThanOrEqual(64 * 1024);
   expect(app.answerHead()).toBe(0);
 });
 
 test("a complete answer head over the limit closes both connections", async () => {
-  const { app, closedWithNothingRelayed } = await answerHeadToClient(`HTTP/1.1 404 Not Found\r\nX-Filler: ${"v".repeat(64 * 1024)}\r\n\r\nbody`);
-  await closedWithNothingRelayed();
+  const { app, endedWithNothingRelayed } = await answerHeadToClient(`HTTP/1.1 404 Not Found\r\nX-Filler: ${"v".repeat(64 * 1024)}\r\n\r\nbody`);
+  await endedWithNothingRelayed();
   expect(app.peakAnswerHead()).toBeLessThanOrEqual(64 * 1024);
 });
 
@@ -897,12 +908,14 @@ test("an answer whose head never ends with CRLF CRLF is relayed as it came when 
 });
 
 test("a client's EOF during retirement is not held or forwarded", async () => {
-  // The private connection cannot be made: retiring starts at its error.
-  const unused = createNetServer();
-  await new Promise<void>(resolve => unused.listen(0, "127.0.0.1", resolve));
-  const refusedPort = (unused.address() as AddressInfo).port;
-  await new Promise(resolve => unused.close(resolve));
-  const app = await privateListenerBoundary("refuseAndClose", { connectPrivate: () => connect({ host: "127.0.0.1", port: refusedPort }) });
+  // The private connection fails before it opens, on the next tick, as a
+  // refused connection would: retiring starts at its error. (A port released
+  // for the purpose could be bound again by another test before the dial.)
+  const app = await privateListenerBoundary("refuseAndClose", { connectPrivate: () => {
+    const socket = new NetSocket();
+    process.nextTick(() => socket.destroy(Object.assign(new Error("connect ECONNREFUSED (injected)"), { code: "ECONNREFUSED" })));
+    return socket;
+  } });
   const connection = openConnectionWithTeardown(app, { allowHalfOpen: true });
   connection.socket.write(websocketUpgradeRequest("/refused", app.host));
   await until(() => connection.ended());
@@ -1084,6 +1097,23 @@ test("a 101 and a tunnel the application sends and closes at once reach a slow c
   expect(connection.received()).toStartWith("HTTP/1.1 101");
   expect(bodyAfterHead(connection.received()).length).toBe(tunnel.length);
   await until(() => applicationClosed);
+});
+
+test("the answer-bytes counter counts a 101's head but never tunnel bytes, however the application splits them", async () => {
+  const tunnel = "tunnel bytes";
+  const counted: number[] = [];
+  for (const split of [false, true]) {
+    let privateSide!: NetSocket;
+    const app = await privateListenerBoundary(socket => { privateSide = socket; socket.write(split ? ACCEPTED_101 : `${ACCEPTED_101}${tunnel}`); });
+    app.wire.answer();
+    const connection = openConnectionWithTeardown(app);
+    connection.socket.write(websocketUpgradeRequest("/socket", app.host));
+    await until(() => connection.received().startsWith(ACCEPTED_101));
+    if (split) privateSide.write(tunnel);
+    await until(() => bodyAfterHead(connection.received()) === tunnel);
+    counted.push(app.answerBytes());
+  }
+  expect(counted).toEqual([ACCEPTED_101.length, ACCEPTED_101.length]);
 });
 
 test("bytes sent with an accepted handshake reach the WebSocket after its 101", async () => {
