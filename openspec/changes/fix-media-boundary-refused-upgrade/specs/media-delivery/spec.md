@@ -43,6 +43,7 @@ Media GET/HEAD SHALL use revision-bound routes under the workspace base path, en
 - **AND** framing header values are trimmed of HTTP whitespace (spaces and tabs) only; other whitespace, such as a no-break space, is not trimmed, and the remaining value must match its field's grammar or the framing is broken
 - **AND** a `Transfer-Encoding` frames the body as chunked only if every listed coding is a plain token, without parameters or empty elements, and `chunked` appears only as the last; any `Transfer-Encoding`, even an empty or broken one, rules out `Content-Length` framing
 - **AND** a folded (obs-fold) header line anywhere in the answer's header block breaks the framing, even for a HEAD request or a 204 or 304 status
+- **AND** so does any header line that is not a field name directly followed by a colon, such as a name with whitespace before its colon
 - **AND** an answer without any of these framings, or whose framing breaks those rules, is complete when the application closes its connection
 
 #### Scenario: A client that reads slowly gets the whole refused answer

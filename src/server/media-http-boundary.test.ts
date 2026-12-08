@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { request as httpRequest } from "node:http";
 import { execFileSync } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
-import type { Socket as NetSocket } from "node:net";
+import { connect, type Socket as NetSocket } from "node:net";
 import path from "node:path";
 import os from "node:os";
 import type { Server } from "bun";
@@ -264,8 +264,20 @@ function upgradeFixture() {
   return { ...app, seen, releaseStreamResponse: release.resolve, ...upgradeGauges(metrics), host: `127.0.0.1:${app.server.port}` };
 }
 /** The boundary over a raw private listener (tests/private-listener-boundary.ts). */
-const privateListenerBoundary = (answerWith: PrivateAnswer = "refuseAndClose") =>
-  startPrivateListenerBoundary(answerWith, dispose => disposals.push(dispose));
+const privateListenerBoundary = (answerWith: PrivateAnswer = "refuseAndClose",
+  boundaryOptions?: Parameters<typeof startPrivateListenerBoundary>[2]) =>
+  startPrivateListenerBoundary(answerWith, dispose => disposals.push(dispose), boundaryOptions);
+/** Private connections the boundary opens, so a test can watch or drive them.
+ * `onPipe` runs whenever the boundary pipes one of them, before it does. */
+function capturePrivateConnections(onPipe: (socket: NetSocket) => void = () => {}) {
+  const opened: NetSocket[] = [];
+  return { opened, connectPrivate: (options: { host: string; port: number }) => {
+    const socket = connect(options);
+    const pipe = socket.pipe.bind(socket);
+    socket.pipe = (destination, pipeOptions) => { onPipe(socket); return pipe(destination, pipeOptions); };
+    opened.push(socket); return socket;
+  } };
+}
 /** Graceful stop must finish within the usual wait. */
 async function stopGracefully(server: { stop: (force?: boolean) => Promise<void> }) {
   let stopped = false;
@@ -669,13 +681,18 @@ test("lingering: graceful stop ends it at once, well before the linger timer", a
   expect(Date.now() - started).toBeLessThan(1000);
 });
 
-test("lingering: the linger timer destroys a connection whose client never ends it", async () => {
-  const { connection } = await refusedAnswerThatStaysOpen(smallRefusal, { allowHalfOpen: true });
+test("lingering: the linger timer destroys a connection whose client never ends it, within its bound", async () => {
+  // A short injected linger keeps the bounds meaningful under load.
+  const app = await privateListenerBoundary(socket => socket.write(smallRefusal), { upgradeLingerMs: 300 });
+  app.wire.answer();
+  const connection = openConnectionWithTeardown(app, { allowHalfOpen: true });
+  connection.socket.write(websocketUpgradeRequest("/refused", app.host));
   await until(() => connection.ended());
   const ended = Date.now();
   // Writes are discarded while it lingers, and reset once it is destroyed.
   await until(() => { if (!connection.socket.destroyed) connection.socket.write("x"); return connection.closed(); });
-  expect(Date.now() - ended).toBeGreaterThanOrEqual(1900);
+  expect(Date.now() - ended).toBeGreaterThanOrEqual(250);
+  expect(Date.now() - ended).toBeLessThan(1500);
 });
 
 /** A refusal the application starts and then resets while what it sent is
@@ -722,15 +739,22 @@ test("accepted: an application that closes its tunnel retires a client that keep
   await until(() => connection.closed());
 });
 
-test("pending: a failure with informational output queued drains it, discarding later client input", async () => {
+/** Informational answers (128 large 103s) the application sends to a client
+ * that reads nothing yet, until the boundary pauses for it. */
+async function informationalFloodToPausedClient(boundaryOptions?: Parameters<typeof startPrivateListenerBoundary>[2]) {
   const hint = `HTTP/1.1 103 Early Hints\r\nLink: <${"l".repeat(60 * 1024)}>\r\n\r\n`;
   let privateSide!: NetSocket;
-  const app = await privateListenerBoundary(socket => { privateSide = socket; for (let i = 0; i < 128; i++) socket.write(hint); });
+  const app = await privateListenerBoundary(socket => { privateSide = socket; for (let i = 0; i < 128; i++) socket.write(hint); }, boundaryOptions);
   app.wire.answer();
   const connection = openConnectionWithTeardown(app, { allowHalfOpen: true });
   connection.socket.pause();
   connection.socket.write(websocketUpgradeRequest("/refused", app.host));
   await until(() => app.backpressure() === 1);
+  return { app, connection, privateSide };
+}
+
+test("pending: a failure with informational output queued drains it, discarding later client input", async () => {
+  const { app, connection, privateSide } = await informationalFloodToPausedClient();
   privateSide.resetAndDestroy();
   await until(() => app.retiring() === 1);
   // More than the hold limit, sent once the boundary is retiring the client.
@@ -740,24 +764,20 @@ test("pending: a failure with informational output queued drains it, discarding 
   expect(connection.received().length).toBe(app.answerBytes());
 });
 
-test("pending: client input arriving with the application's reset is discarded, not held", async () => {
-  const hint = `HTTP/1.1 103 Early Hints\r\nLink: <${"l".repeat(60 * 1024)}>\r\n\r\n`;
-  let privateSide!: NetSocket;
-  const app = await privateListenerBoundary(socket => { privateSide = socket; for (let i = 0; i < 128; i++) socket.write(hint); });
-  app.wire.answer();
-  const connection = openConnectionWithTeardown(app, { allowHalfOpen: true });
-  connection.socket.pause();
-  connection.socket.write(websocketUpgradeRequest("/refused", app.host));
-  await until(() => app.backpressure() === 1);
-  // Some input is already held, so one more read of about 64 KiB would pass
-  // the hold limit.
+test("pending: a private error starts retirement at once, before its close, so later input is not held", async () => {
+  const privateConnections = capturePrivateConnections();
+  const { app, connection } = await informationalFloodToPausedClient({ connectPrivate: privateConnections.connectPrivate });
+  // Some input is already held, so about 64 KiB more would pass the limit.
   connection.socket.write(Buffer.alloc(4 * 1024));
   await until(() => app.held() === 4 * 1024);
-  // The reset goes out first, so the boundary sees the private error before
-  // this input, which it reads before the close Bun defers past the error.
-  privateSide.resetAndDestroy();
+  // Drive the boundary's private socket: an error now, its close later.
+  privateConnections.opened[0]!.emit("error", new Error("injected private error"));
+  expect(app.retiring()).toBe(1);
   connection.socket.write(Buffer.alloc(128 * 1024));
   connection.socket.resume();
+  await until(() => connection.received().length === app.answerBytes() && app.held() === 4 * 1024);
+  expect(connection.closed()).toBe(false);
+  privateConnections.opened[0]!.destroy();
   await until(() => connection.ended());
   expect(connection.received().length).toBe(app.answerBytes());
 });
@@ -796,20 +816,24 @@ test("a reset of the private side still lets the client drain what was queued fo
 
 // Accepted upgrades.
 
-test("the private side stays paused until the 101 handoff has been flushed to the client", async () => {
-  let privateSide!: NetSocket;
+test("tunnel bytes sent with the 101 stay unread until the 101 handoff has been flushed to the client", async () => {
+  const tunnel = "t".repeat(1024 * 1024);
+  // Where the boundary starts relaying the tunnel, record whether the private
+  // side was still paused and the handoff still counted as waiting.
+  const tunnelStarts: { paused: boolean; waiting: number }[] = [];
+  const privateConnections = capturePrivateConnections(socket => tunnelStarts.push({ paused: socket.isPaused(), waiting: app.backpressure() }));
   const app = await privateListenerBoundary(socket => {
-    privateSide = socket; socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n");
-  });
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n${tunnel}`);
+  }, { connectPrivate: privateConnections.connectPrivate });
   app.wire.answer();
   const connection = openConnectionWithTeardown(app);
+  connection.socket.pause();
   connection.socket.write(websocketUpgradeRequest("/socket", app.host));
-  await until(() => connection.received().startsWith("HTTP/1.1 101") && app.backpressure() === 0);
-  // The boundary counted its private side as paused for the client while the
-  // handoff was in flight, and only then started relaying the tunnel.
-  expect(app.peakBackpressure()).toBe(1);
-  privateSide.write("tunnel bytes");
-  await until(() => connection.received().endsWith("tunnel bytes"));
+  await until(() => app.peakBackpressure() === 1);
+  connection.socket.resume();
+  await until(() => bodyAfterHead(connection.received()).length === tunnel.length);
+  expect(connection.received()).toStartWith("HTTP/1.1 101");
+  expect(tunnelStarts).toEqual([{ paused: true, waiting: 0 }]);
 });
 
 test("a 101 and a tunnel the application sends and closes at once reach a slow client whole", async () => {
@@ -821,8 +845,9 @@ test("a 101 and a tunnel the application sends and closes at once reach a slow c
   const connection = openConnectionWithTeardown(app, { allowHalfOpen: true });
   connection.socket.pause();
   connection.socket.write(websocketUpgradeRequest("/socket", app.host));
-  // The application has answered and closed its side; the client has read
-  // nothing yet, so the boundary must still hold everything queued for it.
+  // Once the application has the request it answers and closes at once;
+  // the client reads nothing until then, so whatever the boundary has
+  // queued for it must survive the application's close.
   await until(() => app.wire.requested);
   connection.socket.resume();
   await until(() => connection.ended());

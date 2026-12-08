@@ -19,6 +19,12 @@ export type MediaHttpBoundaryOptions<S extends Server<any>> = {
   metrics?: MetricsRegistry;
   /** The SAME authenticated route/Hub dispatch used by the Bun assembly. */
   fetch: (request: Request, server: S) => Response | undefined | Promise<Response | undefined>;
+  /** How long a retired upgrade connection lingers (default 2000 ms); tests
+   * shorten it to check its bounds. */
+  upgradeLingerMs?: number;
+  /** Opens an upgrade's private connection (default `net.connect`); tests
+   * wrap it to observe or drive the boundary's private socket. */
+  connectPrivate?: (options: { host: string; port: number }) => Socket;
 };
 
 export type MediaHttpBoundary<S extends Server<any>> = {
@@ -218,7 +224,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
   //   or error         by its close, so it takes the same path)
   //   client close     destroy the private side
   //
-  // Retiring the client side has its own states, tabled at retireUpgradeClient.
+  // Retiring the client side has its own states, tabled at createUpgradeClientRetirement.
   //
   // A refused connection is never reused: reused, the browser's next request
   // (WebKit sends one) would skip the media writer and be correlated with the
@@ -249,7 +255,8 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
   // lingering instead of destroying at once keeps late client input from
   // resetting the connection before the answer arrives (RFC 9112 9.6).
   // Draining and lingering connections are the media.upgrade_retiring gauge.
-  function retireUpgradeClient(socket: Duplex, stopRelayInput: () => void) {
+  // Returns the controller whose retire() drives these transitions.
+  function createUpgradeClientRetirement(socket: Duplex, stopRelayInput: () => void) {
     let state: "open" | "draining" | "lingering" | "destroyed" = "open";
     let lingerTimer: ReturnType<typeof setTimeout> | undefined;
     const destroy = () => {
@@ -261,7 +268,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
       if (state !== "draining") return;
       if (shuttingDown || socket.readableEnded) { destroy(); return; }
       state = "lingering"; lingering.add(socket);
-      lingerTimer = setTimeout(destroy, UPGRADE_LINGER_MS);
+      lingerTimer = setTimeout(destroy, options.upgradeLingerMs ?? UPGRADE_LINGER_MS);
       socket.once("end", destroy);
     };
     socket.once("close", destroy);
@@ -288,7 +295,8 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
         request.resume();
         socket.on("error", () => socket.destroy());
         socket.write("HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
-        retireUpgradeClient(socket, () => {}).retire("drain");
+        const retirement = createUpgradeClientRetirement(socket, () => {});
+        retirement.retire("drain");
         return;
       }
       relayUpgrade(request, socket, head);
@@ -299,7 +307,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     // connection exists, and the caller destroys the public socket.
     const context = incomingContext(request);
     if (head.length > HELD_UPGRADE_INPUT_LIMIT) { socket.destroy(); return; }
-    const upstream = connect({ host: innerHost, port: innerPort });
+    const upstream = (options.connectPrivate ?? connect)({ host: innerHost, port: innerPort });
     try { runUpgradeRelay(request, socket, head, upstream, context); } catch (error) { upstream.destroy(); throw error; }
   }
   function runUpgradeRelay(request: IncomingMessage, socket: Duplex, head: Buffer, upstream: Socket, context: Context): void {
@@ -332,23 +340,26 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
       if (canForwardClientEof) upstream.end();
       holdEnd(!canForwardClientEof);
     };
-    const closeBoth = () => { retireClient("abort"); upstream.destroy(); };
+    const closeBoth = () => { clientRetirement.retire("abort"); upstream.destroy(); };
     const hold = (chunk: Buffer) => {
       if (heldBytes + chunk.length > HELD_UPGRADE_INPUT_LIMIT) { closeBoth(); return; }
       held.push(chunk); heldBytes += chunk.length; options.metrics?.inc("media.upgrade_held_bytes", chunk.length);
     };
     // The client side is retired through one state machine (see
-    // retireUpgradeClient); before draining starts, the relay stops holding
+    // createUpgradeClientRetirement); before draining starts, the relay stops holding
     // client input and unpipes both ways.
-    const { retire: retireClient } = retireUpgradeClient(socket, () => {
+    // Once retiring, nothing more is relayed either way: the client's input
+    // is discarded and the private side is no longer read.
+    const clientRetirement = createUpgradeClientRetirement(socket, () => {
       socket.off("data", hold); socket.unpipe(upstream); upstream.unpipe(socket);
+      drainMayResumeUpstream = false; upstream.pause();
     });
     // A private error retires the client side through the draining path at
     // once, rather than discarding queued bytes, and without waiting for the
     // close Bun defers past the error.
-    upstream.on("error", () => retireClient("drain")); socket.on("error", () => { retireClient("abort"); upstream.destroy(); });
+    upstream.on("error", () => clientRetirement.retire("drain")); socket.on("error", () => { clientRetirement.retire("abort"); upstream.destroy(); });
     socket.on("close", () => { upstream.destroy(); resetUpgradeBookkeeping(); });
-    upstream.on("close", () => { resetUpgradeBookkeeping(); retireClient("drain"); });
+    upstream.on("close", () => { resetUpgradeBookkeeping(); clientRetirement.retire("drain"); });
     if (head.length) hold(head);
     socket.on("data", hold);
     socket.once("end", () => { clientEnded = true; forwardEnd(); });
@@ -423,7 +434,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
       const relay = (data: Buffer) => {
         const taken = body ? body.feed(data) : data.length;
         if (taken > 0) writeClient(data.subarray(0, taken));
-        if (body?.done) { drainMayResumeUpstream = false; upstream.off("data", relay); retireClient("drain"); upstream.destroy(); }
+        if (body?.done) { drainMayResumeUpstream = false; upstream.off("data", relay); clientRetirement.retire("drain"); upstream.destroy(); }
       };
       upstream.on("data", relay);
       drainMayResumeUpstream = true;

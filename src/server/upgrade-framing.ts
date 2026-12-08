@@ -47,6 +47,9 @@ export function createBodyFramingTracker(method: string | undefined, status: str
   // line-by-line reading would get wrong, so it breaks the framing, even of
   // an answer that would otherwise have no body.
   if (headerLines.some(line => line.startsWith(" ") || line.startsWith("\t"))) return undefined;
+  // So does any line that is not `name: value` with a token name directly
+  // before the colon: whitespace there could hide a framing field.
+  if (!headerLines.every(line => /^[!#$%&'*+.^_`|~0-9A-Za-z-]+:/.test(line))) return undefined;
   if (method === "HEAD" || status === "204" || status === "304") return fixedBodyEnd(0);
   const values = (name: string) => headerLines.flatMap(line => {
     const colon = line.indexOf(":");

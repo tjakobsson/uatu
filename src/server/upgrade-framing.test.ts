@@ -35,6 +35,15 @@ test("a folded header line anywhere in the answer head breaks the framing, even 
   expect(framed("X-Note: first", " second", "Content-Length: 5")).toBe(false);
 });
 
+test("a malformed header line in the answer head breaks the framing", () => {
+  // Whitespace before the colon would otherwise hide a framing field.
+  expect(framed("Transfer-Encoding : chunked", "Content-Length: 5")).toBe(false);
+  expect(framed("Content-Length\t: 5")).toBe(false);
+  // A line that is no field at all, and one with an empty name.
+  expect(framed("not a field", "Content-Length: 5")).toBe(false);
+  expect(framed(": 5", "Content-Length: 5")).toBe(false);
+});
+
 test("a transfer-coding list with any malformed or empty element breaks the framing", () => {
   expect(framed("Transfer-Encoding: gzip , chunked")).toBe(true);
   expect(framed("Transfer-Encoding: gzip", "Transfer-Encoding: chunked")).toBe(true);

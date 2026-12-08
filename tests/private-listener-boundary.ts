@@ -6,7 +6,7 @@
 import type { Server } from "bun";
 import { createServer, type AddressInfo, type Socket } from "node:net";
 import { MetricsRegistry } from "../src/debug/metrics";
-import { startMediaHttpBoundary } from "../src/server/media-http-boundary";
+import { startMediaHttpBoundary, type MediaHttpBoundaryOptions } from "../src/server/media-http-boundary";
 import { bodyAfterHead } from "./raw-http-connection";
 
 /** A registry that also records the highest value each gauge reached. */
@@ -46,7 +46,8 @@ export type PrivateAnswer = "refuseAndClose" | "accept" | ((socket: Socket) => u
  * teardown, which destroys accepted sockets so a test that fails before its
  * answer cannot leave half-open connections holding the listener. */
 export async function startPrivateListenerBoundary(answerWith: PrivateAnswer,
-  addDisposal: (dispose: () => Promise<unknown>) => void) {
+  addDisposal: (dispose: () => Promise<unknown>) => void,
+  boundaryOptions: Pick<MediaHttpBoundaryOptions<Server<undefined>>, "upgradeLingerMs" | "connectPrivate"> = {}) {
   const answer = Promise.withResolvers<void>();
   const wire = { received: "", connections: 0, requested: false, ended: false, closed: false, answer: answer.resolve };
   const accepted = new Set<Socket>();
@@ -73,7 +74,8 @@ export async function startPrivateListenerBoundary(answerWith: PrivateAnswer,
     await new Promise(resolve => listener.close(resolve));
   } } as unknown as Server<undefined>;
   const metrics = new PeakMetrics();
-  const boundary = startMediaHttpBoundary({ server: inner, hostname: "127.0.0.1", port: 0, metrics, isMediaRequest: () => false, fetch: () => undefined });
+  const boundary = startMediaHttpBoundary({ server: inner, hostname: "127.0.0.1", port: 0, metrics, isMediaRequest: () => false,
+    fetch: () => undefined, ...boundaryOptions });
   addDisposal(() => boundary.server.stop(true)); await boundary.ready;
   // What reached the private wire after the upgrade request's headers.
   const afterRequest = () => bodyAfterHead(wire.received);
