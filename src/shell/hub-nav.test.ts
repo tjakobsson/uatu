@@ -160,8 +160,9 @@ describe("groupCheckouts", () => {
     expect(groupCheckouts([main, docsA, child], new Map(), "uatu").groups.map(group => group.detail)).toEqual([null, null]);
   });
 
-  test("one repository and plain folders are two groups; plain folders alone are one", () => {
-    expect(groupCheckouts([main, child, plain], new Map(), "uatu").headings).toBe(true);
+  test("plain folders never count as a repository: one repository and a plain folder have no headings, nor do plain folders alone", () => {
+    expect(view(groupCheckouts([main, child, plain], new Map(), "uatu"))).toEqual({ headings: false, groups: [["uatu", "uatu-x"], ["Other folders", "notes"]] });
+    expect(groupCheckouts([main, plain], new Map(), "notes").headings).toBe(false);
     expect(view(groupCheckouts([plain, summary("other", true, "Other")], new Map(), "notes"))).toEqual({ headings: false, groups: [["Other folders", "other"]] });
   });
 });

@@ -67,11 +67,14 @@ Activating the switcher SHALL open one labelled modal dialog titled `Switch`: a 
 - **AND** each heading is the repository's name, small and muted, and sticks to the top of the scrolling list while its group's rows pass under it
 - **AND** the current repository's group comes first, the others follow by name, and folders outside any repository come last under `Other folders`; within a group the rows keep their two lines and their order by who needs you, and no row repeats its repository on line 2
 - **AND** the current checkout's repository counts even without another row of its own, so a list of only `beacon`'s checkouts still has its heading
+- **AND** folders outside any repository never count as a repository, so one repository and a plain folder have no headings
+- **AND** when a repository registered or forgotten turns the list from flat to grouped or back while the switcher is open, every row stays the same element, so a press on it is not lost
 - **AND** typing `beacon` in the search lists that repository's checkouts under their heading
 
 #### Scenario: Repositories that share a name
 - **WHEN** two repositories in the list share the name `atlas`, at `/home/me/work/atlas` and `/home/me/play/atlas`
 - **THEN** each heading adds the shortest tail of its path that the other does not share (`atlas · …/work/atlas`, `atlas · …/play/atlas`), so the two differ even on a 390px phone
+- **AND** when the shared name is too long for the heading, the name is cut and the tail stays whole
 - **AND** each group's accessible name and the heading's tooltip carry the whole path
 
 #### Scenario: States on line 2

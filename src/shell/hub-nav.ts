@@ -414,7 +414,12 @@ function menuEntryKey(element: Element): string | null {
 // is open, including the refresh its own opening starts; replacing every
 // node each time would drop a click, hover, or keyboard focus that landed on
 // an entry meanwhile.
-export function reconcileMenuEntries(container: Element, next: Element[], signatures: WeakMap<Element, string>): void {
+//
+// `elsewhere` offers entries kept outside `container` (rows still inside the
+// group they were in, or loose rows a group now takes): a matching one is
+// moved in rather than rebuilt, so a row keeps its node when the list flips
+// between flat and grouped.
+export function reconcileMenuEntries(container: Element, next: Element[], signatures: WeakMap<Element, string>, elsewhere: readonly Element[] = []): void {
   const matchKey = (node: Element): string | null => {
     const key = menuEntryKey(node);
     if (key !== null) return `key:${key}`;
@@ -431,6 +436,14 @@ export function reconcileMenuEntries(container: Element, next: Element[], signat
     if (bucket) bucket.push(child);
     else pool.set(key, [child]);
   });
+  for (const node of elsewhere) {
+    if (node.parentElement === container) continue;
+    const key = matchKey(node);
+    if (key === null) continue;
+    const bucket = pool.get(key);
+    if (bucket) bucket.push(node);
+    else pool.set(key, [node]);
+  }
   const resolved = next.map(node => {
     const key = matchKey(node);
     const existing = key === null ? undefined : pool.get(key)?.shift();
@@ -551,9 +564,10 @@ export const OTHER_FOLDERS_HEADING = "Other folders";
 export type CheckoutGroup = { key: string | null; name: string; detail: string | null; shortDetail: string | null; workspaces: HubWorkspaceSummary[] };
 
 // The Checkouts list in groups, one per repository (design: "Checkouts by
-// repository"). Headings show only when more than one group is present,
+// repository"). Headings show only when more than one repository is present,
 // counting the current checkout's own repository even when it has no other
-// row: a list that is all another repository's must say so. The current
+// row: a list that is all another repository's must say so. Folders outside
+// any repository never count toward that, but go last when headings show. The current
 // repository's group comes first, then the others by name, then the folders
 // outside any repository; rows keep `orderCheckouts`' order within a group.
 export function groupCheckouts(
@@ -591,7 +605,7 @@ export function groupCheckouts(
   };
   const groups = [...byKey].map(([key, members]) => ({ key, name: name(key), detail: details.get(key) ?? null, shortDetail: shortDetail(key), workspaces: members }))
     .sort((a, b) => rank(a.key) - rank(b.key) || a.name.localeCompare(b.name) || (a.key ?? "").localeCompare(b.key ?? ""));
-  return { headings: keys.size > 1, groups };
+  return { headings: [...keys].filter(key => key !== null).length > 1, groups };
 }
 
 export type CheckoutRow = {
@@ -786,11 +800,15 @@ export function initHubNav(): void {
     };
     const { headings, groups } = groupCheckouts(latest, activity, currentId);
     container.classList.toggle("is-grouped", headings);
+    // Every row on screen, wherever it sits: when the list flips between
+    // flat and grouped (a second repository registered or forgotten), each
+    // row moves to its new place as the same node, so a press on it lands.
+    const shownRows = [...container.querySelectorAll(".switcher-row")];
     if (!headings) {
       // One repository: one flat list, no heading.
       const next = groups.flatMap(group => group.workspaces.map(workspace => buildRow(workspace, group.key === null ? null : group.name)))
         .filter((row): row is HTMLAnchorElement => row !== null);
-      reconcileMenuEntries(container, next, menuEntrySignatures);
+      reconcileMenuEntries(container, next, menuEntrySignatures, shownRows);
       return;
     }
     // Several: a group per repository, its heading sticky while its rows
@@ -836,7 +854,7 @@ export function initHubNav(): void {
       else if (heading.title !== group.detail) heading.title = group.detail;
       const groupLabel = group.detail === null ? group.name : `${group.name}, ${group.detail}`;
       if (element.getAttribute("aria-label") !== groupLabel) element.setAttribute("aria-label", groupLabel);
-      reconcileMenuEntries(element.querySelector(".switcher-repo-rows")!, rows, menuEntrySignatures);
+      reconcileMenuEntries(element.querySelector(".switcher-repo-rows")!, rows, menuEntrySignatures, shownRows);
       nextGroups.push(element);
     }
     reconcileMenuEntries(container, nextGroups, menuEntrySignatures);
