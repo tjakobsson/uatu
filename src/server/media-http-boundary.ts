@@ -92,15 +92,15 @@ export function createClientBackpressureWait(
     /** Pauses the private side until the client drains. */
     pausePrivateUntilDrain() {
       begin(); privateSide.pause();
-      onDrain = () => { onDrain = undefined; wait.releasePrivate(); if (wait.resumeOnDrain) privateSide.resume(); };
+      onDrain = () => { onDrain = undefined; wait.clearClientWait(); if (wait.resumeOnDrain) privateSide.resume(); };
       socket.once("drain", onDrain);
     },
     /** Takes the wait over for the 101 handoff: the private side stays
-     * paused, and only `releasePrivate` ends the wait. */
+     * paused, and only `clearClientWait` ends the wait. */
     holdPrivateUntilHandoffWritten() { stopListening(); begin(); },
     /** Ends the wait. The private side resumes through its next owner: the
      * drain path above, or the tunnel's pipes after the handoff. */
-    releasePrivate() { if (active) { active = false; gauge(-1); } },
+    clearClientWait() { if (active) { active = false; gauge(-1); } },
   };
   return wait;
 }
@@ -408,7 +408,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
       clientWait.pausePrivateUntilDrain();
     };
     /** Cleanup when either socket closes: held input, the wait, a head. */
-    const cleanUpOnSocketClose = () => { heldInput.release(); clientWait.releasePrivate(); answerHead.reset(); };
+    const cleanUpOnSocketClose = () => { heldInput.release(); clientWait.clearClientWait(); answerHead.reset(); };
     // Once retiring starts, a client EOF is only observed by the retirement
     // itself: it is neither held nor forwarded.
     let retiring = false;
@@ -497,9 +497,12 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
           socket.pause();
           clientWait.holdPrivateUntilHandoffWritten();
           socket.write(countAnswer(Buffer.concat([block, rest])), error => {
-            clientWait.releasePrivate();
+            clientWait.clearClientWait();
             // Neither pipe ends the other side: the private side's close retires
             // the client side, the client's EOF is forwarded by forwardOrHoldClientEof.
+            // If the application ended its side first, the private socket
+            // (not half-open) has ended too and closes, retiring the client
+            // side; no direction is left to start.
             if (!error && !socket.writableEnded) { socket.pipe(upstream, { end: false }); upstream.pipe(socket, { end: false }); }
           });
           return;

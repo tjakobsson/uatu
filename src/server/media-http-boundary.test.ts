@@ -10,7 +10,7 @@ import { createClientBackpressureWait, startMediaHttpBoundary, type MediaHttpBou
 import { EventEmitter } from "node:events";
 import { bodyAfterHead, expectRefusedConnectionNotReused, maskedTextFrame, openRawHttpConnection, websocketUpgradeRequest } from "../../tests/raw-http-connection";
 import { MetricsRegistry } from "../debug/metrics";
-import { ACCEPTED_101, capturePrivateConnections, PeakMetrics, startPrivateListenerBoundary, upgradeGauges, type PrivateAnswer } from "../../tests/private-listener-boundary";
+import { ACCEPTED_101, capturePrivateConnections, refusalWithBody, PeakMetrics, startPrivateListenerBoundary, upgradeGauges, type PrivateAnswer } from "../../tests/private-listener-boundary";
 
 const disposals: (() => unknown | Promise<unknown>)[] = [];
 /** What fixture WebSockets saw, in order: `message:<text>` and `close`. */
@@ -470,8 +470,6 @@ test("a chunked refused answer, split across writes, ends the connection after i
   expect(bodyAfterHead(connection.received())).toBe(body.join(""));
 });
 
-/** A complete 404 refusal with a Content-Length `body`. */
-const refusalWithBody = (body: string) => `HTTP/1.1 404 Not Found\r\nContent-Length: ${body.length}\r\n\r\n${body}`;
 
 /** A client that keeps its side open, reads nothing yet, and asks `app` for
  * an upgrade the application will refuse. */
@@ -609,7 +607,7 @@ test("an answer framing the boundary does not trust ends only when the applicati
   }
 });
 
-test("chunk sizes and Content-Length up to their exact bounds still frame the answer", async () => {
+test("zero-padded chunk sizes and Content-Length values still frame the answer", async () => {
   for (const rest of ["Transfer-Encoding: chunked\r\n\r\n05 ;x=1\r\nhello\r\n0\r\n\r\n",
     "Content-Length: 000000000000000000005\r\n\r\nhello"]) {
     const { app, connection } = await refusedAnswerThatStaysOpen(`HTTP/1.1 404 Not Found\r\n${rest}`);
@@ -711,7 +709,7 @@ test("a client that keeps sending gets the whole refusal, the boundary lingering
 const waitForClosureWhileWriting = (connection: ReturnType<typeof openRawHttpConnection>) =>
   until(() => { if (!connection.socket.destroyed) connection.socket.write("x"); return connection.closed(); });
 
-const smallRefusal = "HTTP/1.1 404 Not Found\r\nContent-Length: 7\r\n\r\nrefused";
+const smallRefusal = refusalWithBody("refused");
 
 test("lingering: a longer injected linger is clamped to the default 2 seconds", async () => {
   const app = await privateListenerBoundary(socket => socket.write(smallRefusal), { upgradeLingerMs: 60_000 });
@@ -925,7 +923,7 @@ test("the 101 handoff takes the backpressure wait over from a pending drain", ()
   wait.holdPrivateUntilHandoffWritten();
   socket.emit("drain"); // the old wait's drain, before the handoff's write callback
   expect({ gauge, paused: privateSide.paused, active: wait.active }).toEqual({ gauge: 1, paused: true, active: true });
-  wait.releasePrivate(); // the handoff's write callback
+  wait.clearClientWait(); // the handoff's write callback
   expect({ gauge, active: wait.active }).toEqual({ gauge: 0, active: false });
 });
 

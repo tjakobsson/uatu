@@ -48,6 +48,10 @@ export function capturePrivateConnections(onPipe: (socket: Socket) => void = () 
   } };
 }
 
+/** A complete 404 refusal with a Content-Length `body`, as an application
+ * sends it. */
+export const refusalWithBody = (body: string) => `HTTP/1.1 404 Not Found\r\nContent-Length: ${body.length}\r\n\r\n${body}`;
+
 /** A well-formed 101 for a WebSocket upgrade, as an application sends it. */
 export const ACCEPTED_101 = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n";
 
@@ -76,7 +80,7 @@ export async function startPrivateListenerBoundary(answerWith: PrivateAnswer,
       wire.requested = true;
       void answer.promise.then(() => {
         if (typeof answerWith === "function") answerWith(socket);
-        else if (answerWith === "refuseAndClose") socket.end("HTTP/1.1 404 Not Found\r\nContent-Length: 7\r\nConnection: close\r\n\r\nrefused");
+        else if (answerWith === "refuseAndClose") socket.end(refusalWithBody("refused"));
         else socket.write(ACCEPTED_101);
       });
     });
