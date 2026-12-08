@@ -5,6 +5,7 @@ import { workspacePath } from "./config";
 import { openTreeFile, revealTreeRow, treeRow } from "./tree-helpers";
 import { showGitLogPane, standardBeforeEach } from "./fixtures";
 import { captureScreenshot } from "./evidence";
+import { diffNumberColumn } from "./touch-target-helpers";
 
 test.beforeEach(async ({ page, request }) => {
   await standardBeforeEach(page, request);
@@ -44,6 +45,42 @@ test("Diff view renders the active file's git diff against the review base", asy
   // visual quality is verified manually.
   await expect(page.locator(".uatu-diff-host")).toBeVisible();
   await expect(page.locator("#view-diff")).toHaveAttribute("aria-checked", "true");
+});
+
+test("Diff line numbers keep Pierre's column on a wide desktop and turn compact at phone width", async ({ page, request }) => {
+  await request.post("/__e2e/reset", {
+    data: {
+      git: true,
+      dirty: {
+        "feature.md": "# Feature\n\nCommitted branch change.\n\nAdded review-time edit.\n",
+      },
+    },
+  });
+  await page.reload();
+  await revealTreeRow(page, "feature.md");
+  await openTreeFile(page, "feature.md");
+  await page.locator("#view-diff").click();
+  await expect(page.locator(".uatu-diff-host")).toBeVisible();
+
+  // Wide, in desktop mode: Pierre's own sizes (the 13px diff font, 2ch and
+  // 1ch around the number, a 4px change bar).
+  const wide = await diffNumberColumn(page);
+  expect(wide).toMatchObject({ fontPx: 13, barPx: 4 });
+  expect(wide.padStartCh).toBeCloseTo(2, 1);
+  expect(wide.padEndCh).toBeCloseTo(1, 1);
+
+  // The same desktop window narrowed to a phone's width: a 0.7rem number,
+  // a digit box only as wide as its digits, 0.7ch and 0.5ch around it, and a
+  // 2px bar.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "desktop");
+  await expect.poll(async () => (await diffNumberColumn(page)).fontPx).toBeCloseTo(11.2, 1);
+  const narrow = await diffNumberColumn(page);
+  expect(narrow.boxCh).toBeLessThanOrEqual(narrow.digits + 0.1);
+  expect(narrow.padStartCh).toBeCloseTo(0.7, 1);
+  expect(narrow.padEndCh).toBeCloseTo(0.5, 1);
+  expect(narrow.barPx).toBe(2);
+  expect(narrow.cellPx).toBeLessThan(wide.cellPx * 0.6);
 });
 
 test.describe("slow diff fetch", () => {

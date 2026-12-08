@@ -4,12 +4,14 @@
 // Desktop escape flipping the device to the full desktop rendering and the
 // desktop chrome's touch-mode return flipping back, both persisted per
 // device. A fine-pointer guard describe pins that desktop browsers never
-// see any of this chrome.
+// see any of this chrome, and a narrow fine-pointer window over a preview is
+// offered touch layout.
 
 import { expect, test } from "./fixtures";
 import { openTreeFile, treeRow } from "./tree-helpers";
 import { expectStageTransform, readStageTransform } from "./transform-helpers";
 import { afterAnimationFrames } from "./sync-helpers";
+import { centreMiss, diffNumberColumn } from "./touch-target-helpers";
 
 function readStoredValue(page: import("@playwright/test").Page, suffix: string): Promise<string | null> {
   return page.evaluate(s => {
@@ -58,8 +60,8 @@ test.describe("iPad touch mode", () => {
     // The bar carries only the four surface tabs; the mode switch lives
     // in the sidebar header, i.e. the Files tab's surface.
     await expect(page.locator("#touch-tab-bar [role=tab]")).toHaveCount(4);
-    // The switcher button (add-workspace-switcher) is only offered in a Hub
-    // or with GitHub data; this harness serves neither.
+    // The workspace switcher's button is offered only in a Hub; this
+    // harness is not one.
     await expect(page.locator("#touch-tab-bar button:visible")).toHaveCount(4);
     await expect(page.locator("#switcher-button")).toBeHidden();
     // One surface at a time applies on iPad exactly as on phones.
@@ -95,6 +97,36 @@ test.describe("iPad touch mode", () => {
     await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "touch");
     await expect(page.locator("#touch-tab-bar")).toBeVisible();
     await expect.poll(() => readStoredValue(page, "uatu:ui-mode")).toBe("touch");
+  });
+
+  test("a diff in touch mode has the compact line-number column at tablet width, and desktop mode restores Pierre's", async ({ page, request }) => {
+    await request.post("/__e2e/reset", {
+      data: { git: true, dirty: { "feature.md": "# Feature\n\nCommitted branch change.\n\nAdded review-time edit.\n" } },
+    });
+    await page.goto("/feature.md");
+    await expect(page.locator("#preview-path")).toHaveText("feature.md");
+    await page.locator("#view-diff").tap();
+    await expect(page.locator(".uatu-diff-host")).toBeVisible();
+
+    // Touch mode at 1024px, wider than any phone: still the compact column
+    // (a 0.7rem number in a box as wide as its digits, 0.7ch and 0.5ch
+    // around it, a 2px change bar).
+    const touch = await diffNumberColumn(page);
+    expect(touch.fontPx).toBeCloseTo(11.2, 1);
+    expect(touch.boxCh).toBeLessThanOrEqual(touch.digits + 0.1);
+    expect(touch.padStartCh).toBeCloseTo(0.7, 1);
+    expect(touch.padEndCh).toBeCloseTo(0.5, 1);
+    expect(touch.barPx).toBe(2);
+
+    // The same width in desktop mode keeps Pierre's own sizes.
+    await page.locator("#touch-tab-files").tap();
+    await page.locator("#ui-mode-toggle").tap();
+    await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "desktop");
+    await expect.poll(async () => (await diffNumberColumn(page)).fontPx).toBe(13);
+    const desktop = await diffNumberColumn(page);
+    expect(desktop.padStartCh).toBeCloseTo(2, 1);
+    expect(desktop.barPx).toBe(4);
+    expect(touch.cellPx).toBeLessThan(desktop.cellPx * 0.6);
   });
 
   test("desktop mode is never a trap: the toggle survives rotation and sidebar collapse", async ({ page }) => {
@@ -179,6 +211,84 @@ test.describe("desktop guards", () => {
     await expect(page.locator("#rail-ui-mode-toggle")).toBeHidden();
     await expect(page.locator(".sidebar")).toBeVisible();
     await expect(page.locator(".preview-shell")).toBeVisible();
+  });
+});
+
+test.describe("narrow fine-pointer window", () => {
+  // A desktop browser window showing a document, narrowed to a phone's width
+  // without switching layout (shell/narrow-layout-offer.ts).
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  const offer = (page: import("@playwright/test").Page) => page.getByRole("region", { name: "Layout suggestion" });
+
+  // Narrow (or widen) the window and wait until the page has handled the
+  // phone-width media change: the change event is dispatched in the frame's
+  // rendering update, before that frame's animation callbacks.
+  async function resizeTo(page: import("@playwright/test").Page, width: number, height: number): Promise<void> {
+    await page.setViewportSize({ width, height });
+    await expect.poll(() => page.evaluate(() => innerWidth)).toBe(width);
+    await afterAnimationFrames(page);
+  }
+
+  test.beforeEach(async ({ page, request }) => {
+    await bootClean(page, request);
+    await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "desktop");
+    await expect(page.locator("#preview-path")).toHaveText("README.md");
+    await expect(offer(page)).toHaveCount(0);
+  });
+
+  test("narrowing over a preview keeps the preview in view and offers touch layout; Switch takes it", async ({ page }) => {
+    await resizeTo(page, 390, 844);
+    await expect(offer(page)).toBeVisible();
+    await expect(offer(page)).toContainText("Narrow window: switch to touch layout?");
+    // The stacked layout puts the sidebar (about 730px here) first; the page
+    // scrolls the preview up into view. The preview shell is shorter than
+    // the viewport, so the scroll stops at the page's end with the whole
+    // preview on screen rather than with its top at the viewport's.
+    await expect.poll(() => page.evaluate(() => {
+      const shell = document.querySelector(".preview-shell")!.getBoundingClientRect();
+      return shell.top >= 0 && shell.top < innerHeight / 2 && shell.bottom <= innerHeight + 1;
+    })).toBe(true);
+    // A bar pinned to the bottom, not a dialog: the preview stays reachable.
+    const bar = (await offer(page).boundingBox())!;
+    expect(bar.y + bar.height).toBeGreaterThan(844 - 24);
+    expect(bar.x).toBeGreaterThanOrEqual(0);
+    expect(bar.x + bar.width).toBeLessThanOrEqual(390);
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    expect(await centreMiss(page.locator("#preview-path"))).toBeNull();
+
+    await offer(page).getByRole("button", { name: "Switch" }).click();
+    await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "touch");
+    await expect(page.locator("#touch-tab-bar")).toBeVisible();
+    await expect(offer(page)).toHaveCount(0);
+    await expect.poll(() => readStoredValue(page, "uatu:ui-mode")).toBe("touch");
+  });
+
+  test("Not now holds for the page, and a stored desktop choice is never offered touch layout", async ({ page }) => {
+    await resizeTo(page, 390, 844);
+    await offer(page).getByRole("button", { name: "Not now" }).click();
+    await expect(offer(page)).toHaveCount(0);
+    await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "desktop");
+    // Not now stores nothing; it only holds for this page.
+    expect(await readStoredValue(page, "uatu:ui-mode")).toBeNull();
+    await resizeTo(page, 1440, 900);
+    await resizeTo(page, 390, 844);
+    await expect(offer(page)).toHaveCount(0);
+
+    // A fresh page offers again, until desktop is chosen with the mode toggle.
+    await page.reload();
+    await expect(page.locator("#preview-path")).toHaveText("README.md");
+    await resizeTo(page, 1440, 900);
+    await resizeTo(page, 390, 844);
+    await expect(offer(page)).toBeVisible();
+    await offer(page).getByRole("button", { name: "Switch" }).click();
+    await page.locator("#touch-tab-files").click();
+    await page.locator("#ui-mode-toggle").click();
+    await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "desktop");
+    await expect.poll(() => readStoredValue(page, "uatu:ui-mode")).toBe("desktop");
+    await resizeTo(page, 1440, 900);
+    await resizeTo(page, 390, 844);
+    await expect(offer(page)).toHaveCount(0);
   });
 });
 

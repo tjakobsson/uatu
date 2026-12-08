@@ -1356,7 +1356,7 @@ html[data-ui-mode="touch"] .touch-switcher:not([hidden]) {
   html[data-ui-mode="touch"] .touch-switcher::before {
     content: "";
     position: absolute;
-    inset: -4px 0 0;
+    inset: -5px 0 0;
   }
   html[data-ui-mode="touch"] .touch-switcher-name {
     font-size: 0.8rem;
@@ -8840,14 +8840,14 @@ html[data-ui-mode="touch"] .touch-tab-bar {
 }
 
 /* A short touch screen (a phone in landscape): a slim bar of icons. Each
-   tab's tap box still reaches 44px, upwards over the bar's edge; the labels
-   stay the tabs' names. */
+   tab's tap box still reaches 44px, upwards over the bar's 1px edge and 4px
+   beyond it; the labels stay the tabs' names. */
 @media (max-height: 500px) {
   html[data-ui-mode="touch"] { --tab-bar-height: 40px; }
   html[data-ui-mode="touch"] .touch-tab-label {
     position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap;
   }
-  html[data-ui-mode="touch"] .touch-tab::before { content: ""; position: absolute; inset: -4px 0 0; }
+  html[data-ui-mode="touch"] .touch-tab::before { content: ""; position: absolute; inset: -5px 0 0; }
   html[data-ui-mode="touch"] .touch-tab-badge { top: 0.35rem; }
 }
 

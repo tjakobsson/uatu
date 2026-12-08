@@ -135,12 +135,40 @@ test.describe("touch tab navigation", () => {
     expect((barBox?.y ?? 0) + (barBox?.height ?? 0)).toBeGreaterThanOrEqual(843);
     // The bar carries only the four surface tabs — no mode control.
     await expect(page.locator("#touch-tab-bar [role=tab]")).toHaveCount(4);
-    // The switcher button (add-workspace-switcher) is only offered in a Hub
-    // or with GitHub data; this harness serves neither.
+    // The workspace switcher's button is offered only in a Hub; this
+    // harness is not one.
     await expect(page.locator("#touch-tab-bar button:visible")).toHaveCount(4);
     await expect(page.locator("#switcher-button")).toBeHidden();
     // Desktop-only chrome stays gone in touch mode.
     await expect(page.locator("#terminal-toggle")).toBeHidden();
+  });
+
+  test("one visually hidden h1 names the app on every tab, and the tab bar is a navigation landmark", async ({ page }) => {
+    const nav = page.getByRole("navigation", { name: "App surfaces" });
+    await expect(nav).toBeVisible();
+    await expect(nav.getByRole("tablist", { name: "App surfaces" }).getByRole("tab")).toHaveText(["Files", "Preview", "Chat", "Terminal"]);
+    for (const tab of ["files", "preview", "chat", "terminal"]) {
+      await page.locator(`#touch-tab-${tab}`).click();
+      await expect(page.locator("html")).toHaveAttribute("data-active-tab", tab);
+      // The chrome's one h1 whatever the surface: the app's name, clipped to
+      // a pixel, so the heading never comes and goes with the sidebar. (A
+      // previewed document's own top heading renders as its h1 in #preview.)
+      const heading = page.locator("h1:not(#preview h1)");
+      await expect(heading).toHaveCount(1);
+      await expect(heading).toHaveText("UatuCode");
+      await expect(page.getByRole("heading", { level: 1, name: "UatuCode", exact: true })).toHaveCount(1);
+      const box = await heading.evaluate(element => {
+        const rect = element.getBoundingClientRect();
+        return { width: rect.width, height: rect.height, clip: getComputedStyle(element).clip };
+      });
+      expect(box.width).toBeLessThanOrEqual(1);
+      expect(box.height).toBeLessThanOrEqual(1);
+      expect(box.clip).toBe("rect(0px, 0px, 0px, 0px)");
+    }
+    // The sidebar's wordmark shows the name but is not a heading.
+    await page.locator("#touch-tab-files").click();
+    await expect(page.locator(".brand-wordmark")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "UatuCode", exact: true })).toHaveCount(1);
   });
 
   test("tab switching swaps fullscreen surfaces", async ({ page }) => {
@@ -636,6 +664,31 @@ test.describe("touch preview chrome", () => {
     expect(overflow).toBeLessThanOrEqual(1);
   });
 
+  test("at phone width the preview drops its card and pins an opaque header", async ({ page }) => {
+    const card = (locator: import("@playwright/test").Locator) => locator.evaluate(element => {
+      const style = getComputedStyle(element);
+      return { border: style.borderTopWidth, radius: style.borderTopLeftRadius, padding: style.paddingLeft, background: style.backgroundColor };
+    });
+    const preview = page.locator("#preview");
+    expect(await card(preview)).toEqual({ border: "0px", radius: "0px", padding: "0px", background: "rgba(0, 0, 0, 0)" });
+    // The content spans the preview shell's width but for its 12px gutters.
+    const shell = (await page.locator(".preview-shell").boundingBox())!;
+    const content = (await preview.boundingBox())!;
+    expect(content.width).toBeGreaterThanOrEqual(shell.width - 2 * 12 - 1);
+    // The header stays pinned, over an opaque backdrop that nothing scrolling
+    // under it shows through.
+    const header = await page.locator(".preview-header").evaluate(element => ({
+      position: getComputedStyle(element).position,
+      backdrop: getComputedStyle(element, "::before").backgroundColor,
+    }));
+    expect(header.position).toBe("sticky");
+    expect(header.backdrop).toMatch(/^rgb\(/);
+
+    // Wider than a phone, the same touch device gets the card back.
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await expect.poll(async () => (await card(preview)).border).toBe("1px");
+  });
+
   test("text-size steps reflow the document, persist, and stop at the bounds", async ({ page }) => {
     const increase = page.locator("#preview-text-increase");
     const decrease = page.locator("#preview-text-decrease");
@@ -670,6 +723,70 @@ test.describe("touch preview chrome", () => {
     }
     await expect(increase).toBeDisabled();
     await expect(decrease).toBeEnabled();
+  });
+});
+
+test.describe("touch phone in landscape", () => {
+  // 844×390: a touch screen 500px tall or less.
+  test.use({ viewport: { width: 844, height: 390 } });
+
+  test.beforeEach(async ({ page, request }) => {
+    await touchBeforeEach(page, request);
+  });
+
+  test("the tab bar is a 40px row of icons whose tabs reach 4px above it", async ({ page }) => {
+    const bar = (await page.locator("#touch-tab-bar").boundingBox())!;
+    expect(bar.height).toBeCloseTo(40, 0);
+    expect(bar.y + bar.height).toBeCloseTo(390, 0);
+    // Icons only; each label stays the tab's accessible name.
+    for (const name of ["Files", "Preview", "Chat", "Terminal"]) {
+      const tab = page.getByRole("tab", { name, exact: true });
+      await expect(tab).toBeVisible();
+      expect((await tab.locator(".touch-tab-label").boundingBox())!.width).toBeLessThanOrEqual(1);
+    }
+    // Each tab's tap box grows up over the bar's 1px hairline and 4px past
+    // it (a ::before): a hit 4px above the bar is the tab, one pixel higher is
+    // not, and the box is 44px tall.
+    const files = page.locator("#touch-tab-files");
+    const box = (await files.boundingBox())!;
+    const x = box.x + box.width / 2;
+    const hitsTab = (y: number) => page.evaluate(([px, py]) => document.elementFromPoint(px!, py!)?.closest("#touch-tab-files") !== null, [x, y]);
+    expect(await hitsTab(bar.y - 4)).toBe(true);
+    expect(await hitsTab(bar.y - 5)).toBe(false);
+    expect(box.y + box.height - (bar.y - 4)).toBeGreaterThanOrEqual(44);
+    // A real tap there switches the tab.
+    await page.touchscreen.tap(x, bar.y - 4);
+    await expect(files).toHaveAttribute("aria-selected", "true");
+    await expect(page.locator("html")).toHaveAttribute("data-active-tab", "files");
+    const preview = (await page.locator("#touch-tab-preview").boundingBox())!;
+    await page.touchscreen.tap(preview.x + preview.width / 2, bar.y - 4);
+    await expect(page.locator("html")).toHaveAttribute("data-active-tab", "preview");
+  });
+
+  test("the Files tab's brand is one slim row without the build badge", async ({ page }) => {
+    await page.locator("#touch-tab-files").click();
+    await expect(treeRow(page, "README.md")).toBeVisible();
+    // One row at most 48px: a 28px logo, the name and the status side by side.
+    const header = (await page.locator(".sidebar-header").boundingBox())!;
+    expect(header.height).toBeLessThanOrEqual(48);
+    const logo = (await page.locator(".brand-logo").boundingBox())!;
+    expect(logo.width).toBeCloseTo(28, 0);
+    expect(logo.height).toBeCloseTo(28, 0);
+    const name = (await page.locator(".brand-wordmark").boundingBox())!;
+    const status = (await page.locator("#connection-state").boundingBox())!;
+    expect(status.x).toBeGreaterThanOrEqual(name.x + name.width);
+    expect(Math.abs((status.y + status.height / 2) - (name.y + name.height / 2))).toBeLessThanOrEqual(4);
+    // The build identifier is there, but not shown on a short screen.
+    await expect(page.locator("#build-badge")).not.toBeEmpty();
+    await expect(page.locator("#build-badge")).toBeHidden();
+    // The expanded Files pane keeps the rest of the tab: it starts under the
+    // brand and Change Overview's folded header, and reaches the tab bar.
+    const overview = (await page.locator('[data-pane-id="change-overview"]').boundingBox())!;
+    const files = (await page.locator('[data-pane-id="files"]').boundingBox())!;
+    const bar = (await page.locator("#touch-tab-bar").boundingBox())!;
+    expect(overview.height).toBeLessThanOrEqual(48);
+    expect(files.y).toBeLessThanOrEqual(header.y + header.height + overview.height + 8);
+    expect(files.y + files.height).toBeGreaterThanOrEqual(bar.y - 2);
   });
 });
 

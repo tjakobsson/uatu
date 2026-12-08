@@ -124,6 +124,23 @@ test("Files-pane header title does not visually overlap the file count", async (
   expect(separated(titleRectMin!, countRectMin!)).toBe(true);
 });
 
+test("the build badge sits under the connection status in the sidebar header", async ({ page }) => {
+  const badge = page.locator("#build-badge");
+  await expect(badge).toBeVisible();
+  await expect(badge).not.toBeEmpty();
+  const status = (await page.locator("#connection-state").boundingBox())!;
+  const box = (await badge.boundingBox())!;
+  const header = (await page.locator(".sidebar-header").boundingBox())!;
+  const body = (await page.locator(".sidebar-body").boundingBox())!;
+  // Directly under the status, left-aligned with it, inside the header and
+  // above the pane stack: no footer row of its own.
+  expect(box.y).toBeGreaterThanOrEqual(status.y + status.height - 1);
+  expect(box.y).toBeLessThanOrEqual(status.y + status.height + 8);
+  expect(Math.abs(box.x - status.x)).toBeLessThanOrEqual(2);
+  expect(box.y + box.height).toBeLessThanOrEqual(header.y + header.height + 1);
+  expect(box.y + box.height).toBeLessThanOrEqual(body.y + 1);
+});
+
 test("collapsed rail exposes a Follow toggle driving the same state as the chip", async ({ page }) => {
   await expect(page.locator("#follow-toggle")).toHaveAttribute("aria-pressed", "false");
 
