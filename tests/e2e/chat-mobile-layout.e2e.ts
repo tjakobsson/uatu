@@ -1152,8 +1152,11 @@ async function caretVisibility(page: Page) {
   return page.locator("#chat-input").evaluate((input: HTMLTextAreaElement) => {
     const css = getComputedStyle(input);
     const mirror = document.createElement("div");
-    for (const property of ["boxSizing", "width", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "borderTopWidth", "borderRightWidth", "borderBottomWidth", "borderLeftWidth", "fontFamily", "fontSize", "fontWeight", "letterSpacing", "lineHeight", "wordSpacing"] as const) mirror.style[property] = css[property];
-    Object.assign(mirror.style, { position: "absolute", visibility: "hidden", top: "0", left: "-9999px", whiteSpace: "pre-wrap", overflowWrap: "break-word" });
+    for (const property of ["paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "fontFamily", "fontSize", "fontWeight", "letterSpacing", "lineHeight", "wordSpacing"] as const) mirror.style[property] = css[property];
+    // Wrap at the content box the textarea really has: clientWidth excludes
+    // a scrollbar gutter where the platform draws one.
+    Object.assign(mirror.style, { position: "absolute", visibility: "hidden", top: "0", left: "-9999px", whiteSpace: "pre-wrap", overflowWrap: "break-word", boxSizing: "content-box", border: "0",
+      width: `${input.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight)}px` });
     // The active end of the selection: its start when made backwards. The
     // text after it is mirrored too, so a word wrapping at the caret lands
     // on the line the browser draws it on.
@@ -2099,6 +2102,36 @@ for (const engine of ["chromium", "webkit"] as const) test.describe(`touch compo
     expect(layout.inputMax).toBeLessThanOrEqual(before);
     await containedControls(page, 380);
     await expect(input).toHaveValue(LONG_DRAFT);
+  });
+});
+
+for (const engine of ["chromium", "webkit"] as const) test.describe(`touch composer with a scrollbar gutter ${engine}`, () => {
+  // A touch layout on a device with classic (non-overlay) scrollbars: the
+  // textarea's wrapping room is its width less the scrollbar gutter.
+  test.use({ page: async ({ launchBrowser, baseURL }, use) => {
+    const browser = await launchBrowser(engine);
+    const page = await browser.newPage({ baseURL, viewport: { width: 390, height: 844 }, hasTouch: true, reducedMotion: "reduce" });
+    await page.addInitScript(() => localStorage.setItem("uatu:presentation:v1:%2F:uatu:ui-mode", "touch"));
+    await fakeViewport(page);
+    await use(page);
+    await browser.close();
+  } });
+
+  test("the caret line is measured at the wrapping width the gutter leaves", async ({ page, request }) => {
+    await request.post("/__e2e/reset");
+    const { token } = await request.get("/__e2e/terminal-token").then(response => response.json());
+    await page.goto(`/?t=${encodeURIComponent(token)}`);
+    await page.locator("#touch-tab-chat").click();
+    await page.getByRole("button", { name: "New conversation", exact: true }).click();
+    await expect(page.locator("#chat-conversation-select")).not.toHaveValue("");
+    await page.addStyleTag({ content: "#chat-input { scrollbar-gutter: stable; }" });
+    const input = page.locator("#chat-input");
+    await input.fill("a wrapping word ".repeat(160).trim());
+    await input.focus();
+    await input.evaluate((element: HTMLTextAreaElement) => { element.setSelectionRange(element.value.length, element.value.length); element.scrollTop = element.scrollHeight; });
+    await visualHeight(page, 380);
+    await expect(page.locator("html")).toHaveAttribute("data-chat-keyboard", "");
+    await expect.poll(async () => { const caret = await caretVisibility(page); return caret.caretTop >= caret.boxTop - 0.5 && caret.caretBottom <= caret.boxBottom + 0.5; }).toBe(true);
   });
 });
 

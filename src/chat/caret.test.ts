@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { activeCaretOffset, caretRevealScrollTop, revealsAfterRefit } from "./caret";
+import { activeCaretOffset, caretRevealScrollTop, mirrorWrapWidth, revealsAfterRefit } from "./caret";
 
 describe("caret reveal after the input shrinks", () => {
   test("scrolls only enough to bring the caret line into view", () => {
@@ -29,5 +29,14 @@ describe("when a refit reveals the caret", () => {
     expect(revealsAfterRefit({ focused: true, shrank: true, widthChanged: false })).toBe(true);
     expect(revealsAfterRefit({ focused: true, shrank: false, widthChanged: false })).toBe(false);
     expect(revealsAfterRefit({ focused: false, shrank: true, widthChanged: true })).toBe(false);
+  });
+});
+
+describe("the mirror wraps where the textarea does", () => {
+  test("at the client width less padding, which excludes a scrollbar gutter", () => {
+    // 370px wide, a 10px classic scrollbar leaves clientWidth 360.
+    expect(mirrorWrapWidth(360, 4.8, 4.8)).toBeCloseTo(350.4, 5);
+    expect(mirrorWrapWidth(370, 4.8, 4.8)).toBeCloseTo(360.4, 5);
+    expect(mirrorWrapWidth(4, 4.8, 4.8)).toBe(0);
   });
 });

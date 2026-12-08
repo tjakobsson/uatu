@@ -18,16 +18,24 @@ export function activeCaretOffset(input: Pick<HTMLTextAreaElement, "selectionSta
   return offset ?? input.value.length;
 }
 
-// The textarea properties that decide where its text wraps.
-const MIRRORED = ["boxSizing", "width", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "borderTopWidth", "borderRightWidth", "borderBottomWidth", "borderLeftWidth",
+// The textarea properties that decide where its text wraps (its width is
+// taken from its content box below, not its CSS width).
+const MIRRORED = ["paddingTop", "paddingRight", "paddingBottom", "paddingLeft",
   "fontFamily", "fontSize", "fontWeight", "fontStyle", "letterSpacing", "lineHeight", "textTransform", "wordSpacing", "textIndent", "tabSize"] as const;
+
+/** The width the textarea's text wraps at: its client width (which excludes
+ *  a classic scrollbar's gutter) less its horizontal padding. */
+export function mirrorWrapWidth(clientWidth: number, paddingLeft: number, paddingRight: number): number {
+  return Math.max(0, clientWidth - paddingLeft - paddingRight);
+}
 
 /** The caret line's top and bottom in the textarea's content coordinates. */
 export function caretLine(input: HTMLTextAreaElement): { caretTop: number; caretBottom: number } {
   const css = getComputedStyle(input);
   const mirror = document.createElement("div");
   for (const property of MIRRORED) mirror.style[property] = css[property];
-  Object.assign(mirror.style, { position: "absolute", visibility: "hidden", top: "0", left: "-9999px", whiteSpace: "pre-wrap", overflowWrap: "break-word", wordBreak: css.wordBreak, height: "auto", overflow: "hidden" });
+  Object.assign(mirror.style, { position: "absolute", visibility: "hidden", top: "0", left: "-9999px", whiteSpace: "pre-wrap", overflowWrap: "break-word", wordBreak: css.wordBreak, height: "auto", overflow: "hidden",
+    boxSizing: "content-box", border: "0", width: `${mirrorWrapWidth(input.clientWidth, parseFloat(css.paddingLeft) || 0, parseFloat(css.paddingRight) || 0)}px` });
   // The whole text with a marker at the caret: a word wrapping at the caret
   // keeps the text that follows it, so it lands on the line the browser draws
   // it on. The marker is a word joiner (U+2060), not a zero-width space,
