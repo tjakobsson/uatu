@@ -79,22 +79,26 @@ export function holdLowLevelWrites(socket: Socket): void {
 
 /** A backpressure wait over fake sockets whose write callback and drain the
  * test fires itself, which the wire cannot do; records the pipes the tunnel
- * starts. */
+ * starts (piping the private side resumes it, as a real pipe does). */
 export function controlledHandoff() {
   const pipes: string[] = [];
   let writeCallback: ((error?: Error | null) => void) | undefined;
   const client = Object.assign(new EventEmitter(), {
-    writableEnded: false, paused: false,
+    writableEnded: false, destroyed: false, paused: false,
     pause() { this.paused = true; },
     write(_data: Buffer, callback: (error?: Error | null) => void) { writeCallback = callback; return false; },
     pipe() { pipes.push("client -> application"); },
   });
-  const privateSide = { paused: false, pause() { this.paused = true; }, resume() { this.paused = false; }, pipe() { pipes.push("application -> client"); } };
+  const privateSide = { paused: false, destroyed: false, pause() { this.paused = true; }, resume() { this.paused = false; }, pipe() { pipes.push("application -> client"); this.paused = false; } };
+  /** Whether the relay still wants the tunnel: false once it has retired. */
+  let tunnelWanted = true;
   let gauge = 0;
   const wait = createClientBackpressureWait(client, privateSide, delta => { gauge += delta; });
   return {
     client, privateSide, pipes, wait, gauge: () => gauge,
-    handOff: () => wait.writeHandoffThenTunnel(Buffer.from("HTTP/1.1 101 Switching Protocols\r\n\r\n")),
+    handOff: () => wait.writeHandoffThenTunnel(Buffer.from("HTTP/1.1 101 Switching Protocols\r\n\r\n"), () => tunnelWanted),
+    /** The relay retires (an abort, say) while the handoff is pending. */
+    retire: () => { tunnelWanted = false; },
     /** Fires the handoff write's callback. */
     flushHandoff: () => writeCallback!(),
   };

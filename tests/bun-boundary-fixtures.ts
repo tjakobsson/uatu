@@ -5,7 +5,7 @@
 import type { Server } from "bun";
 import type { MetricsRegistry } from "../src/debug/metrics";
 import { startMediaHttpBoundary, type MediaHttpBoundary } from "../src/server/media-http-boundary";
-import { PeakMetrics, upgradeGauges } from "./private-listener-boundary";
+import { PeakMetrics, upgradeMetricReaders } from "./private-listener-boundary";
 import { loopbackEndpoint } from "./raw-http";
 
 export type BoundaryDispatch = (request: Request, server: Server<{ context: string }>) => Response | undefined | Promise<Response | undefined>;
@@ -56,7 +56,7 @@ export function startUpgradeFixture(addDisposal: (dispose: () => unknown) => voi
     }
     return pathname === "/refused" ? new Response(`refused ${pathname}`, { status: 404 }) : new Response(`served ${pathname}`);
   }, addDisposal, { metrics });
-  return { ...app, seen, releaseStreamResponse: release.resolve, ...upgradeGauges(metrics) };
+  return { ...app, seen, releaseStreamResponse: release.resolve, ...upgradeMetricReaders(metrics) };
 }
 
 /** Records how `inner.stop` is called. A released listener is checked this

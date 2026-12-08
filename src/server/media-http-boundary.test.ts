@@ -8,7 +8,8 @@ import os from "node:os";
 import { startMediaHttpBoundary, UPGRADE_LINGER_MS, type MediaHttpBoundary } from "./media-http-boundary";
 import { controlledHandoff, holdEndCallbacks, holdLowLevelWrites, recordTimers } from "../../tests/media-boundary-doubles";
 import { waitFor } from "../../tests/wait";
-import { bodyAfterHead, expectRefusedConnectionNotReused, maskedTextFrame, openRawHttpConnection, websocketUpgradeRequest, type HttpEndpoint } from "../../tests/raw-http-assertions";
+import { expectRefusedConnectionNotReused } from "../../tests/raw-http-assertions";
+import { bodyAfterHead, maskedTextFrame, openRawHttpConnection, websocketUpgradeRequest, type HttpEndpoint } from "../../tests/raw-http";
 import { ACCEPTED_101, answerQueuedForPausedClient, answerToPausedClient, capturePrivateConnections, startAnsweringBoundary, observeTunnelStart, openClientConnection, pausedUpgradeClient, refusalWithBody, startPrivateListenerBoundary, type PrivateAnswer } from "../../tests/private-listener-boundary";
 import { recordStops, startBunBoundary, startUpgradeFixture } from "../../tests/bun-boundary-fixtures";
 
@@ -975,6 +976,20 @@ test("the tunnel starts only once the 101 handoff's write callback has fired", (
   expect({ pipes: handoff.pipes, paused: handoff.client.paused, gauge: handoff.gauge() }).toEqual({ pipes: [], paused: true, gauge: 1 });
   handoff.flushHandoff();
   expect({ pipes: handoff.pipes, gauge: handoff.gauge() }).toEqual({ pipes: ["client -> application", "application -> client"], gauge: 0 });
+});
+
+test("a tunnel is not started when the handoff's write completes after an abort", () => {
+  for (const abort of ["retired", "client destroyed", "private side destroyed"] as const) {
+    const handoff = controlledHandoff();
+    handoff.privateSide.pause(); // as the relay pauses it at the 101
+    handoff.handOff();
+    if (abort === "retired") handoff.retire();
+    else if (abort === "client destroyed") handoff.client.destroyed = true;
+    else handoff.privateSide.destroyed = true;
+    handoff.flushHandoff();
+    // No pipe started, and the private side was not resumed.
+    expect({ abort, pipes: handoff.pipes, paused: handoff.privateSide.paused }).toEqual({ abort, pipes: [], paused: true });
+  }
 });
 
 test("the 101 handoff takes the backpressure wait over from a pending drain", () => {

@@ -80,11 +80,11 @@ export const UPGRADE_LINGER_MS = 2000;
 type WaitClient<Private> = {
   once(event: "drain", listener: () => void): unknown; off(event: "drain", listener: () => void): unknown;
   pause(): unknown; write(data: Buffer, callback: (error?: Error | null) => void): unknown;
-  readonly writableEnded: boolean; pipe(destination: Private, options: { end: false }): unknown;
+  readonly writableEnded: boolean; readonly destroyed: boolean; pipe(destination: Private, options: { end: false }): unknown;
 };
 /** What the backpressure wait needs of the private side, typed by the
  * client socket it pipes to. */
-type WaitPrivate<Client> = { pause(): unknown; resume(): unknown; pipe(destination: Client, options: { end: false }): unknown };
+type WaitPrivate<Client> = { readonly destroyed: boolean; pause(): unknown; resume(): unknown; pipe(destination: Client, options: { end: false }): unknown };
 
 /** The one backpressure wait on an upgrade's client socket. While active,
  * the boundary has paused the private side for a write toward the client
@@ -119,18 +119,20 @@ export function createClientBackpressureWait<Client extends WaitClient<Private>,
      * taking any pending wait over so the private side stays paused, and
      * starts the tunnel, both pipes, only in that write's callback: write()
      * returning true would only mean the bytes are below the high-water
-     * mark. */
-    writeHandoffThenTunnel(handoff: Buffer) {
+     * mark. The callback starts it only if `tunnelWanted()` still holds (the
+     * relay has not retired) and neither socket is destroyed. */
+    writeHandoffThenTunnel(handoff: Buffer, tunnelWanted: () => boolean) {
       socket.pause();
       stopListening(); begin();
       socket.write(handoff, error => {
         wait.clearClientWait();
         // Neither pipe ends the other side: the private side's end or close
         // retires the client side, and the client's EOF is forwarded by the
-        // relay. If the application ended its side first, its EOF has
-        // already retired the client side and destroyed the private one; no
-        // direction is left to start.
-        if (!error && !socket.writableEnded) { socket.pipe(privateSide, { end: false }); privateSide.pipe(socket, { end: false }); }
+        // relay. If the relay retired while the write was pending (an abort,
+        // or the application's EOF), or either socket is gone, no direction
+        // is left to start, and the private side stays paused.
+        if (error || !tunnelWanted() || socket.writableEnded || socket.destroyed || privateSide.destroyed) return;
+        socket.pipe(privateSide, { end: false }); privateSide.pipe(socket, { end: false });
       });
     },
   };
@@ -569,7 +571,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
           forwardOrHoldClientEof();
           // Only the 101's head is answer bytes; what follows it is tunnel.
           recordAnswerBytes(block);
-          clientWait.writeHandoffThenTunnel(Buffer.concat([block, rest]));
+          clientWait.writeHandoffThenTunnel(Buffer.concat([block, rest]), () => !clientRetirement.started);
           return;
         }
         phase = "refused";
@@ -594,7 +596,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
       const relay = (data: Buffer) => {
         const taken = body ? body.feed(data) : data.length;
         if (taken > 0) writeClient(data.subarray(0, taken));
-        if (body?.done) { clientWait.resumeOnDrain = false; stopAnswerProcessing(); finishWithApplicationDone(); }
+        if (body?.done) finishWithApplicationDone(); // retiring stops this reader and the drain resume
       };
       readAnswerWith(relay);
       clientWait.resumeOnDrain = true;

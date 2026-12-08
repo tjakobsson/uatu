@@ -26,7 +26,7 @@ export class PeakMetrics extends MetricsRegistry {
 /** The boundary's upgrade gauges: bytes and client EOFs held for upgrades
  * awaiting their final answer, bytes of unfinished answer header blocks, and
  * upgrades paused for a slow client, and connections retiring. */
-export function upgradeGauges(metrics: PeakMetrics) {
+export function upgradeMetricReaders(metrics: PeakMetrics) {
   return {
     heldBytes: () => metrics.get(UPGRADE_METRICS.heldBytes),
     heldEnds: () => metrics.get(UPGRADE_METRICS.heldEnds),
@@ -112,7 +112,7 @@ export async function startPrivateListenerBoundary(answerWith: PrivateAnswer,
   const afterRequest = () => bodyAfterHead(wire.received);
   // The application's sockets that are still open.
   const applicationSockets = () => [...accepted];
-  return { ...boundary, wire, ...upgradeGauges(metrics), afterRequest, applicationSockets, ...loopbackEndpoint(boundary.server.port) };
+  return { ...boundary, wire, ...upgradeMetricReaders(metrics), afterRequest, applicationSockets, ...loopbackEndpoint(boundary.server.port) };
 }
 
 type AddDisposal = (dispose: () => unknown) => void;

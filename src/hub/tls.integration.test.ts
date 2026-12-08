@@ -7,7 +7,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-import { expectRefusedUpgradeNotReused, websocketUpgradeRequest } from "../../tests/raw-http-assertions";
+import { expectRefusedUpgradeNotReused } from "../../tests/raw-http-assertions";
+import { websocketUpgradeRequest } from "../../tests/raw-http";
 import { waitFor } from "../../tests/wait";
 import { LocalProcessBackend } from "./backend";
 import { EMPTY_CREDENTIAL_CONTEXT_RESOLVER } from "./credential-context";

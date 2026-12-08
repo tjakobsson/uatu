@@ -126,15 +126,24 @@ test("chunk extensions need a token name, and trailers must be field lines", () 
 
 test("a framing value with a long run of interior spaces is judged in linear time", () => {
   // 1 MiB of interior spaces, sixteen times what any head can hold (64 KiB).
-  // A linear trim takes milliseconds; a quadratic one would take hours, so
-  // the 2 s guard is orders of magnitude from either and does not flake.
   const spaces = " ".repeat(1024 * 1024);
-  const started = performance.now();
-  expect(trimOws(`1${spaces}2`)).toBe(`1${spaces}2`);
-  expect(trimOws(`${spaces}5${spaces}`)).toBe("5");
-  expect(trimOws(spaces)).toBe("");
+  // The pass criterion: the trim reads each character at most once. It reads
+  // them through String.prototype.charCodeAt, which the test counts.
+  const realCharCodeAt = String.prototype.charCodeAt;
+  let reads = 0;
+  String.prototype.charCodeAt = function (this: string, index: number) { reads++; return realCharCodeAt.call(this, index); };
+  try {
+    for (const value of [`1${spaces}2`, `${spaces}5${spaces}`, spaces, ` \t5 ${spaces}6\t `]) {
+      reads = 0;
+      trimOws(value);
+      expect(reads).toBeLessThanOrEqual(value.length + 2);
+    }
+  } finally { String.prototype.charCodeAt = realCharCodeAt; }
   expect(trimOws(` \t5 ${spaces}6\t `)).toBe(`5 ${spaces}6`);
-  // Through the tracker too.
+  expect(trimOws(`${spaces}5${spaces}`)).toBe("5");
+  // Through the tracker, with wall time as a loose guard only: a linear trim
+  // takes milliseconds here, a quadratic one hours.
+  const started = performance.now();
   expect(framed(`Content-Length: 1${spaces}2`)).toBe(false);
   expect(framed(`Transfer-Encoding: gzip${spaces}x, chunked`)).toBe(false);
   expect(framed(`Content-Length: ${spaces}5${spaces}`)).toBe(true);
@@ -181,6 +190,33 @@ test("the answer-head scanner refuses a complete block past its limit that arriv
   // A block that fits, terminator included, is found in one read.
   const found = scanner.feed(Buffer.from("HTTP/1.1 404 Not\r\n\r\n"));
   expect(typeof found === "string" ? found : found.block.length).toBe(20);
+});
+
+test("the answer-head scanner stops at its limit: a huge read whose terminator lies past it overflows", () => {
+  const limit = 64 * 1024;
+  const huge = Buffer.from(`HTTP/1.1 404 Not Found\r\nX-Filler: ${"v".repeat(1024 * 1024)}\r\n\r\nbody`, "latin1");
+  // Counts the bytes the scanner reads from the buffer.
+  let bytesRead = 0;
+  const counted = new Proxy(huge, { get(target, property) {
+    if (typeof property === "string" && /^\d+$/.test(property)) bytesRead++;
+    const value = Reflect.get(target, property, target);
+    return typeof value === "function" ? value.bind(target) : value;
+  } }) as Buffer;
+  expect(createAnswerHeadScanner(limit, () => {}).feed(counted)).toBe("overflow");
+  // It never looks past the limit for the terminator.
+  expect(bytesRead).toBeLessThanOrEqual(limit);
+  // The edges: a block ending exactly at the limit is found; one byte more
+  // overflows, even within one read.
+  const exact = `HTTP/1.1 404 ${"x".repeat(limit - 17)}\r\n\r\n`;
+  expect(exact.length).toBe(limit);
+  const found = createAnswerHeadScanner(limit, () => {}).feed(Buffer.from(`${exact}rest`, "latin1"));
+  expect(typeof found === "string" ? found : found.block.length).toBe(limit);
+  expect(createAnswerHeadScanner(limit, () => {}).feed(Buffer.from(`HTTP/1.1 404 ${"x".repeat(limit - 16)}\r\n\r\n`, "latin1"))).toBe("overflow");
+  // Across reads, the budget is what the earlier reads left.
+  const scanner = createAnswerHeadScanner(limit, () => {});
+  expect(scanner.feed(Buffer.from(exact.slice(0, 1000), "latin1"))).toBe("pending");
+  const rest = scanner.feed(Buffer.from(`${exact.slice(1000)}tail`, "latin1"));
+  expect(typeof rest === "string" ? rest : rest.block.length).toBe(limit);
 });
 
 test("the answer-head scanner finds a block across reads and refuses one past its limit", () => {

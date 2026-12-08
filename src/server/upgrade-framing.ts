@@ -14,13 +14,18 @@ export function createAnswerHeadScanner(limit: number, onLength: (length: number
     /** The bytes of an unfinished block, which are then no longer kept. */
     takeUnfinished(): Buffer { const unfinished = Buffer.concat(chunks); this.reset(); return unfinished; },
     feed(data: Buffer): { block: Buffer; rest: Buffer } | "pending" | "overflow" {
+      // The block, terminator included, must end within the budget the
+      // earlier reads left, so the search never goes past it: a terminator
+      // straddling the edge is matched from the bytes before it, which the
+      // scanner remembers, and one that would end past it is overflow.
+      const window = Math.min(data.length, limit - length);
       let end = -1;
-      for (let k = 0; k < data.length; k++) {
+      for (let k = 0; k < window; k++) {
         const byte = data[k]!;
         terminatorBytesMatched = byte === (terminatorBytesMatched % 2 === 0 ? 0x0d : 0x0a) ? terminatorBytesMatched + 1 : byte === 0x0d ? 1 : 0;
         if (terminatorBytesMatched === 4) { end = k + 1; break; }
       }
-      if (length + (end < 0 ? data.length : end) > limit) { this.reset(); return "overflow"; }
+      if (end < 0 && data.length > window) { this.reset(); return "overflow"; }
       if (end < 0) { chunks.push(data); setLength(length + data.length); return "pending"; }
       const block = Buffer.concat([...chunks, data.subarray(0, end)]);
       this.reset();
@@ -91,7 +96,7 @@ export function withoutConnectionFields(headerLines: string[]): string[] {
  * scanning inward from both ends: linear, whatever runs of spaces the value
  * holds inside. */
 export function trimOws(text: string): string {
-  const isOws = (index: number) => text[index] === " " || text[index] === "\t";
+  const isOws = (index: number) => { const code = text.charCodeAt(index); return code === 0x20 || code === 0x09; };
   let start = 0, end = text.length;
   while (start < end && isOws(start)) start++;
   while (end > start && isOws(end - 1)) end--;

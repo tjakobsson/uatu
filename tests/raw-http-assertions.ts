@@ -1,12 +1,11 @@
-// The bun:test assertions over raw HTTP connections; the connection itself,
-// and the request and answer helpers, are runner-neutral in raw-http.ts.
+// The bun:test assertions over raw HTTP connections. The connection itself,
+// and the request and answer helpers, are runner-neutral in raw-http.ts;
+// import them from there.
 
 import { expect } from "bun:test";
 import { UPGRADE_LINGER_MS } from "../src/server/media-http-boundary";
 import { recordTimers } from "./media-boundary-doubles";
 import { openRawHttpConnection, type RawHttpConnection } from "./raw-http";
-
-export * from "./raw-http";
 
 /** After a refused upgrade's answer: it says `Connection: close`, and a
  * request sent next on the connection is accepted by the connection (its

@@ -654,12 +654,13 @@ forwarded to Bun, the 101 and what followed it are written to the client with
 backpressure, and the tunnel starts only once that write has completed locally
 (its callback, which means the bytes were handed to the operating system, not
 that the client received them; in the backpressure wait's
-`writeHandoffThenTunnel`, which owns both sockets' flow control), the private
-side staying paused until then; on the tunnel, Bun's end of its side ends the
-tunnel once the relay reads it, as Bun's half-close did before the boundary:
-what Bun sent before is already queued for the client, so the public side
-starts retiring at once and the private side is destroyed, without waiting for
-writes Bun no longer reads, and client bytes not forwarded by then are not
+`writeHandoffThenTunnel`, which owns both sockets' flow control, and only if
+the relay has not retired meanwhile and neither socket is destroyed), the
+private side staying paused until then; on the tunnel, Bun's end of its side
+ends the tunnel once the relay reads it, as Bun's half-close did before the
+boundary: what Bun sent before is already queued for the client, so the public
+side starts retiring at once and the private side is destroyed, without waiting
+for writes Bun no longer reads, and client bytes not forwarded by then are not
 delivered (the relay reads that end only after what precedes it, which
 backpressure toward the client can delay, so client bytes forwarded meanwhile
 may still reach Bun after it ended its side); when Bun closes its side, the
