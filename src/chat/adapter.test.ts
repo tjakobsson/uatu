@@ -3580,9 +3580,7 @@ test("real V2 initial history includes a steer delivered before the native hands
     await adapter.prompt(session.id, "initial", "Initial work");
     const steer = await adapter.prompt(session.id, "steer", "Delivered in the handshake gap", undefined, undefined, undefined, undefined, "steer");
     attaching = true;
-    // The complete-replacement reader (as after a revert), which a native change dirties.
-    const internals = adapter as unknown as { readCoveredHistory: (id: string, options: {}, recovery: { dirty: boolean }, replacement: {}) => ReturnType<ChatAdapter["history"]> };
-    const reading = internals.readCoveredHistory(session.id, {}, { dirty: false }, {});
+    const reading = adapter.history(session.id);
     await eventRequested;
     fake.step(session.id);
     connect();
@@ -5457,9 +5455,7 @@ test("real V2 a newer native enqueue survives an older list read without reorder
     await adapter.prompt(session.id, "local-A", "A", undefined, undefined, undefined, undefined, "steer");
     await waitUntil(() => browser.queued.length === 2);
     delay = true;
-    // The complete-replacement reader (as after a revert), which a native change dirties.
-    const internals = adapter as unknown as { readCoveredHistory: (id: string, options: {}, recovery: { dirty: boolean }, replacement: {}) => ReturnType<ChatAdapter["history"]> };
-    const reading = internals.readCoveredHistory(session.id, {}, { dirty: false }, {});
+    const reading = adapter.history(session.id);
     await listArrived;
     await provider.prompt(session.id, { id: "external-C", text: "C", delivery: "steer" });
     await waitUntil(() => browser.queued.some(entry => entry.text === "C"));
