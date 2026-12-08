@@ -44,13 +44,31 @@ export type VisualViewportSizer = {
   isAttached(): boolean;
 };
 
+// Call `listener` on every change of the visible viewport. Both events
+// matter: iOS fires `resize` for keyboard show/hide (and a pinch changes its
+// size) and `scroll` when the visual viewport pans while zoomed or while the
+// keyboard animates, the pan being exactly what moves offsetTop. Returns the
+// unsubscribe; a missing visualViewport (older browsers) is a no-op.
+export function onVisualViewportChange(
+  viewport: Pick<VisualViewportLike, "addEventListener" | "removeEventListener"> | null | undefined,
+  listener: () => void,
+): () => void {
+  if (!viewport) return () => {};
+  viewport.addEventListener("resize", listener);
+  viewport.addEventListener("scroll", listener);
+  return () => {
+    viewport.removeEventListener("resize", listener);
+    viewport.removeEventListener("scroll", listener);
+  };
+}
+
 export function createVisualViewportSizer(options: {
   viewport: VisualViewportLike | null;
   // Metrics in CSS pixels while attached; null on detach (clear overrides).
   onMetrics(metrics: VisualViewportMetrics | null): void;
 }): VisualViewportSizer {
   const { viewport, onMetrics } = options;
-  let attached = false;
+  let stop: (() => void) | null = null;
 
   const emit = () => {
     if (!viewport) return;
@@ -62,22 +80,16 @@ export function createVisualViewportSizer(options: {
 
   return {
     attach() {
-      if (attached || !viewport) return;
-      attached = true;
-      // Both events matter: iOS fires `resize` for keyboard show/hide and
-      // `scroll` when the visual viewport pans while zoomed or while the
-      // keyboard animates — the pan is exactly what moves offsetTop.
-      viewport.addEventListener("resize", emit);
-      viewport.addEventListener("scroll", emit);
+      if (stop || !viewport) return;
+      stop = onVisualViewportChange(viewport, emit);
       emit();
     },
     detach() {
-      if (!attached || !viewport) return;
-      attached = false;
-      viewport.removeEventListener("resize", emit);
-      viewport.removeEventListener("scroll", emit);
+      if (!stop) return;
+      stop();
+      stop = null;
       onMetrics(null);
     },
-    isAttached: () => attached,
+    isAttached: () => stop !== null,
   };
 }

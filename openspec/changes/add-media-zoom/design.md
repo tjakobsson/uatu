@@ -950,7 +950,9 @@ unit test asserts that `src/zoom/` imports none of `shell/state`,
   pan uses the *cover* bound, so no blank area shows inside the box. The
   viewer keeps 0.2–8 and a keep-visible rule (now 96px), except that its minimum reaches down
   to the fit scale for media that only fits below 0.2 (a 3000px screenshot on
-  a phone), so fit always shows the whole media and zooming out stays there.
+  a phone), so fit always shows the whole media and zooming out stays there,
+  and to raster media's "1:1 actual pixels" scale where that is below 0.2,
+  so 1:1 is always reachable and zooming out from it stays there.
 - **Actual pixels.** "1:1" means one image pixel per device pixel, and it is
   a viewer action only. The inline toolbar is exactly +, −, fit and expand.
 - **Zoom level.** The viewer's readout is relative to fit, not to the
@@ -1008,7 +1010,7 @@ unit test asserts that `src/zoom/` imports none of `shell/state`,
   invisible until then. An edit can move an open viewer's diagram off-screen,
   so that one diagram is queued for rendering without waiting to come near
   the viewport, in the same order as any other
-  (`setMermaidRenderPriority` in `src/render/preview.ts`).
+  (`setMermaidSkipViewportDeferral` in `src/render/preview.ts`).
 - [Removing `#chat-image-viewer` touches tests in the in-flight
   `add-agent-chat-visuals` change.] → That change's requirement ("enlarge an
   image within chat and dismiss the viewer") still holds. Only selectors and

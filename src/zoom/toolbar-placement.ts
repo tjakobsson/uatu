@@ -4,6 +4,7 @@
 // placeCompactToolbar), and the scroll watch that places it again while it
 // shows. The inline controller (inline.ts) decides when; this decides where.
 
+import { onVisualViewportChange } from "../shared/visual-viewport";
 import { clamp, type ClientBox } from "./transform";
 
 const TOOLBAR_BELOW_CLASS = "has-toolbar-below";
@@ -82,6 +83,17 @@ function pageChrome(document: Document, ownSelector: string): Element[] {
     })
     : [];
   return entry.elements;
+}
+
+// Whether page chrome is drawn at all: rendered, and neither hidden nor
+// fully transparent (`checkVisibility` where the browser has it, else its
+// computed style). Chrome that is not drawn covers nothing.
+function isDrawn(element: Element): boolean {
+  const check = (element as Element & { checkVisibility?: (options: object) => boolean }).checkVisibility;
+  if (typeof check === "function") return check.call(element, { visibilityProperty: true, opacityProperty: true });
+  const style = element.ownerDocument.defaultView?.getComputedStyle?.(element);
+  if (!style) return true;
+  return style.display !== "none" && style.visibility !== "hidden" && style.visibility !== "collapse" && Number.parseFloat(style.opacity || "1") !== 0;
 }
 
 // The page chrome (a sticky or fixed element) covering the point near
@@ -240,7 +252,7 @@ export function placeCompactToolbar(host: HTMLElement, toolbar: HTMLElement | nu
   // so a header over even its edge row keeps the box from being clear.
   // The page's chrome that could cover a place: its sticky and fixed
   // elements, other than those around or inside the media.
-  const chrome = pageChrome(host.ownerDocument, ownSelector).filter(element => !element.contains(host) && !host.contains(element));
+  const chrome = pageChrome(host.ownerDocument, ownSelector).filter(element => !element.contains(host) && !host.contains(element) && isDrawn(element));
   // How much of the toolbar shows at a place (see PlacementScore): its
   // visible square pixels, less every piece of the page's chrome over the
   // box (by its own rect, as for the first uncovered row), wherever it lies,
@@ -412,15 +424,12 @@ export class ToolbarScrollWatch {
     // moves what is in view as a scroll does.
     document.addEventListener("scroll", onScroll, { capture: true, passive: true });
     // So does panning a pinch-zoomed page, which scrolls the visual viewport.
-    const visual = view?.visualViewport;
     view?.addEventListener("resize", onScroll);
-    visual?.addEventListener("resize", onScroll);
-    visual?.addEventListener("scroll", onScroll);
+    const stopVisual = onVisualViewportChange(view?.visualViewport, onScroll);
     this.stop = () => {
       document.removeEventListener("scroll", onScroll, { capture: true });
       view?.removeEventListener("resize", onScroll);
-      visual?.removeEventListener("resize", onScroll);
-      visual?.removeEventListener("scroll", onScroll);
+      stopVisual();
     };
     this.onScroll = onScroll;
   }

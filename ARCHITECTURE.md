@@ -2284,7 +2284,7 @@ follows its media to the new copy even when that copy is off-screen: it loads
 an image's real source itself (`syncPreviewViewer`, after a mount or an
 in-place revision refresh), and its diagram is queued for rendering without
 waiting to come near the viewport, in the same first-in, first-out queue as
-the rest (`setMermaidRenderPriority`). When the media is gone it stays on what it
+the rest (`setMermaidSkipViewportDeferral`). When the media is gone it stays on what it
 shows, at fit, without its "Open link". Each viewer load is owned by
 what it would show: the latest replacement request wins (one for the source
 already shown included), and losing the media abandons only a pending

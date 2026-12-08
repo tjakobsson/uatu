@@ -201,3 +201,14 @@ export function actualPixelsScale(
     naturalWidth && baseWidth && naturalWidth > 0 && baseWidth > 0 ? naturalWidth / baseWidth : 1;
   return ratio / dpr;
 }
+
+// Two transforms are the same zoom: exactly (`transformsEqual`, for whether
+// an action changed anything at all), or within floating-point error
+// (`transformsClose`, for whether a computed transform moved the media).
+export function transformsEqual(a: ZoomTransform, b: ZoomTransform): boolean {
+  return a.scale === b.scale && a.tx === b.tx && a.ty === b.ty;
+}
+
+export function transformsClose(a: ZoomTransform, b: ZoomTransform): boolean {
+  return Math.abs(a.tx - b.tx) < 1e-6 && Math.abs(a.ty - b.ty) < 1e-6 && Math.abs(a.scale - b.scale) < 1e-9;
+}

@@ -823,6 +823,23 @@ E2E fixtures go through `/__e2e/reset` extras, as in
   main; the fluid frame adds the border (e2e against main's numbers).
 - [x] 42.6 `scrollJustBelowHeader`, `ImageKind`, no `inView` wrapper.
 
+## 43. Thirty-sixth review fixes
+
+- [x] 43.1 A picture's pick is settled only when named or seen to load or
+  fail (`pickOutcome`), never by `complete` alone (Firefox); no Playwright
+  Firefox project exists here, so the case is a unit test.
+- [x] 43.2 A change of the media's own box, a resize alone included, makes
+  an open viewer decide its carry again (`onOwnBoxChange`).
+- [x] 43.3 `ownBox()` is the content box, the same box as inline's
+  small-media test (tested at 95 and 96 px with a border).
+- [x] 43.4 Page chrome covers a place only when drawn (`checkVisibility`,
+  else computed style).
+- [x] 43.5 Proposal, design and spec: the viewer's small-media reset, its
+  minimum for raster 1:1, the diagram carry's conditions.
+- [x] 43.6 `onVisualViewportChange` shared with the sizer;
+  `transformsEqual` / `transformsClose` in `transform.ts`;
+  `setMermaidSkipViewportDeferral`.
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with

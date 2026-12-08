@@ -29,6 +29,7 @@ import {
   clamp,
   fitTransform,
   pinchTransform,
+  transformsClose,
   viewerScaleLimits,
   WHEEL_ZOOM_RATE,
   ZOOM_STEP,
@@ -1188,15 +1189,11 @@ function apply(internals: ViewerInternals, next: ZoomTransform, mode: CommitMode
   const bounded = boundKeepVisible(next, internals.content.base, geometry.viewport, clearOf ?? geometry.panBands);
   // Only a move away from it ends the fit: a step that cannot change the
   // scale (zoom out at the minimum) leaves fitted media to fit a new size.
-  if (!sameTransform(bounded, internals.transform)) internals.fitted = false;
+  if (!transformsClose(bounded, internals.transform)) internals.fitted = false;
   internals.transform = bounded;
   updatePixelation(internals, geometry);
   syncLevel(internals, geometry);
   internals.rest.show(bounded, mode);
-}
-
-function sameTransform(a: ZoomTransform, b: ZoomTransform): boolean {
-  return Math.abs(a.tx - b.tx) < 1e-6 && Math.abs(a.ty - b.ty) < 1e-6 && Math.abs(a.scale - b.scale) < 1e-9;
 }
 
 // The zoom relative to fit (see announce.ts).

@@ -37,7 +37,7 @@ import { capturePointer, GestureTracker, pointerPoint, touchPoint } from "./gest
 import { COMPACT_MEDIA_PX, devicePixelScale, isMermaidIdentity, isSmallMedia, naturalSize, rasterEnlarged, zoomCarriesTo, type MediaKind } from "./media";
 import { type CommitMode, gestureZoom, keyPan, markZoomLimits, panBy, RestCommit, writeZoomState } from "./motion";
 import { placeCompactToolbar, ToolbarScrollWatch, verticalScroller } from "./toolbar-placement";
-import { boundCover, clamp, MAX_SCALE, ZOOM_STEP, zoomAt, type ClientBox, type Size, type ZoomTransform } from "./transform";
+import { boundCover, clamp, MAX_SCALE, transformsEqual, ZOOM_STEP, zoomAt, type ClientBox, type Size, type ZoomTransform } from "./transform";
 
 export const FRAME_CLASS = "media-zoom-frame";
 export const CLIP_CLASS = "media-zoom-clip";
@@ -120,6 +120,10 @@ export type InlineZoomOptions = {
   // its intrinsic size matters. A stand-in's size says nothing about the
   // media's shape: none is recorded or compared then. Omitted, always real.
   showsRealSource?: () => boolean;
+  // Told each time the media's own box (InlineZoom.ownBox) becomes known or
+  // changes, a resize alone included, so a surface can let an open viewer
+  // decide again whether its zoom carries.
+  onOwnBoxChange?: () => void;
 };
 
 // A zoom away from fit, with the fit box it was taken against and the media's
@@ -141,10 +145,11 @@ export type InlineZoom = {
   // The zoom to carry to a re-rendered copy of this media; null at fit.
   snapshot(): InlineZoomState | null;
   // The media's own box, the one measure a surface gives the viewer to
-  // decide whether its zoom carries to a newer copy: margin-free (the
-  // media's own laid-out box, never the frame around margins), as laid out
-  // now at fit (zoomed, the box held since zooming began, which the media
-  // is laid out at), and only from a real source that has rendered (null
+  // decide whether its zoom carries to a newer copy: its content box, the
+  // drawable box (no margins, no border or padding), which is also what
+  // decides whether it is small media inline; as laid out now at fit
+  // (zoomed, the box held since zooming began, which the media is laid out
+  // at), and only from a real source that has rendered (null
   // while a stand-in shows, or before an image has loaded, whose box is no
   // shape; or before the media has a box). A surface asks again once its
   // media loads.
@@ -640,9 +645,20 @@ class InlineController implements InlineZoom {
   ownBox(): Size | null {
     if (!this.showsRealSource()) return null;
     if (this.stage.tagName === "IMG" && !naturalSize(this.stage as HTMLImageElement)) return null;
-    if (this.zoomed && this.box) return { ...this.box };
-    const { width, height } = this.mediaBox();
+    const { width, height } = this.zoomed && this.box
+      ? { width: this.box.width - this.edges.width, height: this.box.height - this.edges.height }
+      : contentBox(this.stage);
     return width > 0 && height > 0 ? { width, height } : null;
+  }
+
+  // Tell the surface when the media's own box became known or changed.
+  private lastOwnBox: Size | null = null;
+  private noteOwnBox(): void {
+    const now = this.ownBox();
+    const last = this.lastOwnBox;
+    if (now === last || (now && last && Math.abs(now.width - last.width) < 0.5 && Math.abs(now.height - last.height) < 0.5)) return;
+    this.lastOwnBox = now;
+    this.options.onOwnBoxChange?.();
   }
 
   snapshot(): InlineZoomState | null {
@@ -766,6 +782,7 @@ class InlineController implements InlineZoom {
     this.placeToolbar();
     if (this.toolbarShows()) this.watchScroll();
     this.syncTouchAction();
+    this.noteOwnBox();
   }
 
   // Place a compact toolbar where the reader can see all of it (see
@@ -949,7 +966,7 @@ class InlineController implements InlineZoom {
   private byReader(action: () => void): void {
     const before = this.current;
     action();
-    if (!sameZoom(before, this.current)) this.chosenByReader = true;
+    if (!transformsEqual(before, this.current)) this.chosenByReader = true;
   }
 
   // Run a control's action and say the level it left, if it changed.
@@ -1028,6 +1045,7 @@ class InlineController implements InlineZoom {
     this.intrinsic = this.intrinsicSize();
     this.boxMeasuredFromRealSource = this.showsRealSource();
     this.edges = boxEdges(this.stage);
+    this.noteOwnBox();
     // The frame moves onto the media's box, and its margins take up the
     // difference, so its margin box, and the layout around it, stay the ones
     // it had at fit: the media's margins inside it become the frame's, and a
@@ -1288,8 +1306,4 @@ export function createZoomCarry(): ZoomCarry {
       return zoom.restore(state);
     },
   };
-}
-
-function sameZoom(a: ZoomTransform, b: ZoomTransform): boolean {
-  return a.scale === b.scale && a.tx === b.tx && a.ty === b.ty;
 }

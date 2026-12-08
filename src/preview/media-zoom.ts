@@ -25,7 +25,7 @@
 // different session closes the viewer and forgets all zoom. A theme change
 // re-renders diagrams in place and keeps their zoom. Nothing here is persisted.
 
-import { type DiagramOutcome, onMermaidDiagramRendered, setMermaidRenderPriority } from "../render/preview";
+import { type DiagramOutcome, onMermaidDiagramRendered, setMermaidSkipViewportDeferral } from "../render/preview";
 import { withoutRevision } from "../shared/revision-url";
 import { whileInert } from "../shared/while-inert";
 import type { ViewLayout, ViewMode } from "../shared/types";
@@ -75,10 +75,12 @@ const diagramZoom = new WeakMap<HTMLElement, InlineZoom>();
 //   overwrite what is saved for it; what the reader chose on it (a zoom, a
 //   pan, Fit: `readerChoseZoom`) is theirs, loaded or not, and is what is
 //   carried (see previewMedia);
+// - `pickOutcome`, what the image's current pick came to as far as the page
+//   has seen: a load or an error (see awaitPick), unset before either;
 // - `checkLoaded`, its check for a load it has already finished;
 // - `detach`, which undoes what attachImage did (its listeners, its float)
 //   for an image unframed again, the record going with it.
-type FramedImageRecord = { identity?: string; hasLoadedRealSource: boolean; checkLoaded?: () => void; detach?: () => void };
+type FramedImageRecord = { identity?: string; hasLoadedRealSource: boolean; pickOutcome?: "load" | "error"; checkLoaded?: () => void; detach?: () => void };
 const framedImageRecords = new WeakMap<HTMLImageElement, FramedImageRecord>();
 
 function recordOf(image: HTMLImageElement): FramedImageRecord {
@@ -388,7 +390,7 @@ export function initPreviewMediaZoom(): void {
   // The install asks for every diagram: the viewer's is looked up once per
   // mount and identity, and each is compared with it.
   let priority: { mount: number; identity: string; node: Element | null } | null = null;
-  setMermaidRenderPriority(node => {
+  setMermaidSkipViewportDeferral(node => {
     const identity = viewer?.identity;
     const index = identity ? mermaidIndexOf(identity) : null;
     if (!identity || index === null || !viewer?.session.isOpen()) return false;
@@ -624,6 +626,11 @@ function attachImage({ image, activator, verticalAlign, float }: ImageCandidate)
     // The loader's off-screen placeholder is no real source: its size is not
     // the image's (svg-images.ts, one signal for both).
     showsRealSource: () => !showsPreviewPlaceholder(image),
+    // Its own box changed (a resize, a load): an open viewer on it decides
+    // again whether its zoom carries (see mediaOwnBox).
+    onOwnBoxChange: () => {
+      if (viewer?.identity === identity()) syncPreviewViewer();
+    },
     // The image file preview caps the image at a share of the view's height.
     fitFollowsViewHeight: frame.closest(".image-preview") !== null,
   });
@@ -635,6 +642,7 @@ function attachImage({ image, activator, verticalAlign, float }: ImageCandidate)
   // `syncPreviewViewer`, which waits for a load only for a responsive image.)
   const loaded = () => {
     if (!image.isConnected || image.naturalWidth === 0) return;
+    record.pickOutcome = "load";
     // The browser picked the fallback, and that holds the placeholder. A
     // <source> it picked is real even while the fallback holds one.
     // A load in a body no longer presented (an earlier revision's, another
@@ -662,6 +670,7 @@ function attachImage({ image, activator, verticalAlign, float }: ImageCandidate)
   // syncPreviewViewer); a source that fails instead ends that wait: the
   // viewer keeps what it shows, at fit, as for any replacement that fails.
   image.addEventListener("error", () => {
+    record.pickOutcome = "error";
     if (pictureOf(image) && presents(image) && viewer?.identity === identity()) viewer.session.cancelReplacementAndFit();
   }, { signal: listening.signal });
   const ifLoaded = () => {
@@ -717,9 +726,12 @@ function openOnceSourcePicked(image: HTMLImageElement, frame: HTMLElement, open:
 // once, as soon as `currentSrc` names the pick, which no event announces (on
 // a slow connection long before the load), so it is looked for each
 // animation frame while the wait lasts; or on the load or error that ends
-// the wait in any case. An image already complete (loaded, or failed before
-// the wait began) has nothing left to wait for: `picked` runs at once, and
-// never polls past it. Aborting `signal` ends the wait. Both waits for a
+// the wait in any case. A pick already settled before the wait began (a
+// source named, or a load or an error the page has seen for it, recorded as
+// `pickOutcome`) has nothing left to wait for: `picked` runs at once, and
+// never polls past it. `complete` alone says nothing: an <img> with no
+// source of its own reads complete in Firefox while its <picture> is still
+// picking. Aborting `signal` ends the wait. Both waits for a
 // pick use it: an open activated before the pick (openOnceSourcePicked) and
 // an open viewer's replacement waiting for the new copy (syncPreviewViewer).
 function awaitPick(image: HTMLImageElement, signal: AbortSignal, picked: () => void): void {
@@ -729,7 +741,7 @@ function awaitPick(image: HTMLImageElement, signal: AbortSignal, picked: () => v
     done = true;
     picked();
   };
-  if (image.complete) {
+  if (image.currentSrc || framedImageRecords.get(image)?.pickOutcome) {
     once();
     return;
   }
@@ -809,6 +821,10 @@ function attachDiagram(node: HTMLElement, outcome: DiagramOutcome): void {
     kind: "mermaid",
     open: (opener, viaKeyboard) => openPreviewViewer(diagramDescriptor(svg, frame), diagramIdentity(node, root), opener, viaKeyboard),
     active: () => presents(frame),
+    // As for an image (see attachImage).
+    onOwnBoxChange: () => {
+      if (viewer?.identity === diagramIdentity(node, root)) viewer.session.replace(diagramDescriptor(svg, frame), { returnFocusTo: activatorOf(frame) });
+    },
   });
   // The same node rendered again (a theme change) keeps the zoom its last
   // frame had, and lets that frame go; a new node takes what the re-render

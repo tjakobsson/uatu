@@ -10,7 +10,7 @@ import {
   reobserveMermaidDiagrams,
   replaceMermaidCodeBlocks,
   rerenderMermaidDiagrams,
-  setMermaidRenderPriority,
+  setMermaidSkipViewportDeferral,
 } from "./preview";
 
 // renderMermaidDiagrams resolves when lazy rendering is INSTALLED, not when
@@ -517,7 +517,7 @@ describe("lazy mermaid render queue", () => {
 
 describe("prioritized mermaid diagrams", () => {
   afterEach(() => {
-    setMermaidRenderPriority(null);
+    setMermaidSkipViewportDeferral(null);
     delete (globalThis as { mermaid?: unknown }).mermaid;
     delete (globalThis as { IntersectionObserver?: unknown }).IntersectionObserver;
   });
@@ -542,7 +542,7 @@ describe("prioritized mermaid diagrams", () => {
     const container = doc.createElement("div");
     container.innerHTML = '<div class="mermaid">graph A</div><div class="mermaid">graph SHOWN</div>';
     const nodes = Array.from(container.querySelectorAll<HTMLElement>(".mermaid"));
-    setMermaidRenderPriority(node => node === nodes[1]);
+    setMermaidSkipViewportDeferral(node => node === nodes[1]);
 
     await renderMermaidDiagrams(container as unknown as ParentNode);
     await __drainMermaidQueueForTests();

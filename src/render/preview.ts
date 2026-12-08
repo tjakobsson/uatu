@@ -103,10 +103,10 @@ function notifyRendered(node: HTMLElement, outcome: DiagramOutcome = diagramOutc
 // Picks diagrams that render as soon as they are installed instead of waiting
 // to approach the viewport: the one an open fullscreen viewer shows, whose
 // re-render the viewer needs even when an edit moved it off-screen.
-let renderPriority: ((node: HTMLElement) => boolean) | null = null;
+let skipsViewportDeferral: ((node: HTMLElement) => boolean) | null = null;
 
-export function setMermaidRenderPriority(priority: ((node: HTMLElement) => boolean) | null): void {
-  renderPriority = priority;
+export function setMermaidSkipViewportDeferral(skips: ((node: HTMLElement) => boolean) | null): void {
+  skipsViewportDeferral = skips;
 }
 
 // Install lazy rendering for every `.mermaid` node in the container.
@@ -199,7 +199,7 @@ function installObserver(
   for (const node of nodes) {
     // A prioritized diagram is queued now instead of observed, so an
     // intersection can never queue it a second time.
-    if (renderPriority?.(node)) enqueueDiagram({ node, generation, themeInputs });
+    if (skipsViewportDeferral?.(node)) enqueueDiagram({ node, generation, themeInputs });
     else observer.observe(node);
   }
   return true;

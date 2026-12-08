@@ -362,6 +362,40 @@ describe("inline controller", () => {
     expect(frame.classList.contains("is-zoomed")).toBe(false);
   });
 
+  // One rule for whether media is small: its content box, the drawable box,
+  // both for inline eligibility and for the box the viewer is told (ownBox).
+  for (const [content, small] of [[95, true], [96, false]] as const) {
+    test(`with a 1px border, ${content}×${content} content is ${small ? "" : "not "}small media, inline and in the box the viewer is told`, () => {
+      const { window, document, resize } = dom('<p><img id="i" alt="Shot" src="a.png"></p>');
+      const image = document.getElementById("i") as HTMLImageElement;
+      for (const [key, value] of Object.entries({ naturalWidth: 400, naturalHeight: 400, complete: true, clientWidth: content, getClientRects: () => [{}] })) Object.defineProperty(image, key, { configurable: true, value });
+      window.getComputedStyle = (element: Element) => ({
+        getPropertyValue: (name: string) => (element === image && /^border-(left|right|top|bottom)-width$/.test(name) ? "1px" : ""),
+      });
+      const frame = createInlineFrame(image, image);
+      layOut(frame, { width: content + 2, height: content + 2 });
+      const zoom = attachInlineZoom(frame, { kind: "raster", open: () => {} });
+      resize(frame);
+      expect(frame.classList.contains("is-small")).toBe(small);
+      expect(zoom.ownBox()).toEqual({ width: content, height: content });
+    });
+  }
+
+  test("a resize that changes the media's own box tells the surface, once per change", () => {
+    let told = 0;
+    const { frame, resize } = setup(undefined, { onOwnBoxChange: () => { told += 1; } });
+    for (const [key, value] of Object.entries({ naturalWidth: 400, naturalHeight: 300, complete: true })) Object.defineProperty(frame.querySelector("img")!, key, { configurable: true, value });
+    resize(frame);
+    const first = told;
+    // The same box again: nothing to tell.
+    resize(frame);
+    expect(told).toBe(first);
+    // A narrower window lays the media out smaller.
+    layOut(frame, { width: 80, height: 60 });
+    resize(frame);
+    expect(told).toBe(first + 1);
+  });
+
   test("small media is marked once measured, before any interaction, and keeps the browser's touch handling", () => {
     const { frame, resize } = setup({ width: 80, height: 20 });
     expect(frame.classList.contains("is-small")).toBe(true);
@@ -1219,6 +1253,29 @@ describe("inline controls for narrow media", () => {
     expect(frame.classList.contains("has-toolbar-beside")).toBe(true);
     expect(frame.style.getPropertyValue("--media-zoom-toolbar-top")).toBe("600px");
   });
+
+  for (const hidden of [{ visibility: "hidden" }, { opacity: "0" }]) {
+    test(`page chrome that is not visible (${Object.entries(hidden)[0]!.join(": ")}) covers nothing`, () => {
+      // A fixed panel over the place above the media, not shown.
+      const { window, document } = dom('<aside id="panel"></aside><p><img id="i" alt="Narrow" src="a.png"></p>');
+      window.innerWidth = 400;
+      window.innerHeight = 600;
+      const panel = document.getElementById("panel")!;
+      placeAt(panel, 100, 90, 300, 70);
+      (document as any).elementFromPoint = (x: number, y: number) => (x < 0 || y < 0 || x > 400 || y > 600 ? null : document.body);
+      const style = (element: Element) => (element === panel ? { position: "fixed", visibility: "visible", opacity: "1", ...hidden } : { position: "static", visibility: "visible", opacity: "1" });
+      window.getComputedStyle = (element: Element) => ({ ...style(element), getPropertyValue: (name: string) => (style(element) as Record<string, string>)[name] ?? "" });
+      const image = document.getElementById("i") as HTMLImageElement;
+      const frame = createInlineFrame(image, image);
+      placeAt(frame, 150, 150, 100, 100);
+      placeAt(image, 150, 150, 100, 100);
+      wrappingToolbar(frame, 150, 102);
+      attachInlineZoom(frame, { kind: "raster", open: () => {} });
+      frame.dispatchEvent(event(window, "focusin"));
+      expect(frame.classList.contains("has-toolbar-below")).toBe(false);
+      expect(frame.classList.contains("has-toolbar-beside")).toBe(false);
+    });
+  }
 
   test("page chrome between the hit-test samples still rules a place out: covers come from the page, not only from the samples", () => {
     // A fixed 10×10 button at 170–180 × 120–130, inside the place above the

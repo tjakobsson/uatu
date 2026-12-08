@@ -175,7 +175,7 @@ Zoomable media narrower than 200 CSS pixels SHALL show its inline toolbar outsid
 
 #### Scenario: Where no place fits the toolbar whole, it goes where most of it shows
 - **WHEN** narrow media's toolbar fits whole in none of its places (above, below, beside on either side, over the top of the part in view), such as under a sticky header in a view shorter than the toolbar
-- **THEN** it goes to the place showing the most of it in square pixels: its box within the visible area, less the union of all page chrome over it (a sticky or fixed element, wherever it lies, even between the points the page is sampled at)
+- **THEN** it goes to the place showing the most of it in square pixels: its box within the visible area, less the union of all page chrome over it that is drawn (a sticky or fixed element, wherever it lies, even between the points the page is sampled at; one hidden or fully transparent covers nothing)
 - **AND** a tie goes to the place showing the larger share of the toolbar, then to the one whose rows squeeze its controls less
 
 #### Scenario: Beside tall media, a toolbar wraps to fit one side
@@ -668,6 +668,7 @@ For raster media, the viewer SHALL offer a "1:1 actual pixels" action that shows
 - **THEN** the viewer opens once the browser has picked it, showing that source, never the fallback or another candidate guessed in its place
 - **AND** it opens as soon as the browser names what it picked (`currentSrc`), before that source has loaded
 - **AND** where the source it picked fails to load, the viewer opens on that source, failed as it is, if the browser names it, and does not open if the browser names none, also where that failure came before the activation: nothing then waits for a pick, so none named later (a resize) opens it
+- **AND** a pick counts as made only when the browser names it or the page has seen it load or fail, never because the image reports itself complete (Firefox does so for an `<img>` with no source of its own while its `<picture>` is still picking)
 - **AND** if anything happens to the viewer before then (another image opens it, or it is opened and closed), or the picture is no longer presented, that activation does nothing: only the latest one ever acts
 - **AND** if the Preview stops being the surface in front before then (another tab on touch, the terminal shown fullscreen or the notification chat on desktop, another modal dialog open over the page, the Preview made inert, or the page hidden), the activation is cancelled, and inline zoom is left as it is
 - **AND** the activation belongs to the frame it came from: when that frame goes (the picture's only source stops matching), it goes too, and the picture framed again later opens nothing until it is activated again
@@ -753,7 +754,7 @@ When the shown file changes on disk and the preview re-renders, inline zoom and 
 - **THEN** the new image is shown at 3× with the same pan
 
 #### Scenario: An open viewer swaps in new content
-- **WHEN** the viewer is open and zoomed on a document's second Mermaid diagram, and the document is edited without changing its number of diagrams
+- **WHEN** the viewer is open and zoomed on a document's second Mermaid diagram, and the document is edited without changing its number of diagrams, the diagram still renders (not broken), did not become small, and keeps its shape
 - **THEN** the viewer stays open at the same scale and pan
 - **AND** it shows the re-rendered second diagram
 
@@ -777,8 +778,8 @@ When the shown file changes on disk and the preview re-renders, inline zoom and 
 
 #### Scenario: The viewer judges a copy by the media's own box
 - **WHEN** the viewer is zoomed on media and an edit brings a new copy of it, or the shown file is rewritten in place
-- **THEN** whether its zoom carries is decided from the media's own box on the page, measured one way in every state: without the margins around it (an image's `hspace`), as laid out now, whether the inline copy is zoomed or at fit, and only once its real source has rendered (a box laid out around the off-screen placeholder, or before an image has loaded, is no shape)
-- **AND** it is decided again whenever the copy's real box becomes known or changes, whatever the media's kind, so a standalone image rewritten at a small size puts the viewer at fit
+- **THEN** whether its zoom carries is decided from the media's own box on the page, measured one way in every state: its content box (without margins such as an image's `hspace`, border or padding, the same box that decides whether it is small media inline), as laid out now, whether the inline copy is zoomed or at fit, and only once its real source has rendered (a box laid out around the off-screen placeholder, or before an image has loaded, is no shape)
+- **AND** it is decided again whenever the copy's real box becomes known or changes, whatever the media's kind, a resize alone included, so a standalone image rewritten at a small size, or a window narrowed until the media is small, puts the viewer at fit
 
 #### Scenario: Removing one copy of an image keeps the other's zoom
 - **WHEN** a document shows an image unlinked and then linked, the linked copy is zoomed inline and open in the viewer, and an edit removes the unlinked copy

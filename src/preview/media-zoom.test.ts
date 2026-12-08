@@ -848,6 +848,23 @@ describe("an open viewer across a re-render", () => {
     expect(document.querySelectorAll(".media-viewer").length).toBe(1);
   });
 
+  test("a picture whose <img> reports complete while its pick is still pending (Firefox) still opens once the pick is named", () => {
+    mount(newSession(), '<p><picture><source srcset="./wide.png" media="(min-width: 1px)"><img alt="pending" width="400" height="300"></picture></p>');
+    layOutAll();
+    const image = frameOf("pending").querySelector("img")!;
+    // No source of its own: Firefox calls it complete before the picture has
+    // picked; nothing has loaded or failed, and no source is named yet.
+    for (const [name, value] of Object.entries({ complete: true, naturalWidth: 0, currentSrc: "" })) Object.defineProperty(image, name, { configurable: true, value });
+    pressEnter("pending");
+    nextFrame();
+    expect(viewerOpen()).toBe(false);
+    // The pick is named: the viewer opens on it.
+    Object.defineProperty(image, "currentSrc", { configurable: true, value: `${BASE}wide.png` });
+    nextFrame();
+    expect(viewerOpen()).toBe(true);
+    expect(document.querySelector(".media-viewer-stage img")!.getAttribute("src")).toBe(`${BASE}wide.png`);
+  });
+
   test("a picture whose pick already failed, naming nothing, opens nothing when activated, then or later", () => {
     mount(newSession(), '<p><picture><source srcset="./wide.png" media="(min-width: 1px)"><img src="./a.png" alt="failed" width="400" height="300"></picture></p>');
     layOutAll();
@@ -1084,6 +1101,32 @@ describe("an open viewer across a re-render", () => {
       copy.dispatchEvent(new window.Event("load"));
       expect(viewerState()).toBe(zoomed);
     });
+  });
+
+  test("a resize alone that makes the shown media small puts an open viewer at fit", () => {
+    // The controllers' size watches, which the test fires as a browser would.
+    const notify: (() => void)[] = [];
+    (window as any).ResizeObserver = class {
+      constructor(callback: () => void) { notify.push(callback); }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    };
+    let size: [number, number] = [400, 300];
+    try {
+      withLayout(element => (element.classList.contains("media-zoom-stage") || element.classList.contains("media-zoom-frame") ? size : [0, 0]), () => {
+        mount(newSession(), '<p><img src="./a.png" alt="photo"></p>');
+        load("photo");
+        const zoomed = zoomInViewer("photo");
+        // A narrower window lays the photo out at 64×48: no load, no edit.
+        size = [64, 48];
+        for (const callback of notify) callback();
+        expect(viewerOpen()).toBe(true);
+        expect(viewerState()).not.toBe(zoomed);
+      });
+    } finally {
+      (window as any).ResizeObserver = undefined;
+    }
   });
 
   test("a standalone image rewritten smaller, now small, puts an open viewer at fit once the new copy shows its box", () => {
