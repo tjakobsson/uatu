@@ -262,6 +262,19 @@ describe("GestureTracker", () => {
     }
   });
 
+  test("a tap on a target that never pairs (the viewer's caption) pairs with nothing, either way round", () => {
+    for (const order of [["caption", "media"], ["media", "caption"], ["caption", "caption"]] as const) {
+      let next = 0;
+      const intents: GestureIntent[] = [];
+      const tracker = new GestureTracker(intent => intents.push(intent), { tapTarget: () => order[next++]! });
+      tracker.down(touch(1, 100, 100, 0));
+      tracker.up(touch(1, 100, 100, 20));
+      tracker.down(touch(1, 100, 100, 100));
+      tracker.up(touch(1, 100, 100, 120));
+      expect(intents.map(intent => intent.type).filter(type => type === "tap" || type === "double-tap")).toEqual(["tap", "tap"]);
+    }
+  });
+
   test("the mouse pairs clicks in the same window as touch, and a slow click is still a click", () => {
     const quick = recorder();
     // A click held 900ms is a click; a second within the window makes a pair.

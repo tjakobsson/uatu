@@ -420,6 +420,23 @@ E2E fixtures go through `/__e2e/reset` extras, as in
   name the exceptions; `withoutRevision` used directly (tests moved to
   `src/shared/revision-url.test.ts`); shared image sizing in the viewer.
 
+## 17. Tenth review fixes
+
+- [x] 17.1 The caption is its own tap target in the gesture tracker: it
+  never dismisses, never fits, and pairs with no other tap, either way round
+  (unit and real-input e2e).
+- [x] 17.2 The render module reports every diagram outcome; an error drawing
+  or no drawing drops the carried inline zoom and orphans a viewer on it.
+- [x] 17.3 Every viewer content or transform reset ends the active gesture
+  through `endGesture` (open, close, swap, orphan, viewport resize).
+- [x] 17.4 A compact toolbar is placed again on a visual-viewport scroll;
+  inline pixelation is re-decided on a visual-viewport resize.
+- [x] 17.5 Real-pointer e2e for drag-away-and-back on close and "Open link";
+  stay-open e2e checks advance the clock past the dismissal window.
+- [x] 17.6 One movement rule (`movedPastSlop`), one raster MIME list
+  (`isRasterMimeType`), `stageImage` takes only the alt; CLAUDE.md map
+  describes the frame, clip, activator and toolbar nesting.
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with

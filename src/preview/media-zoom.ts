@@ -472,11 +472,13 @@ function attachDiagram(node: HTMLElement): void {
   const root = previewRoot();
   if (!root || !presents(node)) return;
   const identity = mermaidIdentity(node, root);
-  // A syntax error drawn as a diagram is a message, not media to inspect: no
-  // zoom. For an open viewer it is the diagram gone, as if removed: the viewer
-  // keeps the last valid drawing, at fit (orphan).
+  // A render with no valid diagram, a syntax error drawn as one or nothing
+  // drawn at all, is the diagram gone, as if removed: no zoom, its carried
+  // zoom forgotten (a later fix starts at fit), and an open viewer on it keeps
+  // the last valid drawing, at fit (orphan).
   const drawn = node.querySelector<SVGElement>("svg");
-  if (drawn && isErrorDiagramSvg(drawn)) {
+  if (!drawn || isErrorDiagramSvg(drawn)) {
+    carry.forget(identity);
     if (viewer?.identity === identity) {
       viewer.identity = null;
       viewer.session.orphan();

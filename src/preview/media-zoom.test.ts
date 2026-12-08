@@ -564,6 +564,59 @@ describe("selecting another file", () => {
     expect(preview.querySelector(".mermaid button")).toBeNull();
   });
 
+  // A Mermaid stand-in: a valid diagram, its error drawing for BROKEN, and
+  // for NOSVG a failure that draws nothing (malformed front matter).
+  function drawOutcomes() {
+    (globalThis as any).mermaid = {
+      initialize() {},
+      async run({ nodes }: { nodes: HTMLElement[] }) {
+        for (const node of nodes) {
+          const source = node.textContent ?? "";
+          if (source.includes("NOSVG")) throw new Error("bad front matter");
+          node.innerHTML = source.includes("BROKEN")
+            ? '<svg aria-roledescription="error" viewBox="0 0 400 200"><text class="error-text">Syntax error</text></svg>'
+            : '<svg viewBox="0 0 400 200"><text>Valid diagram</text></svg>';
+        }
+      },
+    };
+    __resetMermaidStateForTests();
+  }
+
+  test("an inline zoom does not come back through an edit that broke the diagram and one that fixed it", async () => {
+    for (const broken of ["graph TD; BROKEN-->", "NOSVG graph TD;"]) {
+      drawOutcomes();
+      const key = newSession();
+      mount(key, '<div class="mermaid">graph TD; A-->B;</div>');
+      await renderDiagrams(1);
+      preview.querySelector<HTMLElement>('.mermaid [data-zoom-action="zoom-in"]')!.click();
+      expect(scaleOf(preview.querySelector(".mermaid > .media-zoom-frame")!)).toBeCloseTo(1.25, 9);
+      mount(key, `<div class="mermaid">${broken}</div>`);
+      await renderDiagrams(1);
+      mount(key, '<div class="mermaid">graph TD; A-->B;</div>');
+      await renderDiagrams(1);
+      expect(scaleOf(preview.querySelector(".mermaid > .media-zoom-frame")!)).toBe(1);
+      releasePreviewZoom();
+    }
+  });
+
+  test("a Mermaid failure that draws nothing leaves an open viewer on the last valid diagram, at fit", async () => {
+    drawOutcomes();
+    const key = newSession();
+    mount(key, '<div class="mermaid">graph TD; A-->B;</div>');
+    await renderDiagrams(1);
+    activate(preview.querySelector<HTMLElement>(".mermaid-trigger")!);
+    nextFrame();
+    const stage = document.querySelector(".media-viewer-stage")!;
+    const fitted = stage.getAttribute("data-zoom-state");
+    document.querySelector<HTMLButtonElement>('.media-viewer-toolbar [aria-label="Zoom in"]')!.click();
+    expect(stage.getAttribute("data-zoom-state")).not.toBe(fitted);
+    mount(key, '<div class="mermaid">NOSVG graph TD;</div>');
+    await renderDiagrams(1);
+    expect(viewerOpen()).toBe(true);
+    expect(stage.textContent).toContain("Valid diagram");
+    expect(stage.getAttribute("data-zoom-state")).toBe(fitted);
+  });
+
   test("an edit that breaks the diagram an open viewer shows leaves the viewer open on the last valid one, at fit", async () => {
     (globalThis as any).mermaid = {
       initialize() {},

@@ -334,9 +334,12 @@ test.describe("media viewer dismissal", () => {
   test("a mouse drag that starts on the backdrop does not close the viewer", async ({ page }) => {
     await openDiagramViewer(page);
     const point = await backdropPoint(page);
+    await page.clock.install();
     await mouseDrag(page, point, 120, 80);
-    // The drag panned the diagram, and the viewer is still open.
+    // The drag panned the diagram, and past the dismissal window the viewer
+    // is still open.
     expect(await readStageTransform(page)).not.toBeNull();
+    await page.clock.runFor(DOUBLE_TAP_MAX_GAP_MS * 2);
     await expect(viewerDialog(page)).toHaveAttribute("open", "");
   });
 
@@ -350,8 +353,10 @@ test.describe("media viewer dismissal", () => {
       await page.mouse.move(point.x + step, point.y);
       await afterAnimationFrames(page);
     }
+    // From the release, time is the test's: past the dismissal window it is open.
+    await page.clock.install();
     await page.mouse.up();
-    await afterAnimationFrames(page);
+    await page.clock.runFor(DOUBLE_TAP_MAX_GAP_MS * 2);
     await expect(viewerDialog(page)).toHaveAttribute("open", "");
   });
 
@@ -373,8 +378,9 @@ test.describe("media viewer dismissal", () => {
   test("a click on the media does not close the viewer", async ({ page }) => {
     await openDiagramViewer(page);
     const centre = await centreOf(page.locator(".media-viewer-stage"));
+    await page.clock.install();
     await page.mouse.click(centre.x, centre.y);
-    await afterAnimationFrames(page);
+    await page.clock.runFor(DOUBLE_TAP_MAX_GAP_MS * 2);
     await expect(viewerDialog(page)).toHaveAttribute("open", "");
   });
 
@@ -390,6 +396,35 @@ test.describe("media viewer dismissal", () => {
     await expectViewerClosed(page);
     await expect(page.locator("#preview .mermaid-trigger")).toBeFocused();
   });
+});
+
+test.describe("viewer buttons under a real pointer", () => {
+  test.beforeEach(async ({ page, request }) => {
+    await seed(page, request);
+  });
+
+  for (const control of ["close", "Open link"] as const) {
+    test(`a real press on ${control} dragged away and back does nothing; a settled click acts`, async ({ page }) => {
+      await openTreeFile(page, "media.md");
+      const linked = page.locator('#preview .media-zoom-frame:has(> .media-zoom-clip > a > img[alt="linked photo"])');
+      await expectLaidOut(linked);
+      await linked.click();
+      await expectViewerOpen(page);
+      const button = control === "close" ? page.locator(".media-viewer-close") : page.locator(".media-viewer-toolbar").getByRole("button", { name: "Open link" });
+      const centre = await centreOf(button);
+      await page.mouse.move(centre.x, centre.y);
+      await page.mouse.down();
+      await page.mouse.move(centre.x + 60, centre.y - 40, { steps: 4 });
+      await page.mouse.move(centre.x, centre.y, { steps: 4 });
+      await page.mouse.up();
+      await afterAnimationFrames(page);
+      await expect(viewerDialog(page)).toHaveAttribute("open", "");
+      await expect(page.locator("#preview-path")).toHaveText("media.md");
+      await page.mouse.click(centre.x, centre.y);
+      await expectViewerClosed(page);
+      await expect(page.locator("#preview-path")).toHaveText(control === "close" ? "media.md" : "target.md");
+    });
+  }
 });
 
 test.describe("media viewer dismissal on touch", () => {
@@ -452,16 +487,19 @@ test.describe("media viewer dismissal on touch", () => {
 
   test("a tap on the media does not close the viewer", async ({ page }) => {
     const centre = await centreOf(page.locator(".media-viewer-stage"));
+    await page.clock.install();
     await page.touchscreen.tap(centre.x, centre.y);
-    await afterAnimationFrames(page);
+    await page.clock.runFor(DOUBLE_TAP_MAX_GAP_MS * 2);
     await expect(viewerDialog(page)).toHaveAttribute("open", "");
   });
 
   test("a one-finger drag that starts on the backdrop does not close the viewer", async ({ page }) => {
     const point = await backdropPoint(page);
     const cdp = await page.context().newCDPSession(page);
+    await page.clock.install();
     await touchDrag(cdp, point, 60, 150);
     expect(await readStageTransform(page)).not.toBeNull();
+    await page.clock.runFor(DOUBLE_TAP_MAX_GAP_MS * 2);
     await expect(viewerDialog(page)).toHaveAttribute("open", "");
   });
 });

@@ -843,6 +843,50 @@ describe("a viewer session across re-renders", () => {
       settle();
       expect(dialogOpen()).toBe(true);
       expect(state()).toEqual(zoomed);
+      // Nor does a tap on the caption pair with a tap on the media just below
+      // it (the zoomed media starts at y 60), either way round.
+      tapAt(3, [400, 38], [400, 38], 1000);
+      tapAt(4, [400, 66], [400, 66], 1100);
+      settle();
+      expect(state()).toEqual(zoomed);
+      tapAt(5, [400, 66], [400, 66], 2000);
+      tapAt(6, [400, 38], [400, 38], 2100);
+      settle();
+      expect(dialogOpen()).toBe(true);
+      expect(state()).toEqual(zoomed);
+    });
+
+    test("orphaned or resized mid-pinch, the viewer ends the pinch, so the next move does not reapply the old baseline", () => {
+      const resized: (() => void)[] = [];
+      (h.window as any).ResizeObserver = class {
+        constructor(callback: () => void) { resized.push(callback); }
+        observe() {}
+        disconnect() {}
+      };
+      for (const change of ["orphan", "resize"] as const) {
+        const session = h.viewer.openMediaViewer({ kind: "mermaid", svg: diagram("0 0 400 200", change) }, {});
+        sizeViewport();
+        press("Fit to screen");
+        // Two fingers pinching outward on the media.
+        pointer("pointerdown", 1, 350, 300, 0);
+        pointer("pointerdown", 2, 450, 300, 0);
+        pointer("pointermove", 1, 300, 300, 16);
+        pointer("pointermove", 2, 500, 300, 16);
+        if (change === "orphan") session.orphan();
+        else {
+          sizeViewport(700, 600);
+          for (const callback of resized) callback();
+        }
+        settle();
+        const after = state();
+        pointer("pointermove", 1, 250, 300, 32);
+        pointer("pointermove", 2, 550, 300, 32);
+        settle();
+        expect(state()).toEqual(after);
+        pointer("pointerup", 1, 250, 300, 48);
+        pointer("pointerup", 2, 550, 300, 48);
+        session.close();
+      }
     });
 
     test("a tap on the caption's text is not the empty backdrop: the viewer stays open", () => {

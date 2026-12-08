@@ -56,7 +56,9 @@ export type GestureIntent =
   | { type: "tap"; x: number; y: number; pointerType: string; target: TapTarget }
   | { type: "double-tap"; x: number; y: number };
 
-export type TapTarget = "media" | "backdrop";
+// "caption" is a target of its own that never pairs: a tap there pairs
+// with no other tap, on any target, so it can never make a double-tap.
+export type TapTarget = "media" | "backdrop" | "caption";
 
 // A press, from where it landed to where it was released.
 export type Press = { start: { x: number; y: number }; end: { x: number; y: number } };
@@ -246,6 +248,11 @@ export class GestureTracker {
     const press = { start: { x: pointer.downX, y: pointer.downY }, end: { x: point.x, y: point.y } };
     const target = this.options.tapTarget?.(press) ?? "media";
     const tap = { type: "tap", x: point.x, y: point.y, pointerType: point.type, target } as const;
+    if (target === "caption") {
+      this.lastTap = null;
+      this.emit(tap);
+      return;
+    }
     const previous = this.lastTap;
     if (
       previous &&
@@ -271,9 +278,16 @@ export class GestureTracker {
 // than the slop from where it landed, or (touch and pen) held too long.
 function outgrewTap(pointer: ActivePointer, point: GesturePoint): boolean {
   const moved = Math.max(pointer.maxMoved, Math.hypot(point.x - pointer.downX, point.y - pointer.downY));
-  const isMouse = point.type === "mouse";
-  const tooLong = !isMouse && point.time - pointer.downTime > TAP_MAX_MS;
-  return moved > (isMouse ? MOUSE_TAP_MOVE_LIMIT : TAP_MOVE_LIMIT) || tooLong;
+  const tooLong = point.type !== "mouse" && point.time - pointer.downTime > TAP_MAX_MS;
+  return movedPastSlop(moved, point.type) || tooLong;
+}
+
+// Whether a press `distance` px from where it landed has moved too far to be
+// a tap or a settled click, for its pointer type (see TAP_MOVE_LIMIT). The
+// one movement rule: the tracker's taps and the viewer's settled clicks use
+// it; how long a press may be held is the tracker's own.
+export function movedPastSlop(distance: number, pointerType: string): boolean {
+  return distance > (pointerType === "mouse" ? MOUSE_TAP_MOVE_LIMIT : TAP_MOVE_LIMIT);
 }
 
 // Capture a pointer to `element`, as far as the browser allows. Capture is an

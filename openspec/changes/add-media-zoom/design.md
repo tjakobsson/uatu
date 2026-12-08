@@ -210,10 +210,13 @@ would need positioning this design does not have. Such links are rare in
 Markdown, and the spec excludes them.
 
 Mermaid's expand badge becomes the toolbar's expand control. The render
-module only draws and sizes a diagram; its button that opens the viewer is
-made, with its frame, by the preview adapter on the owned path, so a diagram
-that renders in a body no longer presented, or a syntax-error drawing,
-offers no control that opens nothing. The
+module only draws and sizes a diagram, and tells the adapter of every
+outcome: a drawing, an error drawing, or nothing. Its button that opens the
+viewer is made, with its frame, by the preview adapter on the owned path, so
+a diagram that renders in a body no longer presented, or a syntax-error
+drawing, offers no control that opens nothing. Both failures count as the
+diagram gone: its carried inline zoom is dropped, so a later fix shows it at
+fit, and a viewer showing it stays on the last valid drawing, at fit. The
 small-media test measures the media itself (the stage's content box), not
 the frame, which also holds margins such as an image's `hspace`. It runs
 whenever the frame's box changes (a `ResizeObserver`), because the box is
@@ -492,21 +495,22 @@ narrow clipping pane), the toolbar takes rows as wide as that area, so every
 control stays inside it. The viewer's close and "Open link" act on a settled
 click only: a press that moved past the tap slop at any point while held,
 even back onto the control, is a drag, as on the backdrop (the pointer is
-captured so moves off the control are seen). Teardown also ends a trackpad
-pinch the close interrupted, and content swapped in during a gesture ends
-it rather than let its next update jump from the old size. The caption is a
-target of its own: a tap there neither dismisses nor, doubled, fits. A shown
-compact toolbar is placed again on any change of the view's or its
-container's size, height alone included, as on a scroll. A syntax-error
+captured so moves off the control are seen). Every path that replaces the
+viewer's content or resets its transform (open, close, a swap, an orphan, a
+viewport resize) ends the active gesture, pointer or trackpad pinch, through
+one helper (`endGesture`), rather than let its next update jump from the old
+size. The caption is a target of its own in the gesture tracker: a tap there
+never dismisses, never fits, and pairs with no other tap, on any target. A
+shown compact toolbar is placed again on any change of the view's or its
+container's size, height alone included, as on a scroll, and on a visual
+viewport scroll or resize (a pinch-zoomed page panned). A syntax-error
 drawing keeps the preview's width cap on a bare diagram SVG (CSS), with no
 control around it.
 
 The visible area a compact toolbar must fit is the viewport cut to every
 ancestor that clips its overflow, not only the scroller: an AsciiDoc
 admonition clips, and a toolbar placed above an image at its top would
-vanish behind its edge. A press on the viewer's caption, which takes no
-input, is classified as aimed at the media, so clicking the attachment's
-name does not dismiss the viewer.
+vanish behind its edge.
 
 Narrow media taller than the view, with no room above or below in view,
 gets its toolbar beside it, touching it, at the top of the part in view (a
@@ -557,7 +561,9 @@ only `translate()`, so the browser redraws SVG and Mermaid at the displayed
 scale. Raster media gets `image-rendering: pixelated` only once the reader
 has zoomed it in past fit and its displayed device-pixel size then exceeds
 its natural size. At fit it is smoothed as before, including a small image
-the viewer enlarges to fit, and returning to fit smooths it again.
+the viewer enlarges to fit, and returning to fit smooths it again. Inline,
+a zoomed raster re-decides this when the visual viewport resizes, as a page
+pinch does, since that changes the device pixels it covers.
 "1:1 actual pixels" sets the
 scale so that one natural pixel equals one device pixel
 (`1 / devicePixelRatio` CSS px, divided again by the page's pinch zoom,

@@ -8,6 +8,7 @@
 
 import { viewerFocusReturn } from "../zoom/inline";
 import type { Size } from "../zoom/transform";
+import { isRasterMimeType } from "../zoom/media";
 import { openMediaViewer } from "../zoom/viewer";
 
 export function chatMediaSource(source: string, pageUrl: string): string | null {
@@ -21,16 +22,12 @@ export function chatMediaSource(source: string, pageUrl: string): string | null 
   return resolved.href;
 }
 
-// Raster formats chat stores and serves, by the MIME type it recorded when it
-// took the bytes in (an attachment's, a captured visual's).
-const RASTER_MIME = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/apng", "image/avif", "image/bmp"]);
-
 // How the viewer treats chat media. Chat's URLs (a `blob:` preview, an
 // extensionless serving route) name no format, so the zoom rule that reads
 // it from the URL cannot apply; the MIME type chat recorded is trusted
 // instead. Only a raster type is raster; SVG and anything unknown are vector.
 export function chatMediaKind(mimeType: string | null | undefined): "raster" | "svg-image" {
-  return RASTER_MIME.has((mimeType ?? "").trim().toLowerCase()) ? "raster" : "svg-image";
+  return isRasterMimeType(mimeType) ? "raster" : "svg-image";
 }
 
 export type ChatMedia = {

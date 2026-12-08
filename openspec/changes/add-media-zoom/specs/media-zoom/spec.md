@@ -133,7 +133,7 @@ Zoomable media narrower than 200 CSS pixels SHALL show its inline toolbar outsid
 - **THEN** its toolbar is shown just below the media, where the element does not cut it off
 
 #### Scenario: A scroll that hides the space above moves the toolbar below
-- **WHEN** narrow media's toolbar is shown above it and the page scrolls, such as by a touch pan handing off to the page, until that space is under the sticky header while the media is still in view
+- **WHEN** narrow media's toolbar is shown above it and the page scrolls, such as by a touch pan handing off to the page, or a pinch-zoomed page is panned, until that space is under the sticky header or out of the visible area while the media is still in view
 - **THEN** the toolbar moves just below the media, inside the visible area
 
 #### Scenario: Narrow media taller than the view shows its toolbar beside it
@@ -438,7 +438,7 @@ The viewer SHALL close on Escape, on its close control, or on a single click or 
 #### Scenario: A tap on the caption does not close the viewer
 - **WHEN** the viewer shows an attachment's name as a caption across the top and the user clicks or taps that text, once or twice
 - **THEN** the viewer remains open
-- **AND** a double-tap there does not fit the media
+- **AND** a double-tap there does not fit the media, nor does a tap on the caption followed at once by a tap on the media beside it, either way round
 
 #### Scenario: A pan gesture never dismisses the viewer
 - **WHEN** the user drags across the viewer with one finger or the mouse, at any speed and starting anywhere, including the empty backdrop
@@ -507,6 +507,10 @@ For raster media, the viewer SHALL offer a "1:1 actual pixels" action that shows
 - **THEN** it is smoothed, inline and in the viewer
 - **AND** once the user zooms it in past fit it renders as sharp-edged blocks
 - **AND** returning it to fit smooths it again
+
+#### Scenario: A page pinch re-decides a zoomed raster's sharpness
+- **WHEN** a raster image is zoomed inline and the user pinch-zooms the page so the image covers more or fewer device pixels than it has
+- **THEN** it renders sharp while it covers more, and smooth again once it covers fewer
 
 #### Scenario: Actual pixels is reachable on a dense, pinch-zoomed screen
 - **WHEN** the viewer shows a 640×480 image on a 3× display, on a page pinch-zoomed to 2×, and the user activates "1:1 actual pixels"
@@ -579,8 +583,8 @@ When the shown file changes on disk and the preview re-renders, inline zoom and 
 - **AND** it shows the re-rendered second diagram
 
 #### Scenario: An edit during a pinch in the viewer ends the pinch
-- **WHEN** the user is pinching in the viewer and an edit swaps in the media's new content
-- **THEN** the pinch ends without the media jumping, and a new pinch zooms from the new content
+- **WHEN** the user is pinching in the viewer and an edit swaps in the media's new content or removes it, or the viewer is resized
+- **THEN** the pinch ends without the media jumping, and a new pinch zooms from what is then shown
 
 #### Scenario: A changed aspect ratio resets to fit
 - **WHEN** a zoomed image is replaced on disk by one with a different aspect ratio
@@ -616,8 +620,12 @@ When the shown file changes on disk and the preview re-renders, inline zoom and 
 - **AND** an open viewer showing one of them stays open and resets to fit
 
 #### Scenario: A diagram an edit breaks leaves the viewer on the last valid one
-- **WHEN** the viewer is open and zoomed on a document's Mermaid diagram, and an edit leaves the number of diagrams unchanged but makes that diagram fail to parse
+- **WHEN** the viewer is open and zoomed on a document's Mermaid diagram, and an edit leaves the number of diagrams unchanged but makes that diagram fail, whether Mermaid draws its error message or draws nothing
 - **THEN** the viewer stays open, keeps showing the diagram it had, and resets to fit
+
+#### Scenario: A diagram broken and then fixed comes back at fit
+- **WHEN** a Mermaid diagram is zoomed inline, an edit makes it fail to parse, and a later edit fixes it
+- **THEN** the fixed diagram is shown at fit, not at the zoom it had before it broke
 
 #### Scenario: Removed media resets an open viewer to fit
 - **WHEN** the viewer is open on a document image and the edit removes that image from the document

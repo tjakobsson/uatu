@@ -2170,7 +2170,7 @@ above it or, where that space is out of view (a sticky header, the top of the
 scroller), below it, moved left as far as it would otherwise run past the
 visible area (a right-aligned image), the visible area being the viewport
 cut to every ancestor that clips its overflow (an AsciiDoc admonition), and
-placed again on each scroll while it shows; media running past both edges of the view gets it beside it at the
+placed again on each scroll, page or pinch-zoomed visual viewport, while it shows; media running past both edges of the view gets it beside it at the
 top of the part in view, or over that top as a last resort. It
 registers no `wheel` listener, so it never holds up a scroll. Touch gets a
 pinch through `touch-action: pan-x pan-y` at fit plus a non-passive listener
@@ -2202,17 +2202,19 @@ with other content stays a plain link, unframed. `imageKind` (`media.ts`)
 decides raster against vector (an image inside a disclosure's
 `<summary>`, the one interactive element besides a link that sanitizing
 keeps, is left plain like one in a link with other content; a Mermaid
-syntax-error drawing gets no viewer trigger and no zoom, and an edit that
-turns the diagram an open viewer shows into one leaves the viewer on the
-last valid drawing, at fit; `src/render/` only draws and sizes a diagram,
-and its viewer button is made with its frame by `media-zoom.ts`, for a body
-the preview presents): only an image whose URL names a raster
+syntax-error drawing gets no viewer trigger and no zoom; `src/render/`
+only draws and sizes a diagram and reports every outcome to `media-zoom.ts`,
+which makes the viewer button with its frame, for a body the preview
+presents, and treats an error drawing or no drawing as the diagram gone: its
+carried inline zoom is dropped and an open viewer stays on the last valid
+drawing, at fit): only an image whose URL names a raster
 extension (or a raster `data:` URL) is raster; any other, of whatever origin,
 is treated as vector, so it gets no "1:1 actual pixels" or pixelation. Chat
 is the documented exception: its URLs (`blob:` previews, extensionless
 serving routes) name no format, so it passes the kind from the MIME type it
 recorded for the attachment or the captured visual (`chatMediaKind`,
-`src/chat/media-viewer.ts`), unknown being vector. A responsive image's own
+`src/chat/media-viewer.ts`, through the one raster MIME list,
+`isRasterMimeType` in `media.ts`), unknown being vector. A responsive image's own
 bitmap is measured only for raster media zoomed past fit, so zooming never
 loads an SVG again. The inline controller has one gate
 (`owned`, reading `InlineZoomOptions.active`): every entry point of its own,
@@ -2294,7 +2296,8 @@ those instead of parsing `style.transform`. Raster media renders
 `image-rendering: pixelated` only once the reader has zoomed it in past fit
 and its pixels are then enlarged past native size (`rasterEnlarged` in
 `media.ts`, for both surfaces); at fit it is smoothed, even when fitting
-enlarges it.
+enlarges it. Inline, a visual-viewport resize (a page pinch) re-decides it
+while zoomed.
 
 **Viewer details.** Fit keeps the media between the caption and the toolbar
 (`fitBands`), unless together they would take more than half its height (a
@@ -2323,8 +2326,9 @@ before `showModal()` moves it. The zoom
 level holds its place in the toolbar before the first fit writes it, and
 fitted media fits again whenever the toolbar or the caption changes size (a
 toolbar wrapping into a second row), so outside that exception the toolbar
-never covers it. A press on the caption's text is aimed at what is shown,
-not the empty backdrop, so it does not dismiss. Any further press in the viewer, a toolbar control's too,
+never covers it. A press on the caption's text is a target of its own in
+the gesture tracker (`caption`): it never dismisses and pairs with no other
+tap, so it never fits. Any further press in the viewer, a toolbar control's too,
 keeps a backdrop tap from closing it, and a Safari trackpad pinch (WebKit
 `gesture*` events), like the wheel anywhere in the dialog, zooms the media
 rather than the page. A step
@@ -2338,7 +2342,10 @@ scale. When the viewer's viewport changes size (a rotation, a resize), fitted
 media fits again and zoomed media keeps its scale within the pan bound; a
 relative zoom from a scale the new range no longer holds never moves against
 its direction (`zoomAt`, `pinchTransform`). A tap's slop is 12 px for a
-finger and 4 px for a mouse, so a slow, short mouse drag never dismisses.
+finger and 4 px for a mouse (`movedPastSlop`, shared by the tracker and the
+close and "Open link" controls), so a slow, short mouse drag never
+dismisses. Every path that replaces the viewer's content or resets its
+transform ends the active gesture through `endGesture`.
 
 ## How to extend
 

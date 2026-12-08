@@ -499,6 +499,14 @@ class InlineController implements InlineZoom {
       if (this.zoomed) this.updatePixelation();
     });
     this.watchSize();
+    // A page pinch changes the device pixels a CSS pixel covers, with no
+    // layout change: zoomed raster media decides its pixelation again.
+    const visual = frame.ownerDocument.defaultView?.visualViewport;
+    if (visual) {
+      on(visual, "resize", () => {
+        if (this.zoomed) this.updatePixelation();
+      });
+    }
     const toolbar = childWithClass(frame, TOOLBAR_CLASS);
     if (toolbar) on(toolbar, "click", event => this.onToolbarClick(event));
 
@@ -1146,12 +1154,16 @@ class InlineController implements InlineZoom {
     // visual viewport under a software keyboard), height alone included,
     // moves what is in view as a scroll does.
     document.addEventListener("scroll", onScroll, { capture: true, passive: true });
+    // So does panning a pinch-zoomed page, which scrolls the visual viewport.
+    const visual = view?.visualViewport;
     view?.addEventListener("resize", onScroll);
-    view?.visualViewport?.addEventListener("resize", onScroll);
+    visual?.addEventListener("resize", onScroll);
+    visual?.addEventListener("scroll", onScroll);
     this.scrollWatch = () => {
       document.removeEventListener("scroll", onScroll, { capture: true });
       view?.removeEventListener("resize", onScroll);
-      view?.visualViewport?.removeEventListener("resize", onScroll);
+      visual?.removeEventListener("resize", onScroll);
+      visual?.removeEventListener("scroll", onScroll);
     };
     this.requestPlacement = onScroll;
   }
@@ -1197,6 +1209,10 @@ export type ZoomCarry = {
   // Apply, and forget, the zoom saved for `identity`. False when there was
   // none or its shape changed; the media then stays at fit.
   restore(identity: string, zoom: InlineZoom): boolean;
+  // The media `identity` names is gone from this render (a diagram that no
+  // longer draws): what was saved for it is forgotten, so a later render
+  // where it is back starts at fit.
+  forget(identity: string): void;
 };
 
 export function createZoomCarry(): ZoomCarry {
@@ -1248,6 +1264,9 @@ export function createZoomCarry(): ZoomCarry {
       savedDiagrams = null;
       mountedSession = session;
       return matched;
+    },
+    forget(identity) {
+      saved.delete(identity);
     },
     restore(identity, zoom) {
       const state = saved.get(identity);

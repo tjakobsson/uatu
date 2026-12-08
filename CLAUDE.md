@@ -131,8 +131,9 @@ src/
 │                   region for zoom-level changes; actions: the toolbar
 │                   actions and their names, shared by both toolbars), the media descriptor
 │                   (media: kind, identity, link, small-media test), the
-│                   inline controller (inline: frame, activator and toolbar
-│                   as siblings, no wheel listener, touch-action by zoom
+│                   inline controller (inline: a frame holding the clip,
+│                   which holds the activator, and the toolbar beside the
+│                   clip, never inside it; no wheel listener, touch-action by zoom
 │                   state; the zoom carry that matches re-rendered media),
 │                   and the one shared fullscreen viewer (viewer:
 │                   `dialog.media-viewer`, layout committed at rest and

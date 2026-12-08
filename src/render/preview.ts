@@ -71,8 +71,11 @@ const queuedNodes = new Set<HTMLElement>();
 // renders are never cached so a corrected source re-renders.
 const renderedSvgCache = new Map<string, string>();
 
-// Told about each diagram once its SVG is in place, so the preview can attach
-// inline zoom to it as it renders out of the lazy queue.
+// Told about every diagram once its render has an outcome, whatever it is: an
+// SVG in place, Mermaid's error drawing, or nothing drawn at all (a failure
+// such as malformed front matter, or no Mermaid runtime). The preview attaches
+// inline zoom to a valid diagram as it renders out of the lazy queue, and
+// treats the other outcomes as the diagram gone.
 let diagramRenderedListener: ((node: HTMLElement) => void) | null = null;
 
 export function onMermaidDiagramRendered(listener: ((node: HTMLElement) => void) | null): void {
@@ -298,6 +301,7 @@ async function renderSingleDiagram(
   }
   if (!mermaid) {
     node.classList.remove(PENDING_CLASS);
+    diagramRenderedListener?.(node);
     return;
   }
   if (!lastThemeInputs || !themeInputsEqual(lastThemeInputs, themeInputs)) {
@@ -349,9 +353,7 @@ async function renderSingleDiagram(
     }
     return;
   }
-  if (svg) {
-    diagramRenderedListener?.(node);
-  }
+  diagramRenderedListener?.(node);
 }
 
 // Mermaid's suppressErrors path paints a syntax-error SVG instead of a

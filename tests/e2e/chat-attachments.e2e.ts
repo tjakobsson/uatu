@@ -15,6 +15,7 @@ import {
   viewerMediaPoint,
 } from "./media-viewer-helpers";
 import { afterAnimationFrames } from "./sync-helpers";
+import { DOUBLE_TAP_MAX_GAP_MS, DOUBLE_TAP_SLOP } from "../../src/zoom/gestures";
 
 // 1x1 red PNG — small enough to inline, real enough to sniff.
 const PNG = Buffer.from(
@@ -499,6 +500,39 @@ test.describe("attachment viewer", () => {
     await expectViewerClosed(page);
     // Still in the conversation — no navigation happened.
     await expect(page.locator("#chat-items")).toContainText("see attached");
+  });
+
+  test("a click on the caption, alone or before a click on the image, neither closes the viewer nor fits it", async ({ page }) => {
+    await newConversation(page);
+    await attachViaPicker(page, "shot.png", checkerboardPng(400, 300));
+    await page.locator("#chat-attachments .chat-attachment-view").click();
+    await expectViewerOpen(page);
+    const image = page.locator(".media-viewer-stage img");
+    await expect.poll(() => image.evaluate((element: HTMLImageElement) => element.naturalWidth)).toBeGreaterThan(0);
+    // Zoomed until the image runs under the caption.
+    for (let step = 0; step < 3; step += 1) await page.keyboard.press("+");
+    const stage = page.locator(".media-viewer-stage");
+    await expect.poll(async () => JSON.parse((await stage.getAttribute("data-zoom-state")) ?? "{}").scale).toBeGreaterThan(2);
+    const zoomed = await stage.getAttribute("data-zoom-state");
+    const captionBox = (await page.locator(".media-viewer-caption").boundingBox())!;
+    const caption = { x: captionBox.x + captionBox.width / 2, y: captionBox.y + captionBox.height / 2 };
+    // A point on the zoomed image just past the caption: close enough to the
+    // caption click to pair with it, were a caption click pairable.
+    const media = { x: caption.x, y: captionBox.y + captionBox.height + 12 };
+    const shown = (await image.boundingBox())!;
+    expect(media.y - caption.y).toBeLessThanOrEqual(DOUBLE_TAP_SLOP);
+    expect(media.x > shown.x && media.x < shown.x + shown.width && media.y > shown.y && media.y < shown.y + shown.height).toBe(true);
+    // Time is the test's: a close left pending would run past the window.
+    await page.clock.install();
+    await page.mouse.click(caption.x, caption.y);
+    await page.clock.runFor(DOUBLE_TAP_MAX_GAP_MS * 2);
+    await expect(viewerDialog(page)).toHaveAttribute("open", "");
+    // A click on the caption and one on the image just after are no double-click.
+    await page.mouse.click(caption.x, caption.y);
+    await page.mouse.click(media.x, media.y);
+    await page.clock.runFor(DOUBLE_TAP_MAX_GAP_MS * 2);
+    await expect(viewerDialog(page)).toHaveAttribute("open", "");
+    await expect(page.locator(".media-viewer-stage")).toHaveAttribute("data-zoom-state", zoomed!);
   });
 
   test("a cross-origin thumbnail source never opens the viewer", async ({ page }) => {

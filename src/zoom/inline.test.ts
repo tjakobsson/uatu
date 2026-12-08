@@ -23,7 +23,7 @@ type ResizeCallback = (entries: { target: Element; contentRect: Rect }[]) => voi
 // gives the window (an animation frame, a ResizeObserver, styles, a size)
 // lands on the global one: each is put back after every test as this file
 // found it, or it leaks into later files.
-const LEAKED = ["requestAnimationFrame", "ResizeObserver", "getComputedStyle", "innerWidth", "innerHeight"] as const;
+const LEAKED = ["requestAnimationFrame", "ResizeObserver", "getComputedStyle", "innerWidth", "innerHeight", "visualViewport", "devicePixelRatio"] as const;
 const originals = LEAKED.map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
 
 afterEach(() => {
@@ -896,6 +896,27 @@ describe("inline controls for narrow media", () => {
     expect(frame.classList.contains("has-toolbar-below")).toBe(true);
   });
 
+  test("a shown compact toolbar is placed again when a pinch-zoomed page is panned (the visual viewport scrolls)", () => {
+    const { window, document, at, nextFrame } = narrow('<p><img id="i" alt="Narrow" src="a.png"></p>');
+    // The page is pinch-zoomed: the visual viewport is a 200×300 window onto it.
+    const visual = Object.assign(new window.EventTarget(), { offsetLeft: 0, offsetTop: 0, width: 200, height: 300, scale: 2 });
+    window.visualViewport = visual;
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    at(frame, 40, 100, 100, 100);
+    at(image, 40, 100, 100, 100);
+    at(frame.querySelector(".media-zoom-toolbar")!, 40, 52, 190, 48);
+    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    control(frame, "Zoom in").click();
+    expect(frame.classList.contains("has-toolbar-below")).toBe(false);
+    // Panned down the page: the visual viewport's top is now just above the media.
+    visual.offsetTop = 80;
+    visual.dispatchEvent(new window.Event("scroll"));
+    nextFrame();
+    expect(frame.classList.contains("has-toolbar-below")).toBe(true);
+    window.visualViewport = null;
+  });
+
   test("beside tall media, the toolbar goes beside the media itself, not beside a frame it overruns", () => {
     const { window, document, at } = narrow('<p><img id="i" alt="Tall" src="a.png"></p>');
     const image = document.getElementById("i") as HTMLImageElement;
@@ -1417,6 +1438,26 @@ describe("raster pixels inline", () => {
     control(frame, "Zoom in").click();
     control(frame, "Zoom in").click();
     expect(probes).toHaveLength(0);
+  });
+
+  test("a page pinch that changes the device pixels per CSS pixel re-decides pixelation, with no layout change", () => {
+    const { window, document } = dom('<p><img id="i" alt="Shot" src="a.png"></p>');
+    window.devicePixelRatio = 1;
+    const visual = Object.assign(new window.EventTarget(), { offsetLeft: 0, offsetTop: 0, width: 400, height: 600, scale: 1 });
+    window.visualViewport = visual;
+    const image = document.getElementById("i") as HTMLImageElement;
+    Object.defineProperty(image, "naturalWidth", { configurable: true, value: 400 });
+    Object.defineProperty(image, "naturalHeight", { configurable: true, value: 400 });
+    const frame = createInlineFrame(image, image);
+    layOut(frame, { width: 200, height: 200 });
+    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    // 400px natural at 200 CSS px, 1×: 1.25× is 250 device px, smooth.
+    control(frame, "Zoom in").click();
+    expect(frame.classList.contains("is-pixelated")).toBe(false);
+    // The reader pinch-zooms the page 2×: now 500 device px, past the bitmap.
+    visual.scale = 2;
+    visual.dispatchEvent(new window.Event("resize"));
+    expect(frame.classList.contains("is-pixelated")).toBe(true);
   });
 
   test("returning to fit restores smoothing", () => {

@@ -54,7 +54,20 @@ function filePath(url: URL): string {
 // Raster formats a browser shows in an <img>, by file extension and by
 // `data:` MIME subtype.
 const RASTER_EXTENSION = /\.(apng|avif|bmp|gif|ico|jpe?g|png|webp)$/i;
-const RASTER_DATA = /^data:image\/(apng|avif|bmp|gif|x-icon|vnd\.microsoft\.icon|jpeg|png|webp)[;,]/i;
+// Raster image MIME types a browser shows in an <img>.
+const RASTER_MIME = new Set(["image/apng", "image/avif", "image/bmp", "image/gif", "image/x-icon", "image/vnd.microsoft.icon", "image/jpeg", "image/png", "image/webp"]);
+
+// Whether a MIME type names a raster image format: a `data:` URL's, or one a
+// surface recorded for media whose URL names no format (chat's).
+export function isRasterMimeType(mimeType: string | null | undefined): boolean {
+  return RASTER_MIME.has((mimeType ?? "").trim().toLowerCase());
+}
+
+// A `data:` URL's MIME type, as written (before any parameters).
+function dataMimeType(source: string): string | null {
+  const match = /^data:([^;,]*)[;,]/i.exec(source);
+  return match ? match[1]! : null;
+}
 
 // How zoom treats an image: "raster" gets 1:1 actual pixels and pixelated
 // enlargement, "svg-image" is vector (smooth scaling, no 1:1). An image is
@@ -67,7 +80,7 @@ const RASTER_DATA = /^data:image\/(apng|avif|bmp|gif|x-icon|vnd\.microsoft\.icon
 // it is shown.
 export function imageKind(source: string, base: string): "raster" | "svg-image" {
   if (isSvgSource(source, base)) return "svg-image";
-  if (RASTER_DATA.test(source)) return "raster";
+  if (isRasterMimeType(dataMimeType(source))) return "raster";
   try {
     const url = new URL(source, base);
     if (url.protocol === "data:") return "svg-image";

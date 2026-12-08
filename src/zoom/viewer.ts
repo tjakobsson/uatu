@@ -19,7 +19,7 @@
 import { createVisualViewportSizer, type VisualViewportSizer } from "../shared/visual-viewport";
 import { viewerActionLabel, type ZoomAction } from "./actions";
 import { announceZoom, createZoomStatus, zoomLevelLabel } from "./announce";
-import { capturePointer, classifyPress, DOUBLE_TAP_MAX_GAP_MS, GestureTracker, MOUSE_TAP_MOVE_LIMIT, pointerPoint, TAP_MOVE_LIMIT } from "./gestures";
+import { capturePointer, classifyPress, DOUBLE_TAP_MAX_GAP_MS, GestureTracker, movedPastSlop, pointerPoint } from "./gestures";
 import { devicePixelScale, naturalSize, rasterEnlarged, sameAspectRatio, type MediaKind } from "./media";
 import { gestureZoom, keyPan, markZoomLimits, panBy, RestCommit } from "./motion";
 import {
@@ -195,6 +195,7 @@ export function openMediaViewer(descriptor: ViewerDescriptor, options: ViewerOpe
       internals.pending = null;
       internals.link = null;
       syncToolbar(internals);
+      endGesture(internals);
       fitToViewport(internals);
     },
     close: () => {
@@ -255,8 +256,9 @@ function createViewer(): ViewerInternals {
       // viewport is empty backdrop.
       tapTarget: press => {
         // The caption takes no input (a tap passes through it), but its text
-        // is not empty backdrop: a press on it is aimed at what is shown.
-        if (onCaption(internals, press.start) || onCaption(internals, press.end)) return "media";
+        // is not empty backdrop: a press on it is a target of its own, which
+        // never dismisses and never pairs into a double-tap (gestures.ts).
+        if (onCaption(internals, press.start) || onCaption(internals, press.end)) return "caption";
         const rect = mediaRect(internals);
         return rect ? classifyPress(press, rect) : "backdrop";
       },
@@ -304,11 +306,8 @@ function createViewer(): ViewerInternals {
     tap: intent => {
       if (intent.target === "backdrop") settleBackdropTap(internals);
     },
-    doubleTap: intent => {
+    doubleTap: () => {
       cancelPendingClose(internals);
-      // The caption is a target of its own: a tap there neither closes the
-      // viewer (see tapTarget) nor, doubled, fits it.
-      if (onCaption(internals, intent)) return;
       fitToViewport(internals);
     },
   });
@@ -445,6 +444,7 @@ function createViewer(): ViewerInternals {
   if (Observer) {
     new Observer(() => {
       if (!dialog.open || !internals.content.base) return;
+      endGesture(internals);
       if (internals.fitted) fitToViewport(internals);
       else apply(internals, internals.transform, "now");
     }).observe(viewport);
@@ -498,12 +498,12 @@ function releasePointer(viewport: HTMLElement, pointerId: number): void {
 // it. The pointer is captured, so moves off the control are seen. A keyboard
 // click has no press (its `detail` is 0) and always acts.
 function settledClick(button: HTMLButtonElement, act: () => void): (event: MouseEvent) => void {
-  let press: { x: number; y: number; slop: number; moved: boolean } | null = null;
+  let press: { x: number; y: number; type: string; moved: boolean } | null = null;
   const track = (event: PointerEvent) => {
-    if (press && Math.hypot(event.clientX - press.x, event.clientY - press.y) > press.slop) press.moved = true;
+    if (press && movedPastSlop(Math.hypot(event.clientX - press.x, event.clientY - press.y), press.type)) press.moved = true;
   };
   button.addEventListener("pointerdown", event => {
-    press = { x: event.clientX, y: event.clientY, slop: event.pointerType === "mouse" ? MOUSE_TAP_MOVE_LIMIT : TAP_MOVE_LIMIT, moved: false };
+    press = { x: event.clientX, y: event.clientY, type: event.pointerType, moved: false };
     capturePointer(button, event.pointerId);
   });
   button.addEventListener("pointermove", track);
@@ -536,7 +536,7 @@ function openViewer(internals: ViewerInternals, descriptor: ViewerDescriptor, op
   internals.session += 1;
   internals.contentGeneration += 1;
   const generation = internals.contentGeneration;
-  internals.tracker.reset();
+  endGesture(internals);
   internals.rest.reset();
 
   setKind(internals, descriptor.kind);
@@ -573,7 +573,7 @@ function openViewer(internals: ViewerInternals, descriptor: ViewerDescriptor, op
     internals.content.src = null;
   } else {
     internals.content.src = descriptor.src;
-    const image = stageImage(descriptor);
+    const image = stageImage(descriptor.alt);
     const settle = () => {
       if (generation !== internals.contentGeneration) return;
       const natural = naturalSize(image);
@@ -637,13 +637,21 @@ function closeViewer(internals: ViewerInternals): void {
 // pointer whose `pointerup` never arrived would leave a phantom finger, and a
 // trailing single tap would pair with the first tap of the next open into a
 // double-tap.
+// End any gesture under way: its pointers, and a trackpad pinch. Every path
+// that replaces the content or resets the transform from outside the gesture
+// (an open, a close, a swap, an orphaned media's fit, a viewport resize) ends
+// it here, since the gesture measured from a baseline that no longer holds
+// and its next move would reapply that baseline.
+function endGesture(internals: ViewerInternals): void {
+  internals.tracker.reset();
+  internals.trackpadPinch = null;
+}
+
 function finishClose(internals: ViewerInternals): void {
   if (internals.lastClosedSession === internals.session) return;
   internals.lastClosedSession = internals.session;
   cancelPendingClose(internals);
-  internals.tracker.reset();
-  // A trackpad pinch the close interrupted (no gestureend) is over too.
-  internals.trackpadPinch = null;
+  endGesture(internals);
   internals.visible.detach();
   internals.rest.reset();
   internals.contentGeneration += 1;
@@ -755,7 +763,7 @@ function replaceContent(
   if (internals.pending?.src === descriptor.src) return;
   const pending: PendingImage = { src: descriptor.src };
   internals.pending = pending;
-  const image = stageImage(descriptor);
+  const image = stageImage(descriptor.alt);
   image.addEventListener("load", () => {
     if (internals.pending !== pending) return;
     const natural = naturalSize(image);
@@ -779,9 +787,9 @@ function imageBase(natural: Size | null, descriptor: { fallbackSize?: Size }): S
 
 // An image for the stage. The caller sets its source after adding its
 // listeners: a cached image can load as soon as it has one.
-function stageImage(descriptor: { src: string; alt?: string }): HTMLImageElement {
+function stageImage(alt: string | undefined): HTMLImageElement {
   const image = document.createElement("img");
-  image.alt = descriptor.alt ?? "";
+  image.alt = alt ?? "";
   image.decoding = "async";
   image.draggable = false;
   return image;
@@ -794,10 +802,7 @@ function stageImage(descriptor: { src: string; alt?: string }): HTMLImageElement
 type StageContent = { kind: MediaKind; element: Element; base: Size; natural: Size | null; src: string | null };
 
 function swapContent(internals: ViewerInternals, { kind, element, base, natural, src }: StageContent): void {
-  // A gesture under way measured from the old content's size; it ends here,
-  // rather than jump on its next update.
-  internals.tracker.reset();
-  internals.trackpadPinch = null;
+  endGesture(internals);
   const previous = internals.content.base;
   const keep = previous !== null && !internals.fitted && sameAspectRatio(previous, base);
   const { tx, ty, scale } = internals.transform;
