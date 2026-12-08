@@ -5,7 +5,7 @@
 
 import { EventEmitter } from "node:events";
 import { Socket } from "node:net";
-import { createClientBackpressureWait } from "../src/server/media-http-boundary";
+import { createClientBackpressureWait, UPGRADE_LINGER_MS } from "../src/server/media-http-boundary";
 
 /** Records the timers set until `stop`: the delay each asked for, and
  * whether it fired or was cleared. Timers whose delay is in `hold` are never
@@ -75,6 +75,14 @@ export function holdLowLevelWrites(socket: Socket): void {
   const writable = socket as unknown as { _write: unknown; _writev: unknown };
   writable._write = (_chunk: unknown, _encoding: unknown, callback: unknown) => { held.push(callback); };
   writable._writev = (_chunks: unknown, callback: unknown) => { held.push(callback); };
+}
+
+/** Runs `run` with the boundary's default linger timer held (recordTimers),
+ * for a boundary in this process (a Hub's, say), and restores the timers
+ * afterwards, however `run` ends. */
+export async function withDefaultLingerHeld<T>(run: (timers: ReturnType<typeof recordTimers>) => Promise<T>): Promise<T> {
+  const timers = recordTimers(() => {}, { hold: [UPGRADE_LINGER_MS] });
+  try { return await run(timers); } finally { timers.stop(); }
 }
 
 /** Runs `then` once, synchronously, right after `socket` is first

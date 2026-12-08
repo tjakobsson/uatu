@@ -545,17 +545,17 @@ test("zero-padded chunk sizes and Content-Length values still frame the answer",
 });
 
 test("an answer head that grows past the limit without ending closes both connections", async () => {
-  const { connection, privateSide, bothEnded } = await answerHeadToClient("HTTP/1.1 404 Not Found\r\n", addDisposal);
-  for (let i = 0; i < 70 && !connection.closed(); i++) privateSide.write(`X-Filler-${i}: ${"v".repeat(1000)}\r\n`);
+  const { connection, applicationSocket, bothEnded } = await answerHeadToClient("HTTP/1.1 404 Not Found\r\n", addDisposal);
+  for (let i = 0; i < 70 && !connection.closed(); i++) applicationSocket.write(`X-Filler-${i}: ${"v".repeat(1000)}\r\n`);
   await bothEnded();
   expect(connection.received()).toBe("");
 });
 
 test("an unfinished answer head never holds more than the limit", async () => {
   const start = "HTTP/1.1 404 Not Found\r\nX-Filler: ";
-  const { app, connection, privateSide, bothEnded } = await answerHeadToClient(start + "v".repeat(64 * 1024 - 10 - start.length), addDisposal);
+  const { app, connection, applicationSocket, bothEnded } = await answerHeadToClient(start + "v".repeat(64 * 1024 - 10 - start.length), addDisposal);
   await waitFor(() => app.answerHead() === 64 * 1024 - 10, "the unfinished head to be kept");
-  privateSide.write("v".repeat(1000));
+  applicationSocket.write("v".repeat(1000));
   await bothEnded();
   expect(connection.received()).toBe("");
   expect(app.peakAnswerHead()).toBeLessThanOrEqual(64 * 1024);
@@ -685,12 +685,12 @@ test("draining: a connection still draining when stop starts is destroyed once f
   // A linger no other timer uses, so arming it would show.
   const lingerMs = 1234;
   const timers = recordTimers(dispose => disposals.push(dispose));
-  const { app, connection, privateSide } = await refusalQueuedForPausedClient({ upgradeLingerMs: lingerMs });
+  const { app, connection, applicationSocket } = await refusalQueuedForPausedClient({ upgradeLingerMs: lingerMs });
   // The boundary's public socket finishes its write side only when the test
   // says so, so the connection is provably still draining when stop starts,
   // however much of the answer the kernel buffers could take.
   const finish = holdEndCallbacks(socket => socket.remotePort === connection.socket.localPort, dispose => disposals.push(dispose));
-  privateSide.resetAndDestroy();
+  applicationSocket.resetAndDestroy();
   await waitFor(() => app.retiring() === 1 && finish.gated() === 1, "retirement to start with the end callback gated");
   expect(timers.delays()).not.toContain(lingerMs);
   const stopped = startGracefulStop(app.server);
@@ -723,8 +723,8 @@ function informationalFloodToPausedClient(boundaryOptions?: Parameters<typeof st
 }
 
 test("pending: a failure with informational output queued drains it, discarding later client input", async () => {
-  const { app, connection, privateSide } = await informationalFloodToPausedClient();
-  privateSide.resetAndDestroy();
+  const { app, connection, applicationSocket } = await informationalFloodToPausedClient();
+  applicationSocket.resetAndDestroy();
   await waitFor(() => app.retiring() === 1, "retirement to start");
   // More than the hold limit, sent once the boundary is retiring the client.
   connection.socket.write(Buffer.alloc(128 * 1024));
@@ -796,8 +796,8 @@ test("the boundary's 400 lingers for a client that keeps its side open, until th
 });
 
 test("a reset of the private side still lets the client drain what was queued for it", async () => {
-  const { app, connection, privateSide } = await refusalQueuedForPausedClient();
-  privateSide.resetAndDestroy();
+  const { app, connection, applicationSocket } = await refusalQueuedForPausedClient();
+  applicationSocket.resetAndDestroy();
   await waitFor(() => app.wire.closed, "the private connection to close");
   connection.socket.resume();
   await waitFor(() => connection.ended(), "the client to see the boundary's end");
@@ -897,6 +897,28 @@ test("a close-delimited refusal ends at the application's EOF, even with writes 
   expect(privateConnections.opened[0]!.destroyed).toBe(true);
 });
 
+test("an unfinished head ends at the application's EOF, even with writes toward the application held", async () => {
+  // As for a close-delimited refusal: the boundary's writes toward the
+  // application never complete, so its private socket cannot close after
+  // the application's FIN. The application sends an unfinished head (it
+  // never ends with CRLF CRLF), then its EOF.
+  const privateConnections = capturePrivateConnections();
+  const app = await privateListenerBoundary(() => {}, { connectPrivate: options => {
+    const socket = privateConnections.connectPrivate(options);
+    holdLowLevelWrites(socket);
+    return socket;
+  } });
+  const connection = openClientConnection(app, addDisposal, { allowHalfOpen: true });
+  connection.socket.write(websocketUpgradeRequest("/refused", app.host));
+  await waitFor(() => app.applicationSockets().length === 1, "the application connection");
+  const unfinishedHead = "HTTP/1.1 404 Not Found\r\nContent-Le";
+  app.applicationSockets()[0]!.end(unfinishedHead);
+  // The EOF ends the answer: the head is relayed as it came, then the end.
+  await waitFor(() => connection.ended(), "the client to see the end");
+  expect(connection.received()).toBe(unfinishedHead);
+  expect(privateConnections.opened[0]!.destroyed).toBe(true);
+});
+
 test("after an abort, a late 101 from the application is not processed: nothing is relayed or counted", async () => {
   const privateConnections = capturePrivateConnections();
   const app = await privateListenerBoundary(() => {}, { connectPrivate: privateConnections.connectPrivate });
@@ -904,10 +926,14 @@ test("after an abort, a late 101 from the application is not processed: nothing 
   const connection = openClientConnection(app, addDisposal);
   connection.socket.write(websocketUpgradeRequest("/socket", app.host));
   await waitFor(() => app.wire.requested, "the application to receive the upgrade request");
-  // Held input past the limit aborts. As the abort destroys the private
-  // side, a 101 the application had sent arrives on it: a late read.
+  // The head reader, captured before the abort, as a read already
+  // dispatched to it would reach it.
   const boundarySide = privateConnections.opened[0]!;
-  afterDestroy(boundarySide, () => boundarySide.emit("data", Buffer.from(`${ACCEPTED_101}tunnel`, "latin1")));
+  const headReaders = boundarySide.listeners("data") as ((data: Buffer) => void)[];
+  expect(headReaders.length).toBe(1);
+  // Held input past the limit aborts. As the abort destroys the private
+  // side, a 101 the application had sent reaches the head reader.
+  afterDestroy(boundarySide, () => { for (const reader of headReaders) reader(Buffer.from(`${ACCEPTED_101}tunnel`, "latin1")); });
   connection.socket.write(Buffer.alloc(64 * 1024 + 1));
   await waitFor(() => connection.closed() && boundarySide.destroyed, "the client connection to close and the private side to be destroyed");
   expect(connection.received()).toBe("");

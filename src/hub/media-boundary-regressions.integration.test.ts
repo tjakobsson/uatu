@@ -7,7 +7,7 @@ import { expectRefusedUpgradeNotReused } from "../../tests/raw-http-assertions";
 import { openRawHttpConnection, websocketUpgradeRequest } from "../../tests/raw-http";
 import { PeakMetrics } from "../../tests/private-listener-boundary";
 import { UPGRADE_LINGER_MS, UPGRADE_METRICS } from "../server/media-http-boundary";
-import { recordTimers } from "../../tests/media-boundary-doubles";
+import { withDefaultLingerHeld } from "../../tests/media-boundary-doubles";
 import { waitFor } from "../../tests/wait";
 import { HubSessionStore, hubCookieName } from "./auth";
 import { EMPTY_CREDENTIAL_CONTEXT_RESOLVER } from "./credential-context";
@@ -185,24 +185,25 @@ describe("media boundary preserves the other Hub protocols", () => {
     const before = hubMetrics.get(UPGRADE_METRICS.answerBytes);
     // The Hub runs in this process, so its default linger timer is held: the
     // connection ends the way the test drives it, not when a real timer fires.
-    const timers = recordTimers(() => {}, { hold: [UPGRADE_LINGER_MS] });
-    const connection = openRawHttpConnection(hub.port!, { allowHalfOpen: true });
-    try {
-      connection.socket.write(websocketUpgradeRequest("/s/project/api/terminal?t=forged", `127.0.0.1:${hub.port}`, { Origin: origin }));
-      // The refusal drains and the connection lingers: its timer is armed.
-      await waitFor(() => connection.ended() && timers.delays().includes(UPGRADE_LINGER_MS), "the refusal and the armed linger timer");
-      expect(connection.contentLengthResponse()?.status).toBe(401);
-      expect(hubMetrics.get(UPGRADE_METRICS.retiring)).toBe(1);
-      // The client ends its side, which ends the linger: the connection
-      // closes, the timer is cleared unfired, and nothing is retiring.
-      connection.socket.end();
-      await waitFor(() => connection.closed(), "the lingering connection to close at the client's end");
-      const linger = timers.timers.find(timer => timer.delay === UPGRADE_LINGER_MS)!;
-      expect({ cleared: linger.cleared, fired: linger.fired }).toEqual({ cleared: true, fired: false });
-      await waitFor(() => hubMetrics.get(UPGRADE_METRICS.retiring) === 0, "the retirement to finish");
-      expect(hubMetrics.get(UPGRADE_METRICS.answerBytes) - before).toBe(connection.received().length);
-      expect(hubMetrics.peak(UPGRADE_METRICS.retiring)).toBe(1);
-    } finally { connection.socket.destroy(); timers.stop(); }
+    await withDefaultLingerHeld(async timers => {
+      const connection = openRawHttpConnection(hub.port!, { allowHalfOpen: true });
+      try {
+        connection.socket.write(websocketUpgradeRequest("/s/project/api/terminal?t=forged", `127.0.0.1:${hub.port}`, { Origin: origin }));
+        // The refusal drains and the connection lingers: its timer is armed.
+        await waitFor(() => connection.ended() && timers.delays().includes(UPGRADE_LINGER_MS), "the refusal and the armed linger timer");
+        expect(connection.contentLengthResponse()?.status).toBe(401);
+        expect(hubMetrics.get(UPGRADE_METRICS.retiring)).toBe(1);
+        // The client ends its side, which ends the linger: the connection
+        // closes, the timer is cleared unfired, and nothing is retiring.
+        connection.socket.end();
+        await waitFor(() => connection.closed(), "the lingering connection to close at the client's end");
+        const linger = timers.timers.find(timer => timer.delay === UPGRADE_LINGER_MS)!;
+        expect({ cleared: linger.cleared, fired: linger.fired }).toEqual({ cleared: true, fired: false });
+        await waitFor(() => hubMetrics.get(UPGRADE_METRICS.retiring) === 0, "the retirement to finish");
+        expect(hubMetrics.get(UPGRADE_METRICS.answerBytes) - before).toBe(connection.received().length);
+        expect(hubMetrics.peak(UPGRADE_METRICS.retiring)).toBe(1);
+      } finally { connection.socket.destroy(); }
+    });
   });
 
   test("login rate limiting retains the trusted proxy's last client-IP hop", async () => {

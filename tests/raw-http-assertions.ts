@@ -4,7 +4,7 @@
 
 import { expect } from "bun:test";
 import { UPGRADE_LINGER_MS } from "../src/server/media-http-boundary";
-import { recordTimers } from "./media-boundary-doubles";
+import { withDefaultLingerHeld } from "./media-boundary-doubles";
 import { openRawHttpConnection, type RawHttpConnection } from "./raw-http";
 
 /** After a refused upgrade's answer: it says `Connection: close`, and a
@@ -40,13 +40,14 @@ export async function expectRefusedUpgradeNotReused({ port, tls = false, upgrade
   port: number; tls?: boolean; upgrade: string; status: number; nextRequest: string;
   wait: (check: () => boolean) => Promise<unknown>;
 }): Promise<void> {
-  const timers = recordTimers(() => {}, { hold: [UPGRADE_LINGER_MS] });
-  const connection = openRawHttpConnection(port, { tls, allowHalfOpen: true });
-  try {
-    connection.socket.write(upgrade);
-    await wait(() => connection.closed() || connection.contentLengthResponse() !== undefined);
-    expect(connection.contentLengthResponse()?.status).toBe(status);
-    await expectRefusedConnectionNotReused(connection, nextRequest, wait);
-    expect(timers.delays()).toContain(UPGRADE_LINGER_MS);
-  } finally { connection.socket.destroy(); timers.stop(); }
+  await withDefaultLingerHeld(async timers => {
+    const connection = openRawHttpConnection(port, { tls, allowHalfOpen: true });
+    try {
+      connection.socket.write(upgrade);
+      await wait(() => connection.closed() || connection.contentLengthResponse() !== undefined);
+      expect(connection.contentLengthResponse()?.status).toBe(status);
+      await expectRefusedConnectionNotReused(connection, nextRequest, wait);
+      expect(timers.delays()).toContain(UPGRADE_LINGER_MS);
+    } finally { connection.socket.destroy(); }
+  });
 }

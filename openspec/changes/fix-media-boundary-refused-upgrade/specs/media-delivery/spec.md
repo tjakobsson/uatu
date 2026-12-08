@@ -35,7 +35,7 @@ Media GET/HEAD SHALL use revision-bound routes under the workspace base path, en
 
 #### Scenario: A failing application connection still lets the client drain
 - **WHEN** the application connection fails, for example with a reset, while bytes are queued for the client, whether or not its close has followed yet
-- **THEN** the boundary ends the client connection the same way as when the application closes it: what the boundary had received from the application, and so queued, is written toward the client, and those writes complete locally before the client connection's write side ends, while anything the application sent that the boundary had not yet read is lost with the failed connection, and whatever client input was held for an answer is released; a client end of input arriving from then on is neither held nor forwarded
+- **THEN** the boundary ends the client connection the same way as when the application ends its side or closes it: what the boundary had received from the application, and so queued, is written toward the client, and those writes complete locally before the client connection's write side ends, while anything the application sent that the boundary had not yet read is lost with the failed connection, and whatever client input was held for an answer is released; a client end of input arriving from then on is neither held nor forwarded
 - **AND** from then on, client input is read and discarded instead of held, so it cannot trigger the hold limit and cut what is queued, including informational answers sent before any final answer
 
 #### Scenario: The boundary finds the end of a refused answer
@@ -47,7 +47,7 @@ Media GET/HEAD SHALL use revision-bound routes under the workspace base path, en
 - **AND** every header and trailer field value, and the status line's reason phrase, may hold only visible characters, obs-text, spaces and tabs; any other byte, such as NUL or DEL, breaks the framing
 - **AND** a `Transfer-Encoding` frames the body as chunked only if every listed coding is a plain token, without parameters or empty elements, and `chunked` appears only as the last; a `Content-Length` beside it is still validated, and when both are valid the `Transfer-Encoding` delimits the body of an answer that can carry one (a HEAD request or a 204 or 304 status has none either way)
 
-#### Scenario: A refused answer without usable framing ends when the application closes
+#### Scenario: A refused answer without usable framing ends at the application's EOF or close
 - **WHEN** the boundary receives a refused upgrade's final answer that can carry a body (not one to a HEAD request or with a 204 or 304 status) and has no body framing (no `Content-Length` or `Transfer-Encoding`, or a `Transfer-Encoding` whose last coding is not `chunked`), or any refused final answer whose framing is malformed (a final answer whose status line is a well-formed `101` opens a tunnel instead, and its framing is never judged)
 - **THEN** the boundary relays the answer until the application ends its side (its EOF) or closes its connection, and the answer is complete then: the boundary does not wait for its own writes toward the application to drain before ending it
 - **AND** malformed framing counts even for a HEAD request or a 204 or 304 status: a folded (obs-fold) header line anywhere in the answer's header block, a bare CR or LF anywhere in it, a header line that is not a field name directly followed by a colon (such as a name with whitespace before its colon), a field value with a byte the field-value rule excludes, or an invalid `Transfer-Encoding` or `Content-Length` value; only well-formed framing on those answers means no body
@@ -71,11 +71,11 @@ Media GET/HEAD SHALL use revision-bound routes under the workspace base path, en
 
 #### Scenario: A malformed status line never opens a tunnel
 - **WHEN** the application's answer to an upgrade request has a status line that is not `HTTP/1.` and one digit, a space and a three-digit status, optionally followed by a space and a reason phrase of only visible characters, obs-text, spaces and tabs
-- **THEN** the boundary relays it as a refusal whose framing is broken, complete when the application closes, and never opens a tunnel, even if it begins like a `101`
+- **THEN** the boundary relays it as a refusal whose framing is broken, complete at the application's EOF or close, and never opens a tunnel, even if it begins like a `101`
 
-#### Scenario: An answer head that never ends is relayed when the application closes
-- **WHEN** the application closes or fails before its answer's header block has ended with CRLF CRLF, for example because it uses bare LF line ends, and the block is within 64 KiB
-- **THEN** the boundary relays the bytes it received as they came, as a refusal whose framing is broken, and then retires the client connection
+#### Scenario: An answer head that never ends is relayed at the application's EOF or close
+- **WHEN** the application ends its side (its EOF), closes or fails before its answer's header block has ended with CRLF CRLF, for example because it uses bare LF line ends, and the block is within 64 KiB
+- **THEN** the boundary relays the bytes it received as they came, as a refusal whose framing is broken, and then retires the client connection, without waiting, on an EOF, for its own writes toward the application to drain
 
 #### Scenario: An oversized answer header block closes both connections
 - **WHEN** a header block of the application's answer to an upgrade request, counted with its terminating blank line, exceeds 64 KiB, whether it arrives over several reads or completes within one

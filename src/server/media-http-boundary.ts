@@ -320,12 +320,12 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
   //   private final    relay with Connection: close, drop held -> refused
   //   answer complete  refused: destroy the private side, retire the
   //                    client side
-  //   private error    relay an unfinished head, retire the client side
-  //                    at once, before the close Bun defers past the error
-  //   private EOF      accepted: retire the client side, destroy the
-  //                    private side; otherwise nothing (its close follows)
+  //   private EOF      in any phase (applicationDone): relay an unfinished
+  //                    head, retire the client side, destroy the private
+  //                    side without waiting for its close
   //   private close    relay an unfinished head, retire the client side
   //                    (a no-op if retiring already)
+  //   private error    as close, at once, before the close Bun defers
   //   client error     abort: destroy both sides
   //   client close     destroy the private side
   //
@@ -494,7 +494,14 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
       if (reader) upstream.on("data", reader);
     };
     const stopAnswerProcessing = () => readAnswerWith(undefined);
-    const closeBoth = () => { clientRetirement.retire("abort"); socket.off("data", hold); stopAnswerProcessing(); upstream.destroy(); };
+    // Detaches the relay from both sides' input: the hold of client input,
+    // both pipes, and whichever reader of the answer is attached. Retiring
+    // (drain) and an abort both do it.
+    const detachRelay = () => {
+      socket.off("data", hold); socket.unpipe(upstream); upstream.unpipe(socket);
+      stopAnswerProcessing();
+    };
+    const closeBoth = () => { clientRetirement.retire("abort"); detachRelay(); upstream.destroy(); };
     function hold(chunk: Buffer): void {
       if (!relayIsLive()) return;
       if (!heldInput.add(chunk)) closeBoth();
@@ -507,8 +514,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     // What was held for a final answer is released too: it will not be
     // forwarded anymore.
     const clientRetirement = createUpgradeClientRetirement(socket, () => {
-      socket.off("data", hold); socket.unpipe(upstream); upstream.unpipe(socket);
-      stopAnswerProcessing();
+      detachRelay();
       clientWait.resumeOnDrain = false; upstream.pause();
       heldInput.release();
     });
@@ -525,26 +531,23 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
       if (!unfinished.length || socket.writableEnded) return;
       phase = "refused"; writeClient(unfinished);
     };
-    // The private side's error or close: relay an unfinished head, then
-    // retire the client side gracefully.
-    const retireAfterPrivateEnded = () => { relayUnfinishedHead(); clientRetirement.retire("drain"); };
-    // The application has given everything it will (a refusal's framed end,
-    // or its EOF on a tunnel): retire the client side and close the private
-    // side at once, without waiting for its close.
-    const finishWithApplicationDone = () => { clientRetirement.retire("drain"); upstream.destroy(); };
-    upstream.on("error", retireAfterPrivateEnded);
+    // The application has given everything it will, in any phase: its EOF,
+    // its close, its failure, or the end its refusal's framing gives. What
+    // it sent before is already relayed (an unfinished head is relayed now,
+    // as it came), and the client side is retired. On its EOF or a framed
+    // end the private side is destroyed at once too, without waiting for its
+    // close, which writes toward the application could hold back; on its
+    // close it is gone, and on an error its close follows.
+    const applicationDone = (destroyPrivate: boolean) => {
+      relayUnfinishedHead(); clientRetirement.retire("drain");
+      if (destroyPrivate) upstream.destroy();
+    };
+    const finishWithApplicationDone = () => applicationDone(true);
+    upstream.on("error", () => applicationDone(false));
     socket.on("error", closeBoth);
     socket.on("close", () => { upstream.destroy(); cleanUpOnSocketClose(); });
-    upstream.on("close", () => { retireAfterPrivateEnded(); cleanUpOnSocketClose(); });
-    // On a tunnel, the application's EOF ends the tunnel: what it sent
-    // before is already queued for the client, so the client side is retired
-    // at once and the private side destroyed, rather than waiting for its
-    // close, which writes the application no longer reads could hold back.
-    // A refusal relayed until the application closes ends at its EOF too:
-    // what it sent before is already relayed, and its FIN is what ends the
-    // answer on the wire, so the relay does not wait for the private
-    // socket's close, which writes toward the application could hold back.
-    upstream.on("end", () => { if (phase === "accepted" || phase === "refused") finishWithApplicationDone(); });
+    upstream.on("close", () => { applicationDone(false); cleanUpOnSocketClose(); });
+    upstream.on("end", finishWithApplicationDone);
     if (head.length) hold(head);
     socket.on("data", hold);
     socket.once("end", () => { heldInput.clientEnded = true; forwardOrHoldClientEof(); });
@@ -611,7 +614,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     // gives, the private side is destroyed at once (the application has given
     // its whole answer) and the client side is retired through the shared
     // path (createUpgradeClientRetirement: drain, then linger); without
-    // framing, the private side's close ends it.
+    // framing, the application's EOF or close ends it (applicationDone).
     const relayRefusedBody = (body: BodyFramingTracker | undefined, first: Buffer) => {
       const relay = (data: Buffer) => {
         // As for the head: once retiring (an abort included) or with the

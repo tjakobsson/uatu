@@ -136,30 +136,31 @@ export function pausedUpgradeClient(endpoint: HttpEndpoint, addDisposal: AddDisp
 }
 
 /** A boundary whose application answers by running `write` on its socket
- * (answering is released at once); `applicationSocket()` is that socket
+ * (answering is released at once); `getApplicationSocket()` is that socket
  * once it has answered. */
 export async function startAnsweringBoundary(write: (socket: Socket) => void, addDisposal: AddDisposal, boundaryOptions?: BoundaryOptions) {
   let applicationSocket: Socket | undefined;
   const app = await startPrivateListenerBoundary(socket => { applicationSocket = socket; write(socket); }, addDisposal, boundaryOptions);
   app.wire.answer();
-  return { app, applicationSocket: () => applicationSocket };
+  return { app, getApplicationSocket: () => applicationSocket };
 }
 
 /** The application answers an upgrade of `/refused` by running `write` on
  * its socket, for a client that keeps its side open and reads nothing yet;
- * `privateSide()` is the application's socket once it has answered. */
+ * `getApplicationSocket()` is the application's socket once it has
+ * answered. */
 export async function answerToPausedClient(write: (socket: Socket) => void, addDisposal: AddDisposal, boundaryOptions?: BoundaryOptions) {
-  const { app, applicationSocket } = await startAnsweringBoundary(write, addDisposal, boundaryOptions);
+  const { app, getApplicationSocket } = await startAnsweringBoundary(write, addDisposal, boundaryOptions);
   const connection = pausedUpgradeClient(app, addDisposal);
-  return { app, connection, privateSide: applicationSocket };
+  return { app, connection, getApplicationSocket };
 }
 
 /** As answerToPausedClient, resolving once the boundary has paused the
  * application for that client, with the application's socket. */
 export async function answerQueuedForPausedClient(write: (socket: Socket) => void, addDisposal: AddDisposal, boundaryOptions?: BoundaryOptions) {
-  const { app, connection, privateSide } = await answerToPausedClient(write, addDisposal, boundaryOptions);
+  const { app, connection, getApplicationSocket } = await answerToPausedClient(write, addDisposal, boundaryOptions);
   await waitFor(() => app.backpressure() === 1, "the boundary to pause for the client");
-  return { app, connection, privateSide: privateSide()! };
+  return { app, connection, applicationSocket: getApplicationSocket()! };
 }
 
 /** An upgrade of `/socket` the application answers with `answer`, for a
@@ -179,22 +180,22 @@ export async function observeTunnelStart(answer: string, addDisposal: AddDisposa
 
 /** An upgrade of `/refused` the application answers by writing `answer`
  * (latin1) and keeping its connection open, from a client that reads;
- * `privateSide()` is the application's socket once it has answered.
- * Callers wait for their own condition. */
+ * `getApplicationSocket()` is the application's socket once it has
+ * answered. Callers wait for their own condition. */
 export async function upgradeAnsweredWith(answer: string, addDisposal: AddDisposal) {
-  const { app, applicationSocket } = await startAnsweringBoundary(socket => socket.write(answer, "latin1"), addDisposal);
+  const { app, getApplicationSocket } = await startAnsweringBoundary(socket => socket.write(answer, "latin1"), addDisposal);
   const connection = openClientConnection(app, addDisposal);
   connection.socket.write(websocketUpgradeRequest("/refused", app.host));
-  return { app, connection, privateSide: applicationSocket };
+  return { app, connection, getApplicationSocket };
 }
 
 /** A refused answer the private listener sends whole while keeping its
- * connection open, which a test closes later through `privateSide`;
+ * connection open, which a test closes later through `applicationSocket`;
  * resolves once the answer has begun to arrive. */
 export async function refusedAnswerThatStaysOpen(answer: string, addDisposal: AddDisposal) {
-  const { app, connection, privateSide } = await upgradeAnsweredWith(answer, addDisposal);
-  await waitFor(() => privateSide() !== undefined && connection.received().length > 0, "the answer to begin arriving");
-  return { app, connection, privateSide: privateSide()! };
+  const { app, connection, getApplicationSocket } = await upgradeAnsweredWith(answer, addDisposal);
+  await waitFor(() => getApplicationSocket() !== undefined && connection.received().length > 0, "the answer to begin arriving");
+  return { app, connection, applicationSocket: getApplicationSocket()! };
 }
 
 /** A refusal the application sends and keeps open until the client has
@@ -202,10 +203,10 @@ export async function refusedAnswerThatStaysOpen(answer: string, addDisposal: Ad
  * closes and the connection with it. */
 export async function refusalRelayedUntilApplicationCloses(answer: string, tail: string, addDisposal: AddDisposal,
   whileOpen?: (connection: RawHttpConnection, app: Awaited<ReturnType<typeof startPrivateListenerBoundary>>) => void) {
-  const { app, connection, privateSide } = await refusedAnswerThatStaysOpen(answer, addDisposal);
+  const { app, connection, applicationSocket } = await refusedAnswerThatStaysOpen(answer, addDisposal);
   await waitFor(() => connection.received().endsWith(tail), "the answer up to its tail");
   whileOpen?.(connection, app);
-  privateSide.end();
+  applicationSocket.end();
   await waitFor(() => connection.closed(), "the client connection to close");
   return { app, connection };
 }
@@ -216,8 +217,8 @@ export async function refusalRelayedUntilApplicationCloses(answer: string, tail:
  * the application has seen the boundary end its connection (its EOF: the
  * listener keeps its own side open, so it does not close). */
 export async function answerHeadToClient(start: string, addDisposal: AddDisposal) {
-  const { app, connection, privateSide } = await upgradeAnsweredWith(start, addDisposal);
-  await waitFor(() => privateSide() !== undefined, "the application to answer");
+  const { app, connection, getApplicationSocket } = await upgradeAnsweredWith(start, addDisposal);
+  await waitFor(() => getApplicationSocket() !== undefined, "the application to answer");
   const bothEnded = () => waitFor(() => connection.closed() && app.wire.ended, "the client connection to close and the application to see its EOF");
-  return { app, connection, privateSide: privateSide()!, bothEnded };
+  return { app, connection, applicationSocket: getApplicationSocket()!, bothEnded };
 }
