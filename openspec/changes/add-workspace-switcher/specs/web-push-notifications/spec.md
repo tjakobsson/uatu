@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Notifications require explicit device opt-in
-Hub-served Uatu SHALL offer feature-detected notification opt-in in supported secure contexts from the Hub's Settings page only: not from the Hub dashboard, Add workspace or any workspace page. Permission SHALL be requested only following Enable notifications. The UI SHALL report permission/subscription state and explain enrollment prerequisites without blocking ordinary use. Enrollment SHALL require current feed positions for every covered running workspace and preserve existing enrollment on refusal.
+Hub-served Uatu SHALL offer feature-detected notification opt-in in supported secure contexts from the Hub's Settings page only. Permission SHALL be requested only following Enable notifications. The UI SHALL report permission/subscription state and explain enrollment prerequisites without blocking ordinary use. Enrollment SHALL require current feed positions for every covered running workspace and preserve existing enrollment on refusal.
 
 #### Scenario: Permission enrollment follows explicit supported-context intent
 - **WHEN** Enable notifications is activated
