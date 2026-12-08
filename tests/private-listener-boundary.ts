@@ -7,7 +7,7 @@ import type { Server } from "bun";
 import { connect, createServer, type AddressInfo, type Socket } from "node:net";
 import { MetricsRegistry } from "../src/debug/metrics";
 import { startMediaHttpBoundary, UPGRADE_METRICS, type MediaHttpBoundaryOptions } from "../src/server/media-http-boundary";
-import { bodyAfterHead, loopbackEndpoint, openRawHttpConnection, websocketUpgradeRequest, type HttpEndpoint } from "./raw-http";
+import { bodyAfterHead, loopbackEndpoint, openRawHttpConnection, websocketUpgradeRequest, type HttpEndpoint, type RawHttpConnection } from "./raw-http";
 import { waitFor } from "./wait";
 
 /** A registry that also records the highest value each gauge reached. */
@@ -175,4 +175,49 @@ export async function observeTunnelStart(answer: string, addDisposal: AddDisposa
   await waitFor(() => app.peakBackpressure() === 1, "the 101 handoff to wait");
   connection.socket.resume();
   return { app, connection, tunnelStarts };
+}
+
+/** An upgrade of `/refused` the application answers by writing `answer`
+ * (latin1) and keeping its connection open, from a client that reads;
+ * `privateSide()` is the application's socket once it has answered.
+ * Callers wait for their own condition. */
+export async function upgradeAnsweredWith(answer: string, addDisposal: AddDisposal) {
+  const { app, applicationSocket } = await startAnsweringBoundary(socket => socket.write(answer, "latin1"), addDisposal);
+  const connection = openClientConnection(app, addDisposal);
+  connection.socket.write(websocketUpgradeRequest("/refused", app.host));
+  return { app, connection, privateSide: applicationSocket };
+}
+
+/** A refused answer the private listener sends whole while keeping its
+ * connection open, which a test closes later through `privateSide`;
+ * resolves once the answer has begun to arrive. */
+export async function refusedAnswerThatStaysOpen(answer: string, addDisposal: AddDisposal) {
+  const { app, connection, privateSide } = await upgradeAnsweredWith(answer, addDisposal);
+  await waitFor(() => privateSide() !== undefined && connection.received().length > 0, "the answer to begin arriving");
+  return { app, connection, privateSide: privateSide()! };
+}
+
+/** A refusal the application sends and keeps open until the client has
+ * received up to `tail`; `whileOpen` runs then, before the application
+ * closes and the connection with it. */
+export async function refusalRelayedUntilApplicationCloses(answer: string, tail: string, addDisposal: AddDisposal,
+  whileOpen?: (connection: RawHttpConnection, app: Awaited<ReturnType<typeof startPrivateListenerBoundary>>) => void) {
+  const { app, connection, privateSide } = await refusedAnswerThatStaysOpen(answer, addDisposal);
+  await waitFor(() => connection.received().endsWith(tail), "the answer up to its tail");
+  whileOpen?.(connection, app);
+  privateSide.end();
+  await waitFor(() => connection.closed(), "the client connection to close");
+  return { app, connection };
+}
+
+/** An upgrade the application answers with `start`, from a client that
+ * reads; resolves with the application's socket, to write more of the
+ * answer. `bothEnded` waits until the client's connection has closed and
+ * the application has seen the boundary end its connection (its EOF: the
+ * listener keeps its own side open, so it does not close). */
+export async function answerHeadToClient(start: string, addDisposal: AddDisposal) {
+  const { app, connection, privateSide } = await upgradeAnsweredWith(start, addDisposal);
+  await waitFor(() => privateSide() !== undefined, "the application to answer");
+  const bothEnded = () => waitFor(() => connection.closed() && app.wire.ended, "the client connection to close and the application to see its EOF");
+  return { app, connection, privateSide: privateSide()!, bothEnded };
 }

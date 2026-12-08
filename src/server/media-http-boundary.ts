@@ -139,6 +139,12 @@ export function createClientBackpressureWait<Client extends WaitClient<Private>,
   return wait;
 }
 
+/** A request's raw headers (name, value, name, value, ...) as pairs, in
+ * order. */
+function* rawHeaderPairs(rawHeaders: string[]): Generator<[name: string, value: string]> {
+  for (let i = 0; i < rawHeaders.length; i += 2) yield [rawHeaders[i]!, rawHeaders[i + 1]!];
+}
+
 /** Only GET/HEAD media use the Node response writer. Other traffic is streamed
  * to the original Bun server, upgrades included. Peer provenance is correlated
  * by private upstream connection port, never by caller-supplied trust headers.
@@ -192,16 +198,16 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
    * decimal digits worth zero, declares a body (or is malformed). */
   function declaresBody(request: IncomingMessage): boolean {
     const lengths: string[] = [];
-    for (let i = 0; i < request.rawHeaders.length; i += 2) {
-      const name = request.rawHeaders[i]!.toLowerCase();
+    for (const [rawName, value] of rawHeaderPairs(request.rawHeaders)) {
+      const name = rawName.toLowerCase();
       if (name === "transfer-encoding") return true;
-      if (name === "content-length") lengths.push(request.rawHeaders[i + 1]!.trim());
+      if (name === "content-length") lengths.push(value.trim());
     }
     return lengths.length > 1 || (lengths.length === 1 && !/^0+$/.test(lengths[0]!));
   }
   function webRequest(request: IncomingMessage, context: Context, signal: AbortSignal): Request {
     const headers = new Headers();
-    for (let i = 0; i < request.rawHeaders.length; i += 2) headers.append(request.rawHeaders[i]!, request.rawHeaders[i + 1]!);
+    for (const [name, value] of rawHeaderPairs(request.rawHeaders)) headers.append(name, value);
     const result = new Request(context.url, { method: request.method, headers, signal });
     requests.set(result, context); return result;
   }
@@ -531,10 +537,10 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     upstream.once("connect", () => {
       upstream.write(`${request.method} ${request.url} HTTP/${request.httpVersion}\r\n`);
       let hasConnectionHeader = false;
-      for (let i = 0; i < request.rawHeaders.length; i += 2) {
-        const name = request.rawHeaders[i]!, connectionSuffix = name.toLowerCase() === "connection" ? ", close" : "";
+      for (const [name, value] of rawHeaderPairs(request.rawHeaders)) {
+        const connectionSuffix = name.toLowerCase() === "connection" ? ", close" : "";
         hasConnectionHeader ||= connectionSuffix !== "";
-        upstream.write(`${name}: ${request.rawHeaders[i + 1]}${connectionSuffix}\r\n`);
+        upstream.write(`${name}: ${value}${connectionSuffix}\r\n`);
       }
       upstream.write(hasConnectionHeader ? "\r\n" : "Connection: close\r\n\r\n");
       phase = "pending"; forwardOrHoldClientEof();
@@ -594,6 +600,9 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     // framing, the private side's close ends it.
     const relayRefusedBody = (body: BodyFramingTracker | undefined, first: Buffer) => {
       const relay = (data: Buffer) => {
+        // As for the head: once retiring (an abort included) or with the
+        // public socket gone, a read already dispatched here is ignored.
+        if (clientRetirement.started || socket.destroyed) return;
         const taken = body ? body.feed(data) : data.length;
         if (taken > 0) writeClient(data.subarray(0, taken));
         if (body?.done) finishWithApplicationDone(); // retiring stops this reader and the drain resume

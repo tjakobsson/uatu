@@ -702,50 +702,50 @@ the 400 instead); an abort takes precedence over a refused answer still being
 relayed, drained or lingering, and once retiring has started or the public
 socket is destroyed, the relay processes nothing more of the application's
 answer, a late 101, an unfinished head or more of a refusal's body included
-(one function, `stopAnswerProcessing`, removes whichever reader is attached),
-and writes (and counts) nothing more toward the client. Retiring connections
-count the client input they read and discard in
-`media.upgrade_discarded_bytes_total`. Graceful stop destroys lingering
-connections rather than waiting, and one still draining when stop starts is
-destroyed once drained. A failing private connection (from its error, not its
-later close), an application closing an accepted tunnel, and the boundary's own
-400 retire the public one through the same path (one function,
-`createUpgradeClientRetirement`, with the states open, draining, lingering and
-destroyed, and the `media.upgrade_retiring` gauge), while accepted tunnels keep
-their protocol and application close semantics; so what is queued still drains,
-and from then on client input is discarded rather than held. Chunk extensions
-(`;` and a token name, optionally `=` and a token or quoted value, with spaces
-or tabs around `;` and `=` but never at the line's end) and trailer lines
-(well-formed field lines) are checked byte by byte without being stored, so
-they may be of any length. Once retiring starts, a client EOF is neither held
-nor forwarded. Writes to the client honour backpressure. The
-`media.upgrade_backpressure_active` gauge counts upgrades whose private side
-the boundary itself has paused for a write toward the client: an informational
-or refused answer until the client drains, and every 101 handoff until its
-write has completed, the handoff taking over any drain wait an informational
-answer left (one owner at a time, in `createClientBackpressureWait`);
-established tunnels use plain pipe backpressure and are not counted. The
-forwarded request still asks Bun to close, but some supported Bun versions
-ignore `Connection: Upgrade, close`. A refused connection is never reused,
-because a browser that reuses it (WebKit does) would otherwise send its next
-request into the refused upgrade's tunnel and get the upgrade's answer. This
-holds for every `Upgrade` protocol; Bun accepts only WebSocket, so the others
-are always refused. An upgrade request that declares a body (any
-`Transfer-Encoding`, more than one `Content-Length` even if all are zero, or a
-`Content-Length` that is not zero, however spelled) gets a 400 from the
-boundary (the public HTTP parser already answers a non-numeric `Content-Length`
-with its own 400 and `Connection: close`, and closes): browsers cannot send one
-(a WebSocket handshake is a bodyless GET, and `fetch` forbids the `Upgrade`
-header), and Bun's node:http hands that body over on a stream the relay does
-not carry. An upgrade whose Host forms no URL is closed before any private
-connection opens. The `media.upgrade_held_bytes`, `media.upgrade_held_ends` and
-`media.upgrade_answer_head_bytes` gauges show what upgrades awaiting their
-answer hold (held client input is released at the answer or as soon as retiring
-starts), and `media.upgrade_answer_bytes_total` counts the answer bytes relayed
-to clients (informational answers, the final answer's head and a refusal's
-body; never a tunnel's bytes, in whichever read they arrive); the Hub and the
-session pass their metrics registries, so these and the boundary's other gauges
-are recorded. Public
+(one function, `stopAnswerProcessing`, removes whichever reader is attached,
+and each reader also ignores a read already dispatched to it), and writes (and
+counts) nothing more toward the client. Retiring connections count the client
+input they read and discard in `media.upgrade_discarded_bytes_total`. Graceful
+stop destroys lingering connections rather than waiting, and one still draining
+when stop starts is destroyed once drained. A failing private connection (from
+its error, not its later close), an application closing an accepted tunnel, and
+the boundary's own 400 retire the public one through the same path (one
+function, `createUpgradeClientRetirement`, with the states open, draining,
+lingering and destroyed, and the `media.upgrade_retiring` gauge), while
+accepted tunnels keep their protocol and application close semantics; so what
+is queued still drains, and from then on client input is discarded rather than
+held. Chunk extensions (`;` and a token name, optionally `=` and a token or
+quoted value, with spaces or tabs around `;` and `=` but never at the line's
+end) and trailer lines (well-formed field lines) are checked byte by byte
+without being stored, so they may be of any length. Once retiring starts, a
+client EOF is neither held nor forwarded. Writes to the client honour
+backpressure. The `media.upgrade_backpressure_active` gauge counts upgrades
+whose private side the boundary itself has paused for a write toward the
+client: an informational or refused answer until the client drains, and every
+101 handoff until its write has completed, the handoff taking over any drain
+wait an informational answer left (one owner at a time, in
+`createClientBackpressureWait`); established tunnels use plain pipe
+backpressure and are not counted. The forwarded request still asks Bun to
+close, but some supported Bun versions ignore `Connection: Upgrade, close`. A
+refused connection is never reused, because a browser that reuses it (WebKit
+does) would otherwise send its next request into the refused upgrade's tunnel
+and get the upgrade's answer. This holds for every `Upgrade` protocol; Bun
+accepts only WebSocket, so the others are always refused. An upgrade request
+that declares a body (any `Transfer-Encoding`, more than one `Content-Length`
+even if all are zero, or a `Content-Length` that is not zero, however spelled)
+gets a 400 from the boundary (the public HTTP parser already answers a
+non-numeric `Content-Length` with its own 400 and `Connection: close`, and
+closes): browsers cannot send one (a WebSocket handshake is a bodyless GET, and
+`fetch` forbids the `Upgrade` header), and Bun's node:http hands that body over
+on a stream the relay does not carry. An upgrade whose Host forms no URL is
+closed before any private connection opens. The `media.upgrade_held_bytes`,
+`media.upgrade_held_ends` and `media.upgrade_answer_head_bytes` gauges show
+what upgrades awaiting their answer hold (held client input is released at the
+answer or as soon as retiring starts), and `media.upgrade_answer_bytes_total`
+counts the answer bytes relayed to clients (informational answers, the final
+answer's head and a refusal's body; never a tunnel's bytes, in whichever read
+they arrive); the Hub and the session pass their metrics registries, so these
+and the boundary's other gauges are recorded. Public
 URL/TLS and peer context are restored using private connection correlation;
 untrusted forwarding headers grant no authority. The listener facade retains
 readiness, request-IP, upgrade, and graceful/forced shutdown semantics. Production,

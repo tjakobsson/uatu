@@ -77,6 +77,15 @@ export function holdLowLevelWrites(socket: Socket): void {
   writable._writev = (_chunks: unknown, callback: unknown) => { held.push(callback); };
 }
 
+/** Runs `then` synchronously each time `socket` is destroyed, right after
+ * the destruction, so a test can deliver an event at a moment the wire
+ * cannot force: before the destruction's own events, and before the other
+ * socket's. */
+export function afterDestroy(socket: Socket, then: () => void): void {
+  const destroy = socket.destroy.bind(socket);
+  socket.destroy = (error?: Error) => { destroy(error); then(); return socket; };
+}
+
 /** A backpressure wait over fake sockets whose write callback and drain the
  * test fires itself, which the wire cannot do; records the pipes the tunnel
  * starts (piping the private side resumes it, as a real pipe does). */

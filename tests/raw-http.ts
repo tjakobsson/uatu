@@ -7,7 +7,9 @@
 import { connect, type Socket } from "node:net";
 import { connect as connectTls } from "node:tls";
 
-type RawHttpResponse = { status: number; head: string; body: string };
+/** A final answer: its status, its header lines (`headerText`, without the
+ * status line) and its Content-Length body. */
+type RawHttpResponse = { status: number; headerText: string; body: string };
 
 export type RawHttpConnection = {
   socket: Socket;
@@ -59,20 +61,20 @@ export function openRawHttpConnection(port: number, options: { allowHalfOpen?: b
     contentLengthResponse: () => {
       const final = finalAnswerHead(received);
       if (!final) return undefined;
-      const length = Number(/^content-length:\s*(\d+)/im.exec(final.head)?.[1] ?? 0);
+      const length = Number(/^content-length:\s*(\d+)/im.exec(final.headerText)?.[1] ?? 0);
       if (received.length < final.end + length) return undefined;
-      return { status: final.status, head: final.head, body: received.slice(final.end, final.end + length) };
+      return { status: final.status, headerText: final.headerText, body: received.slice(final.end, final.end + length) };
     },
   };
 }
 
 /** The first final answer's head in raw HTTP text, skipping informational
  * (1xx other than 101) answers before it: its status line, status, header
- * lines, and where its head ends; undefined until that head is complete, or
+ * lines (`headerText`), and where its head ends; undefined until that head is complete, or
  * if a head is not an HTTP/1.1 answer. Heads are split at CRLF CRLF, one
  * after another, so an informational answer is never taken for the final
  * one. */
-export function finalAnswerHead(text: string): { statusLine: string; status: number; head: string; end: number } | undefined {
+export function finalAnswerHead(text: string): { statusLine: string; status: number; headerText: string; end: number } | undefined {
   for (let start = 0; ;) {
     const blockEnd = text.indexOf("\r\n\r\n", start);
     if (blockEnd < 0) return undefined;
@@ -83,7 +85,7 @@ export function finalAnswerHead(text: string): { statusLine: string; status: num
     if (status === undefined) return undefined;
     start = blockEnd + 4;
     if (status.startsWith("1") && status !== "101") continue;
-    return { statusLine, status: Number(status), head: lineEnd < 0 ? "" : block.slice(lineEnd + 2), end: start };
+    return { statusLine, status: Number(status), headerText: lineEnd < 0 ? "" : block.slice(lineEnd + 2), end: start };
   }
 }
 

@@ -16,7 +16,7 @@ import { openRawHttpConnection, type RawHttpConnection } from "./raw-http";
 export async function expectRefusedConnectionNotReused(connection: RawHttpConnection, nextRequest: string,
   wait: (check: () => boolean) => Promise<unknown>): Promise<void> {
   expect(connection.socket.allowHalfOpen).toBe(true);
-  expect(connection.contentLengthResponse()?.head).toMatch(/^connection: close$/im);
+  expect(connection.contentLengthResponse()?.headerText).toMatch(/^connection: close$/im);
   connection.clear();
   let written: Error | null | undefined;
   connection.socket.write(nextRequest, error => { written = error ?? null; });
