@@ -78,7 +78,7 @@ describe("rendered diagram normalization", () => {
     expect(svg.getAttribute("width")).toBe("100%");
   });
 
-  test("normalizeRenderedDiagram wraps the SVG in one named button trigger, and leaves framing to the preview", () => {
+  test("normalizeRenderedDiagram sizes the SVG and leaves its controls to the preview", () => {
     const div = doc.createElement("div");
     div.className = "mermaid";
     div.innerHTML =
@@ -86,14 +86,10 @@ describe("rendered diagram normalization", () => {
 
     normalizeRenderedDiagram(div as unknown as HTMLElement);
 
-    const trigger = div.querySelector(":scope > button.mermaid-trigger");
-    expect(trigger?.getAttribute("type")).toBe("button");
-    expect(trigger?.getAttribute("aria-label")).toBe("Open diagram in fullscreen viewer");
-    expect(trigger?.querySelector(":scope > svg")).not.toBeNull();
-    // The old badge is gone, and no zoom markup is added here.
-    expect(div.querySelector(".mermaid-trigger-badge")).toBeNull();
-    expect(div.querySelector(".media-zoom-frame")).toBeNull();
-    expect(div.querySelectorAll("button button").length).toBe(0);
+    // No viewer trigger and no zoom markup here: the preview adds both, and
+    // only for a diagram of the body it presents.
+    expect(div.querySelector(":scope > svg")).not.toBeNull();
+    expect(div.querySelector("button, .media-zoom-frame, .mermaid-trigger-badge")).toBeNull();
   });
 
   test("normalizeRenderedDiagram leaves a Mermaid syntax-error drawing without a viewer trigger", () => {
@@ -113,8 +109,8 @@ describe("rendered diagram normalization", () => {
     normalizeRenderedDiagram(div as unknown as HTMLElement);
     normalizeRenderedDiagram(div as unknown as HTMLElement);
 
-    expect(div.querySelectorAll("button.mermaid-trigger").length).toBe(1);
-    expect(div.querySelectorAll("button button").length).toBe(0);
+    expect(div.querySelectorAll(":scope > svg").length).toBe(1);
+    expect(div.querySelector("button")).toBeNull();
   });
 });
 
@@ -295,7 +291,7 @@ describe("lazy mermaid render queue", () => {
       expect(run.mock.calls.length).toBe(1);
       expect(heard).toEqual([fresh.querySelector(".mermaid")!, cached.querySelector(".mermaid")!]);
       for (const node of heard) {
-        expect(node.querySelector(":scope > button.mermaid-trigger > svg")).not.toBeNull();
+        expect(node.querySelector(":scope > svg")).not.toBeNull();
       }
     } finally {
       onMermaidDiagramRendered(null);
@@ -336,10 +332,10 @@ describe("lazy mermaid render queue", () => {
     await installAndDrain(revisit as unknown as ParentNode, { theme: "default" });
 
     // Cache hit: no second mermaid invocation, but the SVG is present and
-    // wrapped in the fullscreen-viewer trigger like a fresh render.
+    // normalized like a fresh render (the preview adds its controls).
     expect(run.mock.calls.length).toBe(1);
     const node = revisit.querySelector(".mermaid");
-    expect(node?.querySelector("button.mermaid-trigger svg")).not.toBeNull();
+    expect(node?.querySelector(":scope > svg")).not.toBeNull();
     expect(node?.classList.contains("mermaid-pending")).toBe(false);
   });
 

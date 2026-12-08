@@ -9,6 +9,7 @@
 // `occurrenceIdentities`); a Mermaid diagram is its position among the
 // document's diagrams.
 
+import { withoutRevision } from "../shared/revision-url";
 import type { Size } from "./transform";
 
 export type MediaKind = "raster" | "svg-image" | "mermaid";
@@ -32,17 +33,10 @@ export function isSmallMedia(size: Size): boolean {
   return size.width < SMALL_MEDIA_PX || size.height < SMALL_MEDIA_PX;
 }
 
-// The resolved URL with `revision` removed. Every other parameter, and any
-// `#` or `?` encoded into the file name, is kept. A source that is no URL at
-// all is its own identity.
+// An image's identity is its resolved URL without `revision` (see
+// withoutRevision): two revisions of one file are the same media.
 export function imageIdentity(source: string, base: string): string {
-  try {
-    const url = new URL(source, base);
-    url.searchParams.delete("revision");
-    return url.href;
-  } catch {
-    return source;
-  }
+  return withoutRevision(source, base);
 }
 
 export function isSvgSource(source: string, base: string): boolean {

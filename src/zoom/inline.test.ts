@@ -249,7 +249,7 @@ describe("inline controller", () => {
     const touch = listeners.filter(l => l.type.startsWith("touch"));
     expect(touch.map(l => l.type).sort()).toEqual(["touchcancel", "touchend", "touchmove", "touchstart"]);
     for (const listener of touch) {
-      expect(listener.options).toEqual({ passive: false });
+      expect((listener.options as AddEventListenerOptions).passive).toBe(false);
     }
   });
 
@@ -790,6 +790,26 @@ describe("a controller whose surface no longer presents its media", () => {
     }
   });
 
+  test("a disposed controller is gone for good: a frame put back in the page takes no input", () => {
+    const { window, document } = dom('<p id="p"><img id="i" alt="Shot" src="a.png"></p>');
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    layOut(frame, { width: 400, height: 300 });
+    const calls: string[] = [];
+    const zoom = attachInlineZoom(frame, { kind: "raster", open: () => calls.push("open") });
+    zoom.dispose();
+    // The same frame back in the page (a node moved back by a surface).
+    const paragraph = document.getElementById("p")!;
+    paragraph.remove();
+    document.body.append(paragraph);
+    const before = frame.outerHTML;
+    control(frame, "Zoom in").click();
+    image.dispatchEvent(event(window, "click", { detail: 1 }));
+    image.dispatchEvent(event(window, "keydown", { key: "Enter" }));
+    expect(frame.outerHTML).toBe(before);
+    expect(calls).toEqual([]);
+  });
+
   test("a frame taken out of the document lets go of its observers and listeners at its next notification", () => {
     const { window, document, resize, observing } = dom('<p id="p"><img id="i" alt="Shot" src="a.png"></p>');
     const image = document.getElementById("i") as HTMLImageElement;
@@ -837,6 +857,58 @@ describe("inline controls for narrow media", () => {
     attachInlineZoom(frame, { kind: "raster", open: () => {} });
     frame.dispatchEvent(event(window, "focusin"));
     expect(frame.classList.contains("has-toolbar-below")).toBe(true);
+  });
+
+  // A narrow layout for the placement tests below: everything in the window
+  // is the page's own content.
+  function narrow(body: string, width = 400) {
+    const { window, document } = dom(body);
+    window.innerWidth = width;
+    window.innerHeight = 600;
+    (document as any).elementFromPoint = (x: number, y: number) => (x >= 0 && y >= 0 && x <= width && y <= 600 ? document.body : null);
+    const at = (element: Element, x: number, y: number, w: number, h: number) =>
+      Object.defineProperty(element, "getBoundingClientRect", {
+        configurable: true,
+        value: () => ({ left: x, top: y, x, y, right: x + w, bottom: y + h, width: w, height: h }),
+      });
+    return { window, document, at };
+  }
+
+  test("beside tall media, the toolbar goes beside the media itself, not beside a frame it overruns", () => {
+    const { window, document, at } = narrow('<p><img id="i" alt="Tall" src="a.png"></p>');
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    // A width% image with hspace: it fills its 100px frame from 20px in.
+    at(frame, 40, -500, 100, 2000);
+    at(image, 60, -500, 100, 2000);
+    at(frame.querySelector(".media-zoom-toolbar")!, 40, -548, 190, 48);
+    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    frame.dispatchEvent(event(window, "focusin"));
+    expect(frame.classList.contains("has-toolbar-beside")).toBe(true);
+    // Right of the image's own right edge (160), not the frame's (140).
+    expect(frame.style.getPropertyValue("--media-zoom-toolbar-left")).toBe("120px");
+  });
+
+  test("a compact toolbar wider than its visible area wraps into rows that fit it", () => {
+    const { window, document, at } = narrow('<div id="pane"><p><img id="i" alt="Narrow" src="a.png"></p></div>');
+    // A 150px pane that clips, holding a 120px image; four 44px controls are wider.
+    const pane = document.getElementById("pane")!;
+    window.getComputedStyle = (element: Element) => ({
+      getPropertyValue: (name: string) => (element === pane && name.startsWith("overflow") ? "hidden" : ""),
+    });
+    Object.defineProperties(pane, { clientLeft: { value: 0 }, clientTop: { value: 0 }, clientWidth: { value: 150 }, clientHeight: { value: 600 } });
+    at(pane, 0, 0, 150, 600);
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    at(frame, 10, 300, 120, 120);
+    at(image, 10, 300, 120, 120);
+    at(frame.querySelector(".media-zoom-toolbar")!, 10, 252, 194, 48);
+    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    frame.dispatchEvent(event(window, "focusin"));
+    expect(frame.classList.contains("has-toolbar-wrapped")).toBe(true);
+    expect(frame.style.getPropertyValue("--media-zoom-toolbar-width")).toBe("150px");
+    // Starting at the pane's left edge, so the rows end inside it.
+    expect(frame.style.getPropertyValue("--media-zoom-toolbar-shift")).toBe("-10px");
   });
 
   test("narrow media taller than the view, with no room above or below, gets its toolbar beside it at the top of the view", () => {

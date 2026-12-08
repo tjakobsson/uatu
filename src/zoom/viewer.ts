@@ -17,8 +17,9 @@
 // where to return focus); this module imports nothing from them.
 
 import { createVisualViewportSizer, type VisualViewportSizer } from "../shared/visual-viewport";
+import { viewerActionLabel, type ZoomAction } from "./actions";
 import { announceZoom, createZoomStatus, zoomLevelLabel } from "./announce";
-import { capturePointer, classifyPress, DOUBLE_TAP_MAX_GAP_MS, GestureTracker, pointerPoint } from "./gestures";
+import { capturePointer, classifyPress, DOUBLE_TAP_MAX_GAP_MS, GestureTracker, MOUSE_TAP_MOVE_LIMIT, pointerPoint, TAP_MOVE_LIMIT } from "./gestures";
 import { devicePixelScale, naturalSize, rasterEnlarged, sameAspectRatio, type MediaKind } from "./media";
 import { gestureZoom, keyPan, markZoomLimits, panBy, RestCommit } from "./motion";
 import {
@@ -107,6 +108,11 @@ type CommitMode = "now" | "settle";
 // `ViewerInternals.pending` is the latest request; any other is stale.
 type PendingImage = { src: string };
 
+// What the stage shows: its kind, its unscaled size (null until known: an
+// image still loading), a raster's intrinsic pixel size, and an image's
+// source (null for a diagram).
+type ShownContent = { kind: MediaKind | null; base: Size | null; natural: Size | null; src: string | null };
+
 type ViewerInternals = {
   dialog: HTMLDialogElement;
   viewport: HTMLDivElement;
@@ -134,13 +140,8 @@ type ViewerInternals = {
   fitted: boolean;
   // Commit at rest (motion.ts) for the stage.
   rest: RestCommit;
-  // Unscaled content size; null until known (an image still loading).
-  base: Size | null;
-  // Intrinsic pixel size of raster media.
-  natural: Size | null;
-  kind: MediaKind | null;
-  // The image source on the stage; null for a diagram.
-  src: string | null;
+  // What the stage shows (see ShownContent): one record, replaced whole.
+  content: ShownContent;
   // Two loads can be in flight, and each is owned by what it would show:
   // - The content on the stage, which an image only has a size for once it
   //   has loaded. `contentGeneration` identifies it: bumped on every open,
@@ -169,9 +170,6 @@ let viewer: ViewerInternals | null = null;
 let cloneCounter = 0;
 
 export function openMediaViewer(descriptor: ViewerDescriptor, options: ViewerOpenOptions = {}): MediaViewerSession {
-  if (typeof document === "undefined") {
-    return { isOpen: () => false, replace: () => {}, retarget: () => {}, orphan: () => {}, close: () => {} };
-  }
   const internals = (viewer ??= createViewer());
   openViewer(internals, descriptor, options);
   const session = internals.session;
@@ -229,12 +227,12 @@ function createViewer(): ViewerInternals {
   // Glyphs are CSS-generated from each control's action, the same rule the
   // inline toolbar uses, so one action has one icon everywhere.
   const buttons = {
-    zoomOut: makeToolbarButton("Zoom out", "zoom-out"),
-    zoomIn: makeToolbarButton("Zoom in", "zoom-in"),
-    fit: makeToolbarButton("Fit to screen", "fit"),
-    actualPixels: makeToolbarButton("1:1 actual pixels", "actual-pixels", "media-viewer-actual-pixels"),
-    openLink: makeToolbarButton("Open link", "open-link", "media-viewer-open-link"),
-    close: makeToolbarButton("Close viewer", "close", "media-viewer-close"),
+    zoomOut: makeToolbarButton("zoom-out"),
+    zoomIn: makeToolbarButton("zoom-in"),
+    fit: makeToolbarButton("fit"),
+    actualPixels: makeToolbarButton("actual-pixels", "media-viewer-actual-pixels"),
+    openLink: makeToolbarButton("open-link", "media-viewer-open-link"),
+    close: makeToolbarButton("close", "media-viewer-close"),
   };
 
   const level = document.createElement("span");
@@ -275,16 +273,13 @@ function createViewer(): ViewerInternals {
         stage.style.transform = css;
       },
       setLayoutScale: scale => {
-        if (!internals.base) return;
-        stage.style.width = `${internals.base.width * scale}px`;
-        stage.style.height = `${internals.base.height * scale}px`;
+        if (!internals.content.base) return;
+        stage.style.width = `${internals.content.base.width * scale}px`;
+        stage.style.height = `${internals.content.base.height * scale}px`;
         stage.style.removeProperty("visibility");
       },
     }),
-    base: null,
-    natural: null,
-    kind: null,
-    src: null,
+    content: { kind: null, base: null, natural: null, src: null },
     contentGeneration: 0,
     pending: null,
     link: null,
@@ -315,7 +310,23 @@ function createViewer(): ViewerInternals {
     },
   });
 
-  buttons.close.addEventListener("click", () => closeViewer(internals));
+  // Close closes on a settled click only: a press dragged across it and
+  // released past the tap slop is a drag, as it is on the backdrop, even
+  // though the browser still makes a click of it. A keyboard click has no
+  // press (its `detail` is 0).
+  let closePress: { x: number; y: number; slop: number; moved: boolean } | null = null;
+  buttons.close.addEventListener("pointerdown", event => {
+    closePress = { x: event.clientX, y: event.clientY, slop: event.pointerType === "mouse" ? MOUSE_TAP_MOVE_LIMIT : TAP_MOVE_LIMIT, moved: false };
+  });
+  buttons.close.addEventListener("pointerup", event => {
+    if (closePress) closePress.moved = Math.hypot(event.clientX - closePress.x, event.clientY - closePress.y) > closePress.slop;
+  });
+  buttons.close.addEventListener("click", event => {
+    const press = closePress;
+    closePress = null;
+    if (event.detail !== 0 && press?.moved) return;
+    closeViewer(internals);
+  });
   // Controls and keys announce the level they set; gestures do not.
   const announced = (action: () => void) => () => {
     action();
@@ -446,7 +457,7 @@ function createViewer(): ViewerInternals {
   const Observer = window.ResizeObserver;
   if (Observer) {
     new Observer(() => {
-      if (!dialog.open || !internals.base) return;
+      if (!dialog.open || !internals.content.base) return;
       if (internals.fitted) fitToViewport(internals);
       else apply(internals, internals.transform, "now");
     }).observe(viewport);
@@ -454,7 +465,7 @@ function createViewer(): ViewerInternals {
     // media fits again when either changes size: a toolbar wrapping into
     // another row, a font arriving late. A zoom the reader chose stays.
     const bands = new Observer(() => {
-      if (dialog.open && internals.base && internals.fitted) fitToViewport(internals);
+      if (dialog.open && internals.content.base && internals.fitted) fitToViewport(internals);
     });
     bands.observe(toolbar);
     bands.observe(caption);
@@ -493,7 +504,8 @@ function releasePointer(viewport: HTMLElement, pointerId: number): void {
   }
 }
 
-function makeToolbarButton(label: string, action: string, extraClass?: string): HTMLButtonElement {
+function makeToolbarButton(action: ZoomAction, extraClass?: string): HTMLButtonElement {
+  const label = viewerActionLabel(action);
   const button = document.createElement("button");
   button.type = "button";
   button.className = extraClass ? `media-viewer-button ${extraClass}` : "media-viewer-button";
@@ -519,8 +531,8 @@ function openViewer(internals: ViewerInternals, descriptor: ViewerDescriptor, op
   internals.link = descriptor.link ?? null;
   internals.returnFocusTo = options.returnFocusTo ?? null;
   internals.afterClose = options.afterClose ?? null;
-  internals.base = null;
-  internals.natural = null;
+  internals.content.base = null;
+  internals.content.natural = null;
   internals.pending = null;
   internals.transform = { tx: 0, ty: 0, scale: 1 };
   internals.fitted = true;
@@ -545,16 +557,16 @@ function openViewer(internals: ViewerInternals, descriptor: ViewerDescriptor, op
   if (descriptor.kind === "mermaid") {
     const { clone, size } = cloneDiagram(descriptor.svg);
     stage.replaceChildren(clone);
-    internals.base = size;
-    internals.src = null;
+    internals.content.base = size;
+    internals.content.src = null;
   } else {
-    internals.src = descriptor.src;
+    internals.content.src = descriptor.src;
     const image = stageImage(descriptor);
     const settle = () => {
       if (generation !== internals.contentGeneration) return;
       const natural = naturalSize(image);
-      internals.natural = natural;
-      internals.base = natural ?? descriptor.fallbackSize ?? DEFAULT_SIZE;
+      internals.content.natural = natural;
+      internals.content.base = natural ?? descriptor.fallbackSize ?? DEFAULT_SIZE;
       fitOnNextFrame(internals, generation);
     };
     image.addEventListener("load", settle, { once: true });
@@ -571,7 +583,7 @@ function openViewer(internals: ViewerInternals, descriptor: ViewerDescriptor, op
   }
   internals.visible.attach();
 
-  if (internals.base) fitOnNextFrame(internals, generation);
+  if (internals.content.base) fitOnNextFrame(internals, generation);
   // The close button is a sensible initial keyboard target. Its focus ring is
   // for the keyboard: opened by a click or a tap, it shows none until a key
   // is pressed in the viewer (some browsers count programmatic focus after a
@@ -618,6 +630,8 @@ function finishClose(internals: ViewerInternals): void {
   internals.lastClosedSession = internals.session;
   cancelPendingClose(internals);
   internals.tracker.reset();
+  // A trackpad pinch the close interrupted (no gestureend) is over too.
+  internals.trackpadPinch = null;
   internals.visible.detach();
   internals.rest.reset();
   internals.contentGeneration += 1;
@@ -655,7 +669,7 @@ function cancelPendingClose(internals: ViewerInternals): void {
 }
 
 function setKind(internals: ViewerInternals, kind: MediaKind): void {
-  internals.kind = kind;
+  internals.content.kind = kind;
   const isDiagram = kind === "mermaid";
   internals.dialog.setAttribute("aria-label", isDiagram ? "Diagram viewer" : "Image viewer");
   internals.dialog.dataset.mediaKind = kind;
@@ -675,7 +689,7 @@ function syncToolbar(internals: ViewerInternals): void {
     internals.level,
     buttons.zoomIn,
     buttons.fit,
-    ...(internals.kind === "raster" ? [buttons.actualPixels] : []),
+    ...(internals.content.kind === "raster" ? [buttons.actualPixels] : []),
     ...(internals.link ? [buttons.openLink] : []),
     buttons.close,
   ];
@@ -722,7 +736,7 @@ function replaceContent(
     swapContent(internals, { kind: descriptor.kind, element: clone, base: size, natural: null, src: null });
     return;
   }
-  if (descriptor.src === internals.src) {
+  if (descriptor.src === internals.content.src) {
     internals.pending = null;
     return;
   }
@@ -762,16 +776,14 @@ function stageImage(descriptor: { src: string; alt?: string }): HTMLImageElement
 type StageContent = { kind: MediaKind; element: Element; base: Size; natural: Size | null; src: string | null };
 
 function swapContent(internals: ViewerInternals, { kind, element, base, natural, src }: StageContent): void {
-  const previous = internals.base;
+  const previous = internals.content.base;
   const keep = previous !== null && !internals.fitted && sameAspectRatio(previous, base);
   const { tx, ty, scale } = internals.transform;
   internals.rest.reset();
   // What was on the stage, still loading or not, is replaced.
   internals.contentGeneration += 1;
   internals.stage.replaceChildren(element);
-  internals.base = base;
-  internals.natural = natural;
-  internals.src = src;
+  internals.content = { kind, base, natural, src };
   setKind(internals, kind);
   syncToolbar(internals);
   if (keep) {
@@ -828,7 +840,7 @@ function measure(internals: ViewerInternals): Geometry {
 }
 
 function fitScale(internals: ViewerInternals, geometry: Geometry): number {
-  return internals.base ? fitTransform(internals.base, geometry.viewport, geometry.bands).scale : 1;
+  return internals.content.base ? fitTransform(internals.content.base, geometry.viewport, geometry.bands).scale : 1;
 }
 
 function toViewport(internals: ViewerInternals, point: Point): Point {
@@ -845,14 +857,14 @@ function onCaption(internals: ViewerInternals, point: Point): boolean {
 
 // The media's displayed rectangle in client coordinates.
 function mediaRect(internals: ViewerInternals) {
-  if (!internals.base) return null;
+  if (!internals.content.base) return null;
   const rect = internals.viewport.getBoundingClientRect();
   const { tx, ty, scale } = internals.transform;
   return {
     left: rect.left + tx,
     top: rect.top + ty,
-    width: internals.base.width * scale,
-    height: internals.base.height * scale,
+    width: internals.content.base.width * scale,
+    height: internals.content.base.height * scale,
   };
 }
 
@@ -860,11 +872,11 @@ function mediaRect(internals: ViewerInternals) {
 // wheel, toolbar, keyboard — is bounded here by construction, keeping at
 // least PAN_KEEP_VISIBLE of it on screen, in both input modes.
 function apply(internals: ViewerInternals, next: ZoomTransform, mode: CommitMode, measured?: Geometry): void {
-  if (!internals.base) {
+  if (!internals.content.base) {
     return;
   }
   const geometry = measured ?? measure(internals);
-  const bounded = boundKeepVisible(next, internals.base, geometry.viewport);
+  const bounded = boundKeepVisible(next, internals.content.base, geometry.viewport);
   // Only a move away from it ends the fit: a step that cannot change the
   // scale (zoom out at the minimum) leaves fitted media to fit a new size.
   if (!sameTransform(bounded, internals.transform)) internals.fitted = false;
@@ -880,7 +892,7 @@ function sameTransform(a: ZoomTransform, b: ZoomTransform): boolean {
 
 // The zoom relative to fit (see announce.ts).
 function levelOverFit(internals: ViewerInternals, geometry = measure(internals)): number {
-  if (!internals.base) return 1;
+  if (!internals.content.base) return 1;
   return internals.transform.scale / fitScale(internals, geometry);
 }
 
@@ -897,7 +909,7 @@ function syncLevel(internals: ViewerInternals, geometry: Geometry): void {
 }
 
 function announceLevel(internals: ViewerInternals): void {
-  if (internals.base) announceZoom(internals.status, levelOverFit(internals));
+  if (internals.content.base) announceZoom(internals.status, levelOverFit(internals));
 }
 
 // The bands fitted media keeps clear of: the caption across the top and the
@@ -917,10 +929,10 @@ function fitBands(internals: ViewerInternals, viewport: DOMRect): Bands {
 // See `rasterEnlarged`. Only once zoomed in past fit: at fit (including a
 // small image the fit enlarges) and below it the browser smooths.
 function updatePixelation(internals: ViewerInternals, geometry: Geometry): void {
-  const { natural, base } = internals;
+  const { natural, base } = internals.content;
   const scale = internals.transform.scale;
   const enlarged =
-    internals.kind === "raster" &&
+    internals.content.kind === "raster" &&
     natural !== null &&
     base !== null &&
     scale > fitScale(internals, geometry) * (1 + 1e-6) &&
@@ -932,13 +944,13 @@ function updatePixelation(internals: ViewerInternals, geometry: Geometry): void 
 function scaleLimits(internals: ViewerInternals, geometry = measure(internals)): ScaleLimits {
   // Unknown content gets the plain range: an empty size fits at 1.
   const actual = actualPixels(internals);
-  return viewerScaleLimits(internals.base ?? { width: 0, height: 0 }, geometry.viewport, actual, geometry.bands);
+  return viewerScaleLimits(internals.content.base ?? { width: 0, height: 0 }, geometry.viewport, actual, geometry.bands);
 }
 
 // The scale "1:1 actual pixels" shows raster media at; null for other media.
 function actualPixels(internals: ViewerInternals): number | null {
-  if (internals.kind !== "raster" || !internals.base || !internals.natural) return null;
-  return actualPixelsScale(devicePixelScale(window), internals.natural.width, internals.base.width);
+  if (internals.content.kind !== "raster" || !internals.content.base || !internals.content.natural) return null;
+  return actualPixelsScale(devicePixelScale(window), internals.content.natural.width, internals.content.base.width);
 }
 
 function centreOf({ viewport }: Geometry) {
@@ -951,11 +963,11 @@ function zoomByStep(internals: ViewerInternals, factor: number): void {
 }
 
 function fitToViewport(internals: ViewerInternals): void {
-  if (!internals.base) {
+  if (!internals.content.base) {
     return;
   }
   const geometry = measure(internals);
-  apply(internals, fitTransform(internals.base, geometry.viewport, geometry.bands), "now", geometry);
+  apply(internals, fitTransform(internals.content.base, geometry.viewport, geometry.bands), "now", geometry);
   internals.fitted = true;
 }
 

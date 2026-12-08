@@ -308,6 +308,26 @@ describe("closing the media viewer", () => {
     expect(dialog().hasAttribute("data-pointer-opened")).toBe(false);
   });
 
+  test("a press on close dragged off and released elsewhere does not close the viewer; a settled click does", () => {
+    h.viewer.openMediaViewer({ kind: "mermaid", svg: mermaidSvg(h.document) }, {});
+    const close = h.document.querySelector<HTMLButtonElement>(".media-viewer-close")!;
+    const send = (type: string, x: number) => {
+      const event = new h.window.Event(type, { bubbles: true, cancelable: true });
+      for (const [key, value] of Object.entries({ clientX: x, clientY: 10, pointerType: "mouse", button: 0, pointerId: 1, detail: 1 })) Object.defineProperty(event, key, { value });
+      close.dispatchEvent(event);
+    };
+    const open = () => h.document.querySelector("dialog.media-viewer")!.hasAttribute("open");
+    // Pressed on one side of close, released 30px away on its other side.
+    send("pointerdown", 10);
+    send("pointerup", 40);
+    send("click", 40);
+    expect(open()).toBe(true);
+    send("pointerdown", 20);
+    send("pointerup", 21);
+    send("click", 21);
+    expect(open()).toBe(false);
+  });
+
   test("the close control closes the viewer", () => {
     h.viewer.openMediaViewer({ kind: "mermaid", svg: mermaidSvg(h.document) }, {});
     h.document.querySelector<HTMLButtonElement>(".media-viewer-close")!.click();
@@ -976,6 +996,23 @@ describe("a viewer session across re-renders", () => {
       gesture("gesturechange", 4, 300, 250);
       clock.advance(COMMIT_DELAY_MS);
       expect(state()).toEqual(zoomed);
+    });
+
+    test("a pinch the viewer closed during leaves nothing for the next open", () => {
+      h.viewer.openMediaViewer({ kind: "mermaid", svg: diagram("0 0 400 200", "One") }, {});
+      sizeViewport();
+      press("Fit to screen");
+      gesture("gesturestart", 1, 300, 250);
+      gesture("gesturechange", 2, 300, 250);
+      // Closed mid-pinch, with no gestureend.
+      h.document.querySelector<HTMLButtonElement>(".media-viewer-close")!.click();
+      h.viewer.openMediaViewer({ kind: "mermaid", svg: diagram("0 0 400 200", "Two") }, {});
+      sizeViewport();
+      press("Fit to screen");
+      const fitted = state();
+      gesture("gesturechange", 3, 300, 250);
+      clock.advance(COMMIT_DELAY_MS);
+      expect(state()).toEqual(fitted);
     });
   });
 

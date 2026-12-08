@@ -127,6 +127,10 @@ export function adoptPreviewMedia(): void {
   const root = previewRoot();
   if (!root) return;
   carry.mounted(previewMedia(root).map(([identity]) => identity));
+  // Its frames may have been laid out, or their images loaded, while it was
+  // not presented, which their controllers did not take in: they measure
+  // again at fit (small media, fluid sizing) before any load is caught up.
+  for (const zoom of shownControllers(root)) zoom.relayout();
   for (const image of framedImages(root)) if (presents(image)) loadedChecks.get(image)?.();
 }
 
@@ -469,7 +473,7 @@ function attachDiagram(node: HTMLElement): void {
     return;
   }
   const framed = node.querySelector<HTMLElement>(`:scope > .${FRAME_CLASS}`);
-  const trigger = framed ? activatorOf(framed) : node.querySelector<HTMLElement>(":scope > button.mermaid-trigger");
+  const trigger = framed ? activatorOf(framed) : diagramTrigger(node);
   const svg = trigger?.querySelector<SVGElement>(":scope > svg");
   if (!trigger?.matches("button.mermaid-trigger") || !svg) return;
   const frame = framed ?? createInlineFrame(trigger, svg, "diagram");
@@ -488,6 +492,21 @@ function attachDiagram(node: HTMLElement): void {
   if (previous) zoom.restore(previous);
   else carry.restore(identity, zoom);
   if (viewer?.identity === identity) viewer.session.replace({ kind: "mermaid", svg }, { returnFocusTo: trigger });
+}
+
+// A rendered diagram's one control: the button that opens the viewer, around
+// its SVG, keeping its name and `cursor: zoom-in`. Made only here, for a
+// diagram of the body presented.
+function diagramTrigger(node: HTMLElement): HTMLElement | null {
+  const svg = node.querySelector<SVGElement>("svg");
+  if (!svg) return null;
+  const trigger = node.ownerDocument.createElement("button");
+  trigger.type = "button";
+  trigger.className = "mermaid-trigger";
+  trigger.setAttribute("aria-label", "Open diagram in fullscreen viewer");
+  trigger.append(svg);
+  node.replaceChildren(trigger);
+  return trigger;
 }
 
 function isOnlyContent(link: HTMLAnchorElement, media: HTMLElement): boolean {

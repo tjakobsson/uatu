@@ -31,6 +31,7 @@
 // `data-zoom-pending` marks a commit still to come.
 
 import { escapeHtmlAttribute } from "../shared/html";
+import { ZOOM_ACTIONS, type ZoomAction } from "./actions";
 import { announceZoom, createZoomStatus } from "./announce";
 import { capturePointer, GestureTracker, pointerPoint, touchPoint } from "./gestures";
 import { COMPACT_MEDIA_PX, devicePixelScale, isMermaidIdentity, isSmallMedia, naturalSize, rasterEnlarged, sameAspectRatio, type MediaKind } from "./media";
@@ -52,6 +53,9 @@ const COMPACT_CLASS = "is-compact";
 const TOOLBAR_BELOW_CLASS = "has-toolbar-below";
 // How far a compact toolbar moves left of the frame's edge to stay in view.
 const TOOLBAR_SHIFT = "--media-zoom-toolbar-shift";
+// A compact toolbar wider than the visible area: in rows this wide.
+const TOOLBAR_WRAPPED_CLASS = "has-toolbar-wrapped";
+const TOOLBAR_WIDTH = "--media-zoom-toolbar-width";
 // Narrow media with no room above or below in view (taller than the view):
 // the toolbar sits beside it at the top of the view, at these offsets.
 const TOOLBAR_BESIDE_CLASS = "has-toolbar-beside";
@@ -70,16 +74,11 @@ const FIT_EPSILON = 1e-3;
 const FIT: ZoomTransform = { tx: 0, ty: 0, scale: 1 };
 const TOUCH_AT_FIT = "pan-x pan-y";
 
-type ToolbarAction = "zoom-out" | "zoom-in" | "fit" | "expand";
 // The tracker calls a pointer's or a touch's later events make alike.
 type TrackPhase = "move" | "up" | "cancel";
 
-const TOOLBAR: [ToolbarAction, string][] = [
-  ["zoom-out", "Zoom out"],
-  ["zoom-in", "Zoom in"],
-  ["fit", "Fit"],
-  ["expand", "Open fullscreen viewer"],
-];
+// The inline toolbar's actions, in order (names in actions.ts).
+const TOOLBAR: readonly ZoomAction[] = ["zoom-out", "zoom-in", "fit", "expand"];
 
 // The toolbar's one markup, for frames built in the DOM and frames rendered
 // as HTML alike, its group named after the media it zooms. The glyphs are
@@ -89,10 +88,10 @@ function toolbarHtml(mediaName: string): string {
   const label = name ? `Zoom controls for ${escapeHtmlAttribute(name)}` : "Zoom controls";
   return (
     `<span class="${TOOLBAR_CLASS}" role="group" aria-label="${label}">` +
-    TOOLBAR.map(
-      ([action, label]) =>
-        `<button type="button" class="media-zoom-button media-zoom-${action}" data-zoom-action="${action}" aria-label="${label}" title="${label}"></button>`,
-    ).join("") +
+    TOOLBAR.map(action => {
+      const { label } = ZOOM_ACTIONS[action];
+      return `<button type="button" class="media-zoom-button media-zoom-${action}" data-zoom-action="${action}" aria-label="${label}" title="${label}"></button>`;
+    }).join("") +
     "</span>"
   );
 }
@@ -136,6 +135,11 @@ export type InlineZoom = {
   // The media's source was swapped in place and has loaded: lay it out at
   // fit again and keep the zoom if its shape held.
   refit(): void;
+  // The surface presents this media again after a while it did not (an image
+  // file selected again before another one mounted): what was laid out
+  // meanwhile, which the controller ignored, is taken in: the media is
+  // measured again at fit (small media, fluid sizing), or a zoom refitted.
+  relayout(): void;
   // This frame has been replaced (a re-render of the body, a diagram
   // re-rendered in place): stop observing it and its container, which would
   // otherwise keep it alive. `snapshot` still answers, for the copy that
@@ -444,6 +448,10 @@ class InlineController implements InlineZoom {
   // A carried zoom whose copy had no box to apply it to yet (laid out while
   // hidden): applied once the copy is laid out, and carried on meanwhile.
   private pending: InlineZoomState | null = null;
+  // Disposal (see dispose) is terminal; its signal removes every listener the
+  // controller registered on the frame, its activator, stage and toolbar.
+  private disposed = false;
+  private readonly listening = new AbortController();
   // Stops the scroll listener that keeps a compact toolbar placed (see watchScroll).
   private scrollWatch: (() => void) | null = null;
 
@@ -474,8 +482,9 @@ class InlineController implements InlineZoom {
     // readers miss a change made to a region as it is inserted.
     inlineStatus(frame.ownerDocument);
     // Every listener goes through `owned`, the one gate (see there).
+    // Each is removed again on dispose (listening's signal).
     const on = <E extends Event>(target: EventTarget, type: string, handler: (event: E) => void, whenNotOwned?: (event: E) => void, options?: AddEventListenerOptions) =>
-      target.addEventListener(type, this.owned(event => handler(event as E), event => whenNotOwned?.(event as E)), options);
+      target.addEventListener(type, this.owned(event => handler(event as E), event => whenNotOwned?.(event as E)), { ...options, signal: this.listening.signal });
     // A compact toolbar is placed as it is about to show, and again as the
     // page scrolls while it shows.
     const showing = () => {
@@ -528,6 +537,9 @@ class InlineController implements InlineZoom {
   // (disposeIfDetached), whatever reached it, a queued commit included.
   private owned<A extends unknown[]>(handler: (...args: A) => void, whenNotOwned?: (...args: A) => void): (...args: A) => void {
     return (...args: A) => {
+      // Disposal is terminal: nothing runs for a disposed controller, even
+      // if its frame is put back in the page.
+      if (this.disposed) return;
       if (!this.disposeIfDetached() && this.active) handler(...args);
       else whenNotOwned?.(...args);
     };
@@ -613,7 +625,18 @@ class InlineController implements InlineZoom {
     if (state) this.restore(state);
   }
 
+  relayout(): void {
+    if (this.zoomed) {
+      this.refit();
+      return;
+    }
+    this.syncFluid();
+    this.measure();
+  }
+
   dispose(): void {
+    this.disposed = true;
+    this.listening.abort();
     this.rest.reset();
     this.sizeWatch?.disconnect();
     this.sizeWatch = null;
@@ -684,14 +707,24 @@ class InlineController implements InlineZoom {
   // right-aligned image), but never past its left; the whole toolbar, not one
   // point of it, has to be in view where it goes.
   private placeToolbar(): void {
-    for (const property of [TOOLBAR_SHIFT, TOOLBAR_LEFT, TOOLBAR_TOP]) this.frame.style.removeProperty(property);
-    this.frame.classList.remove(TOOLBAR_BESIDE_CLASS);
+    for (const property of [TOOLBAR_SHIFT, TOOLBAR_LEFT, TOOLBAR_TOP, TOOLBAR_WIDTH]) this.frame.style.removeProperty(property);
+    this.frame.classList.remove(TOOLBAR_BESIDE_CLASS, TOOLBAR_WRAPPED_CLASS);
     if (!this.frame.classList.contains(COMPACT_CLASS)) return;
     const toolbar = childWithClass(this.frame, TOOLBAR_CLASS);
     if (!toolbar) return;
     const frame = this.frame.getBoundingClientRect();
-    const { width, height } = toolbar.getBoundingClientRect();
     const visible = visibleBox(this.frame);
+    // A visible area narrower than the toolbar in one row (a narrow clipping
+    // pane, four 44px controls) takes it in rows as wide as that area, so
+    // every control stays inside it.
+    const available = visible.right - visible.left;
+    let { width, height } = toolbar.getBoundingClientRect();
+    if (width > available + 0.5 && available > 0) {
+      this.frame.classList.add(TOOLBAR_WRAPPED_CLASS);
+      this.frame.style.setProperty(TOOLBAR_WIDTH, `${available}px`);
+      ({ height } = toolbar.getBoundingClientRect());
+      width = available;
+    }
     const shift = Math.max(visible.left - frame.left, Math.min(0, visible.right - width - frame.left));
     if (shift !== 0) this.frame.style.setProperty(TOOLBAR_SHIFT, `${shift}px`);
     const left = frame.left + shift + 4;
@@ -708,9 +741,13 @@ class InlineController implements InlineZoom {
     // toolbar goes beside it, touching it, at the top of the part in view,
     // on the right or, without room there, on the left; with room on neither
     // side, over the top of the part in view, the one place left in view.
+    // Beside the media's own box, which can run past the frame's (a width%
+    // image with `hspace` fills its frame before its margins).
+    const media = this.mediaBox();
     const top = visibleTop(this.frame, frame, height, visible) + 4;
-    const besideRight = frame.left + frame.width;
-    const x = besideRight + width <= visible.right ? besideRight : frame.left - width >= visible.left ? frame.left - width : frame.left + shift;
+    const besideRight = media.left + media.width;
+    const besideLeft = media.left - width;
+    const x = besideRight + width <= visible.right ? besideRight : besideLeft >= visible.left ? besideLeft : frame.left + shift;
     this.frame.classList.remove(TOOLBAR_BELOW_CLASS);
     this.frame.classList.add(TOOLBAR_BESIDE_CLASS);
     this.frame.style.setProperty(TOOLBAR_LEFT, `${x - frame.left}px`);

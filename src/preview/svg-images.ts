@@ -1,4 +1,4 @@
-import { imageIdentity } from "../zoom/media";
+import { withoutRevision } from "../shared/revision-url";
 
 // An SVG loaded through <img> has its own animation timeline. CSS hiding and
 // native lazy loading do not release an already loaded image. Keep the real
@@ -36,7 +36,7 @@ function isSvgSource(source: string): boolean {
 
 // Revisions of one file share a key, so they share remembered dimensions.
 function dimensionsKey(source: string): string {
-  return imageIdentity(source, document.baseURI);
+  return withoutRevision(source, document.baseURI);
 }
 
 // Parse before mounting. Even a detached div with innerHTML fetches images;

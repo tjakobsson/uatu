@@ -394,31 +394,15 @@ export function replaceMermaidCodeBlocks(html: string): string {
 }
 
 // Strip Mermaid's intrinsic-pixel sizing from a rendered diagram so the SVG
-// scales to its container, then wrap the SVG in a button trigger that opens
-// the fullscreen viewer. Framing it for inline zoom, with the zoom toolbar
-// (whose expand control was once a badge inside the button) as its sibling, is
-// the preview's, once it knows the diagram belongs to what it presents (see
-// `onMermaidDiagramRendered` and src/preview/media-zoom.ts).
+// scales to its container. Its controls, the button that opens the fullscreen
+// viewer and the inline zoom frame around it, are the preview's to add, and
+// only for a diagram of the body it presents (`onMermaidDiagramRendered`,
+// src/preview/media-zoom.ts): a diagram that renders in a body no longer
+// shown, or a syntax error drawn as a diagram, gets no control that opens
+// nothing.
 export function normalizeRenderedDiagram(node: HTMLElement): void {
   const svg = node.querySelector<SVGElement>("svg");
-  if (!svg) {
-    return;
-  }
-  normalizeMermaidSvg(svg);
-
-  // Don't double-wrap if normalize is called twice on the same node. A
-  // syntax error drawn as a diagram is a message, not a diagram to open: it
-  // gets no viewer trigger, so no control that opens nothing.
-  if (node.querySelector("button.mermaid-trigger") || isErrorDiagramSvg(svg)) {
-    return;
-  }
-
-  const trigger = node.ownerDocument.createElement("button");
-  trigger.type = "button";
-  trigger.className = "mermaid-trigger";
-  trigger.setAttribute("aria-label", "Open diagram in fullscreen viewer");
-  trigger.append(svg);
-  node.replaceChildren(trigger);
+  if (svg) normalizeMermaidSvg(svg);
 }
 
 export function normalizeMermaidSvg(svg: SVGElement): void {

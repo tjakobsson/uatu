@@ -3918,6 +3918,14 @@ html[data-ui-mode="touch"] #files-pane-filter button { min-height: 36px; }
 /* Narrow media running past both edges of the view (taller than it): the
    toolbar sits beside the media, or over it as a last resort, at the top of
    the part in view (src/zoom/inline.ts sets the offsets). */
+/* Narrow media in a visible area narrower than its toolbar in one row (a
+   clipping pane): the toolbar takes rows as wide as that area. */
+.media-zoom-frame.is-compact.has-toolbar-wrapped > .media-zoom-toolbar {
+  width: var(--media-zoom-toolbar-width);
+  flex-wrap: wrap;
+  justify-content: flex-start;
+}
+
 .media-zoom-frame.is-compact.has-toolbar-beside > .media-zoom-toolbar {
   top: var(--media-zoom-toolbar-top, 0);
   bottom: auto;

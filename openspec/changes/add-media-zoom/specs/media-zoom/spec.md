@@ -119,6 +119,11 @@ Zoomable media narrower than 200 CSS pixels SHALL show its inline toolbar outsid
 - **THEN** the toolbar moves left so that every control is inside the visible area
 - **AND** no control covers any part of the media
 
+#### Scenario: Narrow media in a pane narrower than its toolbar wraps the toolbar
+- **WHEN** narrow media sits in a visible area narrower than its toolbar in one row, such as a 150 CSS pixel pane holding a 120 CSS pixel image with 44px controls
+- **THEN** the toolbar is shown in rows no wider than that area
+- **AND** every control is inside the visible area
+
 #### Scenario: Narrow media near the top of a box that clips shows its toolbar below
 - **WHEN** narrow media sits just below the top edge of an element that clips its overflow, such as an AsciiDoc admonition, and the pointer hovers it
 - **THEN** its toolbar is shown just below the media, where the element does not cut it off
@@ -421,6 +426,11 @@ The viewer SHALL close on Escape, on its close control, or on a single click or 
 - **THEN** the viewer closes
 - **AND** nothing on the page beneath is activated, so no other viewer opens and no link is followed
 
+#### Scenario: A press dragged across close does not close the viewer
+- **WHEN** the user presses the viewer's close control and releases it after moving the pointer past the tap slop
+- **THEN** the viewer remains open
+- **AND** a click on close that holds still closes it
+
 #### Scenario: A tap on the caption does not close the viewer
 - **WHEN** the viewer shows an attachment's name as a caption across the top and the user clicks or taps that text
 - **THEN** the viewer remains open
@@ -623,7 +633,11 @@ Selecting a different file, by user navigation or by Follow, SHALL close the vie
 
 #### Scenario: The previous file's media gains no zoom while the next loads
 - **WHEN** another file has been selected and is still loading, and a diagram or image of the previous file finishes rendering or loading
-- **THEN** it gains no inline zoom controls and no zoom
+- **THEN** it gains no inline zoom controls, no zoom and no control that opens the viewer
+
+#### Scenario: An image file selected again before the next one mounts gets its controls
+- **WHEN** an image file is selected again while another file is still loading, and the image was laid out or loaded meanwhile
+- **THEN** it offers its inline zoom controls as if it had been shown all along
 
 #### Scenario: The previous file's media opens nothing while the next loads
 - **WHEN** another file has been selected and is still loading, and the user clicks media of the previous file still on screen or activates its inline zoom controls

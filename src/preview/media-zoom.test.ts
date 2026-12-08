@@ -44,6 +44,8 @@ const requestFrame = (callback: () => void) => {
 };
 const frameRequested = () => new Promise<void>(resolve => frameWaiters.push(resolve));
 let dialog: DialogFake | null = null;
+// Whether framed media is laid out; false for a body not shown yet.
+let laidOut = true;
 const elementProto = window.Element.prototype;
 const savedRect = Object.getOwnPropertyDescriptor(elementProto, "getBoundingClientRect");
 let session = 0;
@@ -70,7 +72,7 @@ beforeAll(() => {
     configurable: true,
     value(this: Element) {
       const framed = this.classList.contains("media-zoom-frame") || this.classList.contains("media-zoom-stage");
-      const [width, height] = framed ? [400, 300] : [0, 0];
+      const [width, height] = framed && laidOut ? [400, 300] : [0, 0];
       return { left: 0, top: 0, x: 0, y: 0, right: width, bottom: height, width, height };
     },
   });
@@ -95,6 +97,7 @@ afterEach(() => {
   (globalThis as any).mermaid = undefined;
   frames = [];
   frameWaiters = [];
+  laidOut = true;
 });
 
 function nextFrame(): void {
@@ -535,9 +538,10 @@ describe("selecting another file", () => {
     mount(key, body);
     release();
     await rendered;
-    // The first revision's late diagram is drawn, but gets no zoom markup.
-    expect(late!.querySelector("button.mermaid-trigger > svg")).not.toBeNull();
-    expect(late!.querySelector(".media-zoom-frame")).toBeNull();
+    // The first revision's late diagram is drawn, but gets no zoom markup
+    // and no viewer button.
+    expect(late!.querySelector(":scope > svg")).not.toBeNull();
+    expect(late!.querySelector(".media-zoom-frame, button")).toBeNull();
     nextFrame();
     // The second revision's diagrams take the zoom carried for them.
     await renderDiagrams(2);
@@ -610,12 +614,30 @@ describe("selecting another file", () => {
     load("photo");
     expect(scaleOf(frameOf("photo"))).toBe(1);
     await renderDiagrams(1);
-    // Drawn, but with no zoom markup: no frame, no toolbar, no controller.
-    expect(preview.querySelector(".mermaid > button.mermaid-trigger > svg")).not.toBeNull();
-    expect(preview.querySelector(".mermaid .media-zoom-frame")).toBeNull();
-    activate(preview.querySelector<HTMLElement>(".mermaid-trigger")!);
+    // Drawn, but with no zoom markup: no frame, no toolbar, no controller,
+    // and no viewer button that would open nothing.
+    expect(preview.querySelector(".mermaid > svg")).not.toBeNull();
+    expect(preview.querySelector(".mermaid .media-zoom-frame, .mermaid button")).toBeNull();
     pressEnter("photo");
     expect(viewerOpen()).toBe(false);
+  });
+
+  test("a body presented again is measured again, so media laid out while it was not presented gets its controls", () => {
+    const key = newSession();
+    const body = '<div class="image-preview"><img src="./a.png" alt="file"></div>';
+    // Mounted before it is laid out (still loading): small until measured.
+    laidOut = false;
+    mount(key, body);
+    expect(frameOf("file").classList.contains("is-small")).toBe(true);
+    // Another file is selected; meanwhile the image loads and lays out.
+    discardPreviewZoom();
+    laidOut = true;
+    load("file");
+    expect(frameOf("file").classList.contains("is-small")).toBe(true);
+    // Selected again before the other file mounts: the body is kept.
+    beginPreviewZoom(key);
+    adoptPreviewMedia();
+    expect(frameOf("file").classList.contains("is-small")).toBe(false);
   });
 
   test("a body presented again takes in a load it missed, so its zoom carries to the next copy", () => {
