@@ -26,9 +26,14 @@ Media GET/HEAD SHALL use revision-bound routes under the workspace base path, en
 
 #### Scenario: A refused upgrade ends its connection
 - **WHEN** the application gives an upgrade request through the boundary, for WebSocket or any other protocol, a final answer other than `101 Switching Protocols`
-- **THEN** the client receives any informational (1xx) answers before it unchanged, then that complete final answer marked `Connection: close`
+- **THEN** the client receives any informational (1xx) answers before it unchanged, then that complete final answer with its `Connection` field, continuation lines included, replaced by `Connection: close`
 - **AND** a request the client sends next on that connection SHALL NOT be answered as, or correlated with, the refused upgrade
-- **AND** once that answer is complete, the boundary closes the application connection at once, since the application has nothing more to send on it, and closes the client connection after the answer has drained to the client, even if either keeps its side open, so graceful shutdown no longer waits on them
+- **AND** once that answer is complete, the boundary closes the application connection at once, since the application has nothing more to send on it, and ends the client connection after the answer has drained to the client, even if either keeps its side open
+- **AND** the ended client connection lingers, reading and discarding what the client still sends, until the client ends or closes it or for at most 2 seconds, so input the client sent after the upgrade does not reset the connection before the answer arrives; graceful shutdown destroys lingering connections instead of waiting for them
+
+#### Scenario: A failing application connection still lets the client drain
+- **WHEN** the application connection fails, for example with a reset, while bytes are queued for the client
+- **THEN** the boundary ends the client connection the same way as when the application closes it: what is already queued reaches the client before its connection ends
 
 #### Scenario: The boundary finds the end of a refused answer
 - **WHEN** a refused upgrade's final answer is complete, whether or not the application closes its connection afterwards
@@ -36,7 +41,7 @@ Media GET/HEAD SHALL use revision-bound routes under the workspace base path, en
 - **AND** a chunked body counts as framed only if every line ends with CRLF, every chunk size has at most 13 significant hex digits, and anything after a size is an extension introduced by `;` (optionally after spaces or tabs); extension and trailer lines may be of any length
 - **AND** framing header values are trimmed of HTTP whitespace (spaces and tabs) only; other whitespace, such as a no-break space, is not trimmed, and the remaining value must match its field's grammar or the framing is broken
 - **AND** a `Transfer-Encoding` frames the body as chunked only if every listed coding is a plain token, without parameters or empty elements, and `chunked` appears only as the last; any `Transfer-Encoding`, even an empty or broken one, rules out `Content-Length` framing
-- **AND** a folded (obs-fold) header line anywhere in the answer's header block breaks the framing
+- **AND** a folded (obs-fold) header line anywhere in the answer's header block breaks the framing, even for a HEAD request or a 204 or 304 status
 - **AND** an answer without any of these framings, or whose framing breaks those rules, is complete when the application closes its connection
 
 #### Scenario: A client that reads slowly gets the whole refused answer

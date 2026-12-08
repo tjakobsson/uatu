@@ -46,6 +46,13 @@ export function openRawHttpConnection(port: number, options: { allowHalfOpen?: b
   };
 }
 
+/** What follows the first header block (CRLF CRLF) of raw HTTP text, or ""
+ * when the block has not ended yet. */
+export function bodyAfterHead(text: string): string {
+  const end = text.indexOf("\r\n\r\n");
+  return end < 0 ? "" : text.slice(end + 4);
+}
+
 /** A WebSocket handshake request; `headers` are extra raw header lines. */
 export function websocketUpgradeRequest(target: string, host: string, headers: Record<string, string> = {}): string {
   const extra = Object.entries(headers).map(([name, value]) => `${name}: ${value}\r\n`).join("");

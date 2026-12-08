@@ -7,6 +7,7 @@ import type { Server } from "bun";
 import { createServer, type AddressInfo, type Socket } from "node:net";
 import { MetricsRegistry } from "../src/debug/metrics";
 import { startMediaHttpBoundary } from "../src/server/media-http-boundary";
+import { bodyAfterHead } from "./raw-http-connection";
 
 /** A registry that also records the highest value each gauge reached. */
 export class PeakMetrics extends MetricsRegistry {
@@ -28,6 +29,7 @@ export function upgradeGauges(metrics: PeakMetrics) {
     peakBackpressure: () => metrics.peaks.get("media.upgrade_backpressure_active") ?? 0,
     answerHead: () => metrics.get("media.upgrade_answer_head_bytes"),
     peakAnswerHead: () => metrics.peaks.get("media.upgrade_answer_head_bytes") ?? 0,
+    answerBytes: () => metrics.get("media.upgrade_answer_bytes_total"),
   };
 }
 
@@ -73,6 +75,6 @@ export async function startPrivateListenerBoundary(answerWith: PrivateAnswer,
   const boundary = startMediaHttpBoundary({ server: inner, hostname: "127.0.0.1", port: 0, metrics, isMediaRequest: () => false, fetch: () => undefined });
   addDisposal(() => boundary.server.stop(true)); await boundary.ready;
   // What reached the private wire after the upgrade request's headers.
-  const afterRequest = () => wire.received.slice(wire.received.indexOf("\r\n\r\n") + 4);
+  const afterRequest = () => bodyAfterHead(wire.received);
   return { ...boundary, wire, ...upgradeGauges(metrics), afterRequest, host: `127.0.0.1:${boundary.server.port}` };
 }
