@@ -13,10 +13,9 @@
 // exactly as authored.
 
 import { stripBasePath } from "../shared/base-path";
+import { REVISION_PARAM } from "../shared/revision-url";
 import type { RootGroup } from "../shared/types";
 import { previewImageSource, setPreviewImageSource } from "./svg-images";
-
-const REVISION_PARAM = "revision";
 
 // `src` (absolute or relative) with its revision parameter set to
 // `revision`, replacing any earlier one.

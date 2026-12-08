@@ -2318,7 +2318,11 @@ margins (never less than a row) and the caption at most a third (never more
 than the toolbar leaves), each scrolling inside itself past that share
 (`is-overflowing`, which also lets a plain wheel scroll it); a drag that
 starts on the toolbar between its controls pans, like one from the backdrop
-(the tracker's `chrome` target, also the caption's); the media has an edge and a shadow so it never melts
+(the tracker's `chrome` target, also the caption's; an overflowing caption
+is a tab stop whose scroll keys scroll it, and a mouse drag from it pans);
+the kept margin is capped by the room the chrome leaves (with no room, the
+media only touches the band between them), and a fit is bounded by the
+bands it fitted between, so a short view's centred fit is never pushed; the media has an edge and a shadow so it never melts
 into the backdrop. Zoom levels are relative to fit, inline and in the
 viewer: the viewer's toolbar shows the level, zoom in and out are
 `aria-disabled` (still focusable) at their limits, and a level a control or a

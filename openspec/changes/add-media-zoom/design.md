@@ -484,8 +484,11 @@ origin) is `chatMediaSource` in `src/chat/media-viewer.ts`, in front of
 accepted, without tracking which object URLs chat staged. Chat also passes the attachment's name (a visual's alt text) as an
 optional caption, which the viewer shows as text across the top, exactly
 as given (spaces kept, a long name wrapped in full rather than ellipsized;
-the caption takes no input, so it cannot scroll, and a file name is
-bounded), as the
+a file name is bounded). A caption that fits its share takes no input, so a
+press passes through it; one that overflows its share (a very short view)
+takes input so it can scroll, by touch, wheel or keyboard (it becomes a tab
+stop whose scroll keys are its own), and a mouse drag from it still pans
+the media, as from the backdrop. That is as the
 removed chat dialog did. The preview passes no caption, so the viewer adds no
 text there.
 

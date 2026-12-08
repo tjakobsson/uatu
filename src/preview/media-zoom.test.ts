@@ -338,9 +338,17 @@ describe("what a framed image's control says", () => {
   });
 
   test("a <picture> whose fallback has no source zooms when a <source> offers a usable candidate, and stays plain when none does", () => {
-    mount(newSession(), '<p><picture><source srcset="./wide.png 1x, ./wider.png 2x"><img alt="sourced"></picture></p><p><picture><source srcset="http://[ 1x"><img alt="unsourced"></picture></p>');
+    mount(newSession(), [
+      '<p><picture><source srcset="./wide.png 1x, ./wider.png 2x"><img alt="sourced"></picture></p>',
+      '<p><picture><source srcset="./narrow.png 480w"><img alt="by width"></picture></p>',
+      '<p><picture><source srcset="http://[ 1x"><img alt="unsourced"></picture></p>',
+      // Not a descriptor the srcset grammar allows: the browser drops it.
+      '<p><a href="./t.md"><picture><source srcset="./photo.png nonsense, ./other.png 2x 3x"><img alt="invalid"></picture></a></p>',
+    ].join(""));
     expect(frameOf("sourced")).not.toBeNull();
+    expect(frameOf("by width")).not.toBeNull();
     expect(preview.querySelector('.media-zoom-frame img[alt="unsourced"]')).toBeNull();
+    expect(preview.querySelector('.media-zoom-frame img[alt="invalid"]')).toBeNull();
   });
 
   test("a description the author linked to the image stays its description, on the link or picture that takes focus", () => {
@@ -369,6 +377,21 @@ describe("what a framed image's control says", () => {
     const link = frameOf("both").querySelector<HTMLElement>(".media-zoom-activator")!;
     expect(link.getAttribute("aria-describedby")).toBe("user-content-where user-content-note user-content-what");
     expect(link.hasAttribute("aria-description")).toBe(false);
+  });
+
+  test("a link around a <picture> around the image keeps the descriptions sanitizing leaves, the link's first, each once", () => {
+    mount(newSession(), renderMarkdownToHtml([
+      '<a href="./t.md" aria-describedby="where"><picture aria-describedby="pic note"><source srcset="./w.png"><img src="./a.png" alt="nested" aria-describedby="note what"></picture></a>',
+      '<p id="where">Where it leads</p>',
+      '<p id="pic">The picture</p>',
+      '<p id="note">Quarterly sales</p>',
+      '<p id="what">What it shows</p>',
+    ].join("\n\n")).html);
+    const link = frameOf("nested").querySelector<HTMLElement>(".media-zoom-activator")!;
+    expect(link.tagName).toBe("A");
+    // Sanitizing keeps `aria-describedby` on links and images, not on a
+    // <picture> (see the controller's own test for one that has it).
+    expect(link.getAttribute("aria-describedby")).toBe("user-content-where user-content-note user-content-what");
   });
 });
 

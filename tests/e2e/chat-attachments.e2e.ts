@@ -17,6 +17,8 @@ import {
 } from "./media-viewer-helpers";
 import { afterAnimationFrames } from "./sync-helpers";
 import { DOUBLE_TAP_MAX_GAP_MS, DOUBLE_TAP_SLOP } from "../../src/zoom/gestures";
+import { PAN_KEEP_VISIBLE } from "../../src/zoom/transform";
+import { readStageScale } from "./transform-helpers";
 
 // 1x1 red PNG — small enough to inline, real enough to sniff.
 const PNG = Buffer.from(
@@ -513,7 +515,7 @@ test.describe("attachment viewer", () => {
     // Zoomed until the image runs under the caption.
     for (let step = 0; step < 3; step += 1) await page.keyboard.press("+");
     const stage = page.locator(".media-viewer-stage");
-    await expect.poll(async () => JSON.parse((await stage.getAttribute("data-zoom-state")) ?? "{}").scale).toBeGreaterThan(2);
+    await expect.poll(() => readStageScale(page)).toBeGreaterThan(2);
     const zoomed = await stage.getAttribute("data-zoom-state");
     const captionBox = (await page.locator(".media-viewer-caption").boundingBox())!;
     const caption = { x: captionBox.x + captionBox.width / 2, y: captionBox.y + captionBox.height / 2 };
@@ -570,8 +572,9 @@ test.describe("attachment viewer", () => {
     await page.setViewportSize({ width: 320, height: 100 });
     await afterAnimationFrames(page);
     await expectViewerChromeReachable(page);
-    // Panned as far as it goes either way, some of the image still shows
-    // between the caption and the toolbar, never only behind them.
+    // Panned as far as it goes either way, exactly the kept margin shows
+    // between the caption and the toolbar: 96px, or all of the image, or all
+    // of the room between them, whichever is least (boundKeepVisible).
     const clear = async () => {
       const [caption, toolbar, image] = await Promise.all(
         [".media-viewer-caption", ".media-viewer-toolbar", ".media-viewer-stage img"].map(async selector => (await page.locator(selector).boundingBox())!),
@@ -582,7 +585,8 @@ test.describe("attachment viewer", () => {
       for (let step = 0; step < 12; step += 1) await page.keyboard.press(key);
       await expect(page.locator(".media-viewer-stage")).not.toHaveAttribute("data-zoom-pending");
       const { top, bottom, image } = await clear();
-      expect(Math.min(image.y + image.height, bottom) - Math.max(image.y, top), key).toBeGreaterThan(1);
+      const shown = Math.min(image.y + image.height, bottom) - Math.max(image.y, top);
+      expect(Math.abs(shown - Math.min(PAN_KEEP_VISIBLE, image.height, bottom - top)), `${key}: ${shown}px shown`).toBeLessThanOrEqual(1);
     }
   });
 

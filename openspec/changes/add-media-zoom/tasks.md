@@ -513,6 +513,22 @@ E2E fixtures go through `/__e2e/reset` extras, as in
   assert the shares; stale comments, typed session fields, outcome computed
   once, no `scale` alias helpers in the e2e files.
 
+## 23. Sixteenth review fixes
+
+- [x] 23.1 A fit is bounded by the bands it fitted between, so a short
+  view's centred fit is never pushed by the pan bound.
+- [x] 23.2 `srcset` candidates are validated by the grammar (one `w` or `x`
+  descriptor at most).
+- [x] 23.3 An overflowing caption is a tab stop whose scroll keys scroll it,
+  and a mouse drag from it pans; one pointer wiring serves the viewport,
+  toolbar and caption.
+- [x] 23.4 A side placement with 1-3 px spare keeps the place and gives up
+  the gap.
+- [x] 23.5 Descriptions merge along the whole wrapper chain.
+- [x] 23.6 The pan bound's room cap is documented and asserted exactly at
+  320×100; caption input wording; `readStageScale` in chat e2e; the revision
+  parameter name lives in `src/shared/revision-url.ts`.
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with

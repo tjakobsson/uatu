@@ -286,7 +286,7 @@ An image inside a link that also holds other content, such as text other than wh
 #### Scenario: An image with no usable source stays plain
 - **WHEN** a document has an image whose source is malformed or was removed by sanitizing, alone or as the only content of a link
 - **THEN** it offers no inline zoom and no viewer, and activating its link follows the link
-- **AND** a `<picture>` whose fallback has no source but whose `<source>` offers a usable candidate is media like any other
+- **AND** a `<picture>` whose fallback has no source but whose `<source>` offers a usable candidate is media like any other; a candidate is usable only as the srcset grammar has it, a URL followed by at most one width (`480w`) or density (`2x`) descriptor
 
 #### Scenario: An image inside a disclosure's summary stays plain
 - **WHEN** a document puts an image inside a `<details>` element's `<summary>`
@@ -338,7 +338,7 @@ An image, responsive image or linked image that activates the viewer SHALL keep 
 #### Scenario: A description the author linked is kept
 - **WHEN** a document links an image to a paragraph "Quarterly sales" with `aria-describedby`, plainly, inside a link, or in a `<picture>`
 - **THEN** the control that takes focus, the image, the link or the `<picture>`, is described as "Quarterly sales"
-- **AND** when the link has a linked description of its own too, it is described by both, the link's first
+- **AND** when the link, or a `<picture>` between it and the image, has a linked description of its own too, it is described by all of them, outermost first, each once
 
 #### Scenario: A diagram's names are kept
 - **WHEN** a screen reader reaches a rendered Mermaid diagram
@@ -356,6 +356,7 @@ A single fullscreen viewer SHALL present media from every zoomable surface. It S
 - **WHEN** the viewer shows a linked raster image with all six controls, or an attachment with a long name, in a visible viewport 320 CSS pixels wide and 100 tall
 - **THEN** the toolbar and the caption stay inside it without overlapping: the toolbar takes at most three fifths of the height left between their margins, never less than one row of controls, and the caption at most a third, never more than the toolbar leaves
 - **AND** each scrolls inside itself past that share, so every control and every line of the caption can be reached
+- **AND** an overflowing caption is a tab stop whose arrow, page, Home and End keys scroll it rather than pan the media, and a mouse drag that starts on it pans the media
 
 #### Scenario: The viewer fills the visible viewport
 - **WHEN** the viewer opens
@@ -426,6 +427,11 @@ The viewer SHALL support single-pointer drag-to-pan, cursor-anchored wheel and t
 #### Scenario: Panning cannot hide the media behind the toolbar
 - **WHEN** the user pans small, zoomed-out media down toward the toolbar, or up toward the caption, also in a view so short that fit ignores them, such as 320×100
 - **THEN** the media's kept margin stays in view clear of them, not behind them
+- **AND** where the room between them is less than 96 CSS pixels, the kept margin is that room, or all of the media where it is less still
+
+#### Scenario: A fit in a very short view stays centred
+- **WHEN** the viewer opens, or the user fits the media with the toolbar or a double-tap, in a view so short that fit ignores the caption and the toolbar
+- **THEN** the media is centred in the whole view, not moved by the pan bound
 
 #### Scenario: Double-click and double-tap fit the media
 - **WHEN** the user double-clicks the media, or taps it twice in quick succession with a touch pointer, the second press within the same interval for both

@@ -328,30 +328,50 @@ function createViewer(): ViewerInternals {
   // while held, even back onto the control, was a drag, though the browser
   // still makes a click of it. A keyboard click has no press (its `detail`
   // is 0) and always acts.
-  let toolbarPress: { id: number; x: number; y: number; type: string; moved: boolean } | null = null;
-  const followPress = (event: PointerEvent) => {
-    const press = toolbarPress;
-    if (press?.id === event.pointerId && movedPastSlop(Math.hypot(event.clientX - press.x, event.clientY - press.y), press.type)) press.moved = true;
+  // Pointer input on a part of the viewer goes to the gesture tracker: the
+  // viewport, the toolbar and an overflowing caption (which otherwise takes
+  // no input, see syncOverflow). The element `captor` names captures the
+  // pointer, so the press's moves and release come back to `surface`;
+  // `follow` sees its points too. A third or later finger is ignored rather
+  // than given a meaning: it is not captured, so its moves go nowhere.
+  const trackPointers = (
+    surface: HTMLElement,
+    captor: (event: PointerEvent) => HTMLElement,
+    follow?: { down(event: PointerEvent): void; move(event: PointerEvent): void },
+  ) => {
+    surface.addEventListener("pointerdown", event => {
+      if (event.button !== 0) return;
+      follow?.down(event);
+      if (internals.tracker.down(pointerPoint(event))) capturePointer(captor(event), event.pointerId);
+    });
+    surface.addEventListener("pointermove", event => {
+      follow?.move(event);
+      internals.tracker.move(pointerPoint(event));
+    });
+    surface.addEventListener("pointerup", event => {
+      follow?.move(event);
+      internals.tracker.up(pointerPoint(event));
+      releasePointer(event.target as HTMLElement, event.pointerId);
+    });
+    surface.addEventListener("pointercancel", event => {
+      internals.tracker.cancel(pointerPoint(event));
+      releasePointer(event.target as HTMLElement, event.pointerId);
+    });
   };
-  toolbar.addEventListener("pointerdown", event => {
-    if (event.button !== 0) return;
-    toolbarPress = { id: event.pointerId, x: event.clientX, y: event.clientY, type: event.pointerType, moved: false };
-    const pressed = (event.target as Element | null)?.closest<HTMLElement>("button") ?? toolbar;
-    if (internals.tracker.down(pointerPoint(event))) capturePointer(pressed, event.pointerId);
+
+  let toolbarPress: { id: number; x: number; y: number; type: string; moved: boolean } | null = null;
+  trackPointers(toolbar, event => (event.target as Element | null)?.closest<HTMLElement>("button") ?? toolbar, {
+    down: event => {
+      toolbarPress = { id: event.pointerId, x: event.clientX, y: event.clientY, type: event.pointerType, moved: false };
+    },
+    move: event => {
+      const press = toolbarPress;
+      if (press?.id === event.pointerId && movedPastSlop(Math.hypot(event.clientX - press.x, event.clientY - press.y), press.type)) press.moved = true;
+    },
   });
-  toolbar.addEventListener("pointermove", event => {
-    followPress(event);
-    internals.tracker.move(pointerPoint(event));
-  });
-  toolbar.addEventListener("pointerup", event => {
-    followPress(event);
-    internals.tracker.up(pointerPoint(event));
-    releasePointer(event.target as HTMLElement, event.pointerId);
-  });
-  toolbar.addEventListener("pointercancel", event => {
-    internals.tracker.cancel(pointerPoint(event));
-    releasePointer(event.target as HTMLElement, event.pointerId);
-  });
+  // A touch scroll of an overflowing caption stays the browser's (its
+  // `touch-action`), which cancels the press here.
+  trackPointers(caption, () => caption);
   const settled = (act: () => void) => (event: MouseEvent) => {
     const press = toolbarPress;
     toolbarPress = null;
@@ -395,6 +415,8 @@ function createViewer(): ViewerInternals {
   dialog.addEventListener("keydown", event => {
     // The keyboard is in use: focus rings show from here on (see openViewer).
     dialog.removeAttribute("data-pointer-opened");
+    // An overflowing caption with focus scrolls itself (see syncOverflow).
+    if (event.target === caption && CAPTION_SCROLL_KEYS.has(event.key)) return;
     const pan = keyPan(event);
     if (pan) {
       event.preventDefault();
@@ -447,25 +469,7 @@ function createViewer(): ViewerInternals {
     internals.trackpadPinch = null;
   });
 
-  viewport.addEventListener("pointerdown", event => {
-    if (event.button !== 0) {
-      return;
-    }
-    // Third and later fingers are ignored rather than given a meaning; they
-    // are not captured, so their moves never reach the handlers either.
-    if (internals.tracker.down(pointerPoint(event))) {
-      capturePointer(viewport, event.pointerId);
-    }
-  });
-  viewport.addEventListener("pointermove", event => internals.tracker.move(pointerPoint(event)));
-  viewport.addEventListener("pointerup", event => {
-    internals.tracker.up(pointerPoint(event));
-    releasePointer(viewport, event.pointerId);
-  });
-  viewport.addEventListener("pointercancel", event => {
-    internals.tracker.cancel(pointerPoint(event));
-    releasePointer(viewport, event.pointerId);
-  });
+  trackPointers(viewport, () => viewport);
 
   // On the whole dialog, not only the viewport: over the toolbar or the
   // caption too, a wheel or a trackpad pinch (Ctrl+wheel) zooms the media and
@@ -776,11 +780,23 @@ function syncToolbar(internals: ViewerInternals): void {
 // Whether the caption and the toolbar each overflow the share of the height
 // they get (styles.css): one that does scrolls inside itself and takes the
 // input that scrolls it (`is-overflowing`).
+// An overflowing caption is also a tab stop, so the keyboard can scroll it
+// too (its scroll keys are its own while it has focus); one that stops
+// overflowing hands its focus to close.
 function syncOverflow(internals: ViewerInternals): void {
   for (const element of [internals.caption, internals.toolbar]) {
     element.classList.toggle("is-overflowing", !element.hidden && element.scrollHeight > element.clientHeight + 1);
   }
+  const { caption } = internals;
+  if (caption.classList.contains("is-overflowing")) caption.setAttribute("tabindex", "0");
+  else if (caption.hasAttribute("tabindex")) {
+    const focused = caption.ownerDocument.activeElement === caption;
+    caption.removeAttribute("tabindex");
+    if (focused) internals.buttons.close.focus();
+  }
 }
+
+const CAPTION_SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "PageUp", "PageDown", "Home", "End", " "]);
 
 // Text only, so a hostile file name stays inert, and as given: the name the
 // surface passes is shown unchanged.
@@ -971,13 +987,17 @@ function mediaRect(internals: ViewerInternals) {
 // actual pixels, a swap, a resize), so it ends any gesture under way, even
 // before the media has a size: no caller can leave one measuring from a
 // baseline that no longer holds.
-function apply(internals: ViewerInternals, next: ZoomTransform, mode: CommitMode, measured?: Geometry): void {
+// `clearOf` is what the pan bound keeps the media clear of: the chrome as it
+// is, for every pan and zoom; a fit passes the bands it fitted between, so
+// the bound never moves a fit off the place it chose (in a view too short
+// for fit to keep clear of the chrome, it centres the media in the whole).
+function apply(internals: ViewerInternals, next: ZoomTransform, mode: CommitMode, measured?: Geometry, clearOf?: Bands): void {
   if (mode === "now") endGesture(internals);
   if (!internals.content.base) {
     return;
   }
   const geometry = measured ?? measure(internals);
-  const bounded = boundKeepVisible(next, internals.content.base, geometry.viewport, geometry.chrome);
+  const bounded = boundKeepVisible(next, internals.content.base, geometry.viewport, clearOf ?? geometry.chrome);
   // Only a move away from it ends the fit: a step that cannot change the
   // scale (zoom out at the minimum) leaves fitted media to fit a new size.
   if (!sameTransform(bounded, internals.transform)) internals.fitted = false;
@@ -1080,7 +1100,7 @@ function fitToViewport(internals: ViewerInternals): void {
     return;
   }
   const geometry = measure(internals);
-  apply(internals, fitTransform(internals.content.base, geometry.viewport, geometry.bands), "now", geometry);
+  apply(internals, fitTransform(internals.content.base, geometry.viewport, geometry.bands), "now", geometry, geometry.bands);
   internals.fitted = true;
 }
 

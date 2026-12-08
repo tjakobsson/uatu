@@ -1036,6 +1036,55 @@ describe("a viewer session across re-renders", () => {
       }
     });
 
+    test("a caption longer than its share is a tab stop whose scroll keys scroll it, and a mouse drag from it pans", () => {
+      const resized: (() => void)[] = [];
+      (h.window as any).ResizeObserver = class {
+        constructor(callback: () => void) { resized.push(callback); }
+        observe() {}
+        disconnect() {}
+      };
+      h.viewer.openMediaViewer({ kind: "mermaid", svg: diagram("0 0 400 200", "One"), caption: "a long name" }, {});
+      sizeViewport();
+      press("Fit to screen");
+      const caption = h.document.querySelector<HTMLElement>(".media-viewer-caption")!;
+      Object.defineProperty(caption, "getBoundingClientRect", {
+        configurable: true,
+        value: () => ({ left: 300, right: 500, x: 300, y: 10, top: 10, bottom: 40, width: 200, height: 30 }),
+      });
+      // It fits its share: no tab stop.
+      Object.defineProperties(caption, { scrollHeight: { configurable: true, value: 30 }, clientHeight: { configurable: true, value: 30 } });
+      for (const callback of resized) callback();
+      expect(caption.hasAttribute("tabindex")).toBe(false);
+      // It overflows: a tab stop.
+      Object.defineProperty(caption, "scrollHeight", { configurable: true, value: 90 });
+      for (const callback of resized) callback();
+      expect(caption.getAttribute("tabindex")).toBe("0");
+      const before = state();
+      for (const key of ["ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End"]) {
+        const event = new h.window.Event("keydown", { bubbles: true, cancelable: true });
+        for (const [name, value] of Object.entries({ key, shiftKey: false, ctrlKey: false, metaKey: false, altKey: false })) Object.defineProperty(event, name, { value });
+        caption.dispatchEvent(event);
+        // Left to the browser, which scrolls the caption.
+        expect({ key, prevented: event.defaultPrevented }).toEqual({ key, prevented: false });
+      }
+      expect(state()).toEqual(before);
+      // A mouse drag that starts on it pans the media.
+      const onCaption = (type: string, x: number, y: number, time: number) => {
+        const event = new h.window.Event(type, { bubbles: true });
+        for (const [key, value] of Object.entries({ pointerId: 1, clientX: x, clientY: y, timeStamp: time, pointerType: "mouse", button: 0 })) {
+          Object.defineProperty(event, key, { value });
+        }
+        caption.dispatchEvent(event);
+      };
+      onCaption("pointerdown", 400, 25, 0);
+      onCaption("pointermove", 400, 75, 16);
+      onCaption("pointermove", 400, 125, 32);
+      onCaption("pointerup", 400, 125, 48);
+      settle();
+      expect(state().ty).toBeGreaterThan(before.ty + 50);
+      expect(dialogOpen()).toBe(true);
+    });
+
     test("a drag that starts on Zoom in pans the media and does not zoom; a press that holds still zooms", () => {
       fitted();
       // The toolbar across the bottom, 250–550 by 540–590, below the media.
@@ -1496,6 +1545,31 @@ describe("a viewer session across re-renders", () => {
       ({ ty, scale } = state());
       // Pushed up: the kept part shows below the caption.
       expect(ty + 100 * scale).toBeGreaterThanOrEqual(40 + kept - 1e-6);
+    });
+
+    test("in a view the chrome takes most of, fit stays centred: opened, from the toolbar and by a double-tap", () => {
+      runFrames();
+      // 320×100 with the toolbar from 30 down: more than half the height, so
+      // fit ignores it and centres the media in the whole view.
+      h.viewer.openMediaViewer({ kind: "mermaid", svg: diagram("0 0 400 200", "Wide") }, {});
+      sizeViewport(320, 100);
+      placeBands(null, 30);
+      const centred = () => {
+        const { tx, ty, scale } = state();
+        expect(tx).toBeCloseTo((320 - 400 * scale) / 2, 6);
+        expect(ty).toBeCloseTo((100 - 200 * scale) / 2, 6);
+      };
+      press("Fit to screen");
+      centred();
+      press("Zoom in");
+      press("Fit to screen");
+      centred();
+      press("Zoom in");
+      for (const [id, time] of [[1, 0], [2, 100]] as const) {
+        pointer("pointerdown", id, 160, 50, time);
+        pointer("pointerup", id, 160, 50, time + 16);
+      }
+      centred();
     });
 
     test("tall media fits between the caption and the toolbar", () => {

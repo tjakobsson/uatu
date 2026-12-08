@@ -4194,8 +4194,10 @@ html[data-ui-mode="touch"] #files-pane-filter button { min-height: 36px; }
 }
 
 /* The optional caption (chat shows the attachment's name), across the top
-   clear of the safe area. It takes no input, so a tap through it reaches the
-   backdrop or the media. The name is shown as given, in full: its spaces
+   clear of the safe area. Fitting its share, it takes no input, so a tap
+   through it reaches the backdrop or the media; overflowing it, it takes
+   input so it can scroll (.is-overflowing, above). The name is shown as
+   given, in full: its spaces
    kept, a long one wrapped (anywhere, for a name without spaces) rather than
    cut short. A file name is bounded, and fit keeps the media clear of
    however many lines it takes (fitBands). */

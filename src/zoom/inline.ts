@@ -36,7 +36,7 @@ import { announceZoom, createZoomStatus } from "./announce";
 import { capturePointer, GestureTracker, pointerPoint, touchPoint } from "./gestures";
 import { COMPACT_MEDIA_PX, devicePixelScale, isMermaidIdentity, isSmallMedia, naturalSize, rasterEnlarged, sameAspectRatio, type MediaKind } from "./media";
 import { type CommitMode, gestureZoom, keyPan, markZoomLimits, panBy, RestCommit, writeZoomState } from "./motion";
-import { boundCover, MAX_SCALE, ZOOM_STEP, zoomAt, type Size, type ZoomTransform } from "./transform";
+import { boundCover, clamp, MAX_SCALE, ZOOM_STEP, zoomAt, type Size, type ZoomTransform } from "./transform";
 
 export const FRAME_CLASS = "media-zoom-frame";
 export const CLIP_CLASS = "media-zoom-clip";
@@ -189,11 +189,14 @@ export function createInlineFrame(activator: HTMLElement, stage: Element, mediaN
   // precedence over ours, so ours is not added. Media with no name is named
   // after the action, which then needs no description; so does a button,
   // which names its own.
-  // Both descriptions are kept when the wrapper has one too: the wrapper's
-  // first, as it encloses the image, each id once.
-  if (stage !== activator && stage.hasAttribute("aria-describedby")) {
-    const ids = [activator.getAttribute("aria-describedby"), stage.getAttribute("aria-describedby")].flatMap(list => list?.trim().split(/\s+/) ?? []).filter(Boolean);
-    activator.setAttribute("aria-describedby", Array.from(new Set(ids)).join(" "));
+  // Every description on the way in is kept, the link's, a <picture>'s
+  // between them and the image's: outermost first, as each encloses the
+  // next, each id once.
+  if (stage !== activator) {
+    const chain: Element[] = [];
+    for (let node: Element | null = stage; node; node = node === activator ? null : node.parentElement) chain.unshift(node);
+    const ids = chain.flatMap(element => element.getAttribute("aria-describedby")?.trim().split(/\s+/) ?? []).filter(Boolean);
+    if (ids.length > 0) activator.setAttribute("aria-describedby", Array.from(new Set(ids)).join(" "));
   }
   if (!hasAuthoredName(activator)) activator.setAttribute("aria-label", "Open image in fullscreen viewer");
   else if (activator.tagName !== "BUTTON" && !activator.hasAttribute("aria-describedby")) activator.setAttribute("aria-description", OPENS_VIEWER);
@@ -776,7 +779,13 @@ class InlineController implements InlineZoom {
     const besideRight = media.left + media.width;
     const right = sizedFor(visible.right - besideRight);
     const left = sizedFor(media.left - visible.left);
-    const topFor = (layout: ToolbarLayout) => visibleTop(this.frame, frame, layout.height, visible) + 4;
+    // A 4px gap below the top of the part in view, where there is room for
+    // it: what is left there gives it up rather than the place.
+    const topFor = (layout: ToolbarLayout) => {
+      const top = visibleTop(this.frame, frame, layout.height, visible);
+      const end = Math.min(frame.top + frame.height, visible.bottom) - layout.height;
+      return top + clamp(end - top, 0, 4);
+    };
     const candidates: ToolbarCandidate[] = [
       { place: "above", layout: across, x: acrossLeft, y: frame.top - across.height },
       { place: "below", layout: across, x: acrossLeft, y: frame.bottom },
