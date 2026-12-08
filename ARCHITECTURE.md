@@ -902,7 +902,7 @@ Every `appState` field has exactly one owning module: direct assignment (`appSta
 | `viewMode`, `wrap` | `preview/view-mode.ts` |
 | `viewLayout`, `splitRatio` | `preview/layout.ts` |
 | `diffStyle` | `preview/diff.ts` |
-| `panes` | `sidebar/panes.ts` (heights fitted by `allocatePaneHeights` in `sidebar/pane-stack.ts` into the DOM only, so the stored heights stay the user's, every expanded pane keeping its header, toolbar and `MIN_PANE_CONTENT_PX`; touch mode is an accordion whose one expanded pane is its own per-device key, `uatu:touch-expanded-pane`, apart from the desktop collapsed flags and heights) |
+| `panes` | `sidebar/panes.ts` (heights fitted by `allocatePaneHeights` in `sidebar/pane-stack.ts` into the DOM only, so the stored heights stay the user's, every expanded pane keeping its header, toolbar and `MIN_PANE_CONTENT_PX`; both resize gestures share one drag, `tradePaneHeight`, that moves only the two panes at the boundary and stores the heights the next fit maps back to the same layout (`requestsForFittedHeights`); touch mode is an accordion whose one expanded pane is its own per-device key, `uatu:touch-expanded-pane`, apart from the desktop collapsed flags and heights) |
 | `filesPaneFilter` | `sidebar/files-filter.ts` |
 | `gitLogLimit` | `sidebar/git-log.ts` |
 | `compareTarget` | `sidebar/change-overview.ts` (`adoptCompareTarget`) |

@@ -59,3 +59,41 @@ export function allocatePaneHeights(
   heights.set(absorber, heights.get(absorber)! + available - total);
   return heights;
 }
+
+export type PaneSide = { height: number; minimum: number };
+
+// The one boundary drag both resize gestures share: `grown` takes `delta`
+// pixels from `partner` (a negative delta gives them back), each stopping at
+// its own minimum and their sum unchanged. Null when the two cannot both
+// keep their minimums: then the boundary does not move.
+export function tradePaneHeight(grown: PaneSide, partner: PaneSide, delta: number): { grown: number; partner: number } | null {
+  const total = grown.height + partner.height;
+  if (total < grown.minimum + partner.minimum) return null;
+  const next = Math.max(grown.minimum, Math.min(total - partner.minimum, grown.height + delta));
+  return { grown: next, partner: total - next };
+}
+
+// The heights to store for panes the user resized to `fitted`, so that
+// fitting the stack again (allocatePaneHeights with the same `available`)
+// gives them back while the other panes keep theirs. When the requests fit,
+// a request is its height; when the panes share the space above their
+// minimums, a request is scaled back up by the share's ratio, so a taller
+// window later returns the proportions the user chose.
+export function requestsForFittedHeights(
+  panes: readonly PaneHeightRequest[],
+  available: number,
+  fitted: ReadonlyMap<string, number>,
+): Map<string, number> {
+  const minimumTotal = panes.reduce((sum, pane) => sum + pane.minimum, 0);
+  const requestedTotal = panes.reduce((sum, pane) => sum + Math.max(pane.minimum, pane.requested), 0);
+  const ratio = requestedTotal > available && available > minimumTotal
+    ? (available - minimumTotal) / (requestedTotal - minimumTotal)
+    : 1;
+  const requests = new Map<string, number>();
+  for (const pane of panes) {
+    const height = fitted.get(pane.id);
+    if (height === undefined) continue;
+    requests.set(pane.id, Math.round(pane.minimum + (height - pane.minimum) / ratio));
+  }
+  return requests;
+}

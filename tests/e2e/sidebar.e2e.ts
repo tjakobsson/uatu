@@ -4,6 +4,7 @@ import { expect, test } from "./fixtures";
 
 import { openChatPanel } from "./chat-helpers";
 import { captureScreenshot } from "./evidence";
+import { expectMinimums, expectOthersUnchanged, measurePanes, startDrag, storedPaneHeights } from "./pane-stack-helpers";
 import { treeRow } from "./tree-helpers";
 import { standardBeforeEach, sidebarPanesFitVisibleHeight } from "./fixtures";
 
@@ -111,6 +112,66 @@ test("shrinking the window fits the panes without forgetting their heights; rest
 
   await page.setViewportSize(viewport);
   await expect.poll(heights).toEqual(asked);
+});
+
+test("after a shrink, a resizer drag moves only its boundary, stops at the minimum, and holds; with no room it moves nothing", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await page.locator("#panels-toggle").click();
+  await page.locator('#panels-menu label:has-text("Git Log") input').check();
+  await page.locator("#panels-toggle").click();
+  await expect(page.locator('[data-pane-id="git-log"]')).toBeVisible();
+  // A taller Change Overview than the short window can give it.
+  const resizer = page.locator('[data-pane-resizer="change-overview"]');
+  await (await startDrag(page, resizer, 80)).release();
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await expect.poll(sidebarPanesFitVisibleHeight(page)).toBe(true);
+  await expect.poll(async () => (await measurePanes(page))["change-overview"]!.height).toBeLessThan(250);
+  const fitted = await measurePanes(page);
+
+  // The dragged boundary follows the pointer; the pane below gives way and
+  // the pane further down keeps its fitted height.
+  let drag = await startDrag(page, resizer, 30);
+  const during = await measurePanes(page);
+  expect(during["change-overview"]!.height).toBeCloseTo(fitted["change-overview"]!.height + 30, -0.5);
+  expect(during.files!.height).toBeCloseTo(fitted.files!.height - 30, -0.5);
+  expectOthersUnchanged(fitted, during, ["change-overview", "files"]);
+  await drag.release();
+  const dropped = await measurePanes(page);
+  expectOthersUnchanged(during, dropped, []);
+
+  // Dragged past the pane below's minimum: it stops there.
+  drag = await startDrag(page, resizer, 1000);
+  const pressed = await measurePanes(page);
+  expect(pressed.files!.height).toBeCloseTo(pressed.files!.minimum, -0.5);
+  expect(pressed["change-overview"]!.height + pressed.files!.height).toBeCloseTo(fitted["change-overview"]!.height + fitted.files!.height, -0.5);
+  expectOthersUnchanged(fitted, pressed, ["change-overview", "files"]);
+  expectMinimums(pressed);
+  await drag.release();
+  const stopped = await measurePanes(page);
+  expectOthersUnchanged(pressed, stopped, []);
+  const stored = await storedPaneHeights(page);
+  for (const id of ["change-overview", "files"]) {
+    expect(stored[id], `${id}'s stored height`).toBeGreaterThanOrEqual(stopped[id]!.minimum);
+  }
+
+  // A reload fits the stored heights to the same layout.
+  await page.reload();
+  await expect.poll(async () => {
+    const reloaded = await measurePanes(page);
+    return Object.keys(stopped).every(id => Math.abs(reloaded[id]!.height - stopped[id]!.height) <= 2);
+  }).toBe(true);
+
+  // A window too short for every minimum: the drag moves nothing and
+  // stores nothing.
+  await page.setViewportSize({ width: 1280, height: 640 });
+  await expect.poll(async () => (await measurePanes(page)).files!.height).toBeLessThan(stopped.files!.height - 20);
+  const squeezed = await measurePanes(page);
+  const storedBefore = await storedPaneHeights(page);
+  drag = await startDrag(page, resizer, -40);
+  expectOthersUnchanged(squeezed, await measurePanes(page), []);
+  await drag.release();
+  expectOthersUnchanged(squeezed, await measurePanes(page), []);
+  expect(await storedPaneHeights(page)).toEqual(storedBefore);
 });
 
 test("Files-pane header title does not visually overlap the file count", async ({ page }) => {

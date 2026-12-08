@@ -10,6 +10,7 @@ import fs from "node:fs/promises";
 
 import { expect, test } from "./fixtures";
 import { normalizeFollowOff, waitForPreviewToSettle } from "./fixtures";
+import { expectMinimums, expectOthersUnchanged, measurePanes, startDrag, storedPaneHeights } from "./pane-stack-helpers";
 import { treeRow } from "./tree-helpers";
 import { workspacePath } from "./config";
 import { removeTerminalGates, terminalGate, waitForTerminalReady } from "./terminal-helpers";
@@ -402,6 +403,49 @@ test.describe("touch tab navigation", () => {
     expect(JSON.parse((await readStoredValue(page, "uatu:sidebar-panes")) ?? "{}")["change-overview"]?.collapsed).toBe(true);
     await header.dblclick({ position: { x: 60, y: 15 } });
     await expect(overviewPane).not.toHaveClass(/is-collapsed/);
+  });
+
+  test("in desktop mode after a shrink, a header drag moves only its boundary, stops at the minimum, and moves nothing without room", async ({ page }) => {
+    await page.setViewportSize({ width: 1194, height: 1000 });
+    await page.locator("#touch-tab-files").click();
+    await page.locator("#ui-mode-toggle").click();
+    await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "desktop");
+    await page.locator("#panels-toggle").click();
+    await page.locator('#panels-menu label:has-text("Git Log") input').check();
+    await page.locator("#panels-toggle").click();
+    await expect(page.locator('[data-pane-id="git-log"]')).toBeVisible();
+    // Files' header is the boundary under Change Overview: drag it down for
+    // a taller Change Overview than the short window can give it.
+    const filesHeader = page.locator('[data-pane-id="files"] .pane-header');
+    await (await startDrag(page, filesHeader, 80)).release();
+    await page.setViewportSize({ width: 1194, height: 800 });
+    await expect.poll(async () => (await measurePanes(page))["change-overview"]!.height).toBeLessThan(250);
+    const fitted = await measurePanes(page);
+
+    let drag = await startDrag(page, filesHeader, 30);
+    const during = await measurePanes(page);
+    expect(during["change-overview"]!.height).toBeCloseTo(fitted["change-overview"]!.height + 30, -0.5);
+    expect(during.files!.height).toBeCloseTo(fitted.files!.height - 30, -0.5);
+    expectOthersUnchanged(fitted, during, ["change-overview", "files"]);
+    await drag.release();
+    expectOthersUnchanged(during, await measurePanes(page), []);
+
+    drag = await startDrag(page, filesHeader, 1000);
+    const pressed = await measurePanes(page);
+    expect(pressed.files!.height).toBeCloseTo(pressed.files!.minimum, -0.5);
+    expectOthersUnchanged(fitted, pressed, ["change-overview", "files"]);
+    expectMinimums(pressed);
+    await drag.release();
+    expectOthersUnchanged(pressed, await measurePanes(page), []);
+
+    await page.setViewportSize({ width: 1194, height: 640 });
+    await expect.poll(async () => (await measurePanes(page)).files!.height).toBeLessThan(pressed.files!.height - 20);
+    const squeezed = await measurePanes(page);
+    const storedBefore = await storedPaneHeights(page);
+    drag = await startDrag(page, filesHeader, -40);
+    expectOthersUnchanged(squeezed, await measurePanes(page), []);
+    await drag.release();
+    expect(await storedPaneHeights(page)).toEqual(storedBefore);
   });
 
   test("the active tab persists across reload", async ({ page }) => {

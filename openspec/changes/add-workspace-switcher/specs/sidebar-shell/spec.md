@@ -20,6 +20,13 @@ Every expanded pane SHALL keep its fixed chrome (header and any toolbar) plus a 
 - **WHEN** the user drags a pane boundary toward a pane's minimum
 - **THEN** that pane stops at its minimum; collapsing the pane remains the way to reclaim its space
 
+#### Scenario: A drag in a fitted stack moves only its boundary
+- **WHEN** the user drags a pane boundary, with the resizer or a coarse pointer's header, while the stack is fitted below the stored heights
+- **THEN** the boundary follows the pointer, only the two panes beside it change height, and every other pane keeps its fitted height
+- **AND** the stored heights are set so the next fit shows the same layout
+- **WHEN** the two panes cannot both keep their minimums
+- **THEN** the boundary does not move and no height is stored
+
 #### Scenario: The stack refits when its height changes
 - **WHEN** the window is resized, the mode changes, or touch mode's Files tab comes forward
 - **THEN** the panes are fitted again to the stack's new height
