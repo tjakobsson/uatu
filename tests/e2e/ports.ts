@@ -14,7 +14,11 @@
 // bad-port list that WebKit and Chromium refuse to load (a range starting at
 // 4173 once put a worker on 4190), and below macOS's ephemeral range (49152).
 // UATU_E2E_BASE_PORT / UATU_E2E_HUB_BASE_PORT move them, e.g. to run two
-// suites side by side.
+// suites side by side. A run takes `workers` harness ports and 10 × `workers`
+// hub ports, and the worker count follows the machine's cores
+// (scripts/test-workers.ts), so space the bases for the largest count either
+// run uses (e.g. 28600 / 29600 against the defaults), or pin
+// UATU_TEST_WORKERS. checkPortLayout guards one run's ranges, not another's.
 
 import net from "node:net";
 
@@ -35,6 +39,32 @@ export function hubPortBlock(parallelIndex: number): { hubPort: number; end: num
   const hubPort = HUB_BASE_PORT + parallelIndex * HUB_PORTS_PER_WORKER;
   return { hubPort, end: hubPort + HUB_PORTS_PER_WORKER };
 }
+
+// Throws unless `workers` slots fit: valid ports, the harness and hub ranges
+// disjoint, and above the browser-blocked ports. global-setup.ts checks every
+// run. More workers lengthen both ranges, so bases that fit four workers may
+// not fit eight. Not checked: the host's ephemeral range. Overlapping it
+// risks, rather than causes, a collision, and some hosts widen it to nearly
+// every port; the defaults sit below Linux's and macOS's default ranges
+// (32768 and 49152).
+export function checkPortLayout(workers: number, basePort = BASE_PORT, hubBasePort = HUB_BASE_PORT): void {
+  if (!Number.isInteger(basePort)) throw new Error("UATU_E2E_BASE_PORT must be a port number");
+  if (!Number.isInteger(hubBasePort)) throw new Error("UATU_E2E_HUB_BASE_PORT must be a port number");
+  const harnessEnd = basePort + workers;
+  const hubEnd = hubBasePort + workers * HUB_PORTS_PER_WORKER;
+  const problem = basePort < hubEnd && hubBasePort < harnessEnd ? "overlap"
+    : Math.min(basePort, hubBasePort) <= BLOCKED_PORT_MAX ? `include browser-blocked ports at or below ${BLOCKED_PORT_MAX}`
+    : Math.max(harnessEnd, hubEnd) > 65536 ? "exceed 65535"
+    : undefined;
+  if (!problem) return;
+  throw new Error(
+    `${workers} e2e workers need ports ${basePort}–${harnessEnd - 1} and ${hubBasePort}–${hubEnd - 1}, which ${problem}` +
+      "; lower UATU_TEST_WORKERS or --workers, or move UATU_E2E_BASE_PORT / UATU_E2E_HUB_BASE_PORT",
+  );
+}
+
+// The highest port on the Fetch spec's bad-port list.
+const BLOCKED_PORT_MAX = 10080;
 
 const PORT_WAIT_MS = 15_000;
 
