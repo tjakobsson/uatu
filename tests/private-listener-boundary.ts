@@ -5,46 +5,11 @@
 
 import type { Server } from "bun";
 import { connect, createServer, type AddressInfo, type Socket } from "node:net";
-import { MetricsRegistry } from "../src/debug/metrics";
-import { startMediaHttpBoundary, UPGRADE_METRICS, type MediaHttpBoundaryOptions } from "../src/server/media-http-boundary";
+import { startMediaHttpBoundary, type MediaHttpBoundaryOptions } from "../src/server/media-http-boundary";
+import { PeakMetrics, upgradeMetricReaders } from "./upgrade-metrics";
 import { bodyAfterHead, loopbackEndpoint, openRawHttpConnection, websocketUpgradeRequest, type HttpEndpoint, type RawHttpConnection } from "./raw-http";
 import { holdLowLevelWrites, recordTimers } from "./media-boundary-doubles";
 import { waitFor } from "./wait";
-
-/** A registry that also records the highest value each gauge reached. */
-export class PeakMetrics extends MetricsRegistry {
-  private readonly peaks = new Map<string, number>();
-  override inc(name: string, delta = 1): void {
-    super.inc(name, delta); this.peaks.set(name, Math.max(this.peak(name), this.get(name)));
-  }
-  /** The highest value `name` has reached (0 if never set). */
-  peak(name: string): number { return this.peaks.get(name) ?? 0; }
-  /** Starts `name`'s peak again from its current value, so a test can see
-   * what one request raises it to. */
-  resetPeak(name: string): void { this.peaks.set(name, this.get(name)); }
-}
-
-/** The boundary's upgrade gauges: bytes and client EOFs held for upgrades
- * awaiting their final answer, bytes of unfinished answer header blocks, and
- * upgrades paused for a slow client, and connections retiring. */
-export function upgradeMetricReaders(metrics: PeakMetrics) {
-  return {
-    heldBytes: () => metrics.get(UPGRADE_METRICS.heldBytes),
-    heldEnds: () => metrics.get(UPGRADE_METRICS.heldEnds),
-    peakHeldEnds: () => metrics.peak(UPGRADE_METRICS.heldEnds),
-    peakHeldBytes: () => metrics.peak(UPGRADE_METRICS.heldBytes),
-    backpressure: () => metrics.get(UPGRADE_METRICS.backpressure),
-    peakBackpressure: () => metrics.peak(UPGRADE_METRICS.backpressure),
-    answerHead: () => metrics.get(UPGRADE_METRICS.answerHeadBytes),
-    peakAnswerHead: () => metrics.peak(UPGRADE_METRICS.answerHeadBytes),
-    answerBytes: () => metrics.get(UPGRADE_METRICS.answerBytes),
-    retiring: () => metrics.get(UPGRADE_METRICS.retiring),
-    /** The most connections retiring at once: whether retirement started,
-     * even if the connection has been destroyed since. */
-    peakRetiring: () => metrics.peak(UPGRADE_METRICS.retiring),
-    discardedBytes: () => metrics.get(UPGRADE_METRICS.discardedBytes),
-  };
-}
 
 /** Private connections a boundary opens (pass `connectPrivate` to it), so a
  * test can watch or drive them. `onPipe` runs whenever the boundary pipes
@@ -220,7 +185,7 @@ export async function refusalRelayedUntilApplicationCloses(answer: string, tail:
 export async function answerHeadToClient(start: string, addDisposal: AddDisposal) {
   const { app, connection, getApplicationSocket } = await upgradeAnsweredWith(start, addDisposal);
   await waitFor(() => getApplicationSocket() !== undefined, "the application to answer");
-  const clientClosedAndApplicationSawEof = () => waitFor(() => connection.closed() && app.wire.ended, "the client connection to close and the application to see its EOF");
+  const clientClosedAndApplicationSawEof = () => waitForClientClosedAndApplicationEof(connection, app);
   return { app, connection, applicationSocket: getApplicationSocket()!, clientClosedAndApplicationSawEof };
 }
 
@@ -229,8 +194,8 @@ export const SMALL_REFUSAL = refusalWithBody("refused");
 
 /** A refusal with a `body` of Content-Length framing, sent whole by the
  * application, to a client that keeps its side open and reads nothing yet. */
-export const refusalToPausedClient = (body: string, addDisposal: AddDisposal) =>
-  answerToPausedClient(socket => socket.write(refusalWithBody(body)), addDisposal);
+export const refusalToPausedClient = (body: string, addDisposal: AddDisposal, boundaryOptions?: BoundaryOptions) =>
+  answerToPausedClient(socket => socket.write(refusalWithBody(body)), addDisposal, boundaryOptions);
 
 /** A refusal the application starts with 8 MiB of a longer body, queued
  * for a client that reads nothing yet. */
@@ -254,7 +219,7 @@ export async function chunkedRefusalToClient(body: string, addDisposal: AddDispo
   app.wire.answer();
   const connection = openClientConnection(app, addDisposal);
   connection.socket.write(websocketUpgradeRequest("/refused", app.host));
-  await waitFor(() => connection.closed() && app.wire.ended, "the client connection to close and the application to see its EOF");
+  await waitForClientClosedAndApplicationEof(connection, app);
   return { app, connection };
 }
 
@@ -296,3 +261,9 @@ export async function upgradeWithWritesTowardApplicationHeld(addDisposal: AddDis
   await waitFor(() => app.applicationSockets().length === 1, "the application connection");
   return { app, connection, applicationSocket: app.applicationSockets()[0]!, boundaryUpstream: privateConnections.opened[0]! };
 }
+
+/** Waits until the client's connection has closed and the application has
+ * seen the boundary end its connection (its EOF: the listener keeps its own
+ * side open, so it does not close). */
+export const waitForClientClosedAndApplicationEof = (connection: RawHttpConnection, app: { wire: { ended: boolean } }) =>
+  waitFor(() => connection.closed() && app.wire.ended, "the client connection to close and the application to see its EOF");

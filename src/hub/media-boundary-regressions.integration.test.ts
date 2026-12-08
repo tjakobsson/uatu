@@ -5,7 +5,7 @@ import path from "node:path";
 import { testRunningSession } from "../../tests/contracts/session-link";
 import { expectRefusedUpgradeNotReused } from "../../tests/raw-http-assertions";
 import { openRawHttpConnection, websocketUpgradeRequest } from "../../tests/raw-http";
-import { PeakMetrics } from "../../tests/private-listener-boundary";
+import { PeakMetrics } from "../../tests/upgrade-metrics";
 import { UPGRADE_LINGER_MS, UPGRADE_METRICS } from "../server/media-http-boundary";
 import { withDefaultLingerHeld } from "../../tests/media-boundary-doubles";
 import { waitFor } from "../../tests/wait";

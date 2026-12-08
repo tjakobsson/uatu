@@ -6,7 +6,8 @@ import type { Server } from "bun";
 import { request as httpRequest } from "node:http";
 import type { MetricsRegistry } from "../src/debug/metrics";
 import { startMediaHttpBoundary, type MediaHttpBoundary } from "../src/server/media-http-boundary";
-import { openClientConnection, PeakMetrics, upgradeMetricReaders } from "./private-listener-boundary";
+import { openClientConnection } from "./private-listener-boundary";
+import { PeakMetrics, upgradeMetricReaders } from "./upgrade-metrics";
 import { loopbackEndpoint, websocketUpgradeRequest } from "./raw-http";
 import { waitFor } from "./wait";
 

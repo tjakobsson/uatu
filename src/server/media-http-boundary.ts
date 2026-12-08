@@ -13,7 +13,7 @@ import { createAnswerHeadScanner, createBodyFramingTracker, statusOf, withoutWel
 /** The upgrade relay's gauges and counter in the metrics registry. */
 export const UPGRADE_METRICS = {
   /** Client bytes held for upgrades awaiting their final answer; released at
-   * the answer or as soon as retiring starts. */
+   * the answer, as soon as retiring starts, or at once on an abort. */
   heldBytes: "media.upgrade_held_bytes",
   /** Client EOFs held until the final answer; released the same way. */
   heldEnds: "media.upgrade_held_ends",
@@ -32,7 +32,10 @@ export const UPGRADE_METRICS = {
   answerBytes: "media.upgrade_answer_bytes_total",
   /** Client sides draining or lingering. */
   retiring: "media.upgrade_retiring",
-  /** Client bytes read and discarded by retiring upgrade connections. */
+  /** Client bytes a retiring upgrade connection reads from its public socket
+   * and discards (while draining or lingering). Not the body of an upgrade
+   * request the boundary answers 400, which node:http hands to the request
+   * stream instead. */
   discardedBytes: "media.upgrade_discarded_bytes_total",
 } as const;
 
@@ -320,9 +323,9 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
   //   private final    relay with Connection: close, drop held -> refused
   //   answer complete  refused: destroy the private side, retire the
   //                    client side
-  //   private EOF      in any phase (applicationDone): relay an unfinished
-  //                    head, retire the client side, destroy the private
-  //                    side without waiting for its close
+  //   private EOF      in any phase (finishWithApplicationDone): relay
+  //                    an unfinished head, retire the client side, destroy
+  //                    the private side without waiting for its close
   //   private close    relay an unfinished head, retire the client side
   //                    (a no-op if retiring already)
   //   private error    as close, at once, before the close Bun defers
@@ -407,6 +410,9 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
       if (declaresBody(request)) {
         // Answered, then retired like any refusal, so a body the client is
         // still sending is read and discarded instead of resetting the 400.
+        // Bun's node:http hands that body to the request stream, which is
+        // resumed here; those bytes are not counted as discarded (once the
+        // 400's side has ended, Bun may not deliver them at all).
         request.resume();
         socket.on("error", () => socket.destroy());
         socket.write("HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
@@ -414,10 +420,10 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
         retirement.retire("drain");
         return;
       }
-      validateAndDialUpgrade(request, socket, head);
+      startUpgradeRelay(request, socket, head);
     } catch { socket.destroy(); }
   });
-  function validateAndDialUpgrade(request: IncomingMessage, socket: Duplex, head: Buffer): void {
+  function startUpgradeRelay(request: IncomingMessage, socket: Duplex, head: Buffer): void {
     // Resolved first: a Host that forms no URL throws before any private
     // connection exists, and the caller destroys the public socket.
     const context = incomingContext(request);
@@ -501,7 +507,9 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
       socket.off("data", hold); socket.unpipe(upstream); upstream.unpipe(socket);
       stopAnswerProcessing();
     };
-    const closeBoth = () => { clientRetirement.retire("abort"); detachRelay(); upstream.destroy(); };
+    // An abort: destroy both sides, detach the relay, and release what was
+    // held for an answer at once rather than at the client socket's close.
+    const closeBoth = () => { clientRetirement.retire("abort"); detachRelay(); heldInput.release(); upstream.destroy(); };
     function hold(chunk: Buffer): void {
       if (!relayIsLive()) return;
       if (!heldInput.add(chunk)) closeBoth();
@@ -538,15 +546,12 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     // end the private side is destroyed at once too, without waiting for its
     // close, which writes toward the application could hold back; on its
     // close it is gone, and on an error its close follows.
-    const applicationDone = (destroyPrivate: boolean) => {
-      relayUnfinishedHead(); clientRetirement.retire("drain");
-      if (destroyPrivate) upstream.destroy();
-    };
-    const finishWithApplicationDone = () => applicationDone(true);
-    upstream.on("error", () => applicationDone(false));
+    const applicationGone = () => { relayUnfinishedHead(); clientRetirement.retire("drain"); };
+    const finishWithApplicationDone = () => { applicationGone(); upstream.destroy(); };
+    upstream.on("error", applicationGone);
     socket.on("error", closeBoth);
     socket.on("close", () => { upstream.destroy(); cleanUpOnSocketClose(); });
-    upstream.on("close", () => { applicationDone(false); cleanUpOnSocketClose(); });
+    upstream.on("close", () => { applicationGone(); cleanUpOnSocketClose(); });
     upstream.on("end", finishWithApplicationDone);
     if (head.length) hold(head);
     socket.on("data", hold);
@@ -614,7 +619,8 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     // gives, the private side is destroyed at once (the application has given
     // its whole answer) and the client side is retired through the shared
     // path (createUpgradeClientRetirement: drain, then linger); without
-    // framing, the application's EOF or close ends it (applicationDone).
+    // framing, the application's EOF or close ends it (finishWithApplicationDone
+    // or applicationGone).
     const relayRefusedBody = (body: BodyFramingTracker | undefined, first: Buffer) => {
       const relay = (data: Buffer) => {
         // As for the head: once retiring (an abort included) or with the
