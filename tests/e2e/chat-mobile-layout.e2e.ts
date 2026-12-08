@@ -1157,17 +1157,31 @@ async function caretVisibility(page: Page) {
     // a scrollbar gutter where the platform draws one.
     Object.assign(mirror.style, { position: "absolute", visibility: "hidden", top: "0", left: "-9999px", whiteSpace: "pre-wrap", overflowWrap: "break-word", boxSizing: "content-box", border: "0",
       width: `${input.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight)}px` });
-    // The active end of the selection: its start when made backwards. The
-    // text after it is mirrored too, so a word wrapping at the caret lands
-    // on the line the browser draws it on.
+    // The unchanged text, no marker. The caret's line is found by counting
+    // the line boxes of the text up to and including the character after
+    // the caret (the caret sits before it, on its line); at the end of the
+    // text, or before a newline, it stays on the last character's line, and
+    // just after a newline it starts the next line.
     const offset = input.selectionDirection === "backward" ? input.selectionStart : input.selectionEnd;
-    // A word joiner, not a zero-width space: the marker must not itself be a
-    // line-break opportunity inside the word.
-    const marker = document.createElement("span"); marker.textContent = "\u2060";
-    mirror.append(document.createTextNode(input.value.slice(0, offset)), marker, document.createTextNode(input.value.slice(offset)));
+    const value = input.value;
+    const text = document.createTextNode(value);
+    mirror.append(text);
     document.body.append(mirror);
     const line = parseFloat(css.lineHeight);
-    const top = marker.offsetTop; // includes the top padding, as the textarea's scroll does
+    const padTop = parseFloat(css.paddingTop);
+    const mirrorTop = mirror.getBoundingClientRect().top;
+    const lineOf = (top: number) => Math.round((top - mirrorTop - padTop) / line);
+    let index = 0;
+    if (offset < value.length && value[offset] !== "\n") {
+      const range = document.createRange(); range.setStart(text, 0); range.setEnd(text, offset + 1);
+      const rects = [...range.getClientRects()].filter(rect => rect.width > 0 || rect.height > 0);
+      index = lineOf(rects[rects.length - 1]!.top);
+    } else if (offset > 0) {
+      const range = document.createRange(); range.setStart(text, offset - 1); range.setEnd(text, offset);
+      const rects = [...range.getClientRects()];
+      index = lineOf(rects[0]!.top) + (value[offset - 1] === "\n" ? 1 : 0);
+    }
+    const top = padTop + index * line; // includes the top padding, as the textarea's scroll does
     mirror.remove();
     const box = input.getBoundingClientRect();
     const caretTop = box.top + parseFloat(css.borderTopWidth) + top - input.scrollTop;
@@ -1391,6 +1405,37 @@ for (const engine of ["chromium", "webkit"] as const) test.describe(`touch compo
     await input.evaluate((element: HTMLTextAreaElement, delta) => { element.scrollTop += delta; }, shown.caretTop - shown.boxTop - 6);
     await expect.poll(async () => { const caret = await caretVisibility(page); return caret.caretTop >= caret.boxTop - 0.5 && caret.caretBottom <= caret.boxBottom + 0.5; }).toBe(true);
     // A width-only refit: the image count joins the row and narrows the input.
+    await stageImages(page, 1);
+    await expect(input).toBeFocused();
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    const after = await caretVisibility(page);
+    expect(after.caretTop, JSON.stringify(after)).toBeGreaterThanOrEqual(after.boxTop - 0.5);
+    expect(after.caretBottom, JSON.stringify(after)).toBeLessThanOrEqual(after.boxBottom + 0.5);
+  });
+
+  for (const into of [0, 3]) test(`a caret ${into ? "inside" : "at the start of"} a wrapped word is revealed on its line under a shrink and under the one-line fallback`, async ({ page, request }) => {
+    await bootComposer(page, request);
+    const input = page.locator("#chat-input");
+    const lines = Array.from({ length: 11 }, (_, index) => `Line ${index + 1}`);
+    const last = `aaaaaaaaaaaaaaaa ${"b".repeat(30)}`;
+    await input.fill([...lines, last].join("\n"));
+    await input.focus();
+    const at = [...lines, ""].join("\n").length + 17 + into;
+    await input.evaluate((element: HTMLTextAreaElement, offset) => element.setSelectionRange(offset, offset), at);
+    await visualHeight(page, 380);
+    await expect(page.locator("html")).toHaveAttribute("data-chat-keyboard", "");
+    await expect.poll(async () => { const caret = await caretVisibility(page); return caret.max > 0 && caret.caretTop >= caret.boxTop - 0.5 && caret.caretBottom <= caret.boxBottom + 0.5; }).toBe(true);
+    // One-line fallback in short landscape, the caret's line showing; a
+    // width-only refit must not scroll away from it.
+    await page.setViewportSize({ width: 844, height: 390 });
+    await visualHeight(page, 390);
+    await input.focus();
+    await visualHeight(page, 70);
+    await expect(page.locator("#chat-surface")).toHaveAttribute("data-chat-input-one-line", "");
+    await input.evaluate((element: HTMLTextAreaElement, offset) => element.setSelectionRange(offset, offset), at);
+    const shown = await caretVisibility(page);
+    await input.evaluate((element: HTMLTextAreaElement, delta) => { element.scrollTop += delta; }, shown.caretTop - shown.boxTop - 6);
+    await expect.poll(async () => { const caret = await caretVisibility(page); return caret.caretTop >= caret.boxTop - 0.5 && caret.caretBottom <= caret.boxBottom + 0.5; }).toBe(true);
     await stageImages(page, 1);
     await expect(input).toBeFocused();
     await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));

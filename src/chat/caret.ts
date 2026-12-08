@@ -36,19 +36,40 @@ export function caretLine(input: HTMLTextAreaElement): { caretTop: number; caret
   for (const property of MIRRORED) mirror.style[property] = css[property];
   Object.assign(mirror.style, { position: "absolute", visibility: "hidden", top: "0", left: "-9999px", whiteSpace: "pre-wrap", overflowWrap: "break-word", wordBreak: css.wordBreak, height: "auto", overflow: "hidden",
     boxSizing: "content-box", border: "0", width: `${mirrorWrapWidth(input.clientWidth, parseFloat(css.paddingLeft) || 0, parseFloat(css.paddingRight) || 0)}px` });
-  // The whole text with a marker at the caret: a word wrapping at the caret
-  // keeps the text that follows it, so it lands on the line the browser draws
-  // it on. The marker is a word joiner (U+2060), not a zero-width space,
-  // which would itself be a break opportunity inside the word.
-  const offset = activeCaretOffset(input);
-  const marker = document.createElement("span");
-  marker.textContent = "\u2060";
-  mirror.append(document.createTextNode(input.value.slice(0, offset)), marker, document.createTextNode(input.value.slice(offset)));
+  // The unchanged text, no marker: any inserted character can change where
+  // a word wraps. The caret's line is the line of the character it measures.
+  const value = input.value;
+  const text = document.createTextNode(value);
+  mirror.append(text);
   document.body.append(mirror);
-  const line = parseFloat(css.lineHeight) || marker.offsetHeight;
-  const caretTop = marker.offsetTop - (parseFloat(css.paddingTop) || 0);
+  const line = parseFloat(css.lineHeight) || 0;
+  const padTop = parseFloat(css.paddingTop) || 0;
+  const probe = caretProbe(value, activeCaretOffset(input));
+  let index = 0;
+  if (probe && line > 0) {
+    const range = document.createRange();
+    range.setStart(text, probe.from);
+    range.setEnd(text, probe.to);
+    const rect = range.getBoundingClientRect();
+    const mirrorTop = mirror.getBoundingClientRect().top;
+    index = Math.max(0, Math.floor(((rect.top + rect.bottom) / 2 - mirrorTop - padTop) / line)) + (probe.nextLine ? 1 : 0);
+  }
   mirror.remove();
+  const caretTop = index * line;
   return { caretTop, caretBottom: caretTop + line };
+}
+
+/**
+ * Which character tells the caret's line. A caret sits before the character
+ * after it and is drawn on that character's line, also where a word wraps
+ * right at the caret. Before a newline or at the end of the text there is no
+ * such character: it stays on the previous character's line, or begins the
+ * next line when that character is itself a newline.
+ */
+export function caretProbe(value: string, offset: number): { from: number; to: number; nextLine: boolean } | null {
+  if (offset < value.length && value[offset] !== "\n") return { from: offset, to: offset + 1, nextLine: false };
+  if (offset > 0) return { from: offset - 1, to: offset, nextLine: value[offset - 1] === "\n" };
+  return null;
 }
 
 /** A refit reveals the caret of a focused input that shrank, or whose width

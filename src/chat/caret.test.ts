@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { activeCaretOffset, caretRevealScrollTop, mirrorWrapWidth, revealsAfterRefit } from "./caret";
+import { activeCaretOffset, caretProbe, caretRevealScrollTop, mirrorWrapWidth, revealsAfterRefit } from "./caret";
 
 describe("caret reveal after the input shrinks", () => {
   test("scrolls only enough to bring the caret line into view", () => {
@@ -38,5 +38,20 @@ describe("the mirror wraps where the textarea does", () => {
     expect(mirrorWrapWidth(360, 4.8, 4.8)).toBeCloseTo(350.4, 5);
     expect(mirrorWrapWidth(370, 4.8, 4.8)).toBeCloseTo(360.4, 5);
     expect(mirrorWrapWidth(4, 4.8, 4.8)).toBe(0);
+  });
+});
+
+describe("the character that tells the caret's line", () => {
+  test("is the one after the caret, even at the start of a word that wraps", () => {
+    expect(caretProbe("aaaa bbbb", 5)).toEqual({ from: 5, to: 6, nextLine: false });
+    expect(caretProbe("aaaa bbbb", 2)).toEqual({ from: 2, to: 3, nextLine: false });
+  });
+
+  test("is the one before at the end of the text or a line, starting the next line after a newline", () => {
+    expect(caretProbe("aaaa", 4)).toEqual({ from: 3, to: 4, nextLine: false });
+    expect(caretProbe("aaaa\nbb", 4)).toEqual({ from: 3, to: 4, nextLine: false });
+    expect(caretProbe("aaaa\n", 5)).toEqual({ from: 4, to: 5, nextLine: true });
+    expect(caretProbe("aaaa\n\nbb", 5)).toEqual({ from: 4, to: 5, nextLine: true });
+    expect(caretProbe("", 0)).toBeNull();
   });
 });
