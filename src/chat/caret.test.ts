@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { activeCaretOffset, caretRevealScrollTop } from "./caret";
+import { activeCaretOffset, caretRevealScrollTop, revealsAfterRefit } from "./caret";
 
 describe("caret reveal after the input shrinks", () => {
   test("scrolls only enough to bring the caret line into view", () => {
@@ -20,5 +20,14 @@ describe("the active caret of a selection", () => {
     expect(activeCaretOffset({ selectionStart: 2, selectionEnd: 40, selectionDirection: "backward", value: "x".repeat(50) })).toBe(2);
     expect(activeCaretOffset({ selectionStart: 2, selectionEnd: 40, selectionDirection: "forward", value: "x".repeat(50) })).toBe(40);
     expect(activeCaretOffset({ selectionStart: 7, selectionEnd: 7, selectionDirection: "none", value: "x".repeat(50) })).toBe(7);
+  });
+});
+
+describe("when a refit reveals the caret", () => {
+  test("a focused input that shrank or changed width; never an unfocused one", () => {
+    expect(revealsAfterRefit({ focused: true, shrank: false, widthChanged: true })).toBe(true);
+    expect(revealsAfterRefit({ focused: true, shrank: true, widthChanged: false })).toBe(true);
+    expect(revealsAfterRefit({ focused: true, shrank: false, widthChanged: false })).toBe(false);
+    expect(revealsAfterRefit({ focused: false, shrank: true, widthChanged: true })).toBe(false);
   });
 });

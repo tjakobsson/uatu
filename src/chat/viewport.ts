@@ -49,7 +49,7 @@ export class ChatViewportController {
     private readonly composer: HTMLElement,
     private readonly requestCorrection: () => void,
     /** The input's cap or line floor changed: re-fit a draft sized under the old one. */
-    private readonly inputChanged: () => void = () => {},
+    private readonly inputChanged: (change: { widthChanged: boolean }) => void = () => {},
   ) {}
 
   start(): void {
@@ -170,7 +170,7 @@ export class ChatViewportController {
       const input = this.composer.querySelector("textarea");
       if (this.refitPending && !(input && typeof input.getClientRects === "function" && input.getClientRects().length === 0)) {
         this.refitPending = false;
-        this.inputChanged();
+        this.inputChanged({ widthChanged: false });
       }
       this.lastInputMax = null;
       this.lastInputWidth = null;
@@ -214,7 +214,8 @@ export class ChatViewportController {
     // A narrower or wider input rewraps its draft at the same cap. Height is
     // autosize's own output and never counts, so a refit cannot feed itself.
     const width = input ? input.getBoundingClientRect().width : null;
-    let changed = this.refitPending || (this.lastInputWidth !== null && width !== this.lastInputWidth);
+    const widthChanged = this.lastInputWidth !== null && width !== this.lastInputWidth;
+    let changed = this.refitPending || widthChanged;
     this.lastInputWidth = width;
     this.refitPending = false;
     if (this.lastInputMax !== inputMax) { this.surface.style.setProperty("--chat-input-max", `${inputMax}px`); changed = true; }
@@ -222,7 +223,7 @@ export class ChatViewportController {
     // Two lines yield to one only where they cannot fit beside the rest of
     // the surface's minimum chrome; Send must stay inside the band.
     if (this.surface.hasAttribute("data-chat-input-one-line") !== lines.oneLine) { this.surface.toggleAttribute("data-chat-input-one-line", lines.oneLine); changed = true; }
-    if (changed) this.inputChanged();
+    if (changed) this.inputChanged({ widthChanged });
   }
 
   /**

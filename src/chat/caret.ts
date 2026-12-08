@@ -39,6 +39,12 @@ export function caretLine(input: HTMLTextAreaElement): { caretTop: number; caret
   return { caretTop, caretBottom: caretTop + line };
 }
 
+/** A refit reveals the caret of a focused input that shrank, or whose width
+ *  changed (a rewrap can move the caret at an unchanged height). */
+export function revealsAfterRefit(state: { focused: boolean; shrank: boolean; widthChanged: boolean }): boolean {
+  return state.focused && (state.shrank || state.widthChanged);
+}
+
 /** Bring a focused textarea's caret line into view, scrolling no further. */
 export function revealCaret(input: HTMLTextAreaElement): void {
   if (typeof getComputedStyle !== "function" || document.activeElement !== input) return;

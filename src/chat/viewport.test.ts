@@ -27,10 +27,12 @@ function harness(markup = TOUCH_MARKUP) {
   const surface = document.querySelector("section")! as unknown as HTMLElement;
   let requests = 0;
   let refits = 0;
-  const controller = new ChatViewportController(surface, document.querySelector("form")! as unknown as HTMLElement, () => requests++, () => refits++);
+  const reasons: Array<{ widthChanged: boolean }> = [];
+  const controller = new ChatViewportController(surface, document.querySelector("form")! as unknown as HTMLElement, () => requests++, change => { refits++; reasons.push(change); });
   return {
     controller, viewport, surface, frames, timers,
     refits: () => refits,
+    reasons,
     root: document.documentElement,
     requests: () => requests,
     style: (name: string) => surface.style.getPropertyValue(name),
@@ -323,6 +325,8 @@ describe("chat visual viewport geometry", () => {
       sizes.inputWidth = 302;
       f.windowEvent("resize"); f.runFrames();
       expect(f.refits()).toBe(initial + 1);
+      // Reported as a width-only refit, so a focused caret is revealed.
+      expect(f.reasons.at(-1)).toEqual({ widthChanged: true });
       // Autosize's own height change must not feed back into another refit.
       sizes.input = 78;
       f.windowEvent("resize"); f.runFrames();

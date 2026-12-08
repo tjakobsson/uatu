@@ -16,7 +16,7 @@ import { reducedMotion, scrollFollowMotion } from "./scroll-motion";
 import { timelineGeometry } from "./scroll-geometry";
 import { parseMarkdownAnchorKey } from "./markdown-anchor-key";
 import { ChatViewportController } from "./viewport";
-import { revealCaret } from "./caret";
+import { revealCaret, revealsAfterRefit } from "./caret";
 import { notificationAwaiting, notificationConversation } from "./notification-navigation";
 import { setActiveTab } from "../shell/tab-bar";
 import { expandChatPanel, isChatPanelOpen } from "./surface";
@@ -997,7 +997,7 @@ export function initChat(api = new ChatApiClient()): void {
     if (focused) revealInOwningTimeline(focused);
   // The touch input's cap and line floor follow the visible band; a draft
   // sized under the old ones re-fits without an input event.
-  }, () => autosize(input));
+  }, change => autosize(input, change.widthChanged));
 
   const flushSave = () => {
     if (saveTimer !== null) {
@@ -5995,7 +5995,7 @@ function disableCard(itemId: string, disabled: boolean): void {
 
 /** Grows the input with its draft up to the viewport controller's touch cap,
  *  `--chat-input-max`, or a fixed 192px where none is set (desktop). */
-export function autosize(input: HTMLTextAreaElement): void {
+export function autosize(input: HTMLTextAreaElement, widthChanged = false): void {
   // The height this input last sized itself to: a cap change can already
   // have clamped its box, so compare what autosize wrote, not what is drawn.
   const before = parseFloat(input.style.height);
@@ -6003,8 +6003,9 @@ export function autosize(input: HTMLTextAreaElement): void {
   const cap = typeof getComputedStyle === "function" ? parseFloat(getComputedStyle(input).getPropertyValue("--chat-input-max")) : Number.NaN;
   const height = Math.min(input.scrollHeight, Number.isFinite(cap) ? cap : 192);
   input.style.height = `${height}px`;
-  // A box resized under the caret does not scroll to it as typing does.
-  if (height < before) revealCaret(input);
+  // A box resized under the caret, or rewrapped at a new width, does not
+  // scroll to it as typing does.
+  if (typeof document !== "undefined" && revealsAfterRefit({ focused: document.activeElement === input, shrank: height < before, widthChanged })) revealCaret(input);
 }
 
 function positionFromStored(value: Presentation["anchors"][string] | undefined): TimelinePosition {
