@@ -25,6 +25,7 @@ import { type CommitMode, gestureZoom, keyPan, markZoomLimits, panBy, RestCommit
 import {
   actualPixelsScale,
   boundKeepVisible,
+  clamp,
   fitTransform,
   pinchTransform,
   viewerScaleLimits,
@@ -319,7 +320,46 @@ function createViewer(): ViewerInternals {
     },
   });
 
-  buttons.close.addEventListener("click", settledClick(buttons.close, () => closeViewer(internals)));
+  // Every press on the toolbar, on a control or between them, goes to the
+  // tracker: a drag from anywhere on it pans, as from the backdrop. The
+  // pressed element captures the pointer (a control still gets its click),
+  // and the toolbar hears its moves and release. A control acts on a settled
+  // click only (`settled`): a press that moved past the tap slop at any point
+  // while held, even back onto the control, was a drag, though the browser
+  // still makes a click of it. A keyboard click has no press (its `detail`
+  // is 0) and always acts.
+  let toolbarPress: { id: number; x: number; y: number; type: string; moved: boolean } | null = null;
+  const followPress = (event: PointerEvent) => {
+    const press = toolbarPress;
+    if (press?.id === event.pointerId && movedPastSlop(Math.hypot(event.clientX - press.x, event.clientY - press.y), press.type)) press.moved = true;
+  };
+  toolbar.addEventListener("pointerdown", event => {
+    if (event.button !== 0) return;
+    toolbarPress = { id: event.pointerId, x: event.clientX, y: event.clientY, type: event.pointerType, moved: false };
+    const pressed = (event.target as Element | null)?.closest<HTMLElement>("button") ?? toolbar;
+    if (internals.tracker.down(pointerPoint(event))) capturePointer(pressed, event.pointerId);
+  });
+  toolbar.addEventListener("pointermove", event => {
+    followPress(event);
+    internals.tracker.move(pointerPoint(event));
+  });
+  toolbar.addEventListener("pointerup", event => {
+    followPress(event);
+    internals.tracker.up(pointerPoint(event));
+    releasePointer(event.target as HTMLElement, event.pointerId);
+  });
+  toolbar.addEventListener("pointercancel", event => {
+    internals.tracker.cancel(pointerPoint(event));
+    releasePointer(event.target as HTMLElement, event.pointerId);
+  });
+  const settled = (act: () => void) => (event: MouseEvent) => {
+    const press = toolbarPress;
+    toolbarPress = null;
+    if (event.detail !== 0 && press?.moved) return;
+    act();
+  };
+
+  buttons.close.addEventListener("click", settled(() => closeViewer(internals)));
   // Controls and keys announce the level they set; gestures do not.
   const announced = (action: () => void) => () => {
     action();
@@ -329,11 +369,11 @@ function createViewer(): ViewerInternals {
   const zoomIn = announced(() => zoomByStep(internals, ZOOM_STEP));
   const zoomOut = announced(() => zoomByStep(internals, 1 / ZOOM_STEP));
   const fit = announced(() => fitToViewport(internals));
-  buttons.zoomIn.addEventListener("click", zoomIn);
-  buttons.zoomOut.addEventListener("click", zoomOut);
-  buttons.fit.addEventListener("click", fit);
-  buttons.actualPixels.addEventListener("click", announced(() => showActualPixels(internals)));
-  buttons.openLink.addEventListener("click", settledClick(buttons.openLink, () => {
+  buttons.zoomIn.addEventListener("click", settled(zoomIn));
+  buttons.zoomOut.addEventListener("click", settled(zoomOut));
+  buttons.fit.addEventListener("click", settled(fit));
+  buttons.actualPixels.addEventListener("click", settled(announced(() => showActualPixels(internals))));
+  buttons.openLink.addEventListener("click", settled(() => {
     const link = internals.link;
     closeViewer(internals);
     link?.click();
@@ -405,15 +445,6 @@ function createViewer(): ViewerInternals {
   dialog.addEventListener("gestureend", event => {
     event.preventDefault();
     internals.trackpadPinch = null;
-  });
-
-  // A press on the toolbar between its controls is a press on the viewer:
-  // a drag from there pans, as from anywhere else. The viewport captures the
-  // pointer, so its moves and release reach the tracker there. A control
-  // stays a control.
-  toolbar.addEventListener("pointerdown", event => {
-    if (event.button !== 0 || (event.target as Element | null)?.closest("button")) return;
-    if (internals.tracker.down(pointerPoint(event))) capturePointer(viewport, event.pointerId);
   });
 
   viewport.addEventListener("pointerdown", event => {
@@ -527,31 +558,6 @@ function releasePointer(viewport: HTMLElement, pointerId: number): void {
   } catch {
     // Already gone; nothing to release.
   }
-}
-
-// A click handler for a toolbar action that dismisses the viewer or leaves
-// it (close, Open link): it acts on a settled click only. A press that moved
-// past the tap slop at any point while held, even back onto the control, is
-// a drag, as it is on the backdrop, though the browser still makes a click of
-// it. The pointer is captured, so moves off the control are seen. A keyboard
-// click has no press (its `detail` is 0) and always acts.
-function settledClick(button: HTMLButtonElement, act: () => void): (event: MouseEvent) => void {
-  let press: { x: number; y: number; type: string; moved: boolean } | null = null;
-  const track = (event: PointerEvent) => {
-    if (press && movedPastSlop(Math.hypot(event.clientX - press.x, event.clientY - press.y), press.type)) press.moved = true;
-  };
-  button.addEventListener("pointerdown", event => {
-    press = { x: event.clientX, y: event.clientY, type: event.pointerType, moved: false };
-    capturePointer(button, event.pointerId);
-  });
-  button.addEventListener("pointermove", track);
-  button.addEventListener("pointerup", track);
-  return event => {
-    const pressed = press;
-    press = null;
-    if (event.detail !== 0 && pressed?.moved) return;
-    act();
-  };
 }
 
 function makeToolbarButton(action: ZoomAction, extraClass?: string): HTMLButtonElement {
@@ -914,11 +920,14 @@ function cloneDiagram(svg: SVGElement): { clone: SVGElement; size: Size } {
 // The viewport (its client position and size) and the bands fit keeps clear
 // of, as laid out now: read once per step (a toolbar control, a key, a wheel
 // notch, a fit), and shared by everything the step derives from them.
-type Geometry = { left: number; top: number; viewport: Size; bands: Bands };
+// `bands` are what fit keeps clear of (see fitBands); `chrome` is what the
+// caption and the toolbar actually cover, which the pan bound keeps clear of.
+type Geometry = { left: number; top: number; viewport: Size; bands: Bands; chrome: Bands };
 
 function measure(internals: ViewerInternals): Geometry {
   const rect = internals.viewport.getBoundingClientRect();
-  return { left: rect.left, top: rect.top, viewport: { width: rect.width, height: rect.height }, bands: fitBands(internals, rect) };
+  const chrome = chromeBands(internals, rect);
+  return { left: rect.left, top: rect.top, viewport: { width: rect.width, height: rect.height }, bands: fitBands(chrome, rect), chrome };
 }
 
 function fitScale(internals: ViewerInternals, geometry: Geometry): number {
@@ -968,7 +977,7 @@ function apply(internals: ViewerInternals, next: ZoomTransform, mode: CommitMode
     return;
   }
   const geometry = measured ?? measure(internals);
-  const bounded = boundKeepVisible(next, internals.content.base, geometry.viewport, geometry.bands);
+  const bounded = boundKeepVisible(next, internals.content.base, geometry.viewport, geometry.chrome);
   // Only a move away from it ends the fit: a step that cannot change the
   // scale (zoom out at the minimum) leaves fitted media to fit a new size.
   if (!sameTransform(bounded, internals.transform)) internals.fitted = false;
@@ -1008,14 +1017,23 @@ function announceLevel(internals: ViewerInternals): void {
 // toolbar across the bottom, as laid out now. Ignored when they would leave
 // less than half the viewport (a short landscape phone), where the media is
 // better fitted larger, under them.
-function fitBands(internals: ViewerInternals, viewport: DOMRect): Bands {
+// What the caption (across the top) and the toolbar (across the bottom)
+// cover of the viewport, each within it.
+function chromeBands(internals: ViewerInternals, viewport: DOMRect): Bands {
   const toolbar = internals.toolbar.getBoundingClientRect();
   const caption = internals.caption.hidden ? null : internals.caption.getBoundingClientRect();
-  const bands = {
-    top: caption && caption.height > 0 ? Math.max(0, caption.bottom - viewport.top) : 0,
-    bottom: toolbar.height > 0 ? Math.max(0, viewport.bottom - toolbar.top) : 0,
+  return {
+    top: caption && caption.height > 0 ? clamp(caption.bottom - viewport.top, 0, viewport.height) : 0,
+    bottom: toolbar.height > 0 ? clamp(viewport.bottom - toolbar.top, 0, viewport.height) : 0,
   };
-  return bands.top + bands.bottom > viewport.height / 2 ? { top: 0, bottom: 0 } : bands;
+}
+
+// What fit keeps the media clear of: the chrome, unless together it would
+// take more than half the height (a short landscape phone), where the media
+// is fitted larger beneath it. Fit only: the pan bound always keeps clear of
+// the chrome itself.
+function fitBands(chrome: Bands, viewport: DOMRect): Bands {
+  return chrome.top + chrome.bottom > viewport.height / 2 ? { top: 0, bottom: 0 } : chrome;
 }
 
 // See `rasterEnlarged`. Only once zoomed in past fit: at fit (including a

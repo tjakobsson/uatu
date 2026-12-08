@@ -4179,6 +4179,9 @@ html[data-ui-mode="touch"] #files-pane-filter button { min-height: 36px; }
      until that exceeds the box. */
   width: max-content;
   max-height: max(var(--media-viewer-toolbar-row), calc(var(--media-viewer-chrome-room) * 0.6));
+  /* A drag from anywhere on it, a control included, pans the media (the
+     gesture tracker has it, see src/zoom/viewer.ts), unless it overflows. */
+  touch-action: none;
   display: inline-flex;
   flex-wrap: wrap;
   justify-content: center;
@@ -4202,7 +4205,7 @@ html[data-ui-mode="touch"] #files-pane-filter button { min-height: 36px; }
   width: max-content;
   max-height: max(
     0px,
-    min(calc(var(--media-viewer-chrome-room) * 0.34), calc(var(--media-viewer-chrome-room) - var(--media-viewer-toolbar-row) - 0.25rem))
+    min(calc(var(--media-viewer-chrome-room) / 3), calc(var(--media-viewer-chrome-room) - var(--media-viewer-toolbar-row) - 0.25rem))
   );
   margin-block: 0;
   padding: 0.25rem 0.75rem;

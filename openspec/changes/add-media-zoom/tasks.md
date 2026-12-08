@@ -499,6 +499,20 @@ E2E fixtures go through `/__e2e/reset` extras, as in
   (`DiagramOutcome`); the zoom-side SVG test is gone; proposal and design
   wording fixed.
 
+## 22. Fifteenth review fixes
+
+- [x] 22.1 The viewer's pan bound keeps clear of the chrome's real bands,
+  separate from fit's exception (unit and 320×100 e2e).
+- [x] 22.2 A `<picture>` with no fallback source but a usable `<source>`
+  candidate is media.
+- [x] 22.3 Mermaid error drawings are told by the error renderer's own
+  marks, not author classes.
+- [x] 22.4 Every toolbar control acts on a settled click; a drag from one
+  pans.
+- [x] 22.5 The caption's share is exactly a third and the 320×100 tests
+  assert the shares; stale comments, typed session fields, outcome computed
+  once, no `scale` alias helpers in the e2e files.
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with

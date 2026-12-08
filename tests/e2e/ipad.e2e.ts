@@ -289,16 +289,14 @@ test.describe("iPad mermaid viewer", () => {
         { type, pointerId, x, y },
       );
     };
-    const scale = () => readStageScale(page);
-
     const fitted = (await readStageTransform(page))!;
-    const before = await scale();
+    const before = await readStageScale(page);
 
     await send("pointerdown", 1, 470, 380);
     await send("pointerdown", 2, 530, 380);
     await send("pointermove", 1, 380, 380);
     await send("pointermove", 2, 620, 380);
-    expect(await scale()).toBeGreaterThan(before * 2);
+    expect(await readStageScale(page)).toBeGreaterThan(before * 2);
     await send("pointerup", 1, 380, 380);
     await send("pointerup", 2, 620, 380);
 

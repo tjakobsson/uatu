@@ -1036,6 +1036,41 @@ describe("a viewer session across re-renders", () => {
       }
     });
 
+    test("a drag that starts on Zoom in pans the media and does not zoom; a press that holds still zooms", () => {
+      fitted();
+      // The toolbar across the bottom, 250–550 by 540–590, below the media.
+      Object.defineProperty(h.document.querySelector(".media-viewer-toolbar")!, "getBoundingClientRect", {
+        configurable: true,
+        value: () => ({ left: 250, right: 550, x: 250, y: 540, top: 540, bottom: 590, width: 300, height: 50 }),
+      });
+      const zoomIn = h.document.querySelector<HTMLButtonElement>('.media-viewer-toolbar [aria-label="Zoom in"]')!;
+      const onButton = (type: string, id: number, x: number, y: number, time: number, detail?: number) => {
+        const event = new h.window.Event(type, { bubbles: true, cancelable: true });
+        for (const [key, value] of Object.entries({ pointerId: id, clientX: x, clientY: y, timeStamp: time, pointerType: "touch", button: 0, detail })) {
+          Object.defineProperty(event, key, { value });
+        }
+        zoomIn.dispatchEvent(event);
+      };
+      const before = state();
+      // Pressed on Zoom in and dragged up the screen; the browser still makes
+      // a click of the release.
+      onButton("pointerdown", 1, 400, 565, 0);
+      onButton("pointermove", 1, 400, 515, 16);
+      onButton("pointermove", 1, 400, 465, 32);
+      onButton("pointerup", 1, 400, 465, 48);
+      onButton("click", 1, 400, 465, 48, 1);
+      settle();
+      expect(state().scale).toBeCloseTo(before.scale, 9);
+      expect(state().ty).toBeLessThan(before.ty - 50);
+      const panned = state();
+      // A press that holds still is a click on the control.
+      onButton("pointerdown", 2, 400, 565, 1000);
+      onButton("pointerup", 2, 400, 565, 1016);
+      onButton("click", 2, 400, 565, 1016, 1);
+      settle();
+      expect(state().scale).toBeGreaterThan(panned.scale);
+    });
+
     test("a drag that starts on the toolbar's padding pans the media; a tap there neither closes the viewer nor pairs", () => {
       fitted();
       const toolbar = h.document.querySelector<HTMLElement>(".media-viewer-toolbar")!;
@@ -1435,6 +1470,32 @@ describe("a viewer session across re-renders", () => {
       const kept = Math.min(PAN_KEEP_VISIBLE, 400 * scale);
       // The toolbar's band starts at 540: the kept margin ends there.
       expect(ty + kept).toBeCloseTo(540, 6);
+    });
+
+    test("in a view the chrome takes most of, panning still keeps the media clear of the caption and the toolbar", () => {
+      // A wide, short diagram: 36px tall at fit in a 320×100 view.
+      h.viewer.openMediaViewer({ kind: "mermaid", svg: diagram("0 0 800 100", "Wide"), caption: "wide.mmd" }, {});
+      // The caption ends at 40 and the toolbar starts at 60, more than half
+      // the height between them, so fit ignores them.
+      sizeViewport(320, 100);
+      placeBands(40, 60);
+      press("Fit to screen");
+      const pan = (key: string) => {
+        for (let step = 0; step < 40; step += 1) {
+          const event = new h.window.Event("keydown", { bubbles: true, cancelable: true });
+          for (const [name, value] of Object.entries({ key, shiftKey: true, ctrlKey: false, metaKey: false, altKey: false })) Object.defineProperty(event, name, { value });
+          h.document.querySelector(".media-viewer-close")!.dispatchEvent(event);
+        }
+      };
+      pan("ArrowUp");
+      let { ty, scale } = state();
+      const kept = Math.min(20, 100 * scale);
+      // Pushed down: the kept part shows above the toolbar, not behind it.
+      expect(ty).toBeLessThanOrEqual(60 - kept + 1e-6);
+      pan("ArrowDown");
+      ({ ty, scale } = state());
+      // Pushed up: the kept part shows below the caption.
+      expect(ty + 100 * scale).toBeGreaterThanOrEqual(40 + kept - 1e-6);
     });
 
     test("tall media fits between the caption and the toolbar", () => {

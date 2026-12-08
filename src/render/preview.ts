@@ -93,8 +93,8 @@ function diagramOutcome(node: HTMLElement): DiagramOutcome {
   return isErrorDiagramSvg(svg) ? "error" : "drawing";
 }
 
-function notifyRendered(node: HTMLElement): void {
-  diagramRenderedListener?.(node, diagramOutcome(node));
+function notifyRendered(node: HTMLElement, outcome: DiagramOutcome = diagramOutcome(node)): void {
+  diagramRenderedListener?.(node, outcome);
 }
 
 // Picks diagrams that render as soon as they are installed instead of waiting
@@ -299,7 +299,8 @@ async function renderSingleDiagram(
   const cachedSvg = renderedSvgCache.get(cacheKey);
   if (cachedSvg !== undefined) {
     // Cache hit: reuse the normalized SVG without invoking mermaid, then
-    // wrap it with the fullscreen-viewer trigger like any fresh render.
+    // report it like any fresh render (the preview frames it and makes its
+    // viewer trigger, see onMermaidDiagramRendered).
     node.innerHTML = cachedSvg;
     node.classList.remove(PENDING_CLASS);
     normalizeRenderedDiagram(node);
@@ -342,7 +343,8 @@ async function renderSingleDiagram(
 
   const svg = node.querySelector<SVGElement>("svg");
   normalizeRenderedDiagram(node);
-  if (svg && diagramOutcome(node) === "drawing") {
+  const outcome = diagramOutcome(node);
+  if (svg && outcome === "drawing") {
     // Still cached even when superseded below — the SVG is valid for its
     // own theme inputs, so flipping back becomes a cache hit.
     renderedSvgCache.set(cacheKey, svg.outerHTML);
@@ -368,17 +370,21 @@ async function renderSingleDiagram(
     }
     return;
   }
-  notifyRendered(node);
+  notifyRendered(node, outcome);
 }
 
 // Mermaid's suppressErrors path paints a syntax-error SVG instead of a
 // diagram. Those must not enter the cache — a live reload delivering the
-// corrected source has to re-render. Detection covers Mermaid's error
-// markers across versions plus the explicit attribute our tests stub.
+// corrected source has to re-render. Detection reads what Mermaid's error
+// renderer itself emits: the drawing's role (`aria-roledescription="error"`)
+// or, without it, its top-level structure (an error icon in the SVG's own
+// group), never a class anywhere in the drawing, which an author's
+// `classDef error-text` gives a valid diagram's nodes. `data-mermaid-error`
+// is the marker the tests stub.
 function isErrorDiagramSvg(svg: SVGElement): boolean {
   if (svg.getAttribute("aria-roledescription") === "error") return true;
   if (svg.hasAttribute("data-mermaid-error")) return true;
-  return svg.querySelector(".error-icon, .error-text") !== null;
+  return svg.querySelector(":scope > g > .error-icon") !== null;
 }
 
 function serializeThemeInputs(themeInputs: MermaidThemeInputs): string {

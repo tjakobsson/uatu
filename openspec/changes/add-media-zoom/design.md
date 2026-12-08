@@ -514,10 +514,18 @@ so a superseded candidate can never be swapped in.
 Beside tall media the toolbar touches the media's own box, which can run
 past the frame's. In a visible area narrower than the toolbar in one row (a
 narrow clipping pane), the toolbar takes rows as wide as that area, so every
-control stays inside it. The viewer's close and "Open link" act on a settled
-click only: a press that moved past the tap slop at any point while held,
-even back onto the control, is a drag, as on the backdrop (the pointer is
-captured so moves off the control are seen). Every function that sets the
+control stays inside it. Every press on the viewer's toolbar, on a control
+or between them, goes to the gesture tracker, so a drag from anywhere on it
+pans; the pressed element captures the pointer, so a control still gets its
+click, and every control acts on a settled click only: a press that moved
+past the tap slop at any point while held, even back onto the control, is a
+drag, as on the backdrop. The pan bound keeps the media clear of the
+chrome's real bands (`chromeBands`), also where fit ignores them
+(`fitBands`, more than half the height). An image is media only with a
+usable source: its own, or for a `<picture>` whose fallback has none, a
+candidate one of its `<source>` elements offers. A Mermaid error drawing is
+told by what Mermaid's error renderer emits (its role, or an error icon in
+the SVG's own group), never by a class an author can give a node. Every function that sets the
 transform from outside a gesture ends it first, before any early return
 (media with no size yet): `fitToViewport` and `showActualPixels` at their
 top, and `apply` in its "now" mode (the rest: a fit from the toolbar or a

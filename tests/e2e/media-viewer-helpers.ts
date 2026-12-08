@@ -92,6 +92,23 @@ export async function expectViewerChromeReachable(page: Page): Promise<void> {
     const toolbarBox = toolbar.getBoundingClientRect();
     const problems: string[] = [];
     if (!within(toolbarBox, visible)) problems.push(`toolbar ${JSON.stringify(toolbarBox)} outside ${JSON.stringify(visible)}`);
+    // The shares (styles.css): of the room between the two margins (1.75rem
+    // here, with no safe areas or page zoom), the toolbar takes at most three
+    // fifths, never less than one row; the caption at most a third, never
+    // more than the toolbar leaves.
+    const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
+    const room = visible.bottom - visible.top - 1.75 * rem;
+    const toolbarStyle = getComputedStyle(toolbar);
+    const edges = ["paddingTop", "paddingBottom", "borderTopWidth", "borderBottomWidth"] as const;
+    const row = Math.max(...Array.from(toolbar.querySelectorAll<HTMLElement>("button")).map(button => button.offsetHeight)) +
+      edges.reduce((sum, edge) => sum + Number.parseFloat(toolbarStyle[edge]), 0);
+    if (toolbarBox.height > Math.max(row, room * 0.6) + 1) problems.push(`toolbar ${toolbarBox.height}px over its share of ${room}px`);
+    if (toolbarBox.height < Math.min(row, toolbar.scrollHeight) - 1) problems.push(`toolbar ${toolbarBox.height}px under one row (${row}px)`);
+    if (!caption.hidden) {
+      const share = Math.max(0, Math.min(room / 3, room - row - 0.25 * rem));
+      const height = caption.getBoundingClientRect().height;
+      if (height > share + 1) problems.push(`caption ${height}px over its share (${share}px of ${room}px)`);
+    }
     for (const button of Array.from(toolbar.querySelectorAll<HTMLElement>("button"))) {
       toolbar.scrollTop = button.offsetTop - toolbar.clientTop;
       const box = button.getBoundingClientRect();

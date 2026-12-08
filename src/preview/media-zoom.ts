@@ -26,6 +26,7 @@
 
 import { type DiagramOutcome, onMermaidDiagramRendered, setMermaidRenderPriority } from "../render/preview";
 import { withoutRevision } from "../shared/revision-url";
+import type { ViewLayout, ViewMode } from "../shared/types";
 import {
   activatorOf,
   attachInlineZoom,
@@ -98,7 +99,7 @@ function presents(node: Node): boolean {
 
 // A presentation of a file: the document, and how it is viewed. The same
 // document in another view mode or layout is another presentation.
-export type PreviewZoomSession = { documentId: string; viewMode: string; layout: string };
+export type PreviewZoomSession = { documentId: string; viewMode: ViewMode | "image"; layout: ViewLayout };
 
 // The key the zoom carry compares presentations by.
 function sessionKey({ documentId, viewMode, layout }: PreviewZoomSession): string {
@@ -398,15 +399,35 @@ function activatorFor(image: HTMLImageElement): HTMLElement | null {
   return isOnlyContent(link, media) ? link : null;
 }
 
+// The image's own source, or, in a <picture>, any candidate its <source>
+// elements offer (the browser can show one even with no fallback source).
 function hasUsableSource(image: HTMLImageElement): boolean {
-  const source = previewImageSource(image).trim();
-  if (!source) return false;
+  return usableUrl(previewImageSource(image), image.baseURI) || pictureCandidate(image) !== null;
+}
+
+function usableUrl(source: string, base: string): boolean {
+  if (!source.trim()) return false;
   try {
-    new URL(source, image.baseURI);
+    new URL(source.trim(), base);
     return true;
   } catch {
     return false;
   }
+}
+
+// The first usable candidate URL a <picture>'s <source> elements offer, in
+// order: what the image shows until the browser reports its pick, when its
+// fallback has no source of its own.
+function pictureCandidate(image: HTMLImageElement): string | null {
+  const picture = pictureOf(image);
+  if (!picture) return null;
+  for (const source of Array.from(picture.querySelectorAll(":scope > source[srcset]"))) {
+    for (const candidate of (source.getAttribute("srcset") ?? "").split(",")) {
+      const url = candidate.trim().split(/\s+/)[0] ?? "";
+      if (usableUrl(url, image.baseURI)) return url;
+    }
+  }
+  return null;
 }
 
 // The interactive element, besides a link, that document sanitizing keeps
@@ -427,7 +448,8 @@ function pictureOf(image: HTMLImageElement): HTMLElement | null {
 // even while the inline copy, just in view, is still loading it.
 function shownSource(image: HTMLImageElement): string {
   if (pictureOf(image) && image.currentSrc && image.currentSrc !== image.src && !showsPreviewPlaceholder(image)) return image.currentSrc;
-  return previewImageSource(image);
+  const own = previewImageSource(image);
+  return usableUrl(own, image.baseURI) ? own : pictureCandidate(image) ?? own;
 }
 
 // An image to frame, with the layout it had before it was wrapped.

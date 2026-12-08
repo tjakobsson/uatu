@@ -715,10 +715,8 @@ test.describe("desktop layout", () => {
     // The viewer fits on the frame after it opens; let that frame run.
     await afterAnimationFrames(page);
 
-    const scale = () => readStageScale(page);
-
     const fitted = (await readStageTransform(page))!;
-    const fittedScale = await scale();
+    const fittedScale = await readStageScale(page);
     expect(Number.isFinite(fittedScale)).toBe(true);
 
     const box = (await page.locator(".media-viewer-viewport").boundingBox())!;
@@ -765,14 +763,14 @@ test.describe("desktop layout", () => {
 
     // Toolbar actions.
     await page.locator(".media-viewer-toolbar [aria-label='Zoom in']").click();
-    expect(await scale()).toBeGreaterThan(fittedScale);
+    expect(await readStageScale(page)).toBeGreaterThan(fittedScale);
     await page.locator(".media-viewer-toolbar [aria-label='Zoom out']").click();
     await page.locator(".media-viewer-toolbar [aria-label='Fit to screen']").click();
     await expectStageTransform(page, fitted);
 
     // Keyboard shortcuts: +, -, 0 and f.
     await page.keyboard.press("+");
-    expect(await scale()).toBeGreaterThan(fittedScale);
+    expect(await readStageScale(page)).toBeGreaterThan(fittedScale);
     await page.keyboard.press("-");
     await expect.poll(scale).toBeCloseTo(fittedScale, 3);
     await page.keyboard.press("+");

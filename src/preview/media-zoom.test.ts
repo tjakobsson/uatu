@@ -337,6 +337,12 @@ describe("what a framed image's control says", () => {
     expect(viewerOpen()).toBe(false);
   });
 
+  test("a <picture> whose fallback has no source zooms when a <source> offers a usable candidate, and stays plain when none does", () => {
+    mount(newSession(), '<p><picture><source srcset="./wide.png 1x, ./wider.png 2x"><img alt="sourced"></picture></p><p><picture><source srcset="http://[ 1x"><img alt="unsourced"></picture></p>');
+    expect(frameOf("sourced")).not.toBeNull();
+    expect(preview.querySelector('.media-zoom-frame img[alt="unsourced"]')).toBeNull();
+  });
+
   test("a description the author linked to the image stays its description, on the link or picture that takes focus", () => {
     mount(newSession(), renderMarkdownToHtml([
       '<a href="./t.md"><img src="./a.png" alt="linked" aria-describedby="note"></a>',

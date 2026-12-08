@@ -277,6 +277,27 @@ describe("lazy mermaid render queue", () => {
     expect(renderedSources).toEqual(["graph A", "graph B", "graph C"]);
   });
 
+  test("a valid diagram whose author classes are named error-text or error-icon is a drawing, not an error", async () => {
+    // A flowchart with `classDef error-text …` and `class A error-text`:
+    // Mermaid puts the class on the node's group, deep in the drawing.
+    const run = mock(async (options: { nodes: HTMLElement[] }) => {
+      for (const node of options.nodes) {
+        node.innerHTML =
+          '<svg aria-roledescription="flowchart-v2" viewBox="0 0 10 10"><g><g class="root"><g class="nodes">' +
+          '<g class="node default error-text"><text class="error-icon">A</text></g></g></g></g></svg>';
+      }
+    });
+    (globalThis as { mermaid?: unknown }).mermaid = { initialize: mock(() => undefined), run };
+    const heard: string[] = [];
+    onMermaidDiagramRendered((_, outcome) => heard.push(outcome));
+    try {
+      await installAndDrain(containerWith("graph TD; A; classDef error-text fill:#f00; class A error-text"));
+      expect(heard).toEqual(["drawing"]);
+    } finally {
+      onMermaidDiagramRendered(null);
+    }
+  });
+
   test("the rendered-diagram listener hears each render's outcome: a drawing, an error drawing, or nothing", async () => {
     const run = mock(async (options: { nodes: HTMLElement[] }) => {
       for (const node of options.nodes) {

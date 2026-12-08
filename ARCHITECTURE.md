@@ -2311,7 +2311,7 @@ while zoomed.
 
 **Viewer details.** Fit keeps the media between the caption and the toolbar
 (`fitBands`), unless together they would take more than half its height (a
-short landscape phone), where the media is fitted larger beneath them, and panning keeps at least 96 CSS px of it in view on each axis, or all of it where that is less, between those same bands, never behind the toolbar or the caption
+short landscape phone), where the media is fitted larger beneath them, and panning keeps at least 96 CSS px of it in view on each axis, or all of it where that is less, between the caption and the toolbar as they actually are (`chromeBands`, also where fit ignores them), never behind them
 (`PAN_KEEP_VISIBLE`, `boundKeepVisible`); in a very short view the toolbar
 takes at most three fifths of the height between its and the caption's
 margins (never less than a row) and the caption at most a third (never more
@@ -2360,8 +2360,9 @@ scale. When the viewer's viewport changes size (a rotation, a resize), fitted
 media fits again and zoomed media keeps its scale within the pan bound; a
 relative zoom from a scale the new range no longer holds never moves against
 its direction (`zoomAt`, `pinchTransform`). A tap's slop is 12 px for a
-finger and 4 px for a mouse (`movedPastSlop`, shared by the tracker and the
-close and "Open link" controls), so a slow, short mouse drag never
+finger and 4 px for a mouse (`movedPastSlop`, shared by the tracker and
+every toolbar control: each acts on a settled click only, and a drag that
+starts on one pans), so a slow, short mouse drag never
 dismisses. Every function that sets the transform from outside a gesture
 ends the active gesture first, before any early return for media with no
 size (`fitToViewport`, `showActualPixels`, and `apply` in "now" mode: a

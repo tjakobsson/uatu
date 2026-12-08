@@ -570,6 +570,20 @@ test.describe("attachment viewer", () => {
     await page.setViewportSize({ width: 320, height: 100 });
     await afterAnimationFrames(page);
     await expectViewerChromeReachable(page);
+    // Panned as far as it goes either way, some of the image still shows
+    // between the caption and the toolbar, never only behind them.
+    const clear = async () => {
+      const [caption, toolbar, image] = await Promise.all(
+        [".media-viewer-caption", ".media-viewer-toolbar", ".media-viewer-stage img"].map(async selector => (await page.locator(selector).boundingBox())!),
+      );
+      return { top: caption!.y + caption!.height, bottom: toolbar!.y, image: image! };
+    };
+    for (const key of ["Shift+ArrowUp", "Shift+ArrowDown"]) {
+      for (let step = 0; step < 12; step += 1) await page.keyboard.press(key);
+      await expect(page.locator(".media-viewer-stage")).not.toHaveAttribute("data-zoom-pending");
+      const { top, bottom, image } = await clear();
+      expect(Math.min(image.y + image.height, bottom) - Math.max(image.y, top), key).toBeGreaterThan(1);
+    }
   });
 
   test("a cross-origin thumbnail source never opens the viewer", async ({ page }) => {

@@ -29,6 +29,10 @@ Uatu SHALL offer zoom and pan for raster and SVG file previews, images in render
 - **WHEN** a Mermaid block fails to parse and Mermaid draws its error message in its place
 - **THEN** that drawing gets no inline zoom controls, no zoom cursor and no control that opens the viewer
 
+#### Scenario: A valid diagram with author classes named like Mermaid's error marks zooms
+- **WHEN** a valid flowchart gives a node the class `error-text` or `error-icon` through `classDef`
+- **THEN** it is a diagram like any other, with inline zoom and the viewer
+
 ### Requirement: Small media opens the viewer without inline zoom
 Media rendered smaller than 96 CSS pixels in width or height, such as badges, icons and thumbnails, SHALL NOT offer inline zoom. Activating it SHALL open the fullscreen viewer.
 
@@ -282,6 +286,7 @@ An image inside a link that also holds other content, such as text other than wh
 #### Scenario: An image with no usable source stays plain
 - **WHEN** a document has an image whose source is malformed or was removed by sanitizing, alone or as the only content of a link
 - **THEN** it offers no inline zoom and no viewer, and activating its link follows the link
+- **AND** a `<picture>` whose fallback has no source but whose `<source>` offers a usable candidate is media like any other
 
 #### Scenario: An image inside a disclosure's summary stays plain
 - **WHEN** a document puts an image inside a `<details>` element's `<summary>`
@@ -419,7 +424,7 @@ The viewer SHALL support single-pointer drag-to-pan, cursor-anchored wheel and t
 - **AND** no recovery control is needed to bring it back
 
 #### Scenario: Panning cannot hide the media behind the toolbar
-- **WHEN** the user pans small, zoomed-out media down toward the toolbar, or up toward the caption
+- **WHEN** the user pans small, zoomed-out media down toward the toolbar, or up toward the caption, also in a view so short that fit ignores them, such as 320×100
 - **THEN** the media's kept margin stays in view clear of them, not behind them
 
 #### Scenario: Double-click and double-tap fit the media
@@ -469,10 +474,11 @@ The viewer SHALL close on Escape, on its close control, or on a single click or 
 - **THEN** the viewer closes
 - **AND** nothing on the page beneath is activated, so no other viewer opens and no link is followed
 
-#### Scenario: A press dragged across close or Open link does nothing
-- **WHEN** the user presses the viewer's close control or its "Open link" and moves the pointer past the tap slop while pressed, even if it is released back on the control
-- **THEN** the viewer remains open and no link is followed
-- **AND** a click that holds still closes the viewer, or follows the link
+#### Scenario: A press dragged from a toolbar control pans instead
+- **WHEN** the user presses any of the viewer's toolbar controls, close, "Open link" and Zoom in included, and moves the pointer past the tap slop while pressed, even if it is released back on the control
+- **THEN** the control does not act: the viewer remains open, no link is followed, and the zoom does not change
+- **AND** the media pans with the drag
+- **AND** a click that holds still runs the control
 
 #### Scenario: A tap on the caption does not close the viewer
 - **WHEN** the viewer shows an attachment's name as a caption across the top and the user clicks or taps that text, once or twice
