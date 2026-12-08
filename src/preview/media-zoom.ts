@@ -544,20 +544,30 @@ function usableUrl(source: string, base: string): boolean {
 // `media` does not match is passed over, and candidates are read as the
 // browser reads them (srcsetCandidateUrls).
 function pictureCandidate(image: HTMLImageElement): string | null {
-  return matchedSource(image)?.url ?? null;
+  return matchingSources(image)[0]?.urls[0] ?? null;
 }
 
 // The <source> a <picture>'s browser selects from now, as pictureCandidate
-// reads it, with its first usable candidate; null for none (the fallback).
-function matchedSource(image: HTMLImageElement): { source: Element; url: string } | null {
-  if (!pictureOf(image)) return null;
+// reads it; null for none (the fallback).
+function matchedSource(image: HTMLImageElement): Element | null {
+  return matchingSources(image)[0]?.source ?? null;
+}
+
+// A <picture>'s <source> elements the browser may select from now, in
+// order, each with its usable candidate URLs: those whose `media` matches
+// and whose `srcset` offers at least one candidate (srcsetCandidateUrls),
+// as the browser's "update the source set" passes over the others. Where
+// the search stops is each caller's own (matchedSource: the first;
+// selectionCandidates: the first with no `type`).
+function matchingSources(image: HTMLImageElement): { source: Element; urls: string[] }[] {
+  if (!pictureOf(image)) return [];
+  const matching: { source: Element; urls: string[] }[] = [];
   for (const source of sourcesBefore(image)) {
     if (!source.hasAttribute("srcset") || !mediaMatches(source.getAttribute("media"))) continue;
-    for (const url of srcsetCandidateUrls(source.getAttribute("srcset") ?? "")) {
-      if (usableUrl(url, image.baseURI)) return { source, url };
-    }
+    const urls = srcsetCandidateUrls(source.getAttribute("srcset") ?? "").filter(url => usableUrl(url, image.baseURI));
+    if (urls.length > 0) matching.push({ source, urls });
   }
-  return null;
+  return matching;
 }
 
 // A picture's <source> elements the browser considers for its <img>: those
@@ -586,7 +596,7 @@ function mediaMatches(media: string | null): boolean {
 // settled for one selection says nothing about the next.
 type PickSelection = { source: Element | null; inputs: string };
 function pickSelection(image: HTMLImageElement): PickSelection {
-  const source = matchedSource(image)?.source ?? null;
+  const source = matchedSource(image);
   const read = (element: Element | null, names: string[]) => names.map(name => element?.getAttribute(name) ?? null);
   return {
     source,
@@ -627,9 +637,8 @@ function namedPick(image: HTMLImageElement): string {
 function selectionCandidates(image: HTMLImageElement): { urls: Set<string>; fallback: boolean } {
   const urls: string[] = [];
   let reachesFallback = true;
-  for (const source of sourcesBefore(image)) {
-    if (!source.hasAttribute("srcset") || !mediaMatches(source.getAttribute("media"))) continue;
-    urls.push(...srcsetCandidateUrls(source.getAttribute("srcset") ?? ""));
+  for (const { source, urls: offered } of matchingSources(image)) {
+    urls.push(...offered);
     if (!source.hasAttribute("type")) {
       reachesFallback = false;
       break;

@@ -657,8 +657,16 @@ covers nothing, and is looked through, down the browser's stack of hits,
 that holds the point, else by the share of samples clear. Listed chrome
 counts only where it paints above the place (`paintsAbove`: at the middle
 of where they meet, the stack of hits meets the chrome before the media's
-frame or the page's content), so chrome behind the content covers nothing.
-One predicate (`isChrome`, sticky or fixed) decides what is chrome. Overlapping covers count once. Only a real
+frame or the page's content, at the middle or near any corner of where they
+meet), so chrome behind the content covers nothing, and something over one
+point of a larger cover does not hide the rest of it. A cover is measured
+where it paints (`paintedBoxes`: its own box and those of its absolutely or
+fixed placed descendants, found with the page's chrome in one pass and
+cached with it), so a zero-height sticky slot's absolutely placed bar (the
+Find bar) covers. One predicate (`isChromePosition`, sticky or fixed)
+decides what is chrome. Whole means whole within floating-point noise
+(`WHOLE_EPSILON`, 1e-6): no clipped fraction of a pixel, controls at
+exactly full size. Overlapping covers count once. Only a real
 difference in pixels ranks (1e-6 is a tie); a tie goes to the larger share
 of the toolbar shown, then to the controls less squeezed
 (`controlWidthFraction`).
@@ -910,7 +918,10 @@ source); once the picture selects again, the new pick is waited for. A
 (`namedPick`: one of the URLs it may pick from, `selectionCandidates`, or
 the loader's placeholder where it may be the fallback), since after a
 resize the browser can still report the previous pick while the new one
-loads. It is
+loads. One enumeration (`matchingSources`) gives the sources the browser
+may select from, each with its usable candidates, passing over a `srcset`
+that offers none; `matchedSource` stops at the first, `selectionCandidates`
+at the first with no `type`. It is
 written whether or not the body is presented: it is that image's own fact,
 and an error does not fire again when the body is presented again. The
 viewer's carry compares the content's known shape only (`ShownContent.shape`:

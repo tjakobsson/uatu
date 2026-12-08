@@ -1103,7 +1103,11 @@ no inline zoom at any size, because a thumbnail is only a preview of the
 image. The viewer shows the attachment's name, or a visual's alt text, as a
 caption across the top, exactly as given. It opens at fit, clear of the caption and the
 toolbar, unless together they would take more than half its height (a phone
-held landscape), where the image is fitted larger beneath them. It supports drag, wheel and pinch zoom, double-click or double-tap
+held landscape), where the image is fitted larger beneath them. It pans by
+drag and zooms with the wheel, a trackpad pinch (which the browser sends as
+Ctrl+wheel) and a touch pinch. Over a caption or toolbar too long for its
+space, a plain wheel scrolls that instead, while a trackpad pinch there still
+zooms the image. It also supports double-click or double-tap
 on the image or the empty area around it to fit, its toolbar, which shows the zoom level relative to fit, the
 `+`, `-`, `0` and `f` keys (with Ctrl, Cmd or Alt they stay the
 browser's), and the arrow keys to pan (Shift for a larger

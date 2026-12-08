@@ -901,6 +901,21 @@ E2E fixtures go through `/__e2e/reset` extras, as in
   real-CLI, server and hub fixtures; one `isChrome` predicate. Typed identity
   stays skipped (round 22).
 
+## 47. Fortieth review fixes
+
+- [x] 47.1 One `matchingSources` enumeration, passing over a `<source>` whose
+  `srcset` offers no usable candidate, for `matchedSource` (now the element
+  alone) and `selectionCandidates`, each keeping its own stopping rule.
+- [x] 47.2 Covers are measured where they paint (`paintedBoxes`: absolutely
+  or fixed placed descendants included, cached with the page's chrome).
+- [x] 47.3 Paint order is judged over the whole meeting area (middle and
+  corners), not at one point.
+- [x] 47.4 A whole fit is exact within 1e-6: no clipped fraction, controls at
+  exactly full size (a 0.2px squeeze now loses; a 0.4px clip already lost
+  on its share, pinned by a test).
+- [x] 47.5 `docs/CHAT.md`: the viewer's wheel, trackpad pinch and the
+  overflowing caption or toolbar exception.
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with

@@ -171,11 +171,11 @@ Zoomable media narrower than 200 CSS pixels SHALL show its inline toolbar outsid
 #### Scenario: In a short pane, the toolbar goes where it fits whole
 - **WHEN** narrow media runs past both edges of a short visible area, and one side has room for its toolbar's rows in width but not in height while the other fits them in both
 - **THEN** the toolbar sits beside the media on the side where it fits whole, its controls at their full size
-- **AND** a side that takes the toolbar only by squeezing its controls narrower does not count as fitting it
+- **AND** a side that takes the toolbar only by squeezing its controls narrower, however slightly, does not count as fitting it; nor does a place that clips any of the toolbar, by even a fraction of a pixel
 
 #### Scenario: Where no place fits the toolbar whole, it goes where most of it shows
 - **WHEN** narrow media's toolbar fits whole in none of its places (above, below, beside on either side, over the top of the part in view), such as under a sticky header in a view shorter than the toolbar
-- **THEN** it goes to the place showing the most of it in square pixels: its box within the visible area, less the union of all page chrome over it that is drawn (a sticky or fixed element, wherever it lies, even between the points the page is sampled at; one hidden or fully transparent covers nothing, whether listed as the page's chrome or met by a sampled hit test, and is looked through: what lies beneath it decides, also for media in a pane that scrolls on its own; chrome painted behind the page's content, such as a lower z-index, covers nothing either)
+- **THEN** it goes to the place showing the most of it in square pixels: its box within the visible area, less the union of all page chrome over it that is drawn (a sticky or fixed element, wherever it lies, even between the points the page is sampled at; one hidden or fully transparent covers nothing, whether listed as the page's chrome or met by a sampled hit test, and is looked through: what lies beneath it decides, also for media in a pane that scrolls on its own; chrome painted behind the page's content, such as a lower z-index, covers nothing either; chrome covers where it paints, its absolutely or fixed placed parts included, such as a bar a zero-height sticky slot holds, and whether it paints above is judged over all of where it meets the place, not at one point)
 - **AND** any real difference in square pixels ranks, however small; only an exact tie goes to the place showing the larger share of the toolbar, then to the one whose rows squeeze its controls less
 
 #### Scenario: Beside tall media, a toolbar wraps to fit one side
@@ -670,6 +670,7 @@ For raster media, the viewer SHALL offer a "1:1 actual pixels" action that shows
 - **AND** where the source it picked fails to load, the viewer opens on that source, failed as it is, if the browser names it, and does not open if the browser names none, also where that failure came before the activation: nothing then waits for a pick, so none named later (a resize) opens it
 - **AND** a pick seen to load or fail counts only for the selection it was made for: once the picture selects again (another `<source>` matching, or any selection input changed: that `<source>`'s `srcset`, `sizes`, `type` or `media`, or the `<img>`'s own `srcset`, `sizes` or source), an activation waits for the new pick
 - **AND** a pick that fails while its body is not presented counts the same once that body is presented again
+- **AND** a `<source>` whose `srcset` offers no usable candidate (empty, or every candidate malformed) is passed over, as the browser passes over it
 - **AND** a pick the browser names counts only when it belongs to the current selection, one of the URLs that selection may pick from: after a resize to a slow source, the previous pick the browser still reports names nothing, and an activation waits for the new one
 - **AND** a pick counts as made only when the browser names it or the page has seen it load or fail, never because the image reports itself complete (Firefox does so for an `<img>` with no source of its own while its `<picture>` is still picking)
 - **AND** if anything happens to the viewer before then (another image opens it, or it is opened and closed), or the picture is no longer presented, that activation does nothing: only the latest one ever acts

@@ -1082,6 +1082,28 @@ describe("inline controls for narrow media", () => {
     expect(frame.classList.contains("has-toolbar-below")).toBe(true);
   });
 
+  test("a place that clips the toolbar by a fraction of a pixel is no whole fit: a later place that fits it whole wins", () => {
+    const { window, document } = dom('<div id="note"><p><img id="i" alt="Narrow" src="a.png"></p></div>');
+    window.innerWidth = 400;
+    window.innerHeight = 600;
+    (document as any).elementFromPoint = (x: number, y: number) => (x >= 0 && y >= 0 && x <= 400 && y <= 600 ? document.body : null);
+    const note = document.getElementById("note")!;
+    window.getComputedStyle = (element: Element) => ({
+      getPropertyValue: (name: string) => (element === note && name.startsWith("overflow") ? "hidden" : ""),
+    });
+    Object.defineProperties(note, { clientLeft: { value: 0 }, clientTop: { value: 0 }, clientWidth: { value: 400 }, clientHeight: { value: 300 } });
+    placeAt(note, 0, 200, 400, 300);
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    // Above, the 48px toolbar would start 0.4px above the admonition's edge.
+    placeAt(frame, 40, 247.6, 100, 100);
+    placeAt(image, 40, 247.6, 100, 100);
+    placeAt(frame.querySelector(".media-zoom-toolbar")!, 40, 199.6, 190, 48);
+    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    frame.dispatchEvent(event(window, "focusin"));
+    expect(frame.classList.contains("has-toolbar-below")).toBe(true);
+  });
+
   // A narrow layout for the placement tests below: everything in the window
   // is the page's own content.
   function narrow(body: string, width = 400) {
@@ -1431,6 +1453,68 @@ describe("inline controls for narrow media", () => {
     expect(frame.classList.contains("has-toolbar-below")).toBe(true);
   });
 
+  test("chrome covers where it paints: a zero-height sticky host's absolutely placed bar covers the place it lies over", () => {
+    // A sticky slot with no height of its own at y 120, holding an absolutely
+    // placed 10×10 bar at 170–180 × 120–130: inside the place above the media
+    // (150–340 × 102–150), between every sample point there.
+    const { window, document } = dom('<div id="slot"><div id="bar"></div></div><p><img id="i" alt="Narrow" src="a.png"></p>');
+    window.innerWidth = 400;
+    window.innerHeight = 600;
+    const slot = document.getElementById("slot")!;
+    const bar = document.getElementById("bar")!;
+    placeAt(slot, 0, 120, 400, 0);
+    placeAt(bar, 170, 120, 10, 10);
+    (document as any).elementFromPoint = (x: number, y: number) =>
+      x < 0 || y < 0 || x > 400 || y > 600 ? null : x >= 170 && x <= 180 && y >= 120 && y <= 130 ? bar : document.body;
+    const position = (element: Element) => (element === slot ? "sticky" : element === bar ? "absolute" : "static");
+    window.getComputedStyle = (element: Element) => ({
+      position: position(element),
+      getPropertyValue: (name: string) => (name === "position" ? position(element) : ""),
+    });
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    placeAt(frame, 150, 150, 100, 100);
+    placeAt(image, 150, 150, 100, 100);
+    wrappingToolbar(frame, 150, 102);
+    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    frame.dispatchEvent(event(window, "focusin"));
+    expect(frame.classList.contains("has-toolbar-below")).toBe(true);
+  });
+
+  test("chrome still covers where something else lies over its middle: paint order is judged over the chrome, not at one point", () => {
+    // A fixed panel over the whole place above the media (150–340 × 102–150),
+    // and a smaller element painted above it at its middle only (a badge with
+    // a higher z-index: not chrome itself, so it rules nothing out alone).
+    // The panel still paints above the place around it.
+    const { window, document } = dom('<aside id="panel"></aside><span id="badge"></span><p id="p"><img id="i" alt="Narrow" src="a.png"></p>');
+    window.innerWidth = 400;
+    window.innerHeight = 600;
+    const panel = document.getElementById("panel")!;
+    const badge = document.getElementById("badge")!;
+    const paragraph = document.getElementById("p")!;
+    placeAt(panel, 100, 90, 300, 70);
+    placeAt(badge, 230, 110, 40, 30);
+    const inPanel = (x: number, y: number) => x >= 100 && x <= 400 && y >= 90 && y <= 160;
+    const inBadge = (x: number, y: number) => x >= 230 && x <= 270 && y >= 110 && y <= 140;
+    const outside = (x: number, y: number) => x < 0 || y < 0 || x > 400 || y > 600;
+    // Samples miss both (the hit test reports the content), so only the
+    // listed chrome and its paint order decide.
+    (document as any).elementFromPoint = (x: number, y: number) => (outside(x, y) ? null : paragraph);
+    (document as any).elementsFromPoint = (x: number, y: number) =>
+      outside(x, y) ? [] : [...(inBadge(x, y) ? [badge] : []), ...(inPanel(x, y) ? [panel] : []), paragraph, document.body, document.documentElement];
+    const style = (element: Element): Record<string, string> =>
+      element === panel ? { position: "fixed", visibility: "visible", opacity: "1" } : { position: "static", visibility: "visible", opacity: "1" };
+    window.getComputedStyle = (element: Element) => ({ ...style(element), getPropertyValue: (name: string) => style(element)[name] ?? "" });
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    placeAt(frame, 150, 150, 100, 100);
+    placeAt(image, 150, 150, 100, 100);
+    wrappingToolbar(frame, 150, 102);
+    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    frame.dispatchEvent(event(window, "focusin"));
+    expect(frame.classList.contains("has-toolbar-below")).toBe(true);
+  });
+
   test("a sticky header over a single pixel of the place above is enough to send the toolbar below", () => {
     const { window, document } = dom('<header id="bar"></header><p><img id="i" alt="Narrow" src="a.png"></p>');
     window.innerWidth = 400;
@@ -1580,6 +1664,50 @@ describe("inline controls for narrow media", () => {
     expect(frame.classList.contains("has-toolbar-beside")).toBe(true);
     // Not the 30px sliver on the right, where the controls would be 16px
     // wide (the right is tried first): the left side, at full size.
+    expect(frame.classList.contains("has-toolbar-wrapped")).toBe(false);
+    expect(frame.style.getPropertyValue("--media-zoom-toolbar-left")).toBe("-190px");
+  });
+
+  test("beside tall media, a side that squeezes the controls by even a fraction of a pixel is no whole fit: full size means exactly full size", () => {
+    const { window, document } = dom('<p><img id="i" alt="Tall" src="a.png"></p>');
+    window.innerWidth = 400;
+    window.innerHeight = 600;
+    (document as any).elementFromPoint = (x: number, y: number) => (x >= 0 && y >= 0 && x <= 400 && y <= 600 ? document.body : null);
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    // 120px wide at x 222.2–342.2: 57.8px of room on the right, which
+    // leaves each control 43.8px of its 44, and 222.2 on the left, which
+    // takes the 190px toolbar in one row.
+    placeAt(frame, 222.2, -500, 120, 2000);
+    placeAt(image, 222.2, -500, 120, 2000);
+    // Four 44px controls and 14px of padding, in rows as wide as given; a row
+    // narrower than one control squeezes it, as a flex item with no minimum.
+    const toolbar = frame.querySelector<HTMLElement>(".media-zoom-toolbar")!;
+    const given = () => Number.parseFloat(frame.style.getPropertyValue("--media-zoom-toolbar-width")) || Infinity;
+    Object.defineProperty(toolbar, "getBoundingClientRect", {
+      configurable: true,
+      value: () => {
+        const perRow = Math.max(1, Math.min(4, Math.floor((given() - 14) / 44)));
+        const width = Math.min(given(), perRow * 44 + 14);
+        const height = Math.ceil(4 / perRow) * 48;
+        return { left: 0, top: 0, x: 0, y: 0, right: width, bottom: height, width, height };
+      },
+    });
+    for (const button of Array.from(toolbar.querySelectorAll("button"))) {
+      Object.defineProperty(button, "getClientRects", { configurable: true, value: () => [{}] });
+      Object.defineProperty(button, "getBoundingClientRect", {
+        configurable: true,
+        value: () => {
+          const width = Math.min(44, given() - 14);
+          return { left: 0, top: 0, x: 0, y: 0, right: width, bottom: 44, width, height: 44 };
+        },
+      });
+    }
+    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    frame.dispatchEvent(event(window, "focusin"));
+    expect(frame.classList.contains("has-toolbar-beside")).toBe(true);
+    // Not the right (tried first), with its controls 0.2px narrow: the left
+    // side, at full size.
     expect(frame.classList.contains("has-toolbar-wrapped")).toBe(false);
     expect(frame.style.getPropertyValue("--media-zoom-toolbar-left")).toBe("-190px");
   });

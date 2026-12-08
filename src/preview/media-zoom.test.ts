@@ -995,6 +995,17 @@ describe("an open viewer across a re-render", () => {
     expect(document.querySelector(".media-viewer-stage img")!.getAttribute("src")).toBe(`${BASE}tall.png`);
   });
 
+  for (const srcset of ["", "./wide.png nonsense"]) {
+    test(`a <source> whose srcset offers no candidate ("${srcset}") is passed over, as the browser does: the fallback it picks opens`, () => {
+      mount(newSession(), `<p><picture><source srcset="${srcset}"><img src="./a.png" alt="skipped" width="400" height="300"></picture></p>`);
+      layOutAll();
+      load("skipped", `${BASE}a.png`);
+      pressEnter("skipped");
+      expect(viewerOpen()).toBe(true);
+      expect(document.querySelector(".media-viewer-stage img")!.getAttribute("src")).toBe(`${BASE}a.png`);
+    });
+  }
+
   test("a responsive image whose pick fails opens on the candidate that failed, and nothing when the browser names none", () => {
     recordingImages(created => {
       mount(newSession(), [

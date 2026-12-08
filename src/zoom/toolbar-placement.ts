@@ -68,12 +68,14 @@ function probe(frame: HTMLElement, x: number, y: number): { clear: boolean; cove
 // or style changed), which a MutationObserver notes; without one, found
 // each time. Changes inside the media's own frames (`ownSelector`: the
 // placement's own classes and styles, as it places a toolbar) are not the
-// page's, or every placement would find it all again.
-const chromeOf = new WeakMap<Document, { elements: Element[] | null; watched: boolean }>();
+// page's, or every placement would find it all again. Each piece of chrome is
+// kept with the elements that paint it (chromeParts), found in the same pass.
+type ChromeEntry = { elements: Element[] | null; parts: Map<Element, Element[]>; watched: boolean };
+const chromeOf = new WeakMap<Document, ChromeEntry>();
 function pageChrome(document: Document, ownSelector: string): Element[] {
   let entry = chromeOf.get(document);
   if (!entry) {
-    entry = { elements: null, watched: false };
+    entry = { elements: null, parts: new Map(), watched: false };
     chromeOf.set(document, entry);
     const Observer = document.defaultView?.MutationObserver;
     if (Observer) {
@@ -85,19 +87,50 @@ function pageChrome(document: Document, ownSelector: string): Element[] {
     }
   }
   if (entry.elements && entry.watched) return entry.elements;
-  const view = document.defaultView;
-  entry.elements = view
-    ? Array.from(document.body?.querySelectorAll("*") ?? []).filter(element => isChrome(element))
-    : [];
+  const all = document.defaultView ? Array.from(document.body?.querySelectorAll("*") ?? []) : [];
+  const positions = new Map(all.map(element => [element, positionOf(element)]));
+  entry.elements = all.filter(element => isChromePosition(positions.get(element)));
+  entry.parts = new Map(entry.elements.map(element => [element, paintingParts(element, descendant => positions.get(descendant))]));
   return entry.elements;
 }
 
-// Whether an element is page chrome: sticky or fixed, so it stays where it is
-// as the page scrolls beneath it. The one test for both the listed chrome
-// and the chrome a hit lies in.
-function isChrome(element: Element): boolean {
-  const position = element.ownerDocument.defaultView?.getComputedStyle?.(element)?.position;
+function positionOf(element: Element): string | undefined {
+  return element.ownerDocument.defaultView?.getComputedStyle?.(element)?.position;
+}
+
+// Whether a `position` makes an element page chrome: sticky or fixed, so it
+// stays where it is as the page scrolls beneath it. The one test for both
+// the listed chrome and the chrome a hit lies in.
+function isChromePosition(position: string | undefined): boolean {
   return position === "sticky" || position === "fixed";
+}
+
+function isChrome(element: Element): boolean {
+  return isChromePosition(positionOf(element));
+}
+
+// The elements that paint a piece of chrome: itself and its absolutely or
+// fixed placed descendants, which paint outside its box (a zero-height
+// sticky slot holding an absolutely placed bar).
+function paintingParts(chrome: Element, position: (element: Element) => string | undefined): Element[] {
+  const placed = Array.from(chrome.querySelectorAll("*")).filter(descendant => {
+    const value = position(descendant);
+    return value === "absolute" || value === "fixed";
+  });
+  return [chrome, ...placed];
+}
+
+// Where a piece of chrome paints: the boxes of its painting parts that are
+// drawn and not empty, from the page's chrome list where it is there.
+function paintedBoxes(chrome: Element): Box[] {
+  const parts = chromeOf.get(chrome.ownerDocument)?.parts.get(chrome) ?? paintingParts(chrome, positionOf);
+  const boxes: Box[] = [];
+  for (const part of parts) {
+    if (part !== chrome && !isDrawn(part)) continue;
+    const rect = part.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) boxes.push({ left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom });
+  }
+  return boxes;
 }
 
 // Whether page chrome is drawn at all: rendered, and neither hidden nor
@@ -121,16 +154,34 @@ function chromeHolding(frame: HTMLElement, hit: Element): Element | null {
   return null;
 }
 
-// Whether `chrome` paints above a place it meets (`over`: where its rect and
-// the place's box meet, within the visible area): at the middle of that,
-// the browser's stack of hits (`elementsFromPoint`) meets the chrome before
-// the media's own frame (and its toolbar) or anything else of the page;
-// chrome that is not drawn is looked through. Chrome painted behind the
-// page's content (a lower z-index) covers nothing. Without a stack to read,
-// or with none at that point, it is taken to paint above.
+// Whether `chrome` paints above a place it meets (`over`: where one of its
+// painted boxes and the place's box meet, within the visible area): judged
+// over that whole area, at its middle and near each corner, so something
+// else over one point (smaller chrome, content painted higher) does not
+// hide the rest. At a point, the browser's stack of hits
+// (`elementsFromPoint`) meets the chrome before the media's own frame (and
+// its toolbar) or anything else of the page; chrome that is not drawn is
+// looked through. Above at any point is above: chrome painted behind the
+// page's content everywhere (a lower z-index) covers nothing. Without a
+// stack to read, it is taken to paint above.
 function paintsAbove(host: HTMLElement, chrome: Element, over: Box): boolean {
-  const stack = host.ownerDocument.elementsFromPoint?.((over.left + over.right) / 2, (over.top + over.bottom) / 2) ?? [];
-  if (stack.length === 0) return true;
+  const document = host.ownerDocument;
+  if (!document.elementsFromPoint) return true;
+  const inset = (low: number, high: number) => [low + Math.min(EDGE_PROBE, (high - low) / 2), high - Math.min(EDGE_PROBE, (high - low) / 2)] as const;
+  const [left, right] = inset(over.left, over.right);
+  const [top, bottom] = inset(over.top, over.bottom);
+  const points = [[(left + right) / 2, (top + bottom) / 2], [left, top], [right, top], [left, bottom], [right, bottom]] as const;
+  let read = false;
+  for (const [x, y] of points) {
+    const stack = document.elementsFromPoint(x, y);
+    if (stack.length === 0) continue;
+    read = true;
+    if (paintsAboveAt(host, chrome, stack)) return true;
+  }
+  return !read;
+}
+
+function paintsAboveAt(host: HTMLElement, chrome: Element, stack: Element[]): boolean {
   for (const hit of stack) {
     if (chrome.contains(hit)) return true;
     if (host.contains(hit)) return false;
@@ -138,7 +189,7 @@ function paintsAbove(host: HTMLElement, chrome: Element, over: Box): boolean {
     if (holding && !isDrawn(holding)) continue;
     return false;
   }
-  return true;
+  return false;
 }
 
 // The top of the part of `frame` (laid out at `rect`) the page shows, in
@@ -156,7 +207,10 @@ function visibleTop(frame: HTMLElement, rect: DOMRect, visible: Box): number {
   const x = rect.left + rect.width / 2;
   const clear = (y: number) => probe(frame, x, y + EDGE_PROBE).clear;
   if (end - start <= 2 * EDGE_PROBE || clear(start)) return start;
-  const edge = probe(frame, x, start + EDGE_PROBE).cover?.getBoundingClientRect().bottom;
+  // The bottom of where the cover paints in this column.
+  const cover = probe(frame, x, start + EDGE_PROBE).cover;
+  const bottoms = cover ? paintedBoxes(cover).filter(box => box.left <= x && box.right >= x).map(box => box.bottom) : [];
+  const edge = bottoms.length > 0 ? Math.max(...bottoms) : undefined;
   if (edge !== undefined && edge > start && edge < end && clear(edge)) return edge;
   // Bisected on the points themselves, so the row returned starts at or
   // below the cover's edge: `covered` is a covered point, `uncovered` a clear one.
@@ -173,6 +227,10 @@ function visibleTop(frame: HTMLElement, rect: DOMRect, visible: Box): number {
 }
 
 const VISIBLE_TOP_PRECISION = 0.25;
+
+// Floating-point noise, and nothing more, in deciding that a place shows the
+// toolbar whole and at full size.
+const WHOLE_EPSILON = 1e-6;
 
 // The box the page can show `element`'s outside content in (a toolbar placed
 // beside the media), in client coordinates: the visual viewport (a phone's
@@ -287,20 +345,26 @@ export function placeCompactToolbar(host: HTMLElement, toolbar: HTMLElement | nu
   // elements, other than those around or inside the media.
   const chrome = pageChrome(host.ownerDocument, ownSelector).filter(element => !element.contains(host) && !host.contains(element) && isDrawn(element));
   // How much of the toolbar shows at a place (see PlacementScore): its
-  // visible square pixels, less every piece of the page's chrome over the
-  // box (by its own rect, as for the first uncovered row), wherever it lies,
-  // samples or not; the samples also count a cover with no box of its own.
+  // visible square pixels, less every piece of the page's chrome painted
+  // above the box (by where it paints, as for the first uncovered row),
+  // wherever it lies, samples or not; the samples also count a cover with no
+  // box of its own.
   const shown = (candidate: ToolbarCandidate): PlacementScore => {
     const { x, y, layout } = candidate;
     const box = { left: x, top: y, right: x + layout.width, bottom: y + layout.height };
     const columns = Math.max(2, Math.ceil(layout.width / 44) + 1);
     const rows = Math.max(2, Math.ceil(layout.height / 44) + 1);
     let showing = 0;
-    const covers = new Map<Element, Box>();
+    // Each cover by where it paints (paintedBoxes), and only where it paints
+    // above the place.
+    const covers = new Map<Element, Box[]>();
+    const shownPart = intersection(box, visible) ?? box;
     for (const element of chrome) {
-      const rect = element.getBoundingClientRect();
-      const over = intersection(intersection(box, visible) ?? box, rect);
-      if (over && paintsAbove(host, element, over)) covers.set(element, rect);
+      const above = paintedBoxes(element).filter(painted => {
+        const over = intersection(shownPart, painted);
+        return over !== null && paintsAbove(host, element, over);
+      });
+      if (above.length > 0) covers.set(element, above);
     }
     let unboxedCover = false;
     for (let column = 0; column < columns; column += 1) {
@@ -312,25 +376,32 @@ export function placeCompactToolbar(host: HTMLElement, toolbar: HTMLElement | nu
         const { clear, cover } = probe(host, px, py);
         if (clear) showing += 1;
         else {
-          // A cover is measured by its own rect only where that rect holds
+          // A cover is measured by where it paints only where that holds
           // the point it covers; otherwise the samples speak for it.
-          const rect = cover?.getBoundingClientRect();
-          if (cover && rect && px >= rect.left && px <= rect.right && py >= rect.top && py <= rect.bottom) covers.set(cover, rect);
+          const painted = cover ? paintedBoxes(cover) : [];
+          if (cover && painted.some(part => px >= part.left && px <= part.right && py >= part.top && py <= part.bottom)) covers.set(cover, painted);
           else unboxedCover = true;
         }
       }
     }
     const total = layout.width * layout.height;
-    let pixels = visiblePixels(box, visible, Array.from(covers.values()));
+    let pixels = visiblePixels(box, visible, Array.from(covers.values()).flat());
     if (unboxedCover) pixels = Math.min(pixels, (showing / (columns * rows)) * total);
-    const whole =
-      x >= visible.left - 0.5 && x + layout.width <= visible.right + 0.5 && y >= visible.top - 0.5 && y + layout.height <= visible.bottom + 0.5;
+    // Whole means whole: within floating-point noise (WHOLE_EPSILON), never a
+    // fraction of a pixel clipped or of a control squeezed.
+    const whole = x >= visible.left - WHOLE_EPSILON && x + layout.width <= visible.right + WHOLE_EPSILON
+      && y >= visible.top - WHOLE_EPSILON && y + layout.height <= visible.bottom + WHOLE_EPSILON;
     // A place fits the toolbar only with its controls at their real size
     // (as in one row): where its rows would squeeze them,
     // `controlWidthFraction` says how much of their width is left.
     const controlWidthFraction = oneRow.narrowest > 0 ? Math.min(1, layout.narrowest / oneRow.narrowest) : 1;
     const share = total > 0 ? pixels / total : 0;
-    return { pixels, share, controlWidthFraction, whole: whole && showing === columns * rows && share > 0.999 && controlWidthFraction > 0.99 };
+    return {
+      pixels,
+      share,
+      controlWidthFraction,
+      whole: whole && showing === columns * rows && share >= 1 - WHOLE_EPSILON && controlWidthFraction >= 1 - WHOLE_EPSILON,
+    };
   };
   let chosen = candidates[candidates.length - 1]!;
   let best: PlacementScore | null = null;
