@@ -6,7 +6,7 @@
 // Two workspaces, each its own Git repository (atlas and beacon), with
 // stopped linked worktrees made through the Hub's worktree API.
 
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { Locator, Page, Route } from "@playwright/test";
@@ -263,6 +263,30 @@ test.describe("desktop", () => {
       expect(await (await focusedElement(page)).inside("#hub-menu"), `focus after ${index + 1} Tab presses`).toBe(true);
     }
   });
+  test("Escape closes the switcher and nothing behind it: an open Outline stays open", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    const atlas = hub.workspaces.find(workspace => workspace.id === "atlas")!;
+    const file = path.join(atlas.path, "OUTLINED.md");
+    await writeFile(file, "# Outlined\n\n## First\n\nText.\n\n## Second\n\nMore text.\n");
+    try {
+      await page.goto(`${hub.origin}/s/atlas/OUTLINED.md`);
+      await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
+      const outline = page.locator("#outline-toggle");
+      await outline.click();
+      await expect(outline).toHaveAttribute("aria-pressed", "true");
+      await openHubMenu(page);
+      await page.keyboard.press("Escape");
+      await expect(menu(page)).toBeHidden();
+      await expect(page.locator("#hub-toggle")).toBeFocused();
+      await expect(outline).toHaveAttribute("aria-pressed", "true");
+      // With the switcher closed, Escape is the Outline's again.
+      await page.keyboard.press("Escape");
+      await expect(outline).toHaveAttribute("aria-pressed", "false");
+    } finally {
+      await rm(file, { force: true });
+    }
+  });
+
   test("+ New works from the keyboard: Tab, Enter, the arrows and Enter open the worktree dialog; Escape closes the menu, then the switcher", async ({ hub, hubContext }) => {
     const page = await hubContext.newPage();
     await openAtlas(hub, page);

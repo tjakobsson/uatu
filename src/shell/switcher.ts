@@ -275,7 +275,10 @@ function onDocumentKeydown(event: KeyboardEvent): void {
     // So does the worktree menu opened from + New.
     const active = document.activeElement;
     if (active && (active.closest?.("dialog[open]") || hub?.ownsPopup(active))) return;
+    // Escape is the switcher's alone: a surface behind it (the document
+    // Outline) must not close too.
     event.preventDefault();
+    event.stopPropagation();
     closeSwitcher();
     return;
   }

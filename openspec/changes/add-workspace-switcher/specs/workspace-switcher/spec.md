@@ -39,7 +39,7 @@ Activating the switcher SHALL open one labelled modal dialog titled `Switch`: a 
 
 #### Scenario: Keyboard and screen readers
 - **WHEN** focus is in the search field
-- **THEN** it is a combobox over the Checkouts listbox: ArrowDown and ArrowUp move the active row and wrap at both ends, Enter activates it, and Escape closes the dialog with focus returned to the control that opened it
+- **THEN** it is a combobox over the Checkouts listbox: ArrowDown and ArrowUp move the active row and wrap at both ends, Enter activates it, and Escape closes the dialog, and nothing behind it such as the document Outline, with focus returned to the control that opened it
 - **AND** Tab and Shift+Tab stay inside the dialog while it is open
 - **AND** each repository group is a labelled group, each row is named by both its lines and its state in words plus what Enter does, and no state relies on colour alone
 - **AND** every control in the dialog has a tap box at least 44px tall on touch
