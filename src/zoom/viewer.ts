@@ -580,16 +580,15 @@ function createViewer(): ViewerInternals {
       if (!dialog.open) return;
       syncOverflow(internals);
       endGesture(internals);
-      if (!internals.content.base) return;
-      if (internals.fitted) fitToViewport(internals);
-      else apply(internals, internals.transform, "now");
+      fitChanged(internals, "now");
     }).observe(viewport);
-    // Fit keeps clear of the toolbar and the caption (fitBandsOf), so fitted
-    // media fits again when either changes size: a toolbar wrapping into
-    // another row, a font arriving late. A zoom the reader chose stays.
+    // Fit keeps clear of the toolbar and the caption (fitBandsOf), so it
+    // changes when either changes size: a toolbar wrapping into another row,
+    // a font arriving late. A gesture under way goes on (its own steps read
+    // the new fit).
     const bands = new Observer(() => {
       syncOverflow(internals);
-      if (dialog.open && internals.content.base && internals.fitted) fitToViewport(internals);
+      if (dialog.open) fitChanged(internals, "settle");
     });
     bands.observe(toolbar);
     bands.observe(caption);
@@ -597,6 +596,15 @@ function createViewer(): ViewerInternals {
 
   document.body.appendChild(dialog);
   return internals;
+}
+
+// The fit changed (the viewport, or the chrome fit keeps clear of): fitted
+// media fits again; a zoom the reader chose keeps its scale, is brought back
+// within the pan bound, and shows its level against the new fit.
+function fitChanged(internals: ViewerInternals, mode: CommitMode): void {
+  if (!internals.content.base) return;
+  if (internals.fitted) fitToViewport(internals);
+  else apply(internals, internals.transform, mode);
 }
 
 // The dialog's CSS fills the layout viewport (100dvw × 100dvh). After a page

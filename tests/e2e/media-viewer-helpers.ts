@@ -60,7 +60,8 @@ export async function backdropPoint(page: Page): Promise<{ x: number; y: number 
 // tall (the helper sets both, and the root font size `rootFont`), on a
 // `pointer` of either kind:
 // - every control is whole, at least its floor square (44px on a coarse
-//   pointer, else 2rem but never above 44px), inside the view and
+//   pointer, else 2rem but never above 44px, a fractional floor included),
+//   inside the view and
 //   above the inset when scrolled into the toolbar's view;
 // - the toolbar lies inside the view and above the inset;
 // - a caption shows at least one whole line, inside the view;
@@ -79,8 +80,10 @@ export async function expectShortViewerInvariants(
   const report = await page.evaluate(({ inset, height, pointer }) => {
     const problems: string[] = [];
     const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
-    // A control's floor: 44px on a coarse pointer, else 2rem, never above 44px.
+    // A control's floor: 44px on a coarse pointer, else 2rem, never above
+    // 44px; a row of whole-pixel controls at least that needs it rounded up.
     const floor = pointer === "coarse" ? 44 : Math.min(2 * rem, 44);
+    const row = Math.ceil(floor - 1e-6);
     const toolbar = document.querySelector<HTMLElement>(".media-viewer-toolbar")!;
     const caption = document.querySelector<HTMLElement>(".media-viewer-caption")!;
     const bar = toolbar.getBoundingClientRect();
@@ -89,7 +92,7 @@ export async function expectShortViewerInvariants(
       toolbar.scrollTop = button.offsetTop;
       const box = button.getBoundingClientRect();
       const name = button.getAttribute("aria-label");
-      if (box.width < floor - 0.5 || box.height < floor - 0.5) problems.push(`${name} ${box.width}×${box.height}, under ${floor}`);
+      if (box.width < floor - 0.01 || box.height < floor - 0.01) problems.push(`${name} ${box.width}×${box.height}, under ${floor}`);
       if (box.top < -0.5 || box.bottom > height - inset + 0.5) problems.push(`${name} ${box.top}–${box.bottom} outside 0–${height - inset}`);
       const inBar = box.top >= bar.top + toolbar.clientTop - 0.5 && box.bottom <= bar.top + toolbar.clientTop + toolbar.clientHeight + 0.5;
       if (!inBar) problems.push(`${name} not whole in the toolbar`);
@@ -106,7 +109,7 @@ export async function expectShortViewerInvariants(
       if (box.top < -0.5 || box.bottom > height + 0.5) problems.push(`caption ${box.top}–${box.bottom} outside the view`);
       // The caption's band: its top margin, one line, and the gap below it.
       const band = 0.75 * rem + line + 0.25 * rem;
-      if (height - inset - band >= floor && box.bottom > bar.top + 0.5) problems.push(`caption ${box.top}–${box.bottom} overlaps the toolbar from ${bar.top}`);
+      if (height - inset - band >= row && box.bottom > bar.top + 0.5) problems.push(`caption ${box.top}–${box.bottom} overlaps the toolbar from ${bar.top}`);
     }
     return problems;
   }, { inset, height, pointer });

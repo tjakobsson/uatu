@@ -1075,7 +1075,7 @@ never moves. A visual shown smaller than 96 CSS pixels in width or height has
 no inline zoom; selecting it opens the fullscreen viewer. With a mouse, hovering the image or focusing it shows **Zoom
 in**, **Zoom out**, **Fit** and **Open fullscreen viewer** controls, and
 dragging a zoomed image pans it, as do the arrow keys while it has focus;
-panning a zoomed image this way, by key or by finger, does not stop the
+panning the image itself, by key or by finger, does not stop the
 conversation following a live reply.
 On an image narrower than 200 CSS pixels the controls sit just outside it,
 inside the visible area, so they do not hide it; only where no place beside
@@ -1083,7 +1083,9 @@ it is in view either (an image taller than the view, in a column with no
 room on either side) do they sit over the top of its visible part. The wheel always scrolls the conversation;
 it never zooms an inline image. On touch, pinch the image to zoom it rather
 than the page, and drag one finger to pan it once zoomed; a drag that reaches
-the image's top or bottom edge goes on scrolling the conversation. At fit, one finger
+the image's top or bottom edge goes on scrolling the conversation. That
+scroll is your own, as any other is: scrolling up that way pauses following
+a live reply, and scrolling back down near the end resumes it. At fit, one finger
 still scrolls the conversation. A zoomed image shows **Fit** and **Open
 fullscreen viewer**, also on a touchscreen laptop. Streamed text arriving in
 the same reply keeps an image's zoom, and so does a change in the

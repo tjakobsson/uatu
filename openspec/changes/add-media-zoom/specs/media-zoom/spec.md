@@ -76,6 +76,10 @@ Inline zoom SHALL scale and pan the media inside the box it occupies at fit, cli
 - **THEN** it keeps its aspect ratio
 - **AND** the text around it does not move
 
+#### Scenario: Percentage-width images keep the room their margins take
+- **WHEN** a document has two adjacent images, each `width="50%"` with `hspace` and `vspace`, too wide together for one line
+- **THEN** framed they wrap onto two lines as they do unframed, each in its unframed box, at fit and while one is zoomed
+
 #### Scenario: An image's margins stay outside its box
 - **WHEN** a document image with space around it (`hspace`) is zoomed inline and panned to one of its edges
 - **THEN** the zoomed image covers the box the image itself had at fit, with no blank strip where its margin was
@@ -186,6 +190,10 @@ Zoom in and zoom out SHALL be marked unavailable, while staying focusable, at th
 - **THEN** the toolbar shows 100% and then 125%
 - **AND** "Zoom 125%" is announced politely
 
+#### Scenario: The level follows a fit the chrome changes
+- **WHEN** zoomed media is shown in the viewer and the toolbar or the caption changes size without the viewport changing, such as the toolbar wrapping into another row
+- **THEN** the zoom keeps its scale within the pan bound, and the level shown is relative to the new fit
+
 #### Scenario: Controls at a limit are unavailable but focusable
 - **WHEN** inline media is at fit, or zoomed media reaches the maximum scale
 - **THEN** zoom out, or zoom in, is announced as unavailable and keeps keyboard focus when it has it
@@ -287,11 +295,12 @@ An image that is the only content of a link, apart from whitespace, SHALL open t
 - **THEN** no "Open link" action is shown
 
 ### Requirement: An image sharing its link with other content stays a plain link
-An image inside a link that also holds other content, such as text other than whitespace, a caption or another element, SHALL stay part of a plain link. It SHALL offer no inline zoom and no viewer, and activating it SHALL follow the link under the preview's normal link rules. So SHALL an image inside a disclosure's `<summary>`, the one other interactive element document sanitizing keeps around an image, and a server-side image map (`ismap`), whose click sends its link the point clicked.
+An image inside a link that also holds other content, such as text other than whitespace, a caption or another element, SHALL stay part of a plain link. It SHALL offer no inline zoom and no viewer, and activating it SHALL follow the link under the preview's normal link rules. So SHALL an image inside a disclosure's `<summary>`, the one other interactive element sanitizing keeps around an image, and a server-side image map (an `ismap` image in a link), whose click sends the point clicked.
 
 #### Scenario: A server-side image map stays plain
 - **WHEN** a document has an `ismap` image inside a link
-- **THEN** it offers no inline zoom and no viewer, and a click on it follows the link with the coordinates of the point clicked, as the browser sends them
+- **THEN** it offers no inline zoom and no viewer, and a click on it is the browser's own navigation, to the link with the point clicked appended (`?x,y`), even where the link names a document the preview would otherwise load in place
+- **AND** an `ismap` image outside a link, which is no image map, is media like any other
 
 #### Scenario: An image with no usable source stays plain
 - **WHEN** a document has an image whose source is malformed or was removed by sanitizing, alone or as the only content of a link
@@ -370,7 +379,7 @@ A single fullscreen viewer SHALL present media from every zoomable surface. It S
 #### Scenario: A very short view keeps every control and the whole caption reachable
 - **WHEN** the viewer shows a linked raster image with all six controls, or an attachment with a long name, in a visible viewport 320 CSS pixels wide and 100 tall
 - **THEN** the toolbar and the caption stay inside it without overlapping: the toolbar takes at most three fifths of the height left between their margins, never less than one row of controls, and the caption at most a third, never more than the toolbar leaves, but never less than one full line, the toolbar's bottom margin giving way for it
-- **AND** that holds whatever the root font, the insets or the pointer wherever the height above the insets has room for the caption's band (its margin, one line, the gap below) and a row of controls at their floor, which is 44 CSS pixels on a coarse pointer and 2rem on a fine one but never above 44: the controls shrink toward it before the caption and the toolbar may overlap
+- **AND** that holds whatever the root font, the insets or the pointer wherever the height above the insets has room for the caption's band (its margin, one line, the gap below) and a row of controls at their floor, which is 44 CSS pixels on a coarse pointer and 2rem on a fine one but never above 44, a fractional floor rounded up to a whole pixel and never undercut: the controls shrink toward it before the caption and the toolbar may overlap
 - **AND** each scrolls inside itself past that share, so every control and every line of the caption can be reached
 - **AND** an overflowing caption is a tab stop whose arrow, page, Home and End keys scroll it rather than pan the media, and a mouse drag that starts on it pans the media
 
@@ -627,6 +636,7 @@ For raster media, the viewer SHALL offer a "1:1 actual pixels" action that shows
 #### Scenario: A responsive image activated before its source is picked opens on what is picked
 - **WHEN** the user activates a sized `<picture>` before the browser has picked its source
 - **THEN** the viewer opens once the browser has picked it, showing that source, never the fallback or another candidate guessed in its place
+- **AND** where the source it picked fails to load, the viewer opens on that source, failed as it is, if the browser names it, and does not open if the browser names none
 - **AND** if anything happens to the viewer before then (another image opens it, or it is opened and closed), or the picture is no longer presented, that activation does nothing: only the latest one ever acts
 - **AND** the activation belongs to the frame it came from: when that frame goes (the picture's only source stops matching), it goes too, and the picture framed again later opens nothing until it is activated again
 
@@ -678,7 +688,7 @@ Zooming MUST NOT change how SVG content is loaded. SVG files, document SVGs and 
 - **THEN** the viewer does not open for it
 
 ### Requirement: Zoom survives edits to the shown file
-When the shown file changes on disk and the preview re-renders, inline zoom and an open viewer SHALL keep their scale and pan and show the new content. Images SHALL match by resolved source without its revision and by link, a responsive image also by each `<source>`'s `srcset` and `media`, copies by order, diagrams by position. Media whose shape changed, or that cannot be matched, SHALL reset to fit; the viewer SHALL stay open. A file only a `srcset` names is not refreshed live.
+When the shown file changes on disk and the preview re-renders, inline zoom and an open viewer SHALL keep their scale and pan and show the new content. Images SHALL match by resolved source without its revision and by link, a responsive image also by its `<source>`s before the `<img>` (`srcset`, `media`), copies by order, diagrams by position. Media whose shape changed, or that cannot be matched, SHALL reset to fit; the viewer SHALL stay open. A file only a `srcset` names is not refreshed live.
 
 #### Scenario: A zoomed image scrolled off-screen keeps its zoom through an edit
 - **WHEN** a zoomed document SVG is scrolled off-screen, so its placeholder loads, and the document is edited without changing the image
@@ -726,8 +736,9 @@ When the shown file changes on disk and the preview re-renders, inline zoom and 
 - **THEN** the image resets to fit
 
 #### Scenario: Any edit to what picks a responsive image's source resets it
-- **WHEN** a zoomed `<picture>` image is edited so that a `<source>`'s `srcset`, including its density or width descriptors, or its `media` changes, even where the browser would still pick the same file
+- **WHEN** a zoomed `<picture>` image is edited so that the `srcset` of a `<source>` before its `<img>`, including its density or width descriptors, or its `media` changes, even where the browser would still pick the same file
 - **THEN** it is matched as another image and shown at fit
+- **AND** an edit to a `<source>` after the `<img>`, which the browser never considers, keeps the zoom
 
 #### Scenario: A file only a responsive image's `<source>` names is not refreshed live
 - **WHEN** the file a `<picture>` image's `<source>` names changes on disk and the document does not

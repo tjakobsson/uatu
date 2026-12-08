@@ -2204,7 +2204,9 @@ also lays it out again when the window's height changes
 the nearest ancestor with a box of its own, since an inline parent (an image
 in `*emphasis*`) never reports one. Zoomed, the
 media's margins (an image's `hspace`) move from inside the frame onto it, so
-the frame clips to the media's own box and its outer box stays put. Media under
+the frame clips to the media's own box and its outer box stays put; a fluid
+frame (a percentage-width image) holds the image's side margins at fit too,
+so its outer box is the bare image's. Media under
 96 CSS px on a side (the media's own box, not its frame's margins) gets no
 inline controls, only the viewer; a frame counts as small until its
 controller has measured it. Chat attachment thumbnails are
@@ -2213,8 +2215,8 @@ with other content stays a plain link, unframed. `imageKind` (`media.ts`)
 decides raster against vector (an image inside a disclosure's
 `<summary>`, the one interactive element besides a link that sanitizing
 keeps, is left plain like one in a link with other content, and so is a
-server-side image map, `ismap`, whose native click carries the point
-clicked; a Mermaid
+server-side image map, `ismap` in a link, whose native click carries the
+point clicked and which `anchors.ts` leaves to the browser; a Mermaid
 syntax-error drawing gets no viewer trigger and no zoom; `src/render/`
 only draws and sizes a diagram and reports every outcome to `media-zoom.ts`,
 which makes the viewer button with its frame, for a body the preview
@@ -2255,7 +2257,7 @@ diagram's render; an image still on its placeholder or loading keeps what
 was saved for it). Images match by resolved URL without its `revision`
 parameter and by the link they open, copies of one image by their order
 among those copies (`occurrenceIdentities`); a responsive image matches by
-every source it can show. Diagrams match by position, and a changed diagram
+every `<source>` before its `<img>`, the ones the browser considers. Diagrams match by position, and a changed diagram
 count resets them all. A changed shape (beyond 1%: the fit box's aspect ratio, or an
 image's intrinsic one, which a fixed `width` and `height` hide from the box)
 resets to fit, and so does a copy now under the small-media size. A body
@@ -2372,7 +2374,8 @@ before `showModal()` moves it. The zoom
 level holds its place in the toolbar before the first fit writes it, and
 fitted media fits again whenever the toolbar or the caption changes size (a
 toolbar wrapping into a second row), so outside that exception the toolbar
-never covers it. A press on the caption's text is a target of its own in
+never covers it; zoomed media keeps its scale then and shows its level
+against the new fit (`fitChanged`). A press on the caption's text is a target of its own in
 the gesture tracker (`chrome`, as is the toolbar between its controls): it never dismisses and pairs with no other
 tap, so it never fits. Any further press in the viewer, a toolbar control's too,
 keeps a backdrop tap from closing it and from pairing with the next one
@@ -2383,7 +2386,9 @@ it; Ctrl+wheel still zooms), zooms the media rather than the page. A wheel's
 distance is read in pixels whatever unit it scrolls in (`wheelPixels`: 16px
 a line, the viewport's height a page). A `<picture>` activated before the
 browser has picked its source opens the viewer once it has, on what it
-picked (`openOnceSourcePicked`); at most one such open waits, and it acts
+picked (`openOnceSourcePicked`); a pick that fails opens on the candidate
+the browser names (`currentSrc`), failed as it is, and nothing when it names
+none; at most one such open waits, and it acts
 only if the viewer has neither opened nor closed since (`viewerLifecycleGeneration`)
 and the picture is still in the frame it was activated from (releasing that
 frame cancels it). A replacement the viewer keeps across a

@@ -919,7 +919,8 @@ class InlineController implements InlineZoom {
   // `is-fluid` and takes the containing block's width instead:
   // - An image with a percentage width (`width="50%"`, as README authors write
   //   it) would resolve against itself framed. The frame takes the percentage
-  //   and the image fills the frame.
+  //   and the image's side margins (`hspace`), and the image fills the frame,
+  //   so the frame's margin box is the one the bare image had.
   // - An image with no natural width (an SVG with only a viewBox) fills its
   //   containing block unframed, but framed collapses to nothing. The frame
   //   takes the whole width; the measured aspect ratio lets a surface that also
@@ -932,10 +933,16 @@ class InlineController implements InlineZoom {
     this.frame.classList.remove("is-fluid");
     this.frame.style.removeProperty("--media-zoom-ratio");
     this.frame.style.removeProperty("--media-zoom-fluid-width");
+    this.frame.style.removeProperty("margin-left");
+    this.frame.style.removeProperty("margin-right");
     const declared = image.getAttribute("width")?.trim() ?? "";
     if (declared.endsWith("%")) {
+      // Read before the frame is fluid, when the image still has them.
+      const { left, right } = margins(image);
       this.frame.classList.add("is-fluid");
       this.frame.style.setProperty("--media-zoom-fluid-width", declared);
+      this.frame.style.marginLeft = `${left}px`;
+      this.frame.style.marginRight = `${right}px`;
       return;
     }
     // Unrendered (no client rects), or laid out with a width: nothing to fix.

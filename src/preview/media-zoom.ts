@@ -65,19 +65,20 @@ const diagramZoom = new WeakMap<HTMLElement, InlineZoom>();
 // What the preview knows about each image it framed, in one record:
 // - `identity`, assigned when its render mounts: what it is (see imageKey),
 //   and its occurrence among the images that share that;
-// - `settled`, once it has loaded its real source, and so holds the zoom
-//   carried to it. Until then (an off-screen SVG on its placeholder, a source
+// - `hasLoadedRealSource`, once it has, for good: it then holds the zoom
+//   carried to it, also when a placeholder is swapped back in off-screen,
+//   which changes nothing about that zoom. Until then (an off-screen SVG on its placeholder, a source
 //   still loading) its controller is at fit only because the carried zoom
 //   has not been applied, so it must not overwrite what is saved for it;
 // - `checkLoaded`, its check for a load it has already finished;
 // - `detach`, which undoes what attachImage did (its listeners, its float)
 //   for an image unframed again, the record going with it.
-type FramedImageRecord = { identity?: string; settled: boolean; checkLoaded?: () => void; detach?: () => void };
+type FramedImageRecord = { identity?: string; hasLoadedRealSource: boolean; checkLoaded?: () => void; detach?: () => void };
 const framedImageRecords = new WeakMap<HTMLImageElement, FramedImageRecord>();
 
 function recordOf(image: HTMLImageElement): FramedImageRecord {
   let record = framedImageRecords.get(image);
-  if (!record) framedImageRecords.set(image, (record = { settled: false }));
+  if (!record) framedImageRecords.set(image, (record = { hasLoadedRealSource: false }));
   return record;
 }
 // Stops watching the mounted body's fallback-less pictures (watchPicture).
@@ -363,15 +364,14 @@ function framedImages(root: HTMLElement): HTMLImageElement[] {
 
 // What an image is, for matching it across re-renders: its source (media.ts)
 // and the link it opens. A responsive image is everything that picks what it
-// shows (each <source>'s `srcset`, descriptors included, and `media`, as
-// authored; sanitizing keeps no other) and its fallback, because the one the
-// browser picks is known only once it loads, after its zoom has to be
-// matched: an edit to any of them makes it another image.
+// shows (each <source> the browser considers, those before the <img>, by its
+// `srcset`, descriptors included, and `media`, as authored; sanitizing keeps
+// no other) and its fallback, because the one the browser picks is known
+// only once it loads, after its zoom has to be matched: an edit to any of
+// them makes it another image. A <source> after the <img> picks nothing.
 function imageKey(image: HTMLImageElement): string {
   const picture = pictureOf(image);
-  const candidates = picture
-    ? Array.from(picture.querySelectorAll(":scope > source"), source => [source.getAttribute("srcset") ?? "", source.getAttribute("media") ?? ""])
-    : [];
+  const candidates = picture ? sourcesBefore(image).map(source => [source.getAttribute("srcset") ?? "", source.getAttribute("media") ?? ""]) : [];
   const link = enclosingLink(picture ?? image)?.href ?? null;
   return JSON.stringify([withoutRevision(previewImageSource(image), image.baseURI), candidates, link]);
 }
@@ -401,7 +401,7 @@ function previewMedia(root: HTMLElement): [string, InlineZoom | null][] {
   });
   for (const image of framedImages(root)) {
     const frame = image.closest<HTMLElement>(`.${FRAME_CLASS}`);
-    media.push([identityOf(image), frame && framedImageRecords.get(image)?.settled ? inlineZoomOf(frame) : null]);
+    media.push([identityOf(image), frame && framedImageRecords.get(image)?.hasLoadedRealSource ? inlineZoomOf(frame) : null]);
   }
   return media;
 }
@@ -457,10 +457,11 @@ function activatorFor(image: HTMLImageElement): HTMLElement | null {
   // sanitizing removed, which would resolve to the document itself) is no
   // media: it and its link stay plain, and a click follows the link.
   if (!hasUsableSource(image)) return null;
-  // A server-side image map (`ismap`) is a control of its own: its click
-  // sends the point clicked to its link, which only the native click does.
-  if (image.hasAttribute("ismap")) return null;
   const media = pictureOf(image) ?? image;
+  // A server-side image map (`ismap` in a link) is a control of its own: its
+  // click sends its link the point clicked, which only the browser's own
+  // navigation does (see anchors.ts). Outside a link, `ismap` means nothing.
+  if (image.hasAttribute("ismap") && enclosingLink(media)) return null;
   // Inside a disclosure's <summary>, framing would nest a control in it, as
   // in a link with other content: the image stays plain.
   if (media.parentElement?.closest(INTERACTIVE_ANCESTOR)) return null;
@@ -592,10 +593,9 @@ function attachImage({ image, activator, verticalAlign, float }: ImageCandidate)
     // that it loaded (a body presented again runs this again, see
     // adoptPreviewMedia).
     if (!presents(image)) return;
-    // Settled once its real source has loaded, for good: a placeholder swapped
-    // back in off-screen changes nothing about the zoom it holds.
+    // For good (see FramedImageRecord).
     const placeholder = showsPreviewPlaceholder(image);
-    if (!placeholder) record.settled = true;
+    if (!placeholder) record.hasLoadedRealSource = true;
     if (!placeholder && !carry.restore(identity(), zoom)) zoom.refit();
     // A responsive image's source is known now (see syncPreviewViewer), also
     // when it is a fallback still on its placeholder: the viewer loads the
@@ -619,7 +619,10 @@ function attachImage({ image, activator, verticalAlign, float }: ImageCandidate)
 // A responsive image activated before the browser has picked its source
 // (no `currentSrc` yet) opens the viewer once it has (its load, or its
 // error), on what it picked: the viewer shows the real content, never a
-// guess at it. Any other image opens at once. At most one open waits, and
+// guess at it. A pick that fails opens on the candidate that failed, as the
+// viewer shows any image that fails, where the browser names it; where it
+// names none, there is nothing but a guess to open, and nothing opens. Any
+// other image opens at once. At most one open waits, and
 // it acts only if nothing has happened since it began: any newer
 // activation replaces it, an open or a close of the viewer from anywhere
 // (viewerLifecycleGeneration) voids it, and so does its frame going. It
@@ -642,7 +645,7 @@ function openOnceSourcePicked(image: HTMLImageElement, frame: HTMLElement, open:
     if (pendingOpen !== pending) return;
     pendingOpen = null;
     const owned = frame.isConnected && image.closest(`.${FRAME_CLASS}`) === frame && presents(frame);
-    if (owned && viewerLifecycleGeneration() === since) open();
+    if (owned && image.currentSrc && viewerLifecycleGeneration() === since) open();
   };
   image.addEventListener("load", picked, { signal: waiting.signal });
   image.addEventListener("error", picked, { signal: waiting.signal });

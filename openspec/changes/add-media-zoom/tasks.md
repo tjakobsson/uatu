@@ -666,6 +666,24 @@ E2E fixtures go through `/__e2e/reset` extras, as in
   synchronous release; the short-view e2e setup in one helper;
   `reconcileMountedMedia`.
 
+## 33. Twenty-sixth review fixes
+
+- [x] 33.1 A fluid frame holds its percentage image's side margins, so its
+  margin box is the bare image's at fit and zoomed; two spaced halves still
+  wrap (e2e against the unframed layout, `vspace` included).
+- [x] 33.2 `ismap` excludes only an image in a link, and the preview's link
+  handling leaves an `ismap` click to the browser, which appends `?x,y`.
+- [x] 33.3 A picture whose pick fails opens on the failed candidate the
+  browser names, and nothing when it names none.
+- [x] 33.4 One fit-change path (`fitChanged`) for the viewport and the
+  chrome: a zoom's level follows a fit the toolbar or caption changed.
+- [x] 33.5 A responsive image's identity reads only the `<source>` elements
+  before its `<img>`; docs/CHAT.md tells an image pan from the transcript
+  scroll it hands on; the control floor rounds up, and the sweep covers a
+  16.25px root font.
+- [x] 33.6 One fake wrapping toolbar in the inline tests; the 320×60 e2e
+  reuses the short-view invariants; `hasLoadedRealSource`.
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with

@@ -108,6 +108,22 @@ function event(window: any, type: string, init: Record<string, unknown> = {}): E
   return e;
 }
 
+// A frame's toolbar as four 44px controls and 14px of padding at (left, top),
+// laid out in rows as wide as the controller gives it
+// (`--media-zoom-toolbar-width`), one row where it gives none.
+function wrappingToolbar(frame: HTMLElement, left: number, top: number): void {
+  Object.defineProperty(frame.querySelector(".media-zoom-toolbar")!, "getBoundingClientRect", {
+    configurable: true,
+    value: () => {
+      const given = Number.parseFloat(frame.style.getPropertyValue("--media-zoom-toolbar-width")) || Infinity;
+      const perRow = Math.max(1, Math.min(4, Math.floor((given - 14) / 44)));
+      const width = perRow * 44 + 14;
+      const height = Math.ceil(4 / perRow) * 48;
+      return { left, top, x: left, y: top, right: left + width, bottom: top + height, width, height };
+    },
+  });
+}
+
 function toolbarLabels(frame: Element): string[] {
   return Array.from(frame.querySelectorAll(".media-zoom-toolbar button")).map(b => b.getAttribute("aria-label") ?? "");
 }
@@ -595,29 +611,38 @@ describe("inline controller", () => {
     void nextFrame;
   });
 
-  test("a percentage-width image with margins zooms against its own box, and its margins keep the layout", () => {
+  test("a percentage-width image's side margins are its fluid frame's, at fit and zoomed, so the frame reserves what the image did", () => {
     const { window, document } = dom('<p><img id="i" alt="Half" width="50%" src="a.png"></p>');
     const image = document.getElementById("i") as HTMLImageElement;
     const frame = createInlineFrame(image, image);
-    // The fluid frame is 400 wide, and the image fills it, its 20px side
-    // margins (`hspace`) outside: it overflows the frame by its right margin.
-    setRect(frame, { width: 400, height: 300 });
-    Object.defineProperty(image, "getBoundingClientRect", {
-      configurable: true,
-      value: () => ({ left: 20, top: 0, x: 20, y: 0, right: 420, bottom: 300, width: 400, height: 300 }),
-    });
+    // The image's 20px side margins (`hspace`), which the stylesheet takes
+    // from it while it fills a fluid frame; the frame's are its own style's.
     window.getComputedStyle = (element: Element) => ({
-      getPropertyValue: (name: string) => (element === image && (name === "margin-left" || name === "margin-right") ? "20px" : ""),
+      getPropertyValue: (name: string) => {
+        const side = name === "margin-left" || name === "margin-right";
+        if (element === frame) return side ? frame.style.getPropertyValue(name) : "";
+        return element === image && side && !frame.classList.contains("is-fluid") ? "20px" : "";
+      },
     });
+    // The fluid frame is the image's 400×300 box.
+    setRect(frame, { width: 400, height: 300 });
+    setRect(image, { width: 400, height: 300 });
     const zoom = attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    expect(frame.classList.contains("is-fluid")).toBe(true);
+    expect(frame.style.marginLeft).toBe("20px");
+    expect(frame.style.marginRight).toBe("20px");
     control(frame, "Zoom in").click();
-    // The clip is the image's own 400×300 box, so zooming keeps its shape.
+    // The clip is the image's own box, so zooming keeps its shape, and the
+    // frame's margin box is unchanged.
     expect(frame.style.width).toBe("400px");
     expect(frame.style.height).toBe("300px");
     expect(zoom.transform().tx).toBeCloseTo(200 - 200 * 1.25, 9);
-    // The frame sits where the image was, and its outer box is unchanged.
     expect(frame.style.marginLeft).toBe("20px");
-    expect(frame.style.marginRight).toBe("-20px");
+    expect(frame.style.marginRight).toBe("20px");
+    control(frame, "Fit").click();
+    expect(frame.style.marginLeft).toBe("20px");
+    expect(frame.style.marginRight).toBe("20px");
+    window.visualViewport = null;
   });
 
   test("a container resize that changes the media's shape returns it to fit", () => {
@@ -1106,17 +1131,7 @@ describe("inline controls for narrow media", () => {
     at(frame, 160, -500, 100, 2000);
     at(image, 160, -500, 100, 2000);
     // Four 44px controls and 14px of padding, in rows as wide as it is given.
-    const toolbar = frame.querySelector<HTMLElement>(".media-zoom-toolbar")!;
-    Object.defineProperty(toolbar, "getBoundingClientRect", {
-      configurable: true,
-      value: () => {
-        const given = Number.parseFloat(frame.style.getPropertyValue("--media-zoom-toolbar-width")) || Infinity;
-        const perRow = Math.max(1, Math.min(4, Math.floor((given - 14) / 44)));
-        const width = perRow * 44 + 14;
-        const height = Math.ceil(4 / perRow) * 48;
-        return { left: 160, top: -548, x: 160, y: -548, right: 160 + width, bottom: -548 + height, width, height };
-      },
-    });
+    wrappingToolbar(frame, 160, -548);
     attachInlineZoom(frame, { kind: "raster", open: () => {} });
     frame.dispatchEvent(event(window, "focusin"));
     expect(frame.classList.contains("has-toolbar-beside")).toBe(true);
@@ -1150,17 +1165,7 @@ describe("inline controls for narrow media", () => {
     // 100px wide at x 150–250, from just under the header past the bottom.
     at(frame, 150, 100, 100, 600);
     at(image, 150, 100, 100, 600);
-    const toolbar = frame.querySelector<HTMLElement>(".media-zoom-toolbar")!;
-    Object.defineProperty(toolbar, "getBoundingClientRect", {
-      configurable: true,
-      value: () => {
-        const given = Number.parseFloat(frame.style.getPropertyValue("--media-zoom-toolbar-width")) || Infinity;
-        const perRow = Math.max(1, Math.min(4, Math.floor((given - 14) / 44)));
-        const width = perRow * 44 + 14;
-        const height = Math.ceil(4 / perRow) * 48;
-        return { left: 150, top: 52, x: 150, y: 52, right: 150 + width, bottom: 52 + height, width, height };
-      },
-    });
+    wrappingToolbar(frame, 150, 52);
     attachInlineZoom(frame, { kind: "raster", open: () => {} });
     frame.dispatchEvent(event(window, "focusin"));
     // Above it would be inside the window but wholly under the header; over
@@ -1194,17 +1199,7 @@ describe("inline controls for narrow media", () => {
     // the left (two a row, two rows: fits).
     at(frame, 110, -500, 160, 2000);
     at(image, 110, -500, 160, 2000);
-    const toolbar = frame.querySelector<HTMLElement>(".media-zoom-toolbar")!;
-    Object.defineProperty(toolbar, "getBoundingClientRect", {
-      configurable: true,
-      value: () => {
-        const given = Number.parseFloat(frame.style.getPropertyValue("--media-zoom-toolbar-width")) || Infinity;
-        const perRow = Math.max(1, Math.min(4, Math.floor((given - 14) / 44)));
-        const width = perRow * 44 + 14;
-        const height = Math.ceil(4 / perRow) * 48;
-        return { left: 110, top: -548, x: 110, y: -548, right: 110 + width, bottom: -548 + height, width, height };
-      },
-    });
+    wrappingToolbar(frame, 110, -548);
     attachInlineZoom(frame, { kind: "raster", open: () => {} });
     frame.dispatchEvent(event(window, "focusin"));
     expect(frame.classList.contains("has-toolbar-beside")).toBe(true);
@@ -1238,17 +1233,7 @@ describe("inline controls for narrow media", () => {
     // the left (two a row, two rows: fits).
     at(frame, 110, -500, 160, 2000);
     at(image, 110, -500, 160, 2000);
-    const toolbar = frame.querySelector<HTMLElement>(".media-zoom-toolbar")!;
-    Object.defineProperty(toolbar, "getBoundingClientRect", {
-      configurable: true,
-      value: () => {
-        const given = Number.parseFloat(frame.style.getPropertyValue("--media-zoom-toolbar-width")) || Infinity;
-        const perRow = Math.max(1, Math.min(4, Math.floor((given - 14) / 44)));
-        const width = perRow * 44 + 14;
-        const height = Math.ceil(4 / perRow) * 48;
-        return { left: 110, top: -548, x: 110, y: -548, right: 110 + width, bottom: -548 + height, width, height };
-      },
-    });
+    wrappingToolbar(frame, 110, -548);
     attachInlineZoom(frame, { kind: "raster", open: () => {} });
     frame.dispatchEvent(event(window, "focusin"));
     expect(frame.classList.contains("has-toolbar-beside")).toBe(true);

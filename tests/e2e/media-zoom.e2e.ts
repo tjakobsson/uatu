@@ -113,6 +113,9 @@ const PERCENT_DOC = [
   "After the centred photo.",
   '<a href="./target.md"><img src="./photo.png" width="40%" alt="linked photo"></a>',
   "After the linked photo.",
+  // Two halves whose side margins make them too wide for one line together.
+  '<img src="./photo.png" width="50%" hspace="20" vspace="10" alt="spaced half one"><img src="./photo.png" width="50%" hspace="20" vspace="10" alt="spaced half two">',
+  "After the spaced halves.",
   TRAILING,
 ].join("\n\n");
 
@@ -150,8 +153,9 @@ const EXTRAS = {
   "media.md": MEDIA_DOC,
   "small.md": SMALL_DOC,
   "percent.md": PERCENT_DOC,
-  // A linked image that shares its link with text stays a plain link.
-  "mixed-link.md": "# Mixed\n\nIntro paragraph.\n\n[![captioned photo](./photo.png) The photo's caption](./target.md)\n\nAfter the captioned photo.\n",
+  // A linked image that shares its link with text stays a plain link, and so
+  // does a server-side image map, whose link's server reads the point clicked.
+  "mixed-link.md": '# Mixed\n\nIntro paragraph.\n\n[![captioned photo](./photo.png) The photo\'s caption](./target.md)\n\nAfter the captioned photo.\n\n<a href="./target.md"><img src="./photo.png" width="200" height="150" alt="map" ismap></a>\n\nAfter the map.\n',
   // An image just above the small-media limit: its toolbar has the least room.
   "square.md": "# Square\n\nIntro paragraph.\n\n![square](./square.png)\n\nAfter the square.\n",
   "target.md": "# Target\n\nThe linked document.\n",
@@ -631,7 +635,7 @@ for (const pointer of ["coarse", "fine"] as const) {
   test.describe(`the media viewer's chrome across short views, without a caption, on a ${pointer} pointer`, () => {
     if (pointer === "coarse") test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
 
-    for (const rootFont of [16, 20, 24]) {
+    for (const rootFont of [16, 16.25, 20, 24]) {
       for (const inset of [0, 14]) {
         for (const height of [60, 100]) {
           test(`320×${height}, ${inset}px inset, ${rootFont}px root font`, async ({ page, request }) => {
@@ -701,28 +705,11 @@ test.describe("the media viewer in a very short view", () => {
   for (const rootFont of [16, 20]) {
   test(`at 320×60 above a 14px safe area, with a ${rootFont}px root font, a whole row of controls of at least 44px fits`, async ({ page, request }) => {
     await openLinkedPhotoViewer(page, request, "coarse");
-    await page.addStyleTag({ content: `html { font-size: ${rootFont}px !important; } .media-viewer-toolbar, .media-viewer-caption { --media-viewer-safe-bottom: 14px !important; }` });
-    await page.setViewportSize({ width: 320, height: 60 });
-    await afterAnimationFrames(page);
+    await expect(page.locator(".media-viewer-toolbar button")).toHaveCount(6);
     // 46px above the inset: a row of controls fits, whatever padding it gives
     // up, and a control enlarged by the root font (2.75rem is 55px at 20px)
     // gives up its extra size too, never going under 44px.
-    const placed = await page.evaluate(() => {
-      const toolbar = document.querySelector<HTMLElement>(".media-viewer-toolbar")!;
-      return Array.from(toolbar.querySelectorAll<HTMLElement>("button")).map(button => {
-        toolbar.scrollTop = button.offsetTop;
-        const box = button.getBoundingClientRect();
-        const bar = toolbar.getBoundingClientRect();
-        return { name: button.getAttribute("aria-label"), top: box.top, bottom: box.bottom, height: box.height, inBar: box.top >= bar.top + toolbar.clientTop - 0.5 && box.bottom <= bar.top + toolbar.clientTop + toolbar.clientHeight + 0.5 };
-      });
-    });
-    expect(placed).toHaveLength(6);
-    for (const control of placed) {
-      expect(control.height, control.name!).toBeGreaterThanOrEqual(44);
-      expect(control.top, control.name!).toBeGreaterThanOrEqual(-0.5);
-      expect(control.bottom, control.name!).toBeLessThanOrEqual(60 - 14 + 0.5);
-      expect(control.inBar, control.name!).toBe(true);
-    }
+    await expectShortViewerInvariants(page, { rootFont, inset: 14, height: 60 });
   });
   }
 
@@ -1477,6 +1464,18 @@ test.describe("inline zoom on desktop", () => {
     await expectViewerClosed(page);
   });
 
+  test("a click on a server-side image map follows its link with the point clicked, as the browser sends it", async ({ page }) => {
+    await openTreeFile(page, "mixed-link.md");
+    const image = page.locator('#preview img[alt="map"]');
+    await expect.poll(() => image.evaluate(el => (el as HTMLImageElement).complete && (el as HTMLImageElement).naturalWidth > 0)).toBe(true);
+    await expect(page.locator("#preview .media-zoom-frame")).toHaveCount(0);
+    // The map's server answers; what matters is the URL the click asked for.
+    await page.route(/\/target\.md\?\d+,\d+$/, route => route.fulfill({ contentType: "text/plain", body: "map answer" }));
+    await image.click({ position: { x: 30, y: 40 } });
+    // The offset of the point in the image, in CSS pixels (HTML's ismap rule).
+    await page.waitForURL(/\/target\.md\?30,40$/);
+  });
+
   test("a responsive <picture> image zooms inline and opens the viewer on the source the browser picked", async ({ page }) => {
     await openTreeFile(page, "picture.md");
     // The <picture> is framed whole, so its <img> stays its direct child.
@@ -1935,6 +1934,59 @@ test.describe("percentage-width images", () => {
     expectClose(await zoomInline(frame, "Fit"), FIT);
     expectSameLayout(await layoutOf(page, selector, "After the half photo."), atFit);
     await expectPercentImagesUnchanged(page);
+  });
+});
+
+// Each spaced half's box (its frame's while zoomed, when the frame is the
+// media's box), and the paragraph after them, relative to the paragraph
+// before them (taking a frame away may scroll the preview); `unwrap` takes
+// the frames away first.
+async function spacedHalvesLayout(page: Page, unwrap = false) {
+  return page.evaluate(unwrap => {
+    const paragraph = (text: string) => Array.from(document.querySelectorAll("#preview p")).find(p => p.textContent?.trim() === text)!;
+    const before = paragraph("After the linked photo.");
+    const relative = (element: Element) => {
+      const origin = before.getBoundingClientRect();
+      const rect = element.getBoundingClientRect();
+      return { x: rect.left - origin.left, y: rect.top - origin.top, width: rect.width, height: rect.height };
+    };
+    const boxes = ["spaced half one", "spaced half two"].map(alt => {
+      const image = document.querySelector(`#preview img[alt="${alt}"]`)!;
+      const frame = image.closest(".media-zoom-frame");
+      if (unwrap && frame) frame.replaceWith(image);
+      return relative(frame?.classList.contains("is-zoomed") && !unwrap ? frame : image);
+    });
+    return [...boxes, relative(paragraph("After the spaced halves."))];
+  }, unwrap);
+}
+
+test.describe("percentage-width images with margins", () => {
+  test.beforeEach(async ({ page, request }) => {
+    await seed(page, request);
+  });
+
+  // Each frame reserves the margins of the image it holds: framed, the two
+  // halves still need two lines, and zooming one moves nothing.
+  test("two spaced halves keep their unframed boxes, at fit and while one is zoomed", async ({ page }) => {
+    await openTreeFile(page, "percent.md");
+    const first = page.locator('#preview .media-zoom-frame:has(img[alt="spaced half one"])');
+    await expectLaidOut(first, 40);
+    await expectLaidOut(page.locator('#preview .media-zoom-frame:has(img[alt="spaced half two"])'), 40);
+    const atFit = await spacedHalvesLayout(page);
+    await zoomInline(first, "Zoom in", 2);
+    const zoomed = await spacedHalvesLayout(page);
+    expectClose(await zoomInline(first, "Fit"), FIT);
+    await page.mouse.move(1, 1);
+    const unframed = await spacedHalvesLayout(page, true);
+    // Unframed, the second half wraps below the first.
+    expect(unframed[1]!.y).toBeGreaterThan(unframed[0]!.y + unframed[0]!.height);
+    for (const [name, layout] of [["at fit", atFit], ["zoomed", zoomed]] as const) {
+      layout.forEach((box, index) => {
+        for (const side of ["x", "y", "width", "height"] as const) {
+          expect(Math.abs(box[side] - unframed[index]![side]), `${name} ${index}.${side}: ${box[side]} vs ${unframed[index]![side]}`).toBeLessThan(0.5);
+        }
+      });
+    }
   });
 });
 

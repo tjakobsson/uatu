@@ -3762,8 +3762,12 @@ html[data-ui-mode="touch"] #files-pane-filter button { min-height: 36px; }
   width: var(--media-zoom-fluid-width, 100%);
 }
 
+/* Its side margins (`hspace`) are the frame's (src/zoom/inline.ts), so the
+   frame reserves what the bare image did. */
 .media-zoom-frame.is-fluid:not(.is-zoomed) .media-zoom-stage[width$="%"] {
   width: 100%;
+  margin-left: 0;
+  margin-right: 0;
 }
 
 .media-zoom-clip > .media-zoom-activator,
@@ -4189,15 +4193,14 @@ html[data-ui-mode="touch"] #files-pane-filter button { min-height: 36px; }
     100cqh * var(--page-zoom) - var(--media-viewer-safe-top) - var(--media-viewer-safe-bottom) - var(--media-viewer-caption-band)
   );
   /* Whole pixels: a row a scroll lands on (scroll offsets are whole) is
-     then shown whole. */
-  --media-viewer-control: round(
-    down,
-    clamp(
-      var(--media-viewer-control-floor),
-      var(--media-viewer-row-room),
-      max(var(--media-viewer-control-floor), var(--media-viewer-control-ideal))
-    ),
-    1px
+     then shown whole. The room and the ideal round down, the floor up, and
+     the floor is applied last, so a fractional floor (2rem at a 16.25px
+     root) is never undercut. */
+  --media-viewer-control-floor-px: round(up, var(--media-viewer-control-floor), 1px);
+  --media-viewer-control: clamp(
+    var(--media-viewer-control-floor-px),
+    round(down, var(--media-viewer-row-room), 1px),
+    max(var(--media-viewer-control-floor-px), round(down, var(--media-viewer-control-ideal), 1px))
   );
   --media-viewer-slack: calc(var(--media-viewer-row-room) - var(--media-viewer-control));
   --media-viewer-toolbar-border: round(down, clamp(0px, calc(var(--media-viewer-slack) / 2), 1px), 1px);

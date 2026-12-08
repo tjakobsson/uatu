@@ -231,7 +231,9 @@ zoomed, the frame moves onto that box and its margins take up the
 difference, negative where the media ran past the frame: the frame is then
 the media's own box, which the zoomed
 stage covers from its origin under the cover bound, and its margin box, with
-the layout around it, is the one it had at fit. Kept inside, the stage would
+the layout around it, is the one it had at fit (and that is the bare
+image's: a fluid frame holds a percentage image's side margins itself, see
+below). Kept inside, the stage would
 sit offset by its margin while the pan bound assumed the frame's origin, and
 panning to the left or top edge would show a blank strip. A frame starts out small, with no inline controls, until it has been
 measured: hover applies before any pointer event reaches the page, so
@@ -239,8 +241,10 @@ measuring on hover would flash the toolbar on small media.
 
 An image sized against its containing block cannot be sized against the
 shrink-to-fit frame. Such a frame is marked fluid and takes the width
-instead: an image with a percentage `width` hands the percentage to the frame
-and fills it, and an SVG with only a viewBox, which has no natural width,
+instead: an image with a percentage `width` hands the percentage and its
+side margins (`hspace`) to the frame and fills it, so the frame's margin box
+is the bare image's (two adjacent `width="50%" hspace="20"` images still
+wrap), and an SVG with only a viewBox, which has no natural width,
 gets the full width. Fluid sizing is decided when the image loads and again
 when the frame or its container changes size, so an image that loaded while
 hidden (a chat visual's Source tab) is fixed once it is shown: a collapsed
@@ -361,7 +365,9 @@ first fit is what writes it: on a 320px phone five 44px controls and the
 level take two rows, and a fit measured against the one row the toolbar had
 without the level would leave the second row over the media's foot. Fitted
 media also fits again whenever the toolbar or the caption changes size; a
-zoom the reader chose is left alone. The stage has an edge and a shadow in
+zoom the reader chose keeps its scale, is bounded again, and its level is
+shown against the new fit (`fitChanged`, shared with a viewport change; a
+gesture under way goes on). The stage has an edge and a shadow in
 both themes. Content comes from the descriptor:
 
 - **Mermaid:** cloned SVG with remapped ids, as today.
@@ -478,7 +484,9 @@ below it); and the toolbar's row, which gets what is left, its control
 shrinking toward its floor (44px on a coarse pointer; 2rem on a fine one,
 but never above 44px, so a large root font cannot raise it past a row's
 room) and its padding, border and bottom margin giving
-way, all in whole pixels (a row a scroll lands on is shown whole). The pan bound keeps media in
+way, all in whole pixels (a row a scroll lands on is shown whole: the
+room rounds down, the floor up, and the floor applies last, so a fractional
+2rem never undercuts it). The pan bound keeps media in
 the largest stretch of the view's height the caption and toolbar leave
 uncovered (`panArea`): between them, or above the caption or below the
 toolbar where those are larger, so some media always shows outside the
@@ -634,7 +642,10 @@ that is the one interactive element besides a link that sanitizing keeps
 around an image (it strips `<button>`, `<label>`, `role` and
 `contenteditable`, leaving their images plain images). So is a server-side
 image map (`<img ismap>` in a link): its click sends the link the point
-clicked, which only the browser's own click does. A Mermaid syntax
+clicked, which only the browser's own navigation does, so the preview's link
+handling (`anchors.ts`) leaves that click to the browser even for a link to a
+document it would load in place. An `ismap` image outside a link is no map
+and zooms like any other. A Mermaid syntax
 error, which Mermaid draws as a diagram, gets no viewer trigger and no zoom,
 so it offers no control that opens nothing; for an open viewer it counts as
 its diagram gone, so the viewer keeps the last valid drawing at fit. When
@@ -770,9 +781,10 @@ Identity:
   interchangeable, so removing an earlier one hands its zoom to the next.
   A plain diff of the ordered list was considered and rejected as more
   machinery than this needs.
-- **Responsive image:** everything that picks what it shows, its
-  `<source>` elements' `srcset` (descriptors included) and `media` as
-  authored, and its fallback `<img>` source, rather than the one shown.
+- **Responsive image:** everything that picks what it shows, the `srcset`
+  (descriptors included) and `media` as authored of each `<source>` before
+  its `<img>` (the browser ignores one after it, so an edit there keeps the
+  zoom), and its fallback `<img>` source, rather than the one shown.
   Sanitizing keeps no other selection attribute (`sizes`, `type`, an
   `<img>`'s own `srcset`). The browser picks a candidate only as it loads,
   after the new copy has to be matched, so an edit to any of them makes it

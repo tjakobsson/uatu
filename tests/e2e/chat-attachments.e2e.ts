@@ -588,7 +588,7 @@ test.describe("attachment viewer", () => {
     }
   });
 
-  for (const rootFont of [16, 20, 24]) {
+  for (const rootFont of [16, 16.25, 20, 24]) {
     for (const inset of [0, 14]) {
       for (const height of [60, 100]) {
         test(`with a caption on a fine pointer, 320×${height}, ${inset}px inset, ${rootFont}px root font: the chrome holds the short-view invariants`, async ({ page }) => {

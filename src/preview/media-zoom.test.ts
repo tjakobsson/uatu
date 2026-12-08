@@ -221,6 +221,20 @@ describe("matching media across a re-render", () => {
     expect(scaleOf(frameOf("responsive"))).toBe(1);
   });
 
+  test("a <source> after a picture's <img>, which picks nothing, is no part of what the image is: an edit to it keeps the zoom", () => {
+    const key = newSession();
+    const picture = (after: string) => `<p><picture><source srcset="./wide.png" media="(min-width: 1px)"><img src="./a.png" alt="responsive"><source srcset="${after}"></picture></p>`;
+    mount(key, picture("./ignored.png"));
+    layOutAll();
+    load("responsive", `${BASE}wide.png`);
+    zoomIn("responsive");
+
+    mount(key, picture("./other-ignored.png"));
+    layOutAll();
+    load("responsive", `${BASE}wide.png`);
+    expect(scaleOf(frameOf("responsive"))).toBeCloseTo(1.25, 9);
+  });
+
   test("a zoomed image scrolled off-screen onto its placeholder still carries its zoom to the next render", () => {
     (globalThis as any).IntersectionObserver = InertObserver;
     const key = newSession();
@@ -332,6 +346,11 @@ describe("what a framed image's control says", () => {
     preview.querySelector("img")!.dispatchEvent(click);
     expect(click.defaultPrevented).toBe(false);
     expect(viewerOpen()).toBe(false);
+  });
+
+  test("an ismap image outside a link is media like any other: it is no image map there", () => {
+    mount(newSession(), renderMarkdownToHtml('<p><img src="./a.png" alt="map" ismap></p>').html);
+    expect(preview.querySelector('.media-zoom-frame img[alt="map"]')).not.toBeNull();
   });
 
   test("an image with no usable source, a malformed one or one sanitizing removed, stays plain, and so does its link", () => {
@@ -571,6 +590,33 @@ describe("an open viewer across a re-render", () => {
       expect(created.some(image => !preview.contains(image) && image.getAttribute("src") === `${BASE}a.png`)).toBe(false);
       // The browser picks the <source>, and the viewer opens on it.
       load("unpicked", `${BASE}wide.png`);
+      expect(viewerOpen()).toBe(true);
+      expect(document.querySelector(".media-viewer-stage img")!.getAttribute("src")).toBe(`${BASE}wide.png`);
+    });
+  });
+
+  test("a responsive image whose pick fails opens on the candidate that failed, and nothing when the browser names none", () => {
+    recordingImages(created => {
+      mount(newSession(), [
+        '<p><picture><source srcset="./wide.png" media="(min-width: 1px)"><img src="./a.png" alt="unnamed" width="400" height="300"></picture></p>',
+        '<p><picture><source srcset="./wide.png" media="(min-width: 1px)"><img src="./a.png" alt="named" width="400" height="300"></picture></p>',
+      ].join(""));
+      layOutAll();
+      const fail = (alt: string, current: string) => {
+        const image = frameOf(alt).querySelector("img")!;
+        Object.defineProperty(image, "currentSrc", { configurable: true, value: current });
+        image.dispatchEvent(new window.Event("error"));
+      };
+      // The pick fails and the browser names no source: nothing is guessed,
+      // neither the fallback nor the first candidate, and nothing opens.
+      pressEnter("unnamed");
+      fail("unnamed", "");
+      expect(viewerOpen()).toBe(false);
+      expect(created.some(image => !preview.contains(image) && /\/(a|wide)\.png$/.test(image.getAttribute("src") ?? ""))).toBe(false);
+      // It names the candidate that failed: the viewer opens on it, failed
+      // as it is, the way it shows any image that fails to load.
+      pressEnter("named");
+      fail("named", `${BASE}wide.png`);
       expect(viewerOpen()).toBe(true);
       expect(document.querySelector(".media-viewer-stage img")!.getAttribute("src")).toBe(`${BASE}wide.png`);
     });

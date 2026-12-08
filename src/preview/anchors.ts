@@ -32,6 +32,12 @@ function clickedAnchor(event: MouseEvent): HTMLAnchorElement | null {
     return null;
   }
   const target = event.target;
+  // A server-side image map's click goes to the browser: only its own
+  // navigation appends the point clicked (`?x,y`), which the map's server
+  // reads, and no in-app load could carry it.
+  if (target instanceof HTMLImageElement && target.isMap) {
+    return null;
+  }
   return target instanceof HTMLElement ? target.closest("a") : null;
 }
 

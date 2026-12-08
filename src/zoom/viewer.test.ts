@@ -1777,6 +1777,33 @@ describe("a viewer session across re-renders", () => {
       expect(ty + height).toBeGreaterThanOrEqual(47 + kept - 1e-6);
     });
 
+    test("a toolbar that reflows changes the fit, and the level a zoomed media shows follows it", () => {
+      // Each observer, with what it watches.
+      const observers: { callback: () => void; watched: Element[] }[] = [];
+      (h.window as any).ResizeObserver = class {
+        watched: Element[] = [];
+        constructor(callback: () => void) { observers.push({ callback, watched: this.watched }); }
+        observe(element: Element) { this.watched.push(element); }
+        disconnect() {}
+      };
+      h.viewer.openMediaViewer({ kind: "mermaid", svg: diagram("0 0 200 400", "Tall") }, {});
+      sizeViewport();
+      placeBands(null, 540);
+      press("Fit to screen");
+      press("Zoom in");
+      const level = () => h.document.querySelector(".media-viewer-zoom-level")!.textContent;
+      expect(level()).toBe("125%");
+      const { scale } = state();
+      // The toolbar wraps into a second row, the viewport unchanged: only the
+      // chrome's observer reports it.
+      placeBands(null, 480);
+      const toolbar = h.document.querySelector(".media-viewer-toolbar")!;
+      for (const observer of observers) if (observer.watched.includes(toolbar)) observer.callback();
+      // The zoom keeps its scale, and the level is relative to the new fit.
+      expect(state().scale).toBeCloseTo(scale, 9);
+      expect(level()).toBe(`${Math.round((scale / ((480 - FIT_MARGIN) / 400)) * 100)}%`);
+    });
+
     test("tall media fits between the caption and the toolbar", () => {
       h.viewer.openMediaViewer({ kind: "mermaid", svg: diagram("0 0 200 400", "Tall") }, {});
       sizeViewport();
