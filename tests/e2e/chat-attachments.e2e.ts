@@ -535,6 +535,31 @@ test.describe("attachment viewer", () => {
     await expect(page.locator(".media-viewer-stage")).toHaveAttribute("data-zoom-state", zoomed!);
   });
 
+  test("the caption shows a long name with its spaces in full, wrapped, and the media fits below it", async ({ page }) => {
+    const name = `screenshot  of the  ${"very ".repeat(30)}long  dialog.png`;
+    await newConversation(page);
+    await attachViaPicker(page, name, checkerboardPng(400, 300));
+    await page.locator("#chat-attachments .chat-attachment-view").click();
+    await expectViewerOpen(page);
+    const caption = page.locator(".media-viewer-caption");
+    await expect(caption).toHaveText(name, { useInnerText: false });
+    const layout = await caption.evaluate(element => {
+      const box = element.getBoundingClientRect();
+      return {
+        whiteSpace: getComputedStyle(element).whiteSpace,
+        cut: element.scrollWidth > element.clientWidth + 1 || element.scrollHeight > element.clientHeight + 1,
+        inside: box.left >= 0 && box.right <= window.innerWidth,
+        bottom: box.bottom,
+      };
+    });
+    expect(layout.whiteSpace).toBe("pre-wrap");
+    expect(layout.cut).toBe(false);
+    expect(layout.inside).toBe(true);
+    // The media fits below the caption, however many lines it takes.
+    const image = (await page.locator(".media-viewer-stage img").boundingBox())!;
+    expect(image.y).toBeGreaterThanOrEqual(layout.bottom - 1);
+  });
+
   test("a cross-origin thumbnail source never opens the viewer", async ({ page }) => {
     await newConversation(page);
     await attachViaPicker(page);

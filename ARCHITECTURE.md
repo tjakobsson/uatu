@@ -2171,7 +2171,8 @@ scroller), below it, moved left as far as it would otherwise run past the
 visible area (a right-aligned image), the visible area being the viewport
 cut to every ancestor that clips its overflow (an AsciiDoc admonition), and
 placed again on each scroll, page or pinch-zoomed visual viewport, while it shows; media running past both edges of the view gets it beside it at the
-top of the part in view, or over that top as a last resort. It
+top of the part in view, wrapped to one side's room where neither side
+takes it in one row, or over that top as a last resort. It
 registers no `wheel` listener, so it never holds up a scroll. Touch gets a
 pinch through `touch-action: pan-x pan-y` at fit plus a non-passive listener
 that claims a second finger, and `touch-action: none` once zoomed; media a
@@ -2216,7 +2217,8 @@ is the documented exception: its URLs (`blob:` previews, extensionless
 serving routes) name no format, so it passes the kind from the MIME type it
 recorded for the attachment or the captured visual (`chatMediaKind`,
 `src/chat/media-viewer.ts`, through `isRasterMimeType` in `media.ts`,
-whose one table of raster formats, JPEG XL and TIFF included, also gives
+whose one table of raster formats, every JPEG extension, JPEG XL and TIFF
+included, also gives
 the raster extensions), unknown being vector. A responsive image's own
 bitmap is measured only for raster media zoomed past fit, so zooming never
 loads an SVG again. The inline controller has one gate
@@ -2306,7 +2308,7 @@ while zoomed.
 
 **Viewer details.** Fit keeps the media between the caption and the toolbar
 (`fitBands`), unless together they would take more than half its height (a
-short landscape phone), where the media is fitted larger beneath them, and panning keeps at least 96 CSS px of it in view
+short landscape phone), where the media is fitted larger beneath them, and panning keeps at least 96 CSS px of it in view on each axis, or all of it, or the whole viewport, where that is less
 (`PAN_KEEP_VISIBLE`); the media has an edge and a shadow so it never melts
 into the backdrop. Zoom levels are relative to fit, inline and in the
 viewer: the viewer's toolbar shows the level, zoom in and out are
@@ -2350,12 +2352,15 @@ relative zoom from a scale the new range no longer holds never moves against
 its direction (`zoomAt`, `pinchTransform`). A tap's slop is 12 px for a
 finger and 4 px for a mouse (`movedPastSlop`, shared by the tracker and the
 close and "Open link" controls), so a slow, short mouse drag never
-dismisses. A transform set from outside a gesture (`apply` in "now" mode:
-fit, a step, a key, actual pixels, a swap, a resize, a load's fit) ends the
-active gesture inside `apply`, and content replaced or cleared without one
+dismisses. Every function that sets the transform from outside a gesture
+ends the active gesture first, before any early return for media with no
+size (`fitToViewport`, `showActualPixels`, and `apply` in "now" mode: a
+step, a key, a swap, a resize, a load's fit); the inline controller does
+the same in `fit` (the preview's discard), `restore` and its own "now"
+`apply`, and content replaced or cleared without one
 ends it through `endGesture`, so no caller can leave a gesture measuring
 from a stale baseline. The caption shows the name the surface gives,
-unchanged.
+unchanged: spaces kept (`pre-wrap`), a long name wrapped in full.
 
 ## How to extend
 

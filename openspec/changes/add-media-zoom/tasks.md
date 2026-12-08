@@ -454,6 +454,22 @@ E2E fixtures go through `/__e2e/reset` extras, as in
   for one zoomed inline, broken and fixed; viewer actions bound once, one
   carry-registration entry point, `toMediaBox`.
 
+## 19. Twelfth review fixes
+
+- [x] 19.1 Every viewer function that sets the transform ends a gesture
+  first, before any early return; a unit test runs every viewer action
+  mid-pinch with a media size and before one.
+- [x] 19.2 The inline controller's `fit` (the preview's discard), `restore`
+  and "now" `apply` end its gesture.
+- [x] 19.3 Every JPEG extension is raster; beside tall media the toolbar
+  wraps to a side's room before covering the media.
+- [x] 19.4 The caption keeps its spaces and wraps a long name in full; the
+  keep-visible pan bound's cap is documented; docs/CHAT.md says a click on a
+  zoomed image does nothing.
+- [x] 19.5 One viewer-orphan helper, one diagram stage builder, the mount
+  helpers private (tests mount through `mountPreviewMedia`),
+  `mountGeneration`, no alias helpers in `mobile.e2e.ts`.
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with

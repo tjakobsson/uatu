@@ -16,18 +16,25 @@ import { __resetMermaidStateForTests, renderMermaidDiagrams, rerenderMermaidDiag
 import { inlineZoomOf } from "../zoom/inline";
 import {
   adoptPreviewMedia,
-  attachPreviewMediaZoom,
   beginPreviewZoom,
   discardPreviewZoom,
   initPreviewMediaZoom,
+  mountPreviewMedia,
   previewZoomSession,
   releasePreviewZoom,
-  savePreviewZoom,
 } from "./media-zoom";
 import { preparePreviewHtml, previewImageSource } from "./svg-images";
 
 const BASE = "http://127.0.0.1:4711/docs/";
-const GLOBALS = ["document", "window", "Node", "HTMLElement", "getComputedStyle", "requestAnimationFrame", "IntersectionObserver", "ResizeObserver", "mermaid"] as const;
+const GLOBALS = ["document", "window", "Node", "HTMLElement", "getComputedStyle", "requestAnimationFrame", "IntersectionObserver", "MutationObserver", "ResizeObserver", "mermaid"] as const;
+
+// An observer that never reports: a test that turns the off-screen SVG loader
+// on drives its placeholder and real source itself.
+class InertObserver {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+}
 
 const { window, document } = parseHTML(`<html><head><base href="${BASE}"></head><body><div id="preview"></div></body></html>`);
 const saved = GLOBALS.map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
@@ -60,6 +67,7 @@ beforeAll(() => {
     getComputedStyle: () => ({ verticalAlign: "baseline", float: "none", getPropertyValue: () => "" }),
     requestAnimationFrame: requestFrame,
     IntersectionObserver: undefined,
+    MutationObserver: InertObserver,
     // No layout to observe: frames are measured as they are framed.
     ResizeObserver: undefined,
     mermaid: undefined,
@@ -112,12 +120,13 @@ function newSession(): string {
   return previewZoomSession(`file-${session}.md`, "rendered", "single");
 }
 
-// Mount a body as mount.ts does: save the zoom on screen, replace, attach.
+// Mount a body as mount.ts does, through the one mount path.
 function mount(key: string, html: string): void {
   beginPreviewZoom(key);
-  savePreviewZoom();
-  preview.replaceChildren(preparePreviewHtml(html));
-  attachPreviewMediaZoom(preview);
+  mountPreviewMedia(() => {
+    preview.replaceChildren(preparePreviewHtml(html));
+    return preview;
+  });
 }
 
 function frameOf(alt: string): HTMLElement {
@@ -213,7 +222,7 @@ describe("matching media across a re-render", () => {
   });
 
   test("a zoomed image scrolled off-screen onto its placeholder still carries its zoom to the next render", () => {
-    (globalThis as any).IntersectionObserver = class {};
+    (globalThis as any).IntersectionObserver = InertObserver;
     const key = newSession();
     const body = `<p><img src="./figure.svg?revision=1" alt="figure"></p>`;
     mount(key, body);
@@ -235,7 +244,7 @@ describe("matching media across a re-render", () => {
   });
 
   test("an image on its placeholder takes no zoom, and keeps what is carried for it until its real source loads", () => {
-    (globalThis as any).IntersectionObserver = class {};
+    (globalThis as any).IntersectionObserver = InertObserver;
     const key = newSession();
     const body = `<p><img src="./figure.svg?revision=1" alt="figure"></p>`;
     mount(key, body);
@@ -371,7 +380,7 @@ const SVG_FALLBACK = `<p><picture><source srcset="./photo.png" media="(max-width
 
 describe("a responsive image with an SVG fallback", () => {
   test("scrolled into view while its real SVG loads, it opens the viewer on that SVG, never the placeholder", () => {
-    (globalThis as any).IntersectionObserver = class {};
+    (globalThis as any).IntersectionObserver = InertObserver;
     mount(newSession(), SVG_FALLBACK);
     layOutAll();
     const image = frameOf("fallback").querySelector("img")!;
@@ -389,7 +398,7 @@ describe("a responsive image with an SVG fallback", () => {
   });
 
   test("an open viewer follows it from the raster candidate to its suspended SVG fallback", () => {
-    (globalThis as any).IntersectionObserver = class {};
+    (globalThis as any).IntersectionObserver = InertObserver;
     recordingImages(created => {
       mount(newSession(), SVG_FALLBACK);
       layOutAll();

@@ -339,6 +339,16 @@ describe("tap targets", () => {
     return { tracker, intents, presses, taps: () => intents.filter(i => i.type === "tap" || i.type === "double-tap") };
   }
 
+  test("a release is classified where the release itself is, with no move reported before it", () => {
+    const { tracker, presses } = targeted();
+    // Pressed on the backdrop just right of the media, released on it: the
+    // only report of the new position is the release's own.
+    tracker.down(touch(1, 104, 10, 0));
+    tracker.up(touch(1, 96, 10, 32));
+    expect(presses).toEqual([{ start: { x: 104, y: 10 }, end: { x: 96, y: 10 } }]);
+    expect(classifyPress(presses[0]!, { left: 0, top: 0, width: 100, height: 100 })).toBe("media");
+  });
+
   test("a tap is classified from where its press started and where it ended", () => {
     const { tracker, presses, taps } = targeted();
     tracker.down(touch(1, 95, 10, 0));

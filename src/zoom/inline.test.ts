@@ -424,6 +424,29 @@ describe("inline controller", () => {
     expect(t.ty).toBeCloseTo(180 - 150 * 2, 9);
   });
 
+  test("every command that sets the zoom from outside a pinch under way ends that pinch", () => {
+    const commands: Record<string, (zoom: InlineZoom, frame: HTMLElement) => void> = {
+      "fit (the preview's discard)": zoom => zoom.fit(),
+      "Fit control": (_, frame) => control(frame, "Fit").click(),
+      "Zoom in control": (_, frame) => control(frame, "Zoom in").click(),
+      restore: zoom => zoom.restore({ transform: { tx: -100, ty: -75, scale: 1.5 }, box: { width: 400, height: 300 }, intrinsic: null, touch: false }),
+      refit: zoom => zoom.refit(),
+    };
+    for (const [name, command] of Object.entries(commands)) {
+      const { window, image, frame, zoom } = setup();
+      const touch = (identifier: number, clientX: number, clientY: number) => ({ identifier, clientX, clientY, target: image });
+      const fingers = (type: string, touches: object[]) => image.dispatchEvent(event(window, type, { touches, changedTouches: touches, timeStamp: 0 }));
+      const start = [touch(1, 150, 150), touch(2, 250, 150)];
+      fingers("touchstart", start);
+      fingers("touchmove", [touch(1, 100, 150), touch(2, 300, 150)]);
+      command(zoom, frame);
+      const after = zoom.transform();
+      // The fingers go on moving: nothing they do now changes the zoom.
+      fingers("touchmove", [touch(1, 50, 150), touch(2, 350, 150)]);
+      expect({ name, transform: zoom.transform() }).toEqual({ name, transform: after });
+    }
+  });
+
   test("a container resized while zoomed keeps the zoom relative to fit, with the same media point centred", () => {
     const { frame, zoom, resize, nextFrame } = setup();
     control(frame, "Zoom in").click();
@@ -1026,6 +1049,44 @@ describe("inline controls for narrow media", () => {
     frame.dispatchEvent(event(window, "focusin"));
     expect(frame.classList.contains("has-toolbar-beside")).toBe(true);
     // Just right of the media, and at the top of the view: 500px down the frame.
+    expect(frame.style.getPropertyValue("--media-zoom-toolbar-left")).toBe("100px");
+    expect(frame.style.getPropertyValue("--media-zoom-toolbar-top")).toBe("504px");
+  });
+
+  test("beside tall media with room for neither side in one row, the toolbar wraps to fit a side rather than cover the media", () => {
+    const { window, document } = dom('<p><img id="i" alt="Tall" src="a.png"></p>');
+    window.innerWidth = 400;
+    window.innerHeight = 600;
+    (document as any).elementFromPoint = (x: number, y: number) => (x >= 0 && y >= 0 && x <= 400 && y <= 600 ? document.body : null);
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    const at = (element: Element, x: number, y: number, width: number, height: number) =>
+      Object.defineProperty(element, "getBoundingClientRect", {
+        configurable: true,
+        value: () => ({ left: x, top: y, x, y, right: x + width, bottom: y + height, width, height }),
+      });
+    // 100px wide at x 160–260, from 500px above the view to 900px below it:
+    // 140px of room on the right, 160px on the left, for a 190px toolbar.
+    at(frame, 160, -500, 100, 2000);
+    at(image, 160, -500, 100, 2000);
+    // Four 44px controls and 14px of padding, in rows as wide as it is given.
+    const toolbar = frame.querySelector<HTMLElement>(".media-zoom-toolbar")!;
+    Object.defineProperty(toolbar, "getBoundingClientRect", {
+      configurable: true,
+      value: () => {
+        const given = Number.parseFloat(frame.style.getPropertyValue("--media-zoom-toolbar-width")) || Infinity;
+        const perRow = Math.max(1, Math.min(4, Math.floor((given - 14) / 44)));
+        const width = perRow * 44 + 14;
+        const height = Math.ceil(4 / perRow) * 48;
+        return { left: 160, top: -548, x: 160, y: -548, right: 160 + width, bottom: -548 + height, width, height };
+      },
+    });
+    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    frame.dispatchEvent(event(window, "focusin"));
+    expect(frame.classList.contains("has-toolbar-beside")).toBe(true);
+    expect(frame.classList.contains("has-toolbar-wrapped")).toBe(true);
+    // Wrapped to the right side's 140px, just right of the media.
+    expect(frame.style.getPropertyValue("--media-zoom-toolbar-width")).toBe("140px");
     expect(frame.style.getPropertyValue("--media-zoom-toolbar-left")).toBe("100px");
     expect(frame.style.getPropertyValue("--media-zoom-toolbar-top")).toBe("504px");
   });

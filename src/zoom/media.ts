@@ -61,7 +61,7 @@ const RASTER_FORMATS: { mime: string[]; extensions: string[] }[] = [
   { mime: ["image/bmp"], extensions: ["bmp"] },
   { mime: ["image/gif"], extensions: ["gif"] },
   { mime: ["image/x-icon", "image/vnd.microsoft.icon"], extensions: ["ico"] },
-  { mime: ["image/jpeg"], extensions: ["jpg", "jpeg"] },
+  { mime: ["image/jpeg"], extensions: ["jpg", "jpeg", "jpe", "jfif", "pjpeg", "pjp"] },
   { mime: ["image/jxl"], extensions: ["jxl"] },
   { mime: ["image/png"], extensions: ["png"] },
   { mime: ["image/tiff"], extensions: ["tif", "tiff"] },

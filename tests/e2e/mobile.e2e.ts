@@ -620,11 +620,6 @@ test.describe("touch mermaid viewer", () => {
     await nextAnimationFrame(page);
   }
 
-  // The committed transform: the viewer commits about 120ms after input
-  // stops, even with fingers still down, and these helpers wait for it.
-  const stageTransform = readStageTransform;
-  const stageScale = readStageScale;
-
   // Playwright has no pinch primitive; drive the pointer events the viewer
   // actually listens to. `isPrimary` matters — the second finger is not.
   async function dispatchPointer(
@@ -693,7 +688,7 @@ test.describe("touch mermaid viewer", () => {
 
   test("two-finger pinch zooms the diagram", async ({ page }) => {
     await openViewer(page);
-    const before = await stageScale(page);
+    const before = await readStageScale(page);
     expect(Number.isFinite(before)).toBe(true);
 
     // Two fingers land 60px apart and spread to 240px: a 4x separation ratio.
@@ -702,14 +697,14 @@ test.describe("touch mermaid viewer", () => {
     await dispatchPointer(page, "pointermove", 1, 75, 400);
     await dispatchPointer(page, "pointermove", 2, 315, 400);
 
-    const zoomed = await stageScale(page);
+    const zoomed = await readStageScale(page);
     expect(zoomed).toBeGreaterThan(before * 2);
 
     // Pinching back in shrinks it again — the gesture is measured against the
     // separation the fingers started at, not accumulated per move.
     await dispatchPointer(page, "pointermove", 1, 180, 400);
     await dispatchPointer(page, "pointermove", 2, 210, 400);
-    expect(await stageScale(page)).toBeLessThan(zoomed);
+    expect(await readStageScale(page)).toBeLessThan(zoomed);
 
     await dispatchPointer(page, "pointerup", 1, 180, 400);
     await dispatchPointer(page, "pointerup", 2, 210, 400);
@@ -723,20 +718,20 @@ test.describe("touch mermaid viewer", () => {
 
     await dispatchPointer(page, "pointerdown", 1, 200, 400);
     await dispatchPointer(page, "pointermove", 1, 230, 430);
-    const afterPan = (await stageTransform(page))!;
+    const afterPan = (await readStageTransform(page))!;
 
     // Second finger lands — no movement of either finger, so nothing should move.
     await dispatchPointer(page, "pointerdown", 2, 300, 500);
-    expect(transformsClose(await stageTransform(page), afterPan)).toBe(true);
+    expect(transformsClose(await readStageTransform(page), afterPan)).toBe(true);
 
     // …and lifts again. Still nothing should move.
     await dispatchPointer(page, "pointerup", 2, 300, 500);
-    expect(transformsClose(await stageTransform(page), afterPan)).toBe(true);
+    expect(transformsClose(await readStageTransform(page), afterPan)).toBe(true);
 
     // The surviving finger resumes panning from where it is, not from where
     // the pan originally started.
     await dispatchPointer(page, "pointermove", 1, 240, 440);
-    const resumed = (await stageTransform(page))!;
+    const resumed = (await readStageTransform(page))!;
     expectStageTransformDiffers(resumed, afterPan);
 
     // Exactly the 10px the finger moved — no jump folded in.

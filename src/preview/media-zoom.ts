@@ -79,10 +79,18 @@ const loadedChecks = new WeakMap<HTMLImageElement, () => void>();
 // edit's fetch still pending) the body on screen is the one presented, since
 // it is what the reader sees. Adopting a body kept in place presents it again.
 let presentedBody: ParentNode | null = null;
-// How many bodies have been mounted: what a lookup made for one mount is
-// good for (see initPreviewMediaZoom).
-let mounts = 0;
+// Which body mount is current: a lookup made for one mount is good for that
+// mount only (see initPreviewMediaZoom).
+let mountGeneration = 0;
 let mountedBody: ParentNode | null = null;
+
+// The media an open viewer shows is gone: the viewer stays on what it shows,
+// at fit, tied to no media of the page.
+function orphanViewer(): void {
+  if (!viewer) return;
+  viewer.identity = null;
+  viewer.session.orphan();
+}
 
 function presents(node: Node): boolean {
   return presentedBody !== null && presentedBody.contains(node);
@@ -159,7 +167,7 @@ function dropShownZoom(): void {
 // controller in it is then released: what it carries has been saved, and its
 // observers would otherwise keep the replaced media alive (a frame watches
 // its container, which can outlive the body).
-export function savePreviewZoom(): void {
+function savePreviewZoom(): void {
   const root = previewRoot();
   if (!root) return;
   // Only what is presented carries: a body whose session has ended has no
@@ -204,8 +212,8 @@ export function mountPreviewMedia(replace: () => ParentNode): void {
 // Attach inline zoom to every image in a freshly mounted container. Call it
 // after `preparePreviewHtml` and `observePreviewSvgImages`. Styles are read for
 // every image before any is wrapped, so the batch costs one style pass.
-export function attachPreviewMediaZoom(container: ParentNode): void {
-  mounts += 1;
+function attachPreviewMediaZoom(container: ParentNode): void {
+  mountGeneration += 1;
   presentedBody = container;
   mountedBody = container;
   const candidates: ImageCandidate[] = [];
@@ -221,10 +229,7 @@ export function attachPreviewMediaZoom(container: ParentNode): void {
   if (!root) return;
   assignImageIdentities(root);
   const matched = registerMountedMedia(root);
-  if (viewer?.identity && !matched.has(viewer.identity)) {
-    viewer.identity = null;
-    viewer.session.orphan();
-  }
+  if (viewer?.identity && !matched.has(viewer.identity)) orphanViewer();
   syncPreviewViewer();
   // Images already loaded (from the cache) get no load event to wait for.
   for (const onLoad of loaded) onLoad();
@@ -266,8 +271,8 @@ export function initPreviewMediaZoom(): void {
     const identity = viewer?.identity;
     const index = identity ? mermaidIndexOf(identity) : null;
     if (!identity || index === null || !viewer?.session.isOpen()) return false;
-    if (!priority || priority.mount !== mounts || priority.identity !== identity) {
-      priority = { mount: mounts, identity, node: previewRoot()?.querySelectorAll(".mermaid")[index] ?? null };
+    if (!priority || priority.mount !== mountGeneration || priority.identity !== identity) {
+      priority = { mount: mountGeneration, identity, node: previewRoot()?.querySelectorAll(".mermaid")[index] ?? null };
     }
     return priority.node === node;
   });
@@ -492,10 +497,7 @@ function attachDiagram(node: HTMLElement): void {
     carry.forget(identity);
     diagramZoom.get(node)?.dispose();
     diagramZoom.delete(node);
-    if (viewer?.identity === identity) {
-      viewer.identity = null;
-      viewer.session.orphan();
-    }
+    if (viewer?.identity === identity) orphanViewer();
     return;
   }
   const framed = node.querySelector<HTMLElement>(`:scope > .${FRAME_CLASS}`);

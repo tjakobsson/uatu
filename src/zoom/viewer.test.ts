@@ -897,6 +897,77 @@ describe("a viewer session across re-renders", () => {
       }
     });
 
+    test("every viewer action that sets the transform ends a gesture under way, with a media size and before one", () => {
+      runFrames();
+      const resized: (() => void)[] = [];
+      (h.window as any).ResizeObserver = class {
+        constructor(callback: () => void) { resized.push(callback); }
+        observe() {}
+        disconnect() {}
+      };
+      const images = recordImages();
+      const key = (name: string) => {
+        const event = new h.window.Event("keydown", { bubbles: true, cancelable: true });
+        for (const [field, value] of Object.entries({ key: name, shiftKey: false, ctrlKey: false, metaKey: false, altKey: false })) Object.defineProperty(event, field, { value });
+        h.document.querySelector(".media-viewer-close")!.dispatchEvent(event);
+      };
+      type Session = ReturnType<typeof h.viewer.openMediaViewer>;
+      const actions: Record<string, (session: Session) => void> = {
+        "Zoom in": () => press("Zoom in"),
+        "Zoom out": () => press("Zoom out"),
+        "Fit to screen": () => press("Fit to screen"),
+        "1:1 actual pixels": () => press("1:1 actual pixels"),
+        "key +": () => key("+"),
+        "key -": () => key("-"),
+        "key 0": () => key("0"),
+        "key f": () => key("f"),
+        "key ArrowLeft": () => key("ArrowLeft"),
+        orphan: session => session.orphan(),
+        "replace with a diagram": session => session.replace({ kind: "mermaid", svg: diagram("0 0 400 200", "Next") }),
+        "replace that fails to load": session => {
+          session.replace({ kind: "raster", src: "http://localhost/broken.png" });
+          images.at(-1)!.dispatchEvent(new h.window.Event("error"));
+        },
+        resize: () => {
+          for (const callback of resized) callback();
+        },
+      };
+      let time = 0;
+      for (const [name, act] of Object.entries(actions)) {
+        // With a size: a pinch under way moves nothing after the action.
+        let session = h.viewer.openMediaViewer({ kind: "raster", src: "http://localhost/sized.png" }, {});
+        sizeViewport();
+        finishLoading(images.at(-1)!, 400, 200);
+        time += 1000;
+        pointer("pointerdown", 1, 350, 300, time);
+        pointer("pointerdown", 2, 450, 300, time);
+        pointer("pointermove", 1, 300, 300, time + 16);
+        pointer("pointermove", 2, 500, 300, time + 16);
+        act(session);
+        settle();
+        const after = state();
+        pointer("pointermove", 1, 250, 300, time + 32);
+        pointer("pointermove", 2, 550, 300, time + 32);
+        settle();
+        expect({ name, state: state() }).toEqual({ name, state: after });
+        pointer("pointerup", 1, 250, 300, time + 48);
+        pointer("pointerup", 2, 550, 300, time + 48);
+        session.close();
+        // Before a size, the whole viewer is backdrop: a tap before the action
+        // pairs with nothing after it, so the next tap is a lone one, and closes.
+        session = h.viewer.openMediaViewer({ kind: "raster", src: "http://localhost/unsized.png" }, {});
+        sizeViewport();
+        time += 1000;
+        // Above where a diagram swapped in would fit (y 108–492), so backdrop either way.
+        tapAt(1, [400, 40], [401, 40], time);
+        act(session);
+        tapAt(2, [402, 40], [403, 40], time + 100);
+        settle();
+        expect({ name, open: dialogOpen() }).toEqual({ name, open: false });
+        session.close();
+      }
+    });
+
     test("a fit from the toolbar or a key, a replacement that fails, or the first load mid-pinch ends the pinch", () => {
       runFrames();
       const resized: (() => void)[] = [];

@@ -364,8 +364,8 @@ both themes. Content comes from the descriptor:
   format (a raster extension, or a raster `data:` MIME type), whatever its
   origin: a workspace file is served with the type its extension gives it,
   but a same-origin URL without one (a route) can serve an SVG. Extensions
-  and MIME types come from one table of raster formats (JPEG XL and TIFF
-  included), which `isRasterMimeType` and the extension test share. They
+  and MIME types come from one table of raster formats (every JPEG
+  extension, JPEG XL and TIFF included), which `isRasterMimeType` and the extension test share. They
   are read from the decoded path, as the server reads it (`figure%2Esvg` is
   `figure.svg`); a malformed encoding is read as written. Otherwise its
   format cannot be told before it is shown, so it is treated as vector:
@@ -472,7 +472,9 @@ origin) is `chatMediaSource` in `src/chat/media-viewer.ts`, in front of
 `open()`. It is the guard the removed chat dialog had: any `blob:` URL is
 accepted, without tracking which object URLs chat staged. Chat also passes the attachment's name (a visual's alt text) as an
 optional caption, which the viewer shows as text across the top, exactly
-as given, as the
+as given (spaces kept, a long name wrapped in full rather than ellipsized;
+the caption takes no input, so it cannot scroll, and a file name is
+bounded), as the
 removed chat dialog did. The preview passes no caption, so the viewer adds no
 text there.
 
@@ -504,11 +506,14 @@ narrow clipping pane), the toolbar takes rows as wide as that area, so every
 control stays inside it. The viewer's close and "Open link" act on a settled
 click only: a press that moved past the tap slop at any point while held,
 even back onto the control, is a drag, as on the backdrop (the pointer is
-captured so moves off the control are seen). A transform set at once from
-outside a gesture (`apply` in its "now" mode: a fit from the toolbar or a
+captured so moves off the control are seen). Every function that sets the
+transform from outside a gesture ends it first, before any early return
+(media with no size yet): `fitToViewport` and `showActualPixels` at their
+top, and `apply` in its "now" mode (the rest: a fit from the toolbar or a
 key, a zoom step, a key pan, actual pixels, a swap, a resize, the first
-load's fit, a failed replacement's fit) ends the active gesture, pointer or
-trackpad pinch, inside `apply`, so no caller can forget it; content replaced
+load's fit, a failed replacement's fit), so no caller can forget it; the
+inline controller follows the same rule in `fit` (the preview's discard),
+`restore` (and so refit and relayout) and `apply`'s "now" mode; content replaced
 or cleared with no transform set (an open, a close, a resize before the
 media has a size) ends it through the same helper, `endGesture`, rather than
 let its next update jump from the old size. A press outside the viewport (a
@@ -529,7 +534,8 @@ vanish behind its edge.
 
 Narrow media taller than the view, with no room above or below in view,
 gets its toolbar beside it, touching it, at the top of the part in view (a
-hit test steps down past a sticky header), on the right or else the left;
+hit test steps down past a sticky header), on the right or else the left,
+wrapped to the room a side has where neither fits it in one row;
 with no room on either side, over that top, the only place left in view.
 
 The activator takes its natural place in the tab order, and nothing inside

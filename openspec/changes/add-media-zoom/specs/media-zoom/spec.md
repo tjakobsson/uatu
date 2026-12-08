@@ -149,6 +149,10 @@ Zoomable media narrower than 200 CSS pixels SHALL show its inline toolbar outsid
 - **THEN** its toolbar is shown beside the media at the top of the visible area, inside it
 - **AND** no control covers the media
 
+#### Scenario: Beside tall media, a toolbar wraps to fit one side
+- **WHEN** narrow media runs past both edges of the visible area and neither side has room for its toolbar in one row, but one side has room for it in rows
+- **THEN** the toolbar sits beside the media on that side in rows as wide as the room there, rather than over the media
+
 #### Scenario: Narrow media at the top of the view shows its toolbar below it
 - **WHEN** narrow media sits just below the top of the visible area, such as under the preview's sticky header, and the pointer hovers it
 - **THEN** its toolbar is shown just below the media, inside the visible area
@@ -357,7 +361,7 @@ A single fullscreen viewer SHALL present media from every zoomable surface. It S
 - **AND** each control is at least 44px on a coarse pointer
 
 ### Requirement: The viewer supports pointer, touch, toolbar and keyboard navigation
-The viewer SHALL support single-pointer drag-to-pan, cursor-anchored wheel and trackpad-pinch zoom, midpoint-anchored two-finger pinch, double-click and double-tap on the media or the empty backdrop to fit, a toolbar with zoom in, zoom out, fit and close, the `+`, `-`, `0` and `f` keys, and arrow keys to pan, Shift with an arrow by a larger step. Panning SHALL keep at least 96 CSS pixels of the media in view on each axis, and zoom SHALL be clamped to a bounded range.
+The viewer SHALL support single-pointer drag-to-pan, cursor-anchored wheel and trackpad-pinch zoom, midpoint-anchored two-finger pinch, double-click and double-tap on the media or the empty backdrop to fit, a toolbar with zoom in, zoom out, fit and close, the `+`, `-`, `0` and `f` keys, and arrow keys to pan, Shift with an arrow by a larger step. Panning SHALL keep in view, on each axis, 96 CSS pixels of the media or, if less, all of it or the viewport; zoom SHALL be clamped to a bounded range.
 
 #### Scenario: A Safari trackpad pinch zooms the viewer, not the page
 - **WHEN** the viewer is open in Safari on a Mac and the user pinches on the trackpad
@@ -550,6 +554,7 @@ An image SHALL count as raster only when its format is known: a URL whose path h
 #### Scenario: JPEG XL and TIFF are raster
 - **WHEN** an image's URL ends in `.jxl`, `.tif` or `.tiff`, or its `data:` URL or recorded MIME type is `image/jxl` or `image/tiff`
 - **THEN** it counts as raster
+- **AND** so does every JPEG extension: `.jpg`, `.jpeg`, `.jpe`, `.jfif`, `.pjpeg` and `.pjp`
 
 #### Scenario: A badge service image is treated as vector
 - **WHEN** the viewer shows a cross-origin image whose URL has no recognizable SVG or raster extension
@@ -603,7 +608,7 @@ When the shown file changes on disk and the preview re-renders, inline zoom and 
 - **AND** it shows the re-rendered second diagram
 
 #### Scenario: An edit during a pinch in the viewer ends the pinch
-- **WHEN** the user is pinching in the viewer and an edit swaps in the media's new content or removes it, a replacement fails to load, the media first loads, the viewer is resized, or the user fits it with the toolbar or a key
+- **WHEN** the user is pinching in the viewer and an edit swaps in the media's new content or removes it, a replacement fails to load, the media first loads, the viewer is resized, or the user zooms, fits or pans it with the toolbar or a key, also before the media has a size
 - **THEN** the pinch ends without the media jumping, and a new pinch zooms from what is then shown
 
 #### Scenario: A changed aspect ratio resets to fit
@@ -667,6 +672,10 @@ Selecting a different file, by user navigation or by Follow, SHALL close the vie
 - **WHEN** the viewer is open on an image and Follow selects a different file that is still loading
 - **THEN** the viewer closes
 - **AND** keyboard focus is not on that image or any other content of the previous file, not even for a moment while the viewer closes
+
+#### Scenario: A pinch under way when another file is selected ends
+- **WHEN** the user is pinching inline media on touch and another file is selected, and the first file is then selected again
+- **THEN** the media is at fit, and the fingers' further moves do not bring back the discarded zoom
 
 #### Scenario: The previous file's media gains no zoom while the next loads
 - **WHEN** another file has been selected and is still loading, and a diagram or image of the previous file finishes rendering or loading

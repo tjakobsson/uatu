@@ -611,7 +611,12 @@ class InlineController implements InlineZoom {
     return this.current;
   }
 
+  // Every command that sets the zoom from outside a gesture (fit, restore,
+  // and through them refit, relayout and the Fit control; a step or a key pan
+  // in `apply`) ends a gesture under way first: its next move would otherwise
+  // reapply the baseline it measured from, bringing back the zoom just reset.
   fit(): void {
+    this.endGesture();
     this.reset();
   }
 
@@ -626,6 +631,7 @@ class InlineController implements InlineZoom {
   }
 
   restore(state: InlineZoomState): boolean {
+    this.endGesture();
     this.reset();
     const { width, height } = this.mediaBox();
     const box = { width, height };
@@ -771,15 +777,40 @@ class InlineController implements InlineZoom {
     if (roomAbove || roomBelow) return;
     // Neither is in view: the media runs past both edges of the view. The
     // toolbar goes beside it, touching it, at the top of the part in view,
-    // on the right or, without room there, on the left; with room on neither
-    // side, over the top of the part in view, the one place left in view.
-    // Beside the media's own box, which can run past the frame's (a width%
-    // image with `hspace` fills its frame before its margins).
+    // on the right or, without room there, on the left; where neither side
+    // has room for it as it is, wrapped to the room one side has, the right
+    // first; with room on neither side even so, over the top of the part in
+    // view, the one place left in view. Beside the media's own box, which can
+    // run past the frame's (a width% image with `hspace` fills its frame
+    // before its margins).
     const media = this.mediaBox();
-    const top = visibleTop(this.frame, frame, height, visible) + 4;
     const besideRight = media.left + media.width;
-    const besideLeft = media.left - width;
-    const x = besideRight + width <= visible.right ? besideRight : besideLeft >= visible.left ? besideLeft : frame.left + shift;
+    const space = { right: visible.right - besideRight, left: media.left - visible.left };
+    let side: "right" | "left" | null = width <= space.right + 0.5 ? "right" : width <= space.left + 0.5 ? "left" : null;
+    if (!side) {
+      const wrappedTo = this.frame.style.getPropertyValue(TOOLBAR_WIDTH);
+      for (const candidate of ["right", "left"] as const) {
+        if (space[candidate] <= 0) continue;
+        this.frame.classList.add(TOOLBAR_WRAPPED_CLASS);
+        this.frame.style.setProperty(TOOLBAR_WIDTH, `${space[candidate]}px`);
+        const wrapped = toolbar.getBoundingClientRect();
+        if (wrapped.width <= space[candidate] + 0.5) {
+          ({ width, height } = wrapped);
+          side = candidate;
+          break;
+        }
+      }
+      if (!side) {
+        // Back to what it was: one row, or rows as wide as the visible area.
+        if (wrappedTo) this.frame.style.setProperty(TOOLBAR_WIDTH, wrappedTo);
+        else {
+          this.frame.classList.remove(TOOLBAR_WRAPPED_CLASS);
+          this.frame.style.removeProperty(TOOLBAR_WIDTH);
+        }
+      }
+    }
+    const top = visibleTop(this.frame, frame, height, visible) + 4;
+    const x = side === "right" ? besideRight : side === "left" ? media.left - width : frame.left + shift;
     this.frame.classList.remove(TOOLBAR_BELOW_CLASS);
     this.frame.classList.add(TOOLBAR_BESIDE_CLASS);
     this.frame.style.setProperty(TOOLBAR_LEFT, `${x - frame.left}px`);
@@ -845,7 +876,7 @@ class InlineController implements InlineZoom {
         this.announce();
         return;
       case "fit":
-        this.reset();
+        this.fit();
         this.announce();
         return;
       case "expand":
@@ -979,6 +1010,8 @@ class InlineController implements InlineZoom {
   // drag, pinch, a carried zoom — is bounded by the cover rule here, so no
   // empty area ever shows inside the box, and none zooms small media.
   private apply(next: ZoomTransform, mode: "now" | "settle"): void {
+    // "now" is a zoom set from outside a gesture (see fit).
+    if (mode === "now") this.endGesture();
     const box = this.zoomBox();
     if (!box) return;
     const bounded = boundCover(next, box, box, INLINE_LIMITS.min, INLINE_LIMITS.max);

@@ -576,10 +576,10 @@ function openViewer(internals: ViewerInternals, descriptor: ViewerDescriptor, op
   stage.style.visibility = "hidden";
 
   if (descriptor.kind === "mermaid") {
-    const { clone, size } = cloneDiagram(descriptor.svg);
-    stage.replaceChildren(clone);
-    internals.content.base = size;
-    internals.content.src = null;
+    const diagram = stageDiagram(descriptor.svg);
+    stage.replaceChildren(diagram.element);
+    internals.content.base = diagram.base;
+    internals.content.src = diagram.src;
   } else {
     internals.content.src = descriptor.src;
     const image = stageImage(descriptor.alt);
@@ -763,8 +763,7 @@ function replaceContent(
   // still loading no longer is the media's current copy.
   if (descriptor.kind === "mermaid") {
     internals.pending = null;
-    const { clone, size } = cloneDiagram(descriptor.svg);
-    swapContent(internals, { kind: descriptor.kind, element: clone, base: size, natural: null, src: null });
+    swapContent(internals, stageDiagram(descriptor.svg));
     return;
   }
   if (descriptor.src === internals.content.src) {
@@ -833,6 +832,13 @@ function swapContent(internals: ViewerInternals, { kind, element, base, natural,
   } else {
     fitToViewport(internals);
   }
+}
+
+// A diagram's stage content, for an open and a replacement alike: its clone,
+// at the size its viewBox gives it.
+function stageDiagram(svg: SVGElement): StageContent {
+  const { clone, size } = cloneDiagram(svg);
+  return { kind: "mermaid", element: clone, base: size, natural: null, src: null };
 }
 
 // Clone a rendered diagram for the stage. Ids are re-namespaced so internal
@@ -1005,7 +1011,10 @@ function zoomByStep(internals: ViewerInternals, factor: number): void {
   apply(internals, zoomAt(internals.transform, factor, centreOf(geometry), scaleLimits(internals, geometry)), "now", geometry);
 }
 
+// Like every function that sets the transform, it ends a gesture under way
+// first, before anything that can return early (no media size yet).
 function fitToViewport(internals: ViewerInternals): void {
+  endGesture(internals);
   if (!internals.content.base) {
     return;
   }
@@ -1015,6 +1024,7 @@ function fitToViewport(internals: ViewerInternals): void {
 }
 
 function showActualPixels(internals: ViewerInternals): void {
+  endGesture(internals);
   const scale = actualPixels(internals);
   if (scale === null) return;
   const geometry = measure(internals);

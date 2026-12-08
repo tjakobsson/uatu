@@ -1090,9 +1090,9 @@ the same reply keeps an image's zoom, and so does a change in the
 conversation's width, such as a rotation.
 
 Selecting an image at fit opens the fullscreen viewer, and so does **Open
-fullscreen viewer**. While an image is zoomed inline, clicking, tapping or
-dragging it only pans; Enter or Space on the focused image still opens the
-viewer. Attachment thumbnails, in sent messages, the queue and the
+fullscreen viewer**. While an image is zoomed inline, dragging it pans, and
+clicking or tapping it does nothing: it does not open the viewer. Enter or
+Space on the focused image still opens the viewer. Attachment thumbnails, in sent messages, the queue and the
 composer, open the same viewer directly, showing the full image. They have
 no inline zoom at any size, because a thumbnail is only a preview of the
 image. The viewer shows the attachment's name, or a visual's alt text, as a

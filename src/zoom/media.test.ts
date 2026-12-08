@@ -101,6 +101,12 @@ describe("image kind", () => {
     }
   });
 
+  test("every JPEG file extension is raster", () => {
+    for (const name of ["a.jpe", "a.jfif", "a.pjpeg", "a.pjp", "A.JFIF"]) {
+      expect(imageKind(`https://cdn.example.com/img/${name}`, BASE)).toBe("raster");
+    }
+  });
+
   test("a cross-origin image of unknown format is treated as vector", () => {
     // shields.io badges are SVG; GitHub attachments are usually PNG. Neither
     // URL says which, and a cross-origin response's type is not readable.

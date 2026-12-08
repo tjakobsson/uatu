@@ -4165,18 +4165,23 @@ html[data-ui-mode="touch"] #files-pane-filter button { min-height: 36px; }
 
 /* The optional caption (chat shows the attachment's name), across the top
    clear of the safe area. It takes no input, so a tap through it reaches the
-   backdrop or the media. */
+   backdrop or the media. The name is shown as given, in full: its spaces
+   kept, a long one wrapped (anywhere, for a name without spaces) rather than
+   cut short. A file name is bounded, and fit keeps the media clear of
+   however many lines it takes (fitBands). */
 .media-viewer-caption {
   top: calc((0.75rem + env(safe-area-inset-top)) / var(--page-zoom));
   transform-origin: 50% 0;
+  width: max-content;
   margin-block: 0;
   padding: 0.25rem 0.75rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  text-align: center;
   font-size: 0.85rem;
   color: var(--text-strong);
-  border-radius: 999px;
+  /* A pill in one line, a rounded box once wrapped. */
+  border-radius: 1rem;
   pointer-events: none;
 }
 
