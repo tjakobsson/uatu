@@ -1750,9 +1750,12 @@ export function createHubFetchHandler(deps: HubDeps) {
         }
         return proxyHttp(request, running, policy);
       }
-      return proxyHttp(request, running, undefined, deps.workerDismissals
-        ? (conversationId, value) => observeWorkerProjection(deps.workerDismissals!, workspaceId, conversationId, value)
-        : undefined, hubUserScope(session.user));
+      return proxyHttp(request, running, undefined, {
+        ...(deps.workerDismissals
+          ? { observeSnapshot: (conversationId: string, value: unknown) => observeWorkerProjection(deps.workerDismissals!, workspaceId, conversationId, value) }
+          : {}),
+        hubUserScope: hubUserScope(session.user),
+      });
     }
 
     // Dashboard + its APIs.

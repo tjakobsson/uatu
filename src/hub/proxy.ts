@@ -48,10 +48,17 @@ export type UpgradableServer = {
   upgrade(request: Request, options?: { data?: unknown }): boolean;
 };
 
-// `hubUserScope` names the signed-in Hub user on a proxied page (a
-// base64url string, see hub/hub-return.ts) so its Back location is per user.
+export type ProxyHttpOptions = {
+  // Hears each conversation snapshot the session answers with.
+  observeSnapshot?: (conversationId: string, value: unknown) => void;
+  // Names the signed-in Hub user on a proxied page (a base64url string, see
+  // hub/hub-return.ts) so its Back location is per user.
+  hubUserScope?: string;
+};
+
 export async function proxyHttp(request: Request, session: RunningSession, policy?: VerifiedChatPolicy,
-  observeSnapshot?: (conversationId: string, value: unknown) => void, hubUserScope?: string): Promise<Response> {
+  options: ProxyHttpOptions = {}): Promise<Response> {
+  const { observeSnapshot, hubUserScope } = options;
   const { link } = session;
   const requestUrl = new URL(request.url);
   const target = link.url(requestUrl);

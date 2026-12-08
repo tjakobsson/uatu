@@ -15,7 +15,7 @@
 
 import { Buffer } from "node:buffer";
 
-import { hubReturnStorageKey } from "../shared/hub-return";
+import { hubReturnStorageKey, type HubReturnLocation } from "../shared/hub-return";
 
 // The Hub user's storage scope: the same base64url form the Hub's other
 // per-user browser keys use. Never a secret: it is the user's own name.
@@ -75,12 +75,14 @@ export function mountHubReturn(doc: Document, win: Window, key: string, stateEve
   const slots = [...doc.querySelectorAll<HTMLElement>("[data-hub-return]")];
   if (slots.length === 0) return Promise.resolve();
   const hide = () => { for (const slot of slots) slot.hidden = true; };
-  const remembered = (): { workspace: string; label: string; href: string } | null => {
+  const remembered = (): HubReturnLocation | null => {
     let value: unknown = null;
     try { value = JSON.parse(win.localStorage.getItem(key) || "null"); } catch { return null; }
     const record = value as { workspace?: unknown; label?: unknown; href?: unknown } | null;
     if (!record || typeof record.workspace !== "string" || typeof record.label !== "string" || typeof record.href !== "string") return null;
-    // Only ever a path into that workspace's session on this origin.
+    // Only ever a path into that workspace's session on this origin. The
+    // session path is sessionBasePath's (src/session-contract/paths.ts),
+    // restated: this function is inlined with toString() and imports nothing.
     if (record.label === "" || !record.href.startsWith(`/s/${encodeURIComponent(record.workspace)}/`)) return null;
     return { workspace: record.workspace, label: record.label, href: record.href };
   };

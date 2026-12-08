@@ -21,11 +21,11 @@ test("snapshot tap preserves incremental delivery and exact bytes despite observ
     } }), { headers: { "content-type": "application/json" } });
   } }); servers.push(server);
   let observed = 0;
-  const response = await proxyHttp(request(), session(server), undefined, (parent, snapshot) => {
+  const response = await proxyHttp(request(), session(server), undefined, { observeSnapshot: (parent, snapshot) => {
     observed++; expect(parent).toBe("opencode:parent");
     expect((snapshot as { items: unknown[] }).items).toEqual([{ type: "question", id: "canonical", status: "pending" }]);
     throw new Error("synthetic private storage failure");
-  });
+  } });
   const reader = response.body!.getReader();
   const first = new TextDecoder().decode((await reader.read()).value);
   expect(first).toBe(prefix); expect(observed).toBe(0);
@@ -44,10 +44,10 @@ test("oversized snapshot tap remains transparent and cancellation releases the e
   } }); servers.push(server);
   let observations = 0;
   const observer = () => { observations++; };
-  expect(await (await proxyHttp(request(), session(server), undefined, observer)).text()).toBe(large);
+  expect(await (await proxyHttp(request(), session(server), undefined, { observeSnapshot: observer })).text()).toBe(large);
   expect(observations).toBe(0);
   mode = "cancel";
-  const response = await proxyHttp(request(), session(server), undefined, observer);
+  const response = await proxyHttp(request(), session(server), undefined, { observeSnapshot: observer });
   const reader = response.body!.getReader(); await reader.read(); await reader.cancel();
   await cancellation;
   expect(observations).toBe(0);
