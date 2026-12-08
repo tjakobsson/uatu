@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { request as httpRequest } from "node:http";
 import { execFileSync } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
-import type { Socket as NetSocket } from "node:net";
+import { connect, createServer as createNetServer, type AddressInfo, type Socket as NetSocket } from "node:net";
 import path from "node:path";
 import os from "node:os";
 import type { Server } from "bun";
@@ -14,13 +14,17 @@ import { ACCEPTED_101, capturePrivateConnections, PeakMetrics, startPrivateListe
 const disposals: (() => unknown | Promise<unknown>)[] = [];
 /** Every message a fixture's WebSocket handler received. */
 const webSocketMessages: string[] = [];
+/** What fixture WebSockets saw, in order: `message:<text>` and `close`. */
+const webSocketEvents: string[] = [];
 afterEach(async () => { for (const dispose of disposals.splice(0).reverse()) await dispose(); });
 type Dispatch = (request: Request, server: Server<{ context: string }>) => Response | undefined | Promise<Response | undefined>;
 function fixture(dispatch: Dispatch, tls?: { cert: Buffer; key: Buffer }, metrics?: MetricsRegistry) {
   let boundary: MediaHttpBoundary<Server<{ context: string }>> | undefined;
   const inner = Bun.serve<{ context: string }>({ hostname: "127.0.0.1", port: 0, idleTimeout: 0,
     fetch: (request, server) => dispatch(boundary?.normalizeRequest(request) ?? request, boundary?.server ?? server),
-    websocket: { open(socket) { socket.send(socket.data.context); }, message(socket, value) { webSocketMessages.push(String(value)); socket.send(value); } },
+    websocket: { open(socket) { socket.send(socket.data.context); },
+      message(socket, value) { webSocketMessages.push(String(value)); webSocketEvents.push(`message:${String(value)}`); socket.send(value); },
+      close() { webSocketEvents.push("close"); } },
   });
   boundary = startMediaHttpBoundary({ server: inner, hostname: "127.0.0.1", port: 0, tls, metrics,
     isMediaRequest: request => new URL(request.url).pathname === "/api/media", fetch: dispatch,
@@ -572,6 +576,19 @@ async function refusedAnswerThatStaysOpen(answer: string, options?: { allowHalfO
   return { app, connection, privateSide: privateSide! };
 }
 
+/** A refusal the application sends and keeps open until the client has
+ * received up to `tail`; `whileOpen` runs then, before the application
+ * closes and the connection with it. */
+async function refusalRelayedUntilApplicationCloses(answer: string, tail: string,
+  whileOpen?: (connection: ReturnType<typeof openRawHttpConnection>) => void) {
+  const { app, connection, privateSide } = await refusedAnswerThatStaysOpen(answer);
+  await until(() => connection.received().endsWith(tail));
+  whileOpen?.(connection);
+  privateSide.end();
+  await until(() => connection.closed());
+  return { app, connection };
+}
+
 test("an answer framing the boundary does not trust ends only when the application closes", async () => {
   const cases = [
     // Bare LF line ends, and a chunk-size suffix that is not an extension.
@@ -639,49 +656,36 @@ test("a complete answer head over the limit closes both connections", async () =
 });
 
 test("a Connection line with a bare CR in its value is passed through untouched by the refusal rewrite", async () => {
-  const { connection, privateSide } = await refusedAnswerThatStaysOpen("HTTP/1.1 404 Not Found\r\nConnection: keep\ralive\r\n\r\nbody");
-  await until(() => connection.received().endsWith("body"));
-  // The line is malformed, so the answer is close-delimited, and it is kept.
-  expect(connection.closed()).toBe(false);
-  privateSide.end();
-  await until(() => connection.closed());
+  const { connection } = await refusalRelayedUntilApplicationCloses("HTTP/1.1 404 Not Found\r\nConnection: keep\ralive\r\n\r\nbody", "body", open => {
+    // The line is malformed, so the answer is close-delimited, and it is kept.
+    expect(open.closed()).toBe(false);
+  });
   expect(connection.received()).toBe("HTTP/1.1 404 Not Found\r\nConnection: keep\ralive\r\nConnection: close\r\n\r\nbody");
 });
 
 test("a malformed 101 status line is relayed as a close-delimited refusal and never opens a tunnel", async () => {
-  const { app, connection, privateSide } = await refusedAnswerThatStaysOpen("HTTP/1.1 101 Switching\rProtocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\nafter");
-  await until(() => connection.received().endsWith("after"));
-  connection.socket.write("not tunnelled");
-  expect(connection.closed()).toBe(false);
-  privateSide.end();
-  await until(() => connection.closed());
+  const { app, connection } = await refusalRelayedUntilApplicationCloses("HTTP/1.1 101 Switching\rProtocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\nafter", "after", open => {
+    open.socket.write("not tunnelled");
+    expect(open.closed()).toBe(false);
+  });
   expect(connection.received()).toBe("HTTP/1.1 101 Switching\rProtocols\r\nUpgrade: websocket\r\nConnection: close\r\n\r\nafter");
   expect(app.afterRequest()).toBe("");
 });
 
 test("a malformed status line shaped like a Connection field is kept by the refusal rewrite", async () => {
-  const { connection, privateSide } = await refusedAnswerThatStaysOpen("Connection: bogus\r\nX-A: 1\r\n\r\nbody");
-  await until(() => connection.received().endsWith("body"));
-  privateSide.end();
-  await until(() => connection.closed());
+  const { connection } = await refusalRelayedUntilApplicationCloses("Connection: bogus\r\nX-A: 1\r\n\r\nbody", "body");
   expect(connection.received()).toBe("Connection: bogus\r\nX-A: 1\r\nConnection: close\r\n\r\nbody");
 });
 
 test("a malformed Connection line is passed through untouched by the refusal rewrite", async () => {
-  const { connection, privateSide } = await refusedAnswerThatStaysOpen("HTTP/1.1 404 Not Found\r\nConnection : keep-alive\r\nConnection: upgrade\r\n\r\nbody");
-  await until(() => connection.received().endsWith("body"));
-  privateSide.end();
-  await until(() => connection.closed());
+  const { connection } = await refusalRelayedUntilApplicationCloses("HTTP/1.1 404 Not Found\r\nConnection : keep-alive\r\nConnection: upgrade\r\n\r\nbody", "body");
   // The well-formed field is replaced; the malformed line, which already
   // makes the answer close-delimited, is left as it came.
   expect(connection.received()).toBe("HTTP/1.1 404 Not Found\r\nConnection : keep-alive\r\nConnection: close\r\n\r\nbody");
 });
 
 test("a folded Connection field is removed whole when the refusal is rewritten", async () => {
-  const { connection, privateSide } = await refusedAnswerThatStaysOpen("HTTP/1.1 404 Not Found\r\nConnection: keep-alive\r\n  , upgrade\r\nX-After: 1\r\n\r\nbody");
-  await until(() => connection.received().endsWith("body"));
-  privateSide.end();
-  await until(() => connection.closed());
+  const { connection } = await refusalRelayedUntilApplicationCloses("HTTP/1.1 404 Not Found\r\nConnection: keep-alive\r\n  , upgrade\r\nX-After: 1\r\n\r\nbody", "body");
   expect(connection.received()).toBe("HTTP/1.1 404 Not Found\r\nX-After: 1\r\nConnection: close\r\n\r\nbody");
 });
 
@@ -705,7 +709,7 @@ test("a client that keeps sending gets the whole refusal, the boundary lingering
 
 /** Keeps writing as a client would until the boundary's side is gone and a
  * write is reset: while the connection lingers, writes are discarded. */
-const waitForResetWhileWriting = (connection: ReturnType<typeof openRawHttpConnection>) =>
+const waitForClosureWhileWriting = (connection: ReturnType<typeof openRawHttpConnection>) =>
   until(() => { if (!connection.socket.destroyed) connection.socket.write("x"); return connection.closed(); });
 
 const smallRefusal = "HTTP/1.1 404 Not Found\r\nContent-Length: 7\r\n\r\nrefused";
@@ -717,7 +721,7 @@ test("lingering: a longer injected linger is clamped to the default 2 seconds", 
   connection.socket.write(websocketUpgradeRequest("/refused", app.host));
   await until(() => connection.ended());
   const ended = Date.now();
-  await waitForResetWhileWriting(connection);
+  await waitForClosureWhileWriting(connection);
   expect(Date.now() - ended).toBeLessThan(3000);
 });
 
@@ -740,7 +744,7 @@ test("lingering: the linger timer destroys a connection whose client never ends 
   await until(() => connection.ended());
   const ended = Date.now();
   // Writes are discarded while it lingers, and reset once it is destroyed.
-  await waitForResetWhileWriting(connection);
+  await waitForClosureWhileWriting(connection);
   expect(Date.now() - ended).toBeGreaterThanOrEqual(250);
   expect(Date.now() - ended).toBeLessThan(1500);
 });
@@ -864,6 +868,22 @@ test("an answer whose head never ends with CRLF CRLF is relayed as it came when 
   expect(app.answerHead()).toBe(0);
 });
 
+test("a client's EOF during retirement is not held or forwarded", async () => {
+  // The private connection cannot be made: retiring starts at its error.
+  const unused = createNetServer();
+  await new Promise<void>(resolve => unused.listen(0, "127.0.0.1", resolve));
+  const refusedPort = (unused.address() as AddressInfo).port;
+  await new Promise(resolve => unused.close(resolve));
+  const app = await privateListenerBoundary("refuseAndClose", { connectPrivate: () => connect({ host: "127.0.0.1", port: refusedPort }) });
+  const connection = openConnectionWithTeardown(app, { allowHalfOpen: true });
+  connection.socket.write(websocketUpgradeRequest("/refused", app.host));
+  await until(() => connection.ended());
+  connection.socket.end();
+  await until(() => connection.closed());
+  expect(app.peakHeldEnds()).toBe(0);
+  expect(app.heldEnds()).toBe(0);
+});
+
 // Accepted upgrades.
 
 test("the application's end of a tunnel reaches the client while writes toward the application are blocked", async () => {
@@ -909,18 +929,22 @@ test("tunnel bytes sent with the 101 stay unread until the 101 handoff has been 
 });
 
 test("a 101 and a tunnel the application sends and closes at once reach a slow client whole", async () => {
-  const tunnel = "t".repeat(8 * 1024 * 1024);
+  // Small enough for the buffers on the way, so the application can finish
+  // and close while the client reads nothing.
+  const tunnel = "t".repeat(1024 * 1024);
+  let applicationClosed = false;
   const app = await privateListenerBoundary(socket => {
+    socket.on("close", () => { applicationClosed = true; });
     socket.end(`${ACCEPTED_101}${tunnel}`);
   });
   app.wire.answer();
   const connection = openConnectionWithTeardown(app, { allowHalfOpen: true });
   connection.socket.pause();
   connection.socket.write(websocketUpgradeRequest("/socket", app.host));
-  // Once the application has the request it answers and closes at once;
-  // the client reads nothing until then, so whatever the boundary has
-  // queued for it must survive the application's close.
-  await until(() => app.wire.requested);
+  // The application has answered and closed its connection while the client
+  // has read nothing; whatever the boundary queued must survive that.
+  await until(() => applicationClosed);
+  expect(connection.received()).toBe("");
   connection.socket.resume();
   await until(() => connection.ended());
   expect(connection.received()).toStartWith("HTTP/1.1 101");
@@ -939,8 +963,11 @@ test("bytes sent with an accepted handshake reach the WebSocket after its 101", 
 test("a frame and EOF sent with the handshake reach the WebSocket, the frame first", async () => {
   const app = upgradeFixture(); await app.ready;
   const connection = openConnectionWithTeardown(app, { allowHalfOpen: true });
+  webSocketEvents.length = 0;
   connection.socket.end(handshakeWithFrame(app.host, "before eof"));
-  await until(() => webSocketMessages.includes("before eof"));
+  // The application sees the frame, then the end of input, which closes it.
+  await until(() => webSocketEvents.includes("close"));
+  expect(webSocketEvents).toEqual(["message:before eof", "close"]);
 });
 
 test("bytes and an EOF held while a 101 is pending reach the tunnel in order, the EOF last", async () => {

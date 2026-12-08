@@ -24,6 +24,7 @@ export function upgradeGauges(metrics: PeakMetrics) {
   return {
     heldBytes: () => metrics.get(UPGRADE_METRICS.heldBytes),
     heldEnds: () => metrics.get(UPGRADE_METRICS.heldEnds),
+    peakHeldEnds: () => metrics.peaks.get(UPGRADE_METRICS.heldEnds) ?? 0,
     peakHeldBytes: () => metrics.peaks.get(UPGRADE_METRICS.heldBytes) ?? 0,
     backpressure: () => metrics.get(UPGRADE_METRICS.backpressure),
     peakBackpressure: () => metrics.peaks.get(UPGRADE_METRICS.backpressure) ?? 0,

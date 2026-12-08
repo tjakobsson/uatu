@@ -354,9 +354,14 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
       markClientBackpressure(); upstream.pause();
       socket.once("drain", () => { clearClientBackpressure(); if (drainMayResumeUpstream) upstream.resume(); });
     };
-    const resetUpgradeBookkeeping = () => { dropHeld(); holdEnd(false); clearClientBackpressure(); answerHead.reset(); };
+    /** Releases what was held for a final answer: client bytes and EOF. */
+    const releaseHeldInput = () => { dropHeld(); holdEnd(false); };
+    const resetUpgradeBookkeeping = () => { releaseHeldInput(); clearClientBackpressure(); answerHead.reset(); };
+    // Once retiring starts, a client EOF is only observed by the retirement
+    // itself: it is neither held nor forwarded.
+    let retiring = false;
     const forwardEnd = () => {
-      if (!clientEnded || upstream.writableEnded) return;
+      if (retiring || !clientEnded || upstream.writableEnded) return;
       const canForwardClientEof = phase === "accepted" || phase === "refused" || (phase === "pending" && heldBytes === 0);
       if (canForwardClientEof) upstream.end();
       holdEnd(!canForwardClientEof);
@@ -376,7 +381,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     const clientRetirement = createUpgradeClientRetirement(socket, () => {
       socket.off("data", hold); socket.unpipe(upstream); upstream.unpipe(socket);
       drainMayResumeUpstream = false; upstream.pause();
-      dropHeld(); holdEnd(false);
+      retiring = true; releaseHeldInput();
     });
     // A private error retires the client side through the draining path at
     // once, rather than discarding queued bytes, and without waiting for the

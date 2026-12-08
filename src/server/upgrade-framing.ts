@@ -35,8 +35,10 @@ export function createAnswerHeadScanner(limit: number, onLength: (length: number
  * out of bounds, leaving the answer to end with the connection. */
 export type BodyFramingTracker = { feed: (data: Buffer) => number; readonly done: boolean; readonly framed: boolean };
 
-/** One HTTP token (RFC 9110 5.6.2): field names and transfer codings. */
+/** One HTTP token (RFC 9110 5.6.2): field names, transfer codings and chunk
+ * extension names and values. */
 const TOKEN = "[!#$%&'*+.^_`|~0-9A-Za-z-]+";
+const TOKEN_CHAR = /^[!#$%&'*+.^_`|~0-9A-Za-z-]$/;
 /** Whether a header line is well formed: a token name directly before the
  * colon, and no bare CR or LF anywhere in it. Framing and the refusal's
  * Connection rewrite both use this one rule. */
@@ -108,35 +110,69 @@ function fixedBodyEnd(length: number): BodyFramingTracker {
     feed: data => { const taken = Math.min(remaining, data.length); remaining -= taken; return taken; } };
 }
 /** Chunk-size lines, chunk data with its CRLF, then trailer lines up to an
- * empty one, every line ended by CRLF. Only line ends matter, so a line is
- * never stored: the chunk size's hex digits are read, leading zeroes skipped
- * and at most 13 significant ones kept (an exact number); an extension must
- * start with `;`, after optional spaces or tabs, and the rest of its line,
- * like a trailer's, is skipped whatever its length. Anything else (a bare LF,
- * a CR not before LF, other text after the size, a chunk not followed by
- * CRLF) stops the tracking, leaving the answer to end with the connection. */
+ * empty one, every line ended by CRLF. Lines are never stored; each byte
+ * advances a small state machine, so extensions and trailers may be of any
+ * length. A chunk size's hex digits are read, leading zeroes skipped and at
+ * most 13 significant ones kept (an exact number). Extensions follow RFC 9112
+ * 7.1.1: `;` then a token name, optionally `=` and a token or quoted-string
+ * value, with spaces or tabs around those. Trailer lines must be well-formed
+ * field lines. Anything else (a bare LF, a CR not before LF, an empty or
+ * nameless extension, a trailer that is no field line, a chunk not followed
+ * by CRLF) stops the tracking, leaving the answer to end with the connection. */
 function chunkedBodyEnd(): BodyFramingTracker {
   let state: "size" | "data" | "data-end" | "trailer" | "done" | "unframed" = "size";
-  // Within a size line: reading digits, then spaces or tabs, then an extension.
-  let sizePart: "digits" | "space" | "extension" = "digits";
+  // Within a size line: the digits, spaces or tabs after them, then
+  // extensions; within a trailer line: its name, then its value.
+  let sizePart: "digits" | "space" | "before-name" | "name" | "after-name" | "before-value" | "token-value"
+    | "quoted" | "quoted-escape" | "after-value" = "digits";
+  let trailerPart: "name" | "value" = "name";
   // The chunk size's hex digits after leading zeroes, and whether it had any.
   let significantHex = "", sawSizeDigit = false, lineHasBytes = false, remaining = 0, afterCr = false;
+  const isToken = (char: string) => TOKEN_CHAR.test(char);
+  const isBws = (char: string) => char === " " || char === "\t";
   const lineEnd = () => {
     if (state === "size") {
-      if (!sawSizeDigit || sizePart === "space") state = "unframed";
+      const sizeLineComplete = sawSizeDigit && ["digits", "name", "after-name", "token-value", "after-value"].includes(sizePart);
+      if (!sizeLineComplete) state = "unframed";
       else state = (remaining = significantHex === "" ? 0 : Number.parseInt(significantHex, 16)) === 0 ? "trailer" : "data";
     } else if (state === "data-end") state = lineHasBytes ? "unframed" : "size";
     else if (!lineHasBytes) state = "done";
-    sizePart = "digits"; significantHex = ""; sawSizeDigit = false; lineHasBytes = false;
+    else if (trailerPart !== "value") state = "unframed";
+    sizePart = "digits"; trailerPart = "name"; significantHex = ""; sawSizeDigit = false; lineHasBytes = false;
   };
   const sizeByte = (byte: number) => {
     const char = String.fromCharCode(byte);
-    if (sizePart === "extension") return;
-    if (char === ";") { sizePart = "extension"; return; }
-    if (char === " " || char === "\t") { if (sawSizeDigit) sizePart = "space"; else state = "unframed"; return; }
-    if (sizePart !== "digits" || !/[0-9a-fA-F]/.test(char)) { state = "unframed"; return; }
-    sawSizeDigit = true;
-    if (significantHex !== "" || char !== "0") { significantHex += char; if (significantHex.length > 13) state = "unframed"; }
+    const next = (() => {
+      switch (sizePart) {
+        case "digits":
+          if (/[0-9a-fA-F]/.test(char)) {
+            sawSizeDigit = true;
+            if (significantHex !== "" || char !== "0") { significantHex += char; if (significantHex.length > 13) return "unframed"; }
+            return "digits";
+          }
+          if (!sawSizeDigit) return "unframed";
+          return isBws(char) ? "space" : char === ";" ? "before-name" : "unframed";
+        case "space": return isBws(char) ? "space" : char === ";" ? "before-name" : "unframed";
+        case "before-name": return isBws(char) ? "before-name" : isToken(char) ? "name" : "unframed";
+        case "name": return isToken(char) ? "name" : isBws(char) ? "after-name" : char === ";" ? "before-name" : char === "=" ? "before-value" : "unframed";
+        case "after-name": return isBws(char) ? "after-name" : char === ";" ? "before-name" : char === "=" ? "before-value" : "unframed";
+        case "before-value": return isBws(char) ? "before-value" : char === "\"" ? "quoted" : isToken(char) ? "token-value" : "unframed";
+        case "token-value": return isToken(char) ? "token-value" : isBws(char) ? "after-value" : char === ";" ? "before-name" : "unframed";
+        case "quoted":
+          if (char === "\"") return "after-value";
+          if (char === "\\") return "quoted-escape";
+          return byte === 0x09 || byte >= 0x20 && byte !== 0x7f ? "quoted" : "unframed";
+        case "quoted-escape": return byte === 0x09 || byte >= 0x20 && byte !== 0x7f ? "quoted" : "unframed";
+        case "after-value": return isBws(char) ? "after-value" : char === ";" ? "before-name" : "unframed";
+      }
+    })();
+    if (next === "unframed") state = "unframed"; else sizePart = next;
+  };
+  const trailerByte = (byte: number) => {
+    const char = String.fromCharCode(byte);
+    if (trailerPart === "value") return;
+    if (char === ":" && lineHasBytes) trailerPart = "value";
+    else if (!isToken(char)) state = "unframed";
   };
   return { get done() { return state === "done"; }, get framed() { return state !== "unframed"; }, feed: data => {
     let i = 0;
@@ -151,8 +187,9 @@ function chunkedBodyEnd(): BodyFramingTracker {
       if (afterCr) { afterCr = false; if (byte === 0x0a) lineEnd(); else state = "unframed"; continue; }
       if (byte === 0x0d) { afterCr = true; continue; }
       if (byte === 0x0a) { state = "unframed"; continue; }
-      lineHasBytes = true;
       if (state === "size") sizeByte(byte);
+      else if (state === "trailer") trailerByte(byte);
+      lineHasBytes = true;
     }
     return i;
   } };

@@ -86,6 +86,24 @@ test("malformed framing breaks even a bodyless answer's framing", () => {
   expect(framedAnswer("HEAD", "404", "Transfer-Encoding: gzip\u00a0, chunked")).toBe(false);
 });
 
+test("chunk extensions need a token name, and trailers must be field lines", () => {
+  const chunkedFramed = (body: string) => {
+    const tracker = createBodyFramingTracker("GET", "404", ["Transfer-Encoding: chunked"])!;
+    tracker.feed(Buffer.from(body, "latin1"));
+    return tracker.framed && tracker.done;
+  };
+  expect(chunkedFramed("5;name\r\nhello\r\n0\r\n\r\n")).toBe(true);
+  expect(chunkedFramed("5 ; a=1 ;b=\"x \\\" y\"\r\nhello\r\n0\r\nX-Trailer: 1\r\n\r\n")).toBe(true);
+  // An empty extension, an extension without a name, a value missing after
+  // `=`, an unterminated quoted value, and a trailer that is not a field.
+  expect(chunkedFramed("5;\r\nhello\r\n0\r\n\r\n")).toBe(false);
+  expect(chunkedFramed("5;=1\r\nhello\r\n0\r\n\r\n")).toBe(false);
+  expect(chunkedFramed("5;a=\r\nhello\r\n0\r\n\r\n")).toBe(false);
+  expect(chunkedFramed("5;a=\"x\r\nhello\r\n0\r\n\r\n")).toBe(false);
+  expect(chunkedFramed("5\r\nhello\r\n0\r\nnot a field\r\n\r\n")).toBe(false);
+  expect(chunkedFramed("5\r\nhello\r\n0\r\n folded: 1\r\n\r\n")).toBe(false);
+});
+
 test("a malformed header line in the answer head breaks the framing", () => {
   // Whitespace before the colon would otherwise hide a framing field.
   expect(framed("Transfer-Encoding : chunked", "Content-Length: 5")).toBe(false);
