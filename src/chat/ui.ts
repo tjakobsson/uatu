@@ -16,6 +16,7 @@ import { reducedMotion, scrollFollowMotion } from "./scroll-motion";
 import { timelineGeometry } from "./scroll-geometry";
 import { parseMarkdownAnchorKey } from "./markdown-anchor-key";
 import { ChatViewportController } from "./viewport";
+import { revealCaret } from "./caret";
 import { notificationAwaiting, notificationConversation } from "./notification-navigation";
 import { setActiveTab } from "../shell/tab-bar";
 import { expandChatPanel, isChatPanelOpen } from "./surface";
@@ -37,7 +38,7 @@ import { expandedWorkBudget } from "./work-budget";
 import { renderChatMarkdown } from "./markdown";
 import { decorateChatVisuals } from "./visual-ui";
 import { SHELL_WORKER_STOP_WARNING, SilentRunFollower, TaskInspectionPanel, formatTaskElapsed, taskForChild, taskById, taskInspection, type OpenTaskInspection } from "./task-inspection";
-import { composerRoutineState, formatUsd, latestPlanReport, latestRateLimit, planChip, planHasRows, planName, planReadoutRows, sessionTotalsTitle, standingSentence, usageAsOf, usageStale, type RateLimitStanding } from "./composer-status";
+import { composerRoutineState, formatUsd, latestPlanReport, latestRateLimit, planChip, rateLimitBadgeLabel, usagePill, usagePillLabel, planHasRows, planName, planReadoutRows, sessionTotalsTitle, standingSentence, usageAsOf, usageStale, type RateLimitStanding } from "./composer-status";
 import { buildPlanRowNodes, currentUsageReport, initUsagePaneControls, noteUsageReport, onUsageChange, onUsageRead, readStatusText, readUsageNow, refreshUsageIfStale, revealUsagePane, usageReadState, usageReadable } from "./usage-pane";
 import { isLiveConversationStatus } from "./types";
 import type { BackgroundTaskItem } from "./types";
@@ -212,6 +213,7 @@ export function initChat(api = new ChatApiClient()): void {
   const attachButton = document.querySelector<HTMLButtonElement>("#chat-attach");
   const attachInput = document.querySelector<HTMLInputElement>("#chat-attach-input");
   const attachmentsStrip = document.querySelector<HTMLElement>("#chat-attachments");
+  const attachmentCount = document.querySelector<HTMLButtonElement>("#chat-attachment-count");
   const imageViewer = document.querySelector<HTMLDialogElement>("#chat-image-viewer");
   const imageViewerImage = document.querySelector<HTMLImageElement>("#chat-image-viewer-image");
   const imageViewerName = document.querySelector<HTMLElement>("#chat-image-viewer-name");
@@ -993,7 +995,9 @@ export function initChat(api = new ChatApiClient()): void {
     if (!document.documentElement.hasAttribute("data-chat-answering")) return;
     const focused = focusedChatTextControl();
     if (focused) revealInOwningTimeline(focused);
-  });
+  // The touch input's cap and line floor follow the visible band; a draft
+  // sized under the old ones re-fits without an input event.
+  }, () => autosize(input));
 
   const flushSave = () => {
     if (saveTimer !== null) {
@@ -1160,6 +1164,9 @@ export function initChat(api = new ChatApiClient()): void {
     // WebKit move the timeline before the next geometry read. Keep its node.
     if (dismissalNotice.textContent !== dismissalText) dismissalNotice.textContent = dismissalText;
     dismissalNotice.hidden = !dismissalNotice.textContent;
+    // Hub text reports an outcome (a failure or skipped workers): feedback the
+    // compact composer keeps. The local device-only note is guidance.
+    dismissalNotice.toggleAttribute("data-feedback", Boolean(personalDismissals && dismissalText));
     const summary = workerSummary(workers);
     compactWorkersLabel.textContent = summary;
     compactWorkersList.querySelector("summary")?.setAttribute("aria-label", `Workers: ${summary}`);
@@ -2203,7 +2210,12 @@ export function initChat(api = new ChatApiClient()): void {
     const entries = currentPendingAttachments();
     const unavailable = currentUnavailableAttachments();
     attachmentsStrip.textContent = "";
-    attachmentsStrip.hidden = entries.length === 0 && unavailable.length === 0;
+    const staged = entries.length + unavailable.length;
+    attachmentsStrip.hidden = staged === 0;
+    if (attachmentCount) {
+      attachmentCount.hidden = staged === 0;
+      attachmentCount.textContent = `${staged} ${staged === 1 ? "image" : "images"}`;
+    }
     for (const entry of entries) {
       const item = document.createElement("span");
       item.className = "chat-attachment";
@@ -2341,6 +2353,11 @@ export function initChat(api = new ChatApiClient()): void {
     if (attachButton.disabled) return;
     attachInput?.click();
   });
+  // Ending the edit is the whole action: the keyboard closes, the compact
+  // state ends with it, and CSS returns the thumbnail strip in its place.
+  // The count hides once the keyboard closes: focus is not left on it, and
+  // goes to no other control that could reopen the keyboard.
+  attachmentCount?.addEventListener("click", () => { input.blur(); attachmentCount.blur(); });
   attachInput?.addEventListener("change", () => {
     const files = Array.from(attachInput.files ?? []);
     attachInput.value = "";
@@ -2550,6 +2567,27 @@ export function initChat(api = new ChatApiClient()): void {
     if (knownAsReport?.source !== known) knownAsReport = { source: known, item: { id: "context:last-known", type: "context_report", createdAt: known.reportedAt, total: 0, plan: known.plan } };
     return knownAsReport.item;
   };
+  // Touch shows usage at the right end of the workspace line; desktop keeps
+  // it in the composer. A short band (landscape, or a keyboard band under
+  // the short line) hides that line, so there it shows on the composer's
+  // action row instead (and a standing in the composer summary).
+  const usageHome = composerChips ? { parent: composerChips.parentElement, next: composerChips.nextSibling } : null;
+  const identityLine = document.querySelector<HTMLElement>(".chat-header .chat-identity");
+  const placeUsageIndicator = () => {
+    if (!composerChips || !usageHome?.parent || !identityLine) return;
+    const root = document.documentElement;
+    const header = root.dataset.uiMode === "touch" && !root.hasAttribute("data-chat-short");
+    if (header && composerChips.parentElement !== identityLine) identityLine.append(composerChips);
+    else if (!header && composerChips.parentElement !== usageHome.parent) usageHome.parent.insertBefore(composerChips, usageHome.next?.parentNode === usageHome.parent ? usageHome.next : null);
+  };
+  new MutationObserver(placeUsageIndicator).observe(document.documentElement, { attributes: true, attributeFilter: ["data-ui-mode", "data-chat-short"] });
+  placeUsageIndicator();
+  // The accessible name follows the layout the reader sees.
+  const applyPlanUsageLabel = () => {
+    if (!planUsageSummary) return;
+    const label = document.documentElement.dataset.uiMode === "touch" ? planUsageSummary.dataset.labelTouch : planUsageSummary.dataset.labelDesktop;
+    if (label && planUsageSummary.getAttribute("aria-label") !== label) planUsageSummary.setAttribute("aria-label", label);
+  };
   const syncPlanUsage = (standing: RateLimitStanding | undefined) => {
     if (!planUsage || !planUsageSummary) return;
     const own = projection && declares("context") ? latestPlanReport(projection.items) : undefined;
@@ -2568,7 +2606,8 @@ export function initChat(api = new ChatApiClient()): void {
     // One chip for the plan and the standing together. It can be shown for
     // a standing alone, so a login with no plan is not left with nowhere to
     // say it is rate limited.
-    const chip = planChip(report || totals ? { ...(plan ? { plan } : {}), ...(totals ? { session: totals } : {}) } : undefined, standing);
+    const summary = report || totals ? { ...(plan ? { plan } : {}), ...(totals ? { session: totals } : {}) } : undefined;
+    const chip = planChip(summary, standing);
     planUsage.hidden = !chip;
     if (!chip) {
       planUsage.open = false;
@@ -2583,6 +2622,22 @@ export function initChat(api = new ChatApiClient()): void {
     planUsageSummary.textContent = chip.text;
     planUsage.dataset.level = chip.level;
     planUsage.dataset.summary = chip.kind;
+    // Touch shows the chip as a one-line indicator in the Chat header (short
+    // window name and figure). Each layout's name starts with what it shows:
+    // desktop the chip's words, touch the indicator's ("Plan usage: Fable
+    // 83%"); either adds a standing with its reset where its words omit it.
+    const standingName = standing && chip.kind !== "rate-limit" ? ` · ${rateLimitBadgeLabel(standing)}` : "";
+    const desktopLabel = chip.kind === "rate-limit" ? chip.text : `${chip.kind === "plan" ? "Plan usage" : "Conversation cost"}: ${chip.text}${standingName}`;
+    const pill = usagePill(summary, standing, chip.level);
+    planUsageSummary.dataset.labelDesktop = desktopLabel;
+    planUsageSummary.dataset.labelTouch = pill ? usagePillLabel(pill, summary, standing) : desktopLabel;
+    applyPlanUsageLabel();
+    planUsageSummary.dataset.pillName = pill?.name ?? "";
+    planUsageSummary.dataset.pillValue = pill?.value ?? "";
+    planUsage.dataset.band = pill?.band ?? "normal";
+    // A standing keeps the indicator visible with the keyboard open.
+    planUsage.toggleAttribute("data-standing", Boolean(standing));
+    placeUsageIndicator();
     // The standing is repainted on its own, not only when the report moves:
     // a rate limit can begin and end without the login reporting a window.
     // The reset is part of the key, not just the message and level: a
@@ -2677,6 +2732,7 @@ export function initChat(api = new ChatApiClient()): void {
   // owner writes (sidebar/shell, shell/ui-mode, sidebar/panes), so the pin
   // watches the stamps rather than subscribing to three owners.
   const planPinObserver = new MutationObserver(() => {
+    applyPlanUsageLabel();
     if (planUsage?.open) syncPlanPin();
   });
   planPinObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-ui-mode"] });
@@ -3040,8 +3096,11 @@ export function initChat(api = new ChatApiClient()): void {
   // Shared by the selected conversation and the open child. Each surface
   // supplies its own selection/read/mutation ownership; neither owns the
   // other's projection, draft, anchor or stream installation.
+  // "superseded": the read stayed owned, but live events advanced the held
+  // projection past its snapshot. That is not a failed read; the caller may
+  // read again from the newer projection.
   async function readLoadedConversationRange(current: ChatProjection, signal: AbortSignal,
-    latest: () => ChatProjection | null, ownsOwner: () => boolean): Promise<{ snapshot: ConversationSnapshot; isCurrent(): boolean } | null> {
+    latest: () => ChatProjection | null, ownsOwner: () => boolean): Promise<{ snapshot: ConversationSnapshot; isCurrent(): boolean } | "superseded" | null> {
     const id = current.conversationId;
     // Match TimelineRenderer's empty-markdown carrier rule. These rows keep
     // their accounting in the snapshot, but cannot locate the reader's range.
@@ -3091,7 +3150,10 @@ export function initChat(api = new ChatApiClient()): void {
         if (!page) return null;
         if (!ownsRead() || page.conversation.id !== id || page.generation !== head.generation) return null;
         if (page.cursor !== snapshot.cursor) {
-          if (pass !== 0 || projectionFromSnapshot(page).sequence <= projectionFromSnapshot(snapshot).sequence) return null;
+          // The verifying pass expects a stable cursor. Moved there by a live
+          // event, an owned read is overtaken, not failed: read again.
+          if (pass !== 0) return ownsRead() ? "superseded" : null;
+          if (projectionFromSnapshot(page).sequence <= projectionFromSnapshot(snapshot).sequence) return null;
           advanced = true;
         }
         snapshot = { ...head, cursor: page.cursor, items: prependSnapshot(projectionFromSnapshot(snapshot), page).items, olderCursor: page.olderCursor,
@@ -3116,19 +3178,21 @@ export function initChat(api = new ChatApiClient()): void {
       const held = latest()!;
       return snapshot.generation !== held.generation || projectionFromSnapshot(snapshot).sequence >= held.sequence;
     };
-    return isCurrent() ? { snapshot, isCurrent } : null;
+    if (isCurrent()) return { snapshot, isCurrent };
+    return ownsRead() && snapshot.conversation.id === id ? "superseded" : null;
   }
 
-  async function refreshSelectedConversation(id: string, pendingEntry?: { id: string; action: PendingQueueAction }): Promise<boolean> {
+  async function refreshSelectedConversation(id: string, pendingEntry?: { id: string; action: PendingQueueAction }, attempts = 3): Promise<boolean> {
     const token = selectionGeneration;
     const current = projection;
     if (!current || current.conversationId !== id || activeConversationId() !== id) return false;
     const epoch = projectionEpoch;
     const historyBusy = composer.historyBusy(id);
     try {
-      return await runConversationRead("Updating conversation...", () => { void refreshSelectedConversation(id, pendingEntry); }, async signal => {
+      const result = await runConversationRead<boolean | "superseded">("Updating conversation...", () => { void refreshSelectedConversation(id, pendingEntry); }, async signal => {
         const read = await readLoadedConversationRange(current, signal, () => projection, () => token === selectionGeneration
           && projectionEpoch === epoch && activeConversationId() === id && composer.historyBusy(id) === historyBusy);
+        if (read === "superseded") return read;
         if (!read?.isCurrent()) return false;
         const snapshot = composer.checkedSnapshot(id, read.snapshot, pendingEntry);
         const previousStream = stream;
@@ -3139,6 +3203,12 @@ export function initChat(api = new ChatApiClient()): void {
         previousStream?.close();
         return true;
       });
+      if (result !== "superseded") return result;
+      // Live events overtook this snapshot under the same ownership. Read
+      // again from the newer projection rather than reporting a failure.
+      const ownsRetry = attempts > 1 && token === selectionGeneration && projectionEpoch === epoch && activeConversationId() === id
+        && projection?.conversationId === id && projection.generation === current.generation;
+      return ownsRetry ? await refreshSelectedConversation(id, pendingEntry, attempts - 1) : false;
     } catch (error) {
       return false;
     }
@@ -3476,6 +3546,9 @@ export function initChat(api = new ChatApiClient()): void {
     configurationPicker?.open();
   });
   configurationTrigger.addEventListener("mousedown", event => keepTouchComposerFocus(event));
+  // Touch's usage pill can be tapped with the keyboard open (a standing keeps
+  // it in the compact composer): a glance at usage must not end the edit.
+  planUsageSummary?.addEventListener("mousedown", event => keepTouchComposerFocus(event));
   renderConfiguration();
   // With one agent there is no choice to offer; with more, creation asks.
   // The menu shows every offered agent with its availability, so an
@@ -4606,7 +4679,9 @@ export function initChat(api = new ChatApiClient()): void {
         // in-flight history mutation. Its settled epoch owns the next attempt.
         if (!historyBusy && held) {
           const read = await readLoadedConversationRange(held, signal, () => next.projection, ownsOwner);
-          snapshot = read?.isCurrent() ? read.snapshot : null;
+          // A superseded child read waits out the loop's backoff and re-reads
+          // from the newer `next.projection`, like any other unusable read.
+          snapshot = read && read !== "superseded" && read.isCurrent() ? read.snapshot : null;
         } else if (!historyBusy) {
           const first = await api.snapshot(id, undefined, signal);
           snapshot = ownsOwner() ? first : null;
@@ -5918,9 +5993,18 @@ function disableCard(itemId: string, disabled: boolean): void {
   document.querySelectorAll<HTMLButtonElement | HTMLInputElement>(`[data-chat-item-id="${CSS.escape(itemId)}"] button, [data-chat-item-id="${CSS.escape(itemId)}"] input`).forEach(control => { control.disabled = disabled; });
 }
 
-function autosize(input: HTMLTextAreaElement): void {
+/** Grows the input with its draft up to the viewport controller's touch cap,
+ *  `--chat-input-max`, or a fixed 192px where none is set (desktop). */
+export function autosize(input: HTMLTextAreaElement): void {
+  // The height this input last sized itself to: a cap change can already
+  // have clamped its box, so compare what autosize wrote, not what is drawn.
+  const before = parseFloat(input.style.height);
   input.style.height = "auto";
-  input.style.height = `${Math.min(input.scrollHeight, 192)}px`;
+  const cap = typeof getComputedStyle === "function" ? parseFloat(getComputedStyle(input).getPropertyValue("--chat-input-max")) : Number.NaN;
+  const height = Math.min(input.scrollHeight, Number.isFinite(cap) ? cap : 192);
+  input.style.height = `${height}px`;
+  // A box resized under the caret does not scroll to it as typing does.
+  if (height < before) revealCaret(input);
 }
 
 function positionFromStored(value: Presentation["anchors"][string] | undefined): TimelinePosition {

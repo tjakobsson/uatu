@@ -1,6 +1,7 @@
 import { tabBarBottomInset } from "../shell/tab-bar";
 import { onUiModeChange } from "../shell/ui-mode";
 import { MEDIA_LAYOUT_EVENT, mediaDockHeight } from "../media/layout";
+import { EMERGENCY_READING } from "./work-budget";
 
 /** A restored page reports its final metrics a moment after the transition. */
 const RESYNC_SETTLE_MS = 250;
@@ -10,12 +11,19 @@ export class ChatViewportController {
   private resyncFrame: number | null = null;
   private resyncTimer: ReturnType<typeof setTimeout> | null = null;
   private observer: ResizeObserver | null = null;
+  private chromeObserver: ResizeObserver | null = null;
+  private chromeFrame: number | null = null;
+  private lastVisibleHeight: number | null = null;
+  /** A refit owed to an input that was not rendered (Chat behind another tab). */
+  private refitPending = false;
+  private lastInputWidth: number | null = null;
   private unsubscribeMode: (() => void) | null = null;
   private correctionPending = false;
   private lastTop: number | null = null;
   private lastHeight: number | null = null;
   private lastVisualHeight: number | null = null;
   private lastCovered: number | null = null;
+  private lastInputMax: number | null = null;
 
   /** Every listener shares one frame: a pan must cost one write, not one per event. */
   private readonly schedule = () => {
@@ -40,6 +48,8 @@ export class ChatViewportController {
     private readonly surface: HTMLElement,
     private readonly composer: HTMLElement,
     private readonly requestCorrection: () => void,
+    /** The input's cap or line floor changed: re-fit a draft sized under the old one. */
+    private readonly inputChanged: () => void = () => {},
   ) {}
 
   start(): void {
@@ -54,7 +64,22 @@ export class ChatViewportController {
     if (typeof ResizeObserver === "function") {
       this.observer = new ResizeObserver(this.schedule);
       this.observer.observe(this.composer);
+      // A notice can narrow the input without resizing the composer.
+      const input = this.composer.querySelector("textarea");
+      if (input) this.observer.observe(input);
       this.observer.observe(this.surface);
+      // Chrome the input's room is measured against (the work dock, a login
+      // notice, the header) can change height without resizing anything
+      // above; only the input's cap and line floor follow it, not the scroll
+      // corrections. A shown child is reported going from no box to a size.
+      this.chromeObserver = new ResizeObserver(() => {
+        if (this.chromeFrame !== null || typeof requestAnimationFrame !== "function") return;
+        this.chromeFrame = requestAnimationFrame(() => {
+          this.chromeFrame = null;
+          if (this.lastHeight !== null && this.lastVisibleHeight !== null) this.syncInput(this.lastVisibleHeight, this.lastHeight);
+        });
+      });
+      for (const child of this.surface.children) if (this.chromeCount(child) === "box") this.chromeObserver.observe(child);
     }
     this.apply();
   }
@@ -70,6 +95,10 @@ export class ChatViewportController {
     window.removeEventListener("pageshow", this.resync);
     window.removeEventListener("focus", this.resync);
     this.observer?.disconnect();
+    this.chromeObserver?.disconnect();
+    this.chromeObserver = null;
+    if (this.chromeFrame !== null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(this.chromeFrame);
+    this.chromeFrame = null;
     if (this.frame !== null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(this.frame);
     this.frame = null;
     this.cancelResync();
@@ -118,6 +147,8 @@ export class ChatViewportController {
       if (this.lastTop !== top) this.surface.style.setProperty("--chat-visual-top", `${top}px`);
       if (this.lastHeight !== surfaceHeight) this.surface.style.setProperty("--chat-visual-height", `${surfaceHeight}px`);
       if (this.lastCovered !== covered) this.surface.style.setProperty("--chat-keyboard-inset", `${covered}px`);
+      this.syncInput(metrics.height, surfaceHeight);
+      this.lastVisibleHeight = metrics.height;
       this.lastTop = top;
       this.lastHeight = surfaceHeight;
       this.lastVisualHeight = height;
@@ -131,6 +162,19 @@ export class ChatViewportController {
       this.surface.style.removeProperty("--chat-visual-top");
       this.surface.style.removeProperty("--chat-visual-height");
       this.surface.style.removeProperty("--chat-keyboard-inset");
+      this.surface.style.removeProperty("--chat-input-max");
+      this.surface.removeAttribute("data-chat-input-one-line");
+      // Leaving touch drops the touch cap: refit once to desktop's, now or
+      // when the input is next rendered.
+      if (this.lastInputMax !== null) this.refitPending = true;
+      const input = this.composer.querySelector("textarea");
+      if (this.refitPending && !(input && typeof input.getClientRects === "function" && input.getClientRects().length === 0)) {
+        this.refitPending = false;
+        this.inputChanged();
+      }
+      this.lastInputMax = null;
+      this.lastInputWidth = null;
+      this.lastVisibleHeight = null;
       this.lastTop = null;
       this.lastHeight = null;
       this.lastVisualHeight = null;
@@ -150,6 +194,94 @@ export class ChatViewportController {
     this.requestCorrection();
   }
 
+  /** The input's cap and line floor for the visible Chat height and band. */
+  private syncInput(visibleHeight: number, band: number): void {
+    // A hidden input has no geometry to measure or fit: sizing it now would
+    // collapse the draft, so the refit waits until it is rendered again.
+    const input = this.composer.querySelector("textarea");
+    if (input && typeof input.getClientRects === "function" && input.getClientRects().length === 0) {
+      this.refitPending = true;
+      return;
+    }
+    const lines = this.inputLines(band);
+    // The one input cap: touch CSS clamps to it and autosize reads it back
+    // as --chat-input-max, so the two cannot disagree. Growth also stops
+    // where the controls would leave the band, never below the line floor.
+    // The whole composer is held to half the visible Chat; the input, the
+    // only part that can give way, gives the rest of it up first.
+    const floor = lines.oneLine ? lines.oneLineHeight : lines.twoLines;
+    const inputMax = chatInputFallbackMax(Math.min(chatInputMax(visibleHeight, floor), chatComposerHalfCap(visibleHeight, lines.rest)), lines.room, floor);
+    // A narrower or wider input rewraps its draft at the same cap. Height is
+    // autosize's own output and never counts, so a refit cannot feed itself.
+    const width = input ? input.getBoundingClientRect().width : null;
+    let changed = this.refitPending || (this.lastInputWidth !== null && width !== this.lastInputWidth);
+    this.lastInputWidth = width;
+    this.refitPending = false;
+    if (this.lastInputMax !== inputMax) { this.surface.style.setProperty("--chat-input-max", `${inputMax}px`); changed = true; }
+    this.lastInputMax = inputMax;
+    // Two lines yield to one only where they cannot fit beside the rest of
+    // the surface's minimum chrome; Send must stay inside the band.
+    if (this.surface.hasAttribute("data-chat-input-one-line") !== lines.oneLine) { this.surface.toggleAttribute("data-chat-input-one-line", lines.oneLine); changed = true; }
+    if (changed) this.inputChanged();
+  }
+
+  /**
+   * The input's two-line height, and whether it must fall back to one line:
+   * the surface's other in-flow chrome (the work dock at its measured floor,
+   * the transcript at its reading floor)
+   * plus the composer with a two-line input must fit in the band. Measured
+   * against two lines whatever the input shows now, so the fallback itself
+   * cannot flip the decision back.
+   */
+  private inputLines(band: number): { twoLines: number; oneLine: boolean; oneLineHeight: number; room: number; rest: number } {
+    const input = this.composer.querySelector("textarea");
+    if (!input || typeof getComputedStyle !== "function") return { twoLines: 0, oneLine: false, oneLineHeight: 0, room: Infinity, rest: 0 };
+    const css = getComputedStyle(input);
+    const px = (value: string) => parseFloat(value) || 0;
+    const line = px(css.lineHeight);
+    const chrome = px(css.paddingTop) + px(css.paddingBottom) + px(css.borderTopWidth) + px(css.borderBottomWidth);
+    const twoLines = 2 * line + chrome;
+    if (!line || this.composer.hidden) return { twoLines, oneLine: false, oneLineHeight: line + chrome, room: Infinity, rest: 0 };
+    const surfaceCss = getComputedStyle(this.surface);
+    let others = px(surfaceCss.paddingTop) + px(surfaceCss.paddingBottom);
+    for (const child of this.surface.children) {
+      const count = this.chromeCount(child);
+      if (count === "skip") continue;
+      const childCss = getComputedStyle(child);
+      if (childCss.display === "none" || childCss.position === "absolute" || childCss.position === "fixed") continue;
+      let height = count === "floor" ? Math.min(px(childCss.minHeight), EMERGENCY_READING) : child.getBoundingClientRect().height;
+      if (child.id === "chat-work-dock") {
+        const style = (child as HTMLElement).style;
+        const floor = px(style.getPropertyValue(child.hasAttribute("data-work-cramped") ? "--chat-work-floor" : "--chat-work-full-floor"));
+        if (floor > 0) height = Math.min(height, floor);
+      }
+      others += height + px(childCss.marginTop) + px(childCss.marginBottom);
+    }
+    // The input's row: in short landscape the actions sit beside it.
+    const inputBox = input.getBoundingClientRect();
+    const actions = this.composer.querySelector(".chat-composer-actions")?.getBoundingClientRect();
+    const beside = actions && actions.height > 0 && actions.top < inputBox.bottom - 1 && actions.bottom > inputBox.top + 1 ? actions.height : 0;
+    const composerCss = getComputedStyle(this.composer);
+    // The composer without its input row; the room is what the band leaves that row.
+    const rest = this.composer.getBoundingClientRect().height - Math.max(inputBox.height, beside) + px(composerCss.marginTop) + px(composerCss.marginBottom);
+    // The fallback is decided with the short states' block padding in place
+    // (touch CSS drops it under the fallback), so dropping it cannot undo it.
+    const padBlock = typeof composerCss.getPropertyValue === "function" ? composerCss.getPropertyValue("--chat-composer-pad-block") : "";
+    const decided = padBlock ? rest - px(composerCss.paddingTop) - px(composerCss.paddingBottom) + 2 * px(padBlock) : rest;
+    return { twoLines, oneLine: !chatInputTwoLinesFit(band, others + decided + Math.max(twoLines, beside)), oneLineHeight: line + chrome, room: band - others - rest, rest };
+  }
+
+  /**
+   * How a surface child counts against the input's room: the composer not at
+   * all, the transcript by its emergency reading floor (it yields the rest;
+   * counting its current allocation would hand it the input's room), every
+   * other child by its box. The chrome observer watches the "box" children.
+   */
+  private chromeCount(child: Element): "skip" | "floor" | "box" {
+    if (child === this.composer) return "skip";
+    return child.classList.contains("chat-transcript-area") ? "floor" : "box";
+  }
+
   private cancelResync(): void {
     if (this.resyncFrame !== null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(this.resyncFrame);
     this.resyncFrame = null;
@@ -164,4 +296,27 @@ export function chatViewportMetrics(visualHeight: number, visualTop: number, lay
   // A platform that pans the page under the keyboard occludes less than the
   // keyboard takes; the layout/visual height difference sees it either way.
   return { height: Math.max(0, visualHeight - tabInset - playerHeight), tabInset, keyboardVisible: layoutHeight - visualHeight > Math.max(80, tabBarInset) };
+}
+
+/** The touch input cap: 40% of the visible Chat height, never below the line floor. */
+export function chatInputMax(visibleHeight: number, floor: number): number {
+  return Math.round(Math.max(floor, visibleHeight * 0.4));
+}
+
+/** Whether chrome sized with a two-line input fits the band (1px tolerance). */
+export function chatInputTwoLinesFit(band: number, chromeWithTwoLines: number): boolean {
+  return chromeWithTwoLines <= band + 1;
+}
+
+/** The input grows only into the room the band leaves its row, within the
+ *  40% cap and never below the active line floor (two lines, or one under
+ *  the fallback). */
+export function chatInputFallbackMax(cap: number, room: number, floor: number): number {
+  return Math.round(Math.max(floor, Math.min(cap, room)));
+}
+
+/** What half the visible Chat leaves the input once the composer's other
+ *  measured parts (strip or count, actions, notices, padding) are placed. */
+export function chatComposerHalfCap(visibleHeight: number, rest: number): number {
+  return Math.round(visibleHeight * 0.5 - rest);
 }

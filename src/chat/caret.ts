@@ -1,0 +1,45 @@
+/**
+ * Keeping a textarea's caret line in view after the textarea shrinks (a
+ * keyboard opening, the image count appearing): the browser scrolls to the
+ * caret when the reader types, not when the box is resized under it.
+ */
+
+/** The scrollTop that brings the caret line into view, moving no further. */
+export function caretRevealScrollTop(box: { scrollTop: number; clientHeight: number; caretTop: number; caretBottom: number }): number {
+  if (box.caretBottom > box.scrollTop + box.clientHeight) return box.caretBottom - box.clientHeight;
+  if (box.caretTop < box.scrollTop) return box.caretTop;
+  return box.scrollTop;
+}
+
+// The textarea properties that decide where its text wraps.
+const MIRRORED = ["boxSizing", "width", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "borderTopWidth", "borderRightWidth", "borderBottomWidth", "borderLeftWidth",
+  "fontFamily", "fontSize", "fontWeight", "fontStyle", "letterSpacing", "lineHeight", "textTransform", "wordSpacing", "textIndent", "tabSize"] as const;
+
+/** The caret line's top and bottom in the textarea's content coordinates. */
+export function caretLine(input: HTMLTextAreaElement): { caretTop: number; caretBottom: number } {
+  const css = getComputedStyle(input);
+  const mirror = document.createElement("div");
+  for (const property of MIRRORED) mirror.style[property] = css[property];
+  Object.assign(mirror.style, { position: "absolute", visibility: "hidden", top: "0", left: "-9999px", whiteSpace: "pre-wrap", overflowWrap: "break-word", wordBreak: css.wordBreak, height: "auto", overflow: "hidden" });
+  mirror.textContent = input.value.slice(0, input.selectionEnd ?? input.value.length);
+  const marker = document.createElement("span");
+  marker.textContent = "​";
+  mirror.append(marker);
+  document.body.append(mirror);
+  const line = parseFloat(css.lineHeight) || marker.offsetHeight;
+  const caretTop = marker.offsetTop - (parseFloat(css.paddingTop) || 0);
+  mirror.remove();
+  return { caretTop, caretBottom: caretTop + line };
+}
+
+/** Bring a focused textarea's caret line into view, scrolling no further. */
+export function revealCaret(input: HTMLTextAreaElement): void {
+  if (typeof getComputedStyle !== "function" || document.activeElement !== input) return;
+  const css = getComputedStyle(input);
+  const top = parseFloat(css.paddingTop) || 0, bottom = parseFloat(css.paddingBottom) || 0;
+  const { caretTop, caretBottom } = caretLine(input);
+  // scrollTop counts from the padding edge, where the text starts one
+  // padding down; the line is revealed clear of the bottom padding too.
+  const next = caretRevealScrollTop({ scrollTop: input.scrollTop, clientHeight: input.clientHeight, caretTop, caretBottom: caretBottom + top + bottom });
+  if (next !== input.scrollTop) input.scrollTop = next;
+}
