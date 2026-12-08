@@ -25,6 +25,7 @@ import {
   readStageTransform,
   type StageTransform,
 } from "./transform-helpers";
+import { withEngineBrowsers } from "./page-diagnostics";
 import { afterAnimationFrames } from "./sync-helpers";
 import { authorizeTerminal } from "./terminal-helpers";
 import { DOUBLE_TAP_MAX_GAP_MS } from "../../src/zoom/gestures";
@@ -376,6 +377,61 @@ test.describe("the media viewer over a hidden fullscreen terminal", () => {
     await expect(page.locator("#terminal-panel")).toHaveAttribute("data-display", "fullscreen");
   });
 });
+
+// Open link from a viewer opened by keyboard never puts focus back on the
+// image link it leaves: neither the viewer's focus return nor the browser's
+// own (a modal dialog's close() restores focus), sampled from a focusin
+// listener installed before the action, while a slow target keeps the old
+// image on the page.
+async function expectOpenLinkLeavesFocusAlone(page: Page): Promise<void> {
+  await openTreeFile(page, "media.md");
+  const frame = page.locator('#preview .media-zoom-frame:has(> .media-zoom-clip > a > img[alt="linked photo"])');
+  await expectLaidOut(frame);
+  await frame.locator(":scope > .media-zoom-clip > a").focus();
+  await page.keyboard.press("Enter");
+  await expectViewerOpen(page);
+  // A slow target: the old image stays on the page while the link is followed.
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route(/\/api\/document\?id=[^&]*target/, async route => {
+    await held;
+    await route.continue();
+  });
+  // Every focus that lands on the old image link, from here on.
+  await page.evaluate(() => {
+    const scope = window as unknown as { oldLink: Element | null; focusedOld: number };
+    scope.oldLink = document.querySelector('#preview a:has(> img[alt="linked photo"])');
+    scope.focusedOld = 0;
+    document.addEventListener("focusin", event => {
+      if (scope.oldLink?.contains(event.target as Node)) scope.focusedOld += 1;
+    }, true);
+  });
+  await page.locator(".media-viewer-toolbar").getByRole("button", { name: "Open link" }).focus();
+  await page.keyboard.press("Enter");
+  await expectViewerClosed(page);
+  const onOld = () => page.evaluate(() => {
+    const scope = window as unknown as { oldLink: Element | null; focusedOld: number };
+    return { focusedOld: scope.focusedOld, activeOnOld: !!scope.oldLink?.contains(document.activeElement) };
+  });
+  expect(await onOld()).toEqual({ focusedOld: 0, activeOnOld: false });
+  release();
+  await expect(page.locator("#preview-path")).toHaveText("target.md");
+  expect((await onOld()).focusedOld).toBe(0);
+}
+
+const engineTest = withEngineBrowsers(test);
+for (const engine of ["chromium", "webkit"] as const) {
+  engineTest(`Open link from a viewer opened by keyboard never puts focus back on the image link it leaves (${engine})`, async ({ launchBrowser, baseURL, request }) => {
+    const browser = await launchBrowser(engine);
+    const page = await browser.newPage({ baseURL, viewport: { width: 1280, height: 900 } });
+    try {
+      await seed(page, request);
+      await expectOpenLinkLeavesFocusAlone(page);
+    } finally {
+      await page.close();
+    }
+  });
+}
 
 test.describe("media viewer dismissal", () => {
   test.beforeEach(async ({ page, request }) => {

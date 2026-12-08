@@ -417,19 +417,14 @@ export function replaceMermaidCodeBlocks(html: string): string {
   );
 }
 
-// Strip Mermaid's intrinsic-pixel sizing from a rendered diagram so the SVG
-// scales to its container. Its controls, the button that opens the fullscreen
-// viewer and the inline zoom frame around it, are the preview's to add, and
-// only for a diagram of the body it presents (`onMermaidDiagramRendered`,
-// src/preview/media-zoom.ts): a diagram that renders in a body no longer
-// shown, or a syntax error drawn as a diagram, gets no control that opens
-// nothing.
-export function normalizeRenderedDiagram(node: HTMLElement): void {
-  settleDrawing(node);
-}
-
 // The drawing in a rendered node, found once for every path that renders one
-// (a fresh render, a cache hit): sized to its container, and classified.
+// (a fresh render, a cache hit): Mermaid's intrinsic-pixel sizing stripped so
+// the SVG scales to its container, and classified. Its controls, the button
+// that opens the fullscreen viewer and the inline zoom frame around it, are
+// the preview's to add, and only for a diagram of the body it presents
+// (`onMermaidDiagramRendered`, src/preview/media-zoom.ts): a diagram that
+// renders in a body no longer shown, or a syntax error drawn as a diagram,
+// gets no control that opens nothing.
 function settleDrawing(node: HTMLElement): { svg: SVGElement | null; outcome: DiagramOutcome } {
   const svg = node.querySelector<SVGElement>("svg");
   if (svg) normalizeMermaidSvg(svg);

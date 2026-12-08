@@ -382,7 +382,12 @@ edges (half a pixel in), so a header over one pixel rules it out. The top of
 the part in view (`visibleTop`) is found exactly, whether or not a toolbar
 fits below it: a covering sticky header's own bottom edge, else the hit
 test's boundary, bisected to a quarter pixel. A close to follow Open link
-returns no focus (`afterClose` is told so), leaving it to the navigation. The stage has an edge and a shadow in
+returns no focus (`afterClose` is told so), leaving it to the navigation; the
+browser's own close() of the modal would put focus back on what had it
+before showModal() (Chromium does so even with focus moved to the body, and
+nothing outside the modal can take it), so that element (`openedFrom`) is
+made inert for the close, which the dialog focusing steps pass over, as the
+preview's own close does with its whole body. The stage has an edge and a shadow in
 both themes. Content comes from the descriptor:
 
 - **Mermaid:** cloned SVG with remapped ids, as today.

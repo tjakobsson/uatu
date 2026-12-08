@@ -291,7 +291,7 @@ An image that is the only content of a link, apart from whitespace, SHALL open t
 #### Scenario: Open link follows an in-app document link
 - **WHEN** the viewer shows a linked image whose link targets another watched document and the user activates "Open link"
 - **THEN** the viewer closes and the preview shows the linked document
-- **AND** focus is not returned to the media the viewer was opened from: following the link places it, as any navigation does
+- **AND** focus is not returned to the media the viewer was opened from, neither by the viewer nor by the browser's own close of the modal dialog, even while a slow target keeps that media on the page: following the link places it, as any navigation does
 
 #### Scenario: Open link follows the copy an edit put on the page
 - **WHEN** the viewer shows a linked responsive image, an edit re-renders it, and before the new copy has picked its source the user activates "Open link"

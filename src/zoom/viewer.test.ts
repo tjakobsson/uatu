@@ -195,6 +195,29 @@ describe("Open link and focus", () => {
   });
 });
 
+describe("Open link and the browser's own focus return", () => {
+  test("focus leaves the dialog before it closes, so the browser returns none to the media the link leaves", () => {
+    // Focus as the browser moves it: showModal() takes it into the dialog,
+    // and close() puts it back on what had it before while it is inside.
+    const moves = dialogFake!.trackFocus();
+    const link = h.document.getElementById("link") as unknown as HTMLAnchorElement;
+    const thumb = h.document.getElementById("thumb") as unknown as HTMLElement;
+    let focusedAtNavigation: Element | null = null;
+    link.addEventListener("click", event => {
+      event.preventDefault();
+      focusedAtNavigation = h.document.activeElement;
+    });
+    thumb.focus();
+    h.viewer.openMediaViewer({ kind: "raster", src: "http://localhost/shot.png", link }, { returnFocusTo: thumb, viaKeyboard: true });
+    const openLink = h.document.querySelector<HTMLButtonElement>('.media-viewer-toolbar [aria-label="Open link"]')!;
+    openLink.focus();
+    const before = moves.length;
+    openLink.click();
+    expect(moves.slice(before)).not.toContain(thumb);
+    expect(focusedAtNavigation).not.toBe(thumb);
+  });
+});
+
 describe("media viewer stage", () => {
   test("an image opens from the supplied real source, never a placeholder, and stays an <img>", () => {
     const thumb = h.document.getElementById("thumb") as unknown as HTMLImageElement;

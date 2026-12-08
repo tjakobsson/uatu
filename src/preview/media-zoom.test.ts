@@ -11,8 +11,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test
 import { parseHTML } from "linkedom";
 
 import { installDialogFake, type DialogFake } from "../../tests/dialog-fake";
+import { controlMutationObservers } from "../../tests/mutation-observer-fake";
 import { renderMarkdownToHtml } from "../render/markdown";
-import { flushFrontSurfaceChanges } from "../shell/front-surface";
 import { __resetMermaidStateForTests, renderMermaidDiagrams, rerenderMermaidDiagrams } from "../render/preview";
 import { inlineZoomOf } from "../zoom/inline";
 import {
@@ -38,6 +38,9 @@ class InertObserver {
 }
 
 const { window, document } = parseHTML(`<html><head><base href="${BASE}"></head><body><div id="preview"></div><div id="terminal-panel" hidden data-display="docked"></div></body></html>`);
+// The shell's front-surface watch observes this window's stamps: delivered
+// on demand (`flush`), so a test knows the change has been taken in.
+const surfaceObservers = controlMutationObservers(window);
 const saved = GLOBALS.map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
 const preview = document.getElementById("preview") as unknown as HTMLElement;
 let frames: (() => void)[] = [];
@@ -90,6 +93,7 @@ beforeAll(() => {
 
 afterAll(() => {
   dialog?.uninstall();
+  surfaceObservers.uninstall();
   if (savedRect) Object.defineProperty(elementProto, "getBoundingClientRect", savedRect);
   else Reflect.deleteProperty(elementProto, "getBoundingClientRect");
   for (const [key, descriptor] of saved) {
@@ -792,14 +796,14 @@ describe("an open viewer across a re-render", () => {
         pressEnter("tapped");
         cover();
         // The shell announces the change (taken in at once here).
-        flushFrontSurfaceChanges(document);
+        surfaceObservers.flush();
         // The pick arrives with the Preview covered: no modal over it.
         load("tapped", `${BASE}wide.png`);
         nextFrame();
         expect(viewerOpen()).toBe(false);
         // Uncovered again, the cancelled open stays cancelled; the zoom stays.
         uncover();
-        flushFrontSurfaceChanges(document);
+        surfaceObservers.flush();
         nextFrame();
         expect(viewerOpen()).toBe(false);
         expect(scaleOf(frameOf("zoomed"))).toBeCloseTo(1.25, 9);

@@ -5,7 +5,6 @@ import {
   __drainMermaidQueueForTests,
   __resetMermaidStateForTests,
   normalizeMermaidSvg,
-  normalizeRenderedDiagram,
   onMermaidDiagramRendered,
   renderMermaidDiagrams,
   reobserveMermaidDiagrams,
@@ -78,13 +77,13 @@ describe("rendered diagram normalization", () => {
     expect(svg.getAttribute("width")).toBe("100%");
   });
 
-  test("normalizeRenderedDiagram sizes the SVG and leaves its controls to the preview", () => {
+  test("sizing a rendered diagram's SVG leaves its controls to the preview", () => {
     const div = doc.createElement("div");
     div.className = "mermaid";
     div.innerHTML =
       '<svg style="max-width: 412px;" width="412" height="240" viewBox="0 0 412 240"></svg>';
 
-    normalizeRenderedDiagram(div as unknown as HTMLElement);
+    normalizeMermaidSvg(div.querySelector("svg") as unknown as SVGElement);
 
     // No viewer trigger and no zoom markup here: the preview adds both, and
     // only for a diagram of the body it presents.
@@ -92,23 +91,26 @@ describe("rendered diagram normalization", () => {
     expect(div.querySelector("button, .media-zoom-frame, .mermaid-trigger-badge")).toBeNull();
   });
 
-  test("normalizeRenderedDiagram leaves a Mermaid syntax-error drawing without a viewer trigger", () => {
+  test("sizing a Mermaid syntax-error drawing adds no viewer trigger", () => {
     const div = doc.createElement("div");
     div.className = "mermaid";
     div.innerHTML = '<svg aria-roledescription="error" viewBox="0 0 400 200"><text class="error-text">Syntax error</text></svg>';
-    normalizeRenderedDiagram(div as unknown as HTMLElement);
+    normalizeMermaidSvg(div.querySelector("svg") as unknown as SVGElement);
     expect(div.querySelector("button")).toBeNull();
     expect(div.querySelector(":scope > svg")).not.toBeNull();
   });
 
-  test("normalizeRenderedDiagram is idempotent", () => {
+  test("sizing a diagram's SVG is idempotent", () => {
     const div = doc.createElement("div");
     div.className = "mermaid";
     div.innerHTML = '<svg viewBox="0 0 100 100"></svg>';
 
-    normalizeRenderedDiagram(div as unknown as HTMLElement);
-    normalizeRenderedDiagram(div as unknown as HTMLElement);
+    const svg = div.querySelector("svg") as unknown as SVGElement;
+    normalizeMermaidSvg(svg);
+    const once = svg.outerHTML;
+    normalizeMermaidSvg(svg);
 
+    expect(svg.outerHTML).toBe(once);
     expect(div.querySelectorAll(":scope > svg").length).toBe(1);
     expect(div.querySelector("button")).toBeNull();
   });

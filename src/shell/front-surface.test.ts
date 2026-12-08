@@ -1,13 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import { parseHTML } from "linkedom";
 
-import { FRONT_SURFACE_CHANGE_EVENT, flushFrontSurfaceChanges, onFrontSurfaceChange, previewIsFrontSurface } from "./front-surface";
+import { controlMutationObservers } from "../../tests/mutation-observer-fake";
+import { FRONT_SURFACE_CHANGE_EVENT, onFrontSurfaceChange, previewIsFrontSurface } from "./front-surface";
 
 function page(mode: "desktop" | "touch") {
   const { document, window } = parseHTML(
     `<html data-ui-mode="${mode}" data-active-tab="preview"><body><div class="main-stack"><div id="terminal-panel" hidden data-display="docked"></div></div></body></html>`,
   );
-  (globalThis as any).MutationObserver ??= (window as any).MutationObserver;
+  // Observers on this window deliver at once on `flush` (see the fixture).
+  const observers = controlMutationObservers(window);
   const doc = document as unknown as Document;
   const html = doc.documentElement;
   const terminal = doc.getElementById("terminal-panel")!;
@@ -17,7 +19,7 @@ function page(mode: "desktop" | "touch") {
     visibility = hidden ? "hidden" : "visible";
     doc.dispatchEvent(new (window as any).Event("visibilitychange"));
   };
-  return { doc, html, terminal, hide, window };
+  return { doc, html, terminal, hide, window, flush: observers.flush };
 }
 
 describe("the Preview as the surface in front", () => {
@@ -56,7 +58,7 @@ describe("the Preview as the surface in front", () => {
   });
 
   test("every transition that covers or uncovers it is announced once, and nothing else is", async () => {
-    const { doc, html, terminal, hide } = page("desktop");
+    const { doc, html, terminal, hide, flush } = page("desktop");
     const seen: boolean[] = [];
     const stop = onFrontSurfaceChange(() => seen.push(previewIsFrontSurface(doc)), doc);
     // The next announcement, for a transition expected to make one.
@@ -78,7 +80,7 @@ describe("the Preview as the surface in front", () => {
     expect(seen).toEqual([false, true, false, true]);
     // Not a change of what is in front: settled at once, nothing announced.
     html.setAttribute("data-chat-panel", "open");
-    flushFrontSurfaceChanges(doc);
+    flush();
     expect(seen).toHaveLength(4);
     // Visibility is announced as it changes.
     hide(true);
@@ -91,7 +93,7 @@ describe("the Preview as the surface in front", () => {
     expect(seen).toEqual([false, true, false, true, false, true, false]);
     stop();
     html.setAttribute("data-active-tab", "preview");
-    flushFrontSurfaceChanges(doc);
+    flush();
     expect(seen).toHaveLength(7);
   });
 });

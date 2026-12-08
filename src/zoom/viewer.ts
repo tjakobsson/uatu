@@ -19,7 +19,7 @@
 import { createVisualViewportSizer, type VisualViewportMetrics, type VisualViewportSizer } from "../shared/visual-viewport";
 import { viewerActionLabel, type ZoomAction } from "./actions";
 import { announceZoomChange, createZoomStatus, zoomLevelLabel } from "./announce";
-import { capturePointer, classifyPress, DOUBLE_TAP_MAX_GAP_MS, GestureTracker, movedPastSlop, pointerPoint } from "./gestures";
+import { capturePointer, classifyPress, DOUBLE_TAP_MAX_GAP_MS, GestureTracker, pointerPoint, PressTravel } from "./gestures";
 import { devicePixelScale, naturalSize, rasterEnlarged, sameAspectRatio, type MediaKind } from "./media";
 import { type CommitMode, gestureZoom, keyPan, markZoomLimits, panBy, RestCommit } from "./motion";
 import {
@@ -170,6 +170,9 @@ type ViewerInternals = {
   pending: PendingImage | null;
   link: HTMLAnchorElement | null;
   returnFocusTo: HTMLElement | null;
+  // What had focus when showModal() took it into the dialog: what the
+  // browser's own close() puts it back on.
+  openedFrom: Element | null;
   afterClose: ((focusReturned: boolean) => void) | null;
   // Bumped on every open: identifies the open a MediaViewerSession belongs to.
   session: number;
@@ -315,6 +318,7 @@ function createViewer(): ViewerInternals {
     pending: null,
     link: null,
     returnFocusTo: null,
+    openedFrom: null,
     afterClose: null,
     session: 0,
     lastClosedSession: 0,
@@ -422,14 +426,14 @@ function createViewer(): ViewerInternals {
     });
   };
 
-  let toolbarPress: { id: number; x: number; y: number; type: string; moved: boolean } | null = null;
+  let toolbarPress: { id: number; travel: PressTravel } | null = null;
   trackPointers(toolbar, event => (event.target as Element | null)?.closest<HTMLElement>("button") ?? toolbar, {
     down: event => {
-      toolbarPress = { id: event.pointerId, x: event.clientX, y: event.clientY, type: event.pointerType, moved: false };
+      toolbarPress = { id: event.pointerId, travel: new PressTravel(event.clientX, event.clientY, event.pointerType) };
     },
     move: event => {
       const press = toolbarPress;
-      if (press?.id === event.pointerId && movedPastSlop(Math.hypot(event.clientX - press.x, event.clientY - press.y), press.type)) press.moved = true;
+      if (press?.id === event.pointerId) press.travel.moveTo(event.clientX, event.clientY);
     },
   });
   // A touch scroll of an overflowing caption stays the browser's (its
@@ -438,7 +442,7 @@ function createViewer(): ViewerInternals {
   const settled = (act: () => void) => (event: MouseEvent) => {
     const press = toolbarPress;
     toolbarPress = null;
-    if (event.detail !== 0 && press?.moved) return;
+    if (event.detail !== 0 && press?.travel.outgrewSlop()) return;
     act();
   };
 
@@ -458,11 +462,22 @@ function createViewer(): ViewerInternals {
   buttons.fit.addEventListener("click", settled(fit));
   buttons.actualPixels.addEventListener("click", settled(announced(() => showActualPixels(internals))));
   // A close to follow the link is a navigation: focus is the navigation's
-  // to place, never returned to the media it leaves.
+  // to place, never returned to the media it leaves. Neither the viewer's
+  // return nor the browser's: a modal dialog's close() puts focus back on
+  // what had it before showModal(), and nothing outside the modal can take
+  // focus first. What had it is made inert for the close, which the
+  // browser's focusing steps then pass over, as the preview's own close does.
   buttons.openLink.addEventListener("click", settled(() => {
     const link = internals.link;
     internals.returnFocusTo = null;
-    closeViewer(internals);
+    const openedFrom = internals.openedFrom;
+    const madeInert = !!openedFrom && !dialog.contains(openedFrom) && !openedFrom.hasAttribute("inert");
+    if (madeInert) openedFrom.setAttribute("inert", "");
+    try {
+      closeViewer(internals);
+    } finally {
+      if (madeInert) openedFrom.removeAttribute("inert");
+    }
     link?.click();
   }));
 
@@ -737,6 +752,7 @@ function openViewer(internals: ViewerInternals, descriptor: ViewerDescriptor, op
   // (WebKit, after a tap) count as keyboard focus whatever activated it.
   const keyboard = options.viaKeyboard ?? openedByKeyboard(document);
   if (!internals.dialog.open) {
+    internals.openedFrom = document.activeElement ?? null;
     internals.dialog.showModal();
   }
   internals.visible.attach();

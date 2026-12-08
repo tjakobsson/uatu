@@ -2379,7 +2379,9 @@ capture listener on the window, ahead of every page-level shortcut (the
 document capture listeners of the terminal and Find included), acts on the
 keys it consumes and stops every key there, defaults left to the browser.
 Closing to follow Open link returns no focus: the
-navigation places it (`afterClose(focusReturned)` tells the surface).
+navigation places it (`afterClose(focusReturned)` tells the surface), and the
+element that had focus before `showModal()` is made inert for the close, so
+the browser's own dialog focus return passes over it too.
 Opened by a click or a tap, focus on close shows no
 ring until a key is pressed (`data-pointer-opened`), judged by the activation
 itself (`viaKeyboard`: a key, or a click with no pointer detail), passed by

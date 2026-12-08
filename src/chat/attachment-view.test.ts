@@ -14,6 +14,18 @@ describe("the attachment view contract", () => {
     for (const control of controls) expect(readAttachmentView(control)).toEqual(view);
   });
 
+  test("a name with a carriage return, alone or before a line feed, reads back exactly from markup", () => {
+    // A browser's HTML parser turns CR and CRLF in an attribute into LF
+    // unless they are written as character references (linkedom's does not,
+    // so the markup itself is checked too).
+    for (const name of ["two\r\nlines.png", "old\rmac.png", "plain\nfeed.png"]) {
+      const markup = attachmentViewAttributes({ ...view, name });
+      expect(markup).not.toContain("\r");
+      const { document } = parseHTML(`<button ${markup}></button>`);
+      expect(readAttachmentView(document.querySelector("button")!)!.name).toBe(name);
+    }
+  });
+
   test("a control whose bytes are gone opens nothing", () => {
     const { document } = parseHTML(`<button ${attachmentViewAttributes(view)}></button>`);
     const control = document.querySelector("button")!;

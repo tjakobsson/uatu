@@ -76,20 +76,36 @@ export type GestureOptions = {
   tapTarget?: (press: Press) => TapTarget;
 };
 
-// `maxMoved` is the FURTHEST this pointer has been from where it landed, not
-// its current distance. A drag that wanders off and returns near its origin
-// before release has the release-point distance of a tap while being nothing
-// of the sort — panning out and back twice would otherwise read as a
-// double-tap and snap the content to fit, discarding the user's position.
-// Tap eligibility is lost the moment the limit is crossed and is never
-// regained.
+// How far a press has travelled from where it landed: the FURTHEST it has
+// been, not its current distance. A drag that wanders off and returns near
+// its origin before release has the release-point distance of a tap while
+// being nothing of the sort — panning out and back twice would otherwise read
+// as a double-tap and snap the content to fit, discarding the user's
+// position, and a press on a control dragged away and back would act. Once
+// past the slop it never comes back. The one bookkeeping for the tracker's
+// pointers and the viewer's settled control clicks.
+export class PressTravel {
+  private furthest = 0;
+
+  constructor(readonly x: number, readonly y: number, readonly pointerType: string) {}
+
+  // The press is at (x, y) now; returns the furthest it has been.
+  moveTo(x: number, y: number): number {
+    this.furthest = Math.max(this.furthest, Math.hypot(x - this.x, y - this.y));
+    return this.furthest;
+  }
+
+  // Whether it has been past the slop for its pointer type (movedPastSlop).
+  outgrewSlop(): boolean {
+    return movedPastSlop(this.furthest, this.pointerType);
+  }
+}
+
 type ActivePointer = {
   x: number;
   y: number;
-  downX: number;
-  downY: number;
+  travel: PressTravel;
   downTime: number;
-  maxMoved: number;
 };
 
 export class GestureTracker {
@@ -120,10 +136,8 @@ export class GestureTracker {
     this.pointers.set(point.id, {
       x: point.x,
       y: point.y,
-      downX: point.x,
-      downY: point.y,
+      travel: new PressTravel(point.x, point.y, point.type),
       downTime: point.time,
-      maxMoved: 0,
     });
     this.sync();
     return true;
@@ -136,10 +150,7 @@ export class GestureTracker {
     }
     pointer.x = point.x;
     pointer.y = point.y;
-    pointer.maxMoved = Math.max(
-      pointer.maxMoved,
-      Math.hypot(pointer.x - pointer.downX, pointer.y - pointer.downY),
-    );
+    pointer.travel.moveTo(pointer.x, pointer.y);
     const active = Array.from(this.pointers.values());
     if (active.length === 2 && this.pinchStartDistance !== null) {
       const [a, b] = active as [ActivePointer, ActivePointer];
@@ -263,7 +274,7 @@ export class GestureTracker {
       this.lastTap = null;
       return;
     }
-    const press = { start: { x: pointer.downX, y: pointer.downY }, end: { x: point.x, y: point.y } };
+    const press = { start: { x: pointer.travel.x, y: pointer.travel.y }, end: { x: point.x, y: point.y } };
     const target = this.options.tapTarget?.(press) ?? "media";
     const tap = { type: "tap", x: point.x, y: point.y, pointerType: point.type, target } as const;
     if (target === "chrome") {
@@ -295,7 +306,7 @@ export class GestureTracker {
 // Whether a press, at `point`, can no longer be a tap: it has been further
 // than the slop from where it landed, or (touch and pen) held too long.
 function outgrewTap(pointer: ActivePointer, point: GesturePoint): boolean {
-  const moved = Math.max(pointer.maxMoved, Math.hypot(point.x - pointer.downX, point.y - pointer.downY));
+  const moved = pointer.travel.moveTo(point.x, point.y);
   const tooLong = point.type !== "mouse" && point.time - pointer.downTime > TAP_MAX_MS;
   return movedPastSlop(moved, point.type) || tooLong;
 }

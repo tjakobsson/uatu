@@ -764,6 +764,21 @@ E2E fixtures go through `/__e2e/reset` extras, as in
 - [x] 38.5 One scroll-and-measure probe in the viewer helpers; one attachment
   view contract (`chat/attachment-view.ts`); `handleKey` returns void.
 
+## 39. Thirty-second review fixes
+
+- [x] 39.1 Open link leaves no focus on the outgoing media: what had focus
+  before `showModal()` is made inert for the close, so the browser's own
+  dialog focus return passes over it; the dialog fake models that return
+  (`trackFocus`), and a Chromium and WebKit e2e samples every focusin while
+  a slow target keeps the old image.
+- [x] 39.2 Attachment view values write a carriage return as `&#13;`, so a
+  CR or CRLF name reads back exactly.
+- [x] 39.3 The front-surface watch has no test-only export: tests deliver
+  its observer's records through `tests/mutation-observer-fake.ts`.
+- [x] 39.4 One `PressTravel` for slop bookkeeping (tracker and viewer
+  controls), one ResizeObserver fake in the visual tests, and no
+  `normalizeRenderedDiagram` middle man.
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with

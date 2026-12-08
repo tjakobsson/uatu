@@ -7,6 +7,31 @@ import { TimelineAnchorController } from "./anchor";
 import { CoordinatedScrollOwner } from "./coordinated-scroll";
 const VISUAL_ID = "a".repeat(64);
 
+// linkedom has no ResizeObserver: this one keeps what is observed, each with
+// a way to notify it as a browser does (with an empty box, as for an element
+// that left the document), until it is disconnected. linkedom's window writes
+// through to the global object, so `restore` puts the global back.
+function fakeResizeObserver(window: any): { observed: Map<Element, () => void>; restore: () => void } {
+  const saved = Object.getOwnPropertyDescriptor(globalThis, "ResizeObserver");
+  const observed = new Map<Element, () => void>();
+  window.ResizeObserver = class {
+    private readonly targets: Element[] = [];
+    constructor(private readonly callback: (entries: unknown[]) => void) {}
+    observe(target: Element) {
+      this.targets.push(target);
+      observed.set(target, () => this.callback([{ target, contentRect: { width: 0, height: 0 } }]));
+    }
+    disconnect() { for (const target of this.targets) observed.delete(target); }
+  };
+  return {
+    observed,
+    restore() {
+      if (saved) Object.defineProperty(globalThis, "ResizeObserver", saved);
+      else Reflect.deleteProperty(globalThis, "ResizeObserver");
+    },
+  };
+}
+
 describe("chat visual controls", () => {
   test.each(["file", "fence"] as const)("captured %s SVG source and copy preserve a leading BOM, CRLF and encoded text", async kind => {
     const oldFetch = globalThis.fetch;
@@ -276,15 +301,7 @@ describe("chat visual controls", () => {
     const { document, window } = parseHTML(`<div id="root">${renderChatMarkdown("![Shot](./shot.png)", {
       visuals: [{ index: 0, status: "ready", id: VISUAL_ID, mimeType: "image/png" }],
     })}</div>`);
-    // linkedom has no ResizeObserver: count what is observed. Its window
-    // writes through to the global object, so the stub is undone after.
-    const saved = Object.getOwnPropertyDescriptor(globalThis, "ResizeObserver");
-    const observed = new Set<Element>();
-    (window as any).ResizeObserver = class {
-      private readonly targets: Element[] = [];
-      observe(target: Element) { this.targets.push(target); observed.add(target); }
-      disconnect() { for (const target of this.targets) observed.delete(target); }
-    };
+    const { observed, restore } = fakeResizeObserver(window);
     try {
       const root = document.querySelector("#root") as unknown as HTMLElement;
       const image = root.querySelector("img")!;
@@ -295,26 +312,13 @@ describe("chat visual controls", () => {
       expect(root.querySelector(".media-zoom-frame")).toBeNull();
       expect(observed.size).toBe(0);
     } finally {
-      if (saved) Object.defineProperty(globalThis, "ResizeObserver", saved);
-      else Reflect.deleteProperty(globalThis, "ResizeObserver");
+      restore();
     }
   });
 
   test("a visual a conversation switch clears lets go of its observers; one streaming retains keeps them", () => {
     const { document, window } = parseHTML('<div id="root"></div>');
-    // linkedom has no ResizeObserver: count what is observed, and notify the
-    // way a browser does when an observed element leaves the document.
-    const saved = Object.getOwnPropertyDescriptor(globalThis, "ResizeObserver");
-    const observed = new Map<Element, () => void>();
-    (window as any).ResizeObserver = class {
-      private readonly targets: Element[] = [];
-      constructor(private readonly callback: (entries: unknown[]) => void) {}
-      observe(target: Element) {
-        this.targets.push(target);
-        observed.set(target, () => this.callback([{ target, contentRect: { width: 0, height: 0 } }]));
-      }
-      disconnect() { for (const target of this.targets) observed.delete(target); }
-    };
+    const { observed, restore } = fakeResizeObserver(window);
     try {
       const root = document.querySelector("#root") as unknown as HTMLElement;
       const visuals = [{ index: 0, status: "ready" as const, id: VISUAL_ID, mimeType: "image/png" }];
@@ -335,8 +339,7 @@ describe("chat visual controls", () => {
       for (const notify of Array.from(observed.values())) notify();
       expect(observed.size).toBe(0);
     } finally {
-      if (saved) Object.defineProperty(globalThis, "ResizeObserver", saved);
-      else Reflect.deleteProperty(globalThis, "ResizeObserver");
+      restore();
     }
   });
 

@@ -15,8 +15,12 @@ const TYPE = "data-attachment-view-type";
 export const ATTACHMENT_VIEW_SELECTOR = `[${SOURCE}]`;
 
 // The contract as HTML attributes, escaped, for markup built as a string.
+// Each value reads back exactly: a carriage return is written as a character
+// reference, which the HTML parser keeps, where a literal one (alone or in
+// CRLF) would be read as a line feed.
 export function attachmentViewAttributes(view: AttachmentView): string {
-  return `${SOURCE}="${escapeHtmlAttribute(view.source)}" ${NAME}="${escapeHtmlAttribute(view.name)}" ${TYPE}="${escapeHtmlAttribute(view.type)}"`;
+  const attribute = (value: string) => escapeHtmlAttribute(value).replaceAll("\r", "&#13;");
+  return `${SOURCE}="${attribute(view.source)}" ${NAME}="${attribute(view.name)}" ${TYPE}="${attribute(view.type)}"`;
 }
 
 export function setAttachmentView(element: Element, view: AttachmentView): void {
