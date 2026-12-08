@@ -204,13 +204,30 @@ export class ListPrices {
 
   /** `usage` with OpenCode's zero replaced by its list price, where the exact model has one; otherwise `usage` itself. */
   price(usage: TokenUsage, model: ModelRef | undefined): TokenUsage {
+    return this.priceWith(this.available() ? this.table : undefined, usage, model);
+  }
+
+  /**
+   * A pricer fixed to the catalog as it is now, current or absent, so one
+   * history read prices every step alike, for the receipt and the worker row,
+   * however long it takes.
+   */
+  snapshot(): Pricer {
+    const table = this.available() ? this.table : undefined;
+    return { price: (usage, model) => this.priceWith(table, usage, model) };
+  }
+
+  private priceWith(table: PriceTable | undefined, usage: TokenUsage, model: ModelRef | undefined): TokenUsage {
     if (usage.costUsd !== 0 || !this.covers(model) || totalTokens(usage) === 0) return usage;
     this.warm();
-    const rates = this.available() ? ratesFor(this.table!, model!.providerId, model!.modelId) : undefined;
+    const rates = table && ratesFor(table, model!.providerId, model!.modelId);
     const costUsd = rates ? stepCost(rates, usage) : 0;
     return costUsd > 0 ? { ...usage, costUsd, listPriced: true } : usage;
   }
 }
+
+/** What prices a step: the live list prices, or a snapshot of them for one read. */
+export type Pricer = { price(usage: TokenUsage, model: ModelRef | undefined): TokenUsage };
 
 /** Loads the catalog the way OpenCode's settings say to; undefined when they disable it. */
 export function catalogLoader(env: NodeJS.ProcessEnv = process.env, fetchImpl: (url: string, init: RequestInit) => Promise<Response> = fetch): CatalogLoad | undefined {

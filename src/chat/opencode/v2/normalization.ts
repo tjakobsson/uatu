@@ -35,7 +35,7 @@ import { LOGIN_FAILED_NOTICE_CODE } from "../../types";
 import type { InboxDelta, PendingInboxEntry } from "../../provider";
 import { BackgroundWorkers, nativeProof, prepareNotification, prepareTool, shellBirthIdentity, shellCommandFingerprint, type ShellBirthIdentity, type BackgroundControls, type LauncherEvidence, type NativeProof, type PreparedTool, type PreparedNotification } from "./background";
 import { executionEvidence } from "../../turn-liveness";
-import type { ListPrices } from "./list-prices";
+import type { ListPrices, Pricer } from "./list-prices";
 import { nativeVisualMessageIdentity } from "../../visual-identity";
 
 export type { NormalizedProviderEvent };
@@ -750,7 +750,7 @@ export function storedExecutionLiveness(messages: readonly unknown[]): ReadonlyM
  * carrier, as on 1.x. Idle markers and agent/model/location switches carry
  * nothing for the timeline.
  */
-export function normalizeStoredMessage(value: unknown, mintUsageCarrier = true, background?: { workers: BackgroundWorkers; parent: string }, prepared = prepareStoredMessage(value), executionLive?: boolean, prices?: ListPrices): ConversationItem[] {
+export function normalizeStoredMessage(value: unknown, mintUsageCarrier = true, background?: { workers: BackgroundWorkers; parent: string }, prepared = prepareStoredMessage(value), executionLive?: boolean, prices?: Pricer): ConversationItem[] {
   const { message, createdAt } = prepared;
   const id = string(message.id, "message id");
   switch (message.type) {
@@ -825,13 +825,13 @@ export function normalizeStoredMessage(value: unknown, mintUsageCarrier = true, 
 }
 
 /** A step's usage, with OpenCode's zero priced at list prices where `prices` can. */
-function stepUsage(tokens: unknown, cost: unknown, model: { providerId: string; modelId: string } | undefined, prices: ListPrices | undefined): TokenUsage | undefined {
+function stepUsage(tokens: unknown, cost: unknown, model: { providerId: string; modelId: string } | undefined, prices: Pricer | undefined): TokenUsage | undefined {
   const usage = tokensToUsage(tokens, cost);
   return usage && prices ? prices.price(usage, model) : usage;
 }
 
 /** A stored assistant record's own accounting; nothing for any other kind. */
-export function storedAccounting(value: unknown, prices?: ListPrices): StoredMessageAccounting | undefined {
+export function storedAccounting(value: unknown, prices?: Pricer): StoredMessageAccounting | undefined {
   const message = record(value);
   const messageId = optionalString(message.id);
   if (!messageId || message.type !== "assistant") return undefined;

@@ -202,6 +202,21 @@ describe("ListPrices", () => {
     expect(heard).toBe(2);
   });
 
+  test("a snapshot prices with the catalog as it was when taken, so one read prices every step alike", async () => {
+    let clock = 0;
+    const prices = new ListPrices(async () => ({ table: priceTable(CATALOG) }), { ttlMs: 1_000, maxAgeMs: 10_000, now: () => clock });
+    const before = prices.snapshot();
+    prices.warm();
+    await prices.settled();
+    // Taken before the catalog arrived: unpriced for its whole read.
+    expect(before.price(usage, SOL)).toBe(usage);
+    const during = prices.snapshot();
+    clock = 20_000;
+    // Taken while it was current: priced for its whole read, though it has since expired.
+    expect(hasCost(during.price(usage, SOL))).toBe(true);
+    expect(prices.price(usage, SOL)).toBe(usage);
+  });
+
   test("one load runs at a time", async () => {
     let count = 0;
     let release!: () => void;

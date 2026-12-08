@@ -429,7 +429,10 @@ export class OpenCodeV2Provider implements ChatProvider {
     let completeRead = false;
     try {
     const signal = this.readSignal(options.signal);
-    const { complete, info, boundaryId, visible, normalized, allNormalized, excludedItemIds, version, end } = await this.readHistoryVisibility(sessionId, signal, controlRead, options.cursor, true, sourceRead.source);
+    // One catalog for the whole read: the receipt's carriers and the worker's
+    // accounting price every step alike, however long the read takes.
+    const prices = this.listPrices?.snapshot();
+    const { complete, info, boundaryId, visible, normalized, allNormalized, excludedItemIds, version, end } = await this.readHistoryVisibility(sessionId, signal, controlRead, options.cursor, true, sourceRead.source, prices);
     const start = Math.max(0, end - Math.max(1, options.limit));
     const page = visible.slice(start, end);
     const reversible = reversibleContext(complete, info);
@@ -444,7 +447,7 @@ export class OpenCodeV2Provider implements ChatProvider {
       const message = visible[index]!;
       newestPrompt = storedPromptId(message) ?? newestPrompt;
       if (index < start) continue;
-      const reported = storedAccounting(message, this.listPrices);
+      const reported = storedAccounting(message, prices);
       if (reported) accounting.push(newestPrompt === undefined ? reported : { ...reported, promptId: newestPrompt });
     }
     sourceRead.capture();
@@ -487,15 +490,15 @@ export class OpenCodeV2Provider implements ChatProvider {
     }
   }
 
-  private async readHistoryVisibility(sessionId: string, signal: AbortSignal, controlRead: ControlRead, cursor?: string, optionalEnrichment = false, source?: HistoryWorkerSource) {
+  private async readHistoryVisibility(sessionId: string, signal: AbortSignal, controlRead: ControlRead, cursor?: string, optionalEnrichment = false, source?: HistoryWorkerSource, prices = this.listPrices?.snapshot()) {
     const complete = await this.allMessages(sessionId, signal, source);
     const executionLiveness = storedExecutionLiveness(complete);
     const info = await this.lookupWorkerParent(sessionId, signal);
     const { boundaryId, boundaryIndex, visible } = storedHistoryVisibility(complete, info);
     const version = historyVersion([visible, boundaryId]);
     const end = historyPageEnd(cursor, version, visible.length);
-    const normalized = await this.backgroundHistory(sessionId, visible, signal, controlRead, true, optionalEnrichment, complete, source, executionLiveness);
-    const allNormalized = boundaryIndex >= 0 ? await this.backgroundHistory(sessionId, complete, signal, controlRead, true, optionalEnrichment, complete, source, executionLiveness) : normalized;
+    const normalized = await this.backgroundHistory(sessionId, visible, signal, controlRead, true, optionalEnrichment, complete, source, executionLiveness, prices);
+    const allNormalized = boundaryIndex >= 0 ? await this.backgroundHistory(sessionId, complete, signal, controlRead, true, optionalEnrichment, complete, source, executionLiveness, prices) : normalized;
     // An optional prefix omission is not native visibility evidence. A full
     // fold may recover that metadata, but only rows first introduced by the
     // actual hidden suffix can become exclusions. Keep canonical alias origins
@@ -536,7 +539,7 @@ export class OpenCodeV2Provider implements ChatProvider {
     return boundary;
   }
 
-  private async backgroundHistory(sessionId: string, visible: StoredMessage[], signal = this.readSignal(), controlRead?: ControlRead, overlay = true, optionalEnrichment = false, competitionHistory = visible, owner?: HistoryWorkerSource, executionLiveness = storedExecutionLiveness(competitionHistory)) {
+  private async backgroundHistory(sessionId: string, visible: StoredMessage[], signal = this.readSignal(), controlRead?: ControlRead, overlay = true, optionalEnrichment = false, competitionHistory = visible, owner?: HistoryWorkerSource, executionLiveness = storedExecutionLiveness(competitionHistory), prices = this.listPrices?.snapshot()) {
     const transcriptSignal = signal;
     // Child enrichment has its own lifetime. Its deadline must leave time to
     // return the required parent transcript, and never turn missing metadata
@@ -696,7 +699,7 @@ export class OpenCodeV2Provider implements ChatProvider {
     const normalized = new Map<string, { item: import("../../types").ConversationItem; index: number }>();
     const origins = new Map<string, number>();
     visible.forEach((message, index) => {
-      for (let item of normalizeStoredMessage(message, true, { workers, parent: sessionId }, prepared[index], executionLiveness.get(messageIdentity(message)), this.listPrices)) {
+      for (let item of normalizeStoredMessage(message, true, { workers, parent: sessionId }, prepared[index], executionLiveness.get(messageIdentity(message)), prices)) {
         if (!origins.has(item.id)) origins.set(item.id, index);
         if (optionalEnrichment && item.type === "tool" && item.childConversationId && !verified.has(item.childConversationId)) {
           const { childConversationId: _unverified, ...transcript } = item;
