@@ -6,7 +6,7 @@ import type { Socket as NetSocket } from "node:net";
 import path from "node:path";
 import os from "node:os";
 import type { Server } from "bun";
-import { bodyEnd, startMediaHttpBoundary, type MediaHttpBoundary } from "./media-http-boundary";
+import { createBodyFramingTracker, startMediaHttpBoundary, type MediaHttpBoundary } from "./media-http-boundary";
 import { expectRefusedConnectionNotReused, maskedTextFrame, openRawHttpConnection, websocketUpgradeRequest } from "../../tests/raw-http-connection";
 import { MetricsRegistry } from "../debug/metrics";
 import { PeakMetrics, startPrivateListenerBoundary, upgradeGauges, type PrivateAnswer } from "../../tests/private-listener-boundary";
@@ -467,13 +467,20 @@ test("a chunked refused answer, split across writes, ends the connection after i
   expect(bodyAfterHead(connection.received())).toBe(body.join(""));
 });
 
-test("a complete refused answer releases the application at once, and a client that reads later still gets all of it", async () => {
-  const body = "x".repeat(64 * 1024);
+/** A refusal with a `body` of Content-Length framing, sent whole by the
+ * application, to a client that keeps its side open and reads nothing yet. */
+async function refusalToPausedClient(body: string) {
   const app = await privateListenerBoundary(socket => socket.write(`HTTP/1.1 404 Not Found\r\nContent-Length: ${body.length}\r\n\r\n${body}`));
   app.wire.answer();
   const connection = openConnectionWithTeardown(app, { allowHalfOpen: true });
   connection.socket.pause();
   connection.socket.write(websocketUpgradeRequest("/refused", app.host));
+  return { app, connection };
+}
+
+test("a complete refused answer releases the application at once, and a client that reads later still gets all of it", async () => {
+  const body = "x".repeat(64 * 1024);
+  const { app, connection } = await refusalToPausedClient(body);
   // The boundary has seen the whole answer and closed the private side
   // while the client has read none of it.
   await until(() => app.wire.ended);
@@ -514,11 +521,7 @@ test("a chunked refused answer with an extension and a trailer over 16 KiB still
 
 test("a client that does not read makes the boundary pause the application side until it does", async () => {
   const body = "x".repeat(8 * 1024 * 1024);
-  const app = await privateListenerBoundary(socket => socket.write(`HTTP/1.1 404 Not Found\r\nContent-Length: ${body.length}\r\n\r\n${body}`));
-  app.wire.answer();
-  const connection = openConnectionWithTeardown(app, { allowHalfOpen: true });
-  connection.socket.pause();
-  connection.socket.write(websocketUpgradeRequest("/refused", app.host));
+  const { app, connection } = await refusalToPausedClient(body);
   await until(() => app.backpressure() === 1);
   expect(app.wire.ended).toBe(false);
   connection.socket.resume();
@@ -598,18 +601,30 @@ test("chunk sizes and Content-Length up to their exact bounds still frame the an
 
 test("framing stays exact up to 15 significant decimal and 13 significant hex digits, and falls back beyond", () => {
   // Bodies this long cannot be sent, so the trackers are asked directly.
-  const contentLength = (value: string) => bodyEnd("GET", "404", [`Content-Length: ${value}`])?.framed ?? false;
+  const contentLength = (value: string) => createBodyFramingTracker("GET", "404", [`Content-Length: ${value}`])?.framed ?? false;
   expect(contentLength("999999999999999")).toBe(true);
   expect(contentLength("000999999999999999")).toBe(true);
   expect(contentLength("1000000000000000")).toBe(false);
   const chunkSize = (size: string) => {
-    const body = bodyEnd("GET", "404", ["Transfer-Encoding: chunked"])!;
+    const body = createBodyFramingTracker("GET", "404", ["Transfer-Encoding: chunked"])!;
     body.feed(Buffer.from(`${size}\r\n`));
     return body.framed;
   };
   expect(chunkSize("fffffffffffff")).toBe(true);
   expect(chunkSize("000fffffffffffff")).toBe(true);
   expect(chunkSize("10000000000000")).toBe(false);
+});
+
+test("a transfer-coding list with any malformed or empty element breaks the framing", () => {
+  const framed = (...lines: string[]) => createBodyFramingTracker("GET", "404", lines)?.framed ?? false;
+  expect(framed("Transfer-Encoding: gzip , chunked")).toBe(true);
+  expect(framed("Transfer-Encoding: gzip", "Transfer-Encoding: chunked")).toBe(true);
+  // A no-break space inside an earlier coding, and an empty element.
+  expect(framed("Transfer-Encoding: gzip\u00a0, chunked")).toBe(false);
+  expect(framed("Transfer-Encoding: gzip,, chunked")).toBe(false);
+  // An empty Transfer-Encoding still governs: no fallback to Content-Length.
+  expect(framed("Transfer-Encoding: ", "Content-Length: 5")).toBe(false);
+  expect(framed("Transfer-Encoding: chunked;foo=bar")).toBe(false);
 });
 
 test("an answer head that grows past the limit without ending closes both connections", async () => {
@@ -643,12 +658,34 @@ test("the session passes its metrics registry to the boundary (a source check)",
   // The session child cannot be assembled in-process; the Hub's wiring is
   // exercised for real in media-boundary-regressions.integration.test.ts.
   const source = readFileSync(path.resolve(import.meta.dir, "../cli.ts"), "utf8");
-  const call = /startMediaHttpBoundary\(\{([\s\S]*?)\}\);/.exec(source)?.[1];
-  expect(call).toBeDefined();
-  expect(call).toMatch(/(^|[\s,{])metrics([\s,:]|$)/);
+  const call = /startMediaHttpBoundary\(\{([\s\S]*?)\}\);/.exec(source);
+  expect(call).not.toBeNull();
+  // Shorthand `metrics`, the registry runWatch creates, not `metrics: …`.
+  expect(call![1]).toMatch(/(^|[\s,{])metrics\s*(,|$)/);
+  const runWatch = source.slice(source.indexOf("async function runWatch("), call!.index);
+  expect(runWatch).toMatch(/\n  const metrics = new MetricsRegistry\(\);\n/);
+  expect(runWatch.match(/\b(const|let|var) metrics\b/g)).toHaveLength(1);
 });
 
 // Accepted upgrades.
+
+test("a 101 and a tunnel the application sends and closes at once reach a slow client whole", async () => {
+  const tunnel = "t".repeat(8 * 1024 * 1024);
+  const app = await privateListenerBoundary(socket => {
+    socket.end(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n${tunnel}`);
+  });
+  app.wire.answer();
+  const connection = openConnectionWithTeardown(app, { allowHalfOpen: true });
+  connection.socket.pause();
+  connection.socket.write(websocketUpgradeRequest("/socket", app.host));
+  // The application has answered and closed its side; the client has read
+  // nothing yet, so the boundary must still hold everything queued for it.
+  await until(() => app.wire.requested);
+  connection.socket.resume();
+  await until(() => connection.ended());
+  expect(connection.received()).toStartWith("HTTP/1.1 101");
+  expect(bodyAfterHead(connection.received()).length).toBe(tunnel.length);
+});
 
 test("bytes sent with an accepted handshake reach the WebSocket after its 101", async () => {
   const app = upgradeFixture(); await app.ready;

@@ -42,29 +42,37 @@ const UPGRADE_ANSWER_HEAD_LIMIT = 64 * 1024;
  * `feed` returns how many leading bytes of `data` belong to the body; `done`
  * turns true at its end; `framed` turns false once the framing is broken or
  * out of bounds, leaving the answer to end with the connection. */
-type BodyEnd = { feed: (data: Buffer) => number; readonly done: boolean; readonly framed: boolean };
+type BodyFramingTracker = { feed: (data: Buffer) => number; readonly done: boolean; readonly framed: boolean };
 
 /** Strips HTTP optional whitespace (SP and HTAB) only, unlike `trim()`. */
 const trimOws = (text: string) => text.replace(/^[ \t]+|[ \t]+$/g, "");
 
 /** The end of a final answer's body (RFC 9112 6.3): none for a HEAD request
- * or a 204/304, the chunked framing when it is the last transfer coding, or
+ * or a 204/304, the chunked framing when it is the last of a well-formed
+ * transfer-coding list, or
  * a single Content-Length of at most 15 significant digits (an exact number).
  * Anything else is delimited by the connection's close, which `undefined`
  * stands for. Exported for its unit tests. */
-export function bodyEnd(method: string | undefined, status: string | undefined, headerLines: string[]): BodyEnd | undefined {
+export function createBodyFramingTracker(method: string | undefined, status: string | undefined, headerLines: string[]): BodyFramingTracker | undefined {
   if (method === "HEAD" || status === "204" || status === "304") return fixedBodyEnd(0);
   const values = (name: string) => headerLines.flatMap(line => {
     const colon = line.indexOf(":");
     return colon > 0 && line.slice(0, colon).toLowerCase() === name ? [trimOws(line.slice(colon + 1))] : [];
   });
-  const codings = values("transfer-encoding").join(",").split(",").map(coding => trimOws(coding).toLowerCase()).filter(Boolean);
-  if (codings.length) return codings.at(-1) === "chunked" ? chunkedBodyEnd() : undefined;
+  // Every listed coding must be a plain token (no parameters, no empty
+  // element); otherwise the framing is broken. Any Transfer-Encoding, even an
+  // empty one, rules out Content-Length.
+  const transferEncodings = values("transfer-encoding");
+  if (transferEncodings.length) {
+    const codings = transferEncodings.join(",").split(",").map(coding => trimOws(coding).toLowerCase());
+    if (!codings.every(coding => /^[!#$%&'*+.^_`|~0-9a-z-]+$/.test(coding))) return undefined;
+    return codings.at(-1) === "chunked" ? chunkedBodyEnd() : undefined;
+  }
   const lengths = values("content-length");
   const length = lengths.length === 1 ? /^0*(\d{0,15})$/.exec(lengths[0]!) : null;
   return length && lengths[0] !== "" ? fixedBodyEnd(Number(length[1] || "0")) : undefined;
 }
-function fixedBodyEnd(length: number): BodyEnd {
+function fixedBodyEnd(length: number): BodyFramingTracker {
   let remaining = length;
   return { get done() { return remaining === 0; }, framed: true,
     feed: data => { const taken = Math.min(remaining, data.length); remaining -= taken; return taken; } };
@@ -77,7 +85,7 @@ function fixedBodyEnd(length: number): BodyEnd {
  * like a trailer's, is skipped whatever its length. Anything else (a bare LF,
  * a CR not before LF, other text after the size, a chunk not followed by
  * CRLF) stops the tracking, leaving the answer to end with the connection. */
-function chunkedBodyEnd(): BodyEnd {
+function chunkedBodyEnd(): BodyFramingTracker {
   let state: "size" | "data" | "data-end" | "trailer" | "done" | "unframed" = "size";
   // Within a size line: reading digits, then spaces or tabs, then an extension.
   let sizePart: "digits" | "space" | "extension" = "digits";
@@ -282,12 +290,13 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
   //                    bytes), refused: forward; otherwise keep for later
   //   private connect  write the upgrade request -> pending
   //   private 1xx      relay as is, stay pending
-  //   private 101      relay, write the held bytes -> accepted
+  //   private 101      relay, write the held bytes -> accepted; the private
+  //                    side stays paused until the 101 has drained
   //   private final    relay with Connection: close, drop held -> refused
   //   answer complete  refused: end the client side, destroy it once the
   //                    answer has drained, and destroy the private side
-  //   private close    accepted: destroy the client side; otherwise end it
-  //                    and destroy it once the answer has drained
+  //   private close    end the client side and destroy it once what is
+  //                    queued for it has drained
   //   client close     destroy the private side
   //
   // A refused connection is never reused: reused, the browser's next request
@@ -353,7 +362,9 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     const endClient = () => socket.end(() => socket.destroy());
     upstream.on("error", () => socket.destroy()); socket.on("error", () => upstream.destroy());
     socket.on("close", () => { upstream.destroy(); resetUpgradeBookkeeping(); });
-    upstream.on("close", () => { resetUpgradeBookkeeping(); if (phase === "accepted") socket.destroy(); else endClient(); });
+    // When the private side closes, what is already queued for the client
+    // still drains before the client side is destroyed, tunnel or not.
+    upstream.on("close", () => { resetUpgradeBookkeeping(); endClient(); });
     if (head.length) hold(head);
     socket.on("data", hold);
     socket.once("end", () => { clientEnded = true; forwardEnd(); });
@@ -386,30 +397,34 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
           if (terminatorMatched === 4) { end = k + 1; terminatorMatched = 0; break; }
         }
         const blockEnd = end < 0 ? data.length : end;
-        if (headLength + blockEnd > UPGRADE_ANSWER_HEAD_LIMIT) { headChunks = []; setHeadLength(0); closeBoth(); return; }
+        if (headLength + blockEnd > UPGRADE_ANSWER_HEAD_LIMIT) { dropAnswerHead(); closeBoth(); return; }
         if (end < 0) { headChunks.push(data); setHeadLength(headLength + data.length); return; }
         const block = Buffer.concat([...headChunks, data.subarray(0, end)]);
         const rest = data.subarray(end);
-        headChunks = []; setHeadLength(0);
+        dropAnswerHead();
         const lines = block.toString("latin1", 0, block.length - 4).split("\r\n");
         const status = /^HTTP\/1\.[01] (\d{3})( |$)/.exec(lines[0]!)?.[1];
         if (status?.startsWith("1") && status !== "101") { writeClient(block); data = rest; continue; }
         upstream.pause(); upstream.off("data", onUpgradeResponseData); socket.off("data", hold);
         readingUpstream = false;
         if (status === "101") {
-          // The pipes below take over flow control from here.
-          phase = "accepted"; stopDraining(); socket.write(block); socket.write(rest);
+          // The 101 and what followed it reach the client first; the private
+          // side stays paused until they have drained, then the pipes take
+          // over flow control in both directions.
+          phase = "accepted";
           for (const chunk of held) upstream.write(chunk);
-          socket.pipe(upstream, { end: false });
           dropHeld(); forwardEnd();
-          upstream.pipe(socket);
+          socket.pause();
+          const startTunnel = () => { socket.pipe(upstream, { end: false }); upstream.pipe(socket); };
+          writeClient(Buffer.concat([block, rest]));
+          if (draining) socket.once("drain", startTunnel); else startTunnel();
           return;
         }
         phase = "refused";
         writeClient(Buffer.from(`${lines.filter(line => !/^connection\s*:/i.test(line)).join("\r\n")}\r\nConnection: close\r\n\r\n`, "latin1"));
         socket.resume(); // discard what the browser sends next
         dropHeld(); forwardEnd();
-        relayRefusedBody(bodyEnd(request.method, status, lines.slice(1)), rest);
+        relayRefusedBody(createBodyFramingTracker(request.method, status, lines.slice(1)), rest);
         return;
       }
     };
@@ -419,7 +434,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     // its whole answer) and the client side is ended, then destroyed once the
     // answer has drained to it; without framing, the private side's close
     // ends it.
-    const relayRefusedBody = (body: BodyEnd | undefined, first: Buffer) => {
+    const relayRefusedBody = (body: BodyFramingTracker | undefined, first: Buffer) => {
       const relay = (data: Buffer) => {
         const taken = body ? body.feed(data) : data.length;
         if (taken > 0) writeClient(data.subarray(0, taken));

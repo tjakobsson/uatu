@@ -35,6 +35,7 @@ Media GET/HEAD SHALL use revision-bound routes under the workspace base path, en
 - **THEN** the boundary takes the answer as complete after its headers for a HEAD request or a 204 or 304 status, after a single `Content-Length` of at most 15 significant digits worth of body bytes, or after the terminating zero-size chunk and trailers of a chunked body, however the bytes are split
 - **AND** a chunked body counts as framed only if every line ends with CRLF, every chunk size has at most 13 significant hex digits, and anything after a size is an extension introduced by `;` (optionally after spaces or tabs); extension and trailer lines may be of any length
 - **AND** framing header values are trimmed of HTTP whitespace (spaces and tabs) only, so a value with any other character, such as a no-break space, breaks the framing
+- **AND** a `Transfer-Encoding` frames the body as chunked only if every listed coding is a plain token, without parameters or empty elements, and the last is `chunked`; any `Transfer-Encoding`, even an empty or broken one, rules out `Content-Length` framing
 - **AND** an answer without any of these framings, or whose framing breaks those rules, is complete when the application closes its connection
 
 #### Scenario: A client that reads slowly gets the whole refused answer
@@ -77,6 +78,7 @@ Media GET/HEAD SHALL use revision-bound routes under the workspace base path, en
 #### Scenario: An accepted upgrade is unchanged
 - **WHEN** the application accepts an upgrade request with `101 Switching Protocols`, after any informational answers
 - **THEN** the connection carries the upgraded protocol in both directions, including bytes the client sent after its handshake, in order, with the same handlers, public context and close behavior as before
+- **AND** the `101` and what followed it reach the client before the application's side is read further, and when the application closes, what is already queued for the client still reaches it before the client connection closes
 
 #### Scenario: An ignored audio file is requested
 - **WHEN** an authenticated client requests an indexed, permitted ignored audio file

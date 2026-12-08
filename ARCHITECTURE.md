@@ -647,42 +647,45 @@ tabled beside its upgrade handler: connecting, pending (the request, headers
 only, is written), then accepted on a final 101 or refused on any other final
 answer. Informational answers (Bun sends 100 Continue for an `Expect`) are
 relayed as they are. What the browser sends after its handshake is held until
-the final answer, forwarded in order after a 101 and discarded on refusal;
-clients may not send data before a 101, so input that would take the hold past
-64 KiB, including bytes sent with the handshake, closes the connection. The
-browser's EOF follows everything Bun receives: it is passed on once the request
-is written if nothing is held, after the held bytes on a 101, and at once after
-a refusal, so it still ends a refused answer that streams. A refused upgrade is
-relayed with `Connection: close`, and the boundary finds the answer's end from
-its framing: none for HEAD, 204 and 304, a single Content-Length of at most 15
-significant digits, the last chunk and trailers of a chunked body (CRLF line
-ends, chunk sizes of at most 13 significant hex digits, `;`-introduced
-extensions), or else, and whenever that framing is broken, Bun closing. An
-answer header block that would grow past 64 KiB closes both connections before
-more of it is kept, and framing values are trimmed of spaces and tabs only. It
-then destroys the private connection at once and ends the public one,
-destroying it once the answer has drained, even if the client keeps its side
-open. Chunk extensions and trailer lines of any length are skipped without
-being stored. Writes to the client honour backpressure: the private side is
-paused until the client drains, shown by the
-`media.upgrade_backpressure_active` gauge. The forwarded request still asks Bun
-to close, but some supported Bun versions ignore `Connection: Upgrade, close`.
-A refused connection is never reused, because a browser that reuses it (WebKit
-does) would otherwise send its next request into the refused upgrade's tunnel
-and get the upgrade's answer. This holds for every `Upgrade` protocol; Bun
-accepts only WebSocket, so the others are always refused. An upgrade request
-that declares a body (any `Transfer-Encoding`, more than one `Content-Length`
-even if all are zero, or a `Content-Length` that is not zero, however spelled)
-gets a 400 from the boundary (the public HTTP parser already answers a
-non-numeric `Content-Length` with its own 400 and `Connection: close`, and
-closes): browsers cannot send one (a WebSocket handshake is a bodyless GET, and
-`fetch` forbids the `Upgrade` header), and Bun's node:http hands that body over
-on a stream the relay does not carry. An upgrade whose Host forms no URL is
-closed before any private connection opens. The `media.upgrade_held_bytes`,
-`media.upgrade_held_ends` and `media.upgrade_answer_head_bytes` gauges show
-what upgrades awaiting their answer hold; the Hub and the session pass their
-metrics registries, so these and the boundary's other gauges are recorded.
-Public
+the final answer, forwarded in order after a 101 and discarded on refusal; on a
+101 the private side stays paused until the 101 and what followed it have
+drained to the client, and when Bun closes its side, what is queued for the
+client still drains first; clients may not send data before a 101, so input
+that would take the hold past 64 KiB, including bytes sent with the handshake,
+closes the connection. The browser's EOF follows everything Bun receives: it is
+passed on once the request is written if nothing is held, after the held bytes
+on a 101, and at once after a refusal, so it still ends a refused answer that
+streams. A refused upgrade is relayed with `Connection: close`, and the
+boundary finds the answer's end from its framing: none for HEAD, 204 and 304, a
+single Content-Length of at most 15 significant digits, the last chunk and
+trailers of a chunked body (CRLF line ends, chunk sizes of at most 13
+significant hex digits, `;`-introduced extensions), or else, and whenever that
+framing is broken, Bun closing. An answer header block that would grow past 64
+KiB closes both connections before more of it is kept, framing values are
+trimmed of spaces and tabs only, and a transfer-coding list frames the body
+only if every element is a plain token ending in `chunked`. It then destroys
+the private connection at once and ends the public one, destroying it once the
+answer has drained, even if the client keeps its side open. Chunk extensions
+and trailer lines of any length are skipped without being stored. Writes to the
+client honour backpressure: the private side is paused until the client drains,
+shown by the `media.upgrade_backpressure_active` gauge. The forwarded request
+still asks Bun to close, but some supported Bun versions ignore `Connection:
+Upgrade, close`. A refused connection is never reused, because a browser that
+reuses it (WebKit does) would otherwise send its next request into the refused
+upgrade's tunnel and get the upgrade's answer. This holds for every `Upgrade`
+protocol; Bun accepts only WebSocket, so the others are always refused. An
+upgrade request that declares a body (any `Transfer-Encoding`, more than one
+`Content-Length` even if all are zero, or a `Content-Length` that is not zero,
+however spelled) gets a 400 from the boundary (the public HTTP parser already
+answers a non-numeric `Content-Length` with its own 400 and `Connection:
+close`, and closes): browsers cannot send one (a WebSocket handshake is a
+bodyless GET, and `fetch` forbids the `Upgrade` header), and Bun's node:http
+hands that body over on a stream the relay does not carry. An upgrade whose
+Host forms no URL is closed before any private connection opens. The
+`media.upgrade_held_bytes`, `media.upgrade_held_ends` and
+`media.upgrade_answer_head_bytes` gauges show what upgrades awaiting their
+answer hold; the Hub and the session pass their metrics registries, so these
+and the boundary's other gauges are recorded. Public
 URL/TLS and peer context are restored using private connection correlation;
 untrusted forwarding headers grant no authority. The listener facade retains
 readiness, request-IP, upgrade, and graceful/forced shutdown semantics. Production,
