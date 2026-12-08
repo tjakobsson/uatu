@@ -488,7 +488,11 @@ a file name is bounded). A caption that fits its share takes no input, so a
 press passes through it; one that overflows its share (a very short view)
 takes input so it can scroll, by touch, wheel or keyboard (it becomes a tab
 stop whose scroll keys are its own), and a mouse drag from it still pans
-the media, as from the backdrop. That is as the
+the media, as from the backdrop. On an overflowing toolbar or caption, a
+touch press waits for its first 8 px of movement: mostly vertical, it is
+that element's own scroll and never reaches the gesture tracker; otherwise
+the tracker takes it from where it began, and it pans. Without that wait
+the tracker would pan with the press until the browser took the scroll. That is as the
 removed chat dialog did. The preview passes no caption, so the viewer adds no
 text there.
 
@@ -526,7 +530,9 @@ drag, as on the backdrop. The pan bound keeps the media clear of the
 chrome's real bands (`chromeBands`), also where fit ignores them
 (`fitBands`, more than half the height). An image is media only with a
 usable source: its own, or for a `<picture>` whose fallback has none, a
-candidate one of its `<source>` elements offers. A Mermaid error drawing is
+candidate one of its `<source>` elements offers, read by the HTML srcset
+parsing algorithm (`src/preview/srcset.ts`: a URL may hold commas, and a
+candidate is eligible with no descriptor or one positive `w` or `x`). A Mermaid error drawing is
 told by what Mermaid's error renderer emits (its role, or an error icon in
 the SVG's own group), never by a class an author can give a node. Every function that sets the
 transform from outside a gesture ends it first, before any early return

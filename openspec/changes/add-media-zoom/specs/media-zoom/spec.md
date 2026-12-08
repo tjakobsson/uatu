@@ -286,7 +286,7 @@ An image inside a link that also holds other content, such as text other than wh
 #### Scenario: An image with no usable source stays plain
 - **WHEN** a document has an image whose source is malformed or was removed by sanitizing, alone or as the only content of a link
 - **THEN** it offers no inline zoom and no viewer, and activating its link follows the link
-- **AND** a `<picture>` whose fallback has no source but whose `<source>` offers a usable candidate is media like any other; a candidate is usable only as the srcset grammar has it, a URL followed by at most one width (`480w`) or density (`2x`) descriptor
+- **AND** a `<picture>` whose fallback has no source but whose `<source>` offers a usable candidate is media like any other; a candidate is usable only as the HTML srcset parsing has it: a URL, which may hold commas, followed by no descriptor or one positive width (`480w`) or positive density (`2x`)
 
 #### Scenario: An image inside a disclosure's summary stays plain
 - **WHEN** a document puts an image inside a `<details>` element's `<summary>`
@@ -338,7 +338,8 @@ An image, responsive image or linked image that activates the viewer SHALL keep 
 #### Scenario: A description the author linked is kept
 - **WHEN** a document links an image to a paragraph "Quarterly sales" with `aria-describedby`, plainly, inside a link, or in a `<picture>`
 - **THEN** the control that takes focus, the image, the link or the `<picture>`, is described as "Quarterly sales"
-- **AND** when the link, or a `<picture>` between it and the image, has a linked description of its own too, it is described by all of them, outermost first, each once
+- **AND** when the link has a linked description of its own too, it is described by both, the link's first, each once
+- **AND** a surface that gives a `<picture>` between them a description of its own (document sanitizing removes one) has it read between the two
 
 #### Scenario: A diagram's names are kept
 - **WHEN** a screen reader reaches a rendered Mermaid diagram
@@ -357,6 +358,7 @@ A single fullscreen viewer SHALL present media from every zoomable surface. It S
 - **THEN** the toolbar and the caption stay inside it without overlapping: the toolbar takes at most three fifths of the height left between their margins, never less than one row of controls, and the caption at most a third, never more than the toolbar leaves
 - **AND** each scrolls inside itself past that share, so every control and every line of the caption can be reached
 - **AND** an overflowing caption is a tab stop whose arrow, page, Home and End keys scroll it rather than pan the media, and a mouse drag that starts on it pans the media
+- **AND** a mostly vertical touch drag on an overflowing toolbar or caption scrolls it and does not pan the media; a sideways touch drag from it, a mouse drag, and any drag elsewhere pan
 
 #### Scenario: The viewer fills the visible viewport
 - **WHEN** the viewer opens
@@ -462,6 +464,7 @@ The viewer SHALL support single-pointer drag-to-pan, cursor-anchored wheel and t
 #### Scenario: Zoom is clamped
 - **WHEN** the user keeps zooming in, or keeps zooming out
 - **THEN** the scale stops at the viewer's maximum, or at its minimum
+- **AND** a step past that limit, from the toolbar, a key or the wheel, changes nothing: the media does not move, and fitted media stays fitted, also in a view so short that fit ignores the toolbar
 
 ### Requirement: The viewer closes only on deliberate dismissal
 The viewer SHALL close on Escape, on its close control, or on a single click or tap on the empty backdrop around the media once no further press in the viewer has followed within the double-tap interval. A drag, a pan, a pinch, a double-click or double-tap, or a click or tap on the media MUST NOT close it, and the press that closes it MUST NOT reach the page beneath. Closing SHALL return keyboard focus to the element that opened it when that element still exists.

@@ -116,7 +116,9 @@ src/
 │                   mermaid (theme, lazy-render re-observation), media-zoom
 │                   (inline zoom and the viewer for preview images and
 │                   diagrams, and the zoom session that carries them across
-│                   edits of the shown file), anchors, image/binary fallbacks,
+│                   edits of the shown file), srcset (a `<source>`'s
+│                   eligible candidates, by the HTML parsing rules), anchors,
+│                   image/binary fallbacks,
 │                   metadata card, code-block decorations
 ├── media/          page-local controller (one source/generation/captured order),
 │                   paused preview presentation, persistent dock, and measured

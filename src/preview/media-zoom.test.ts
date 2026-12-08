@@ -344,11 +344,14 @@ describe("what a framed image's control says", () => {
       '<p><picture><source srcset="http://[ 1x"><img alt="unsourced"></picture></p>',
       // Not a descriptor the srcset grammar allows: the browser drops it.
       '<p><a href="./t.md"><picture><source srcset="./photo.png nonsense, ./other.png 2x 3x"><img alt="invalid"></picture></a></p>',
+      // A comma belongs to the URL, and a zero width is no width.
+      '<p><a href="./t.md"><picture><source srcset="./photo,wide.png nonsense, ./zero.png 0w"><img alt="comma"></picture></a></p>',
     ].join(""));
     expect(frameOf("sourced")).not.toBeNull();
     expect(frameOf("by width")).not.toBeNull();
     expect(preview.querySelector('.media-zoom-frame img[alt="unsourced"]')).toBeNull();
     expect(preview.querySelector('.media-zoom-frame img[alt="invalid"]')).toBeNull();
+    expect(preview.querySelector('.media-zoom-frame img[alt="comma"]')).toBeNull();
   });
 
   test("a description the author linked to the image stays its description, on the link or picture that takes focus", () => {

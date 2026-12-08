@@ -442,6 +442,15 @@ describe("a viewer session across re-renders", () => {
   const press = (label: string) =>
     h.document.querySelector<HTMLButtonElement>(`.media-viewer-toolbar [aria-label="${label}"]`)!.click();
 
+  // Shift with an arrow key on the viewer, `times` times: its larger pan step.
+  const shiftArrow = (key: string, times = 40) => {
+    for (let step = 0; step < times; step += 1) {
+      const event = new h.window.Event("keydown", { bubbles: true, cancelable: true });
+      for (const [name, value] of Object.entries({ key, shiftKey: true, ctrlKey: false, metaKey: false, altKey: false })) Object.defineProperty(event, name, { value });
+      h.document.querySelector(".media-viewer-close")!.dispatchEvent(event);
+    }
+  };
+
   test("acts only on the open that returned it", () => {
     const first = h.viewer.openMediaViewer({ kind: "mermaid", svg: diagram("0 0 400 200", "One") }, {});
     expect(first.isOpen()).toBe(true);
@@ -1510,11 +1519,7 @@ describe("a viewer session across re-renders", () => {
       press("Fit to screen");
       press("Zoom out");
       press("Zoom out");
-      for (let step = 0; step < 40; step += 1) {
-        const event = new h.window.Event("keydown", { bubbles: true, cancelable: true });
-        for (const [name, value] of Object.entries({ key: "ArrowUp", shiftKey: true, ctrlKey: false, metaKey: false, altKey: false })) Object.defineProperty(event, name, { value });
-        h.document.querySelector(".media-viewer-close")!.dispatchEvent(event);
-      }
+      shiftArrow("ArrowUp");
       const { ty, scale } = state();
       const kept = Math.min(PAN_KEEP_VISIBLE, 400 * scale);
       // The toolbar's band starts at 540: the kept margin ends there.
@@ -1529,19 +1534,12 @@ describe("a viewer session across re-renders", () => {
       sizeViewport(320, 100);
       placeBands(40, 60);
       press("Fit to screen");
-      const pan = (key: string) => {
-        for (let step = 0; step < 40; step += 1) {
-          const event = new h.window.Event("keydown", { bubbles: true, cancelable: true });
-          for (const [name, value] of Object.entries({ key, shiftKey: true, ctrlKey: false, metaKey: false, altKey: false })) Object.defineProperty(event, name, { value });
-          h.document.querySelector(".media-viewer-close")!.dispatchEvent(event);
-        }
-      };
-      pan("ArrowUp");
+      shiftArrow("ArrowUp");
       let { ty, scale } = state();
       const kept = Math.min(20, 100 * scale);
       // Pushed down: the kept part shows above the toolbar, not behind it.
       expect(ty).toBeLessThanOrEqual(60 - kept + 1e-6);
-      pan("ArrowDown");
+      shiftArrow("ArrowDown");
       ({ ty, scale } = state());
       // Pushed up: the kept part shows below the caption.
       expect(ty + 100 * scale).toBeGreaterThanOrEqual(40 + kept - 1e-6);
@@ -1570,6 +1568,39 @@ describe("a viewer session across re-renders", () => {
         pointer("pointerup", id, 160, 50, time + 16);
       }
       centred();
+    });
+
+    test("a zoom step that cannot change the scale changes nothing: the media stays put and fitted", () => {
+      const resized: (() => void)[] = [];
+      (h.window as any).ResizeObserver = class {
+        constructor(callback: () => void) { resized.push(callback); }
+        observe() {}
+        disconnect() {}
+      };
+      // 320×100 with the toolbar from 30 down, which fit ignores; a diagram
+      // that fits below the usual minimum scale, so fit is the minimum.
+      h.viewer.openMediaViewer({ kind: "mermaid", svg: diagram("0 0 2000 1000", "Huge") }, {});
+      sizeViewport(320, 100);
+      placeBands(null, 30);
+      press("Fit to screen");
+      const fitted = state();
+      press("Zoom out");
+      expect(state()).toEqual(fitted);
+      const key = new h.window.Event("keydown", { bubbles: true, cancelable: true });
+      for (const [name, value] of Object.entries({ key: "-", shiftKey: false, ctrlKey: false, metaKey: false, altKey: false })) Object.defineProperty(key, name, { value });
+      h.document.querySelector(".media-viewer-close")!.dispatchEvent(key);
+      expect(state()).toEqual(fitted);
+      const wheel = new h.window.Event("wheel", { bubbles: true, cancelable: true });
+      for (const [name, value] of Object.entries({ deltaY: 240, clientX: 160, clientY: 50, ctrlKey: false })) Object.defineProperty(wheel, name, { value });
+      h.document.querySelector(".media-viewer-viewport")!.dispatchEvent(wheel);
+      expect(state()).toEqual(fitted);
+      // Still fitted: a resize fits it again, centred in the new view.
+      sizeViewport(320, 140);
+      placeBands(null, 140);
+      for (const callback of resized) callback();
+      const { scale, ty } = state();
+      expect(scale).toBeGreaterThan(fitted.scale);
+      expect(ty).toBeCloseTo((140 - 1000 * scale) / 2, 6);
     });
 
     test("tall media fits between the caption and the toolbar", () => {

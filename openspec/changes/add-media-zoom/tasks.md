@@ -529,6 +529,19 @@ E2E fixtures go through `/__e2e/reset` extras, as in
   320×100; caption input wording; `readStageScale` in chat e2e; the revision
   parameter name lives in `src/shared/revision-url.ts`.
 
+## 24. Seventeenth review fixes
+
+- [x] 24.1 `srcset` is read by the HTML parsing algorithm
+  (`src/preview/srcset.ts`, table-driven tests): commas in URLs, positive
+  `w` and `x` only.
+- [x] 24.2 A zoom step that cannot change the scale changes nothing
+  (`zoomStepAt`, toolbar, keys and wheel).
+- [x] 24.3 A vertical touch drag on an overflowing toolbar or caption is its
+  scroll and never pans; the spec states the exception (e2e).
+- [x] 24.4 The description scenario says what rendered documents can carry.
+- [x] 24.5 One `stopChild` for the e2e servers, a `shiftArrow` test helper,
+  `pressObserver`.
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with

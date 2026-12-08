@@ -2319,7 +2319,10 @@ than the toolbar leaves), each scrolling inside itself past that share
 (`is-overflowing`, which also lets a plain wheel scroll it); a drag that
 starts on the toolbar between its controls pans, like one from the backdrop
 (the tracker's `chrome` target, also the caption's; an overflowing caption
-is a tab stop whose scroll keys scroll it, and a mouse drag from it pans);
+is a tab stop whose scroll keys scroll it, and a mouse drag from it pans;
+on an overflowing toolbar or caption a touch press waits 8 px for its
+direction: mostly vertical, it is that element's scroll and never reaches
+the tracker, otherwise it pans from where it began);
 the kept margin is capped by the room the chrome leaves (with no room, the
 media only touches the band between them), and a fit is bounded by the
 bands it fitted between, so a short view's centred fit is never pushed; the media has an edge and a shadow so it never melts
@@ -2354,7 +2357,9 @@ keeps a backdrop tap from closing it and from pairing with the next one
 (`forgetTap` for a press the tracker does not see), and a Safari trackpad pinch (WebKit
 `gesture*` events), like the wheel anywhere in the dialog, zooms the media
 rather than the page. A step
-that cannot change the scale (zoom out at the minimum) leaves fitted media
+that cannot change the scale (zoom out at the minimum), from a control, a
+key or the wheel, changes nothing (`zoomStepAt`): it does not apply the pan
+bound again, so the media does not move, and it leaves fitted media
 fitted, and the zoom keys with Ctrl, Cmd or Alt stay the browser's. Both toolbars draw one
 CSS icon per action from `data-zoom-action`.
 Device pixels are counted as `devicePixelRatio` times the page's pinch zoom

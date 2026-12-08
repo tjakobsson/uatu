@@ -11,6 +11,7 @@ import path from "node:path";
 
 import { E2E_FIXTURE_ROOT } from "./config";
 import { waitForPortsFree, workerServerPort } from "./ports";
+import { stopChild } from "./real-cli";
 import { treeRow } from "./tree-helpers";
 
 // The worker workspaces live in `.e2e/`, a git-ignored directory INSIDE the
@@ -92,17 +93,7 @@ export const test = base.extend<{}, WorkerFixtures>({
       await use(port);
 
       // Teardown. SIGTERM first; if it doesn't exit, SIGKILL.
-      child.kill("SIGTERM");
-      await new Promise<void>(resolve => {
-        const timeout = setTimeout(() => {
-          child.kill("SIGKILL");
-          resolve();
-        }, 2_000);
-        child.on("exit", () => {
-          clearTimeout(timeout);
-          resolve();
-        });
-      });
+      await stopChild(child);
     },
     { scope: "worker", auto: true },
   ],

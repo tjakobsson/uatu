@@ -48,6 +48,7 @@ import {
   occurrenceIdentities,
 } from "../zoom/media";
 import { openMediaViewer, type MediaViewerSession, type ViewerDescriptor } from "../zoom/viewer";
+import { srcsetCandidateUrls } from "./srcset";
 import { observePreviewSvgImages, previewImageSource, showsPreviewPlaceholder } from "./svg-images";
 
 const carry = createZoomCarry();
@@ -417,23 +418,18 @@ function usableUrl(source: string, base: string): boolean {
 
 // The first usable candidate URL a <picture>'s <source> elements offer, in
 // order: what the image shows until the browser reports its pick, when its
-// fallback has no source of its own. A candidate is a URL followed by at
-// most one descriptor, a width (`480w`) or a density (`2x`), as the srcset
-// grammar has it; one with any other descriptor the browser drops.
+// fallback has no source of its own. Candidates are read as the browser
+// reads them (srcsetCandidateUrls).
 function pictureCandidate(image: HTMLImageElement): string | null {
   const picture = pictureOf(image);
   if (!picture) return null;
   for (const source of Array.from(picture.querySelectorAll(":scope > source[srcset]"))) {
-    for (const candidate of (source.getAttribute("srcset") ?? "").split(",")) {
-      const [url = "", ...descriptors] = candidate.trim().split(/\s+/);
-      if (descriptors.length > 1 || (descriptors.length === 1 && !SRCSET_DESCRIPTOR.test(descriptors[0]!))) continue;
+    for (const url of srcsetCandidateUrls(source.getAttribute("srcset") ?? "")) {
       if (usableUrl(url, image.baseURI)) return url;
     }
   }
   return null;
 }
-
-const SRCSET_DESCRIPTOR = /^(?:\d+w|(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?x)$/i;
 
 // The interactive element, besides a link, that document sanitizing keeps
 // around an image: a disclosure's <summary>. (It strips <button>, <label>,

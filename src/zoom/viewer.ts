@@ -332,28 +332,51 @@ function createViewer(): ViewerInternals {
   // viewport, the toolbar and an overflowing caption (which otherwise takes
   // no input, see syncOverflow). The element `captor` names captures the
   // pointer, so the press's moves and release come back to `surface`;
-  // `follow` sees its points too. A third or later finger is ignored rather
+  // `pressObserver` sees its points too. A third or later finger is ignored rather
   // than given a meaning: it is not captured, so its moves go nowhere.
   const trackPointers = (
     surface: HTMLElement,
     captor: (event: PointerEvent) => HTMLElement,
-    follow?: { down(event: PointerEvent): void; move(event: PointerEvent): void },
+    pressObserver?: { down(event: PointerEvent): void; move(event: PointerEvent): void },
   ) => {
+    // On a toolbar or caption that overflows its share, a touch press waits
+    // for its first movement: mostly vertical, it is the browser's scroll of
+    // that element (`touch-action: pan-y`) and never reaches the tracker;
+    // otherwise the tracker takes it from where it began, and it pans.
+    const deciding = new Map<number, { start: PointerEvent; captor: HTMLElement }>();
+    const begin = (event: PointerEvent, target: HTMLElement) => {
+      if (internals.tracker.down(pointerPoint(event))) capturePointer(target, event.pointerId);
+    };
     surface.addEventListener("pointerdown", event => {
       if (event.button !== 0) return;
-      follow?.down(event);
-      if (internals.tracker.down(pointerPoint(event))) capturePointer(captor(event), event.pointerId);
+      pressObserver?.down(event);
+      if (event.pointerType === "touch" && surface !== viewport && surface.classList.contains("is-overflowing")) {
+        deciding.set(event.pointerId, { start: event, captor: captor(event) });
+        return;
+      }
+      begin(event, captor(event));
     });
     surface.addEventListener("pointermove", event => {
-      follow?.move(event);
+      pressObserver?.move(event);
+      const pending = deciding.get(event.pointerId);
+      if (pending) {
+        const dx = event.clientX - pending.start.clientX;
+        const dy = event.clientY - pending.start.clientY;
+        if (Math.hypot(dx, dy) < SCROLL_DECISION_PX) return;
+        deciding.delete(event.pointerId);
+        if (Math.abs(dy) > Math.abs(dx)) return;
+        begin(pending.start, pending.captor);
+      }
       internals.tracker.move(pointerPoint(event));
     });
     surface.addEventListener("pointerup", event => {
-      follow?.move(event);
+      pressObserver?.move(event);
+      deciding.delete(event.pointerId);
       internals.tracker.up(pointerPoint(event));
       releasePointer(event.target as HTMLElement, event.pointerId);
     });
     surface.addEventListener("pointercancel", event => {
+      deciding.delete(event.pointerId);
       internals.tracker.cancel(pointerPoint(event));
       releasePointer(event.target as HTMLElement, event.pointerId);
     });
@@ -484,7 +507,7 @@ function createViewer(): ViewerInternals {
       const factor = Math.exp(-event.deltaY * WHEEL_ZOOM_RATE);
       const geometry = measure(internals);
       const at = { x: event.clientX - geometry.left, y: event.clientY - geometry.top };
-      apply(internals, zoomAt(internals.transform, factor, at, scaleLimits(internals, geometry)), "settle", geometry);
+      zoomStepAt(internals, factor, at, "settle", geometry);
     },
     { passive: false },
   );
@@ -796,6 +819,10 @@ function syncOverflow(internals: ViewerInternals): void {
   }
 }
 
+// How far a touch on an overflowing toolbar or caption moves before it is
+// known to be that element's scroll (mostly vertical) or a pan.
+const SCROLL_DECISION_PX = 8;
+
 const CAPTION_SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "PageUp", "PageDown", "Home", "End", " "]);
 
 // Text only, so a hostile file name stays inert, and as given: the name the
@@ -1087,9 +1114,22 @@ function centreOf({ viewport }: Geometry) {
   return { x: viewport.width / 2, y: viewport.height / 2 };
 }
 
+// A step from the toolbar or a key, about the centre. Like every command, it
+// ends a gesture under way first.
 function zoomByStep(internals: ViewerInternals, factor: number): void {
+  endGesture(internals);
   const geometry = measure(internals);
-  apply(internals, zoomAt(internals.transform, factor, centreOf(geometry), scaleLimits(internals, geometry)), "now", geometry);
+  zoomStepAt(internals, factor, centreOf(geometry), "now", geometry);
+}
+
+// A zoom step by `factor` about `at`, from a control, a key or the wheel. A
+// step that cannot change the scale (at a limit) changes nothing at all: it
+// does not move the media (the pan bound is not applied again) and leaves
+// fitted media fitted.
+function zoomStepAt(internals: ViewerInternals, factor: number, at: Point, mode: CommitMode, geometry: Geometry): void {
+  const next = zoomAt(internals.transform, factor, at, scaleLimits(internals, geometry));
+  if (Math.abs(next.scale - internals.transform.scale) < 1e-9) return;
+  apply(internals, next, mode, geometry);
 }
 
 // Like every function that sets the transform, it ends a gesture under way

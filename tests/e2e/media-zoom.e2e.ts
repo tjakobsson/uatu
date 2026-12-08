@@ -571,6 +571,29 @@ test.describe("the media viewer in a very short view", () => {
     await afterAnimationFrames(page);
     await expectViewerChromeReachable(page);
   });
+
+  test("on a toolbar that overflows, a vertical touch drag scrolls it and a sideways one pans the media", async ({ page, request }) => {
+    await seed(page, request);
+    await openTouchFile(page, "media.md");
+    const linked = page.locator('#preview .media-zoom-frame:has(> .media-zoom-clip > a > img[alt="linked photo"])');
+    await expectLaidOut(linked);
+    await tapOnceStill(page, linked);
+    await expectViewerOpen(page);
+    await page.setViewportSize({ width: 320, height: 100 });
+    await afterAnimationFrames(page);
+    const toolbar = page.locator(".media-viewer-toolbar");
+    await expect(toolbar).toHaveClass(/is-overflowing/);
+    const box = (await toolbar.boundingBox())!;
+    const cdp = await page.context().newCDPSession(page);
+    // Up the toolbar: it scrolls to its second row, and the media holds still.
+    const before = (await readStageTransform(page))!;
+    await touchDrag(cdp, { x: box.x + box.width / 2, y: box.y + box.height - 6 }, 0, -40);
+    await expect.poll(() => toolbar.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
+    expectClose(await readStageTransform(page), before);
+    // Sideways from the toolbar: the media pans.
+    await touchDrag(cdp, { x: box.x + box.width / 2, y: box.y + 6 }, -60, 0);
+    await expect.poll(async () => (await readStageTransform(page))!.tx).toBeLessThan(before.tx - 20);
+  });
 });
 
 test.describe("the media viewer on a narrow touch screen", () => {
