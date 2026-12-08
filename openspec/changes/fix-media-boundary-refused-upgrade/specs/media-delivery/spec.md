@@ -95,7 +95,7 @@ Media GET/HEAD SHALL use revision-bound routes under the workspace base path, en
 
 #### Scenario: An upgrade request with a body is refused at the boundary
 - **WHEN** an upgrade request that reaches the boundary carries a `Transfer-Encoding`, more than one `Content-Length` (even if all are zero), or a `Content-Length` that is not a run of decimal digits worth zero (`0` and `00` are both zero)
-- **THEN** the boundary answers `400 Bad Request` with `Connection: close` and retires the connection like a refused upgrade's: the body the client is still sending is read and discarded, and the connection closes when the client ends it or after at most 2 seconds
+- **THEN** the boundary answers `400 Bad Request` with `Connection: close` and retires the connection like a refused upgrade's (see "A connection the relay ends otherwise retires gracefully"): the body the client is still sending is read and discarded, and once the 400 has drained, the connection lingers until the client ends it or for at most 2 seconds
 - **AND** nothing reaches the application, and this rule applies before the Host is checked, so a request that declares a body is refused with this 400 even if its Host forms no URL
 
 #### Scenario: The public HTTP parser rejects an upgrade request's framing first

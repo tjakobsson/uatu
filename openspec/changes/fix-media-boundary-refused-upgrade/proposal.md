@@ -30,6 +30,6 @@ None.
 ## Impact
 
 - Code: `src/server/media-http-boundary.ts` (the upgrade path every Hub and session listener uses), `src/server/upgrade-framing.ts` (its HTTP framing parsers), and the metrics wiring in `src/hub/server.ts` and `src/cli.ts`.
-- Tests: `src/server/media-http-boundary.test.ts`, `src/hub/media-boundary-regressions.integration.test.ts`, `src/hub/tls.integration.test.ts` (the HTTPS Hub), `tests/e2e/hub-refused-upgrade-webkit.e2e.ts`, the shared raw-connection helpers (`tests/raw-http.ts`, runner-neutral, and its bun:test assertions in `tests/raw-http-connection.ts`), the raw private-listener harness `tests/private-listener-boundary.ts`, and the timer recorder and fake handoff sockets in `tests/media-boundary-doubles.ts`.
+- Tests: `src/server/media-http-boundary.test.ts`, `src/hub/media-boundary-regressions.integration.test.ts`, `src/hub/tls.integration.test.ts` (the HTTPS Hub), `tests/e2e/hub-refused-upgrade-webkit.e2e.ts`, the shared raw-connection helpers (`tests/raw-http.ts`, runner-neutral, with `tests/raw-http.test.ts`, and its bun:test assertions in `tests/raw-http-assertions.ts`), the raw private-listener harness `tests/private-listener-boundary.ts`, the Bun-backed boundary fixtures `tests/bun-boundary-fixtures.ts`, and the timer recorder, end-callback gate and fake handoff sockets in `tests/media-boundary-doubles.ts`.
 - Docs: `ARCHITECTURE.md` (media-boundary section and the e2e setup guidance for Hub specs).
 - Clients: a refused upgrade now ends its connection, so a client retries on a fresh one. No API or dependency change.

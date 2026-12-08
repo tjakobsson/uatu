@@ -5,16 +5,14 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { Socket as NetSocket } from "node:net";
 import path from "node:path";
 import os from "node:os";
-import type { Server } from "bun";
 import { startMediaHttpBoundary, UPGRADE_LINGER_MS, type MediaHttpBoundary } from "./media-http-boundary";
-import { controlledHandoff, recordTimers } from "../../tests/media-boundary-doubles";
-import { bodyAfterHead, expectRefusedConnectionNotReused, maskedTextFrame, openRawHttpConnection, websocketUpgradeRequest } from "../../tests/raw-http-connection";
+import { controlledHandoff, holdEndCallbacks, recordTimers } from "../../tests/media-boundary-doubles";
+import { bodyAfterHead, expectRefusedConnectionNotReused, maskedTextFrame, openRawHttpConnection, websocketUpgradeRequest } from "../../tests/raw-http-assertions";
 import { MetricsRegistry } from "../debug/metrics";
-import { ACCEPTED_101, capturePrivateConnections, refusalWithBody, PeakMetrics, startPrivateListenerBoundary, upgradeGauges, type PrivateAnswer } from "../../tests/private-listener-boundary";
+import { ACCEPTED_101, capturePrivateConnections, refusalWithBody, startPrivateListenerBoundary, type PrivateAnswer } from "../../tests/private-listener-boundary";
+import { recordStops, startBunBoundary, startUpgradeFixture, type BoundaryDispatch } from "../../tests/bun-boundary-fixtures";
 
 const disposals: (() => unknown | Promise<unknown>)[] = [];
-/** What fixture WebSockets saw, in order: `message:<text>` and `close`. */
-const webSocketEvents: string[] = [];
 afterEach(async () => { for (const dispose of disposals.splice(0).reverse()) await dispose(); });
 // No test here may depend on the real default linger timer having fired, or
 // not yet: under load it can fire at any point after it is armed. It is held
@@ -22,21 +20,12 @@ afterEach(async () => { for (const dispose of disposals.splice(0).reverse()) awa
 // closes it, a stop destroys it, or a test fires the timer itself. A test
 // that needs a linger to run injects a shorter one (upgradeLingerMs).
 beforeEach(() => { recordTimers(dispose => disposals.push(dispose), { hold: [UPGRADE_LINGER_MS] }); });
-type Dispatch = (request: Request, server: Server<{ context: string }>) => Response | undefined | Promise<Response | undefined>;
-function fixture(dispatch: Dispatch, tls?: { cert: Buffer; key: Buffer }, metrics?: MetricsRegistry) {
-  let boundary: MediaHttpBoundary<Server<{ context: string }>> | undefined;
-  const inner = Bun.serve<{ context: string }>({ hostname: "127.0.0.1", port: 0, idleTimeout: 0,
-    fetch: (request, server) => dispatch(boundary?.normalizeRequest(request) ?? request, boundary?.server ?? server),
-    websocket: { open(socket) { socket.send(socket.data.context); },
-      message(socket, value) { webSocketEvents.push(`message:${String(value)}`); socket.send(value); },
-      close() { webSocketEvents.push("close"); } },
-  });
-  boundary = startMediaHttpBoundary({ server: inner, hostname: "127.0.0.1", port: 0, tls, metrics,
-    isMediaRequest: request => new URL(request.url).pathname === "/api/media", fetch: dispatch,
-  });
-  disposals.push(() => boundary!.server.stop(true));
-  return { ...boundary, inner };
-}
+/** The boundary in front of a Bun listener that runs `dispatch`
+ * (tests/bun-boundary-fixtures.ts). */
+const fixture = (dispatch: BoundaryDispatch, tls?: { cert: Buffer; key: Buffer }, metrics?: MetricsRegistry) =>
+  startBunBoundary(dispatch, dispose => disposals.push(dispose), { tls, metrics });
+/** The upgrade fixture (tests/bun-boundary-fixtures.ts). */
+const upgradeFixture = () => startUpgradeFixture(dispose => disposals.push(dispose));
 async function until(check: () => boolean) {
   const end = Date.now() + 4000;
   while (!check()) { if (Date.now() > end) throw new Error("boundary condition timed out"); await Bun.sleep(5); }
@@ -202,15 +191,6 @@ test("reload and fetch remain Bun-compatible through the public facade", async (
   expect(await (await fetch(new URL("/api/media", app.server.url))).text()).toBe(`${app.server.port}:${app.server.port}:after`);
 });
 
-/** Records how `inner.stop` is called. A released listener is checked this
- * way rather than by dialing its port, which another test may bind again. */
-function recordStops(inner: { stop: (force?: boolean) => Promise<void> }) {
-  const forces: (boolean | undefined)[] = [];
-  const stop = inner.stop.bind(inner);
-  inner.stop = force => { forces.push(force); return stop(force); };
-  return forces;
-}
-
 test("force stop releases an upgraded connection and both listeners", async () => {
   const app = fixture((request, server) => server.upgrade(request, { data: { context: "ready" } }) ? undefined : new Response(null, { status: 400 }));
   await app.ready;
@@ -258,31 +238,6 @@ test("graceful shutdown retains a public request whose private connection has no
   expect(await response.text()).toBe("accepted before stop"); await closing;
 });
 
-// A dispatch that refuses `/refused` and `/stream` upgrades (the latter with an
-// open-ended body, answered once `releaseStreamResponse` is called), accepts `/socket`,
-// and records any request that carries `X-After-Handshake`, which only bytes
-// sent after a handshake carry.
-function upgradeFixture() {
-  const release = Promise.withResolvers<void>();
-  const seen = { afterHandshake: 0, streamRequested: false, streamAborted: false, streamCancelled: false };
-  const metrics = new PeakMetrics();
-  const app = fixture(async (request, server) => {
-    if (request.headers.has("x-after-handshake")) seen.afterHandshake++;
-    const { pathname } = new URL(request.url);
-    if (pathname === "/socket" && server.upgrade(request, { data: { context: "open" } })) return;
-    if (pathname === "/stream") {
-      seen.streamRequested = true;
-      request.signal.addEventListener("abort", () => { seen.streamAborted = true; });
-      await release.promise;
-      return new Response(new ReadableStream<Uint8Array>({
-        start(controller) { controller.enqueue(new TextEncoder().encode(": open\n\n")); },
-        cancel() { seen.streamCancelled = true; },
-      }), { headers: { "content-type": "text/event-stream" } });
-    }
-    return pathname === "/refused" ? new Response(`refused ${pathname}`, { status: 404 }) : new Response(`served ${pathname}`);
-  }, undefined, metrics);
-  return { ...app, seen, releaseStreamResponse: release.resolve, ...upgradeGauges(metrics), host: `127.0.0.1:${app.server.port}` };
-}
 /** The boundary over a raw private listener (tests/private-listener-boundary.ts). */
 const privateListenerBoundary = (answerWith: PrivateAnswer = "refuseAndClose",
   boundaryOptions?: Parameters<typeof startPrivateListenerBoundary>[2]) =>
@@ -802,12 +757,18 @@ test("draining: a connection still draining when stop starts is destroyed once f
   const lingerMs = 1234;
   const timers = recordTimers(dispose => disposals.push(dispose));
   const { app, connection, privateSide } = await refusalQueuedForPausedClient({ upgradeLingerMs: lingerMs });
+  // The boundary's public socket finishes its write side only when the test
+  // says so, so the connection is provably still draining when stop starts,
+  // however much of the answer the kernel buffers could take.
+  const finish = holdEndCallbacks(socket => socket.remotePort === connection.socket.localPort, dispose => disposals.push(dispose));
   privateSide.resetAndDestroy();
-  await until(() => app.retiring() === 1);
+  await until(() => app.retiring() === 1 && finish.gated() === 1);
+  expect(timers.delays()).not.toContain(lingerMs);
   const stopped = startGracefulStop(app.server);
   connection.socket.resume();
   await until(() => connection.ended());
   expect(connection.received().length).toBe(app.answerBytes());
+  finish.release();
   await stopped();
   timers.stop();
   expect(timers.delays()).not.toContain(lingerMs);
@@ -1066,7 +1027,7 @@ test("a request that declares a body is refused with 400 even if its Host forms 
   expect(connection.contentLengthResponse()?.head).toMatch(/^content-length: 0$/im);
 });
 
-test("tunnel bytes sent with the 101 stay unread until the 101 handoff's write has completed", async () => {
+test("the private side stays paused, and the tunnel's pipes do not start, until the 101 handoff's write completes", async () => {
   const tunnel = "t".repeat(1024 * 1024);
   const { connection, tunnelStarts } = await observeTunnelStart(`${ACCEPTED_101}${tunnel}`);
   await until(() => bodyAfterHead(connection.received()).length === tunnel.length);
@@ -1128,11 +1089,10 @@ test("bytes sent with an accepted handshake reach the WebSocket after its 101", 
 test("a frame and EOF sent with the handshake reach the WebSocket, the frame first", async () => {
   const app = upgradeFixture(); await app.ready;
   const connection = openConnectionWithTeardown(app, { allowHalfOpen: true });
-  webSocketEvents.length = 0;
   connection.socket.end(handshakeWithFrame(app.host, "before eof"));
   // The application sees the frame, then the end of input, which closes it.
-  await until(() => webSocketEvents.includes("close"));
-  expect(webSocketEvents).toEqual(["message:before eof", "close"]);
+  await until(() => app.webSocketEvents.includes("close"));
+  expect(app.webSocketEvents).toEqual(["message:before eof", "close"]);
 });
 
 test("bytes and an EOF held while a 101 is pending reach the tunnel in order, the EOF last", async () => {

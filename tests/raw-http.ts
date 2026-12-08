@@ -2,7 +2,7 @@
 // is sent in one write, whether the connection is reused, and who closes it.
 // Fetch and WebSocket clients hide all three. Runner-neutral: Bun's tests
 // and Playwright's share it; the bun:test assertions are in
-// raw-http-connection.ts.
+// raw-http-assertions.ts.
 
 import { connect, type Socket } from "node:net";
 import { connect as connectTls } from "node:tls";
@@ -54,11 +54,23 @@ export function openRawHttpConnection(port: number, options: { allowHalfOpen?: b
 
 /** The first final answer's head in raw HTTP text, skipping informational
  * (1xx other than 101) answers before it: its status line, status, header
- * lines, and where its head ends; undefined until that head is complete. */
+ * lines, and where its head ends; undefined until that head is complete, or
+ * if a head is not an HTTP/1.1 answer. Heads are split at CRLF CRLF, one
+ * after another, so an informational answer is never taken for the final
+ * one. */
 export function finalAnswerHead(text: string): { statusLine: string; status: number; head: string; end: number } | undefined {
-  const match = /^(?:HTTP\/1\.1 1(?!01)\d\d[^\r]*\r\n(?:[^\r]+\r\n)*\r\n)*(HTTP\/1\.1 (\d{3})[^\r]*)\r\n([\s\S]*?)\r\n\r\n/.exec(text);
-  if (!match) return undefined;
-  return { statusLine: match[1]!, status: Number(match[2]), head: match[3]!, end: match[0].length };
+  for (let start = 0; ;) {
+    const blockEnd = text.indexOf("\r\n\r\n", start);
+    if (blockEnd < 0) return undefined;
+    const block = text.slice(start, blockEnd);
+    const lineEnd = block.indexOf("\r\n");
+    const statusLine = lineEnd < 0 ? block : block.slice(0, lineEnd);
+    const status = /^HTTP\/1\.1 (\d{3})(?: |$)/.exec(statusLine)?.[1];
+    if (status === undefined) return undefined;
+    start = blockEnd + 4;
+    if (status.startsWith("1") && status !== "101") continue;
+    return { statusLine, status: Number(status), head: lineEnd < 0 ? "" : block.slice(lineEnd + 2), end: start };
+  }
 }
 
 /** What follows the first header block (CRLF CRLF) of raw HTTP text, or ""

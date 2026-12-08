@@ -7,7 +7,7 @@ import type { Server } from "bun";
 import { connect, createServer, type AddressInfo, type Socket } from "node:net";
 import { MetricsRegistry } from "../src/debug/metrics";
 import { startMediaHttpBoundary, UPGRADE_METRICS, type MediaHttpBoundaryOptions } from "../src/server/media-http-boundary";
-import { bodyAfterHead } from "./raw-http-connection";
+import { bodyAfterHead } from "./raw-http-assertions";
 
 /** A registry that also records the highest value each gauge reached. */
 export class PeakMetrics extends MetricsRegistry {

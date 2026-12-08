@@ -4,6 +4,7 @@
 // fires itself.
 
 import { EventEmitter } from "node:events";
+import { Socket } from "node:net";
 import { createClientBackpressureWait } from "../src/server/media-http-boundary";
 
 /** Records the timers set until `stop`: the delay each asked for, and
@@ -35,6 +36,34 @@ export function recordTimers(addDisposal: (dispose: () => void) => void, { hold 
   const stop = () => { globalThis.setTimeout = realSetTimeout; globalThis.clearTimeout = realClearTimeout; };
   addDisposal(stop);
   return { timers, delays: () => timers.map(timer => timer.delay), stop };
+}
+
+/** Holds the callbacks that `end(callback)` registers on the sockets `match`
+ * picks, until `release`: the callback runs when the socket's write side has
+ * finished, so holding it keeps code that waits for that finish waiting,
+ * however much the kernel buffers. The FIN is still sent. Patches
+ * `net.Socket.prototype.end` until `addDisposal`'s dispose runs. */
+export function holdEndCallbacks(match: (socket: Socket) => boolean, addDisposal: (dispose: () => void) => void) {
+  const realEnd = Socket.prototype.end;
+  const held: (() => void)[] = [];
+  let released = false, gated = 0;
+  Socket.prototype.end = function (this: Socket, ...args: unknown[]) {
+    const index = args.findIndex(arg => typeof arg === "function");
+    if (index >= 0 && match(this)) {
+      gated++;
+      const callback = args[index] as (...callbackArgs: unknown[]) => void;
+      args[index] = (...callbackArgs: unknown[]) => { if (released) callback(...callbackArgs); else held.push(() => callback(...callbackArgs)); };
+    }
+    return (realEnd as (...endArgs: unknown[]) => Socket).apply(this, args);
+  } as typeof Socket.prototype.end;
+  addDisposal(() => { Socket.prototype.end = realEnd; });
+  return {
+    /** How many `end(callback)` calls were gated: their callbacks run only
+     * after `release`, even once the write side has finished. */
+    gated: () => gated,
+    /** Runs the held callbacks, and lets later ones run at once. */
+    release: () => { released = true; for (const run of held.splice(0)) run(); },
+  };
 }
 
 /** A backpressure wait over fake sockets whose write callback and drain the
