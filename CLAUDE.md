@@ -128,7 +128,8 @@ src/
 │                   by Pointer or Touch events; motion: the intent-to-
 │                   transform step, keyboard pan and the commit-at-rest
 │                   protocol both surfaces share; announce: the polite live
-│                   region for zoom-level changes), the media descriptor
+│                   region for zoom-level changes; actions: the toolbar
+│                   actions and their names, shared by both toolbars), the media descriptor
 │                   (media: kind, identity, link, small-media test), the
 │                   inline controller (inline: frame, activator and toolbar
 │                   as siblings, no wheel listener, touch-action by zoom
@@ -220,7 +221,9 @@ src/
                     + worktree-branches (the worktree wire DTOs/errors and
                     branch/destination rules shared by client and Hub),
                     document-updates (versioned snapshots/patches and the
-                    keyed reducer used by Hub and browser)
+                    keyed reducer used by Hub and browser), revision-url
+                    (a watched file's URL without its revision, shared by
+                    the preview's SVG loader and zoom's media identity)
 ```
 
 Outside `src/`: `desktop/macos/` is **UatuCode Desktop**, the SwiftUI macOS

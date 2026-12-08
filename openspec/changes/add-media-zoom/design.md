@@ -209,7 +209,11 @@ would nest controls in the link, and moving the toolbar outside the link
 would need positioning this design does not have. Such links are rare in
 Markdown, and the spec excludes them.
 
-Mermaid's expand badge becomes the toolbar's expand control. The
+Mermaid's expand badge becomes the toolbar's expand control. The render
+module only draws and sizes a diagram; its button that opens the viewer is
+made, with its frame, by the preview adapter on the owned path, so a diagram
+that renders in a body no longer presented, or a syntax-error drawing,
+offers no control that opens nothing. The
 small-media test measures the media itself (the stage's content box), not
 the frame, which also holds margins such as an image's `hspace`. It runs
 whenever the frame's box changes (a `ResizeObserver`), because the box is
@@ -482,6 +486,13 @@ over the toolbar or the caption zooms the media too and never reaches the
 page. `retarget` also abandons a replacement the previous copy asked for,
 so a superseded candidate can never be swapped in.
 
+Beside tall media the toolbar touches the media's own box, which can run
+past the frame's. In a visible area narrower than the toolbar in one row (a
+narrow clipping pane), the toolbar takes rows as wide as that area, so every
+control stays inside it. The viewer's close closes on a settled click only:
+a press dragged across it past the tap slop is a drag, as on the backdrop.
+Teardown also ends a trackpad pinch the close interrupted.
+
 The visible area a compact toolbar must fit is the viewport cut to every
 ancestor that clips its overflow, not only the scroller: an AsciiDoc
 admonition clips, and a toolbar placed above an image at its top would
@@ -586,6 +597,13 @@ call `closeMermaidViewer()`:
   that file is selected again before the next one mounts: a mount makes the
   shown media current again, as does the image preview keeping its element
   in place for a file selected again.
+- **Disposal is terminal.** Every element listener the controller registers
+  carries an abort signal that dispose fires, and the gate refuses anything
+  for a disposed controller, so a frame put back in the page takes no input
+  with no observers behind it. Adopting a kept body (an image file selected
+  again before the next one mounts) makes each retained controller measure
+  again at fit (`relayout`), taking in what was laid out while it ignored
+  it.
 - **Detached is not owned.** The gate also asks whether the frame is still
   in the document; a frame that is not (a cleared chat timeline, which gives
   no `active` predicate) is released there, whatever reached it, a queued

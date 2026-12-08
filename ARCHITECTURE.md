@@ -2204,7 +2204,9 @@ decides raster against vector (an image inside a disclosure's
 keeps, is left plain like one in a link with other content; a Mermaid
 syntax-error drawing gets no viewer trigger and no zoom, and an edit that
 turns the diagram an open viewer shows into one leaves the viewer on the
-last valid drawing, at fit): only an image whose URL names a raster
+last valid drawing, at fit; `src/render/` only draws and sizes a diagram,
+and its viewer button is made with its frame by `media-zoom.ts`, for a body
+the preview presents): only an image whose URL names a raster
 extension (or a raster `data:` URL) is raster; any other, of whatever origin,
 is treated as vector, so it gets no "1:1 actual pixels" or pixelation. Chat
 is the documented exception: its URLs (`blob:` previews, extensionless
@@ -2219,7 +2221,10 @@ deferred frame, the scroll listener's placement, the bitmap probe's load and
 the commit timer, runs through it, and while the frame is out of the
 document (it is released then) or the surface does not present the media,
 writes nothing to the frame and calls nothing on the surface; only
-the surface's own commands (`fit`, `restore`, `dispose`) are not gated. A frame taken out of the
+the surface's own commands (`fit`, `restore`, `relayout`, `dispose`) are
+not gated, and disposal is terminal (its abort signal removes every element
+listener; adopting a kept body makes each retained controller measure again
+with `relayout`). A frame taken out of the
 document (a cleared timeline, a replaced body) releases its observers and
 listeners at their next call, so a chat conversation switch leaves nothing
 watching its visuals.

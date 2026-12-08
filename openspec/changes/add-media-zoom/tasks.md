@@ -387,6 +387,22 @@ E2E fixtures go through `/__e2e/reset` extras, as in
 - [x] 14.7 The toolbar-flash e2e times its sampling from the real hover;
   shared frame scheduling; one stage-content record in the viewer.
 
+## 15. Eighth review fixes
+
+- [x] 15.1 Adopting a kept body remeasures its frames (`relayout`). Verified
+  with `src/preview/media-zoom.test.ts`.
+- [x] 15.2 A diagram's viewer button is made only on the owned path.
+  Verified with `src/render/preview.test.ts` and
+  `src/preview/media-zoom.test.ts`.
+- [x] 15.3 Compact toolbars go beside the media's own box and wrap in a
+  narrow pane. Verified with `inline.test.ts`.
+- [x] 15.4 Close closes only on a settled click; teardown clears a trackpad
+  pinch. Verified with `viewer.test.ts`.
+- [x] 15.5 Disposal is terminal and removes element listeners. Verified with
+  `inline.test.ts`.
+- [x] 15.6 `withoutRevision` in `src/shared/revision-url.ts`; shared
+  `src/zoom/actions.ts`; one viewer content record; no no-DOM session.
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with
