@@ -55,28 +55,20 @@ export async function backdropPoint(page: Page): Promise<{ x: number; y: number 
   return { x: point.x, y: point.y };
 }
 
-// How much of the viewer's media shows in the largest stretch of the view's
-// height that neither the caption nor the toolbar covers (the area the pan
-// bound keeps media in), and how tall that stretch is.
-export async function mediaShownOutsideChrome(page: Page): Promise<{ shown: number; room: number; mediaHeight: number }> {
-  return page.evaluate(() => {
-    const viewport = document.querySelector(".media-viewer-viewport")!.getBoundingClientRect();
-    const media = document.querySelector(".media-viewer-stage")!.getBoundingClientRect();
-    const covered = Array.from(document.querySelectorAll<HTMLElement>(".media-viewer-caption, .media-viewer-toolbar"))
-      .filter(element => !element.hidden)
-      .map(element => element.getBoundingClientRect())
-      .filter(rect => rect.height > 0)
-      .map(rect => ({ top: Math.max(rect.top, viewport.top), bottom: Math.min(rect.bottom, viewport.bottom) }))
-      .sort((a, b) => a.top - b.top);
-    let best = { top: viewport.top, bottom: viewport.top };
-    let from = viewport.top;
-    for (const span of [...covered, { top: viewport.bottom, bottom: viewport.bottom }]) {
-      if (span.top - from > best.bottom - best.top) best = { top: from, bottom: span.top };
-      from = Math.max(from, span.bottom);
-    }
-    const shown = Math.max(0, Math.min(media.bottom, best.bottom) - Math.max(media.top, best.top));
-    return { shown, room: best.bottom - best.top, mediaHeight: media.height };
-  });
+// Pin the viewer's chrome to known boxes, so a test knows the stretch of
+// the view it leaves clear: the caption across the top `caption` px tall
+// (omitted: as it is), the toolbar across the bottom `toolbar` px tall.
+export async function pinViewerChrome(page: Page, { caption, toolbar }: { caption?: number; toolbar: number }): Promise<void> {
+  const pin = (selector: string, edge: "top" | "bottom", height: number) =>
+    `${selector} { ${edge}: 0 !important; height: ${height}px !important; max-height: ${height}px !important; min-height: ${height}px !important; box-sizing: border-box !important; }`;
+  await page.addStyleTag({ content: [pin(".media-viewer-toolbar", "bottom", toolbar), caption === undefined ? "" : pin(".media-viewer-caption", "top", caption)].join("\n") });
+}
+
+// How much of the viewer's media shows between `top` and `bottom` (client
+// px), and how tall the media is.
+export async function mediaShownBetween(page: Page, top: number, bottom: number): Promise<{ shown: number; mediaHeight: number }> {
+  const media = (await page.locator(".media-viewer-stage").boundingBox())!;
+  return { shown: Math.max(0, Math.min(media.y + media.height, bottom) - Math.max(media.y, top)), mediaHeight: media.height };
 }
 
 // The centre of the media in the viewer.
@@ -154,7 +146,7 @@ export async function expectViewerChromeReachable(page: Page): Promise<void> {
       if (shown < lineHeight - 0.5) problems.push(`caption shows ${shown}px, under one ${lineHeight}px line`);
     }
     for (const button of Array.from(toolbar.querySelectorAll<HTMLElement>("button"))) {
-      toolbar.scrollTop = button.offsetTop - toolbar.clientTop;
+      toolbar.scrollTop = button.offsetTop;
       const box = button.getBoundingClientRect();
       if (!within(box, toolbar.getBoundingClientRect()) || !within(box, visible)) problems.push(`${button.getAttribute("aria-label")} unreachable at ${JSON.stringify(box)}`);
     }

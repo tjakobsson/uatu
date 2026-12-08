@@ -156,7 +156,10 @@ Zoomable media narrower than 200 CSS pixels SHALL show its inline toolbar outsid
 #### Scenario: In a short pane, the toolbar goes where it fits whole
 - **WHEN** narrow media runs past both edges of a short visible area, and one side has room for its toolbar's rows in width but not in height while the other fits them in both
 - **THEN** the toolbar sits beside the media on the side where it fits whole
-- **AND** where no place fits it whole, it goes where most of it shows
+
+#### Scenario: Where no place fits the toolbar whole, it goes where most of it shows
+- **WHEN** narrow media's toolbar fits whole in none of its places (above, below, beside on either side, over the top of the part in view), such as under a sticky header in a view shorter than the toolbar
+- **THEN** it goes to the place where the largest share of it is actually visible
 
 #### Scenario: Beside tall media, a toolbar wraps to fit one side
 - **WHEN** narrow media runs past both edges of the visible area and neither side has room for its toolbar in one row, but one side has room for it in rows
@@ -286,7 +289,7 @@ An image inside a link that also holds other content, such as text other than wh
 #### Scenario: An image with no usable source stays plain
 - **WHEN** a document has an image whose source is malformed or was removed by sanitizing, alone or as the only content of a link
 - **THEN** it offers no inline zoom and no viewer, and activating its link follows the link
-- **AND** a `<picture>` whose fallback has no source but whose `<source>` offers a usable candidate is media like any other; a candidate is usable only as the HTML srcset parsing has it: a URL, which may hold commas, followed by no descriptor or one finite positive width (`480w`) or density (`2x`), from a `<source>` whose `media` matches
+- **AND** a `<picture>` whose fallback has no source but whose `<source>` offers a usable candidate is media like any other; a candidate is usable only as the HTML srcset parsing has it: a URL, which may hold commas, followed by no descriptor or one finite positive width (`480w`) or density (`2x`), from a `<source>` before the `<img>` whose `media` matches
 
 #### Scenario: A picture whose only source starts or stops matching gains or loses zoom
 - **WHEN** a `<picture>` whose fallback has no source has a single `<source>` whose `media` does not match, and a resize makes it match, or the reverse
@@ -367,6 +370,7 @@ A single fullscreen viewer SHALL present media from every zoomable surface. It S
 - **WHEN** the viewer shows a linked raster image in a visible viewport 320 CSS pixels wide and 60 tall, shorter than a row of controls with its margins
 - **THEN** the toolbar's bottom margin gives way and the toolbar stays wholly inside the view, one row of controls showing and the rest reached by scrolling it; a caption, where there is one, may sit under it
 - **AND** on a device with a bottom safe-area inset, only the margin above the inset gives way: the controls never enter the safe area
+- **AND** where a row of controls with the toolbar's padding does not fit above the safe areas, the padding, gaps and border give way, so a row of 44 CSS pixel controls is whole whenever the view has 44 CSS pixels above them, as at 320×60 above a 14 CSS pixel inset
 - **AND** panning keeps media in the largest stretch the toolbar and caption leave uncovered, here above or below the toolbar, so some of it always shows outside them; only where they cover the whole view does it keep media anywhere in the view
 
 #### Scenario: The viewer fills the visible viewport
@@ -654,8 +658,8 @@ When the shown file changes on disk and the preview re-renders, inline zoom and 
 - **THEN** the re-rendered image is shown with the zoom it had
 
 #### Scenario: An edit to an image's alt text renames it in the viewer
-- **WHEN** the viewer is open and zoomed on an image and an edit changes only its alt text, also while a new copy of that image is still loading
-- **THEN** the viewer's image takes the new alt text, with no reload (the loading copy keeps loading) and the same zoom
+- **WHEN** the viewer is open and zoomed on an image and an edit changes only its alt text, also while a new copy of that image is still loading, and also for a responsive image whose new copy has not picked its source yet
+- **THEN** the viewer's image takes the new alt text at once, with no reload (the loading copy keeps loading, and the same source picked later loads nothing again) and the same zoom
 
 #### Scenario: An edited image keeps its zoom
 - **WHEN** a raster image file is zoomed inline to 3× and is rewritten on disk with the same aspect ratio

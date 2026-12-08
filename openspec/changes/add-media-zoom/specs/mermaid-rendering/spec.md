@@ -86,8 +86,8 @@ Mermaid diagram rendering SHALL be deferred until a diagram approaches the viewp
 
 #### Scenario: Off-screen diagrams do not render at mount
 - **WHEN** a document containing many Mermaid diagrams is mounted and most diagrams are far below the viewport
-- **THEN** only diagrams at or near the viewport render initially
-- **AND** the far-off-screen diagrams have not invoked the mermaid renderer
+- **THEN** only diagrams at or near the viewport, and the one an open fullscreen viewer shows, render initially
+- **AND** the other far-off-screen diagrams have not invoked the mermaid renderer
 
 #### Scenario: The diagram an open viewer shows renders while off-screen
 - **WHEN** the fullscreen viewer shows a document's diagram and an edit to the document moves that diagram far below the viewport
@@ -96,7 +96,7 @@ Mermaid diagram rendering SHALL be deferred until a diagram approaches the viewp
 
 #### Scenario: Off-screen diagrams stay deferred in touch mode
 - **WHEN** a document containing many Mermaid diagrams is mounted with `data-ui-mode="touch"` on the document element, where the preview shell does not scroll and the page does
-- **THEN** diagrams far below the visible screen remain pending placeholders
+- **THEN** diagrams far below the visible screen, other than one an open fullscreen viewer shows, remain pending placeholders
 - **AND** the deferral matches what the same document produces in the desktop layout
 
 #### Scenario: Scrolling reveals and renders pending diagrams

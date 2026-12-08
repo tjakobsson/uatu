@@ -2294,8 +2294,8 @@ Every fresh mount of zoomable preview content goes through
 zoom); the other paths are a body replaced by content with nothing to zoom
 (`releasePreviewZoom`) and a body kept for a file selected again
 (`adoptPreviewMedia`). Chat visuals keep their zoom
-across streamed text because the retained visual node, keyed by its resolved
-source, keeps its frame. Zoom is never persisted:
+across streamed text because the retained visual node keeps its frame: it is
+matched by its occurrence in the reply (`data-visual-occurrence`), its captured image kept only while its snapshot (`data-visual-key`) and its state are the same (`reconcileChatVisuals`). Zoom is never persisted:
 no `appState`, storage or URL.
 
 **Commit at rest.** While input runs, the stage moves only through
@@ -2312,8 +2312,8 @@ enlarges it. Inline, a visual-viewport resize (a page pinch) re-decides it
 while zoomed.
 
 **Viewer details.** Fit keeps the media between the caption and the toolbar
-(`fitBands`), unless together they would take more than half its height (a
-short landscape phone), where the media is fitted larger beneath them, and panning keeps at least 96 CSS px of it in view on each axis, or all of it where that is less, between the caption and the toolbar as they actually are (`chromeBands`, also where fit ignores them), never behind them
+(`fitBandsOf`), unless together they would take more than half its height (a
+short landscape phone), where the media is fitted larger beneath them, and panning keeps at least 96 CSS px of it in view on each axis, or all of it or of the stretch where that is less, in the largest stretch of the view's height the caption and the toolbar leave uncovered (`panArea`, also where fit ignores them), never only behind them
 (`PAN_KEEP_VISIBLE`, `boundKeepVisible`); in a very short view the toolbar
 takes at most three fifths of the height between its and the caption's
 margins (never less than a row) and the caption at most a third (never more

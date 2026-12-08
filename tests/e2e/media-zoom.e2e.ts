@@ -36,7 +36,8 @@ import {
   expectViewerControlsVisible,
   expectViewerChromeReachable,
   expectViewerOpen,
-  mediaShownOutsideChrome,
+  mediaShownBetween,
+  pinViewerChrome,
   mouseDrag,
   pinch,
   recordWheels,
@@ -584,16 +585,16 @@ test.describe("the media viewer in a very short view", () => {
     await page.setViewportSize({ width: 320, height: 60 });
     await afterAnimationFrames(page);
     await expectViewerChromeReachable(page);
-    // Panned as far as it goes either way, some of the image shows outside
-    // the toolbar, in the larger stretch of the view it leaves uncovered: as
-    // much as the 96px margin, all of the image, or all of that stretch,
-    // whichever is least.
+    // With the toolbar pinned to the bottom 40px, the view's top 20px are the
+    // one stretch it leaves clear. Panned as far as it goes either way, the
+    // image shows there: 96px of it, or all of it, or all 20px, whichever is
+    // least, and never only behind the toolbar.
+    await pinViewerChrome(page, { toolbar: 40 });
     for (const key of ["Shift+ArrowUp", "Shift+ArrowDown"]) {
       for (let step = 0; step < 12; step += 1) await page.keyboard.press(key);
       await expect(page.locator(".media-viewer-stage")).not.toHaveAttribute("data-zoom-pending");
-      const { shown, room, mediaHeight } = await mediaShownOutsideChrome(page);
-      expect(room, "some of the view is uncovered").toBeGreaterThan(0);
-      expect(shown, key).toBeGreaterThanOrEqual(Math.min(PAN_KEEP_VISIBLE, mediaHeight, room) - 0.5);
+      const { shown, mediaHeight } = await mediaShownBetween(page, 0, 20);
+      expect(Math.abs(shown - Math.min(PAN_KEEP_VISIBLE, mediaHeight, 20)), `${key}: ${shown}px shown`).toBeLessThanOrEqual(1);
     }
   });
 
@@ -612,6 +613,35 @@ test.describe("the media viewer in a very short view", () => {
     await afterAnimationFrames(page);
     const toolbar = (await page.locator(".media-viewer-toolbar").boundingBox())!;
     expect(80 - (toolbar.y + toolbar.height)).toBeGreaterThanOrEqual(20 - 0.5);
+  });
+
+  test("at 320×60 above a 14px safe area, the toolbar's padding gives way so a whole row of 44px controls fits", async ({ page, request }) => {
+    await seed(page, request);
+    await openTouchFile(page, "media.md");
+    const linked = page.locator('#preview .media-zoom-frame:has(> .media-zoom-clip > a > img[alt="linked photo"])');
+    await expectLaidOut(linked);
+    await tapOnceStill(page, linked);
+    await expectViewerOpen(page);
+    await page.addStyleTag({ content: ".media-viewer-toolbar, .media-viewer-caption { --media-viewer-safe-bottom: 14px !important; }" });
+    await page.setViewportSize({ width: 320, height: 60 });
+    await afterAnimationFrames(page);
+    // 46px above the inset: a 44px row fits, whatever padding it gives up.
+    const placed = await page.evaluate(() => {
+      const toolbar = document.querySelector<HTMLElement>(".media-viewer-toolbar")!;
+      return Array.from(toolbar.querySelectorAll<HTMLElement>("button")).map(button => {
+        toolbar.scrollTop = button.offsetTop;
+        const box = button.getBoundingClientRect();
+        const bar = toolbar.getBoundingClientRect();
+        return { name: button.getAttribute("aria-label"), top: box.top, bottom: box.bottom, height: box.height, inBar: box.top >= bar.top + toolbar.clientTop - 0.5 && box.bottom <= bar.top + toolbar.clientTop + toolbar.clientHeight + 0.5 };
+      });
+    });
+    expect(placed).toHaveLength(6);
+    for (const control of placed) {
+      expect(control.height, control.name!).toBeGreaterThanOrEqual(44);
+      expect(control.top, control.name!).toBeGreaterThanOrEqual(-0.5);
+      expect(control.bottom, control.name!).toBeLessThanOrEqual(60 - 14 + 0.5);
+      expect(control.inBar, control.name!).toBe(true);
+    }
   });
 
   test("on a toolbar that overflows, a vertical touch drag scrolls it and a sideways one pans the media", async ({ page, request }) => {

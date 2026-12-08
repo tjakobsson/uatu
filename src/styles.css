@@ -4040,6 +4040,9 @@ html[data-ui-mode="touch"] #files-pane-filter button { min-height: 36px; }
 }
 
 .media-viewer {
+  /* Its height is what the chrome measures to keep a row of controls whole
+     in a very short view (cqh, see .media-viewer-toolbar). */
+  container-type: size;
   /* Fullscreen modal — use the entire browser canvas.
 
      Sized against the DYNAMIC viewport, like the fullscreen terminal panel
@@ -4153,7 +4156,21 @@ html[data-ui-mode="touch"] #files-pane-filter button { min-height: 36px; }
   /* The device's safe-area insets, through properties of their own. */
   --media-viewer-safe-top: env(safe-area-inset-top);
   --media-viewer-safe-bottom: env(safe-area-inset-bottom);
-  --media-viewer-toolbar-row: calc(2.6rem + 2px);
+  /* A control's height, and the toolbar's padding and gaps around one. In a
+     view so short that a row with them does not fit above the safe areas,
+     the padding and gaps give way, then the border, down to nothing, so a
+     row of controls is whole wherever the view has its height. */
+  --media-viewer-control: 2rem;
+  --media-viewer-toolbar-pad: 0.3rem;
+  --media-viewer-toolbar-gap: 0.25rem;
+  --media-viewer-slack: calc(
+    100cqh * var(--page-zoom) - var(--media-viewer-safe-top) - var(--media-viewer-safe-bottom) - var(--media-viewer-control)
+  );
+  --media-viewer-toolbar-border: clamp(0px, calc(var(--media-viewer-slack) / 2), 1px);
+  --media-viewer-toolbar-inset: clamp(0px, calc(var(--media-viewer-slack) / 2 - 1px), var(--media-viewer-toolbar-pad));
+  --media-viewer-toolbar-row: calc(
+    var(--media-viewer-control) + 2 * var(--media-viewer-toolbar-inset) + 2 * var(--media-viewer-toolbar-border)
+  );
   --media-viewer-caption-line: calc(0.85rem * 1.2 + 0.5rem + 2px);
   --media-viewer-chrome-room: calc(
     (100% - (1.75rem + var(--media-viewer-safe-top) + var(--media-viewer-safe-bottom)) / var(--page-zoom)) * var(--page-zoom)
@@ -4207,8 +4224,9 @@ html[data-ui-mode="touch"] #files-pane-filter button { min-height: 36px; }
   display: inline-flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: 0.25rem;
-  padding: 0.3rem;
+  gap: clamp(0px, calc(var(--media-viewer-slack) / 2 - 1px), var(--media-viewer-toolbar-gap));
+  padding: var(--media-viewer-toolbar-inset);
+  border-width: var(--media-viewer-toolbar-border);
   /* A pill in one row (the radius exceeds half its height), a rounded box
      once wrapped. */
   border-radius: 1.75rem;
@@ -4222,7 +4240,7 @@ html[data-ui-mode="touch"] #files-pane-filter button { min-height: 36px; }
    given, in full: its spaces
    kept, a long one wrapped (anywhere, for a name without spaces) rather than
    cut short. A file name is bounded, and fit keeps the media clear of
-   however many lines it takes (fitBands). */
+   however many lines it takes (fitBandsOf). */
 .media-viewer-caption {
   top: calc((0.75rem + var(--media-viewer-safe-top)) / var(--page-zoom));
   transform-origin: 50% 0;
@@ -4291,7 +4309,7 @@ html[data-ui-mode="touch"] #files-pane-filter button { min-height: 36px; }
 }
 
 /* Empty until the first fit writes it, but holding its place: the toolbar
-   the fit measures is the one it shows (src/zoom/viewer.ts, fitBands). */
+   the fit measures is the one it shows (src/zoom/viewer.ts, fitBandsOf). */
 .media-viewer-zoom-level:empty {
   visibility: hidden;
 }
@@ -4311,14 +4329,11 @@ html[data-ui-mode="touch"] #files-pane-filter button { min-height: 36px; }
     padding: 0 0.75rem;
   }
 
-  .media-viewer-toolbar {
-    gap: 0.35rem;
-    padding: 0.35rem;
-  }
-
   .media-viewer-toolbar,
   .media-viewer-caption {
-    --media-viewer-toolbar-row: calc(3.45rem + 2px);
+    --media-viewer-control: 2.75rem;
+    --media-viewer-toolbar-pad: 0.35rem;
+    --media-viewer-toolbar-gap: 0.35rem;
   }
 }
 

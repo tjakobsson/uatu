@@ -93,7 +93,11 @@ export type MediaViewerSession = {
   // The media's copy changed before its content is known (a responsive image
   // whose source the browser has yet to pick): point "Open link" and the
   // focus return at the copy now on the page, and keep showing what is shown.
-  retarget(target: { link: HTMLAnchorElement | null; returnFocusTo: HTMLElement | null }): void;
+  // The copy's name (alt text) is shown at once, on what is shown and on a
+  // replacement still loading; that replacement goes on loading, since the
+  // source the copy picks may well be its own (`replace` supersedes it if
+  // not).
+  retarget(target: { link: HTMLAnchorElement | null; returnFocusTo: HTMLElement | null; alt?: string }): void;
   // The media's copy on the page cannot be shown (its source failed to
   // load): keep what is shown, at fit, as for a replacement that fails, and
   // abandon a replacement still loading. Its link and focus return stay.
@@ -186,13 +190,14 @@ export function openMediaViewer(descriptor: ViewerDescriptor, options: ViewerOpe
     replace: (next, replaceOptions = {}) => {
       if (current()) replaceContent(internals, next, replaceOptions);
     },
-    retarget: ({ link, returnFocusTo }) => {
+    retarget: ({ link, returnFocusTo, alt }) => {
       if (!current()) return;
-      // A replacement the previous copy asked for is superseded too; what is
-      // on show stays until the new copy's source is known.
-      internals.pending = null;
+      // What is on show stays until the new copy's source is known, and so
+      // does a replacement still loading: only a different source supersedes
+      // it. The name is the copy's own, and follows it now.
       internals.link = link;
       internals.returnFocusTo = returnFocusTo;
+      if (alt !== undefined) renameImages(internals, alt);
       syncToolbar(internals);
     },
     keepShown: () => {
@@ -548,7 +553,7 @@ function createViewer(): ViewerInternals {
       if (internals.fitted) fitToViewport(internals);
       else apply(internals, internals.transform, "now");
     }).observe(viewport);
-    // Fit keeps clear of the toolbar and the caption (fitBands), so fitted
+    // Fit keeps clear of the toolbar and the caption (fitBandsOf), so fitted
     // media fits again when either changes size: a toolbar wrapping into
     // another row, a font arriving late. A zoom the reader chose stays.
     const bands = new Observer(() => {
@@ -840,6 +845,13 @@ function syncCaption(internals: ViewerInternals, caption: string | undefined): v
   else internals.dialog.removeAttribute("aria-describedby");
 }
 
+// Give the image on show and a replacement still loading the media's name.
+function renameImages(internals: ViewerInternals, alt: string): void {
+  const shown = internals.stage.querySelector<HTMLImageElement>(":scope > img");
+  if (shown) shown.alt = alt;
+  if (internals.pending) internals.pending.image.alt = alt;
+}
+
 // See MediaViewerSession.replace.
 function replaceContent(
   internals: ViewerInternals,
@@ -858,18 +870,16 @@ function replaceContent(
     swapContent(internals, stageDiagram(descriptor.svg));
     return;
   }
+  // The image's source and its name are updated independently: a source
+  // already shown, or already loading, is kept, and its name follows the
+  // edit either way.
   if (descriptor.src === internals.content.src) {
     internals.pending = null;
-    // The same image: nothing to load, and the zoom stays; its name follows
-    // the edit.
-    const shown = internals.stage.querySelector<HTMLImageElement>(":scope > img");
-    if (shown) shown.alt = descriptor.alt ?? "";
+    renameImages(internals, descriptor.alt ?? "");
     return;
   }
   if (internals.pending?.src === descriptor.src) {
-    // The same replacement, still loading: its load goes on, and its name
-    // follows the edit.
-    internals.pending.image.alt = descriptor.alt ?? "";
+    renameImages(internals, descriptor.alt ?? "");
     return;
   }
   const image = stageImage(descriptor.alt);
@@ -979,10 +989,10 @@ function cloneDiagram(svg: SVGElement): { clone: SVGElement; size: Size } {
 // The viewport (its client position and size) and the bands fit keeps clear
 // of, as laid out now: read once per step (a toolbar control, a key, a wheel
 // notch, a fit), and shared by everything the step derives from them.
-// `bands` are what fit keeps clear of (see fitBands); `chrome` the area the
+// `fitBands` are what fit keeps clear of (see fitBandsOf); `panBands` the area the
 // pan bound keeps the media in, as bands: the largest part of the viewport
 // the caption and the toolbar leave uncovered (see panArea).
-type Geometry = { left: number; top: number; viewport: Size; bands: Bands; chrome: Bands };
+type Geometry = { left: number; top: number; viewport: Size; fitBands: Bands; panBands: Bands };
 
 function measure(internals: ViewerInternals): Geometry {
   const rect = internals.viewport.getBoundingClientRect();
@@ -990,13 +1000,13 @@ function measure(internals: ViewerInternals): Geometry {
     left: rect.left,
     top: rect.top,
     viewport: { width: rect.width, height: rect.height },
-    bands: fitBands(chromeBands(internals, rect), rect),
-    chrome: panArea(internals, rect),
+    fitBands: fitBandsOf(chromeBands(internals, rect), rect),
+    panBands: panArea(internals, rect),
   };
 }
 
 function fitScale(internals: ViewerInternals, geometry: Geometry): number {
-  return internals.content.base ? fitTransform(internals.content.base, geometry.viewport, geometry.bands).scale : 1;
+  return internals.content.base ? fitTransform(internals.content.base, geometry.viewport, geometry.fitBands).scale : 1;
 }
 
 function toViewport(internals: ViewerInternals, point: Point): Point {
@@ -1046,7 +1056,7 @@ function apply(internals: ViewerInternals, next: ZoomTransform, mode: CommitMode
     return;
   }
   const geometry = measured ?? measure(internals);
-  const bounded = boundKeepVisible(next, internals.content.base, geometry.viewport, clearOf ?? geometry.chrome);
+  const bounded = boundKeepVisible(next, internals.content.base, geometry.viewport, clearOf ?? geometry.panBands);
   // Only a move away from it ends the fit: a step that cannot change the
   // scale (zoom out at the minimum) leaves fitted media to fit a new size.
   if (!sameTransform(bounded, internals.transform)) internals.fitted = false;
@@ -1122,7 +1132,7 @@ function panArea(internals: ViewerInternals, viewport: DOMRect): Bands {
 // take more than half the height (a short landscape phone), where the media
 // is fitted larger beneath it. Fit only: the pan bound always keeps clear of
 // the chrome itself.
-function fitBands(chrome: Bands, viewport: DOMRect): Bands {
+function fitBandsOf(chrome: Bands, viewport: DOMRect): Bands {
   return chrome.top + chrome.bottom > viewport.height / 2 ? { top: 0, bottom: 0 } : chrome;
 }
 
@@ -1144,7 +1154,7 @@ function updatePixelation(internals: ViewerInternals, geometry: Geometry): void 
 function scaleLimits(internals: ViewerInternals, geometry = measure(internals)): ScaleLimits {
   // Unknown content gets the plain range: an empty size fits at 1.
   const actual = actualPixels(internals);
-  return viewerScaleLimits(internals.content.base ?? { width: 0, height: 0 }, geometry.viewport, actual, geometry.bands);
+  return viewerScaleLimits(internals.content.base ?? { width: 0, height: 0 }, geometry.viewport, actual, geometry.fitBands);
 }
 
 // The scale "1:1 actual pixels" shows raster media at; null for other media.
@@ -1183,7 +1193,7 @@ function fitToViewport(internals: ViewerInternals): void {
     return;
   }
   const geometry = measure(internals);
-  apply(internals, fitTransform(internals.content.base, geometry.viewport, geometry.bands), "now", geometry, geometry.bands);
+  apply(internals, fitTransform(internals.content.base, geometry.viewport, geometry.fitBands), "now", geometry, geometry.fitBands);
   internals.fitted = true;
 }
 

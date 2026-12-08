@@ -40,11 +40,14 @@ export type GesturePoint = {
   type: string;
 };
 
+// How far a pan moves the media, in CSS px: from a gesture or a key.
+export type PanDelta = { dx: number; dy: number };
+
 export type GestureIntent =
   // A one-pointer pan (re)starts at this point; capture the transform now.
   | { type: "pan-start"; x: number; y: number }
   // Total offset of the panning pointer since the last `pan-start`.
-  | { type: "pan"; dx: number; dy: number; x: number; y: number }
+  | ({ type: "pan"; x: number; y: number } & PanDelta)
   // A two-pointer pinch (re)starts; capture the scale now.
   | { type: "pinch-start"; x: number; y: number }
   // Current separation over the separation at `pinch-start`, around the

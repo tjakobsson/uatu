@@ -134,7 +134,8 @@ E2E fixtures go through `/__e2e/reset` extras, as in
   `button.chat-visual-enlarge` in `src/chat/markdown.ts` so the toolbar is a
   sibling, keep its accessible name and fallback, and attach the inline
   controller in `src/chat/visual-ui.ts`. Streaming re-renders keep each
-  visual's node (retained by its resolved source), so they keep
+  visual's node (matched by its occurrence in the reply, its image kept
+  while its snapshot and state match), so they keep
   the zoom. Attachment thumbnails stay viewer-only as small media. Verify
   with `src/chat/markdown.test.ts` and `src/chat/visual-ui.test.ts` (no nested
   controls, name kept).
@@ -571,6 +572,20 @@ E2E fixtures go through `/__e2e/reset` extras, as in
 - [x] 26.5 Shared chat follow-test setup, `backdropPoint` filters every
   candidate against the chrome and the viewport, no unused srcset
   parameter.
+
+## 27. Twentieth review fixes
+
+- [x] 27.1 An image's source and name update independently: `retarget`
+  renames what is shown and what is loading, and keeps the loading copy,
+  which only a different source supersedes.
+- [x] 27.2 In a very short view the toolbar's padding, gaps and border give
+  way before a control is clipped (`cqh`, e2e at 320×60 above a 14 px inset).
+- [x] 27.3 Only a `<source>` before a picture's `<img>` offers a candidate.
+- [x] 27.4 The fallback placement has its own scenario; the Mermaid delta's
+  off-screen scenarios except the viewer's diagram; chat retention and the
+  pan bound described as they work.
+- [x] 27.5 A pinned-chrome e2e fixture with known numbers, `fitBands` and
+  `panBands` geometry fields, a shared `PanDelta`.
 
 ## Workflow follow-up
 

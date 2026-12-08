@@ -350,7 +350,7 @@ Zoom in and out are `aria-disabled` at the ends of the range, not
 `disabled`, so a control pressed to its limit keeps keyboard focus inside the
 modal. Arrow keys pan by 40px, 200px with Shift, like scrolling: ArrowDown
 shows more of what is below. Fit keeps the media between the caption and the
-toolbar (`fitBands`), measured as laid out, unless together they would take
+toolbar (`fitBandsOf`), measured as laid out, unless together they would take
 more than half the height (a short landscape phone), where the media is
 better fitted larger beneath them. The zoom level holds its place while it
 is still empty (`visibility: hidden`, not `display: none`), because the
@@ -530,14 +530,18 @@ so a superseded candidate can never be swapped in.
 Beside tall media the toolbar touches the media's own box, which can run
 past the frame's. In a visible area narrower than the toolbar in one row (a
 narrow clipping pane), the toolbar takes rows as wide as that area, so every
-control stays inside it. Every press on the viewer's toolbar, on a control
+control stays inside it. In a view too short for a row of controls with the
+toolbar's padding above the safe areas, the padding and gaps, then the
+border, give way down to nothing (measured against the dialog's height,
+which is a size container: `cqh`), so a row of controls is whole whenever
+the view has its height. Every press on the viewer's toolbar, on a control
 or between them, goes to the gesture tracker, so a drag from anywhere on it
 pans; the pressed element captures the pointer, so a control still gets its
 click, and every control acts on a settled click only: a press that moved
 past the tap slop at any point while held, even back onto the control, is a
 drag, as on the backdrop. The pan bound keeps the media clear of the
 chrome's real bands (`chromeBands`), also where fit ignores them
-(`fitBands`, more than half the height). An image is media only with a
+(`fitBandsOf`, more than half the height). An image is media only with a
 usable source: its own, or for a `<picture>` whose fallback has none, a
 candidate one of its `<source>` elements offers, read by the HTML srcset
 parsing algorithm (`src/preview/srcset.ts`: a URL may hold commas, and a
@@ -545,7 +549,10 @@ candidate is eligible with no descriptor or one finite positive `w` or
 `x`), from a `<source>` whose `media` matches, as the browser picks. An
 edit that changes only an image's alt text renames the viewer's copy in
 place, with no reload and no change of zoom, and so it does a copy still
-loading. A `<picture>` whose fallback has no source is watched while its
+loading; a newer copy whose source is not picked yet (`retarget`) renames
+both at once and keeps the loading one, which only a different source
+supersedes. A `<picture>`'s candidates come only from the `<source>`
+elements before its `<img>`, as the browser reads them. A `<picture>` whose fallback has no source is watched while its
 body is mounted (its image's load and error, and each `<source media>`
 query's `change`): it is framed once a source matches and unframed when
 none does, `releaseInlineFrame` putting the link and the image back as
@@ -799,7 +806,7 @@ either:
   "Open link" action goes: the link left the page with the media.
 
 Chat needs no carry. `reconcileChatVisuals` keeps each visual's DOM node
-across streamed re-renders of a bubble, keyed by its resolved source, so the
+across streamed re-renders of a bubble, matched by its occurrence in the reply (`data-visual-occurrence`), its captured image kept only while its snapshot (`data-visual-key`) and its state are the same, so the
 frame and its controller, and with them the inline zoom, simply stay. There
 is no "different session" except leaving the conversation. A visual whose
 image fails to decode loses its frame through `removeInlineFrame`

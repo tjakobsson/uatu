@@ -6,7 +6,7 @@
 // Neither part touches the DOM beyond the element a surface hands over for its
 // committed state, so both are unit-testable without layout.
 
-import type { GestureIntent } from "./gestures";
+import type { GestureIntent, PanDelta } from "./gestures";
 import { COMMIT_DELAY_MS, KEY_PAN_STEP, KEY_PAN_STEP_LARGE, pinchTransform, type Point, type ScaleLimits, type ZoomTransform } from "./transform";
 
 export type GestureSurface = {
@@ -80,7 +80,7 @@ export function gestureZoom(surface: GestureSurface): (intent: GestureIntent) =>
 
 // The pan an arrow key asks for: like scrolling, the view moves the way the
 // key points, so the media moves the other way. Shift takes a larger step.
-export function keyPan(event: Pick<KeyboardEvent, "key" | "shiftKey" | "altKey" | "ctrlKey" | "metaKey">): { dx: number; dy: number } | null {
+export function keyPan(event: Pick<KeyboardEvent, "key" | "shiftKey" | "altKey" | "ctrlKey" | "metaKey">): PanDelta | null {
   if (event.altKey || event.ctrlKey || event.metaKey) return null;
   const step = event.shiftKey ? KEY_PAN_STEP_LARGE : KEY_PAN_STEP;
   switch (event.key) {
@@ -98,7 +98,7 @@ export function keyPan(event: Pick<KeyboardEvent, "key" | "shiftKey" | "altKey" 
 }
 
 // The transform moved by a pan, at the same scale. Each surface bounds it.
-export function panBy(transform: ZoomTransform, pan: { dx: number; dy: number }): ZoomTransform {
+export function panBy(transform: ZoomTransform, pan: PanDelta): ZoomTransform {
   return { tx: transform.tx + pan.dx, ty: transform.ty + pan.dy, scale: transform.scale };
 }
 

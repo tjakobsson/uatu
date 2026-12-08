@@ -699,17 +699,31 @@ describe("a viewer session across re-renders", () => {
     expect(focused).toEqual(["second"]);
   });
 
-  test("retarget abandons a replacement the previous copy asked for, and keeps what is on show", () => {
+  test("retarget keeps a replacement still loading and renames it; only a different source picked later supersedes it", () => {
     runFrames();
     const images = recordImages();
-    const session = h.viewer.openMediaViewer({ kind: "raster", src: "http://localhost/a.png" }, {});
+    const session = h.viewer.openMediaViewer({ kind: "raster", src: "http://localhost/a.png", alt: "Old" }, {});
     sizeViewport();
     finishLoading(images[0]!, 640, 480);
-    session.replace({ kind: "raster", src: "http://localhost/b.png" });
-    // A newer copy, whose source is not picked yet, takes its place.
-    session.retarget({ link: null, returnFocusTo: null });
+    session.replace({ kind: "raster", src: "http://localhost/b.png", alt: "Old" });
+    // A newer copy, whose source is not picked yet, takes its place: the
+    // name is its own at once, on what is shown and on what is loading.
+    session.retarget({ link: null, returnFocusTo: null, alt: "New" });
+    expect(images[0]!.alt).toBe("New");
+    expect(images[1]!.alt).toBe("New");
+    // It picks the same source: nothing new to load.
+    session.replace({ kind: "raster", src: "http://localhost/b.png", alt: "New" });
+    expect(images).toHaveLength(2);
     finishLoading(images[1]!, 640, 480);
-    expect(h.document.querySelector(".media-viewer-stage img")).toBe(images[0]!);
+    expect(h.document.querySelector(".media-viewer-stage img")).toBe(images[1]!);
+    // Another replacement, superseded by a copy that picks another source.
+    session.replace({ kind: "raster", src: "http://localhost/c.png" });
+    session.retarget({ link: null, returnFocusTo: null });
+    session.replace({ kind: "raster", src: "http://localhost/d.png" });
+    finishLoading(images[2]!, 640, 480);
+    expect(h.document.querySelector(".media-viewer-stage img")).toBe(images[1]!);
+    finishLoading(images[3]!, 640, 480);
+    expect(h.document.querySelector(".media-viewer-stage img")).toBe(images[3]!);
   });
 
   test("the wheel and a Ctrl+wheel trackpad pinch over the toolbar zoom the media, never the page", () => {

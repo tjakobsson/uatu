@@ -10,7 +10,8 @@ import {
   expectViewerChromeReachable,
   expectViewerClosed,
   expectViewerOpen,
-  mediaShownOutsideChrome,
+  mediaShownBetween,
+  pinViewerChrome,
   pinch,
   recordWheels,
   viewerDialog,
@@ -573,14 +574,16 @@ test.describe("attachment viewer", () => {
     await page.setViewportSize({ width: 320, height: 100 });
     await afterAnimationFrames(page);
     await expectViewerChromeReachable(page);
-    // Panned as far as it goes either way, exactly the kept margin shows in
-    // the largest stretch the caption and the toolbar leave uncovered: 96px,
-    // or all of the image, or all of that stretch, whichever is least.
+    // With the caption pinned to the top 30px and the toolbar to the bottom
+    // 40px, 30–60 is the one stretch they leave clear. Panned as far as it
+    // goes either way, exactly the kept margin shows there: 96px, or all of
+    // the image, or all 30px, whichever is least.
+    await pinViewerChrome(page, { caption: 30, toolbar: 40 });
     for (const key of ["Shift+ArrowUp", "Shift+ArrowDown"]) {
       for (let step = 0; step < 12; step += 1) await page.keyboard.press(key);
       await expect(page.locator(".media-viewer-stage")).not.toHaveAttribute("data-zoom-pending");
-      const { shown, room, mediaHeight } = await mediaShownOutsideChrome(page);
-      expect(Math.abs(shown - Math.min(PAN_KEEP_VISIBLE, mediaHeight, room)), `${key}: ${shown}px shown of ${room}px`).toBeLessThanOrEqual(1);
+      const { shown, mediaHeight } = await mediaShownBetween(page, 30, 60);
+      expect(Math.abs(shown - Math.min(PAN_KEEP_VISIBLE, mediaHeight, 30)), `${key}: ${shown}px shown`).toBeLessThanOrEqual(1);
     }
   });
 

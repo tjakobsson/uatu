@@ -354,6 +354,11 @@ describe("what a framed image's control says", () => {
     expect(preview.querySelector('.media-zoom-frame img[alt="comma"]')).toBeNull();
   });
 
+  test("only a <source> before a picture's <img> offers a candidate, as the browser reads it", () => {
+    mount(newSession(), '<p><a href="./t.md"><picture><img alt="source after"><source srcset="./wide.png"></picture></a></p>');
+    expect(preview.querySelector('.media-zoom-frame img[alt="source after"]')).toBeNull();
+  });
+
   test("a <picture> with no fallback source takes only a candidate whose <source media> matches; with none, it stays plain", () => {
     (window as any).matchMedia = (query: string) => ({ matches: query === "(min-width: 1px)" });
     try {
@@ -543,6 +548,42 @@ describe("an open viewer across a re-render", () => {
     document.querySelector<HTMLButtonElement>('.media-viewer-toolbar [aria-label="Open link"]')!.click();
     // The link followed is the one on the page, so the preview's link rules see it.
     expect(followed).toEqual([preview.querySelector("a")!]);
+  });
+
+  test("an alt-only edit of a responsive image whose replacement is still loading renames it, and the source picked later starts no second load", () => {
+    recordingImages(created => {
+      const key = newSession();
+      // A picture showing its fallback, whose file the watcher gives a new
+      // revision on each change.
+      const body = (revision: number, alt: string) =>
+        `<p><picture><source srcset="./wide.png" media="(max-width: 1px)"><img src="./a.png?revision=${revision}" alt="${alt}"></picture></p>`;
+      mount(key, body(1, "chart"));
+      layOutAll();
+      load("chart", `${BASE}a.png?revision=1`);
+      pressEnter("chart");
+      expect(viewerOpen()).toBe(true);
+      // The viewer's own copies of the picture's file.
+      const viewerImages = () => created.filter(image => !preview.contains(image) && (image.getAttribute("src") ?? "").startsWith(`${BASE}a.png`));
+      // The file changes: the viewer starts loading its new revision, and
+      // shows what it had meanwhile.
+      mount(key, body(2, "chart"));
+      load("chart", `${BASE}a.png?revision=2`);
+      const pending = viewerImages().find(image => image.getAttribute("src") === `${BASE}a.png?revision=2`)!;
+      expect(pending).toBeDefined();
+      const loadsBefore = viewerImages().length;
+      // An edit of the alt text alone, before the new copy has picked its
+      // source: the replacement still loading takes the new name at once.
+      mount(key, body(2, "sales chart"));
+      expect(pending.alt).toBe("sales chart");
+      // The copy then picks the same source: no second load.
+      load("sales chart", `${BASE}a.png?revision=2`);
+      expect(viewerImages().length).toBe(loadsBefore);
+      for (const [field, value] of Object.entries({ naturalWidth: 800, naturalHeight: 600 })) Object.defineProperty(pending, field, { configurable: true, value });
+      pending.dispatchEvent(new window.Event("load"));
+      const shown = document.querySelector<HTMLImageElement>(".media-viewer-stage img")!;
+      expect(shown).toBe(pending);
+      expect(shown.alt).toBe("sales chart");
+    });
   });
 
   test("a responsive image whose new copy fails to load leaves an open viewer on what it showed, at fit", () => {

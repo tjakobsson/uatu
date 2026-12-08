@@ -211,7 +211,7 @@ function watchPicture(image: HTMLImageElement): void {
   image.addEventListener("error", reconcile, { signal: listening.signal });
   const queries: MediaQueryList[] = [];
   if (typeof window.matchMedia === "function") {
-    for (const source of Array.from(picture.querySelectorAll(":scope > source[media]"))) {
+    for (const source of sourcesBefore(image).filter(source => source.hasAttribute("media"))) {
       const query = window.matchMedia(source.getAttribute("media") ?? "");
       query.addEventListener?.("change", reconcile);
       queries.push(query);
@@ -319,7 +319,7 @@ export function syncPreviewViewer(): void {
   // "Open link" and the focus return must reach, even while its content waits
   // for the browser to pick a responsive image's source.
   if (pictureOf(image) && !image.currentSrc) {
-    viewer.session.retarget({ link: enclosingLink(pictureOf(image)!), returnFocusTo: activator });
+    viewer.session.retarget({ link: enclosingLink(pictureOf(image)!), returnFocusTo: activator, alt: image.alt });
     return;
   }
   viewer.session.replace(imageDescriptor(image, frame), { returnFocusTo: activator });
@@ -482,13 +482,23 @@ function usableUrl(source: string, base: string): boolean {
 function pictureCandidate(image: HTMLImageElement): string | null {
   const picture = pictureOf(image);
   if (!picture) return null;
-  for (const source of Array.from(picture.querySelectorAll(":scope > source[srcset]"))) {
-    if (!mediaMatches(source.getAttribute("media"))) continue;
+  for (const source of sourcesBefore(image)) {
+    if (!source.hasAttribute("srcset") || !mediaMatches(source.getAttribute("media"))) continue;
     for (const url of srcsetCandidateUrls(source.getAttribute("srcset") ?? "")) {
       if (usableUrl(url, image.baseURI)) return url;
     }
   }
   return null;
+}
+
+// A picture's <source> elements the browser considers for its <img>: those
+// before it, in order (a <source> after the <img> is ignored).
+function sourcesBefore(image: HTMLImageElement): Element[] {
+  const sources: Element[] = [];
+  for (let node = image.parentElement?.firstElementChild ?? null; node && node !== image; node = node.nextElementSibling) {
+    if (node.tagName === "SOURCE") sources.push(node);
+  }
+  return sources;
 }
 
 // Whether a <source>'s `media` condition holds now: no condition always
