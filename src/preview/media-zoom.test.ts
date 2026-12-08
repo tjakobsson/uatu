@@ -848,6 +848,23 @@ describe("an open viewer across a re-render", () => {
     expect(document.querySelectorAll(".media-viewer").length).toBe(1);
   });
 
+  test("a picture whose pick already failed, naming nothing, opens nothing when activated, then or later", () => {
+    mount(newSession(), '<p><picture><source srcset="./wide.png" media="(min-width: 1px)"><img src="./a.png" alt="failed" width="400" height="300"></picture></p>');
+    layOutAll();
+    const image = frameOf("failed").querySelector("img")!;
+    // The error has fired before the reader activates it: complete, no
+    // bitmap, no source named.
+    for (const [name, value] of Object.entries({ complete: true, naturalWidth: 0, currentSrc: "" })) Object.defineProperty(image, name, { configurable: true, value });
+    image.dispatchEvent(new window.Event("error"));
+    pressEnter("failed");
+    nextFrame();
+    // Nothing waits on it: a pick named later (a resize) opens nothing.
+    expect(frames).toHaveLength(0);
+    Object.defineProperty(image, "currentSrc", { configurable: true, value: `${BASE}wide.png` });
+    nextFrame();
+    expect(viewerOpen()).toBe(false);
+  });
+
   test("a responsive image whose pick fails opens on the candidate that failed, and nothing when the browser names none", () => {
     recordingImages(created => {
       mount(newSession(), [

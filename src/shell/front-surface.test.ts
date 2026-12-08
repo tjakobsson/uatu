@@ -6,7 +6,7 @@ import { FRONT_SURFACE_CHANGE_EVENT, onFrontSurfaceChange, previewIsFrontSurface
 
 function page(mode: "desktop" | "touch") {
   const { document, window } = parseHTML(
-    `<html data-ui-mode="${mode}" data-active-tab="preview"><body><div class="main-stack"><div id="terminal-panel" hidden data-display="docked"></div></div></body></html>`,
+    `<html data-ui-mode="${mode}" data-active-tab="preview"><body><div class="main-stack"><div id="preview"></div><div id="terminal-panel" hidden data-display="docked"></div></div><dialog class="media-viewer"></dialog><dialog id="worktrees"></dialog></body></html>`,
   );
   // Observers on this window deliver at once on `flush` (see the fixture).
   const observers = controlMutationObservers(window);
@@ -40,6 +40,31 @@ describe("the Preview as the surface in front", () => {
     expect(previewIsFrontSurface(doc)).toBe(false);
     html.removeAttribute("data-notification-chat");
     hide(true);
+    expect(previewIsFrontSurface(doc)).toBe(false);
+  });
+
+  test("another modal dialog open over it, or the Preview made inert, puts it behind; the media viewer's own does not count", () => {
+    const { doc } = page("desktop");
+    const worktrees = doc.getElementById("worktrees")!;
+    // A dialog shown modally: the `:modal` it matches, as the browser says.
+    const modal = (dialog: Element, on: boolean) => {
+      if (on) dialog.setAttribute("open", "");
+      else dialog.removeAttribute("open");
+      Object.defineProperty(dialog, "matches", { configurable: true, value: (selector: string) => on && selector === ":modal" });
+    };
+    modal(worktrees, true);
+    expect(previewIsFrontSurface(doc)).toBe(false);
+    modal(worktrees, false);
+    expect(previewIsFrontSurface(doc)).toBe(true);
+    // A dialog open but not modal (show()) leaves the page usable.
+    worktrees.setAttribute("open", "");
+    expect(previewIsFrontSurface(doc)).toBe(true);
+    worktrees.removeAttribute("open");
+    // The media viewer is what a deferred open would show: not a cover.
+    modal(doc.querySelector("dialog.media-viewer")!, true);
+    expect(previewIsFrontSurface(doc)).toBe(true);
+    // Inert, the Preview takes no input: it is not in front.
+    doc.getElementById("preview")!.setAttribute("inert", "");
     expect(previewIsFrontSurface(doc)).toBe(false);
   });
 

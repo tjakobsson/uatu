@@ -17,10 +17,11 @@
 // where to return focus); this module imports nothing from them.
 
 import { createVisualViewportSizer, type VisualViewportMetrics, type VisualViewportSizer } from "../shared/visual-viewport";
+import { whileInert } from "../shared/while-inert";
 import { viewerActionLabel, type ZoomAction } from "./actions";
-import { announceZoomChange, createZoomStatus, zoomLevelLabel } from "./announce";
+import { announceLevelChange, createZoomStatus, zoomLevelLabel } from "./announce";
 import { capturePointer, classifyPress, DOUBLE_TAP_MAX_GAP_MS, GestureTracker, pointerPoint, PressTravel } from "./gestures";
-import { devicePixelScale, naturalSize, rasterEnlarged, sameAspectRatio, type MediaKind } from "./media";
+import { devicePixelScale, naturalSize, rasterEnlarged, sameAspectRatio, zoomCarriesTo, type MediaKind } from "./media";
 import { type CommitMode, gestureZoom, keyPan, markZoomLimits, panBy, RestCommit } from "./motion";
 import {
   actualPixelsScale,
@@ -123,7 +124,10 @@ type PendingImage = { src: string; image: HTMLImageElement; confirmed: boolean; 
 // What the stage shows: its kind, its unscaled size (null until known: an
 // image still loading), a raster's intrinsic pixel size, and an image's
 // source (null for a diagram).
-type ShownContent = { kind: MediaKind | null; base: Size | null; natural: Size | null; src: string | null };
+// `copyBox` is the box the surface laid the media's copy out at (the
+// descriptor's `fallbackSize`), when it says: the zoom shown was taken
+// against it, and a newer copy's is compared with it (zoomCarriesTo).
+type ShownContent = { kind: MediaKind | null; base: Size | null; natural: Size | null; src: string | null; copyBox?: Size | null };
 
 type ViewerInternals = {
   dialog: HTMLDialogElement;
@@ -448,11 +452,7 @@ function createViewer(): ViewerInternals {
 
   buttons.close.addEventListener("click", settled(() => closeViewer(internals)));
   // Controls and keys announce the level they set; gestures do not.
-  const announced = (action: () => void) => () => {
-    const before = levelOverFit(internals);
-    action();
-    if (internals.content.base) announceZoomChange(internals.status, before, levelOverFit(internals));
-  };
+  const announced = (action: () => void) => () => announceLevelChange(internals.status, () => levelOverFit(internals), action);
   // Each action bound once, for its toolbar control and its key alike.
   const zoomIn = announced(() => zoomByStep(internals, ZOOM_STEP));
   const zoomOut = announced(() => zoomByStep(internals, 1 / ZOOM_STEP));
@@ -471,13 +471,8 @@ function createViewer(): ViewerInternals {
     const link = internals.link;
     internals.returnFocusTo = null;
     const openedFrom = internals.openedFrom;
-    const madeInert = !!openedFrom && !dialog.contains(openedFrom) && !openedFrom.hasAttribute("inert");
-    if (madeInert) openedFrom.setAttribute("inert", "");
-    try {
-      closeViewer(internals);
-    } finally {
-      if (madeInert) openedFrom.removeAttribute("inert");
-    }
+    if (openedFrom && !dialog.contains(openedFrom)) whileInert(openedFrom, () => closeViewer(internals));
+    else closeViewer(internals);
     link?.click();
   }));
 
@@ -734,6 +729,7 @@ function openViewer(internals: ViewerInternals, descriptor: ViewerDescriptor, op
     internals.content = diagram.content;
   } else {
     internals.content.src = descriptor.src;
+    internals.content.copyBox = descriptor.fallbackSize ?? null;
     const image = stageImage(descriptor.alt);
     const settle = () => {
       if (generation !== internals.contentGeneration) return;
@@ -953,10 +949,16 @@ function replaceContent(
   }
   // The image's source and its name are updated independently: a source
   // already shown, or already loading, is kept, and its name follows the
-  // edit either way.
+  // edit either way. A copy of the same source laid out another way (its
+  // authored size changed) keeps the zoom only where it carries, as inline
+  // zoom does; otherwise the media is shown at fit, the viewer open.
   if (descriptor.src === internals.content.src) {
     internals.pending = null;
     renameImages(internals, descriptor.alt ?? "");
+    const copyBox = descriptor.fallbackSize ?? null;
+    const carries = zoomCarriesTo({ box: internals.content.copyBox ?? null, intrinsic: null }, { box: copyBox, intrinsic: null });
+    if (copyBox) internals.content.copyBox = copyBox;
+    if (!internals.fitted && !carries) fitToViewport(internals);
     return;
   }
   if (internals.pending?.src === descriptor.src) {
@@ -982,7 +984,7 @@ function replaceContent(
   image.addEventListener("load", () => whenConfirmed(() => {
     const natural = naturalSize(image);
     internals.pending = null;
-    swapContent(internals, { element: image, content: { kind: descriptor.kind, base: imageBase(natural, descriptor), natural, src: descriptor.src } });
+    swapContent(internals, { element: image, content: { kind: descriptor.kind, base: imageBase(natural, descriptor), natural, src: descriptor.src, copyBox: descriptor.fallbackSize ?? null } });
   }), { once: true });
   // A source that fails to load leaves the content shown, at fit.
   image.addEventListener("error", () => whenConfirmed(() => abandonReplacement(internals)), { once: true });
@@ -1023,7 +1025,10 @@ function swapContent(internals: ViewerInternals, { element, content }: StageCont
   endGesture(internals);
   const previous = internals.content.base;
   const { base } = content;
-  const keep = previous !== null && !internals.fitted && sameAspectRatio(previous, base);
+  // The one rule (zoomCarriesTo): the content's own shape, and the copy's
+  // laid-out box where the surface gives it.
+  const keep = previous !== null && !internals.fitted
+    && zoomCarriesTo({ box: internals.content.copyBox ?? null, intrinsic: previous }, { box: content.copyBox ?? null, intrinsic: base });
   const { tx, ty, scale } = internals.transform;
   internals.rest.reset();
   // What was on the stage, still loading or not, is replaced.

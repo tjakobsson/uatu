@@ -1,4 +1,4 @@
-import { expect, test } from "./fixtures";
+import { expect, standardBeforeEach, test } from "./fixtures";
 import { authorizeTerminal, openTerminal, typeInTerminal } from "./terminal-helpers";
 
 // Real-browser sanity for the terminal panel: toggle visibility from the
@@ -7,6 +7,8 @@ import { authorizeTerminal, openTerminal, typeInTerminal } from "./terminal-help
 // `terminal-server.test.ts` covers stdin/stdout/disposeAll at the WS level,
 // and adding a real shell to e2e would be flaky in CI.
 
+// The shared setup (standardBeforeEach), then the terminal's authorization,
+// which its reset would otherwise end (ARCHITECTURE.md, "Add an e2e test").
 const SHARED_BEFORE = async ({
   page,
   request,
@@ -14,16 +16,14 @@ const SHARED_BEFORE = async ({
   page: import("@playwright/test").Page;
   request: import("@playwright/test").APIRequestContext;
 }) => {
-  await request.post("/__e2e/reset");
+  await standardBeforeEach(page, request);
   if (!(await authorizeTerminal(page, request))) {
     test.skip(true, "terminal backend unavailable on this platform");
   }
-  // Clear any persisted UI state from a previous test so the panel starts
-  // hidden and pristine.
+  // The terminal's own cleanup: the panel starts hidden and pristine.
   await page.evaluate(() => {
     try {
       window.sessionStorage.removeItem("uatu:terminal-visible");
-      window.localStorage.clear();
     } catch {
       // best-effort
     }

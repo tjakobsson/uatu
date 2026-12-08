@@ -18,10 +18,14 @@ export function createZoomStatus(document: Document, className: string): HTMLEle
   return region;
 }
 
-// Say the level a control or a key left, relative to fit, only when it
-// differs from the level before (`before`, also relative to fit): a step at a
-// limit, or Fit at fit, changes nothing and says nothing.
-export function announceZoomChange(region: HTMLElement, before: number, after: number): void {
+// Run a control's or a key's action, then say the level it left, relative to
+// fit (`level`, read before and after), only when that differs from the
+// level before: a step at a limit, or Fit at fit, changes nothing and says
+// nothing. Both surfaces announce through this.
+export function announceLevelChange(region: HTMLElement, level: () => number, action: () => void): void {
+  const before = level();
+  action();
+  const after = level();
   if (zoomLevelLabel(before) === zoomLevelLabel(after)) return;
   region.textContent = `Zoom ${zoomLevelLabel(after)}`;
 }

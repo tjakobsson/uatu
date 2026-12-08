@@ -27,6 +27,7 @@
 
 import { type DiagramOutcome, onMermaidDiagramRendered, setMermaidRenderPriority } from "../render/preview";
 import { withoutRevision } from "../shared/revision-url";
+import { whileInert } from "../shared/while-inert";
 import type { ViewLayout, ViewMode } from "../shared/types";
 import {
   activatorOf,
@@ -479,13 +480,8 @@ function closePreviewViewer(): void {
   endReplacementWait();
   if (!session?.isOpen()) return;
   const root = previewRoot();
-  const addedInert = root !== null && !root.hasAttribute("inert");
-  if (addedInert) root.setAttribute("inert", "");
-  try {
-    session.close();
-  } finally {
-    if (addedInert) root.removeAttribute("inert");
-  }
+  if (root) whileInert(root, () => session.close());
+  else session.close();
 }
 
 // The image's link when the image is all it holds, else the image itself;
@@ -709,7 +705,9 @@ function openOnceSourcePicked(image: HTMLImageElement, frame: HTMLElement, open:
 // once, as soon as `currentSrc` names the pick, which no event announces (on
 // a slow connection long before the load), so it is looked for each
 // animation frame while the wait lasts; or on the load or error that ends
-// the wait in any case. Aborting `signal` ends the wait. Both waits for a
+// the wait in any case. An image already complete (loaded, or failed before
+// the wait began) has nothing left to wait for: `picked` runs at once, and
+// never polls past it. Aborting `signal` ends the wait. Both waits for a
 // pick use it: an open activated before the pick (openOnceSourcePicked) and
 // an open viewer's replacement waiting for the new copy (syncPreviewViewer).
 function awaitPick(image: HTMLImageElement, signal: AbortSignal, picked: () => void): void {
@@ -719,6 +717,10 @@ function awaitPick(image: HTMLImageElement, signal: AbortSignal, picked: () => v
     done = true;
     picked();
   };
+  if (image.complete) {
+    once();
+    return;
+  }
   image.addEventListener("load", once, { signal });
   image.addEventListener("error", once, { signal });
   const checkForPickedSource = () => {

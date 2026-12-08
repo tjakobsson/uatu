@@ -379,7 +379,8 @@ viewer consumes and stops every key there; defaults stay the browser's. A
 level is announced only when a control or key changed it
 (`announceZoomChange`, both surfaces). A toolbar place is hit-tested at its
 edges (half a pixel in), so a header over one pixel rules it out. The top of
-the part in view (`visibleTop`) is found exactly, whether or not a toolbar
+the part in view (`visibleTop`, in `toolbar-placement.ts`, which holds the
+compact toolbar's placement and its scroll watch) is found exactly, whether or not a toolbar
 fits below it: a covering sticky header's own bottom edge, else the hit
 test's boundary, bisected to a quarter pixel. A close to follow Open link
 returns no focus (`afterClose` is told so), leaving it to the navigation; the
@@ -835,7 +836,15 @@ the source in place, so it goes through the same check on `load`. Until an
 image has loaded its real source (an off-screen SVG holds its placeholder),
 a controller at fit may be so only because the restore has not happened, so
 a further re-render keeps what was saved for it rather than saving that fit.
-What the reader chose is theirs, loaded or not: the controller tracks it
+One rule decides whether a zoom carries to another copy, inline and in the
+viewer (`zoomCarriesTo`: not small, the laid-out box and the intrinsic size
+in the same shape where both are known); the viewer compares the copies'
+laid-out boxes it is told (`fallbackSize`), so a same-source copy now small
+or reshaped is shown at fit. A picture whose pick has already failed has
+nothing to wait for: `awaitPick` ends at once on a complete image. A place
+for the compact toolbar that shows only part of it is ranked by the exact
+area showing (the box clipped to the visible area, less each sampled
+cover's rect), ties going to the sampled share. What the reader chose is theirs, loaded or not: the controller tracks it
 apart from being zoomed (`readerChoseZoom`: a toolbar zoom or Fit, a key
 pan or a gesture, each only where it changed the zoom, `byReader`; never a
 restore, a refit or a carried zoom, nor a no-op such as zoom out at fit). It is what an edit carries, and on a copy whose
@@ -857,7 +866,7 @@ surface in front: the shell's one answer, `previewIsFrontSurface` in
 `shell/front-surface.ts` (another touch tab, the terminal shown fullscreen or
 the notification chat on desktop, the page hidden), with its change event,
 which one observer of the shell's stamps fires on every transition. While the placeholder shows, the box it lays the
-image out in is no shape either (`InlineZoomState.shaped`): an SVG sized by
+image out in is no shape either (`InlineZoomState.boxMeasuredFromRealSource`): an SVG sized by
 one authored dimension takes the other from the placeholder. A percentage
 image is classified once (`is-fluid-percentage`, from the trimmed width),
 and the stylesheet keys on that class rather than the raw attribute.

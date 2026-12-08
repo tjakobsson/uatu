@@ -731,6 +731,35 @@ test.describe("responsive images whose source changes after the mount", () => {
     await expect(page.locator(".media-viewer-stage img")).toHaveAttribute("src", /\/slow\.png/);
     expect(fallbackRequests).toEqual([]);
   });
+  test("a picture activated before its pick opens nothing once another modal dialog covers the Preview", async ({ page }) => {
+    let release = () => {};
+    const released = new Promise<void>(resolve => (release = resolve));
+    await page.route(/\/slow\.png/, async route => {
+      await released;
+      await route.continue();
+    });
+    await openTreeFile(page, "slow-pick.md");
+    const frame = page.locator('#preview .media-zoom-frame:has(img[alt="slow pick"])');
+    await expect(frame).toHaveCount(1);
+    await frame.click();
+    await afterAnimationFrames(page);
+    await expectViewerClosed(page);
+    // Another modal opens over the page (as the Worktrees dialog does).
+    await page.evaluate(() => {
+      const other = document.createElement("dialog");
+      other.id = "other-modal";
+      other.textContent = "Another dialog";
+      document.body.append(other);
+      other.showModal();
+    });
+    await afterAnimationFrames(page);
+    // The pick arrives under it: the viewer does not open over the other modal.
+    release();
+    await expect.poll(() => frame.locator("img").evaluate(image => (image as HTMLImageElement).currentSrc)).toMatch(/\/slow\.png/);
+    await afterAnimationFrames(page, 4);
+    await expectViewerClosed(page);
+    await expect(page.locator("#other-modal")).toHaveAttribute("open", "");
+  });
 });
 
 // The linked photo's viewer, opened from media.md the way the device does it:

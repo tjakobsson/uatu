@@ -643,6 +643,29 @@ describe("a viewer session across re-renders", () => {
     image.dispatchEvent(new h.window.Event("load"));
   }
 
+  // An edit keeps the image's source but lays its copy out another way (its
+  // authored width or height): the viewer follows the rule inline zoom
+  // does, keeping the zoom only where it carries to the new copy.
+  for (const { name, copy, keeps } of [
+    { name: "the same shape, larger", copy: { width: 400, height: 300 }, keeps: true },
+    { name: "another shape", copy: { width: 200, height: 100 }, keeps: false },
+    { name: "now small media", copy: { width: 80, height: 60 }, keeps: false },
+  ]) {
+    test(`a same-source copy laid out as ${name} ${keeps ? "keeps" : "resets"} the viewer's zoom, the viewer staying open`, () => {
+      runFrames();
+      const images = recordImages();
+      const session = h.viewer.openMediaViewer({ kind: "raster", src: "http://localhost/shot.png", fallbackSize: { width: 200, height: 150 } }, {});
+      sizeViewport();
+      finishLoading(images[0]!, 640, 480);
+      const fitted = state();
+      press("Zoom in");
+      const zoomed = state();
+      session.replace({ kind: "raster", src: "http://localhost/shot.png", fallbackSize: copy });
+      expect(h.document.querySelector("dialog.media-viewer")!.hasAttribute("open")).toBe(true);
+      expect(state()).toEqual(keeps ? zoomed : fitted);
+    });
+  }
+
   test("a replacement in another format brings that format's actions once it is swapped in, and focus on a control that goes moves to close", () => {
     runFrames();
     const images = recordImages();

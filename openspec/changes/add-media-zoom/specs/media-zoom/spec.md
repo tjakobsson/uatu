@@ -162,6 +162,7 @@ Zoomable media narrower than 200 CSS pixels SHALL show its inline toolbar outsid
 - **THEN** its toolbar is shown beside the media at the top of the visible area, inside it
 - **AND** no control covers the media
 - **AND** under a sticky header that top is the header's own edge, found exactly, so a stretch only just tall enough for the toolbar is found; where no stretch is tall enough, the toolbar starts there and shows what it can, never under the header
+- **AND** where no place shows the whole toolbar, the place showing the most of its area wins, measured from what covers it, a tie going to the larger share of it seen
 
 #### Scenario: In a short pane, the toolbar goes where it fits whole
 - **WHEN** narrow media runs past both edges of a short visible area, and one side has room for its toolbar's rows in width but not in height while the other fits them in both
@@ -661,9 +662,9 @@ For raster media, the viewer SHALL offer a "1:1 actual pixels" action that shows
 - **WHEN** the user activates a sized `<picture>` before the browser has picked its source
 - **THEN** the viewer opens once the browser has picked it, showing that source, never the fallback or another candidate guessed in its place
 - **AND** it opens as soon as the browser names what it picked (`currentSrc`), before that source has loaded
-- **AND** where the source it picked fails to load, the viewer opens on that source, failed as it is, if the browser names it, and does not open if the browser names none
+- **AND** where the source it picked fails to load, the viewer opens on that source, failed as it is, if the browser names it, and does not open if the browser names none, also where that failure came before the activation: nothing then waits for a pick, so none named later (a resize) opens it
 - **AND** if anything happens to the viewer before then (another image opens it, or it is opened and closed), or the picture is no longer presented, that activation does nothing: only the latest one ever acts
-- **AND** if the Preview stops being the surface in front before then (another tab on touch, the terminal shown fullscreen or the notification chat on desktop, or the page hidden), the activation is cancelled, and inline zoom is left as it is
+- **AND** if the Preview stops being the surface in front before then (another tab on touch, the terminal shown fullscreen or the notification chat on desktop, another modal dialog open over the page, the Preview made inert, or the page hidden), the activation is cancelled, and inline zoom is left as it is
 - **AND** the activation belongs to the frame it came from: when that frame goes (the picture's only source stops matching), it goes too, and the picture framed again later opens nothing until it is activated again
 
 #### Scenario: A responsive image's SVG fallback opens with its real content
@@ -766,6 +767,7 @@ When the shown file changes on disk and the preview re-renders, inline zoom and 
 #### Scenario: Media that became small resets to fit
 - **WHEN** zoomed inline media is replaced by a copy rendered under 96 CSS pixels on a side
 - **THEN** that copy is shown at fit without inline zoom controls
+- **AND** an open viewer zoomed on it, the source unchanged, is shown at fit too and stays open; one rule decides for both, also for a copy laid out in another shape
 
 #### Scenario: Removing one copy of an image keeps the other's zoom
 - **WHEN** a document shows an image unlinked and then linked, the linked copy is zoomed inline and open in the viewer, and an edit removes the unlinked copy

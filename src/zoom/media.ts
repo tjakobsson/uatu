@@ -149,6 +149,20 @@ export function sameAspectRatio(a: Size, b: Size): boolean {
   return ra !== null && rb !== null && Math.abs(ra - rb) <= ASPECT_TOLERANCE * rb;
 }
 
+// Whether a zoom taken on one copy of media carries to another (a re-render's,
+// a source swapped in place), inline and in the viewer alike: the new copy is
+// not small media, its laid-out box keeps the aspect ratio, and so does its
+// intrinsic size, each compared only where both sides know it (a box laid
+// out around a stand-in, or an intrinsic size not yet loaded, is null).
+// Otherwise the copy is shown at fit.
+export type ZoomShape = { box: Size | null; intrinsic: Size | null };
+export function zoomCarriesTo(before: ZoomShape, after: ZoomShape & { laidOut?: Size | null }): boolean {
+  const laidOut = after.laidOut ?? after.box;
+  if (laidOut && isSmallMedia(laidOut)) return false;
+  if (before.box && after.box && !sameAspectRatio(after.box, before.box)) return false;
+  return !(before.intrinsic && after.intrinsic && !sameAspectRatio(after.intrinsic, before.intrinsic));
+}
+
 export function describeImage(image: HTMLImageElement, source: string, base: string): ImageDescriptor {
   return { kind: imageKind(source, base), source: new URL(source, base).href, link: enclosingLink(image) };
 }

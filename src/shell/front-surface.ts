@@ -12,7 +12,11 @@
 //   (`data-notification-chat`), or the terminal panel shown fullscreen over
 //   the main area (`#terminal-panel` not `hidden`, `data-display` fullscreen;
 //   hidden, its fullscreen preference covers nothing). The chat panel beside
-//   it does not.
+//   it does not;
+// - anywhere, another modal dialog open over the page (the Worktrees dialog),
+//   which leaves the page beneath inert: any `dialog` matching `:modal` but
+//   the media viewer's own (what a deferred open would show), or the Preview
+//   made inert by any other means.
 //
 // Like `chat/surface-visibility.ts`, this module imports nothing and has no
 // side effects until a consumer subscribes, so it stays out of every load
@@ -22,6 +26,7 @@ export const FRONT_SURFACE_CHANGE_EVENT = "uatu:front-surface-change";
 
 export function previewIsFrontSurface(doc: Document = document): boolean {
   if (doc.visibilityState === "hidden") return false;
+  if (anotherModalOpen(doc) || doc.getElementById("preview")?.closest("[inert]")) return false;
   const root = doc.documentElement;
   if (root.getAttribute("data-ui-mode") === "touch") return root.getAttribute("data-active-tab") === "preview";
   if (root.hasAttribute("data-notification-chat")) return false;
@@ -29,9 +34,29 @@ export function previewIsFrontSurface(doc: Document = document): boolean {
   return !(terminal && !terminal.hasAttribute("hidden") && terminal.getAttribute("data-display") === "fullscreen");
 }
 
+function anotherModalOpen(doc: Document): boolean {
+  for (const dialog of Array.from(doc.querySelectorAll("dialog[open]"))) {
+    if (dialog.classList.contains("media-viewer")) continue;
+    if (matchesModal(dialog)) return true;
+  }
+  return false;
+}
+
+// `:modal`, where the browser knows it; an engine that does not is taken to
+// show every open dialog modally, the safer reading.
+function matchesModal(dialog: Element): boolean {
+  try {
+    return dialog.matches(":modal");
+  } catch {
+    return true;
+  }
+}
+
 // The stamps the answer is read from: any change to one may change it. The
-// terminal panel is part of the page from the start (index.html).
-const PAGE_STAMPS = ["data-ui-mode", "data-active-tab", "data-notification-chat"];
+// terminal panel is part of the page from the start (index.html); a dialog
+// opening or closing (`open`) and anything made inert anywhere in the page
+// are watched across the whole document.
+const PAGE_STAMPS = ["data-ui-mode", "data-active-tab", "data-notification-chat", "open", "inert"];
 const TERMINAL_STAMPS = ["hidden", "data-display"];
 
 const watched = new WeakSet<Document>();
@@ -53,7 +78,7 @@ function watch(doc: Document): void {
   const Observer = doc.defaultView?.MutationObserver ?? globalThis.MutationObserver;
   if (Observer) {
     const observer = new Observer(recheck);
-    observer.observe(doc.documentElement, { attributes: true, attributeFilter: PAGE_STAMPS });
+    observer.observe(doc.documentElement, { attributes: true, subtree: true, attributeFilter: PAGE_STAMPS });
     const terminal = doc.getElementById("terminal-panel");
     if (terminal) observer.observe(terminal, { attributes: true, attributeFilter: TERMINAL_STAMPS });
   }

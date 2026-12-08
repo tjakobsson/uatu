@@ -779,6 +779,23 @@ E2E fixtures go through `/__e2e/reset` extras, as in
   controls), one ResizeObserver fake in the visual tests, and no
   `normalizeRenderedDiagram` middle man.
 
+## 40. Thirty-third review fixes
+
+- [x] 40.1 Another modal dialog open over the page, or the Preview inert,
+  puts the Preview behind; the watch observes `open` and `inert` too (unit
+  and e2e).
+- [x] 40.2 `awaitPick` ends at once on an image already complete: a picture
+  whose pick failed before activation opens nothing, then or later.
+- [x] 40.3 One `zoomCarriesTo` rule for inline and the viewer: a same-source
+  copy now small or reshaped puts an open viewer at fit.
+- [x] 40.4 Fallback toolbar places rank by exact visible area, ties by the
+  sampled share.
+- [x] 40.5 `terminal.e2e.ts` composes `standardBeforeEach` and
+  `authorizeTerminal`.
+- [x] 40.6 `whileInert`, `announceLevelChange`, `boxMeasuredFromRealSource`,
+  and the compact toolbar's placement and scroll watch moved to
+  `zoom/toolbar-placement.ts`.
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with

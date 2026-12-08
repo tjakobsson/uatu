@@ -462,7 +462,7 @@ describe("inline controller", () => {
       "fit (the preview's discard)": zoom => zoom.fit(),
       "Fit control": (_, frame) => control(frame, "Fit").click(),
       "Zoom in control": (_, frame) => control(frame, "Zoom in").click(),
-      restore: zoom => zoom.restore({ transform: { tx: -100, ty: -75, scale: 1.5 }, box: { width: 400, height: 300 }, intrinsic: null, touch: false, shaped: true }),
+      restore: zoom => zoom.restore({ transform: { tx: -100, ty: -75, scale: 1.5 }, box: { width: 400, height: 300 }, intrinsic: null, touch: false, boxMeasuredFromRealSource: true }),
       refit: zoom => zoom.refit(),
     };
     for (const [name, command] of Object.entries(commands)) {
@@ -1185,6 +1185,32 @@ describe("inline controls for narrow media", () => {
     // 51 down, within a quarter pixel, and its gap: 555 down the frame.
     expect(top).toBeGreaterThanOrEqual(555);
     expect(top).toBeLessThanOrEqual(555.25);
+  });
+
+  test("where no place shows the toolbar whole, the one showing the most of it wins, by area, not by a sample grid", () => {
+    // A 140px window under a sticky header to 100. The media, 100px wide,
+    // ends at 110: below it 30px of a 48px toolbar show (110–140), beside it
+    // 40px (100–140). Sampled at three rows, both read 2/3.
+    const { window, document } = dom('<header id="bar"></header><p><img id="i" alt="Tall" src="a.png"></p>');
+    window.innerWidth = 900;
+    window.innerHeight = 140;
+    const bar = document.getElementById("bar")!;
+    placeAt(bar, 0, 0, 900, 100);
+    (document as any).elementFromPoint = (x: number, y: number) =>
+      x < 0 || y < 0 || x > 900 || y > 140 ? null : y < 100 ? bar : document.body;
+    window.getComputedStyle = (element: Element) => ({
+      position: element === bar ? "sticky" : "static",
+      getPropertyValue: (name: string) => (name === "position" && element === bar ? "sticky" : ""),
+    });
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    placeAt(frame, 300, -500, 100, 610);
+    placeAt(image, 300, -500, 100, 610);
+    wrappingToolbar(frame, 300, -548);
+    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    frame.dispatchEvent(event(window, "focusin"));
+    expect(frame.classList.contains("has-toolbar-beside")).toBe(true);
+    expect(frame.style.getPropertyValue("--media-zoom-toolbar-top")).toBe("600px");
   });
 
   test("where the toolbar fits nowhere whole, it goes below the sticky header, showing what it can, not under it", () => {
