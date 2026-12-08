@@ -43,6 +43,9 @@
 //                                policy from its parent, exactly as the real
 //                                Hub's stored resolver does, so the state
 //                                API's credentialRestartRequired flag is real
+//   UATU_E2E_HUB_SECOND_USER     "1" adds a second Hub user (`otherUser` in
+//                                the readiness line), as the chat-policy and
+//                                worker-dismissal modes also do
 //
 // Readiness is one stdout line, `uatu-e2e-hub <json>`, describing the hub
 // origin, the user, and every workspace with its id, folder, session URL,
@@ -147,6 +150,7 @@ const PUSH = process.env.UATU_E2E_HUB_PUSH === "1";
 const AGENT_ACCOUNTS = process.env.UATU_E2E_HUB_AGENT_ACCOUNTS === "1";
 const CHAT_POLICY = process.env.UATU_E2E_HUB_CHAT_POLICY === "1";
 const WORKER_DISMISSALS = process.env.UATU_E2E_HUB_WORKER_DISMISSALS === "1";
+const SECOND_USER = CHAT_POLICY || WORKER_DISMISSALS || process.env.UATU_E2E_HUB_SECOND_USER === "1";
 const EXIT_ON_STDIN_CLOSE = process.env.UATU_E2E_EXIT_ON_STDIN_CLOSE === "1";
 const PRESENCE_GRACE_MS = Number.parseInt(process.env.UATU_E2E_HUB_PRESENCE_GRACE_MS ?? "1500", 10);
 
@@ -299,7 +303,7 @@ const config: HubConfig = {
   tls: null,
   users: [
     { name: HUB_E2E_USER.name, passwordHash: await hashPassword(HUB_E2E_USER.password) },
-    ...(CHAT_POLICY || WORKER_DISMISSALS ? [{ name: POLICY_OTHER_USER.name, passwordHash: await hashPassword(POLICY_OTHER_USER.password) }] : []),
+    ...(SECOND_USER ? [{ name: POLICY_OTHER_USER.name, passwordHash: await hashPassword(POLICY_OTHER_USER.password) }] : []),
   ],
   stateDir: path.join(tempRoot, "state"),
 };
@@ -485,7 +489,7 @@ if (PUSH) notifications.start();
 const info: HubE2EInfo = {
   origin,
   user: HUB_E2E_USER,
-  ...(CHAT_POLICY || WORKER_DISMISSALS ? { otherUser: POLICY_OTHER_USER } : {}),
+  ...(SECOND_USER ? { otherUser: POLICY_OTHER_USER } : {}),
   workspaces,
   ...(PUSH ? { pushLog, notificationStore: notificationStorePath } : {}),
   ...(accountsControl ? { agentAccountsControl: `http://127.0.0.1:${accountsControl.port}/` } : {}),

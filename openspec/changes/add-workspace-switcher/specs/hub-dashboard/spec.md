@@ -30,6 +30,10 @@ The Hub dashboard, Settings and Add workspace pages SHALL offer `← Back to <la
 - **THEN** the control says `Stopped` and its accessible name ends `(stopped)`
 - **AND** activating it opens the session's stopped page, and Start there lands on the remembered location
 
+#### Scenario: Stopped or removed from the open dashboard
+- **WHEN** the reader stops or removes the remembered workspace on the dashboard
+- **THEN** the control says `Stopped`, or goes, without a reload
+
 ## MODIFIED Requirements
 
 ### Requirement: Hub-served sessions expose hub navigation

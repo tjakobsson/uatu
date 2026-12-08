@@ -14,7 +14,7 @@ import { escapeHtml } from "../shared/html";
 import { PWA_ICON_VERSION } from "../pwa/icons";
 import { worktreeDialogScript } from "../shell/worktree-dialog";
 import { createDashboardGroups, dashboardGroupsStyle } from "./dashboard-groups";
-import { hubReturnBar, hubReturnKey, hubReturnStyle, mountHubReturn } from "./hub-return";
+import { HUB_STATE_EVENT, hubReturnBar, hubReturnKey, hubReturnStyle, mountHubReturn } from "./hub-return";
 import { agentAccountsPaneStyle, createAgentAccountsPane } from "./agent-accounts-pane";
 import { createPersonalChatPreferencesPane } from "./personal-chat-preferences-pane";
 import { LOCAL_CREDENTIAL_ASSIGNMENT_WARNING, SCP_REMOTE_PATTERN } from "./credential-presentation";
@@ -458,7 +458,7 @@ function authenticatedChrome(current: AuthenticatedPage, user?: string): string 
 import { mountNotifications } from "/hub-assets/notifications.js";
 mountNotifications({ apiUrl: "/api/hub/notifications", stateUrl: "/api/hub/state", workerUrl: "/push-worker.js", hosts: ".hub-nav" });
 </script>${user === undefined ? "" : `
-<script type="module">(${mountHubReturn.toString()})(document, window, ${JSON.stringify(hubReturnKey(user))});</script>`}`;
+<script type="module">(${mountHubReturn.toString()})(document, window, ${JSON.stringify(hubReturnKey(user))}, ${JSON.stringify(HUB_STATE_EVENT)});</script>`}`;
 }
 
 /** Shared server-rendered Hub shell; callers supply trusted presentation markup. */
@@ -1733,6 +1733,8 @@ async function refresh(force) {
     if (!stateResponse.ok) return;
     state = await stateResponse.json();
   } catch { return; }
+  // The pinned Back control (hub-return.ts) follows every read.
+  window.dispatchEvent(new CustomEvent(${JSON.stringify(HUB_STATE_EVENT)}, { detail: state }));
 
   // Capture at render time, not before the request: the user may have moved
   // focus while it was in flight. Rebuilt rows are matched by owner + action.

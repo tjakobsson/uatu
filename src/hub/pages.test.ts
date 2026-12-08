@@ -3,6 +3,7 @@ import { parseHTML } from "linkedom";
 
 import { LOCAL_CREDENTIAL_ASSIGNMENT_WARNING, parseCloneRemote } from "./credential-context";
 import { createDashboardGroups, dashboardGroupsStyle } from "./dashboard-groups";
+import { HUB_STATE_EVENT } from "./hub-return";
 import { clonePage, dashboardPage, loginPage, settingsPage, stoppedSessionPage } from "./pages";
 import { workspaceIsCheckout } from "../shell/worktree-dialog";
 
@@ -98,8 +99,11 @@ function dashboardRefreshHarness(entries: unknown[], overrides: Record<string, u
     for (const action of spec.buttons) { const button = document.createElement("button"); button.textContent = action.label; button.setAttribute("aria-label", action.ariaLabel || ""); button.onclick = () => action.onClick(button); node.querySelector(".row-actions")!.append(button); }
     return node;
   };
+  const announced: unknown[] = [];
+  const events = new EventTarget();
+  events.addEventListener(HUB_STATE_EVENT, event => announced.push((event as CustomEvent).detail));
   const bindings: Record<string, unknown> = {
-    document, HTMLElement: window.HTMLElement,
+    document, HTMLElement: window.HTMLElement, window: events,
     fetch: async () => ({ ok: true, json: async () => ({ worktreeApi: "/api/hub/worktrees", workspaces: entries }) }),
     row, renderInto: (container: Element, rows: Element[]) => container.replaceChildren(...rows),
     actionErrorFor: () => ({}), setLocalError: () => {}, api: async () => {}, el: (tag: string) => document.createElement(tag),
@@ -108,8 +112,15 @@ function dashboardRefreshHarness(entries: unknown[], overrides: Record<string, u
     ...overrides,
   };
   const refresh = new Function(...Object.keys(bindings), `let uiBusy=0, dashboardWorkspaces=[]; ${summaries} ${helpers} ${refreshSource}; return refresh;`)(...Object.values(bindings)) as (force?: boolean) => Promise<void>;
-  return { document, refresh };
+  return { document, refresh, announced };
 }
+
+test("every dashboard read of the Hub's state is announced, so the pinned Back control follows it", async () => {
+  const entries = [{ id: "atlas", displayName: "atlas", path: "/src/atlas", running: false }];
+  const { refresh, announced } = dashboardRefreshHarness(entries);
+  await refresh(true);
+  expect(announced).toEqual([{ worktreeApi: "/api/hub/worktrees", workspaces: entries }]);
+});
 
 // Renders the settings page's real credentialCard() — with the credential
 // helpers and the policy-owner lookup it calls — against a given

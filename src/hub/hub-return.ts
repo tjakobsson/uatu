@@ -4,6 +4,11 @@
 // stopped one is labelled so, and its session URL already offers Start and
 // reloads onto the same location. A location that no longer resolves (a
 // deleted file) is the session page's to explain.
+//
+// The bar follows the Hub's state: it renders from its own read at mount and
+// on a page-cache restore, and again from every read a page announces with
+// HUB_STATE_EVENT (the dashboard's refresh), so stopping or removing the
+// remembered workspace from the open dashboard updates it at once.
 
 import { Buffer } from "node:buffer";
 
@@ -18,6 +23,10 @@ export function hubUserScope(user: string): string {
 export function hubReturnKey(user: string): string {
   return hubReturnStorageKey(hubUserScope(user));
 }
+
+// Dispatched on `window` by a Hub page that has read `/api/hub/state`, with
+// the parsed answer as the event's `detail`.
+export const HUB_STATE_EVENT = "uatu:hub-state";
 
 // The slot is what shows or hides; the link inside it is the control.
 export const hubReturnBar = `<div class="hub-return-slot" data-hub-return hidden><a class="hub-return" href="/"><span class="hub-return-arrow" aria-hidden="true">←</span><span class="hub-return-text">Back to <span data-hub-return-label></span></span><span class="hub-return-state" data-hub-return-stopped hidden>Stopped</span></a></div>`;
@@ -54,9 +63,10 @@ export const hubReturnStyle = `
 `;
 
 // Inlined into the page with toString(): self-contained, no imports.
-export function mountHubReturn(doc: Document, win: Window, key: string): void {
+// Resolves once the first render has its answer.
+export function mountHubReturn(doc: Document, win: Window, key: string, stateEvent: string): Promise<void> {
   const slots = [...doc.querySelectorAll<HTMLElement>("[data-hub-return]")];
-  if (slots.length === 0) return;
+  if (slots.length === 0) return Promise.resolve();
   const hide = () => { for (const slot of slots) slot.hidden = true; };
   const remembered = (): { workspace: string; label: string; href: string } | null => {
     let value: unknown = null;
@@ -67,16 +77,12 @@ export function mountHubReturn(doc: Document, win: Window, key: string): void {
     if (record.label === "" || !record.href.startsWith(`/s/${encodeURIComponent(record.workspace)}/`)) return null;
     return { workspace: record.workspace, label: record.label, href: record.href };
   };
-  const render = async () => {
+  const show = (state: unknown) => {
     const location = remembered();
     if (!location) { hide(); return; }
-    let workspace: { running?: unknown; availability?: unknown } | null = null;
-    try {
-      const response = await win.fetch("/api/hub/state");
-      const state = response.ok ? await response.json() as { workspaces?: unknown } : null;
-      const list = Array.isArray(state?.workspaces) ? state.workspaces as { id?: unknown; running?: unknown; availability?: unknown }[] : [];
-      workspace = list.find(entry => entry && entry.id === location.workspace) ?? null;
-    } catch { workspace = null; }
+    const workspaces = (state as { workspaces?: unknown } | null)?.workspaces;
+    const list = Array.isArray(workspaces) ? workspaces as { id?: unknown; running?: unknown; availability?: unknown }[] : [];
+    const workspace = list.find(entry => entry && entry.id === location.workspace);
     // Gone from the Hub, or its checkout missing on disk: nothing to go back to.
     if (!workspace || workspace.availability) { hide(); return; }
     const stopped = workspace.running === false;
@@ -90,6 +96,22 @@ export function mountHubReturn(doc: Document, win: Window, key: string): void {
       slot.hidden = false;
     }
   };
-  void render();
+  // Answers count in order: the bar's own read answering after a newer state
+  // was shown is dropped.
+  let shown = 0;
+  const render = async () => {
+    const request = ++shown;
+    let state: unknown = null;
+    try {
+      const response = await win.fetch("/api/hub/state");
+      state = response.ok ? await response.json() : null;
+    } catch { state = null; }
+    if (request === shown) show(state);
+  };
+  win.addEventListener(stateEvent, event => {
+    shown += 1;
+    show((event as CustomEvent).detail);
+  });
   win.addEventListener("pageshow", event => { if ((event as PageTransitionEvent).persisted) void render(); });
+  return render();
 }

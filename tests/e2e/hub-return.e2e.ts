@@ -1,5 +1,5 @@
-// The Hub dashboard's and Settings' "← Back to <label>" (add-workspace-
-// switcher): a session page remembers where it is, per device and Hub user,
+// The Hub dashboard's and Settings' "← Back to <label>": a session page
+// remembers where it is, per device and Hub user,
 // and the Hub's pages offer to go back there in a bar pinned to the top of
 // the viewport: a compact pill on desktop, a full-width 44px row on phones.
 
@@ -9,10 +9,10 @@ import path from "node:path";
 import type { Locator, Page } from "@playwright/test";
 
 import { captureScreenshot } from "./evidence";
-import { expect, openHubMenu, test, type HubE2EInfo } from "./hub-fixtures";
+import { expect, openHubMenu, signIn, test, type HubE2EInfo } from "./hub-fixtures";
 import { centreMiss, expectTouchTarget, focusedElement, tapCentre } from "./touch-target-helpers";
 
-test.use({ hubWorktrees: true, hubWorkspaces: ["atlas", "beacon"] });
+test.use({ hubWorktrees: true, hubWorkspaces: ["atlas", "beacon"], hubSecondUser: true });
 
 const back = (page: Page): Locator => page.getByRole("link", { name: /^Back to / });
 const controls = (page: Page): Locator => page.locator("[data-hub-return]");
@@ -55,6 +55,36 @@ async function expectPinnedInView(page: Page, settingsAnchor: boolean): Promise<
     const pane = (await page.locator("#personal-chat-preferences-pane").boundingBox())!;
     expect(pane.y, "the anchored pane starts below the pinned bar").toBeGreaterThanOrEqual(bar.y + bar.height - 0.5);
   }
+}
+
+// A folder registered (the Hub makes it a Git repository) and started for
+// one test, outside the hub's own workspaces (which every test's reset
+// restarts). Returns its id.
+async function registerFolder(hub: HubE2EInfo, page: Page, folder: string): Promise<string> {
+  await page.goto(`${hub.origin}/`);
+  const id = await page.evaluate(async folder => {
+    const answer = await fetch("/api/hub/workspaces", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ path: folder, init: true, start: false }),
+    });
+    return (await answer.json() as { id: string }).id;
+  }, folder);
+  const started = await page.evaluate(async id => (await fetch(`/api/hub/sessions/${encodeURIComponent(id)}/start`, { method: "POST" })).ok, id);
+  expect(started).toBe(true);
+  return id;
+}
+
+// Marks the page so a reload would show: the mark lives only as long as the
+// document does.
+async function markDocument(page: Page): Promise<() => Promise<boolean>> {
+  await page.evaluate(() => { (window as unknown as { uatuSameDocument?: boolean }).uatuSameDocument = true; });
+  return () => page.evaluate(() => (window as unknown as { uatuSameDocument?: boolean }).uatuSameDocument === true);
+}
+
+async function signOut(page: Page): Promise<void> {
+  await page.locator(".hub-nav").getByRole("button", { name: "Sign out" }).click();
+  await expect(page).toHaveURL(/\/login/);
 }
 
 async function expectNotesRestored(hub: HubE2EInfo, page: Page, location: string): Promise<void> {
@@ -125,6 +155,85 @@ test.describe("desktop", () => {
     await expectNotesRestored(hub, page, location);
   });
 
+  test("Add workspace offers the same Back, and it reopens the document", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    const location = await openNotes(hub, page);
+    await page.goto(`${hub.origin}/clone`);
+    await expect(page.locator(".hub-nav a[aria-current=page]")).toHaveText("Add workspace");
+    await expect(back(page)).toHaveAccessibleName("Back to atlas · NOTES.md");
+    await expectPinnedInView(page, false);
+    await back(page).click();
+    await expectNotesRestored(hub, page, location);
+  });
+
+  test("stopping the remembered workspace on the open dashboard marks Back stopped without a reload", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    const location = await openNotes(hub, page);
+    await leaveThroughFooter(page, "Hub dashboard");
+    await expect(back(page)).toHaveAccessibleName("Back to atlas · NOTES.md");
+    const sameDocument = await markDocument(page);
+
+    page.once("dialog", dialog => void dialog.accept());
+    await page.locator('.row[data-workspace="atlas"]').getByRole("button", { name: "Stop", exact: true }).click();
+    await expect(back(page)).toHaveAccessibleName("Back to atlas · NOTES.md (stopped)");
+    await expect(back(page).locator("[data-hub-return-stopped]")).toBeVisible();
+    await expect(back(page)).toHaveAttribute("href", location);
+    expect(await sameDocument()).toBe(true);
+  });
+
+  test("removing the remembered workspace on the open dashboard hides Back without a reload", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    const folder = await mkdtemp(path.join(os.tmpdir(), "uatu-e2e-removed-"));
+    try {
+      const id = await registerFolder(hub, page, folder);
+      const name = path.basename(folder);
+      await openSession(hub, page, `/s/${encodeURIComponent(id)}/`);
+      await leaveThroughFooter(page, "Hub dashboard");
+      await expect(back(page)).toHaveAccessibleName(`Back to ${name}`);
+      const sameDocument = await markDocument(page);
+
+      // Stopped first, as the dashboard only removes a stopped workspace.
+      page.once("dialog", dialog => void dialog.accept());
+      await page.locator(`.row[data-workspace="${id}"]`).getByRole("button", { name: "Stop", exact: true }).click();
+      await expect(back(page)).toHaveAccessibleName(`Back to ${name} (stopped)`);
+      // A stopped repository's group is folded; its removal is confirmed.
+      await page.getByText(`${name} · all stopped`).click();
+      await page.getByRole("button", { name: `Remove ${name} from Uatu`, exact: true }).click();
+      const dialog = page.getByRole("dialog");
+      await dialog.getByRole("checkbox").check();
+      await dialog.getByRole("button", { name: "Remove from Uatu", exact: true }).click();
+      await expect(back(page)).toHaveCount(0);
+      for (const control of await controls(page).all()) await expect(control).toBeHidden();
+      expect(await sameDocument()).toBe(true);
+    } finally {
+      await rm(folder, { recursive: true, force: true });
+    }
+  });
+
+  test("another Hub user signed in on the same browser has a Back of their own", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    const location = await openNotes(hub, page);
+    await leaveThroughFooter(page, "Hub dashboard");
+    await expect(back(page)).toHaveAccessibleName("Back to atlas · NOTES.md");
+
+    // The second user, on the same device: nothing of the first user's.
+    await signOut(page);
+    await signIn(page, { ...hub, user: hub.otherUser! });
+    await expect(page.locator(".hub-nav")).toBeVisible();
+    await expect(back(page)).toHaveCount(0);
+    for (const control of await controls(page).all()) await expect(control).toBeHidden();
+    await openSession(hub, page, "/s/beacon/");
+    await leaveThroughFooter(page, "Hub dashboard");
+    await expect(back(page)).toHaveAccessibleName("Back to beacon · NOTES.md");
+
+    // The first user again: their own location, untouched.
+    await signOut(page);
+    await signIn(page, hub);
+    await expect(back(page)).toHaveAccessibleName("Back to atlas · NOTES.md");
+    await back(page).click();
+    await expectNotesRestored(hub, page, location);
+  });
+
   test("a stopped workspace says so, and going back offers Start, which lands on the same location", async ({ hub, hubContext }) => {
     const page = await hubContext.newPage();
     const location = await openNotes(hub, page);
@@ -145,17 +254,7 @@ test.describe("desktop", () => {
     const page = await hubContext.newPage();
     const folder = await mkdtemp(path.join(os.tmpdir(), "uatu-e2e-gone-"));
     try {
-      await page.goto(`${hub.origin}/`);
-      const id = await page.evaluate(async folder => {
-        const answer = await fetch("/api/hub/workspaces", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ path: folder, init: true, start: false }),
-        });
-        return (await answer.json() as { id: string }).id;
-      }, folder);
-      const started = await page.evaluate(async id => (await fetch(`/api/hub/sessions/${encodeURIComponent(id)}/start`, { method: "POST" })).ok, id);
-      expect(started).toBe(true);
+      const id = await registerFolder(hub, page, folder);
       await openSession(hub, page, `/s/${encodeURIComponent(id)}/`);
       await leaveThroughFooter(page, "Hub dashboard");
       await expect(back(page)).toHaveAccessibleName(`Back to ${path.basename(folder)}`);
