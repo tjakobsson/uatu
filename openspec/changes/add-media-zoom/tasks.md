@@ -861,6 +861,27 @@ E2E fixtures go through `/__e2e/reset` extras, as in
 - [x] 44.8 `toLocalPoint` in `transform.ts` for both surfaces; `kept`
   renamed `controlWidthFraction`.
 
+## 45. Thirty-eighth review fixes
+
+- [x] 45.1 A pick selection is the matched `<source>` element with its
+  `srcset`, `sizes`, `type` and `media`, plus the `<img>`'s own
+  (`PickSelection`), not the first candidate URL.
+- [x] 45.2 While zoomed, a container resize that could cross the
+  small-media limit refits however slight (`mayCrossSmall`).
+- [x] 45.3 A hit in undrawn chrome is looked through (`elementsFromPoint`),
+  also in a pane that scrolls on its own.
+- [x] 45.4 `withoutRevision` removes the parameter as text, keeping every
+  other byte (`a%20b` and `a+b` stay distinct).
+- [x] 45.5 `settledPick` stays written whether or not the body is
+  presented (its own fact; errors are not replayed on adoption); a test pins
+  the cached outcome across presentation.
+- [x] 45.6 The viewer's carry compares known shapes only
+  (`ShownContent.shape`), never a fallback or default size.
+- [x] 45.7 One diagram-viewer sync path; the front-surface observers'
+  reason noted; `notifyRendered` takes its outcome explicitly
+  (`diagramOutcome` removed); `tapDiagramOpen` shared by the iPad and
+  mobile suites.
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with

@@ -9,7 +9,7 @@
 import { expect, standardBeforeEach, test } from "./fixtures";
 import { openTreeFile, treeRow } from "./tree-helpers";
 import { expectStageTransform, readStageScale, readStageTransform } from "./transform-helpers";
-import { expectViewerOpen, touchPointer, touchSequence } from "./media-viewer-helpers";
+import { tapDiagramOpen, touchPointer, touchSequence } from "./media-viewer-helpers";
 
 function readStoredValue(page: import("@playwright/test").Page, suffix: string): Promise<string | null> {
   return page.evaluate(s => {
@@ -188,13 +188,6 @@ test.describe("iPad mermaid viewer", () => {
     await standardBeforeEach(page, request);
   });
 
-  async function openDiagramViewer(page: import("@playwright/test").Page): Promise<void> {
-    const trigger = page.locator("#preview .mermaid-trigger");
-    await expect(trigger).toBeVisible();
-    await trigger.tap();
-    await expectViewerOpen(page);
-  }
-
   async function toolbarGeometry(page: import("@playwright/test").Page) {
     return page.evaluate(() => {
       const toolbar = document.querySelector<HTMLElement>(".media-viewer-toolbar");
@@ -222,7 +215,7 @@ test.describe("iPad mermaid viewer", () => {
     await page.locator("#touch-tab-files").click();
     await openTreeFile(page, "diagram.md");
     await page.locator("#touch-tab-preview").click();
-    await openDiagramViewer(page);
+    await tapDiagramOpen(page);
 
     const geometry = await toolbarGeometry(page);
     expect(geometry).not.toBeNull();
@@ -247,7 +240,7 @@ test.describe("iPad mermaid viewer", () => {
     await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "desktop");
 
     await openTreeFile(page, "diagram.md");
-    await openDiagramViewer(page);
+    await tapDiagramOpen(page);
 
     const geometry = await toolbarGeometry(page);
     expect(geometry).not.toBeNull();
@@ -261,7 +254,7 @@ test.describe("iPad mermaid viewer", () => {
     await page.locator("#touch-tab-files").click();
     await openTreeFile(page, "diagram.md");
     await page.locator("#touch-tab-preview").click();
-    await openDiagramViewer(page);
+    await tapDiagramOpen(page);
 
     const fitted = (await readStageTransform(page))!;
     const before = await readStageScale(page);

@@ -75,14 +75,14 @@ const diagramZoom = new WeakMap<HTMLElement, InlineZoom>();
 //   overwrite what is saved for it; what the reader chose on it (a zoom, a
 //   pan, Fit: `readerChoseZoom`) is theirs, loaded or not, and is what is
 //   carried (see previewMedia);
-// - `settledPick`, the selection (pickSelection) whose pick the page has
+// - `settledPick`, the selection (PickSelection) whose pick the page has
 //   seen end in a load or an error (see awaitPick), unset before either. It
 //   is that selection's only: once the browser selects again (a <source>
 //   changed, another one matching), the new pick is still to come;
 // - `checkLoaded`, its check for a load it has already finished;
 // - `detach`, which undoes what attachImage did (its listeners, its float)
 //   for an image unframed again, the record going with it.
-type FramedImageRecord = { identity?: string; hasLoadedRealSource: boolean; settledPick?: string; checkLoaded?: () => void; detach?: () => void };
+type FramedImageRecord = { identity?: string; hasLoadedRealSource: boolean; settledPick?: PickSelection; checkLoaded?: () => void; detach?: () => void };
 const framedImageRecords = new WeakMap<HTMLImageElement, FramedImageRecord>();
 
 function recordOf(image: HTMLImageElement): FramedImageRecord {
@@ -544,12 +544,17 @@ function usableUrl(source: string, base: string): boolean {
 // `media` does not match is passed over, and candidates are read as the
 // browser reads them (srcsetCandidateUrls).
 function pictureCandidate(image: HTMLImageElement): string | null {
-  const picture = pictureOf(image);
-  if (!picture) return null;
+  return matchedSource(image)?.url ?? null;
+}
+
+// The <source> a <picture>'s browser selects from now, as pictureCandidate
+// reads it, with its first usable candidate; null for none (the fallback).
+function matchedSource(image: HTMLImageElement): { source: Element; url: string } | null {
+  if (!pictureOf(image)) return null;
   for (const source of sourcesBefore(image)) {
     if (!source.hasAttribute("srcset") || !mediaMatches(source.getAttribute("media"))) continue;
     for (const url of srcsetCandidateUrls(source.getAttribute("srcset") ?? "")) {
-      if (usableUrl(url, image.baseURI)) return url;
+      if (usableUrl(url, image.baseURI)) return { source, url };
     }
   }
   return null;
@@ -575,11 +580,26 @@ function mediaMatches(media: string | null): boolean {
 }
 
 // What a responsive image's pick is made from, as far as the page can tell
-// without the browser naming it: the candidate its <source> elements offer
-// now (pictureCandidate) and its own source. A pick settled for one
-// selection says nothing about the next.
-function pickSelection(image: HTMLImageElement): string {
-  return JSON.stringify([pictureCandidate(image), previewImageSource(image)]);
+// without the browser naming it: the <source> it selects from (that very
+// element, matchedSource) with all of its selection inputs, and the <img>'s
+// own. Anything that makes them differ is another selection, and a pick
+// settled for one selection says nothing about the next.
+type PickSelection = { source: Element | null; inputs: string };
+function pickSelection(image: HTMLImageElement): PickSelection {
+  const source = matchedSource(image)?.source ?? null;
+  const read = (element: Element | null, names: string[]) => names.map(name => element?.getAttribute(name) ?? null);
+  return {
+    source,
+    inputs: JSON.stringify([
+      read(source, ["srcset", "sizes", "type", "media"]),
+      read(image, ["srcset", "sizes"]),
+      previewImageSource(image),
+    ]),
+  };
+}
+
+function samePickSelection(a: PickSelection, b: PickSelection): boolean {
+  return a.source === b.source && a.inputs === b.inputs;
 }
 
 // The interactive element, besides a link, that document sanitizing keeps
@@ -652,6 +672,11 @@ function attachImage({ image, activator, verticalAlign, float }: ImageCandidate)
   // `syncPreviewViewer`, which waits for a load only for a responsive image.)
   const loaded = () => {
     if (!image.isConnected || image.naturalWidth === 0) return;
+    // Written presented or not: a settled pick is a fact about this image's
+    // own selection (keyed by it, see FramedImageRecord), which no other body
+    // shares, and an error does not fire again when its body is presented
+    // again (adoptPreviewMedia catches up loads only). The record goes with
+    // these listeners (detach).
     record.settledPick = pickSelection(image);
     // The browser picked the fallback, and that holds the placeholder. A
     // <source> it picked is real even while the fallback holds one.
@@ -680,6 +705,7 @@ function attachImage({ image, activator, verticalAlign, float }: ImageCandidate)
   // syncPreviewViewer); a source that fails instead ends that wait: the
   // viewer keeps what it shows, at fit, as for any replacement that fails.
   image.addEventListener("error", () => {
+    // Presented or not (see `loaded`).
     record.settledPick = pickSelection(image);
     if (pictureOf(image) && presents(image) && viewer?.identity === identity()) viewer.session.cancelReplacementAndFit();
   }, { signal: listening.signal });
@@ -752,7 +778,7 @@ function awaitPick(image: HTMLImageElement, signal: AbortSignal, picked: () => v
     picked();
   };
   const settled = framedImageRecords.get(image)?.settledPick;
-  if (image.currentSrc || (settled !== undefined && settled === pickSelection(image))) {
+  if (image.currentSrc || (settled && samePickSelection(settled, pickSelection(image)))) {
     once();
     return;
   }
@@ -828,14 +854,17 @@ function attachDiagram(node: HTMLElement, outcome: DiagramOutcome): void {
   const svg = trigger?.querySelector<SVGElement>(":scope > svg");
   if (!trigger?.matches("button.mermaid-trigger") || !svg) return;
   const frame = framed ?? createInlineFrame(trigger, svg, "diagram");
+  // The one way an open viewer on this diagram follows it: to this drawing,
+  // its focus returning to the frame's activator.
+  const syncViewer = () => {
+    if (viewer?.identity === diagramIdentity(node, root)) viewer.session.replace(diagramDescriptor(svg, frame), { returnFocusTo: activatorOf(frame) });
+  };
   const zoom = attachInlineZoom(frame, {
     kind: "mermaid",
     open: (opener, viaKeyboard) => openPreviewViewer(diagramDescriptor(svg, frame), diagramIdentity(node, root), opener, viaKeyboard),
     active: () => presents(frame),
     // As for an image (see attachImage).
-    onOwnBoxChange: () => {
-      if (viewer?.identity === diagramIdentity(node, root)) viewer.session.replace(diagramDescriptor(svg, frame), { returnFocusTo: activatorOf(frame) });
-    },
+    onOwnBoxChange: syncViewer,
   });
   // The same node rendered again (a theme change) keeps the zoom its last
   // frame had, and lets that frame go; a new node takes what the re-render
@@ -846,7 +875,7 @@ function attachDiagram(node: HTMLElement, outcome: DiagramOutcome): void {
   diagramZoom.set(node, zoom);
   if (previous) zoom.restore(previous);
   else carry.restore(identity, zoom);
-  if (viewer?.identity === identity) viewer.session.replace(diagramDescriptor(svg, frame), { returnFocusTo: trigger });
+  syncViewer();
 }
 
 // A rendered diagram's one control: the button that opens the viewer, around

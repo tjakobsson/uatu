@@ -1200,7 +1200,7 @@ class InlineController implements InlineZoom {
       // zoom waits for it.
       if (width === undefined || width <= 0 || !watch) return;
       if (watch.width === null) watch.width = width;
-      else if (Math.abs(width - watch.width) > 0.5) {
+      else if (Math.abs(width - watch.width) > 0.5 || this.mayCrossSmall(width - watch.width)) {
         watch.width = width;
         this.nextFrame(() => {
           if (this.containerWatch === watch) this.refit();
@@ -1209,6 +1209,19 @@ class InlineController implements InlineZoom {
     }));
     this.containerWatch = { observer, width: null };
     observer.observe(container);
+  }
+
+  // Whether a container width change of `delta`, however slight, could make
+  // the zoomed media small or no longer small: the one rule's own threshold
+  // (zoomCarriesTo), which no jitter tolerance may hide. Media filling its
+  // container changes width with it, its height in proportion; media that
+  // does not is only refitted to the same box.
+  private mayCrossSmall(delta: number): boolean {
+    if (!this.box || delta === 0) return false;
+    const own = { width: this.box.width - this.edges.width, height: this.box.height - this.edges.height };
+    if (own.width <= 0) return false;
+    const width = own.width + delta;
+    return isSmallMedia({ width, height: (own.height * width) / own.width }) !== isSmallMedia(own);
   }
 
   private unwatchContainer(): void {

@@ -139,7 +139,11 @@ type PendingImage = { src: string; image: HTMLImageElement; confirmed: boolean; 
 // `copyBox` is the media's own box on the page (the descriptor's `carryBox`),
 // when the surface knows it: the zoom shown was taken against it, and a
 // newer copy's is compared with it (zoomCarriesTo).
-type ShownContent = { kind: MediaKind | null; base: Size | null; natural: Size | null; src: string | null; copyBox?: Size | null };
+// `shape` is the content's own size where it is known (an image's intrinsic
+// size, a diagram's viewBox or drawn size), null where `base` only stands in
+// (the surface's fallback, the default): the one rule compares known shapes
+// only.
+type ShownContent = { kind: MediaKind | null; base: Size | null; natural: Size | null; src: string | null; copyBox?: Size | null; shape?: Size | null };
 
 type ViewerInternals = {
   dialog: HTMLDialogElement;
@@ -714,6 +718,7 @@ function openViewer(internals: ViewerInternals, descriptor: ViewerDescriptor, op
   internals.afterClose = options.afterClose ?? null;
   internals.content.base = null;
   internals.content.natural = null;
+  internals.content.shape = null;
   internals.pending = null;
   internals.transform = { tx: 0, ty: 0, scale: 1 };
   internals.fitted = true;
@@ -748,6 +753,7 @@ function openViewer(internals: ViewerInternals, descriptor: ViewerDescriptor, op
       const natural = naturalSize(image);
       internals.content.natural = natural;
       internals.content.base = imageBase(natural, descriptor);
+      internals.content.shape = natural;
       fitOnNextFrame(internals, generation);
     };
     image.addEventListener("load", settle, { once: true });
@@ -1000,7 +1006,7 @@ function replaceContent(
     const natural = naturalSize(image);
     const { copy } = pending;
     internals.pending = null;
-    swapContent(internals, { element: image, content: { kind: copy.kind, base: imageBase(natural, copy), natural, src: copy.src, copyBox: copy.carryBox ?? null } });
+    swapContent(internals, { element: image, content: { kind: copy.kind, base: imageBase(natural, copy), natural, src: copy.src, copyBox: copy.carryBox ?? null, shape: natural } });
   }), { once: true });
   // A source that fails to load leaves the content shown, at fit.
   image.addEventListener("error", () => whenConfirmed(() => abandonReplacement(internals)), { once: true });
@@ -1041,10 +1047,11 @@ function swapContent(internals: ViewerInternals, { element, content }: StageCont
   endGesture(internals);
   const previous = internals.content.base;
   const { base } = content;
-  // The one rule (zoomCarriesTo): the content's own shape, and the copy's
-  // laid-out box where the surface gives it.
+  // The one rule (zoomCarriesTo): the content's own shape where known (not a
+  // fallback or default `base` stands in with), and the copy's laid-out box
+  // where the surface gives it.
   const keep = previous !== null && !internals.fitted
-    && zoomCarriesTo({ box: internals.content.copyBox ?? null, intrinsic: previous }, { box: content.copyBox ?? null, intrinsic: base });
+    && zoomCarriesTo({ box: internals.content.copyBox ?? null, intrinsic: internals.content.shape ?? null }, { box: content.copyBox ?? null, intrinsic: content.shape ?? null });
   const { tx, ty, scale } = internals.transform;
   internals.rest.reset();
   // What was on the stage, still loading or not, is replaced.
@@ -1069,7 +1076,7 @@ function swapContent(internals: ViewerInternals, { element, content }: StageCont
 // `copyBox` is the box the surface laid this copy out at, when it says.
 function stageDiagram(svg: SVGElement, copyBox?: Size | null): StageContent {
   const { clone, size } = cloneDiagram(svg);
-  return { element: clone, content: { kind: "mermaid", base: size, natural: null, src: null, copyBox: copyBox ?? null } };
+  return { element: clone, content: { kind: "mermaid", base: size, natural: null, src: null, copyBox: copyBox ?? null, shape: size === DEFAULT_SIZE ? null : size } };
 }
 
 // Clone a rendered diagram for the stage. Ids are re-namespaced so internal

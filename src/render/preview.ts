@@ -87,16 +87,13 @@ export function onMermaidDiagramRendered(listener: ((node: HTMLElement, outcome:
 // listener both use.
 export type DiagramOutcome = "drawing" | "error" | "none";
 
-function diagramOutcome(node: HTMLElement): DiagramOutcome {
-  return svgOutcome(node.querySelector<SVGElement>("svg"));
-}
-
 function svgOutcome(svg: SVGElement | null): DiagramOutcome {
   if (!svg) return "none";
   return isErrorDiagramSvg(svg) ? "error" : "drawing";
 }
 
-function notifyRendered(node: HTMLElement, outcome: DiagramOutcome = diagramOutcome(node)): void {
+// Every render path says what its render came to.
+function notifyRendered(node: HTMLElement, outcome: DiagramOutcome): void {
   diagramRenderedListener?.(node, outcome);
 }
 
@@ -319,7 +316,8 @@ async function renderSingleDiagram(
   }
   if (!mermaid) {
     node.classList.remove(PENDING_CLASS);
-    notifyRendered(node);
+    // No runtime: nothing drawn.
+    notifyRendered(node, "none");
     return;
   }
   if (!lastThemeInputs || !themeInputsEqual(lastThemeInputs, themeInputs)) {

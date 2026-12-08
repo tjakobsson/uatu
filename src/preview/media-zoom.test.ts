@@ -899,6 +899,44 @@ describe("an open viewer across a re-render", () => {
     expect(document.querySelector(".media-viewer-stage img")!.getAttribute("src")).toBe(`${BASE}tall.png`);
   });
 
+  test("a selection is its <source>'s whole srcset: one that differs past a shared first candidate is a new selection", () => {
+    mount(newSession(), '<p><picture><source srcset="./common.png 1x, ./wide.png 2x" media="(min-width: 1px)"><img src="./a.png" alt="shared" width="400" height="300"></picture></p>');
+    layOutAll();
+    const image = frameOf("shared").querySelector("img")!;
+    for (const [name, value] of Object.entries({ complete: true, naturalWidth: 0, currentSrc: "" })) Object.defineProperty(image, name, { configurable: true, value });
+    image.dispatchEvent(new window.Event("error"));
+    // The same first candidate, another second one: the browser selects again.
+    frameOf("shared").querySelector("source")!.setAttribute("srcset", "./common.png 1x, ./tall.png 2x");
+    pressEnter("shared");
+    nextFrame();
+    expect(viewerOpen()).toBe(false);
+    Object.defineProperty(image, "currentSrc", { configurable: true, value: `${BASE}tall.png` });
+    nextFrame();
+    expect(viewerOpen()).toBe(true);
+  });
+
+  test("a pick that failed while its body was not presented is that image's own: presented again, an activation does not wait for it", () => {
+    const key = newSession();
+    mount(key, '<p><picture><source srcset="./wide.png" media="(min-width: 1px)"><img src="./a.png" alt="missed" width="400" height="300"></picture></p>');
+    layOutAll();
+    const image = frameOf("missed").querySelector("img")!;
+    // Another file is selected; meanwhile the pick fails, naming nothing. No
+    // error fires again, and a load caught up on adoption is a load only.
+    discardPreviewZoom();
+    for (const [name, value] of Object.entries({ complete: true, naturalWidth: 0, currentSrc: "" })) Object.defineProperty(image, name, { configurable: true, value });
+    image.dispatchEvent(new window.Event("error"));
+    // Selected again before the other file mounts: the body is kept.
+    beginPreviewZoom(key);
+    adoptPreviewMedia();
+    pressEnter("missed");
+    nextFrame();
+    // Nothing waits on it: a pick named later (a resize) opens nothing.
+    expect(frames).toHaveLength(0);
+    Object.defineProperty(image, "currentSrc", { configurable: true, value: `${BASE}wide.png` });
+    nextFrame();
+    expect(viewerOpen()).toBe(false);
+  });
+
   test("a responsive image whose pick fails opens on the candidate that failed, and nothing when the browser names none", () => {
     recordingImages(created => {
       mount(newSession(), [

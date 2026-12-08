@@ -2263,6 +2263,7 @@ same session, so `media-zoom.ts` saves each media's zoom before the body is
 replaced and restores it once the new copy knows its size (an image's load, a
 diagram's render; an image still on its placeholder or loading keeps what
 was saved for it). Images match by resolved URL without its `revision`
+(removed as text, every other byte kept)
 parameter and by the link they open, copies of one image by their order
 among those copies (`occurrenceIdentities`); a responsive image matches by
 every `<source>` before its `<img>`, the ones the browser considers. Diagrams match by position, and a changed diagram

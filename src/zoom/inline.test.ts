@@ -703,6 +703,32 @@ describe("inline controller", () => {
     window.visualViewport = null;
   });
 
+  test("a container resize, however slight, that makes zoomed media small returns it to fit and tells the surface", () => {
+    let told = 0;
+    const { frame, image, zoom, resize, nextFrame } = setup({ width: 96.2, height: 96.2 }, { onOwnBoxChange: () => { told += 1; } });
+    for (const [key, value] of Object.entries({ naturalWidth: 400, naturalHeight: 400, complete: true, clientWidth: 96, getClientRects: () => [{}] })) Object.defineProperty(image, key, { configurable: true, value });
+    control(frame, "Zoom in").click();
+    expect(frame.classList.contains("is-zoomed")).toBe(true);
+    const container = frame.parentElement!;
+    resize(container);
+    const before = told;
+    // A fraction of a pixel within the jitter otherwise ignored: still zoomed.
+    setRect(container, { width: 96.1, height: 96.1 });
+    resize(container);
+    nextFrame();
+    expect(frame.classList.contains("is-zoomed")).toBe(true);
+    // A fraction of a pixel that makes it small.
+    setRect(container, { width: 95.9, height: 95.9 });
+    layOut(frame, { width: 95.9, height: 95.9 });
+    resize(container);
+    nextFrame();
+    expect(zoom.transform()).toEqual({ tx: 0, ty: 0, scale: 1 });
+    // At fit, the frame lays out at the media's size again and is measured.
+    resize(frame);
+    expect(frame.classList.contains("is-small")).toBe(true);
+    expect(told).toBeGreaterThan(before);
+  });
+
   test("a container resize that changes the media's shape returns it to fit", () => {
     const { frame, zoom, resize, nextFrame } = setup();
     control(frame, "Zoom in").click();
@@ -1316,6 +1342,41 @@ describe("inline controls for narrow media", () => {
       expect(frame.classList.contains("has-toolbar-beside")).toBe(false);
     });
   }
+
+  test("in a pane that scrolls on its own, a transparent fixed sibling over a place is looked through: what lies beneath decides", () => {
+    // The media scrolls in its own pane; a fixed panel beside the pane, not
+    // shown, lies over the place above the media and is still hit-tested.
+    const { window, document } = dom('<aside id="panel"></aside><div id="pane"><p id="p"><img id="i" alt="Narrow" src="a.png"></p></div>');
+    window.innerWidth = 400;
+    window.innerHeight = 600;
+    const panel = document.getElementById("panel")!;
+    const pane = document.getElementById("pane")!;
+    const paragraph = document.getElementById("p")!;
+    placeAt(pane, 0, 0, 400, 600);
+    Object.defineProperty(pane, "scrollHeight", { configurable: true, value: 2000 });
+    for (const [key, value] of Object.entries({ clientHeight: 600, clientTop: 0, clientLeft: 0 })) Object.defineProperty(pane, key, { configurable: true, value });
+    placeAt(panel, 100, 90, 300, 70);
+    const inPanel = (x: number, y: number) => x >= 100 && x <= 400 && y >= 90 && y <= 160;
+    const outside = (x: number, y: number) => x < 0 || y < 0 || x > 400 || y > 600;
+    (document as any).elementFromPoint = (x: number, y: number) => (outside(x, y) ? null : inPanel(x, y) ? panel : paragraph);
+    (document as any).elementsFromPoint = (x: number, y: number) =>
+      outside(x, y) ? [] : [...(inPanel(x, y) ? [panel] : []), paragraph, pane, document.body, document.documentElement];
+    const style = (element: Element): Record<string, string> =>
+      element === panel ? { position: "fixed", visibility: "visible", opacity: "0" }
+        : element === pane ? { position: "static", visibility: "visible", opacity: "1", "overflow-y": "auto" }
+        : { position: "static", visibility: "visible", opacity: "1" };
+    window.getComputedStyle = (element: Element) => ({ ...style(element), getPropertyValue: (name: string) => style(element)[name] ?? "" });
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    placeAt(frame, 150, 150, 100, 100);
+    placeAt(image, 150, 150, 100, 100);
+    wrappingToolbar(frame, 150, 102);
+    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    frame.dispatchEvent(event(window, "focusin"));
+    // Above, where it fits whole beneath the panel that covers nothing.
+    expect(frame.classList.contains("has-toolbar-below")).toBe(false);
+    expect(frame.classList.contains("has-toolbar-beside")).toBe(false);
+  });
 
   test("page chrome between the hit-test samples still rules a place out: covers come from the page, not only from the samples", () => {
     // A fixed 10×10 button at 170–180 × 120–130, inside the place above the

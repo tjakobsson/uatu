@@ -11,7 +11,7 @@ import fs from "node:fs/promises";
 import { expect, test } from "./fixtures";
 import { standardBeforeEach, waitForPreviewToSettle } from "./fixtures";
 import { treeRow } from "./tree-helpers";
-import { expectViewerOpen, touchPointer, touchSequence } from "./media-viewer-helpers";
+import { tapDiagramOpen, touchPointer, touchSequence } from "./media-viewer-helpers";
 import { workspacePath } from "./config";
 import { removeTerminalGates, terminalGate, waitForTerminalReady } from "./terminal-helpers";
 import {
@@ -606,10 +606,7 @@ test.describe("touch mermaid viewer", () => {
     await page.locator("#touch-tab-files").click();
     await treeRow(page, "diagram.md").click();
     await page.locator("#touch-tab-preview").click();
-    const trigger = page.locator("#preview .mermaid-trigger");
-    await expect(trigger).toBeVisible();
-    await trigger.tap();
-    await expectViewerOpen(page);
+    await tapDiagramOpen(page);
   }
 
   test("the close control sits inside the visible viewport and closes by touch", async ({ page }) => {

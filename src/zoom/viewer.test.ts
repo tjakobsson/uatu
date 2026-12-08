@@ -703,6 +703,29 @@ describe("a viewer session across re-renders", () => {
     }
   });
 
+  test("a size the viewer only stands in with (the surface's fallback, the default) is no shape: a replacement is judged by what is known", () => {
+    runFrames();
+    const images = recordImages();
+    const carryBox = { width: 400, height: 300 };
+    // An SVG reporting no size of its own: shown at the surface's fallback.
+    const session = h.viewer.openMediaViewer({ kind: "svg-image", src: "http://localhost/a.svg", fallbackSize: { width: 400, height: 300 }, carryBox }, {});
+    sizeViewport();
+    finishLoading(images[0]!, 0, 0);
+    press("Fit to screen");
+    const fitted = state();
+    press("Zoom in");
+    expect(state()).not.toEqual(fitted);
+    // The file changes; its copy, laid out the same, stands in with another
+    // fallback and again reports no size: nothing known differs.
+    session.replace({ kind: "svg-image", src: "http://localhost/b.svg", fallbackSize: { width: 300, height: 300 }, carryBox });
+    finishLoading(images[1]!, 0, 0);
+    expect(h.document.querySelector(".media-viewer-stage img")!.getAttribute("src")).toBe("http://localhost/b.svg");
+    const after = state();
+    press("Fit to screen");
+    expect(after).not.toEqual(state());
+    session.close();
+  });
+
   test("a replacement still loading, confirmed by a newer copy, settles with that copy's size", () => {
     runFrames();
     const images = recordImages();

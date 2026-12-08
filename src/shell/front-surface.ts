@@ -81,6 +81,7 @@ function watch(doc: Document): void {
   if (Observer) {
     const observer = new Observer(recheck);
     observer.observe(doc.documentElement, { attributes: true, subtree: true, attributeFilter: PAGE_STAMPS });
+    // Its own observer: linkedom drops the root's attribute records when one observer takes childList and attributeFilter together.
     new Observer(recheck).observe(doc.documentElement, { childList: true, subtree: true });
     const terminal = doc.getElementById("terminal-panel");
     if (terminal) observer.observe(terminal, { attributes: true, attributeFilter: TERMINAL_STAMPS });

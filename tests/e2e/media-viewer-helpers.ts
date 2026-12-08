@@ -21,6 +21,14 @@ export async function expectViewerOpen(page: Page): Promise<StageTransform> {
   return fitted!;
 }
 
+// Tap the Preview's rendered diagram, shown, to open it in the viewer.
+export async function tapDiagramOpen(page: Page): Promise<void> {
+  const trigger = page.locator("#preview .mermaid-trigger");
+  await expect(trigger).toBeVisible();
+  await trigger.tap();
+  await expectViewerOpen(page);
+}
+
 // Closed, or never opened (the dialog is created on first open).
 export async function expectViewerClosed(page: Page): Promise<void> {
   await expect(page.locator("dialog.media-viewer[open]")).toHaveCount(0);

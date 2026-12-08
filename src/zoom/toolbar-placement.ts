@@ -39,17 +39,27 @@ const EDGE_PROBE = 0.5;
 // shows its own content there (inside the window and the frame's scroller,
 // not under page chrome, not outside the content such as a header beside
 // the scroller), and the page chrome (a sticky or fixed element) covering
-// it, if that is what does.
+// it, if that is what does. Chrome that is not drawn (isDrawn: a transparent
+// element is still hit-tested) covers nothing and is looked through: what
+// lies beneath it decides, from the browser's stack of hits where it has one
+// (`elementsFromPoint`, read only then: the topmost hit settles the rest);
+// with only the topmost hit, the point is clear.
 function probe(frame: HTMLElement, x: number, y: number): { clear: boolean; cover: Element | null } {
   const document = frame.ownerDocument;
   const view = document.defaultView;
   if (!view || x < 0 || y < 0 || x > view.innerWidth || y > view.innerHeight) return { clear: false, cover: null };
-  const hit = document.elementFromPoint?.(x, y);
-  if (!hit) return { clear: false, cover: null };
-  const cover = chromeAt(frame, x, y, hit);
-  if (cover) return { clear: false, cover };
+  const top = document.elementFromPoint?.(x, y);
+  if (!top) return { clear: false, cover: null };
+  const topChrome = chromeHolding(frame, top);
+  const stack = topChrome && !isDrawn(topChrome) ? document.elementsFromPoint?.(x, y) ?? [] : [top];
   const scroller = verticalScroller(frame);
-  return { clear: !(scroller && scroller !== document.scrollingElement && !scroller.contains(hit)), cover: null };
+  for (const hit of stack) {
+    const chrome = chromeHolding(frame, hit);
+    if (chrome && !isDrawn(chrome)) continue;
+    if (chrome) return { clear: false, cover: chrome };
+    return { clear: !(scroller && scroller !== document.scrollingElement && !scroller.contains(hit)), cover: null };
+  }
+  return { clear: true, cover: null };
 }
 
 // The page's chrome: its sticky and fixed elements, wherever they are, so a
@@ -96,16 +106,15 @@ function isDrawn(element: Element): boolean {
   return style.display !== "none" && style.visibility !== "hidden" && style.visibility !== "collapse" && Number.parseFloat(style.opacity || "1") !== 0;
 }
 
-// The page chrome (a sticky or fixed element) covering the point near
-// `frame`, if any: what covers it without holding the frame. Chrome found by
-// the hit test passes the same drawn check as the listed chrome (isDrawn): a
-// transparent element is still hit-tested, but covers nothing.
-function chromeAt(frame: HTMLElement, x: number, y: number, hit = frame.ownerDocument.elementFromPoint?.(x, y) ?? null): Element | null {
+// The page chrome (a sticky or fixed element) a hit near `frame` lies in, if
+// any: one that does not hold the frame. Whether it is drawn is the caller's
+// to judge (see probe).
+function chromeHolding(frame: HTMLElement, hit: Element): Element | null {
   const view = frame.ownerDocument.defaultView;
   if (!view) return null;
   for (let node: Element | null = hit; node && !node.contains(frame); node = node.parentElement) {
     const position = view.getComputedStyle(node).position;
-    if (position === "sticky" || position === "fixed") return isDrawn(node) ? node : null;
+    if (position === "sticky" || position === "fixed") return node;
   }
   return null;
 }
@@ -125,7 +134,7 @@ function visibleTop(frame: HTMLElement, rect: DOMRect, visible: Box): number {
   const x = rect.left + rect.width / 2;
   const clear = (y: number) => probe(frame, x, y + EDGE_PROBE).clear;
   if (end - start <= 2 * EDGE_PROBE || clear(start)) return start;
-  const edge = chromeAt(frame, x, start + EDGE_PROBE)?.getBoundingClientRect().bottom;
+  const edge = probe(frame, x, start + EDGE_PROBE).cover?.getBoundingClientRect().bottom;
   if (edge !== undefined && edge > start && edge < end && clear(edge)) return edge;
   // Bisected on the points themselves, so the row returned starts at or
   // below the cover's edge: `covered` is a covered point, `uncovered` a clear one.
