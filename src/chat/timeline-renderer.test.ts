@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { parseHTML } from "linkedom";
-import type { ChatProjection } from "./projection";
+import { applyChatEvent, type ChatProjection } from "./projection";
 import { RATE_LIMIT_ITEM_ID, type BackgroundTaskItem, type ConversationItem, type TokenUsage, type ToolItem } from "./types";
 
 const dom = parseHTML("<!doctype html><html><body><div id=\"items\"></div></body></html>");
@@ -71,6 +71,36 @@ function projectionWith(items: ConversationItem[], overrides: Partial<ChatProjec
     ...overrides,
   };
 }
+
+test("an empty stream row recreated between paints does not leave its old text after later replies", () => {
+  const host = dom.document.createElement("div") as unknown as HTMLElement;
+  const renderer = new TimelineRenderer();
+  const partial = { id: "message:stream:api:0", type: "assistant_message", createdAt: 1, markdown: "I'll check what I need" } as const;
+  const complete = { ...partial, id: "message:answer", createdAt: 2, markdown: "I'll check what I need to do.", completedAt: 2 };
+  const later = { ...complete, id: "message:later", createdAt: 4, completedAt: 4, markdown: "The check is done." };
+  const ids = () => [...host.querySelectorAll("[data-chat-item-id]")].map(node => node.getAttribute("data-chat-item-id"));
+  try {
+    let projection = projectionWith([partial]);
+    renderer.render(host, projection, new Set());
+    expect(ids()).toEqual([partial.id]);
+    const envelope = { conversationId: projection.conversationId, generation: projection.generation };
+    // The animation frame comes after the removal and the late empty upsert.
+    for (const event of [
+      { type: "item.remove", sequence: 2, itemId: partial.id },
+      { type: "item.upsert", sequence: 3, item: complete },
+      { type: "item.upsert", sequence: 4, item: { ...partial, markdown: "", completedAt: 3 } },
+      { type: "item.upsert", sequence: 5, item: later },
+    ] as const) projection = applyChatEvent(projection, { ...envelope, ...event }).projection;
+    expect(projection.items.map(item => item.id)).toEqual([partial.id, complete.id, later.id]);
+    renderer.render(host, projection, new Set());
+    const liveOrder = ids();
+    // Switching conversations rebuilds the timeline with no cached DOM nodes.
+    renderer.render(host, projectionWith([], { conversationId: "other" }), new Set());
+    renderer.render(host, projection, new Set());
+    expect(ids()).toEqual([complete.id, later.id]);
+    expect(liveOrder).toEqual(ids());
+  } finally { renderer.reset(); }
+});
 
 test("launcher shows independently verified Working when private Stop control is unavailable", () => {
   const host = dom.document.createElement("div") as unknown as HTMLElement;
