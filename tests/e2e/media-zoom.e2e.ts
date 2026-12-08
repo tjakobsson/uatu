@@ -506,6 +506,14 @@ test.describe("the media viewer on a narrow touch screen", () => {
     await openTouchFile(page, "media.md");
     const linked = page.locator('#preview .media-zoom-frame:has(> .media-zoom-clip > a > img[alt="linked photo"])');
     await expectLaidOut(linked);
+    // The media above it is still loading on a narrow screen, which moves it:
+    // tap it once the layout holds still, or the tap lands on what moved there.
+    await expect.poll(async () => {
+      const before = await linked.boundingBox();
+      await afterAnimationFrames(page);
+      const after = await linked.boundingBox();
+      return before !== null && after !== null && Math.abs(before.y - after.y) < 0.5;
+    }).toBe(true);
     await linked.tap();
     await expectViewerOpen(page);
     await expect(page.locator(".media-viewer-toolbar button")).toHaveCount(6);
