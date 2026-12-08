@@ -3810,6 +3810,7 @@ test("a repriced publication replaces only a zero, including one still buffered,
   const model = { providerId: "openai", modelId: "Subscription Fixture" };
   // Reprices as the provider republishes them, injected right after the next step's end.
   let reprice: ((ended: { conversationId: string; messageId: string }) => string) | undefined;
+  let repricesApplied = 0;
   const events = provider.events.bind(provider);
   provider.events = async function* (signal) {
     for await (const event of events(signal)) {
@@ -3819,6 +3820,8 @@ test("a repriced publication replaces only a zero, including one still buffered,
         reprice = undefined;
         yield { conversationId: event.conversationId, eventType: "uatu.list-prices", outcome: "handled", repriced: true,
           updates: [{ kind: "upsert", item: { id: `usage:${messageId}`, type: "assistant_message", createdAt: 1, markdown: "", usage, model } }], assistantUsage: { messageId, usage } };
+        // The pump asks for the next event only once it has applied this one.
+        repricesApplied += 1;
       }
     }
   };
@@ -3833,6 +3836,19 @@ test("a repriced publication replaces only a zero, including one still buffered,
     fake.workerReport(session.id, "Subscription Fixture", "high", 0, "openai");
     await waitUntil(() => zero !== "" && carrier(zero)?.usage?.costUsd === 0.0036, 5_000);
     expect(carrier(zero)?.usage?.costUsd).toBe(0.0036);
+    // A read in flight that will publish an already-priced step at zero (it read
+    // an expired catalog) takes the reprice that lands meanwhile; a real cost it
+    // publishes still stands.
+    const fence = adapter.projectionForTests(session.id).beginHistoryRead();
+    try {
+      const applied = repricesApplied;
+      reprice = () => zero;
+      fake.workerReport(session.id, "Other", "high", undefined, "openai");
+      await waitUntil(() => repricesApplied > applied, 5_000);
+      const read = (cost: number) => ({ id: `usage:${zero}`, type: "assistant_message" as const, createdAt: 1, markdown: "", usage: { ...usage, listPriced: undefined, costUsd: cost }, model });
+      expect((fence.merge([read(0)])[0] as import("./types").AssistantMessageItem).usage?.costUsd).toBe(0.0036);
+      expect((fence.merge([read(0.5)])[0] as import("./types").AssistantMessageItem).usage?.costUsd).toBe(0.5);
+    } finally { fence.release(); }
     // A real cost, shown, then a stale reprice for that step (carried behind a later step): the real cost stands.
     let paid = "";
     reprice = ended => (paid = ended.messageId);

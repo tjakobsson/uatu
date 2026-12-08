@@ -6112,8 +6112,9 @@ export class ChatAdapter {
           normalized.updates = normalized.updates.filter(update => {
             if (update.kind !== "upsert") return true;
             const current = shown?.get(update.item.id);
-            if (current) return current.type === "assistant_message" && current.usage?.costUsd === 0;
-            // Not shown yet, but a history read in flight may publish it: that read takes the price.
+            if (current?.type === "assistant_message" && current.usage?.costUsd === 0) return true;
+            // Not shown at zero, but a history read in flight may publish it at zero (unshown,
+            // or read from an expired catalog): that read takes the price, and only over a zero.
             shown?.stashRepriced(update.item);
             return false;
           });
