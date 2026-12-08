@@ -3757,7 +3757,7 @@ test("a list-price republish during a native history read does not make it read 
     const before = attempts;
     release();
     await prices.settled();
-    await waitUntil(() => carrier()?.usage?.listPriced === true);
+    await waitUntil(() => (carrier()?.usage?.costUsd ?? 0) > 0);
     fake.releaseMessageRead();
     await reading;
     // The held read completes once; a price publication is not a native change to read again for.
@@ -3793,7 +3793,7 @@ test("a list-price republish reprices only usage already shown, never usage the 
       release();
       await prices.settled();
       const carrier = () => held(shown.id)?.items().find(item => item.type === "assistant_message" && item.id.startsWith("usage:")) as import("./types").AssistantMessageItem | undefined;
-      await waitUntil(() => carrier()?.usage?.listPriced === true);
+      await waitUntil(() => (carrier()?.usage?.costUsd ?? 0) > 0);
       // The shown carrier is repriced; the unseen one is not published into a receipt.
       expect(held(unseen.id)?.items().some(item => item.id.startsWith("usage:")) ?? false).toBe(false);
     } finally { await adapter.stopEventPump(); await pump; }
@@ -3831,7 +3831,7 @@ test("a repriced publication replaces only a zero, including one still buffered,
     let zero = "";
     reprice = ended => (zero = ended.messageId);
     fake.workerReport(session.id, "Subscription Fixture", "high", 0, "openai");
-    await waitUntil(() => zero !== "" && carrier(zero)?.usage?.listPriced === true, 5_000);
+    await waitUntil(() => zero !== "" && carrier(zero)?.usage?.costUsd === 0.0036, 5_000);
     expect(carrier(zero)?.usage?.costUsd).toBe(0.0036);
     // A real cost, shown, then a stale reprice for that step (carried behind a later step): the real cost stands.
     let paid = "";

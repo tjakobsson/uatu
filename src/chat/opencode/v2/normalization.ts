@@ -29,7 +29,7 @@ import {
   text,
   timestamp,
   tokensToUsage,
-  usageUpsert, compactionNoticeId, TEXT_ENDED } from "../normalization";
+  usageUpsert, usageCarrier, compactionNoticeId, TEXT_ENDED } from "../normalization";
 import type { ConversationItem, MessageAttachment, MessageDelivery, StructuredQuestion, TokenUsage } from "../../types";
 import { LOGIN_FAILED_NOTICE_CODE } from "../../types";
 import type { InboxDelta, PendingInboxEntry } from "../../provider";
@@ -774,7 +774,7 @@ export function normalizeStoredMessage(value: unknown, mintUsageCarrier = true, 
       const usage = stepUsage(message.tokens, message.cost, model, prices);
       if (usage && mintUsageCarrier) {
         const agent = optionalString(message.agent);
-        items.push({ id: `usage:${id}`, type: "assistant_message", createdAt, markdown: "", usage, ...(model ? { model } : {}), ...(agent ? { agent } : {}) });
+        items.push(usageCarrier(`usage:${id}`, createdAt, usage, model, agent));
       }
       // A Stop is stored as an `aborted` error on the record; live, that
       // step is an interruption and not a failure, and a reload must not

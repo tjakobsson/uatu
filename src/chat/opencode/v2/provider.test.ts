@@ -13260,7 +13260,9 @@ test("usage read before the list-price catalog arrives is priced and republished
       const id = event.assistantUsage!.messageId;
       expect(event.conversationId).toBe("ses_spend");
       expect(event.assistantUsage!.usage.costUsd).toBeCloseTo(listed, 12);
-      expect(carrier(event, id)).toMatchObject({ type: "assistant_message", markdown: "", model: { providerId: "openai", modelId: "listed" }, usage: { costUsd: event.assistantUsage!.usage.costUsd, listPriced: true } });
+      expect(carrier(event, id)).toMatchObject({ type: "assistant_message", markdown: "", model: { providerId: "openai", modelId: "listed" }, usage: { costUsd: event.assistantUsage!.usage.costUsd } });
+      // The marker stays with the launcher's accounting; the published carrier never carries it.
+      expect(carrier(event, id)!.usage).not.toHaveProperty("listPriced");
     }
     // Neither a reported price nor an unlisted model is republished, and nothing is republished twice.
     expect(events.some(event => event.assistantUsage?.messageId === "msg_paid" || event.assistantUsage?.messageId === "msg_unlisted")).toBe(false);

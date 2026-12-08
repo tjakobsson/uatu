@@ -2,6 +2,18 @@
 
 Entries are ordered newest first. Every entry has Hub and workspace revisions, a compatibility classification, and migration guidance. Use `None` when no migration is required. An entry is headed `Unreleased` until the release that ships it; the release-prep step replaces that with the version tag (`v0.7.0`), so a consumer can tell which revision pair a given uatu version speaks. An additive change that lands after a pair has shipped gets its own entry under the same pair, stamped with its own release, rather than being appended to the shipped entry.
 
+## Hub 15 / Workspace 39 - Unreleased (OpenCode subscription costs)
+
+Compatibility: additive
+
+### Changes
+
+- `TokenUsage.costUsd` on an OpenCode 2.x message for an `openai` model a subscription covers, which OpenCode reports as zero, is now the workspace's figure for that message at OpenCode's catalog list prices. It is reported like any other cost, as Claude Code's own estimate on a Pro/Max plan is. A message OpenCode prices itself keeps OpenCode's figure. The schema is unchanged.
+
+### Migration
+
+None.
+
 ## Hub 15 / Workspace 39 - Unreleased (refused immediate steers)
 
 Compatibility: additive

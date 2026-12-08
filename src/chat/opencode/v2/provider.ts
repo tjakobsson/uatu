@@ -26,7 +26,7 @@ import type {
   WorkerResultFallback,
   WorkerAssociationWatch,
 } from "../../provider";
-import { pendingPermissionFields, number as numberField } from "../normalization";
+import { pendingPermissionFields, number as numberField, usageCarrier } from "../normalization";
 import { BackgroundControls, BackgroundWorkers, launcherChanged, nativeLauncherTaskId, nativeNotificationTaskId, retainLauncherEvidence, sameLauncherIdentity, shellBirthIdentity, shellCommandFingerprint, workerExecutionIds, type ControlRead, type LauncherEvidence, type WorkerOccurrenceEvidence, type WorkerHistoryOutcome } from "./background";
 import { createOpenCodeV2Memory, createOpenCodeV2Normalizer, formPresentation, modelSelection, normalizeStoredMessage, pendingInboxEntry, prepareStoredMessage, storedAccounting, storedExecutionLiveness, storedPromptId, supportedFormFields, type V2Evidence } from "./normalization";
 import type { ChatAccountChange, ChatAgent, ChatCommand, ChatLoginState, ChatMode, ChatModel, ConversationConfiguration, MessageDelivery, ModelSelection, RestoredDraft, ReversibleHistoryResult, ReversibleHistoryState } from "../../types";
@@ -2461,7 +2461,7 @@ export class OpenCodeV2Provider implements ChatProvider {
       if (!usage.listPriced) continue;
       const messageId = carrier.id.slice("usage:".length);
       yield { conversationId, eventType: "uatu.list-prices", outcome: "handled", repriced: true,
-        updates: [{ kind: "upsert", item: { ...carrier, usage } }],
+        updates: [{ kind: "upsert", item: usageCarrier(carrier.id, carrier.createdAt, usage, carrier.model, carrier.agent) }],
         assistantUsage: { messageId, usage, ...(promptId === undefined ? {} : { promptId }) } };
     }
   }
