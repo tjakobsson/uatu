@@ -21,7 +21,7 @@
 // Escape closes it, returning focus to the control that opened it.
 
 import { escapeHtml, escapeHtmlAttribute } from "../shared/html";
-import { middleTruncate, nextListSelection, switcherSpokenName } from "./switcher-model";
+import { START_WORDS, middleTruncate, nextListSelection, switcherSpokenName } from "./switcher-model";
 
 // What the Hub's part (hub-nav.ts) contributes.
 export type SwitcherHubFacts = {
@@ -355,8 +355,6 @@ function renderPanel(): void {
   renderFooter(panel, hub);
   paintActive();
 }
-
-const START_WORDS = { starting: "Starting…", unlock: "Unlock in Hub…", failed: "Start failed" } as const;
 
 // The status card is updated in place: Start stays the same node through
 // Starting…, Start failed and Unlock in Hub…, so keyboard focus on it

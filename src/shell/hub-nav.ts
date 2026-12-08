@@ -39,7 +39,7 @@ import { awaitConfirmedLive, holdManualReload, liveChannel } from "./live";
 import { setCurrentSessionRunning } from "./session-running";
 import { openWorktreeFork, workspaceIsCheckout } from "./worktree-dialog";
 import { closeSwitcher, refreshSwitcher, registerSwitcherHub, type SwitcherHub, type SwitcherHubFacts } from "./switcher";
-import { distinguishingTails, matchesSearch } from "./switcher-model";
+import { START_WORDS, distinguishingTails, matchesSearch } from "./switcher-model";
 import { watchWorktreeInventory, WORKTREES_CHANGED_EVENT } from "./worktree-live";
 
 export type HubWorkspaceSummary = {
@@ -668,7 +668,6 @@ export function initHubNav(): void {
   // re-rendered whenever the list or the stream changes, so a row's own
   // node cannot carry it. Cleared once the workspace runs.
   const rowStart = new Map<string, "starting" | "unlock" | "failed">();
-  const rowStartWords = { starting: "Starting…", unlock: "Unlock in Hub…", failed: "Start failed" } as const;
   const menuEntrySignatures = new WeakMap<Element, string>();
 
   // A start of `workspace` from the switcher: a row or the status card. Only
@@ -705,7 +704,7 @@ export function initHubNav(): void {
       const pending = rowStart.get(workspace.id);
       if (workspace.running && !workspace.availability) rowStart.delete(workspace.id);
       const state = !workspace.running && !workspace.availability && pending
-        ? { text: rowStartWords[pending], tone: "stopped" as const }
+        ? { text: START_WORDS[pending], tone: "stopped" as const }
         : row.state;
       if (!matchesSearch([row.name, workspace.branch, workspace.displayName, workspace.id, ...row.facts, state?.text, repository], query)) return null;
 

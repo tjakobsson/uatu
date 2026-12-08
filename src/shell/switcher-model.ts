@@ -32,6 +32,10 @@ export function switcherSpokenName(input: {
   return parts.join(" ");
 }
 
+// What a start from the switcher (a row, or the status card's Start) says
+// while it is under way or after it failed.
+export const START_WORDS = { starting: "Starting…", unlock: "Unlock in Hub…", failed: "Start failed" } as const;
+
 // --- Repository headings -------------------------------------------------------
 
 // Repositories that share a name are told apart by their paths. A phone's
@@ -53,7 +57,7 @@ export function distinguishingTails(paths: readonly string[]): string[] {
 
 // --- Search -------------------------------------------------------------------
 
-export function searchNeedle(query: string): string {
+function searchNeedle(query: string): string {
   return query.trim().toLowerCase().replace(/^#/, "");
 }
 

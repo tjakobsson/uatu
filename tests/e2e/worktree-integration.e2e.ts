@@ -5,6 +5,7 @@ import path from "node:path";
 import type { Page } from "@playwright/test";
 import { test, expect, openEventSources, openHubMenu } from "./hub-fixtures";
 import { captureScreenshot, saveEvidence } from "./evidence";
+import { clickFollowChip } from "./fixtures";
 
 const exec = promisify(execFile);
 test.use({ hubWorktrees: true, hubWorkspaces: ["atlas-desktop", "atlas-touch"] });
@@ -39,14 +40,6 @@ async function surface(page: Page, name: "Files" | "Preview" | "Terminal" | "Cha
   } else if (name === "Terminal" && !await page.locator("#terminal-panel").isVisible()) {
     await page.locator("#terminal-toggle").click();
   }
-}
-// Touch mode keeps Follow in the sidebar header's menu.
-async function clickFollow(page: Page) {
-  const menu = page.locator("#sidebar-menu-toggle");
-  const inMenu = !(await page.locator("#follow-toggle").isVisible()) && await menu.isVisible();
-  if (inMenu) await menu.click();
-  await page.getByRole("button", { name: "Follow", exact: true }).click();
-  if (inMenu) await menu.click();
 }
 async function picker(page: Page) {
   // Already open: the switcher covers the tab bar on touch.
@@ -95,7 +88,7 @@ for (const touch of [false, true]) test.describe(touch ? "real worktrees touch" 
     page.on("pageerror", error => errors.push(error.message));
     await page.goto(`${hub.origin}/s/${parentId}/`);
     await surface(page, "Files");
-    await clickFollow(page);
+    await clickFollowChip(page);
     await page.locator('[data-item-path="NOTES.md"]').click();
     const sourceConversation = await seed(page, parentId, "source conversation only");
     const sourceTerminal = await terminal(page, hub.workspaces[0]!.path, "source-cwd");
@@ -120,7 +113,7 @@ for (const touch of [false, true]) test.describe(touch ? "real worktrees touch" 
     await page.getByRole("button", { name: "Open", exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/s/${child.workspaceId}/`));
     await surface(page, "Files");
-    await clickFollow(page);
+    await clickFollowChip(page);
     await page.locator('[data-item-path="CHILD.md"]').click();
     await surface(page, "Preview");
     await expect(page.locator("#preview")).toContainText("child-checkout-marker");
