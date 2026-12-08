@@ -79,6 +79,11 @@ In touch mode, staged attachments SHALL appear immediately above the composer in
 - **WHEN** a touch user at 844×390 with three staged images opens the software keyboard
 - **THEN** the count sits on the row the input shares with the actions, just before Attach, with no row of its own, and every control keeps its 44px target
 
+#### Scenario: A narrow landscape phone stacks the notice, not the controls
+- **WHEN** a touch user at 667×375 or 844×390 with a staged image and a visible send error opens the software keyboard
+- **THEN** the count, Attach, the model pill, Send and Stop stay inside the composer and the band, side by side without overlapping, each a 44px target
+- **AND** where input, notice, count and actions cannot share one row (narrower than about 720px), the notice moves to the row below
+
 #### Scenario: Tapping the count dismisses the keyboard
 - **WHEN** a touch user taps the attachment count with the keyboard open
 - **THEN** the input loses focus, so the software keyboard can dismiss
@@ -113,6 +118,7 @@ In touch mode, plan usage SHALL be one line at the right end of the workspace li
 #### Scenario: Short landscape puts it on the action row
 - **WHEN** a touch user views Chat at 844×390, where the short band hides the workspace line
 - **THEN** the indicator is a 44px-tall chip on the composer action row, every row control keeping its 44px target with 8px gaps
+- **AND** on a narrow row (320×568 with a keyboard band) the model pill gives way first, then the chip truncates, never below 44px, keeping Stop inside the row; its accessible name and the readout keep the full words
 - **AND** it returns to the workspace line when the band is tall again
 
 #### Scenario: Colour, content and name

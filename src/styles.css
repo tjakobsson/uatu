@@ -11113,7 +11113,12 @@ html[data-ui-mode="touch"] .chat-plan-usage[data-band="warning"] > .chat-plan-us
 html[data-ui-mode="touch"] .chat-plan-usage[data-band="danger"] > .chat-plan-usage-summary { color: var(--danger, #cf4f57); }
 /* In a short band, where the workspace line is hidden, it is a one-line chip
    on the action row like the model pill. */
-html[data-ui-mode="touch"] .chat-composer-actions > .chat-composer-chips { flex: 0 0 auto; min-width: 0; }
+/* The model pill gives way first (it only grows into free room), then this
+   chip truncates, never below a 44px target; the name keeps the full words. */
+html[data-ui-mode="touch"] .chat-composer-actions > .chat-composer-chips { flex: 0 1 auto; min-width: 44px; overflow: hidden; }
+html[data-ui-mode="touch"] .chat-composer-actions .chat-plan-usage { min-width: 0; max-width: 100%; }
+html[data-ui-mode="touch"] .chat-composer-actions .chat-plan-usage > .chat-plan-usage-summary { max-width: 100%; }
+html[data-ui-mode="touch"] .chat-composer-actions .chat-plan-usage-summary::before { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 html[data-ui-mode="touch"] .chat-composer-actions .chat-plan-usage > .chat-plan-usage-summary {
   box-sizing: border-box;
   min-width: 44px;
@@ -11188,9 +11193,18 @@ html[data-ui-mode="touch"][data-chat-wide-short][data-chat-compact] .chat-compos
   grid-template-columns: minmax(140px, 1fr) auto minmax(360px, 1fr);
   grid-template-areas: "attachments attachments attachments" "input count actions" "notices notices notices";
 }
+/* Input, notice, count and actions side by side need about 720px; narrower
+   landscape phones (667x375) keep the count beside the input and stack the
+   notice below instead. */
 html[data-ui-mode="touch"][data-chat-wide-short][data-chat-compact] .chat-composer:has(.chat-attachment-count:not([hidden])):has(.chat-composer-notices > :is(#chat-action-feedback, #chat-composer-error, .chat-worker-dismissal-notice[data-feedback]):not([hidden])) {
-  grid-template-columns: minmax(140px, 1fr) minmax(140px, 25%) auto minmax(300px, auto);
-  grid-template-areas: "attachments attachments attachments attachments" "input notices count actions";
+  grid-template-columns: minmax(140px, 1fr) auto minmax(360px, 1fr);
+  grid-template-areas: "attachments attachments attachments" "input count actions" "notices notices notices";
+}
+@media (min-width: 720px) {
+  html[data-ui-mode="touch"][data-chat-wide-short][data-chat-compact] .chat-composer:has(.chat-attachment-count:not([hidden])):has(.chat-composer-notices > :is(#chat-action-feedback, #chat-composer-error, .chat-worker-dismissal-notice[data-feedback]):not([hidden])) {
+    grid-template-columns: minmax(140px, 1fr) minmax(140px, 25%) auto minmax(300px, auto);
+    grid-template-areas: "attachments attachments attachments attachments" "input notices count actions";
+  }
 }
 html[data-ui-mode="touch"][data-chat-wide-short][data-chat-compact] .chat-attachment-count { grid-area: count; align-self: center; margin-bottom: 0; }
 /* A worker disclosure retains its bottom dock across keyboard and orientation

@@ -1373,6 +1373,74 @@ for (const engine of ["chromium", "webkit"] as const) test.describe(`touch compo
     await captureScreenshot(page, testInfo, `composer-${engine}-count-row-230`);
   });
 
+  /** Every composer control inside the composer, the band and the viewport,
+   *  each a 44px target that receives its own tap. */
+  async function expectComposerControlsInside(page: Page, band: number, width: number, ids: string[]) {
+    const geometry = await page.evaluate(ids => {
+      const composer = document.querySelector("#chat-composer")!.getBoundingClientRect();
+      return { composer: composer.toJSON(), controls: ids.map(id => {
+        const node = document.getElementById(id)!;
+        const box = node.getBoundingClientRect();
+        const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+        return { id, box: box.toJSON(), owned: Boolean(hit && node.contains(hit)) };
+      }) };
+    }, ids);
+    const at = JSON.stringify(geometry);
+    // Side by side, no control overlaps the next on its row.
+    const row = geometry.controls.map(control => control.box).sort((a, b) => a.left - b.left);
+    for (let index = 1; index < row.length; index++) {
+      if (row[index]!.top < row[index - 1]!.bottom - 1 && row[index]!.bottom > row[index - 1]!.top + 1) expect(row[index]!.left, at).toBeGreaterThanOrEqual(row[index - 1]!.right - 0.5);
+    }
+    for (const { box, owned, id } of geometry.controls) {
+      expect(box.left, `${id} ${at}`).toBeGreaterThanOrEqual(geometry.composer.left - 0.5);
+      expect(box.right, `${id} ${at}`).toBeLessThanOrEqual(Math.min(geometry.composer.right, width) + 0.5);
+      expect(box.bottom, `${id} ${at}`).toBeLessThanOrEqual(band + 0.5);
+      expect(box.height, `${id} ${at}`).toBeGreaterThanOrEqual(44);
+      expect(box.width, `${id} ${at}`).toBeGreaterThanOrEqual(44);
+      expect(owned, `${id} ${at}`).toBe(true);
+    }
+  }
+
+  for (const size of [{ width: 667, height: 375 }, { width: 844, height: 390 }]) test(`short landscape with the keyboard open, an image and an error keeps every control inside at ${size.width}x${size.height}`, async ({ page, request }, testInfo) => {
+    await bootComposer(page, request);
+    await page.setViewportSize(size);
+    await visualHeight(page, size.height);
+    await stageImages(page, 1);
+    const input = page.locator("#chat-input");
+    await input.fill("A draft that will be refused");
+    await page.route("**/prompts", route => route.fulfill({ status: 400, json: { error: "Refused by the agent" } }));
+    const refused = page.waitForResponse(response => response.url().endsWith("/prompts") && response.status() === 400);
+    await page.locator("#chat-send").tap();
+    await refused;
+    await input.focus();
+    await visualHeight(page, 230);
+    await expect(page.locator("html")).toHaveAttribute("data-chat-wide-short", "");
+    await expect(page.locator("#chat-composer-error")).toBeVisible();
+    await expect(page.getByRole("button", { name: "1 image", exact: true })).toBeVisible();
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    await captureScreenshot(page, testInfo, `composer-${engine}-landscape-error-count-${size.width}`);
+    await expectComposerControlsInside(page, 230, size.width, ["chat-attachment-count", "chat-attach", "chat-configuration-trigger", "chat-send", "chat-stop"]);
+  });
+
+  test("a cross-day standing on the action row at 320px keeps Stop inside", async ({ page, request }, testInfo) => {
+    await page.setViewportSize({ width: 320, height: 568 });
+    const id = await bootComposer(page, request);
+    await visualHeight(page, 568);
+    const resetsAt = Date.now() + 2 * 86_400_000;
+    const item = { id: "notice:rate-limit", type: "notice", createdAt: 3, level: "warning", message: "Approaching your 7-day rate limit (77% used).", code: "rate-limit-warning", resetsAt };
+    expect((await request.post("/__e2e/chat", { data: { action: "item", conversationId: id, item } })).ok()).toBe(true);
+    await expect(page.locator("#chat-plan-usage-summary")).toBeVisible();
+    await page.locator("#chat-input").focus();
+    await visualHeight(page, 300);
+    await expect(page.locator("html")).toHaveAttribute("data-chat-short", "");
+    await expect.poll(async () => (await usagePill(page)).inComposer).toBe(true);
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    await captureScreenshot(page, testInfo, `composer-${engine}-standing-row-320`);
+    await expectComposerControlsInside(page, 300, 320, ["chat-attach", "chat-configuration-trigger", "chat-plan-usage-summary", "chat-send", "chat-stop"]);
+    // The full words stay in the name.
+    await expect(page.locator("#chat-plan-usage-summary")).toHaveAttribute("aria-label", /^Limit: Near rate limit · resets \S+ \d{1,2}:\d{2}$/);
+  });
+
   test("the compact composer keeps a small block padding", async ({ page, request }) => {
     await bootComposer(page, request);
     await page.locator("#chat-input").focus();
