@@ -46,7 +46,7 @@ cognitive debt.
 - [All / Recent / Changed Files views](./docs/FILES.md), with disk-write ordering, filename/path filtering, and a saved per-workspace view
 - [Audio/video previews and quick auditioning](./docs/FILES.md#audio-and-video), with one persistent player, captured Previous/Next order, current-clip Loop, and explicit Reload for new renders
 - Git-aware workspaces: adding a folder outside a repository offers `git init`
-- [Git worktree workspaces](./docs/WORKTREES.md): create and switch branch checkouts from the workspace picker, with independent terminals and conversations, parent credential policy and guarded cleanup
+- [Git worktree workspaces](./docs/WORKTREES.md): create and switch branch checkouts from the workspace switcher, with independent terminals and conversations, parent credential policy and guarded cleanup
 - Embedded terminal panel (real PTY via Bun) toggled with `Ctrl+`` — dark theme, Nerd Font detection, dock to bottom or right, split for two concurrent PTYs
 - Workspace-scoped [Chat](./docs/CHAT.md) with your own OpenCode and Claude Code — resumable history, streamed Markdown and inline images/SVG, tool activity, permissions, questions, plan approvals, task progress, cancellation, and safe file navigation
 - Subagent rows show the latest execution-reported reasoning effort and cumulative child-session USD cost when available; a labeled dash means not reported, never an estimated price or inherited parent selection.
@@ -212,7 +212,8 @@ restart the hub:
 ```
 
 On iPhone and iPad, use HTTPS, add Uatu to the Home Screen, and enable
-notifications from the installed app. Supported desktop browsers can enroll
+notifications from the installed app, under **Notifications** in the hub's
+Settings (a workspace reaches Settings from its workspace switcher). Supported desktop browsers can enroll
 without installation. Plain HTTP to a remote LAN address does not support push.
 The hub needs outbound access to the browser's push service; no Apple developer
 account or Uatu-hosted relay is needed.

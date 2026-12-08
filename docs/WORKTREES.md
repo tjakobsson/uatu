@@ -5,17 +5,20 @@ another branch open while preserving your current files, terminal sessions and
 conversations. The checkouts share Git objects, refs and repository configuration.
 They are not security isolation.
 
-## Create from the workspace picker
+## Create from the workspace switcher
 
-1. Open the workspace picker above the file tree, or in the touch Files tab.
-2. Select the fork icon beside the main workspace that owns the repository.
+1. Open the workspace switcher: the chip above the file tree, or the last
+   button in the touch tab bar.
+2. Select **+ New** in the **Checkouts** heading. It belongs to the current
+   workspace's repository.
 3. Choose **New branch / worktree**, **Existing branch**, or **Register
    worktree…**.
 4. Create the checkout. It starts stopped, and your current workspace stays open.
 5. Select **Open** in the creation confirmation — it appears at the top of the
    window — to start and visit it.
 
-The Hub dashboard has the same parent fork actions. Its Active groups section
+The Hub dashboard has the same fork actions beside every main workspace,
+including other repositories'. Its Active groups section
 keeps repositories with a running checkout together. Stopped children are under
 an expandable row; completely stopped repositories are under Inactive groups.
 Stopping the main checkout stops only that checkout. A child can run while main
@@ -29,12 +32,12 @@ Git knows about that Uatu has not registered: one an agent or a plain
 did not complete. Each row shows its branch, whether it is an external
 worktree or of uncertain ownership, and its path, with **Register workspace**
 or **Retry registration**. When Git lists nothing unregistered it says so.
-It is the same view from the picker and the dashboard.
+It is the same view from the switcher and the dashboard.
 
 Checkouts Uatu has already registered are managed where you already see
-them — the workspace picker's rows and the Hub dashboard's rows — including
-Open, Start, Delete worktree, Remove from Uatu and the inline retry a missing
-or replaced path offers.
+them: the switcher's Checkouts rows go to (or start) a checkout, and the Hub
+dashboard's rows offer Open, Start, Delete worktree, Remove from Uatu and the
+inline retry a missing or replaced path offers.
 
 ### Branch choices
 
@@ -83,12 +86,14 @@ when its identity cannot be established — ownership is stated rather than an
 origin guessed. The main checkout row separately shows its current branch,
 Detached HEAD, or Branch unknown.
 
-The workspace picker's selector reads `<repository> <branch>` for every
-checkout — a worktree shows **atlas** probe/first-attempt exactly as its main
-checkout shows **atlas** main.
-The menu groups under a header per repository: the repository's name with its
-fork control at the right edge, then its main checkout, then its worktrees, all
-on the same left edge, with a divider between repositories.
+The switcher's status card reads `Working in <repository> · <branch>` for
+every checkout — a worktree shows **atlas** · probe/first-attempt exactly as
+its main checkout shows **atlas** · main — and its chip and touch button name
+the branch. Its **Checkouts** list holds every other checkout in two lines:
+the name (the repository for a main checkout, the branch for a worktree), then
+the branch when the name is not the branch, and one state such as `Awaiting
+you`, `Working` or `Stopped`. With more than one repository, the rows sit under
+a small heading per repository, the current one first.
 
 ## Parent policy and checkout context
 
@@ -99,7 +104,7 @@ replace its process environment; the Hub reports this through its normal restart
 indicator. Explicitly registering an external child uses the same parent policy.
 
 Each checkout has its own workspace URL, watched files, preview, search, Git
-view, terminal cwd and conversations. The picker and browser Back/Forward restore
+view, terminal cwd and conversations. The switcher and browser Back/Forward restore
 that workspace's own selections. Creating or discovering a worktree never moves
 an existing conversation. Personal and device preferences are not copied from
 the parent.
@@ -125,7 +130,7 @@ an already-checked-out branch offers that checkout's Open or registration action
 and selecting a remote ref there shows which local branch it will create before
 you commit to it.
 
-A removed or replaced registered path stays visible as unavailable in the picker
+A removed or replaced registered path stays visible as unavailable in the switcher
 and the dashboard, with an inline retry that re-reads Git. Uatu refuses to start
 it rather than recreate the directory, silently forget it, or move your
 conversation to another checkout. Resolve the path, or use **Remove from Uatu**

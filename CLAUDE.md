@@ -99,11 +99,18 @@ src/
 │                   history, url, connection, pwa, follow,
 │                   follow-rules, state, storage, freshness (client/server
 │                   build-identity handshake), ui-mode (per-device
-│                   touch/desktop mode on <html>), desktop-viewport (desktop
+│                   touch/desktop mode on <html>; narrow-layout-offer offers touch
+│                   layout to a desktop window narrowed over a preview), desktop-viewport (desktop
 │                   visible rectangle and device safe areas), tab-bar (touch mode's
-│                   bottom Files/Preview/Terminal tabs), worktree-dialog
+│                   bottom Files/Preview/Chat/Terminal tabs), switcher (the
+│                   workspace switcher: the tab bar's fifth button, the
+│                   desktop chip, one dialog saying where you work;
+│                   switcher-model holds its pure rules) + hub-nav (the
+│                   Hub's part: workspace list, live activity, the
+│                   Checkouts rows) + hub-return (remembers this page's
+│                   location for the Hub pages' Back), worktree-dialog
 │                   (the one client worktree dialog, embedded in both
-│                   hub-nav's picker and the Hub dashboard) + worktree-live
+│                   the switcher's + New and the Hub dashboard) + worktree-live
 │                   (its `worktrees` live-invalidation subscription),
 │                   attention-notice (the in-page "needs your answer"
 │                   notice for other workspaces) — the app-wide chrome and
@@ -121,8 +128,10 @@ src/
 │                   ignored-visibility (Files options), panes
 │                   shell/render, change-overview, git-log, files-filter,
 │                   search-pane (⇧⌘F project search: pane + result model +
-│                   open-and-jump); in touch mode the whole pane stack
-│                   renders fullscreen as the Files tab
+│                   open-and-jump), pane-stack (the pure height allocation
+│                   with per-pane minimums); in touch mode the whole pane
+│                   stack renders fullscreen as the Files tab, an accordion
+│                   with one pane expanded
 ├── terminal/       the embedded xterm panel — client + server +
 │                   auth + pty + pane-state + panel UI
 ├── cli/            CLI domain — parse (flags, usage text, and the refusal
@@ -176,7 +185,8 @@ src/
 │                   logins through the Hub's own short-lived agent runtimes,
 │                   login attempts, loopback-redirect delivery, and the
 │                   notice that tells running workspaces; the pane is
-│                   `agent-accounts-pane.ts`), pages, server, main
+│                   `agent-accounts-pane.ts`), hub-return (the dashboard's
+│                   and Settings' pinned "← Back to <label>"), pages, server, main
 ├── session-contract/  the private agreement between the Hub and a workspace
 │                   session, server-only and imported by both sides (never by
 │                   the browser bundle, never one side from the other): spawn
@@ -198,7 +208,8 @@ src/
                     + worktree-branches (the worktree wire DTOs/errors and
                     branch/destination rules shared by client and Hub),
                     document-updates (versioned snapshots/patches and the
-                    keyed reducer used by Hub and browser)
+                    keyed reducer used by Hub and browser), hub-return (the
+                    Back location's storage key and record)
 ```
 
 Outside `src/`: `desktop/macos/` is **UatuCode Desktop**, the SwiftUI macOS
@@ -250,6 +261,10 @@ is path-filtered (`.github/workflows/desktop-ci.yml`); it builds with plain
 - E2E tests live in `tests/e2e/` under feature-named files
   (`mermaid.e2e.ts`, `sidebar.e2e.ts`, `document-tree.e2e.ts`, etc.) —
   there is no monolithic `uatu.e2e.ts`.
+- **Prefer e2e tests for user-facing behaviour.** Verify a UI change with a
+  Playwright test that drives it with real clicks and keys at desktop and
+  touch sizes. Keep unit tests for pure rules (parsers, classification,
+  contracts, Git readers).
 - **The follow-mode capability** owns the Follow toggle, its four rules
   (Rule A user click, Rule B chip click, Rule C/D file event), and the
   `TreeView.withProgrammaticUpdate(fn)` guard that distinguishes real

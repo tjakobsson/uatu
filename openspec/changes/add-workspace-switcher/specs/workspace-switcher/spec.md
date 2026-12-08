@@ -1,0 +1,106 @@
+## ADDED Requirements
+
+### Requirement: The switcher names where you work
+The switcher SHALL name the checkout the page works in: its branch for a Git checkout (`Detached HEAD` or `Branch unknown` when that is the fact, never a guess) or its display name for a workspace outside any repository. It SHALL be offered whenever the page is served by a Hub, and be absent otherwise.
+
+#### Scenario: Touch mode's switcher button
+- **WHEN** a Hub-served workspace on `feat/switcher` in repository `uatu` is shown on a 390×844 touch phone
+- **THEN** the bottom bar's last control, about one and a half tab cells wide with a divider before it, shows a branch glyph over `feat/switcher`, its name cut in the middle when long
+- **AND** it is a button outside the tablist: it never reads as selected, the arrow keys that rove the four tabs skip it, and it is one Tab stop after the tabs
+- **AND** its accessible name reads like `Switch. Working in uatu, feat/switcher. 1 workspace awaiting your reply.`
+- **AND** it carries the attention badge under the existing badge rules, its face dims while the session is stopped, and it is present on every tab
+
+#### Scenario: A phone in landscape
+- **WHEN** the same page is shown on an 844×390 touch phone
+- **THEN** the button puts the glyph, the checkout's name and the attention count on one line in the slim bar, and a tap at its centre reaches it
+
+#### Scenario: Desktop's chip
+- **WHEN** the same workspace is shown in desktop mode
+- **THEN** the sidebar header's chip shows the branch glyph with the session's liveness dot and `feat/switcher`, with the same accessible name as the touch button
+- **AND** activating it opens the switcher
+
+#### Scenario: Outside a Hub
+- **WHEN** a session is not served by a Hub
+- **THEN** there is no switcher button and the bar has its four tabs, and the sidebar header has no chip
+
+### Requirement: The switcher is one dialog with a status card, search, Checkouts and a footer
+Activating the switcher SHALL open one labelled modal dialog titled `Switch`: a full-height sheet on touch and a panel under the chip on desktop, with the same sections, words and order. From top to bottom it SHALL hold a status card, one search field, **Checkouts** and a footer with `Hub dashboard` and `Settings`. It MUST NOT offer Sign out.
+
+#### Scenario: The status card
+- **WHEN** the switcher opens on `uatu · feat/switcher`
+- **THEN** the card reads `Working in uatu · feat/switcher`
+- **AND** while the current session is stopped the card reads `Working in … · Stopped` with Start, which starts the session in place without navigating
+
+#### Scenario: One search
+- **WHEN** the user types `feat` in the search field
+- **THEN** the status card folds away and Checkouts shows only rows whose name, branch, state or repository match, under their repository headings
+- **AND** when nothing matches the section folds away, and clearing the field brings the status card and every row back
+- **AND** on touch the field is not focused on open, so the keyboard does not cover the list; on desktop focus starts in it
+
+#### Scenario: Keyboard and screen readers
+- **WHEN** focus is in the search field
+- **THEN** it is a combobox over the Checkouts listbox: ArrowDown and ArrowUp move the active row and wrap at both ends, Enter activates it, and Escape closes the dialog with focus returned to the control that opened it
+- **AND** Tab and Shift+Tab stay inside the dialog while it is open
+- **AND** each repository group is a labelled group, each row is named by both its lines and its state in words plus what Enter does, and no state relies on colour alone
+- **AND** every control in the dialog has a tap box at least 44px tall on touch
+
+#### Scenario: Landscape phone
+- **WHEN** the switcher opens on an 844×390 touch phone
+- **THEN** it fills the screen in two columns: the status card, search and footer on the left and the list on the right, rows keeping their two lines; the list scrolls and the sheet itself does not
+
+#### Scenario: Sign out stays on the Hub's pages
+- **WHEN** the user wants to sign out from a workspace
+- **THEN** the switcher's footer offers Hub dashboard and Settings, and Sign out is on those pages
+
+### Requirement: Checkout rows show what helps you choose
+**Checkouts** SHALL list every Hub workspace except the current one, which the status card names, ordered by who needs you. Each row SHALL have at most two lines, and tapping it SHALL be its only action. The heading SHALL carry **+ New** when the current repository can host worktrees. When the checkouts belong to more than one repository, they SHALL be grouped under compact repository headings; with one repository there SHALL be no heading.
+
+#### Scenario: Two lines and an order
+- **WHEN** the switcher lists other checkouts
+- **THEN** line 1 is the checkout's name: the repository for a main checkout, the branch for a worktree, the display name otherwise
+- **AND** line 2, muted, is the branch unless line 1 already is the branch, then one state
+- **AND** rows are ordered awaiting you, working, finished, idle, stopped, then unavailable
+
+#### Scenario: Checkouts of two repositories
+- **WHEN** the switcher opens in `atlas · main` and the Hub also has `atlas`'s worktrees `feature/alpha` and `fix/pane-heights` and the repository `beacon` with its worktree `feat/search`
+- **THEN** Checkouts shows a group headed `atlas` holding `feature/alpha` and `fix/pane-heights`, then a group headed `beacon` holding `beacon` and `feat/search`, each group a labelled group named by its repository
+- **AND** each heading is the repository's name, small and muted, and sticks to the top of the scrolling list while its group's rows pass under it
+- **AND** the current repository's group comes first, the others follow by name, and folders outside any repository come last under `Other folders`; within a group the rows keep their two lines and their order by who needs you, and no row repeats its repository on line 2
+- **AND** the current checkout's repository counts even without another row of its own, so a list of only `beacon`'s checkouts still has its heading
+- **AND** typing `beacon` in the search lists that repository's checkouts under their heading
+
+#### Scenario: States on line 2
+- **WHEN** other checkouts await the user, work, finished, are stopped, are missing, or conflict
+- **THEN** line 2's state reads `Awaiting you` (amber), `Working` (with a spinner in place of the status dot), `Finished`, `Stopped` (with a hollow dot), `Missing checkout` / `Missing folder`, or `Identity conflict`, and an idle running checkout carries no state word
+- **AND** a missing or conflicting checkout is not actionable
+
+#### Scenario: Going to another checkout
+- **WHEN** the user taps a running checkout's row
+- **THEN** the page navigates to that checkout's stable session URL; a stopped one is started first (`Starting…` on its row), and a locked credential routes to the Hub's start flow
+- **AND** a modified click or middle click keeps the link's open-elsewhere behaviour
+
+#### Scenario: Creating a worktree
+- **WHEN** the user activates **+ New** in the Checkouts heading
+- **THEN** the worktree menu opens (New branch / worktree, Existing branch, Register worktree…) for the current repository
+- **AND** after creation the user stays where they are, and the existing confirmation offers Open
+
+#### Scenario: Privacy of other workspaces
+- **WHEN** other workspaces report activity
+- **THEN** their rows show states only, never conversation content or titles
+
+### Requirement: A Hub session page remembers where you are
+While a Hub-served workspace page is shown, it SHALL remember its location for the Hub's Back control (hub-dashboard), per device and Hub user, in the local storage the Hub's pages share: the workspace's slug and name, the in-app path with its query and fragment, and a label naming the workspace and what is open. It MUST NOT store secrets.
+
+#### Scenario: When the location is written
+- **WHEN** the page is shown, moves by Back or Forward, or is hidden or left
+- **THEN** it writes its current location
+- **AND** a page in a background tab does not overwrite the one in front, and nothing is written outside a Hub
+
+#### Scenario: A document
+- **WHEN** the reader leaves workspace `uatu` while `docs/hub.md` is open
+- **THEN** the label is `uatu · docs/hub.md` and the location keeps the document's path, query and fragment
+- **AND** a commit preview is labelled `uatu · commit <short sha>`, and the workspace's root alone is labelled by the workspace name
+
+#### Scenario: Another Hub user on the same device
+- **WHEN** a different Hub user signs in on the same browser
+- **THEN** that user does not see the first user's remembered location
