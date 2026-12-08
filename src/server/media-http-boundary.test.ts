@@ -6,7 +6,7 @@ import { connect, createServer as createNetServer, type AddressInfo, type Socket
 import path from "node:path";
 import os from "node:os";
 import type { Server } from "bun";
-import { createClientBackpressureWait, startMediaHttpBoundary, writeHandoffThenTunnel, type MediaHttpBoundary } from "./media-http-boundary";
+import { createClientBackpressureWait, startMediaHttpBoundary, type MediaHttpBoundary } from "./media-http-boundary";
 import { EventEmitter } from "node:events";
 import { bodyAfterHead, expectRefusedConnectionNotReused, maskedTextFrame, openRawHttpConnection, websocketUpgradeRequest } from "../../tests/raw-http-connection";
 import { MetricsRegistry } from "../debug/metrics";
@@ -724,16 +724,25 @@ function recordTimerDelays() {
   return { delays, stop };
 }
 
-test("lingering: a longer injected linger is clamped to the default 2 seconds", async () => {
-  const app = await privateListenerBoundary(socket => socket.write(smallRefusal), { upgradeLingerMs: 60_000 });
+/** A refused upgrade from a client that keeps its side open, under the given
+ * injected linger; resolves once the client has the whole refusal and the
+ * boundary has set its linger timer, which records the retirement
+ * transition itself rather than a gauge the timer may already have reset. */
+async function lingeringRefusal(upgradeLingerMs: number, expectedDelay: number) {
+  const app = await privateListenerBoundary(socket => socket.write(smallRefusal), { upgradeLingerMs });
   app.wire.answer();
   const timers = recordTimerDelays();
   const connection = openConnectionWithTeardown(app, { allowHalfOpen: true });
   connection.socket.write(websocketUpgradeRequest("/refused", app.host));
-  await until(() => connection.ended() && app.retiring() === 1);
+  await until(() => connection.ended() && timers.delays.includes(expectedDelay));
   timers.stop();
-  expect(timers.delays).toContain(2000);
-  expect(Math.max(...timers.delays)).toBe(2000);
+  expect(app.peakRetiring()).toBe(1);
+  return { app, connection, delays: timers.delays };
+}
+
+test("lingering: a longer injected linger is clamped to the default 2 seconds", async () => {
+  const { delays } = await lingeringRefusal(60_000, 2000);
+  expect(Math.max(...delays)).toBe(2000);
 });
 
 test("lingering: graceful stop ends it at once, well before the linger timer", async () => {
@@ -747,16 +756,9 @@ test("lingering: graceful stop ends it at once, well before the linger timer", a
 });
 
 test("lingering: the linger timer destroys a connection whose client never ends it, within its bound", async () => {
-  // A short injected linger keeps the bounds meaningful under load.
-  const app = await privateListenerBoundary(socket => socket.write(smallRefusal), { upgradeLingerMs: 300 });
-  app.wire.answer();
-  const timers = recordTimerDelays();
-  const connection = openConnectionWithTeardown(app, { allowHalfOpen: true });
-  connection.socket.write(websocketUpgradeRequest("/refused", app.host));
-  await until(() => connection.ended() && app.retiring() === 1);
-  timers.stop();
-  // The linger asked for exactly the configured delay...
-  expect(timers.delays).toContain(300);
+  // A short injected linger keeps the bounds meaningful under load. The
+  // linger asked for exactly the configured delay...
+  const { connection } = await lingeringRefusal(300, 300);
   // ...and the connection closes: writes are discarded while it lingers,
   // and reset once it is destroyed.
   await waitForClosureWhileWriting(connection);
@@ -931,7 +933,7 @@ test("the tunnel starts only once the 101 handoff's write callback has fired", (
   const privateSide = { pause() {}, resume() {}, pipe() { pipes.push("application -> client"); } };
   let gauge = 0;
   const wait = createClientBackpressureWait(client, privateSide, delta => { gauge += delta; });
-  writeHandoffThenTunnel(client, privateSide, Buffer.from("HTTP/1.1 101 Switching Protocols\r\n\r\n"), wait);
+  wait.writeHandoffThenTunnel(Buffer.from("HTTP/1.1 101 Switching Protocols\r\n\r\n"));
   expect({ pipes, paused: client.paused, gauge }).toEqual({ pipes: [], paused: true, gauge: 1 });
   writeCallback!();
   expect({ pipes, gauge }).toEqual({ pipes: ["client -> application", "application -> client"], gauge: 0 });
@@ -942,18 +944,23 @@ test("the 101 handoff takes the backpressure wait over from a pending drain", ()
   // answer's drain only once the whole buffer, handoff included, is empty.
   // So the wait's ownership rule is checked here with a socket whose drain
   // and write callback the test fires itself.
-  const socket = new EventEmitter();
-  const privateSide = { paused: false, pause() { this.paused = true; }, resume() { this.paused = false; } };
+  let writeCallback: ((error?: Error | null) => void) | undefined;
+  const socket = Object.assign(new EventEmitter(), {
+    writableEnded: false, pause() {}, pipe() {},
+    write(_data: Buffer, callback: (error?: Error | null) => void) { writeCallback = callback; return false; },
+  });
+  const privateSide = { paused: false, pause() { this.paused = true; }, resume() { this.paused = false; }, pipe() {} };
   let gauge = 0;
   const wait = createClientBackpressureWait(socket, privateSide, delta => { gauge += delta; });
   wait.pausePrivateUntilDrain(); // an informational answer's write was backpressured
   expect(socket.listenerCount("drain")).toBe(1);
   expect({ gauge, paused: privateSide.paused }).toEqual({ gauge: 1, paused: true });
   wait.resumeOnDrain = false; // the final answer is a 101
-  wait.holdPrivateUntilHandoffWritten();
+  wait.writeHandoffThenTunnel(Buffer.from("HTTP/1.1 101 Switching Protocols\r\n\r\n"));
+  expect(socket.listenerCount("drain")).toBe(0);
   socket.emit("drain"); // the old wait's drain, before the handoff's write callback
   expect({ gauge, paused: privateSide.paused, active: wait.active }).toEqual({ gauge: 1, paused: true, active: true });
-  wait.clearClientWait(); // the handoff's write callback
+  writeCallback!();
   expect({ gauge, active: wait.active }).toEqual({ gauge: 0, active: false });
 });
 
@@ -989,10 +996,34 @@ test("the application's end of a tunnel retires the client side while writes tow
   await until(() => connection.ended());
   expect(bodyAfterHead(connection.received())).toBe("last words");
   // Retirement started at the application's EOF, not at a close that the
-  // blocked writes would hold back: the client side lingers, then goes.
-  expect(app.retiring()).toBe(1);
+  // blocked writes would hold back: the private side was destroyed with it,
+  // and the client side retires (it may already be gone: the linger is short).
+  expect(boundarySide.destroyed).toBe(true);
+  expect(app.peakRetiring()).toBe(1);
   await waitForClosureWhileWriting(connection);
   await stopGracefully(app.server);
+});
+
+test("client bytes sent while a refused answer's body is still arriving never reach the application", async () => {
+  const body = "first half|second half";
+  let privateSide!: NetSocket;
+  const app = await privateListenerBoundary(socket => {
+    privateSide = socket;
+    socket.write(`HTTP/1.1 404 Not Found\r\nContent-Length: ${body.length}\r\n\r\nfirst half|`);
+  });
+  app.wire.answer();
+  const connection = openConnectionWithTeardown(app, { allowHalfOpen: true });
+  connection.socket.write(websocketUpgradeRequest("/refused", app.host));
+  await until(() => bodyAfterHead(connection.received()) === "first half|");
+  // The application's connection is still open, with the body unfinished.
+  // The client's EOF follows its late bytes and is passed on once refused,
+  // so when the application sees it, the boundary has read those bytes.
+  connection.socket.end("late client bytes");
+  await until(() => app.wire.ended);
+  expect(app.afterRequest()).toBe("");
+  privateSide.write("second half");
+  await until(() => connection.contentLengthResponse()?.body === body);
+  expect(app.afterRequest()).toBe("");
 });
 
 test("a request that declares a body is refused with 400 even if its Host forms no URL", async () => {

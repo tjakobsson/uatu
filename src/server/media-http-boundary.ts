@@ -73,16 +73,27 @@ const UPGRADE_ANSWER_HEAD_LIMIT = 64 * 1024;
  * with unread input would reset the connection and could lose the answer). */
 const UPGRADE_LINGER_MS = 2000;
 
+/** What the backpressure wait needs of the client socket, typed by the
+ * private side it pipes to. */
+type WaitClient<Private> = {
+  once(event: "drain", listener: () => void): unknown; off(event: "drain", listener: () => void): unknown;
+  pause(): unknown; write(data: Buffer, callback: (error?: Error | null) => void): unknown;
+  readonly writableEnded: boolean; pipe(destination: Private, options: { end: false }): unknown;
+};
+/** What the backpressure wait needs of the private side, typed by the
+ * client socket it pipes to. */
+type WaitPrivate<Client> = { pause(): unknown; resume(): unknown; pipe(destination: Client, options: { end: false }): unknown };
+
 /** The one backpressure wait on an upgrade's client socket. While active,
  * the boundary has paused the private side for a write toward the client
  * (the backpressure gauge, reported through `gauge`). An answer write's wait
  * ends at the client's `drain` and then resumes the private side if it is
  * still being read; the 101 handoff takes any such wait over, removing its
  * drain listener, and holds the private side until the handoff's write
- * callback releases it. Exported for its unit tests. */
-export function createClientBackpressureWait(
-  socket: { once(event: "drain", listener: () => void): unknown; off(event: "drain", listener: () => void): unknown },
-  privateSide: { pause(): unknown; resume(): unknown },
+ * callback releases it and starts the tunnel. Exported for its unit tests. */
+export function createClientBackpressureWait<Client extends WaitClient<Private>, Private extends WaitPrivate<Client>>(
+  socket: Client,
+  privateSide: Private,
   gauge: (delta: number) => void,
 ) {
   let active = false, onDrain: (() => void) | undefined;
@@ -98,38 +109,30 @@ export function createClientBackpressureWait(
       onDrain = () => { onDrain = undefined; wait.clearClientWait(); if (wait.resumeOnDrain) privateSide.resume(); };
       socket.once("drain", onDrain);
     },
-    /** Takes the wait over for the 101 handoff: the private side stays
-     * paused, and only `clearClientWait` ends the wait. */
-    holdPrivateUntilHandoffWritten() { stopListening(); begin(); },
     /** Cancels the wait: removes any pending drain listener and clears the
      * accounting. The private side resumes through its next owner: the drain
      * path above, or the tunnel's pipes after the handoff. */
     clearClientWait() { stopListening(); if (active) { active = false; gauge(-1); } },
+    /** Writes the 101 handoff (the 101 and what followed it) to the client,
+     * taking any pending wait over so the private side stays paused, and
+     * starts the tunnel, both pipes, only in that write's callback: write()
+     * returning true would only mean the bytes are below the high-water
+     * mark. */
+    writeHandoffThenTunnel(handoff: Buffer) {
+      socket.pause();
+      stopListening(); begin();
+      socket.write(handoff, error => {
+        wait.clearClientWait();
+        // Neither pipe ends the other side: the private side's end or close
+        // retires the client side, and the client's EOF is forwarded by the
+        // relay. If the application ended its side first, its EOF has
+        // already retired the client side and destroyed the private one; no
+        // direction is left to start.
+        if (!error && !socket.writableEnded) { socket.pipe(privateSide, { end: false }); privateSide.pipe(socket, { end: false }); }
+      });
+    },
   };
   return wait;
-}
-
-/** Writes the 101 handoff (the 101 and what followed it) to the client with
- * the private side held paused, and starts the tunnel, both pipes, only in
- * that write's callback: write() returning true would only mean the bytes
- * are below the high-water mark. Exported for its unit tests. */
-export function writeHandoffThenTunnel(
-  client: { pause(): unknown; write(data: Buffer, callback: (error?: Error | null) => void): unknown; readonly writableEnded: boolean; pipe(destination: never, options: { end: false }): unknown },
-  privateSide: { pipe(destination: never, options: { end: false }): unknown },
-  handoff: Buffer,
-  wait: ReturnType<typeof createClientBackpressureWait>,
-): void {
-  client.pause();
-  wait.holdPrivateUntilHandoffWritten();
-  client.write(handoff, error => {
-    wait.clearClientWait();
-    // Neither pipe ends the other side: the private side's end or close
-    // retires the client side, and the client's EOF is forwarded by the
-    // relay. If the application ended its side first, its EOF has already
-    // retired the client side and destroyed the private one; no direction
-    // is left to start.
-    if (!error && !client.writableEnded) { client.pipe(privateSide as never, { end: false }); privateSide.pipe(client as never, { end: false }); }
-  });
 }
 
 /** Only GET/HEAD media use the Node response writer. Other traffic is streamed
@@ -304,8 +307,13 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
   //   private final    relay with Connection: close, drop held -> refused
   //   answer complete  refused: destroy the private side, retire the
   //                    client side
-  //   private close    retire the client side (a private error is followed
-  //   or error         by its close, so it takes the same path)
+  //   private error    relay an unfinished head, retire the client side
+  //                    at once, before the close Bun defers past the error
+  //   private EOF      accepted: retire the client side, destroy the
+  //                    private side; otherwise nothing (its close follows)
+  //   private close    relay an unfinished head, retire the client side
+  //                    (a no-op if retiring already)
+  //   client error     abort: destroy both sides
   //   client close     destroy the private side
   //
   // Retiring the client side has its own states, tabled at createUpgradeClientRetirement.
@@ -529,7 +537,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
           phase = "accepted";
           for (const chunk of heldInput.take()) upstream.write(chunk);
           forwardOrHoldClientEof();
-          writeHandoffThenTunnel(socket, upstream, recordAnswerBytes(Buffer.concat([block, rest])), clientWait);
+          clientWait.writeHandoffThenTunnel(recordAnswerBytes(Buffer.concat([block, rest])));
           return;
         }
         phase = "refused";

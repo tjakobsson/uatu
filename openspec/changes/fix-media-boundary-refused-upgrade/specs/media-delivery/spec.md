@@ -29,7 +29,8 @@ Media GET/HEAD SHALL use revision-bound routes under the workspace base path, en
 - **THEN** the client receives any informational (1xx) answers before it unchanged, then that complete final answer with its well-formed `Connection` field, continuation lines included, replaced by `Connection: close`; only header lines are rewritten, never the status line; a `Connection` field followed by a continuation line with any byte other than visible characters, obs-text, spaces and tabs, and malformed lines such as one with whitespace before its colon or a bare CR or LF in its value, are passed through unchanged (the same line rule decides framing)
 - **AND** a request the client sends next on that connection SHALL NOT be answered as, or correlated with, the refused upgrade
 - **AND** once that answer is complete, the boundary closes the application connection at once, since the application has nothing more to send on it, and ends the client connection after the answer has drained to the client, even if either keeps its side open
-- **AND** the ended client connection lingers, reading and discarding what the client still sends, until the client ends or closes it or for at most 2 seconds, so input the client sent after the upgrade does not reset the connection before the answer arrives; the linger never exceeds 2 seconds, and graceful shutdown destroys lingering connections instead of waiting for them, and a connection still draining when shutdown starts is destroyed once drained instead of lingering
+- **AND** the ended client connection then retires gracefully, lingering so input the client sent after the upgrade does not reset the connection before the answer arrives (see "A connection the relay ends otherwise retires gracefully")
+- **AND** an abort takes precedence over the complete answer: if one of the aborts in "Some failures abort the connection at once" happens while the answer is still being relayed or drained, for example the client connection fails, the boundary destroys the connection at once without relaying the rest
 
 #### Scenario: A failing application connection still lets the client drain
 - **WHEN** the application connection fails, for example with a reset, while bytes are queued for the client, whether or not its close has followed yet
@@ -52,12 +53,18 @@ Media GET/HEAD SHALL use revision-bound routes under the workspace base path, en
 #### Scenario: A client that reads slowly gets the whole refused answer
 - **WHEN** a client reads a refused upgrade's answer slowly while keeping its side open
 - **THEN** the boundary stops reading the application's answer while the client is not taking it, instead of buffering it
-- **AND** the client receives the complete answer before its connection closes
+- **AND** the client receives the complete answer before its connection closes, unless an abort ends the connection first
 
 #### Scenario: Some failures abort the connection at once
 - **WHEN** held client input would pass 64 KiB (including bytes that arrive with the handshake), an answer's header block would pass 64 KiB, the client connection fails, or an upgrade request's Host forms no URL (and it declares no body; one that does gets the boundary's 400 instead)
 - **THEN** the boundary destroys the client connection at once, without draining what is queued or lingering, and closes any application connection with it
-- **AND** every other ending of a connection the boundary's relay owns, including a failing application connection and the application's end of a tunnel, is a graceful retirement: what is queued drains, then the connection lingers at most 2 seconds; a forced shutdown destroys connections directly, and requests the public HTTP parser rejects never reach the relay
+- **AND** this takes precedence over every graceful ending: an abort during a refused answer's relay, its drain or its linger destroys the connection at once
+
+#### Scenario: A connection the relay ends otherwise retires gracefully
+- **WHEN** a connection the boundary's relay owns ends for any reason other than those aborts: a refused answer is complete, the application connection fails or closes, the application ends its side of a tunnel, or the boundary has answered an upgrade request that declares a body with its 400
+- **THEN** what is queued for the client drains, the boundary ends the client connection, and the connection lingers, reading and discarding what the client still sends, until the client ends or closes it or for at most 2 seconds
+- **AND** graceful shutdown destroys lingering connections instead of waiting for them, a connection still draining when shutdown starts is destroyed once drained instead of lingering, and a forced shutdown destroys connections directly
+- **AND** requests the public HTTP parser rejects never reach the relay
 
 #### Scenario: A malformed status line never opens a tunnel
 - **WHEN** the application's answer to an upgrade request has a status line that is not `HTTP/1.` and one digit, a space and a three-digit status, optionally followed by a space and a reason phrase of only visible characters, obs-text, spaces and tabs

@@ -652,45 +652,47 @@ answer, forwarded in order after a 101 and discarded on refusal; on a 101 the
 held client bytes (a bounded queue of at most 64 KiB) and then any held EOF are
 forwarded to Bun, the 101 and what followed it are written to the client with
 backpressure, and the tunnel starts only once that write has been flushed (its
-callback, in `writeHandoffThenTunnel`), the private side staying paused until
-then; on the tunnel, Bun's end of its side ends the tunnel, as it did before
-the boundary (Bun's half-close ends it): what it sent is already queued for the
-client, so the public side starts retiring at once and the private side is
-destroyed, without waiting for writes Bun no longer reads, and when Bun closes
-its side, what is queued for the client still drains first; clients may not
-send data before a 101, so input that would take the hold past 64 KiB,
-including bytes sent with the handshake, closes the connection. The browser's
-EOF follows everything Bun receives: it is passed on once the request is
-written if nothing is held, after the held bytes on a 101, and at once after a
-refusal, so it still ends a refused answer that streams. A refused upgrade is
-relayed with its well-formed `Connection` field replaced by `Connection: close`
-(only header lines, never the status line; malformed lines, judged by the same
-rule as framing, and a Connection field with a malformed continuation pass
-through unchanged; a malformed status line, even one beginning like a 101, is
-relayed as a close-delimited refusal and never opens a tunnel), and the
-boundary finds the answer's end from its framing: none for HEAD, 204 and 304, a
-single Content-Length of at most 15 significant digits, the last chunk and
-trailers of a chunked body (CRLF line ends, chunk sizes of at most 13
-significant hex digits, `;`-introduced extensions), or else, and whenever that
-framing is broken, Bun closing. An answer header block that would grow past 64
-KiB closes both connections before more of it is kept; one the application
-leaves unfinished (no CRLF CRLF, such as bare LF line ends) when it closes is
-relayed as it came before the client side is retired; framing values are
-trimmed of spaces and tabs only, and a transfer-coding list frames the body
-only if every element is a plain token and only the last is `chunked`, and a
-`Content-Length` beside it is still validated; malformed framing (a folded or
-malformed header line, a bare CR or LF, an invalid framing value, a field
-value, continuation line or reason phrase with a byte other than visible
-characters, obs-text, spaces and tabs, judged by one byte rule everywhere)
-breaks the framing, even of a HEAD, 204 or 304 answer. It then destroys the
-private connection at once and ends the public one; once the answer has
-drained, the public one lingers, reading and discarding client input until the
-client ends it or for at most 2 s (RFC 9112 9.6), and is then destroyed, even
-if the client keeps its side open. Some failures abort instead, destroying the
-public connection at once with no drain or linger (and the private one with
-it): held input or an answer head past 64 KiB, a public socket error, and a
-Host that forms no URL (a request that also declares a body gets the 400
-instead). Retiring connections count the client input they read and discard in
+callback, in the backpressure wait's `writeHandoffThenTunnel`, which owns both
+sockets' flow control), the private side staying paused until then; on the
+tunnel, Bun's end of its side ends the tunnel, as it did before the boundary
+(Bun's half-close ends it): what it sent is already queued for the client, so
+the public side starts retiring at once and the private side is destroyed,
+without waiting for writes Bun no longer reads, and when Bun closes its side,
+what is queued for the client still drains first; clients may not send data
+before a 101, so input that would take the hold past 64 KiB, including bytes
+sent with the handshake, closes the connection. The browser's EOF follows
+everything Bun receives: it is passed on once the request is written if nothing
+is held, after the held bytes on a 101, and at once after a refusal, so it
+still ends a refused answer that streams. A refused upgrade is relayed with its
+well-formed `Connection` field replaced by `Connection: close` (only header
+lines, never the status line; malformed lines, judged by the same rule as
+framing, and a Connection field with a malformed continuation pass through
+unchanged; a malformed status line, even one beginning like a 101, is relayed
+as a close-delimited refusal and never opens a tunnel), and the boundary finds
+the answer's end from its framing: none for HEAD, 204 and 304, a single
+Content-Length of at most 15 significant digits, the last chunk and trailers of
+a chunked body (CRLF line ends, chunk sizes of at most 13 significant hex
+digits, `;`-introduced extensions), or else, and whenever that framing is
+broken, Bun closing. An answer header block that would grow past 64 KiB closes
+both connections before more of it is kept; one the application leaves
+unfinished (no CRLF CRLF, such as bare LF line ends) when it closes is relayed
+as it came before the client side is retired; framing values are trimmed of
+spaces and tabs only, and a transfer-coding list frames the body only if every
+element is a plain token and only the last is `chunked`, and a `Content-Length`
+beside it is still validated; malformed framing (a folded or malformed header
+line, a bare CR or LF, an invalid framing value, a field value, continuation
+line or reason phrase with a byte other than visible characters, obs-text,
+spaces and tabs, judged by one byte rule everywhere) breaks the framing, even
+of a HEAD, 204 or 304 answer. It then destroys the private connection at once
+and ends the public one; once the answer has drained, the public one lingers,
+reading and discarding client input until the client ends it or for at most 2 s
+(RFC 9112 9.6), and is then destroyed, even if the client keeps its side open.
+Some failures abort instead, destroying the public connection at once with no
+drain or linger (and the private one with it): held input or an answer head
+past 64 KiB, a public socket error, and a Host that forms no URL (a request
+that also declares a body gets the 400 instead); an abort takes precedence over
+a refused answer still being relayed, drained or lingering. Retiring
+connections count the client input they read and discard in
 `media.upgrade_discarded_bytes_total`. Graceful stop destroys lingering
 connections rather than waiting, and one still draining when stop starts is
 destroyed once drained. A failing private connection (from its error, not its

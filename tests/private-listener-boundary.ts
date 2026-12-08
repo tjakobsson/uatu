@@ -19,7 +19,7 @@ export class PeakMetrics extends MetricsRegistry {
 
 /** The boundary's upgrade gauges: bytes and client EOFs held for upgrades
  * awaiting their final answer, bytes of unfinished answer header blocks, and
- * upgrades paused for a slow client. */
+ * upgrades paused for a slow client, and connections retiring. */
 export function upgradeGauges(metrics: PeakMetrics) {
   return {
     heldBytes: () => metrics.get(UPGRADE_METRICS.heldBytes),
@@ -32,6 +32,9 @@ export function upgradeGauges(metrics: PeakMetrics) {
     peakAnswerHead: () => metrics.peaks.get(UPGRADE_METRICS.answerHeadBytes) ?? 0,
     answerBytes: () => metrics.get(UPGRADE_METRICS.answerBytes),
     retiring: () => metrics.get(UPGRADE_METRICS.retiring),
+    /** The most connections retiring at once: whether retirement started,
+     * even if the connection has been destroyed since. */
+    peakRetiring: () => metrics.peaks.get(UPGRADE_METRICS.retiring) ?? 0,
     discardedBytes: () => metrics.get(UPGRADE_METRICS.discardedBytes),
   };
 }
