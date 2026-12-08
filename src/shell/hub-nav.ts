@@ -1088,7 +1088,7 @@ export function initHubNav(): void {
     // A Hub that serves worktree operations publishes inventory
     // invalidations on the page's existing live stream. The real Hub and the
     // isolated review host are told apart by nothing but this state field:
-    // the same picker code runs against both.
+    // the same switcher code runs against both.
     if (worktreeApi) watchWorktreeInventory(liveChannel(), window);
 
     // The viewed acknowledgement. Posted when this workspace reads finished

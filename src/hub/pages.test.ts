@@ -581,7 +581,7 @@ describe("worktree dashboard integration (Section 11 UX review)", () => {
   test("W9 the parent fork button opens the shared three-item menu (New branch, Existing branch, Register worktree…)", () => {
     const html = htmlFor.dashboard();
     // The dashboard's own fork button calls the exact same openWorktreeFork
-    // the picker calls — inlined once as worktreeDialogScript, not
+    // the switcher calls — inlined once as worktreeDialogScript, not
     // reimplemented — so the menu shape (including W1's third item) is
     // identical on both surfaces by construction.
     expect(html).toContain('fork.onclick = () => openWorktreeFork(target, fork); actions.append(fork);');
@@ -592,8 +592,8 @@ describe("worktree dashboard integration (Section 11 UX review)", () => {
   });
 
   // Item A (2026-09-19 live-test decision): a dashboard child row labels a
-  // tree Uatu did not create "External worktree" — the same rule the picker
-  // and the register list apply, from the one inlined helper rather than a
+  // tree Uatu did not create "External worktree" — the same rule the register
+  // list applies, from the one inlined helper rather than a
   // second spelling of it here.
   test("child rows take their muted provenance label from the shared ownership rule", () => {
     const html = htmlFor.dashboard();
@@ -607,7 +607,7 @@ describe("worktree dashboard integration (Section 11 UX review)", () => {
   // Decision F8 (2026-09-19, second round): the Active-groups heading and the
   // main checkout's own row already say which rows belong to which
   // repository, so a child shares the main row's left edge — exactly as the
-  // picker's menu does since F4. No inset, no tree line.
+  // switcher's Checkouts do. No inset, no tree line.
   test("child rows are not indented under the repository heading", () => {
     const html = htmlFor.dashboard();
     // The parent link itself is what grouping reads; only the inset is gone.
@@ -639,7 +639,7 @@ describe("worktree dashboard integration (Section 11 UX review)", () => {
 
   // Decision F10 (2026-09-19): the repository heading's actions sit at the
   // row's right edge, where Open/Stop end on the rows beneath — the same
-  // treatment F2 gave the picker's group header.
+  // treatment F2 gave the old workspace menu's group header.
   test("the repository heading pushes its actions to the row's trailing edge", () => {
     expect(dashboardGroupsStyle).toContain(".dashboard-group-heading .row-actions{margin-inline-start:auto}");
     expect(dashboardGroupsStyle).toContain(".dashboard-group-heading .row-title{flex:1 1 auto;min-width:0}");
@@ -652,7 +652,7 @@ describe("worktree dashboard integration (Section 11 UX review)", () => {
   });
 
   // Decision F11 (2026-09-19): one sideways fork glyph, defined once on the
-  // dialog module's public surface so the SPA's picker and the dashboard's
+  // dialog module's public surface so the SPA's switcher and the dashboard's
   // inlined script cannot drift apart.
   test("both dashboard fork controls draw the one shared fork icon", () => {
     const html = htmlFor.dashboard();

@@ -622,7 +622,7 @@ export function createHubFetchHandler(deps: HubDeps) {
       ...compatibility,
       workspaces,
       ...(workspaceDefaults === undefined ? {} : { workspaceDefaults }),
-      // Present only when this Hub serves worktree operations: the picker
+      // Present only when this Hub serves worktree operations: the switcher
       // and dashboard read `worktreeApi`'s presence to mount their worktree
       // affordances. Its value is the published JSON family, not a page —
       // no server-rendered worktree URL is published here.
@@ -1382,7 +1382,7 @@ export function createHubFetchHandler(deps: HubDeps) {
   const worktreeService = deps.worktrees;
 
   // The Hub's whole worktree surface: one published JSON family, rendered by
-  // src/shell/worktree-dialog.ts in both the in-workspace picker and the
+  // src/shell/worktree-dialog.ts in both the workspace switcher and the
   // dashboard. The retired server-rendered `/worktrees` flow had a second
   // dependency object here; there is only this one now.
   const worktreeApi = worktreeService === undefined ? undefined : createWorktreeApi({

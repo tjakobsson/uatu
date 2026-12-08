@@ -358,7 +358,7 @@ describe("parseHubState", () => {
   });
 
   // #504: a top-level registration whose folder is gone is reported missing
-  // too. The picker names it the way the dashboard does: a checkout when Hub
+  // too. The switcher names it the way the dashboard does: a checkout when Hub
   // state says it is one (a linked worktree, a main checkout that can fork,
   // or a main workspace with worktrees still registered under it), and a
   // folder otherwise — a deleted docs workspace is not a checkout.
@@ -1601,7 +1601,7 @@ describe("repository identity around the workspace selector", () => {
     expect(repositoryTitle([...family, twin], "atlas-ext")).toBe("atlas");
   });
 
-  test("parseHubState carries the Hub's verified ownership through to the picker", () => {
+  test("parseHubState carries the Hub's verified ownership through to the switcher", () => {
     const parsed = parseHubState({
       workspaces: [
         { id: "atlas-ext", running: false, parentId: "atlas", repositoryId: "repo-1", branch: "agent/outside", ownership: "external" },
@@ -1702,7 +1702,7 @@ describe("initHubNav renders the status card, the chip and the Checkouts rows", 
     expect(row("atlas")).toBe(atlasRow);
   });
 
-  test("a missing docs folder is labelled a folder in the picker, a missing worktree a checkout", async () => {
+  test("a missing docs folder is labelled a folder in the switcher, a missing worktree a checkout", async () => {
     const { document, window } = await mount("/s/notes/", [
       { id: "notes", displayName: "Notes", path: "/src/notes", running: true },
       { id: "docs", displayName: "Docs", path: "/src/docs", running: false, availability: "missing" },

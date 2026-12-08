@@ -8,7 +8,7 @@
 // actionable reason this module displays.
 //
 // Both entry points embed THIS module, unchanged:
-//   * the in-workspace picker (src/shell/hub-nav.ts) imports its named
+//   * the workspace switcher (src/shell/hub-nav.ts) imports its named
 //     exports as ordinary ESM bindings;
 //   * the Hub dashboard (src/hub/pages.ts) inlines `worktreeDialogScript`
 //     as a plain, unbundled `<script>` tag.
@@ -68,7 +68,7 @@ export type WorktreeDialogOptions = {
   /** `discover` is the fork menu's "Register worktree…" view: the compact
    *  list of checkouts Git lists for this repository that Uatu has NOT
    *  registered. There is no general inventory view — every registered
-   *  checkout is managed from the picker's and the dashboard's own rows. */
+   *  checkout is managed from the switcher's and the dashboard's own rows. */
   view: "discover" | "create" | "delete" | "register" | "forget" | "result";
   mode?: "new" | "existing";
   /** The checkout a non-inventory view acts on. */
@@ -167,7 +167,7 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
 
   /** F11 (2026-09-19 live test): the one fork glyph every surface draws —
    *  a long sideways trunk with a branch curving off it — defined here so
-   *  the SPA's picker (shell/hub-nav.ts) and the dashboard's inlined copy
+   *  the SPA's switcher (shell/hub-nav.ts) and the dashboard's inlined copy
    *  of this module (hub/pages.ts, which reads it by this plain name off
    *  `window`) cannot drift apart. */
   const worktreeForkIcon = '<svg viewBox="0 0 32 20" width="30" height="19" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="4" cy="6" r="2.4"/><circle cx="28" cy="6" r="2.4"/><circle cx="28" cy="15" r="2.4"/><path d="M6.4 6h19.2M6.4 6.8c7 1.5 8 8.2 15 8.2h4.2"/></svg>';
@@ -203,7 +203,7 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
   }
 
   /** The one muted provenance line a non-main checkout carries, wherever it
-   *  is shown: the picker's menu rows (hub-nav.ts), the dashboard's rows
+   *  is shown: the switcher's Checkouts rows (hub-nav.ts), the dashboard's rows
    *  (pages.ts) and this dialog's register list. Ownership outranks recorded
    *  history, because "from main" on a tree Uatu did not create would claim
    *  provenance Uatu does not have; `origin unknown` is therefore reserved
@@ -221,7 +221,7 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
    *  Anything else — a folder deleted outside Uatu included, whose `.git` went
    *  with it (#504) — is a folder, never claimed to be a checkout. The one
    *  rule for that wording on the dashboard's rows (pages.ts) and in the
-   *  picker (hub-nav.ts). */
+   *  switcher (hub-nav.ts). */
   function workspaceIsCheckout(
     workspace: { id: string; parentId?: string; createWorktree?: boolean },
     workspaces: readonly { parentId?: string }[],
@@ -311,7 +311,7 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
       // repository that Uatu has not registered — a tree created outside
       // Uatu, or a Uatu-created checkout whose registration did not
       // complete. Everything already registered is managed from the rows
-      // the picker and the dashboard already show (including their inline
+      // the switcher and the dashboard already show (including their inline
       // Retry refresh for a missing or replaced path), so there is no
       // general inventory view, no Refresh/Create toolbar and no main row.
       const unregistered = m.rows.filter(row => !row.registered && !row.main);
@@ -608,7 +608,7 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
   /** The three-item creation/discovery menu a main checkout's fork control
    *  opens. Nothing is mutated here; each item only opens the dialog in its
    *  view/mode — "Register worktree…" is the one entry point, from both the
-   *  picker and the dashboard, to the checkouts Git lists that Uatu has not
+   *  switcher and the dashboard, to the checkouts Git lists that Uatu has not
    *  registered. Returns the menu, so an owner that hosts it (the
    *  switcher) can tell its own popup from the page behind; `onChoose` runs
    *  when an item is chosen, before the dialog opens. */
@@ -1336,7 +1336,7 @@ export const openWorktreeFork = runtime.openWorktreeFork;
 
 // The one script the Hub dashboard (src/hub/pages.ts) inlines verbatim into
 // a plain, unbundled `<script>` tag, so a page load gets the exact same
-// dialog the in-app picker (src/shell/hub-nav.ts) imports as a normal
+// dialog the workspace switcher (src/shell/hub-nav.ts) imports as a normal
 // module — regardless of how aggressively the app.ts bundle that also
 // contains this module gets minified. See installWorktreeDialog's own doc
 // comment for why this particular shape (one function, self-invoked,

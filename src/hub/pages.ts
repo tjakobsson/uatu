@@ -1841,7 +1841,7 @@ async function refresh(force) {
         // The JSON family's presence AND value: state.worktreeApi is both
         // the capability signal and the family's base path. Every worktree
         // view is rendered here by the same client module the in-workspace
-        // picker embeds; nothing navigates to a server-rendered page.
+        // switcher embeds; nothing navigates to a server-rendered page.
         const parent = workspacePolicyOwner(w);
         const target = {
           api: state.worktreeApi,
@@ -1935,8 +1935,8 @@ async function refresh(force) {
           const retry = el("button", null, "Retry refresh"); retry.onclick = () => refresh(true); actions.append(retry);
         }
         if (w.parentId) {
-          // The same muted provenance rule the picker and the register list
-          // use (worktreeProvenanceLabel, from the inlined dialog module):
+          // The same muted provenance rule the register list uses
+          // (worktreeProvenanceLabel, from the inlined dialog module):
           // a tree Uatu did not create reads "External worktree", never
           // "origin unknown".
           const provenance = el("span", "worktree-provenance", worktreeProvenanceLabel(w));
@@ -1944,7 +1944,7 @@ async function refresh(force) {
           node.querySelector(".row-title").append(provenance);
           // F8: no inset. The Active-groups repository heading and the
           // main checkout's own row already place a child, exactly as
-          // the picker's group header does since F4, so every row in a
+          // the switcher's repository headings do, so every row in a
           // group shares one left edge and nothing is drawn as a tree.
           node.dataset.parent = w.parentId;
           const rename = actions.querySelector('[aria-label^="Rename workspace"]'); if (rename) rename.remove();

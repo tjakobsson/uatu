@@ -4,7 +4,7 @@
 // worktree-integration.e2e.ts proves the independence of two checkouts'
 // contexts (files, preview, terminal, chat) across a create → open → return
 // round trip. This file proves the dialog itself: that one client module,
-// embedded in both the in-workspace picker and the Hub dashboard, renders
+// embedded in both the workspace switcher and the Hub dashboard, renders
 // every view from the published JSON family and performs every guarded
 // operation — creation in both modes, an explicit fetch, registration of a
 // tree Git already lists, guarded deletion with its blocker and its
@@ -941,7 +941,7 @@ for (const touch of [false, true]) test.describe(touch ? "worktree dialog on tou
     await captureScreenshot(page, info, `worktree-ui-${label}-live`);
     await saveEvidence(info, `worktree-ui-${label}.json`, JSON.stringify({
       realHub: true, realGit: true, viewport: touch ? "390x844 touch" : "1440x1000 desktop",
-      dialogEntryPoints: ["in-workspace picker", "Hub dashboard"],
+      dialogEntryPoints: ["workspace switcher", "Hub dashboard"],
       liveInvalidationRefreshedOpenRegisterList: true, contextPreserved: true,
     }, null, 2));
     expect(errors).toEqual([]);
@@ -954,7 +954,7 @@ for (const touch of [false, true]) test.describe(touch ? "worktree dialog on tou
 // checkouts must not push the switcher's
 // lists, or its footer, out of reach on a phone. The sheet's lists scroll on
 // their own and the footer stays pinned.
-test.describe("the workspace picker on a phone-sized viewport", () => {
+test.describe("the workspace switcher on a phone-sized viewport", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
 
   test("a switcher with more checkouts than the screen scrolls its lists, and its footer stays reachable", async ({ hub, hubContext }, info) => {
