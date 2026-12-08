@@ -301,6 +301,20 @@ test.describe("touch tab navigation", () => {
     await expect(overviewPane).toBeHidden();
   });
 
+  test("the Files header keeps its file count on touch", async ({ page }) => {
+    await page.locator("#touch-tab-files").click();
+    const count = page.locator('[data-pane-id="files"] .pane-header #document-count');
+    await expect(count).toBeVisible();
+    await expect(count).toHaveText(/^[1-9]\d*$/);
+    await expect(count).toHaveAttribute("aria-label", /^[1-9]\d* files?$/);
+    const fits = await count.evaluate(element => {
+      const box = element.getBoundingClientRect();
+      const header = element.closest(".pane-header")!.getBoundingClientRect();
+      return element.scrollWidth <= element.clientWidth + 1 && box.left >= header.left && box.right <= header.right + 1;
+    });
+    expect(fits).toBe(true);
+  });
+
   test("Follow lives in the sidebar menu, with a dot while it is on", async ({ page }) => {
     await page.locator("#touch-tab-files").click();
     const menu = page.locator("#sidebar-menu-toggle");

@@ -83,6 +83,76 @@ test("Diff line numbers keep Pierre's column on a wide desktop and turn compact 
   expect(narrow.cellPx).toBeLessThan(wide.cellPx * 0.6);
 });
 
+// The contrast of an element's text against what is painted behind it: the
+// backgrounds of it and its ancestors (across shadow roots), composited.
+async function textContrast(locator: import("@playwright/test").Locator): Promise<number> {
+  return locator.evaluate(element => {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 1;
+    const context = canvas.getContext("2d", { willReadFrequently: true })!;
+    const paint = (color: string) => { context.fillStyle = color; context.fillRect(0, 0, 1, 1); };
+    const layers: string[] = [];
+    for (let node: Element | null = element; node; node = node.parentElement ?? ((node.getRootNode() as ShadowRoot).host ?? null)) {
+      const background = getComputedStyle(node).backgroundColor;
+      layers.push(background);
+      context.clearRect(0, 0, 1, 1);
+      paint(background);
+      if (context.getImageData(0, 0, 1, 1).data[3] === 255) break;
+    }
+    context.clearRect(0, 0, 1, 1);
+    paint("#fff");
+    for (const layer of layers.reverse()) paint(layer);
+    const behind = [...context.getImageData(0, 0, 1, 1).data];
+    paint(getComputedStyle(element).color);
+    const text = [...context.getImageData(0, 0, 1, 1).data];
+    const luminance = ([r, g, b]: number[]) => {
+      const channel = (value: number) => {
+        const c = value / 255;
+        return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+      };
+      return 0.2126 * channel(r!) + 0.7152 * channel(g!) + 0.0722 * channel(b!);
+    };
+    const [light, dark] = [luminance(text), luminance(behind)].sort((a, b) => b - a);
+    return (light! + 0.05) / (dark! + 0.05);
+  });
+}
+
+test("Git-status tree rows, a selected one included, and changed line numbers reach 4.5:1 in both themes", async ({ page, request }, testInfo) => {
+  await request.post("/__e2e/reset", {
+    data: {
+      git: true,
+      dirty: {
+        "README.md": "# Uatu\n\nA changed line.\n",
+        "a-untracked-scratch.md": "# Untracked scratch\n",
+      },
+    },
+  });
+  await page.reload();
+  await openTreeFile(page, "README.md");
+  await page.locator("#view-diff").click();
+  await expect(page.locator(".uatu-diff-host")).toBeVisible();
+  const rows: [string, string][] = [["README.md", "modified"], ["feature.md", "added"], ["a-untracked-scratch.md", "untracked"]];
+  for (const scheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    for (const [path, status] of rows) {
+      await revealTreeRow(page, path);
+      const row = treeRow(page, path);
+      await expect(row).toHaveAttribute("data-item-git-status", status);
+      // The open document's row is the selected one, on its tint.
+      if (path === "README.md") await expect(row).toHaveAttribute("data-item-selected", "true");
+      const ratio = await textContrast(row.locator('[data-item-section="content"]'));
+      expect(ratio, `${scheme} ${status} row ${path}${path === "README.md" ? " (selected)" : ""}: ${ratio.toFixed(2)}:1`).toBeGreaterThanOrEqual(4.5);
+    }
+    for (const type of ["change-addition", "change-deletion"]) {
+      const cell = page.locator(`[data-column-number][data-line-type="${type}"]`).first();
+      await expect(cell).toBeVisible();
+      const ratio = await textContrast(cell);
+      expect(ratio, `${scheme} ${type} line number: ${ratio.toFixed(2)}:1`).toBeGreaterThanOrEqual(4.5);
+    }
+    await captureScreenshot(page, testInfo, `contrast-${scheme}`);
+  }
+});
+
 test.describe("slow diff fetch", () => {
   // The pass-through PWA service worker proxies every page fetch, and
   // Playwright's page.route cannot intercept SW-mediated requests — block

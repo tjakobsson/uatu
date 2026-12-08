@@ -6,6 +6,7 @@
 // Two workspaces, each its own Git repository (atlas and beacon), with
 // stopped linked worktrees made through the Hub's worktree API.
 
+import { execFileSync } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -145,6 +146,44 @@ test.describe("desktop", () => {
     await expect(menu(page)).toBeHidden();
     await expect(chip).toBeFocused();
     await expect(chip).toHaveAttribute("aria-expanded", "false");
+  });
+
+  test("Enter on the highlighted row goes to that checkout", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    await openSwitcher(page);
+    await expect(search(page)).toBeFocused();
+    // feature/alpha, fix/pane-heights, then beacon (running).
+    for (let presses = 0; presses < 3; presses += 1) await page.keyboard.press("ArrowDown");
+    await expect(search(page)).toHaveAttribute("aria-activedescendant", "switcher-checkout-beacon");
+    await page.keyboard.press("Enter");
+    await page.waitForURL(`${hub.origin}/s/beacon/`);
+    await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
+  });
+
+  test("folders outside any repository come last, under Other folders", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    const folder = await mkdtemp(path.join(os.tmpdir(), "uatu-e2e-plain-"));
+    const id = await page.evaluate(async folder => {
+      const answer = await fetch("/api/hub/workspaces", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ path: folder, init: true, start: false }),
+      });
+      return (await answer.json() as { id: string }).id;
+    }, folder);
+    try {
+      // Registration made it a repository; without its .git it is a plain folder.
+      await rm(path.join(folder, ".git"), { recursive: true, force: true });
+      await openHubMenu(page);
+      const headings = page.locator("#switcher-checkouts > .switcher-repo-group > .switcher-repo-heading");
+      await expect(headings).toHaveText(["atlas", "beacon", "Other folders"]);
+      await expect(page.locator("#switcher-checkouts > .switcher-repo-group").last().locator(`[data-workspace-id="${id}"]`)).toHaveCount(1);
+    } finally {
+      expect(await page.evaluate(async id => (await fetch(`/api/hub/workspaces/${encodeURIComponent(id)}/forget`, { method: "POST" })).ok, id)).toBe(true);
+      await rm(folder, { recursive: true, force: true });
+    }
   });
 
   test("a modified or middle click on a stopped checkout opens it elsewhere and starts nothing here", async ({ hub, hubContext }) => {
@@ -369,6 +408,57 @@ test.describe("touch", () => {
     }
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await captureScreenshot(page, testInfo, "switcher-touch-open");
+  });
+
+  test("the arrow keys rove the four tabs and skip the switcher, which is one Tab stop after them", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    const selected = page.locator("#touch-tab-bar [role=tab][aria-selected=true]");
+    await selected.focus();
+    const start = await selected.getAttribute("id");
+    const visited: (string | null)[] = [];
+    for (let presses = 0; presses < 4; presses += 1) {
+      await page.keyboard.press("ArrowRight");
+      visited.push(await page.evaluate(() => document.activeElement?.id ?? null));
+    }
+    // Four tabs, back where it started, and never the switcher.
+    expect(new Set(visited).size).toBe(4);
+    expect(visited.at(-1)).toBe(start);
+    expect(visited).not.toContain("switcher-button");
+    // From the last tab, one Tab reaches the switcher.
+    await page.keyboard.press("End");
+    await expect(page.locator("#touch-tab-terminal")).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(page.locator("#switcher-button")).toBeFocused();
+  });
+
+  test("the switcher button's face dims while the session is stopped", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    const button = page.locator("#switcher-button");
+    const faceOpacity = () => button.locator(".touch-switcher-name").evaluate(element => Number(getComputedStyle(element).opacity));
+    await expect(button).not.toHaveAttribute("data-stopped");
+    expect(await faceOpacity()).toBe(1);
+    expect(await page.evaluate(async () => (await fetch("/api/hub/sessions/atlas/stop", { method: "POST" })).ok)).toBe(true);
+    await expect(button).toHaveAttribute("data-stopped", "");
+    await expect(button).toHaveAccessibleName("Switch. Working in atlas, main, stopped.");
+    expect(await faceOpacity()).toBeLessThan(1);
+  });
+
+  test("a detached checkout says Detached HEAD on the button's face", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    const atlas = hub.workspaces.find(workspace => workspace.id === "atlas")!;
+    const git = (...args: string[]) => execFileSync("git", ["-C", atlas.path, ...args], { stdio: "pipe" });
+    git("checkout", "--quiet", "--detach");
+    try {
+      await page.reload();
+      const button = page.locator("#switcher-button");
+      await expect(button.locator(".touch-switcher-name")).toHaveText("Detached HEAD");
+      await expect(button).toHaveAccessibleName("Switch. Working in atlas, Detached HEAD.");
+    } finally {
+      git("checkout", "--quiet", "main");
+    }
   });
 
   test("repositories that share a name have headings that differ on a phone, not clipped", async ({ hub, hubContext }) => {
