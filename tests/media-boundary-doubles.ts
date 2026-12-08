@@ -39,33 +39,6 @@ export function recordTimers(addDisposal: (dispose: () => void) => void, { hold 
   return { timers, delays: () => timers.map(timer => timer.delay), stop };
 }
 
-/** Holds the callbacks that `end(callback)` registers on `socket` until
- * `release`. Such a callback runs once the socket's write side has
- * finished, so holding it holds whatever waits for that, such as the
- * boundary's retirement moving from draining to lingering; the FIN itself
- * is still sent. Patches only that socket instance. */
-export function holdEndCallbacks(socket: Duplex) {
-  const realEnd = socket.end.bind(socket) as (...args: unknown[]) => Duplex;
-  const held: (() => void)[] = [];
-  let released = false, gated = 0;
-  socket.end = ((...args: unknown[]) => {
-    const index = args.findIndex(arg => typeof arg === "function");
-    if (index >= 0) {
-      gated++;
-      const callback = args[index] as (...callbackArgs: unknown[]) => void;
-      args[index] = (...callbackArgs: unknown[]) => { if (released) callback(...callbackArgs); else held.push(() => callback(...callbackArgs)); };
-    }
-    return realEnd(...args);
-  }) as typeof socket.end;
-  return {
-    /** How many `end(callback)` calls were gated: their callbacks run only
-     * after `release`, even once the write side has finished. */
-    gated: () => gated,
-    /** Runs the held callbacks, and lets later ones run at once. */
-    release: () => { released = true; for (const run of held.splice(0)) run(); },
-  };
-}
-
 /** Makes `socket`'s low-level writes never complete: the bytes are never
  * sent, and their callbacks are kept, so the socket's own buffer fills and
  * it needs a drain that never comes until `release()`. Uncorking or ending

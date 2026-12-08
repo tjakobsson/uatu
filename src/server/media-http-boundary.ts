@@ -431,8 +431,9 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
         // body (Bun reports an interrupted body as the request's end, not
         // as an error; the handler also keeps an error from going unhandled).
         const retirement = createUpgradeClientRetirement(socket, () => {});
-        socket.on("error", () => retirement.retire("abort"));
-        request.on("error", () => retirement.retire("abort"));
+        const abort = () => retirement.retire("abort");
+        socket.on("error", abort);
+        request.on("error", abort);
         socket.write("HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
         retirement.retire("drain");
         return;

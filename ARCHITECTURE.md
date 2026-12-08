@@ -699,20 +699,21 @@ system), the public one lingers, reading and discarding client input until the
 client ends it or for at most 2 s (RFC 9112 9.6), and is then destroyed, even
 if the client keeps its side open. Some failures abort instead, destroying the
 public connection at once with no drain or linger (and the private one with
-it): held input or an answer head past 64 KiB, a public socket error, and a
-Host that forms no URL (a request that also declares a body gets the 400
-instead); an abort takes precedence over a refused answer still being relayed,
-drained or lingering, and once retiring has started or the public socket is
-destroyed, the relay processes nothing more of the application's answer, a late
-101, an unfinished head or more of a refusal's body included (one function,
-`stopAnswerProcessing`, removes whichever reader is attached, and each reader,
-like the hold of client input, also ignores a read already dispatched to it,
-through one check, `relayIsLive`), and writes (and counts) nothing more toward
-the client. Retiring connections count the client input they read from the
-public socket and discard, while draining or lingering, in
+it): held input or an answer head past 64 KiB, a public socket error (for the
+boundary's own 400, also an error on the request stream carrying the declared
+body), and a Host that forms no URL (a request that also declares a body gets
+the 400 instead); an abort takes precedence over a refused answer still being
+relayed, drained or lingering, and once retiring has started or the public
+socket is destroyed, the relay processes nothing more of the application's
+answer, a late 101, an unfinished head or more of a refusal's body included
+(one function, `stopAnswerProcessing`, removes whichever reader is attached,
+and each reader, like the hold of client input, also ignores a read already
+dispatched to it, through one check, `relayIsLive`), and writes (and counts)
+nothing more toward the client. Retiring connections count the client input
+they read from the public socket and discard, while draining or lingering, in
 `media.upgrade_discarded_bytes_total`; the body of an upgrade request the
 boundary answers 400 is not counted, because node:http hands it to the request
-stream, which the boundary only resumes, discarding what is delivered (once the
+stream, which the boundary resumes, discarding what is delivered (once the
 400's write side has ended, Bun may stop delivering the rest). Graceful stop
 destroys lingering connections rather than waiting, and one still draining when
 stop starts is destroyed once drained. A failing private connection (from its

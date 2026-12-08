@@ -95,21 +95,28 @@ export function openClientConnection(endpoint: HttpEndpoint, addDisposal: AddDis
 }
 
 /** A raw client connection to `endpoint` that has sent a WebSocket upgrade
- * request for `target`, in one write. */
-export function openUpgradeClient(endpoint: HttpEndpoint, addDisposal: AddDisposal, target = "/refused", options?: { allowHalfOpen?: boolean }) {
-  const connection = openClientConnection(endpoint, addDisposal, options);
+ * request for `target`, in one write; with `paused`, it is paused before
+ * the write, so it reads nothing until resumed. */
+export function openUpgradeClient(endpoint: HttpEndpoint, addDisposal: AddDisposal, target = "/refused",
+  { allowHalfOpen, paused = false }: { allowHalfOpen?: boolean; paused?: boolean } = {}) {
+  const connection = openClientConnection(endpoint, addDisposal, { allowHalfOpen });
+  if (paused) connection.socket.pause();
   connection.socket.write(websocketUpgradeRequest(target, endpoint.host));
   return connection;
 }
 
 /** A client that reads nothing yet and asks `endpoint` to upgrade `target`;
  * it keeps its side open unless `allowHalfOpen` is false. */
-export function pausedUpgradeClient(endpoint: HttpEndpoint, addDisposal: AddDisposal, target = "/refused", allowHalfOpen = true) {
-  const connection = openClientConnection(endpoint, addDisposal, { allowHalfOpen });
-  connection.socket.pause();
-  connection.socket.write(websocketUpgradeRequest(target, endpoint.host));
-  return connection;
-}
+export const pausedUpgradeClient = (endpoint: HttpEndpoint, addDisposal: AddDisposal, target = "/refused", allowHalfOpen = true) =>
+  openUpgradeClient(endpoint, addDisposal, target, { allowHalfOpen, paused: true });
+
+/** The boundary over a raw private listener, as startPrivateListenerBoundary
+ * starts it. */
+export type PrivateListenerApp = Awaited<ReturnType<typeof startPrivateListenerBoundary>>;
+/** An upgrade whose application has answered (or begun to): the boundary,
+ * the client's connection, and the application's socket, to write more of
+ * the answer or end it. */
+export type AnsweredUpgrade = { app: PrivateListenerApp; connection: RawHttpConnection; applicationSocket: Socket };
 
 /** A boundary whose application answers by running `write` on its socket
  * (answering is released at once); `getApplicationSocket()` is that socket
@@ -133,7 +140,7 @@ export async function answerToPausedClient(write: (socket: Socket) => void, addD
 
 /** As answerToPausedClient, resolving once the boundary has paused the
  * application for that client, with the application's socket. */
-export async function answerQueuedForPausedClient(write: (socket: Socket) => void, addDisposal: AddDisposal, boundaryOptions?: BoundaryOptions) {
+export async function answerQueuedForPausedClient(write: (socket: Socket) => void, addDisposal: AddDisposal, boundaryOptions?: BoundaryOptions): Promise<AnsweredUpgrade> {
   const { app, connection, getApplicationSocket } = await answerToPausedClient(write, addDisposal, boundaryOptions);
   await waitFor(() => app.backpressure() === 1, "the boundary to pause for the client");
   return { app, connection, applicationSocket: getApplicationSocket()! };
@@ -167,7 +174,7 @@ export async function upgradeAnsweredWith(answer: string, addDisposal: AddDispos
 /** A refused answer the private listener sends whole while keeping its
  * connection open, which a test closes later through `applicationSocket`;
  * resolves once the answer has begun to arrive. */
-export async function refusedAnswerThatStaysOpen(answer: string, addDisposal: AddDisposal) {
+export async function refusalStarted(answer: string, addDisposal: AddDisposal): Promise<AnsweredUpgrade> {
   const { app, connection, getApplicationSocket } = await upgradeAnsweredWith(answer, addDisposal);
   await waitFor(() => getApplicationSocket() !== undefined && connection.received().length > 0, "the answer to begin arriving");
   return { app, connection, applicationSocket: getApplicationSocket()! };
@@ -178,7 +185,7 @@ export async function refusedAnswerThatStaysOpen(answer: string, addDisposal: Ad
  * closes and the connection with it. */
 export async function refusalRelayedUntilApplicationCloses(answer: string, tail: string, addDisposal: AddDisposal,
   whileOpen?: (connection: RawHttpConnection, app: Awaited<ReturnType<typeof startPrivateListenerBoundary>>) => void) {
-  const { app, connection, applicationSocket } = await refusedAnswerThatStaysOpen(answer, addDisposal);
+  const { app, connection, applicationSocket } = await refusalStarted(answer, addDisposal);
   await waitFor(() => connection.received().endsWith(tail), "the answer up to its tail");
   whileOpen?.(connection, app);
   applicationSocket.end();
@@ -189,7 +196,7 @@ export async function refusalRelayedUntilApplicationCloses(answer: string, tail:
 /** An upgrade the application answers with `start`, from a client that
  * reads; resolves with the application's socket, to write more of the
  * answer. */
-export async function answerHeadToClient(start: string, addDisposal: AddDisposal) {
+export async function answerHeadToClient(start: string, addDisposal: AddDisposal): Promise<AnsweredUpgrade> {
   const { app, connection, getApplicationSocket } = await upgradeAnsweredWith(start, addDisposal);
   await waitFor(() => getApplicationSocket() !== undefined, "the application to answer");
   return { app, connection, applicationSocket: getApplicationSocket()! };
@@ -264,7 +271,7 @@ async function upgradeWithCapturedUpstream(target: string, addDisposal: AddDispo
  * complete (the request itself stays queued), so the boundary's private
  * socket cannot finish its own side and close after the application's FIN.
  * The test answers through `applicationSocket`. */
-export async function upgradeWithWritesTowardApplicationHeld(addDisposal: AddDisposal) {
+export async function upgradeWithWritesTowardApplicationHeld(addDisposal: AddDisposal): Promise<AnsweredUpgrade & { boundaryUpstream: Socket }> {
   const { app, connection, privateConnections } = await upgradeWithCapturedUpstream("/refused", addDisposal, { holdWrites: true, allowHalfOpen: true });
   await waitFor(() => app.applicationSockets().length === 1, "the application connection");
   return { app, connection, applicationSocket: app.applicationSockets()[0]!, boundaryUpstream: privateConnections.opened[0]! };
@@ -300,4 +307,19 @@ export async function lingeringBoundary400(addDisposal: AddDisposal) {
   connection.socket.write(h2cUpgradeRequest("POST", "/state", app.host, "Content-Length: 5\r\n", "hello"));
   const linger = await waitForArmedLinger(connection, timers);
   return { app, connection, timers, linger, publicSocket: publicSocket!, request: request! };
+}
+
+/** A complete refusal with `body` (small enough to be queued whole) whose
+ * relay to the client never leaves the boundary until the test says so: the
+ * boundary's public socket for that client has its low-level writes held
+ * from the start (`clientWrites.release()` lets them go). Answering is
+ * released at once; the test waits for the state it needs. */
+export async function refusalWithClientWritesHeld(body: string, addDisposal: AddDisposal, boundaryOptions?: Omit<BoundaryOptions, "onUpgradeSocket" | "connectPrivate">) {
+  let clientWrites: ReturnType<typeof holdLowLevelWrites> | undefined;
+  const privateConnections = capturePrivateConnections();
+  const app = await startPrivateListenerBoundary(socket => socket.write(refusalWithBody(body)), addDisposal,
+    { ...boundaryOptions, connectPrivate: privateConnections.connectPrivate, onUpgradeSocket: socket => { clientWrites = holdLowLevelWrites(socket); } });
+  const connection = openUpgradeClient(app, addDisposal, "/refused", { allowHalfOpen: true });
+  app.wire.answer();
+  return { app, connection, privateConnections, clientWrites: () => clientWrites };
 }
