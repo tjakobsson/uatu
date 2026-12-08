@@ -5,7 +5,8 @@ import path from "node:path";
 import { testRunningSession } from "../../tests/contracts/session-link";
 import { expectRefusedConnectionNotReused, openRawHttpConnection, websocketUpgradeRequest } from "../../tests/raw-http-connection";
 import { PeakMetrics } from "../../tests/private-listener-boundary";
-import { UPGRADE_METRICS } from "../server/media-http-boundary";
+import { UPGRADE_LINGER_MS, UPGRADE_METRICS } from "../server/media-http-boundary";
+import { recordTimers } from "../../tests/media-boundary-doubles";
 import { HubSessionStore, hubCookieName } from "./auth";
 import { EMPTY_CREDENTIAL_CONTEXT_RESOLVER } from "./credential-context";
 import { PersonalWorkspaceStateStore } from "./personal-state";
@@ -173,6 +174,10 @@ describe("media boundary preserves the other Hub protocols", () => {
   test("a refused WebSocket upgrade does not answer the browser's next request on that connection", async () => {
     // WebKit reuses the connection a refused upgrade arrived on for its next
     // fetch; that fetch must not be handled as the refused upgrade's URL.
+    // The Hub runs in this process, so its default linger timer is held: the
+    // next request is written while the connection lingers, however slow the
+    // worker, and the connection closes when the client ends it.
+    const timers = recordTimers(() => {}, { hold: [UPGRADE_LINGER_MS] });
     const connection = openRawHttpConnection(hub.port!, { allowHalfOpen: true });
     try {
       const host = `127.0.0.1:${hub.port}`;
@@ -182,7 +187,9 @@ describe("media boundary preserves the other Hub protocols", () => {
       // Never forwarded: the browser retries on a fresh connection.
       await expectRefusedConnectionNotReused(connection,
         `GET /s/project/api/state HTTP/1.1\r\nHost: ${host}\r\nCookie: ${cookie}\r\n\r\n`, check => waitFor(check, "refused connection close"));
-    } finally { connection.socket.destroy(); }
+      // The connection lingered (its timer armed, and held) until the client ended it.
+      expect(timers.delays()).toContain(UPGRADE_LINGER_MS);
+    } finally { connection.socket.destroy(); timers.stop(); }
   });
 
   test("the Hub's media boundary records its upgrade gauges in the Hub's metrics registry", async () => {
@@ -191,7 +198,7 @@ describe("media boundary preserves the other Hub protocols", () => {
       const after = "bytes after the handshake";
       connection.socket.write(websocketUpgradeRequest("/s/project/api/terminal?t=forged", `127.0.0.1:${hub.port}`, { Origin: origin }) + after);
       await waitFor(() => connection.closed(), "refused upgrade close");
-      expect(hubMetrics.peaks.get(UPGRADE_METRICS.heldBytes)).toBe(after.length);
+      expect(hubMetrics.peak(UPGRADE_METRICS.heldBytes)).toBe(after.length);
       expect(hubMetrics.get(UPGRADE_METRICS.heldBytes)).toBe(0);
     } finally { connection.socket.destroy(); }
   });

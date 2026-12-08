@@ -11,10 +11,12 @@ import { bodyAfterHead } from "./raw-http-connection";
 
 /** A registry that also records the highest value each gauge reached. */
 export class PeakMetrics extends MetricsRegistry {
-  readonly peaks = new Map<string, number>();
+  private readonly peaks = new Map<string, number>();
   override inc(name: string, delta = 1): void {
-    super.inc(name, delta); this.peaks.set(name, Math.max(this.peaks.get(name) ?? 0, this.get(name)));
+    super.inc(name, delta); this.peaks.set(name, Math.max(this.peak(name), this.get(name)));
   }
+  /** The highest value `name` has reached (0 if never set). */
+  peak(name: string): number { return this.peaks.get(name) ?? 0; }
 }
 
 /** The boundary's upgrade gauges: bytes and client EOFs held for upgrades
@@ -24,17 +26,17 @@ export function upgradeGauges(metrics: PeakMetrics) {
   return {
     heldBytes: () => metrics.get(UPGRADE_METRICS.heldBytes),
     heldEnds: () => metrics.get(UPGRADE_METRICS.heldEnds),
-    peakHeldEnds: () => metrics.peaks.get(UPGRADE_METRICS.heldEnds) ?? 0,
-    peakHeldBytes: () => metrics.peaks.get(UPGRADE_METRICS.heldBytes) ?? 0,
+    peakHeldEnds: () => metrics.peak(UPGRADE_METRICS.heldEnds),
+    peakHeldBytes: () => metrics.peak(UPGRADE_METRICS.heldBytes),
     backpressure: () => metrics.get(UPGRADE_METRICS.backpressure),
-    peakBackpressure: () => metrics.peaks.get(UPGRADE_METRICS.backpressure) ?? 0,
+    peakBackpressure: () => metrics.peak(UPGRADE_METRICS.backpressure),
     answerHead: () => metrics.get(UPGRADE_METRICS.answerHeadBytes),
-    peakAnswerHead: () => metrics.peaks.get(UPGRADE_METRICS.answerHeadBytes) ?? 0,
+    peakAnswerHead: () => metrics.peak(UPGRADE_METRICS.answerHeadBytes),
     answerBytes: () => metrics.get(UPGRADE_METRICS.answerBytes),
     retiring: () => metrics.get(UPGRADE_METRICS.retiring),
     /** The most connections retiring at once: whether retirement started,
      * even if the connection has been destroyed since. */
-    peakRetiring: () => metrics.peaks.get(UPGRADE_METRICS.retiring) ?? 0,
+    peakRetiring: () => metrics.peak(UPGRADE_METRICS.retiring),
     discardedBytes: () => metrics.get(UPGRADE_METRICS.discardedBytes),
   };
 }

@@ -19,9 +19,9 @@ export const UPGRADE_METRICS = {
   heldEnds: "media.upgrade_held_ends",
   /** Upgrades whose private side the boundary itself has paused until a write
    * toward the client is accepted: an informational or refused answer until
-   * the client drains, and the 101 handoff until it is flushed (every 101
-   * passes through this, however fast the client). Established tunnels use
-   * pipe backpressure and are not counted. */
+   * the client drains, and the 101 handoff until its write has completed
+   * locally (every 101 passes through this, however fast the client).
+   * Established tunnels use pipe backpressure and are not counted. */
   backpressure: "media.upgrade_backpressure_active",
   /** Bytes of unfinished answer header blocks. */
   answerHeadBytes: "media.upgrade_answer_head_bytes",
@@ -71,7 +71,7 @@ const UPGRADE_ANSWER_HEAD_LIMIT = 64 * 1024;
 /** How long an ended upgrade connection keeps reading and discarding what the
  * client still sends before it is destroyed (RFC 9112 9.6: closing at once
  * with unread input would reset the connection and could lose the answer). */
-const UPGRADE_LINGER_MS = 2000;
+export const UPGRADE_LINGER_MS = 2000;
 
 /** What the backpressure wait needs of the client socket, typed by the
  * private side it pipes to. */
@@ -303,7 +303,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
   //   private 1xx      relay as is, stay pending
   //   private 101      forward the held bytes (then a held EOF) to the
   //                    application, relay the 101 -> accepted; the private
-  //                    side stays paused until the 101 has been flushed
+  //                    side stays paused until the 101's write completes
   //   private final    relay with Connection: close, drop held -> refused
   //   answer complete  refused: destroy the private side, retire the
   //                    client side
@@ -535,8 +535,9 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
         upstream.pause(); upstream.off("data", onUpgradeResponseData); socket.off("data", hold);
         clientWait.resumeOnDrain = false;
         if (status === "101") {
-          // The 101 and what followed it reach the client first; the private
-          // side stays paused until they have been flushed, then the pipes
+          // The 101 and what followed it are written to the client first; the
+          // private side stays paused until that write completes locally (its
+          // callback; the client may not have received it yet), then the pipes
           // take over flow control in both directions.
           phase = "accepted";
           for (const chunk of heldInput.take()) upstream.write(chunk);

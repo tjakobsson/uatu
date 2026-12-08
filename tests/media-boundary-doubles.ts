@@ -14,7 +14,7 @@ import { createClientBackpressureWait } from "../src/server/media-http-boundary"
  * replaced. */
 export function recordTimers(addDisposal: (dispose: () => void) => void, { hold = [] }: { hold?: number[] } = {}) {
   type RecordedTimer = { delay: number; fired: boolean; cleared: boolean; handle: unknown; fire: () => void };
-  const timers: RecordedTimer[] = [];
+  const timers: RecordedTimer[] = [], held = new Set<unknown>();
   const realSetTimeout = globalThis.setTimeout, realClearTimeout = globalThis.clearTimeout;
   globalThis.setTimeout = ((handler: (...args: unknown[]) => void, delay?: number, ...rest: unknown[]) => {
     const timer: RecordedTimer = { delay: delay ?? 0, fired: false, cleared: false, handle: undefined, fire: () => {
@@ -22,12 +22,15 @@ export function recordTimers(addDisposal: (dispose: () => void) => void, { hold 
       timer.fired = true; handler(...rest);
     } };
     // A held timer's handle is a token only clearTimeout below knows.
-    timer.handle = hold.includes(timer.delay) ? Symbol("held timer") : realSetTimeout(timer.fire, delay);
+    if (hold.includes(timer.delay)) { timer.handle = Symbol("held timer"); held.add(timer.handle); }
+    else timer.handle = realSetTimeout(timer.fire, delay);
     timers.push(timer); return timer.handle;
   }) as unknown as typeof setTimeout;
+  // Handles this recorder did not hold go on to the clearTimeout it
+  // replaced, which may be another recorder's, so recorders nest.
   globalThis.clearTimeout = ((handle: unknown) => {
     for (const timer of timers) if (timer.handle === handle) timer.cleared = true;
-    if (typeof handle !== "symbol") realClearTimeout(handle as Parameters<typeof clearTimeout>[0]);
+    if (!held.has(handle)) realClearTimeout(handle as Parameters<typeof clearTimeout>[0]);
   }) as typeof clearTimeout;
   const stop = () => { globalThis.setTimeout = realSetTimeout; globalThis.clearTimeout = realClearTimeout; };
   addDisposal(stop);

@@ -2199,11 +2199,11 @@ function resolveHubMetrics(deps: HubDeps): MetricsRegistry {
 function assembleLive(deps: HubDeps): { live: LiveEndpoint; liveBroker: LiveBroker } {
   // A registry is resolved only to build what the deps lack, and then once:
   // a Hub that passes its live endpoint and broker in keeps its own.
-  let registry: MetricsRegistry | undefined;
-  const metrics = () => registry ??= resolveHubMetrics(deps);
+  let metricsRegistry: MetricsRegistry | undefined;
+  const getMetrics = () => metricsRegistry ??= resolveHubMetrics(deps);
   const liveBroker = deps.liveBroker ?? new LiveBroker(
     createHubUpstreamSource({ sessions: deps.sessions, registry: deps.registry }),
-    { metrics: metrics(), marks: deps.activityMarks, watchActivityFromStart: deps.watchActivityFromStart ?? false,
+    { metrics: getMetrics(), marks: deps.activityMarks, watchActivityFromStart: deps.watchActivityFromStart ?? false,
       ...(deps.presenceGraceMs !== undefined ? { presenceGraceMs: deps.presenceGraceMs } : {}) },
   );
   const live = deps.live ?? new LiveEndpoint({
@@ -2213,7 +2213,7 @@ function assembleLive(deps: HubDeps): { live: LiveEndpoint; liveBroker: LiveBrok
       const record = deps.sessionStore.resolve(principal.sessionId);
       return record !== null && deps.config.users.some(user => user.name === record.user);
     },
-    metrics: metrics(),
+    metrics: getMetrics(),
   });
   if (deps.workerDismissals) liveBroker.observeWorkerConversations((workspaceId, conversationId, value) => {
     observeWorkerProjection(deps.workerDismissals!, workspaceId, conversationId, value);
