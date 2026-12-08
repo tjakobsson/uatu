@@ -18,7 +18,7 @@
 
 import { createVisualViewportSizer, type VisualViewportMetrics, type VisualViewportSizer } from "../shared/visual-viewport";
 import { viewerActionLabel, type ZoomAction } from "./actions";
-import { announceZoom, createZoomStatus, zoomLevelLabel } from "./announce";
+import { announceZoomChange, createZoomStatus, zoomLevelLabel } from "./announce";
 import { capturePointer, classifyPress, DOUBLE_TAP_MAX_GAP_MS, GestureTracker, movedPastSlop, pointerPoint } from "./gestures";
 import { devicePixelScale, naturalSize, rasterEnlarged, sameAspectRatio, type MediaKind } from "./media";
 import { type CommitMode, gestureZoom, keyPan, markZoomLimits, panBy, RestCommit } from "./motion";
@@ -213,18 +213,15 @@ export function openMediaViewer(descriptor: ViewerDescriptor, options: ViewerOpe
       syncToolbar(internals);
     },
     cancelReplacementAndFit: () => {
-      if (!current()) return;
-      internals.pending = null;
-      fitToViewport(internals);
+      if (current()) abandonReplacement(internals);
     },
     orphan: () => {
       if (!current()) return;
       // A replacement still loading belonged to the media that went; the
       // content on the stage, loaded or not, stays.
-      internals.pending = null;
       internals.link = null;
       syncToolbar(internals);
-      fitToViewport(internals);
+      abandonReplacement(internals);
     },
     close: () => {
       if (!current()) return;
@@ -446,8 +443,9 @@ function createViewer(): ViewerInternals {
   buttons.close.addEventListener("click", settled(() => closeViewer(internals)));
   // Controls and keys announce the level they set; gestures do not.
   const announced = (action: () => void) => () => {
+    const before = levelOverFit(internals);
     action();
-    announceLevel(internals);
+    if (internals.content.base) announceZoomChange(internals.status, before, levelOverFit(internals));
   };
   // Each action bound once, for its toolbar control and its key alike.
   const zoomIn = announced(() => zoomByStep(internals, ZOOM_STEP));
@@ -505,13 +503,20 @@ function createViewer(): ViewerInternals {
     }
     return true;
   };
-  dialog.addEventListener("keydown", event => {
+  // While open, the viewer owns the keyboard before any page-level shortcut:
+  // a capture listener on the window runs ahead of every one, the
+  // document's capture listeners included (the terminal's Escape, Find's
+  // keys, the outline's Escape). It acts on what it consumes and stops every
+  // key there, so nothing behind the modal sees one; defaults are left to
+  // the browser (Escape closes through `cancel`, Tab stays in the modal, the
+  // browser's own shortcuts work).
+  document.defaultView?.addEventListener("keydown", event => {
+    if (!dialog.open) return;
     // The keyboard is in use: focus rings show from here on (see openViewer).
     dialog.removeAttribute("data-pointer-opened");
-    // What the viewer consumes is its own: no page-level handler behind the
-    // modal (Escape closing the outline or Find) sees it.
-    if (consumeKey(event)) event.stopPropagation();
-  });
+    consumeKey(event);
+    event.stopPropagation();
+  }, true);
 
   // Any further press in the viewer, on the media, the backdrop or a toolbar
   // control, means the last backdrop tap was not a lone one: it does not
@@ -963,10 +968,7 @@ function replaceContent(
     swapContent(internals, { element: image, content: { kind: descriptor.kind, base: imageBase(natural, descriptor), natural, src: descriptor.src } });
   }), { once: true });
   // A source that fails to load leaves the content shown, at fit.
-  image.addEventListener("error", () => whenConfirmed(() => {
-    internals.pending = null;
-    fitToViewport(internals);
-  }), { once: true });
+  image.addEventListener("error", () => whenConfirmed(() => abandonReplacement(internals)), { once: true });
   image.src = descriptor.src;
 }
 
@@ -992,6 +994,13 @@ function stageImage(alt: string | undefined): HTMLImageElement {
 // (its kind, unscaled size, a raster's intrinsic pixel size and an image's
 // source, null for a diagram), known now.
 type StageContent = { element: Element; content: ShownContent & { kind: MediaKind; base: Size } };
+
+// Let a replacement still loading go, and show what is on the stage at fit:
+// the replacement failed, or the media it was for went.
+function abandonReplacement(internals: ViewerInternals): void {
+  internals.pending = null;
+  fitToViewport(internals);
+}
 
 function swapContent(internals: ViewerInternals, { element, content }: StageContent): void {
   endGesture(internals);
@@ -1169,10 +1178,6 @@ function syncLevel(internals: ViewerInternals, geometry: Geometry): void {
   const { min, max } = scaleLimits(internals, geometry);
   const { scale } = internals.transform;
   markZoomLimits(internals.buttons.zoomIn, internals.buttons.zoomOut, scale, max, scale <= min * (1 + 1e-6));
-}
-
-function announceLevel(internals: ViewerInternals): void {
-  if (internals.content.base) announceZoom(internals.status, levelOverFit(internals));
 }
 
 // The bands fitted media keeps clear of: the caption across the top and the

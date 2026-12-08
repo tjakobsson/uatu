@@ -2374,7 +2374,11 @@ viewport cancels every `touchend`, so the click a closing tap would end in
 never reaches the page. Closing, Escape included (the dialog's `cancel`,
 taken through the close control's path), tears the open down at once rather
 than on the dialog's queued `close` event, which would otherwise clear a viewer
-opened again in between. Opened by a click or a tap, focus on close shows no
+opened again in between. While open, the viewer owns the keyboard: a
+capture listener on the window, ahead of every page-level shortcut (the
+document capture listeners of the terminal and Find included), acts on the
+keys it consumes and stops every key there, defaults left to the browser.
+Opened by a click or a tap, focus on close shows no
 ring until a key is pressed (`data-pointer-opened`), judged by the activation
 itself (`viaKeyboard`: a key, or a click with no pointer detail), passed by
 the surface, and otherwise by the focus the viewer was opened from, read
@@ -2397,8 +2401,10 @@ browser has picked its source opens the viewer once it has, on what it
 picked (`openOnceSourcePicked`), as soon as `currentSrc` names it
 (`awaitPick`, which also confirms an open viewer's replacement); a pick that
 fails opens on the candidate the browser names, failed as it is, and nothing
-when it names none; the open is cancelled once the Preview is no longer the
-surface in view (another touch tab, the page hidden); at most one such open waits, and it acts
+when it names none; the open is cancelled once the Preview is no longer the surface in front
+(`previewIsFrontSurface` in `shell/front-surface.ts`, the shell's one answer
+with its change event: another touch tab, the terminal fullscreen or the
+notification chat on desktop, the page hidden); at most one such open waits, and it acts
 only if the viewer has neither opened nor closed since (`viewerLifecycleGeneration`)
 and the picture is still in the frame it was activated from (releasing that
 frame cancels it). A replacement the viewer keeps across a

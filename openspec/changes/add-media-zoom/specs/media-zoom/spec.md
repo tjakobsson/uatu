@@ -141,6 +141,10 @@ Zoomable media narrower than 200 CSS pixels SHALL show its inline toolbar outsid
 - **WHEN** zoomed narrow media shows its toolbar above it and the window gets shorter, so the space above leaves the view
 - **THEN** the toolbar moves just below the media, inside the visible area
 
+#### Scenario: A sticky header over one pixel of a place rules it out
+- **WHEN** a sticky header covers only the top pixel of the place above narrow media
+- **THEN** the toolbar goes below it: a place counts only where the toolbar's whole box, to its edges, is clear
+
 #### Scenario: Narrow media near the top of a box that clips shows its toolbar below
 - **WHEN** narrow media sits just below the top edge of an element that clips its overflow, such as an AsciiDoc admonition, and the pointer hovers it
 - **THEN** its toolbar is shown just below the media, where the element does not cut it off
@@ -184,7 +188,11 @@ The inline toolbar and the viewer toolbar SHALL show the same icon for the same 
 - **AND** expand, inline, has an icon different from fit
 
 ### Requirement: Zoom controls show their limits and the level
-Zoom in and zoom out SHALL be marked unavailable, while staying focusable, at the maximum and the minimum zoom; inline, zoom out is unavailable at fit. The viewer toolbar SHALL show the zoom level as a percentage of fit, where 100% is the media fitted. A level set by a toolbar control or a key SHALL be announced through a polite status region, and a pinch, a wheel or a drag MUST NOT announce.
+Zoom in and zoom out SHALL be marked unavailable, while staying focusable, at the maximum and the minimum zoom; inline, zoom out is unavailable at fit. The viewer toolbar SHALL show the zoom level as a percentage of fit, where 100% is the media fitted. A level a toolbar control or a key changes SHALL be announced through a polite status region; one it leaves as it was, and a pinch, a wheel or a drag, MUST NOT announce.
+
+#### Scenario: A control that leaves the level as it was says nothing
+- **WHEN** the user activates Fit at fit, zoom in at the maximum, or inline zoom out at fit
+- **THEN** nothing is announced; a control that does change the level announces it
 
 #### Scenario: The viewer shows the level relative to fit
 - **WHEN** the viewer opens at fit and the user activates zoom in once
@@ -512,6 +520,10 @@ The viewer SHALL close on Escape, on its close control, or on a single click or 
 - **WHEN** the outline and Find are open behind the viewer and the user presses a zoom, fit or pan key and then Escape in the viewer
 - **THEN** the viewer acts on each and closes on Escape, and no page-level handler sees any of them: the outline and Find stay open
 
+#### Scenario: The open viewer owns Escape before any page shortcut
+- **WHEN** the terminal was put fullscreen and then hidden, and the user opens the viewer and presses Escape
+- **THEN** that first Escape closes the viewer; the terminal, shown again, is still fullscreen, because no page-level shortcut, even one listening ahead of the page (the terminal's), sees a key while the viewer is open
+
 #### Scenario: Escape closes the viewer and returns focus
 - **WHEN** the viewer is open and the user presses Escape
 - **THEN** the viewer closes
@@ -649,7 +661,7 @@ For raster media, the viewer SHALL offer a "1:1 actual pixels" action that shows
 - **AND** it opens as soon as the browser names what it picked (`currentSrc`), before that source has loaded
 - **AND** where the source it picked fails to load, the viewer opens on that source, failed as it is, if the browser names it, and does not open if the browser names none
 - **AND** if anything happens to the viewer before then (another image opens it, or it is opened and closed), or the picture is no longer presented, that activation does nothing: only the latest one ever acts
-- **AND** if the Preview stops being the surface in view before then (another tab in front on touch, or the page hidden), the activation is cancelled, and inline zoom is left as it is
+- **AND** if the Preview stops being the surface in front before then (another tab on touch, the terminal shown fullscreen or the notification chat on desktop, or the page hidden), the activation is cancelled, and inline zoom is left as it is
 - **AND** the activation belongs to the frame it came from: when that frame goes (the picture's only source stops matching), it goes too, and the picture framed again later opens nothing until it is activated again
 
 #### Scenario: A responsive image's SVG fallback opens with its real content

@@ -372,9 +372,13 @@ viewport change) ends any gesture under way first thing, before anything
 that can return early; `apply` no longer does, so that is owned in one
 place. The dialog is placed on the visible rectangle the visual viewport
 sizer reports (`fitDialogToVisible`), not one read again from the window.
-Every key the viewer consumes (Escape, a pan, zoom or fit key, a caption
-scroll key) stops at the dialog, so page-level handlers behind the modal
-(the outline's and Find's Escape) never see it. The stage has an edge and a shadow in
+While open, the viewer owns the keyboard ahead of every page-level shortcut:
+a capture listener on the window, which runs before the document's own
+capture listeners (the terminal's Escape, Find's keys), acts on what the
+viewer consumes and stops every key there; defaults stay the browser's. A
+level is announced only when a control or key changed it
+(`announceZoomChange`, both surfaces). A toolbar place is hit-tested at its
+edges (half a pixel in), so a header over one pixel rules it out. The stage has an edge and a shadow in
 both themes. Content comes from the descriptor:
 
 - **Mermaid:** cloned SVG with remapped ids, as today.
@@ -840,9 +844,10 @@ looked for each animation frame while the open waits (no event announces
 it), as well as on the load or error that ends the wait; an open viewer's
 replacement waiting for a new copy is confirmed the same way (one
 `awaitPick`). A pending open is cancelled when the Preview stops being the
-surface in view (`previewInView`, read from the `data-ui-mode` and
-`data-active-tab` stamps after the shell's `uatu:before-surface-change`, and
-the page's visibility). While the placeholder shows, the box it lays the
+surface in front: the shell's one answer, `previewIsFrontSurface` in
+`shell/front-surface.ts` (another touch tab, the terminal shown fullscreen or
+the notification chat on desktop, the page hidden), with its change event,
+which one observer of the shell's stamps fires on every transition. While the placeholder shows, the box it lays the
 image out in is no shape either (`InlineZoomState.shaped`): an SVG sized by
 one authored dimension takes the other from the placeholder. A percentage
 image is classified once (`is-fluid-percentage`, from the trimmed width),

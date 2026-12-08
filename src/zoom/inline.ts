@@ -32,7 +32,7 @@
 
 import { escapeHtmlAttribute } from "../shared/html";
 import { ZOOM_ACTIONS, type ZoomAction } from "./actions";
-import { announceZoom, createZoomStatus } from "./announce";
+import { announceZoomChange, createZoomStatus } from "./announce";
 import { capturePointer, GestureTracker, pointerPoint, touchPoint } from "./gestures";
 import { COMPACT_MEDIA_PX, devicePixelScale, isMermaidIdentity, isSmallMedia, naturalSize, rasterEnlarged, sameAspectRatio, type MediaKind } from "./media";
 import { type CommitMode, gestureZoom, keyPan, markZoomLimits, panBy, RestCommit, writeZoomState } from "./motion";
@@ -193,7 +193,6 @@ export function createInlineFrame(activator: HTMLElement, stage: Element, mediaN
     for (const name of names) attributes.push([element, name, element.getAttribute(name)]);
   };
   remember(activator, "tabindex", "role", "aria-describedby", "aria-label", "aria-description");
-  for (const inner of Array.from(activator.querySelectorAll("[tabindex]"))) remember(inner, "tabindex");
   activator.classList.add(ACTIVATOR_CLASS);
   stage.classList.add(STAGE_CLASS);
   // The media's one tab stop is its activator, in the natural tab order:
@@ -201,8 +200,12 @@ export function createInlineFrame(activator: HTMLElement, stage: Element, mediaN
   // <picture>) keeps a tab stop of its own, and an author's `tabindex` on it
   // (sanitizing keeps them) neither takes it out of the order nor moves it
   // ahead, which would carry Tab away from its toolbar. A link or a button
-  // takes its natural place; anything else is made a tab stop there.
-  for (const inner of Array.from(activator.querySelectorAll("[tabindex]"))) inner.removeAttribute("tabindex");
+  // takes its natural place; anything else is made a tab stop there. Each
+  // inner `tabindex` is remembered as it is removed.
+  for (const inner of Array.from(activator.querySelectorAll("[tabindex]"))) {
+    remember(inner, "tabindex");
+    inner.removeAttribute("tabindex");
+  }
   if (activator.tagName !== "BUTTON" && activator.tagName !== "A") {
     activator.setAttribute("tabindex", "0");
     activator.setAttribute("role", "button");
@@ -382,6 +385,10 @@ function inlineStatus(document: Document): HTMLElement {
   return region;
 }
 
+// How far inside a box's edge a hit test probes: within its first row or
+// column of pixels, so a cover over only that row still counts.
+const EDGE_PROBE = 0.5;
+
 // Whether the page shows its own content at a point near `frame`: inside the
 // window and the frame's scroller, and not under page chrome (a sticky or
 // fixed element) or outside the content (a header beside the scroller).
@@ -409,7 +416,7 @@ function visibleTop(frame: HTMLElement, rect: DOMRect, height: number, visible: 
   const start = Math.max(rect.top, visible.top);
   const end = Math.min(rect.top + rect.height, visible.bottom) - height;
   const x = rect.left + rect.width / 2;
-  for (let y = start; y <= end; y += 8) if (inView(frame, x, y + 2)) return y;
+  for (let y = start; y <= end; y += 8) if (inView(frame, x, y + EDGE_PROBE)) return y;
   return start;
 }
 
@@ -891,7 +898,9 @@ class InlineController implements InlineZoom {
     // header over it). The first that does wins, in that order; where none
     // does, the one showing most of it, as the page actually shows it: the
     // share of points across the box, at least one per control, that are
-    // inside the visible area and hit-test as the page's own.
+    // inside the visible area and hit-test as the page's own. The outer
+    // points lie on the box's own edges (half a pixel in, inside its pixels),
+    // so a header over even its edge row keeps the box from being clear.
     const shown = (candidate: ToolbarCandidate) => {
       const { x, y, layout } = candidate;
       const columns = Math.max(2, Math.ceil(layout.width / 44) + 1);
@@ -899,8 +908,8 @@ class InlineController implements InlineZoom {
       let showing = 0;
       for (let column = 0; column < columns; column += 1) {
         for (let row = 0; row < rows; row += 1) {
-          const px = x + 2 + ((layout.width - 4) * column) / (columns - 1);
-          const py = y + 2 + ((layout.height - 4) * row) / (rows - 1);
+          const px = x + EDGE_PROBE + ((layout.width - 2 * EDGE_PROBE) * column) / (columns - 1);
+          const py = y + EDGE_PROBE + ((layout.height - 2 * EDGE_PROBE) * row) / (rows - 1);
           const inside = px >= visible.left && px <= visible.right && py >= visible.top && py <= visible.bottom;
           if (inside && inView(this.frame, px, py)) showing += 1;
         }
@@ -1022,16 +1031,13 @@ class InlineController implements InlineZoom {
     if (action === "zoom-in" || action === "zoom-out" || action === "fit") this.chosenByReader = true;
     switch (action) {
       case "zoom-in":
-        this.zoomBy(ZOOM_STEP);
-        this.announce();
+        this.announceAfter(() => this.zoomBy(ZOOM_STEP));
         return;
       case "zoom-out":
-        this.zoomBy(1 / ZOOM_STEP);
-        this.announce();
+        this.announceAfter(() => this.zoomBy(1 / ZOOM_STEP));
         return;
       case "fit":
-        this.fit();
-        this.announce();
+        this.announceAfter(() => this.fit());
         return;
       case "expand":
         this.options.open(button!, (event as MouseEvent).detail === 0);
@@ -1127,8 +1133,11 @@ class InlineController implements InlineZoom {
     this.scrolledOverflow += before - scroller.scrollTop;
   }
 
-  private announce(): void {
-    announceZoom(inlineStatus(this.frame.ownerDocument), this.current.scale);
+  // Run a control's action and say the level it left, if it changed.
+  private announceAfter(action: () => void): void {
+    const before = this.current.scale;
+    action();
+    announceZoomChange(inlineStatus(this.frame.ownerDocument), before, this.current.scale);
   }
 
   private toMediaBox(point: { x: number; y: number }) {

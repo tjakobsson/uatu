@@ -18,6 +18,10 @@ export function createZoomStatus(document: Document, className: string): HTMLEle
   return region;
 }
 
-export function announceZoom(region: HTMLElement, scaleOverFit: number): void {
-  region.textContent = `Zoom ${zoomLevelLabel(scaleOverFit)}`;
+// Say the level a control or a key left, relative to fit, only when it
+// differs from the level before (`before`, also relative to fit): a step at a
+// limit, or Fit at fit, changes nothing and says nothing.
+export function announceZoomChange(region: HTMLElement, before: number, after: number): void {
+  if (zoomLevelLabel(before) === zoomLevelLabel(after)) return;
+  region.textContent = `Zoom ${zoomLevelLabel(after)}`;
 }

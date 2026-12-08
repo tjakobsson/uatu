@@ -1145,6 +1145,29 @@ describe("inline controls for narrow media", () => {
     expect(frame.style.getPropertyValue("--media-zoom-toolbar-top")).toBe("504px");
   });
 
+  test("a sticky header over a single pixel of the place above is enough to send the toolbar below", () => {
+    const { window, document } = dom('<header id="bar"></header><p><img id="i" alt="Narrow" src="a.png"></p>');
+    window.innerWidth = 400;
+    window.innerHeight = 600;
+    // A sticky header down to 103: it covers the top pixel of a 48px toolbar
+    // placed above media whose top is at 150 (102–150).
+    const header = document.getElementById("bar")!;
+    (document as any).elementFromPoint = (x: number, y: number) =>
+      x < 0 || y < 0 || x > 400 || y > 600 ? null : y < 103 ? header : document.body;
+    window.getComputedStyle = (element: Element) => ({
+      position: element === header ? "sticky" : "static",
+      getPropertyValue: (name: string) => (name === "position" && element === header ? "sticky" : ""),
+    });
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    placeAt(frame, 150, 150, 100, 100);
+    placeAt(image, 150, 150, 100, 100);
+    wrappingToolbar(frame, 150, 102);
+    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    frame.dispatchEvent(event(window, "focusin"));
+    expect(frame.classList.contains("has-toolbar-below")).toBe(true);
+  });
+
   test("where no place shows the toolbar whole, it goes where most of it is actually visible, not under a sticky header", () => {
     const { window, document } = dom('<header id="bar"></header><p><img id="i" alt="Narrow" src="a.png"></p>');
     window.innerWidth = 400;
@@ -1462,6 +1485,16 @@ describe("inline zoom by keyboard and its level", () => {
     control(frame, "Zoom in").click();
     expect(status()).toBe("Zoom 125%");
     expect(document.querySelectorAll("body > .media-zoom-status")).toHaveLength(1);
+  });
+
+  test("zoom out and Fit at fit announce nothing: the level did not change", () => {
+    const { frame, status } = setup();
+    control(frame, "Zoom out").click();
+    expect(status()).toBe("");
+    control(frame, "Fit").click();
+    expect(status()).toBe("");
+    control(frame, "Zoom in").click();
+    expect(status()).toBe("Zoom 125%");
   });
 
   test("a level its controls set is announced politely, relative to fit; a pinch announces nothing", () => {

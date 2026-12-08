@@ -306,8 +306,7 @@ async function renderSingleDiagram(
     // viewer trigger, see onMermaidDiagramRendered).
     node.innerHTML = cachedSvg;
     node.classList.remove(PENDING_CLASS);
-    normalizeRenderedDiagram(node);
-    notifyRendered(node);
+    notifyRendered(node, settleDrawing(node).outcome);
     return;
   }
 
@@ -345,9 +344,7 @@ async function renderSingleDiagram(
   node.classList.remove(PENDING_CLASS);
 
   // The drawing, found once: sized, classified, and cached if valid.
-  const svg = node.querySelector<SVGElement>("svg");
-  if (svg) normalizeMermaidSvg(svg);
-  const outcome = svgOutcome(svg);
+  const { svg, outcome } = settleDrawing(node);
   if (svg && outcome === "drawing") {
     // Still cached even when superseded below — the SVG is valid for its
     // own theme inputs, so flipping back becomes a cache hit.
@@ -428,8 +425,15 @@ export function replaceMermaidCodeBlocks(html: string): string {
 // shown, or a syntax error drawn as a diagram, gets no control that opens
 // nothing.
 export function normalizeRenderedDiagram(node: HTMLElement): void {
+  settleDrawing(node);
+}
+
+// The drawing in a rendered node, found once for every path that renders one
+// (a fresh render, a cache hit): sized to its container, and classified.
+function settleDrawing(node: HTMLElement): { svg: SVGElement | null; outcome: DiagramOutcome } {
   const svg = node.querySelector<SVGElement>("svg");
   if (svg) normalizeMermaidSvg(svg);
+  return { svg, outcome: svgOutcome(svg) };
 }
 
 export function normalizeMermaidSvg(svg: SVGElement): void {

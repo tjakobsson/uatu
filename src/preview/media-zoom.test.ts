@@ -36,7 +36,7 @@ class InertObserver {
   disconnect() {}
 }
 
-const { window, document } = parseHTML(`<html><head><base href="${BASE}"></head><body><div id="preview"></div></body></html>`);
+const { window, document } = parseHTML(`<html><head><base href="${BASE}"></head><body><div id="preview"></div><div id="terminal-panel" hidden data-display="docked"></div></body></html>`);
 const saved = GLOBALS.map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
 const preview = document.getElementById("preview") as unknown as HTMLElement;
 let frames: (() => void)[] = [];
@@ -760,38 +760,50 @@ describe("an open viewer across a re-render", () => {
     });
   });
 
-  test("a pending open is cancelled when the Preview stops being the surface in view, and inline zoom is left alone", async () => {
-    const html = document.documentElement;
-    html.setAttribute("data-ui-mode", "touch");
-    html.setAttribute("data-active-tab", "preview");
-    try {
-      mount(newSession(), [
-        '<p><picture><source srcset="./wide.png" media="(min-width: 1px)"><img src="./a.png" alt="tapped" width="400" height="300"></picture></p>',
-        '<p><img src="./b.png" alt="zoomed" width="400" height="300"></p>',
-      ].join(""));
-      layOutAll();
-      load("zoomed");
-      zoomIn("zoomed");
-      pressEnter("tapped");
-      // The reader goes to the Files tab before the pick: the tab bar tells
-      // the surfaces, then stamps the new tab.
-      document.dispatchEvent(new window.Event("uatu:before-surface-change"));
-      html.setAttribute("data-active-tab", "files");
-      await Promise.resolve();
-      // The pick arrives with Files in front: no modal over it.
-      load("tapped", `${BASE}wide.png`);
-      nextFrame();
-      expect(viewerOpen()).toBe(false);
-      // Back on Preview, the cancelled open stays cancelled; the zoom stays.
+  // Whatever the shell puts in front of the Preview (shell/front-surface.ts).
+  const coverings: { name: string; mode: "touch" | "desktop"; cover: () => void; uncover: () => void }[] = [
+    { name: "the Files tab on touch", mode: "touch", cover: () => document.documentElement.setAttribute("data-active-tab", "files"), uncover: () => document.documentElement.setAttribute("data-active-tab", "preview") },
+    {
+      name: "the terminal shown fullscreen on desktop", mode: "desktop",
+      cover: () => { const panel = document.getElementById("terminal-panel")!; panel.setAttribute("data-display", "fullscreen"); panel.removeAttribute("hidden"); },
+      uncover: () => { const panel = document.getElementById("terminal-panel")!; panel.setAttribute("hidden", ""); panel.setAttribute("data-display", "docked"); },
+    },
+    { name: "the notification chat on desktop", mode: "desktop", cover: () => document.documentElement.setAttribute("data-notification-chat", ""), uncover: () => document.documentElement.removeAttribute("data-notification-chat") },
+  ];
+  for (const { name, mode, cover, uncover } of coverings) {
+    test(`a pending open is cancelled when ${name} comes in front of the Preview, and inline zoom is left alone`, async () => {
+      const html = document.documentElement;
+      html.setAttribute("data-ui-mode", mode);
       html.setAttribute("data-active-tab", "preview");
-      nextFrame();
-      expect(viewerOpen()).toBe(false);
-      expect(scaleOf(frameOf("zoomed"))).toBeCloseTo(1.25, 9);
-    } finally {
-      html.removeAttribute("data-ui-mode");
-      html.removeAttribute("data-active-tab");
-    }
-  });
+      try {
+        mount(newSession(), [
+          '<p><picture><source srcset="./wide.png" media="(min-width: 1px)"><img src="./a.png" alt="tapped" width="400" height="300"></picture></p>',
+          '<p><img src="./b.png" alt="zoomed" width="400" height="300"></p>',
+        ].join(""));
+        layOutAll();
+        load("zoomed");
+        zoomIn("zoomed");
+        pressEnter("tapped");
+        cover();
+        // The shell's change is announced once the stamps have changed.
+        await new Promise(resolve => setTimeout(resolve, 0));
+        // The pick arrives with the Preview covered: no modal over it.
+        load("tapped", `${BASE}wide.png`);
+        nextFrame();
+        expect(viewerOpen()).toBe(false);
+        // Uncovered again, the cancelled open stays cancelled; the zoom stays.
+        uncover();
+        await new Promise(resolve => setTimeout(resolve, 0));
+        nextFrame();
+        expect(viewerOpen()).toBe(false);
+        expect(scaleOf(frameOf("zoomed"))).toBeCloseTo(1.25, 9);
+      } finally {
+        uncover();
+        html.removeAttribute("data-ui-mode");
+        html.removeAttribute("data-active-tab");
+      }
+    });
+  }
 
   test("a pending open is cancelled when the page is hidden", async () => {
     mount(newSession(), '<p><picture><source srcset="./wide.png" media="(min-width: 1px)"><img src="./a.png" alt="hidden" width="400" height="300"></picture></p>');

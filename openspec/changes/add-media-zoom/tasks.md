@@ -733,6 +733,20 @@ E2E fixtures go through `/__e2e/reset` extras, as in
 - [x] 36.7 Shared strip assertion (`expectPanKeepsStripShown`), a rect
   factory in the inline tests, `captureOwner`.
 
+## 37. Thirtieth review fixes
+
+- [x] 37.1 The open viewer owns the keyboard from a window capture listener,
+  ahead of every page shortcut: Escape closes it even when the hidden
+  terminal keeps fullscreen (e2e).
+- [x] 37.2 `shell/front-surface.ts`: `previewIsFrontSurface()` and its
+  change event, fired by one observer of the shell's stamps; the deferred
+  open uses it (touch tab, fullscreen terminal, notification chat, hidden
+  page).
+- [x] 37.3 A level is announced only when it changes (`announceZoomChange`).
+- [x] 37.4 Toolbar places are hit-tested at their edges.
+- [x] 37.5 One `abandonReplacement`, tabindex remembered as it is removed,
+  one drawing lookup per render (`settleDrawing`), `checkAlreadyLoaded`.
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with

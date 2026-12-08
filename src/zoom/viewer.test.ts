@@ -1654,6 +1654,25 @@ describe("a viewer session across re-renders", () => {
       expect(status()).toBe("Zoom 100%");
     });
 
+    test("a control or key that leaves the level as it is announces nothing", () => {
+      h.viewer.openMediaViewer({ kind: "mermaid", svg: diagram("0 0 400 200", "One") }, {});
+      sizeViewport();
+      press("Fit to screen");
+      const region = h.document.querySelector(".media-viewer-status")!;
+      // Fit, already at fit.
+      region.textContent = "";
+      press("Fit to screen");
+      expect(status()).toBe("");
+      // Zoom in at the maximum.
+      for (let step = 0; step < 40; step += 1) press("Zoom in");
+      region.textContent = "";
+      press("Zoom in");
+      expect(status()).toBe("");
+      // A step that does change it is announced.
+      press("Zoom out");
+      expect(status()).toMatch(/^Zoom \d+%$/);
+    });
+
     test("a gesture updates the level shown but announces nothing", () => {
       h.viewer.openMediaViewer({ kind: "mermaid", svg: diagram("0 0 400 200", "One") }, {});
       sizeViewport();

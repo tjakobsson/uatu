@@ -1,5 +1,7 @@
 import { expect, test } from "./fixtures";
+import { expectViewerClosed, expectViewerOpen } from "./media-viewer-helpers";
 import { openTerminal, typeInTerminal } from "./terminal-helpers";
+import { openTreeFile } from "./tree-helpers";
 
 // Real-browser sanity for the terminal panel: toggle visibility from the
 // sidebar entry, exercise the close-confirmation modal, minimize/fullscreen,
@@ -424,6 +426,30 @@ test.describe("terminal display modes", () => {
     await page.locator(".terminal-pane-host").first().click();
     await page.keyboard.press("Escape");
     await expect(page.locator("#terminal-panel")).toHaveAttribute("data-display", "normal");
+  });
+});
+
+test.describe("terminal and the media viewer", () => {
+  // The open viewer owns the keyboard before any page-level shortcut: the
+  // terminal's Escape, which leaves fullscreen even while the panel is
+  // hidden, must not take the first Escape from it.
+  test("with the viewer open, Escape closes it and leaves the hidden terminal's fullscreen as it was", async ({ page }) => {
+    await page.locator("#terminal-toggle").click();
+    await expect(page.locator(".terminal-pane-host .xterm").first()).toBeVisible();
+    await page.locator("#terminal-fullscreen").click();
+    await expect(page.locator("#terminal-panel")).toHaveAttribute("data-display", "fullscreen");
+    await page.locator("#terminal-toggle").click();
+    await expect(page.locator("#terminal-panel")).toBeHidden();
+
+    await openTreeFile(page, "diagram.md");
+    await page.locator("#preview .mermaid-trigger").click();
+    await expectViewerOpen(page);
+    await page.keyboard.press("Escape");
+    await expectViewerClosed(page);
+
+    // Shown again, the terminal is still fullscreen.
+    await page.locator("#terminal-toggle").click();
+    await expect(page.locator("#terminal-panel")).toHaveAttribute("data-display", "fullscreen");
   });
 });
 

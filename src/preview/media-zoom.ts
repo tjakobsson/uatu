@@ -49,6 +49,7 @@ import {
   occurrenceIdentities,
 } from "../zoom/media";
 import { openMediaViewer, viewerLifecycleGeneration, type MediaViewerSession, type ViewerDescriptor } from "../zoom/viewer";
+import { onFrontSurfaceChange, previewIsFrontSurface } from "../shell/front-surface";
 import { srcsetCandidateUrls } from "./srcset";
 import { observePreviewSvgImages, previewImageSource, showsPreviewPlaceholder } from "./svg-images";
 
@@ -243,10 +244,10 @@ function reconcilePicture(image: HTMLImageElement): void {
     const activator = activatorFor(image);
     if (!activator) return;
     const { verticalAlign, float } = getComputedStyle(image);
-    const onLoad = attachImage({ image, activator, verticalAlign, float });
+    const checkAlreadyLoaded = attachImage({ image, activator, verticalAlign, float });
     const root = previewRoot();
     if (root) assignImageIdentities(root);
-    onLoad();
+    checkAlreadyLoaded();
   } else if (!usable && frame) {
     // It is no media now: a viewer on it keeps what it shows, at fit, the
     // zoom carried to it is forgotten, as for media an edit removed (framed
@@ -323,7 +324,7 @@ function attachPreviewMediaZoom(container: ParentNode): void {
   if (viewer?.identity && !matched.has(viewer.identity)) orphanViewer();
   syncPreviewViewer();
   // Images already loaded (from the cache) get no load event to wait for.
-  for (const onLoad of loaded) onLoad();
+  for (const checkAlreadyLoaded of loaded) checkAlreadyLoaded();
 }
 
 // Point an open viewer on a preview image at that image's current copy: its
@@ -688,20 +689,19 @@ function openOnceSourcePicked(image: HTMLImageElement, frame: HTMLElement, open:
   const generationAtActivation = viewerLifecycleGeneration();
   const pending = { waiting, frame };
   pendingOpen = pending;
-  // It goes when the Preview stops being the surface in view (another tab
-  // in front, the page hidden), after the shell has made the change; inline
-  // zoom is not touched.
-  const cancelOutOfView = () => queueMicrotask(() => {
-    if (pendingOpen === pending && !previewInView()) cancelPendingOpen();
+  // It goes when the Preview stops being the surface in front (the shell's
+  // answer: another tab, the fullscreen terminal, the notification chat, the
+  // page hidden); inline zoom is not touched.
+  const stopWatching = onFrontSurfaceChange(() => {
+    if (pendingOpen === pending && !previewIsFrontSurface()) cancelPendingOpen();
   });
-  document.addEventListener("uatu:before-surface-change", cancelOutOfView, { signal: waiting.signal });
-  document.addEventListener("visibilitychange", cancelOutOfView, { signal: waiting.signal });
+  waiting.signal.addEventListener("abort", stopWatching, { once: true });
   awaitPick(image, waiting.signal, () => {
     waiting.abort();
     if (pendingOpen !== pending) return;
     pendingOpen = null;
     const owned = frame.isConnected && image.closest(`.${FRAME_CLASS}`) === frame && presents(frame);
-    if (owned && image.currentSrc && viewerLifecycleGeneration() === generationAtActivation) open();
+    if (owned && previewIsFrontSurface() && image.currentSrc && viewerLifecycleGeneration() === generationAtActivation) open();
   });
 }
 
@@ -727,16 +727,6 @@ function awaitPick(image: HTMLImageElement, signal: AbortSignal, picked: () => v
     else requestAnimationFrame(checkForPickedSource);
   };
   requestAnimationFrame(checkForPickedSource);
-}
-
-// Whether the Preview is the surface in view: the page is visible and, in
-// touch mode, which shows one surface at a time, its tab is in front. Read
-// from the stamps the shell's surface CSS keys on (`data-ui-mode`,
-// `data-active-tab`), which it updates after `uatu:before-surface-change`.
-function previewInView(): boolean {
-  if (document.visibilityState === "hidden") return false;
-  const html = document.documentElement;
-  return html.getAttribute("data-ui-mode") !== "touch" || html.getAttribute("data-active-tab") === "preview";
 }
 
 // The one open waiting for a picture's source, with the frame it was
