@@ -204,9 +204,10 @@ describe("media boundary preserves the other Hub protocols", () => {
           // The client ends its side, which ends the linger: the connection
           // closes, the timer is cleared unfired, and nothing is retiring.
           connection.socket.end();
-          await waitFor(() => connection.closed(), "the lingering connection to close at the client's end");
+          // The Hub has processed the client's end once its retirement has
+          // finished; only then is the timer's state settled.
+          await waitFor(() => connection.closed() && metrics.get(UPGRADE_METRICS.retiring) === 0, "the lingering connection to close at the client's end and its retirement to finish");
           expect({ cleared: linger.cleared, fired: linger.fired }).toEqual({ cleared: true, fired: false });
-          await waitFor(() => metrics.get(UPGRADE_METRICS.retiring) === 0, "the retirement to finish");
           // The relayed answer bytes are counted whatever the read
           // boundaries: exactly what the client received, the refusal.
           expect(metrics.get(UPGRADE_METRICS.answerBytes)).toBe(connection.received().length);

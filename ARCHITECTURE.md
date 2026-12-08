@@ -668,32 +668,32 @@ writes queued for the client still complete locally first; clients may not send
 data before a 101, so input that would take the hold past 64 KiB, including
 bytes sent with the handshake, closes the connection. The browser's EOF follows
 everything Bun receives: it is passed on once the request is written if nothing
-is held, after the held bytes on a 101, and at once after a refusal, so it
-still ends a refused answer that streams. A refused upgrade is relayed with its
-well-formed `Connection` field replaced by `Connection: close` (only header
-lines, never the status line; malformed lines, judged by the same rule as
-framing, and a Connection field with a malformed continuation pass through
-unchanged; a malformed status line, even one beginning like a 101, is relayed
-as a close-delimited refusal and never opens a tunnel), and the boundary finds
-the answer's end from its framing: none for HEAD, 204 and 304, a single
-Content-Length of at most 15 significant digits, the last chunk and trailers of
-a chunked body (CRLF line ends, chunk sizes of at most 13 significant hex
-digits, `;`-introduced extensions), or else, and whenever that framing is
-broken, Bun ending its side (its EOF, without waiting for writes toward Bun to
-drain) or closing. An answer header block that would grow past 64 KiB closes
-both connections before more of it is kept; one the application leaves
-unfinished (no CRLF CRLF, such as bare LF line ends) when it ends its side (its
-EOF), closes or its connection fails is relayed as it came before the client
-side is retired; framing values are trimmed of spaces and tabs only, and a
-transfer-coding list frames the body only if every element is a plain token and
-only the last is `chunked`, and a `Content-Length` beside it is still
-validated; malformed framing (a folded or malformed header line, a bare CR or
-LF, an invalid framing value, a field value, continuation line or reason phrase
-with a byte other than visible characters, obs-text, spaces and tabs, judged by
-one byte rule everywhere) breaks the framing, even of a HEAD, 204 or 304
-answer. At the answer's end it destroys the private connection at once and ends
-the public one; once its writes toward the client have completed locally
-(handed to the operating system), the public one lingers, reading and
+is held, after the held bytes on a 101, and after a refusal without waiting for
+the answer to end, so it still ends a refused answer that streams. A refused
+upgrade is relayed with its well-formed `Connection` field replaced by
+`Connection: close` (only header lines, never the status line; malformed lines,
+judged by the same rule as framing, and a Connection field with a malformed
+continuation pass through unchanged; a malformed status line, even one
+beginning like a 101, is relayed as a close-delimited refusal and never opens a
+tunnel), and the boundary finds the answer's end from its framing: none for
+HEAD, 204 and 304, a single Content-Length of at most 15 significant digits,
+the last chunk and trailers of a chunked body (CRLF line ends, chunk sizes of
+at most 13 significant hex digits, `;`-introduced extensions), or else, and
+whenever that framing is broken, Bun ending its side (its EOF, without waiting
+for writes toward Bun to drain) or closing. An answer header block that would
+grow past 64 KiB closes both connections before more of it is kept; one the
+application leaves unfinished (no CRLF CRLF, such as bare LF line ends) when it
+ends its side (its EOF), closes or its connection fails is relayed as it came
+before the client side is retired; framing values are trimmed of spaces and
+tabs only, and a transfer-coding list frames the body only if every element is
+a plain token and only the last is `chunked`, and a `Content-Length` beside it
+is still validated; malformed framing (a folded or malformed header line, a
+bare CR or LF, an invalid framing value, a field value, continuation line or
+reason phrase with a byte other than visible characters, obs-text, spaces and
+tabs, judged by one byte rule everywhere) breaks the framing, even of a HEAD,
+204 or 304 answer. At the answer's end it destroys the private connection at
+once and ends the public one; once its writes toward the client have completed
+locally (handed to the operating system), the public one lingers, reading and
 discarding client input until the client ends it or for at most 2 s (RFC 9112
 9.6), and is then destroyed, even if the client keeps its side open. Some
 failures abort instead, destroying the public connection at once with no drain

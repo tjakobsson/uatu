@@ -460,11 +460,11 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
           options.metrics?.inc(UPGRADE_METRICS.heldBytes, -bytes); bytes = 0;
           return taken;
         },
-        holdEof(holding: boolean) {
+        setEofHeld(holding: boolean) {
           if (holding !== eofHeld) { eofHeld = holding; options.metrics?.inc(UPGRADE_METRICS.heldEnds, holding ? 1 : -1); }
         },
         /** Releases everything held: bytes and EOF. */
-        release() { this.takeBytes(); this.holdEof(false); },
+        release() { this.takeBytes(); this.setEofHeld(false); },
       };
     })();
     // Gauges of what upgrades awaiting their final answer hold.
@@ -492,7 +492,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
       if (clientRetirement.started || !heldInput.clientEnded || upstream.writableEnded) return;
       const canForwardClientEof = phase === "accepted" || phase === "refused" || (phase === "pending" && heldInput.bytes === 0);
       if (canForwardClientEof) upstream.end();
-      heldInput.holdEof(!canForwardClientEof);
+      heldInput.setEofHeld(!canForwardClientEof);
     };
     // The reader of the application's answer: the answer-head handler, then
     // a refusal's body relay. Retiring (an abort included) stops it, so

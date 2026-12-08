@@ -5,10 +5,10 @@
 
 import type { Server } from "bun";
 import { connect, createServer, type AddressInfo, type Socket } from "node:net";
-import { startMediaHttpBoundary, type MediaHttpBoundaryOptions } from "../src/server/media-http-boundary";
+import { startMediaHttpBoundary, UPGRADE_LINGER_MS, type MediaHttpBoundaryOptions } from "../src/server/media-http-boundary";
 import { PeakMetrics, upgradeMetricReaders } from "./upgrade-metrics";
-import { bodyAfterHead, loopbackEndpoint, openRawHttpConnection, websocketUpgradeRequest, type HttpEndpoint, type RawHttpConnection } from "./raw-http";
-import { holdLowLevelWrites, recordTimers, waitForArmedLinger } from "./media-boundary-doubles";
+import { bodyAfterHead, h2cUpgradeRequest, loopbackEndpoint, openRawHttpConnection, websocketUpgradeRequest, type HttpEndpoint, type RawHttpConnection } from "./raw-http";
+import { holdLowLevelWrites, recordTimers, waitForArmedLinger, whenSocketListens } from "./media-boundary-doubles";
 import { waitFor } from "./wait";
 
 /** Private connections a boundary opens (pass `connectPrivate` to it), so a
@@ -277,4 +277,23 @@ export async function pendingUpgradeWithCapturedUpstream(target: string, addDisp
   connection.socket.write(websocketUpgradeRequest(target, app.host));
   await waitFor(() => app.wire.requested, "the application to receive the upgrade request");
   return { app, connection, boundaryUpstream: privateConnections.opened[0]! };
+}
+
+/** An upgrade request that declares a body ("hello"), from a client that
+ * keeps its side open, to a boundary that answers it 400 and lingers, with
+ * the default linger timer held (it fires only through `linger.fire()`).
+ * Resolves once the 400 has drained and the linger timer is armed, with the
+ * boundary's public socket for that client, captured as it started reading. */
+export async function lingeringBoundary400(addDisposal: AddDisposal) {
+  const app = await startPrivateListenerBoundary("refuseAndClose", addDisposal);
+  const timers = recordTimers(addDisposal, { hold: [UPGRADE_LINGER_MS] });
+  let publicSocket: Socket | undefined;
+  let clientPort: number | undefined;
+  whenSocketListens(socket => clientPort !== undefined && socket.remotePort === clientPort, addDisposal, socket => { publicSocket = socket; });
+  const connection = openClientConnection(app, addDisposal, { allowHalfOpen: true });
+  await new Promise(resolve => connection.socket.once("connect", resolve));
+  clientPort = connection.socket.localPort;
+  connection.socket.write(h2cUpgradeRequest("POST", "/state", app.host, "Content-Length: 5\r\n", "hello"));
+  const linger = await waitForArmedLinger(connection, timers);
+  return { app, connection, timers, linger, publicSocket: publicSocket! };
 }

@@ -97,9 +97,18 @@ export function holdLowLevelWrites(socket: Socket) {
  * `addDisposal`'s dispose runs. */
 export function whenSocketListens(match: (socket: Socket) => boolean, addDisposal: (dispose: () => void) => void, then: (socket: Socket) => void): void {
   const seen = new WeakSet<Socket>();
+  onDataListenerRegistered(addDisposal, (socket) => {
+    if (!seen.has(socket) && match(socket)) { seen.add(socket); then(socket); }
+  });
+}
+
+/** Patches `net.Socket.prototype.on` so `observe` sees each `data`
+ * listener as it is registered, before the registration; restores it when
+ * `addDisposal`'s dispose runs. */
+function onDataListenerRegistered(addDisposal: (dispose: () => void) => void, observe: (socket: Socket, listener: (data: Buffer) => void) => void): void {
   const realOn = Socket.prototype.on;
   Socket.prototype.on = function (this: Socket, event: string | symbol, listener: (...args: unknown[]) => void) {
-    if (event === "data" && !seen.has(this) && match(this)) { seen.add(this); then(this); }
+    if (event === "data") observe(this, listener as (data: Buffer) => void);
     return realOn.call(this, event, listener);
   } as typeof Socket.prototype.on;
   addDisposal(() => { Socket.prototype.on = realOn; });
@@ -137,12 +146,7 @@ export function afterDestroy(socket: Socket, then: () => void): void {
  * dispose runs. */
 export function captureDataListeners(match: (socket: Socket) => boolean, addDisposal: (dispose: () => void) => void) {
   const listeners: ((data: Buffer) => void)[] = [];
-  const realOn = Socket.prototype.on;
-  Socket.prototype.on = function (this: Socket, event: string | symbol, listener: (...args: unknown[]) => void) {
-    if (event === "data" && match(this)) listeners.push(listener as (data: Buffer) => void);
-    return realOn.call(this, event, listener);
-  } as typeof Socket.prototype.on;
-  addDisposal(() => { Socket.prototype.on = realOn; });
+  onDataListenerRegistered(addDisposal, (socket, listener) => { if (match(socket)) listeners.push(listener); });
   return listeners;
 }
 

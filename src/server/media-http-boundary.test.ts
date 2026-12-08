@@ -9,7 +9,7 @@ import { afterDestroy, captureDataListeners, controlledHandoff, holdEndCallbacks
 import { waitFor } from "../../tests/wait";
 import { expectRefusedConnectionNotReused } from "../../tests/raw-http-assertions";
 import { afterHandshakeRequest, bodyAfterHead, h2cUpgradeRequest, handshakeWithFrame, maskedTextFrame, openRawHttpConnection, websocketUpgradeRequest } from "../../tests/raw-http";
-import { ACCEPTED_101, answerHeadToClient, capturePrivateConnections, chunkedRefusalToClient, informationalFloodToPausedClient, lingeringRefusal, observeTunnelStart, openClientConnection, pendingUpgradeWithCapturedUpstream, refusalQueuedForPausedClient, refusalRelayedUntilApplicationCloses, refusalToPausedClient, refusalWithBody, refusedAnswerThatStaysOpen, startPrivateListenerBoundary, upgradeWithWritesTowardApplicationHeld, waitForClientClosedAndApplicationEof, waitForClosureWhileWriting } from "../../tests/private-listener-boundary";
+import { ACCEPTED_101, answerHeadToClient, capturePrivateConnections, chunkedRefusalToClient, informationalFloodToPausedClient, lingeringBoundary400, lingeringRefusal, observeTunnelStart, openClientConnection, pendingUpgradeWithCapturedUpstream, refusalQueuedForPausedClient, refusalRelayedUntilApplicationCloses, refusalToPausedClient, refusalWithBody, refusedAnswerThatStaysOpen, startPrivateListenerBoundary, upgradeWithWritesTowardApplicationHeld, waitForClientClosedAndApplicationEof, waitForClosureWhileWriting } from "../../tests/private-listener-boundary";
 import { recordStops, refusedStream, requestWithForgedForwarding, startBunBoundary, startUpgradeFixture, stopGracefully } from "../../tests/bun-boundary-fixtures";
 
 const disposals: (() => unknown | Promise<unknown>)[] = [];
@@ -720,13 +720,9 @@ test("the boundary's 400 for an upgrade with a body reaches a client that keeps 
 });
 
 test("the boundary's 400 lingers for a client that keeps its side open, until the linger timer fires", async () => {
-  const app = await startPrivateListenerBoundary("refuseAndClose", addDisposal);
-  // The default linger timer is held: it fires only when the test says so.
-  const timers = recordTimers(dispose => disposals.push(dispose), { hold: [UPGRADE_LINGER_MS] });
-  const connection = openClientConnection(app, addDisposal, { allowHalfOpen: true });
-  connection.socket.write(h2cUpgradeRequest("POST", "/state", app.host, "Content-Length: 5\r\n", "hello"));
-  // The 400 drains, the boundary ends its side, and the linger timer is armed.
-  const linger = await waitForArmedLinger(connection, timers);
+  // The 400 has drained, the boundary has ended its side, and the linger
+  // timer (held) is armed.
+  const { app, connection, timers, linger } = await lingeringBoundary400(addDisposal);
   timers.stop();
   expect(connection.contentLengthResponse()?.status).toBe(400);
   // Lingering: with the timer held and the client's side open, the
@@ -739,20 +735,10 @@ test("the boundary's 400 lingers for a client that keeps its side open, until th
 });
 
 test("a client error on the boundary's 400 aborts through retirement at once: no retiring connection, no linger left", async () => {
-  const app = await startPrivateListenerBoundary("refuseAndClose", addDisposal);
-  const timers = recordTimers(addDisposal, { hold: [UPGRADE_LINGER_MS] });
-  let publicSocket: NetSocket | undefined;
-  let clientPort: number | undefined;
-  whenSocketListens(socket => clientPort !== undefined && socket.remotePort === clientPort, addDisposal, socket => { publicSocket = socket; });
-  const connection = openClientConnection(app, addDisposal, { allowHalfOpen: true });
-  await new Promise(resolve => connection.socket.once("connect", resolve));
-  clientPort = connection.socket.localPort;
-  connection.socket.write(h2cUpgradeRequest("POST", "/state", app.host, "Content-Length: 5\r\n", "hello"));
-  // The 400 drains and the connection lingers.
-  const linger = await waitForArmedLinger(connection, timers);
+  const { app, connection, linger, publicSocket } = await lingeringBoundary400(addDisposal);
   expect(app.retiring()).toBe(1);
   // A client error: retirement is left at once, before any close event.
-  publicSocket!.emit("error", new Error("client connection failed"));
+  publicSocket.emit("error", new Error("client connection failed"));
   expect(app.retiring()).toBe(0);
   expect({ cleared: linger.cleared, fired: linger.fired }).toEqual({ cleared: true, fired: false });
   // The boundary's side is gone: a client write is reset.
