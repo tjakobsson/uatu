@@ -4,7 +4,7 @@ import { connect, type AddressInfo, type Socket } from "node:net";
 import type { Duplex } from "node:stream";
 import type { Server, SocketAddress } from "bun";
 import type { MetricsRegistry } from "../debug/metrics";
-import { createAnswerHeadScanner, createBodyFramingTracker, type BodyFramingTracker } from "./upgrade-framing";
+import { createAnswerHeadScanner, createBodyFramingTracker, WELL_FORMED_FIELD_LINE, type BodyFramingTracker } from "./upgrade-framing";
 
 /** The existing Bun listener must be private HTTP on a loopback ephemeral port.
  * Keep its literal HTMLBundle routes and WebSocket handlers at their callsite.
@@ -411,10 +411,13 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
           return;
         }
         phase = "refused";
-        // The Connection field is replaced, continuation lines included.
+        // A well-formed Connection field is replaced, continuation lines
+        // included. Malformed lines (such as whitespace before the colon) are
+        // passed through as they came: they already make the answer
+        // close-delimited.
         let inConnection = false;
         const kept = lines.filter(line => {
-          inConnection = /^[ \t]/.test(line) ? inConnection : /^connection\s*:/i.test(line);
+          inConnection = /^[ \t]/.test(line) ? inConnection : WELL_FORMED_FIELD_LINE.test(line) && /^connection:/i.test(line);
           return !inConnection;
         });
         writeClient(Buffer.from(`${kept.join("\r\n")}\r\nConnection: close\r\n\r\n`, "latin1"));
@@ -429,9 +432,9 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     upstream.on("data", onUpgradeResponseData);
     // Relays a refused answer's body with backpressure. At the end its framing
     // gives, the private side is destroyed at once (the application has given
-    // its whole answer) and the client side is ended, then destroyed once the
-    // answer has drained to it; without framing, the private side's close
-    // ends it.
+    // its whole answer) and the client side is retired through the shared
+    // path (createUpgradeClientRetirement: drain, then linger); without
+    // framing, the private side's close ends it.
     const relayRefusedBody = (body: BodyFramingTracker | undefined, first: Buffer) => {
       const relay = (data: Buffer) => {
         const taken = body ? body.feed(data) : data.length;

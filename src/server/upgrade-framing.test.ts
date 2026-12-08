@@ -41,6 +41,17 @@ test("a bare CR or LF inside an answer header line breaks the framing", () => {
   expect(framed("Content-Length: 5\r")).toBe(false);
 });
 
+test("Content-Length is validated even beside a valid Transfer-Encoding", () => {
+  // Valid together: Transfer-Encoding delimits.
+  expect(framed("Transfer-Encoding: chunked", "Content-Length: 5")).toBe(true);
+  // An invalid or duplicated length breaks the framing, bodyless or not.
+  expect(framed("Transfer-Encoding: chunked", "Content-Length: abc")).toBe(false);
+  expect(framed("Transfer-Encoding: chunked", "Content-Length: 5", "Content-Length: 5")).toBe(false);
+  expect(framedAnswer("HEAD", "404", "Transfer-Encoding: chunked", "Content-Length: abc")).toBe(false);
+  expect(framedAnswer("GET", "204", "Transfer-Encoding: chunked", "Content-Length: 1x")).toBe(false);
+  expect(framedAnswer("GET", "304", "Transfer-Encoding: chunked", "Content-Length: 5", "Content-Length: 6")).toBe(false);
+});
+
 test("malformed framing breaks even a bodyless answer's framing", () => {
   // Well-formed framing on HEAD, 204 and 304 still means no body.
   expect(framedAnswer("HEAD", "404", "Content-Length: 5")).toBe(true);
@@ -72,6 +83,14 @@ test("a transfer-coding list with any malformed or empty element breaks the fram
   expect(framed("Transfer-Encoding: chunked;foo=bar")).toBe(false);
   // chunked may only be the last coding (RFC 9112 6.1).
   expect(framed("Transfer-Encoding: chunked, chunked")).toBe(false);
+});
+
+test("the answer-head scanner refuses a complete block past its limit that arrives in one read", () => {
+  const scanner = createAnswerHeadScanner(32, () => {});
+  expect(scanner.feed(Buffer.from(`HTTP/1.1 404 ${"x".repeat(32)}\r\n\r\nbody`))).toBe("overflow");
+  // A block that fits, terminator included, is found in one read.
+  const found = scanner.feed(Buffer.from("HTTP/1.1 404 Not\r\n\r\n"));
+  expect(typeof found === "string" ? found : found.block.length).toBe(20);
 });
 
 test("the answer-head scanner finds a block across reads and refuses one past its limit", () => {

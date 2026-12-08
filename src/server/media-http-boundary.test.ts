@@ -462,14 +462,21 @@ test("a chunked refused answer, split across writes, ends the connection after i
   expect(bodyAfterHead(connection.received())).toBe(body.join(""));
 });
 
+/** A client that keeps its side open, reads nothing yet, and asks `app` for
+ * an upgrade the application will refuse. */
+function pausedClientOfRefusedUpgrade(app: { server: { port?: number }; host: string }) {
+  const connection = openConnectionWithTeardown(app, { allowHalfOpen: true });
+  connection.socket.pause();
+  connection.socket.write(websocketUpgradeRequest("/refused", app.host));
+  return connection;
+}
+
 /** A refusal with a `body` of Content-Length framing, sent whole by the
  * application, to a client that keeps its side open and reads nothing yet. */
 async function refusalToPausedClient(body: string) {
   const app = await privateListenerBoundary(socket => socket.write(`HTTP/1.1 404 Not Found\r\nContent-Length: ${body.length}\r\n\r\n${body}`));
   app.wire.answer();
-  const connection = openConnectionWithTeardown(app, { allowHalfOpen: true });
-  connection.socket.pause();
-  connection.socket.write(websocketUpgradeRequest("/refused", app.host));
+  const connection = pausedClientOfRefusedUpgrade(app);
   return { app, connection };
 }
 
@@ -623,6 +630,22 @@ test("a complete answer head over the limit closes both connections", async () =
   expect(app.peakAnswerHead()).toBeLessThanOrEqual(64 * 1024);
 });
 
+test("a malformed Connection line is passed through untouched by the refusal rewrite", async () => {
+  let privateSide!: NetSocket;
+  const app = await privateListenerBoundary(socket => {
+    privateSide = socket; socket.write("HTTP/1.1 404 Not Found\r\nConnection : keep-alive\r\nConnection: upgrade\r\n\r\nbody");
+  });
+  app.wire.answer();
+  const connection = openConnectionWithTeardown(app);
+  connection.socket.write(websocketUpgradeRequest("/refused", app.host));
+  await until(() => connection.received().endsWith("body"));
+  privateSide.end();
+  await until(() => connection.closed());
+  // The well-formed field is replaced; the malformed line, which already
+  // makes the answer close-delimited, is left as it came.
+  expect(connection.received()).toBe("HTTP/1.1 404 Not Found\r\nConnection : keep-alive\r\nConnection: close\r\n\r\nbody");
+});
+
 test("a folded Connection field is removed whole when the refusal is rewritten", async () => {
   let privateSide!: NetSocket;
   const app = await privateListenerBoundary(socket => {
@@ -691,9 +714,7 @@ async function refusalQueuedForPausedClient() {
     privateSide = socket; socket.write(`HTTP/1.1 404 Not Found\r\nContent-Length: ${sent * 2}\r\n\r\n${"x".repeat(sent)}`);
   });
   app.wire.answer();
-  const connection = openConnectionWithTeardown(app, { allowHalfOpen: true });
-  connection.socket.pause();
-  connection.socket.write(websocketUpgradeRequest("/refused", app.host));
+  const connection = pausedClientOfRefusedUpgrade(app);
   await until(() => app.backpressure() === 1);
   return { app, connection, privateSide };
 }
@@ -732,9 +753,7 @@ async function informationalFloodToPausedClient(boundaryOptions?: Parameters<typ
   let privateSide!: NetSocket;
   const app = await privateListenerBoundary(socket => { privateSide = socket; for (let i = 0; i < 128; i++) socket.write(hint); }, boundaryOptions);
   app.wire.answer();
-  const connection = openConnectionWithTeardown(app, { allowHalfOpen: true });
-  connection.socket.pause();
-  connection.socket.write(websocketUpgradeRequest("/refused", app.host));
+  const connection = pausedClientOfRefusedUpgrade(app);
   await until(() => app.backpressure() === 1);
   return { app, connection, privateSide };
 }

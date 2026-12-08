@@ -7,16 +7,16 @@
  * after it, "pending" while it is unfinished, or "overflow" once it would
  * pass the limit; `onLength` reports how many bytes are kept. */
 export function createAnswerHeadScanner(limit: number, onLength: (length: number) => void) {
-  let chunks: Buffer[] = [], length = 0, matched = 0;
+  let chunks: Buffer[] = [], length = 0, terminatorBytesMatched = 0;
   const setLength = (next: number) => { length = next; onLength(next); };
   return {
-    reset() { chunks = []; matched = 0; if (length) setLength(0); },
+    reset() { chunks = []; terminatorBytesMatched = 0; if (length) setLength(0); },
     feed(data: Buffer): { block: Buffer; rest: Buffer } | "pending" | "overflow" {
       let end = -1;
       for (let k = 0; k < data.length; k++) {
         const byte = data[k]!;
-        matched = byte === (matched % 2 === 0 ? 0x0d : 0x0a) ? matched + 1 : byte === 0x0d ? 1 : 0;
-        if (matched === 4) { end = k + 1; break; }
+        terminatorBytesMatched = byte === (terminatorBytesMatched % 2 === 0 ? 0x0d : 0x0a) ? terminatorBytesMatched + 1 : byte === 0x0d ? 1 : 0;
+        if (terminatorBytesMatched === 4) { end = k + 1; break; }
       }
       if (length + (end < 0 ? data.length : end) > limit) { this.reset(); return "overflow"; }
       if (end < 0) { chunks.push(data); setLength(length + data.length); return "pending"; }
@@ -32,6 +32,11 @@ export function createAnswerHeadScanner(limit: number, onLength: (length: number
  * turns true at its end; `framed` turns false once the framing is broken or
  * out of bounds, leaving the answer to end with the connection. */
 export type BodyFramingTracker = { feed: (data: Buffer) => number; readonly done: boolean; readonly framed: boolean };
+
+/** One HTTP token (RFC 9110 5.6.2): field names and transfer codings. */
+const TOKEN = "[!#$%&'*+.^_`|~0-9A-Za-z-]+";
+/** A header line with a well-formed name: a token directly before the colon. */
+export const WELL_FORMED_FIELD_LINE = new RegExp(`^${TOKEN}:`);
 
 /** Strips HTTP optional whitespace (SP and HTAB) only, unlike `trim()`. */
 const trimOws = (text: string) => text.replace(/^[ \t]+|[ \t]+$/g, "");
@@ -50,19 +55,20 @@ export function createBodyFramingTracker(method: string | undefined, status: str
   // whitespace there could hide a framing field; and invalid
   // Transfer-Encoding or Content-Length values (below).
   if (headerLines.some(line => line.startsWith(" ") || line.startsWith("\t") || /[\r\n]/.test(line))) return undefined;
-  if (!headerLines.every(line => /^[!#$%&'*+.^_`|~0-9A-Za-z-]+:/.test(line))) return undefined;
+  if (!headerLines.every(line => WELL_FORMED_FIELD_LINE.test(line))) return undefined;
   const values = (name: string) => headerLines.flatMap(line => {
     const colon = line.indexOf(":");
     return line.slice(0, colon).toLowerCase() === name ? [trimOws(line.slice(colon + 1))] : [];
   });
   // Every listed coding must be a plain token (no parameters, no empty
-  // element), with chunked only last. Any Transfer-Encoding, even an empty
-  // one, rules out Content-Length.
+  // element), with chunked only last.
   const transferEncodings = values("transfer-encoding");
   const codings = transferEncodings.join(",").split(",").map(coding => trimOws(coding).toLowerCase());
-  if (transferEncodings.length && (!codings.every(coding => /^[!#$%&'*+.^_`|~0-9a-z-]+$/.test(coding))
+  if (transferEncodings.length && (!codings.every(coding => new RegExp(`^${TOKEN}$`).test(coding))
     || codings.slice(0, -1).includes("chunked"))) return undefined;
-  const lengths = transferEncodings.length ? [] : values("content-length");
+  // A Content-Length is validated even beside a Transfer-Encoding, which
+  // still delimits the body when both are valid: a single run of digits.
+  const lengths = values("content-length");
   const length = lengths.length === 1 ? /^0*(\d{0,15})$/.exec(lengths[0]!) : null;
   if (lengths.length && !(length && lengths[0] !== "")) return undefined;
   if (method === "HEAD" || status === "204" || status === "304") return fixedBodyEnd(0);
