@@ -20,7 +20,7 @@ import { createVisualViewportSizer, type VisualViewportSizer } from "../shared/v
 import { announceZoom, createZoomStatus, zoomLevelLabel } from "./announce";
 import { capturePointer, classifyPress, DOUBLE_TAP_MAX_GAP_MS, GestureTracker, pointerPoint } from "./gestures";
 import { devicePixelScale, naturalSize, rasterEnlarged, sameAspectRatio, type MediaKind } from "./media";
-import { gestureZoom, keyPan, panBy, RestCommit } from "./motion";
+import { gestureZoom, keyPan, markZoomLimits, panBy, RestCommit } from "./motion";
 import {
   actualPixelsScale,
   boundKeepVisible,
@@ -66,6 +66,10 @@ export type ViewerOpenOptions = {
   returnFocusTo?: HTMLElement | null;
   // Runs after the viewer has closed and any focus has been returned.
   afterClose?: () => void;
+  // How the reader opened it, from the activation itself (see
+  // InlineZoomOptions.open): whether the close control shows its focus ring.
+  // Omitted, it is judged from the focus the viewer was opened from.
+  viaKeyboard?: boolean;
 };
 
 // One open of the viewer, as returned to the surface that opened it. Every
@@ -558,7 +562,7 @@ function openViewer(internals: ViewerInternals, descriptor: ViewerDescriptor, op
 
   // Read before showModal() moves focus into the dialog, which some browsers
   // (WebKit, after a tap) count as keyboard focus whatever activated it.
-  const keyboard = openedByKeyboard(document);
+  const keyboard = options.viaKeyboard ?? openedByKeyboard(document);
   if (!internals.dialog.open) {
     internals.dialog.showModal();
   }
@@ -875,13 +879,7 @@ function syncLevel(internals: ViewerInternals, geometry: Geometry): void {
   if (internals.level.textContent !== text) internals.level.textContent = text;
   const { min, max } = scaleLimits(internals, geometry);
   const { scale } = internals.transform;
-  setUnavailable(internals.buttons.zoomIn, scale >= max * (1 - 1e-6));
-  setUnavailable(internals.buttons.zoomOut, scale <= min * (1 + 1e-6));
-}
-
-function setUnavailable(button: HTMLButtonElement, unavailable: boolean): void {
-  const value = String(unavailable);
-  if (button.getAttribute("aria-disabled") !== value) button.setAttribute("aria-disabled", value);
+  markZoomLimits(internals.buttons.zoomIn, internals.buttons.zoomOut, scale, max, scale <= min * (1 + 1e-6));
 }
 
 function announceLevel(internals: ViewerInternals): void {

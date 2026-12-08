@@ -295,6 +295,19 @@ describe("closing the media viewer", () => {
     }
   });
 
+  test("the activation's own modality decides the focus ring, whatever had focus before", () => {
+    // Safari leaves focus on a control the keyboard focused earlier when the
+    // reader then clicks the media: that focus says nothing about the click.
+    const focused = { matches: (selector: string) => selector === ":focus-visible" };
+    Object.defineProperty(h.document, "activeElement", { configurable: true, get: () => focused });
+    const dialog = () => h.document.querySelector("dialog.media-viewer")!;
+    const pointer = h.viewer.openMediaViewer({ kind: "raster", src: "http://localhost/shot.png" }, { viaKeyboard: false });
+    expect(dialog().hasAttribute("data-pointer-opened")).toBe(true);
+    pointer.close();
+    h.viewer.openMediaViewer({ kind: "raster", src: "http://localhost/shot.png" }, { viaKeyboard: true });
+    expect(dialog().hasAttribute("data-pointer-opened")).toBe(false);
+  });
+
   test("the close control closes the viewer", () => {
     h.viewer.openMediaViewer({ kind: "mermaid", svg: mermaidSvg(h.document) }, {});
     h.document.querySelector<HTMLButtonElement>(".media-viewer-close")!.click();
@@ -759,6 +772,20 @@ describe("a viewer session across re-renders", () => {
       tapAt(2, [400, 300], [402, 300], 600);
       settle();
       expect(dialogOpen()).toBe(false);
+    });
+
+    test("a second backdrop press within the interval, released after it, fits rather than closes", () => {
+      fitted();
+      press("Zoom in");
+      pointer("pointerdown", 1, 400, 30, 0);
+      pointer("pointerup", 1, 400, 30, 20);
+      // Pressed 250ms after the first release, held past the interval.
+      pointer("pointerdown", 2, 401, 31, 270);
+      settle();
+      pointer("pointerup", 2, 401, 31, 380);
+      settle();
+      expect(dialogOpen()).toBe(true);
+      expect(state()).toEqual({ tx: 16, ty: 108, scale: 1.92 });
     });
 
     test("any press in the viewer, a toolbar control's too, keeps a backdrop tap from closing it", () => {

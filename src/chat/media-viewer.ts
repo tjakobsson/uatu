@@ -44,6 +44,8 @@ export type ChatMedia = {
   opener: HTMLElement;
   // The laid-out size, for an SVG that reports no intrinsic size.
   fallbackSize?: Size;
+  // How the reader opened it (see ViewerOpenOptions.viaKeyboard).
+  viaKeyboard?: boolean;
 };
 
 // Opens nothing for a source that fails the check.
@@ -54,6 +56,7 @@ export function openChatMedia(media: ChatMedia): void {
   openMediaViewer(
     { kind: media.kind, src, alt: media.name, caption: media.name, fallbackSize: media.fallbackSize },
     {
+      viaKeyboard: media.viaKeyboard,
       returnFocusTo: focus.returnFocusTo,
       afterClose: () => {
         focus.afterReturn();

@@ -25,6 +25,10 @@ Uatu SHALL offer zoom and pan for raster image file previews, SVG file previews,
 - **WHEN** a video, audio file or PDF is previewed, or the terminal is shown
 - **THEN** no zoom control or zoom gesture is added to it
 
+#### Scenario: A Mermaid syntax error offers no zoom
+- **WHEN** a Mermaid block fails to parse and Mermaid draws its error message in its place
+- **THEN** that drawing gets no inline zoom controls
+
 ### Requirement: Small media opens the viewer without inline zoom
 Media rendered smaller than 96 CSS pixels in width or height, such as badges, icons and thumbnails, SHALL NOT offer inline zoom. Activating it SHALL open the fullscreen viewer.
 
@@ -243,7 +247,12 @@ An image that is the only content of a link, apart from whitespace, SHALL open t
 - **THEN** no "Open link" action is shown
 
 ### Requirement: An image sharing its link with other content stays a plain link
-An image inside a link that also holds other content, such as text other than whitespace, a caption or another element, SHALL stay part of a plain link. It SHALL offer no inline zoom and no viewer, and activating it SHALL follow the link under the preview's normal link rules.
+An image inside a link that also holds other content, such as text other than whitespace, a caption or another element, SHALL stay part of a plain link. It SHALL offer no inline zoom and no viewer, and activating it SHALL follow the link under the preview's normal link rules. So SHALL an image inside another interactive element, such as a disclosure's `<summary>`, a button or a label.
+
+#### Scenario: An image inside a disclosure's summary stays plain
+- **WHEN** a document puts an image inside a `<details>` element's `<summary>`, or inside another interactive element such as a button or a label
+- **THEN** the image shows no inline zoom controls and the viewer does not open from it
+- **AND** activating it does what the element it is in does
 
 #### Scenario: A captioned linked image follows its link
 - **WHEN** a document contains a link holding an image and caption text, and the user clicks the image
@@ -259,8 +268,9 @@ Each zoomable media SHALL be reachable by keyboard as one interactive element wi
 - **AND** pressing Enter or Space opens the fullscreen viewer
 
 #### Scenario: An image inside its link is no tab stop of its own
-- **WHEN** a document image the author gave a `tabindex` is the only content of a link or a `<picture>`
-- **THEN** Tab reaches the link or the `<picture>` once, and not the image inside it
+- **WHEN** a document image the author gave a `tabindex` is the only content of a link or a `<picture>`, or the author gave the link or the `<picture>` one
+- **THEN** Tab reaches the link or the `<picture>` once, in its place in the document, and not the image inside it
+- **AND** the next Tab reaches its zoom controls
 
 #### Scenario: Inline controls are reachable by keyboard
 - **WHEN** keyboard focus is on zoomable inline media and the user presses Tab
@@ -448,6 +458,10 @@ Opening the viewer SHALL move keyboard focus to its close control. That control 
 - **WHEN** the user taps media at fit on a touch screen
 - **THEN** the viewer opens with focus on its close control and no focus ring
 - **AND** once the user presses a key in the viewer, the focused control shows its ring
+
+#### Scenario: A click after keyboard use shows no ring
+- **WHEN** keyboard focus is on another control and the user clicks media at fit, so focus stays where it was
+- **THEN** the viewer opens with focus on its close control and no focus ring
 
 #### Scenario: A keyboard open shows the ring
 - **WHEN** the user presses Enter on focused media

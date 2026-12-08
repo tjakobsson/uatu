@@ -358,7 +358,7 @@ async function renderSingleDiagram(
 // diagram. Those must not enter the cache — a live reload delivering the
 // corrected source has to re-render. Detection covers Mermaid's error
 // markers across versions plus the explicit attribute our tests stub.
-function isErrorDiagramSvg(svg: SVGElement): boolean {
+export function isErrorDiagramSvg(svg: SVGElement): boolean {
   if (svg.getAttribute("aria-roledescription") === "error") return true;
   if (svg.hasAttribute("data-mermaid-error")) return true;
   return svg.querySelector(".error-icon, .error-text") !== null;

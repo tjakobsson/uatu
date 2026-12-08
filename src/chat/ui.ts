@@ -2302,7 +2302,8 @@ export function initChat(api = new ChatApiClient()): void {
     if (!source) return;
     // The type chat recorded when it took the image in (see chatMediaKind).
     const kind = chatMediaKind(view.getAttribute("data-attachment-view-type"));
-    openChatMedia({ source, name: view.getAttribute("data-attachment-view-name") ?? "attachment", kind, opener: view });
+    // A click with no pointer detail is Enter or Space on the thumbnail button.
+    openChatMedia({ source, name: view.getAttribute("data-attachment-view-name") ?? "attachment", kind, opener: view, viaKeyboard: event.detail === 0 });
   });
 
   attachButton?.addEventListener("click", () => {

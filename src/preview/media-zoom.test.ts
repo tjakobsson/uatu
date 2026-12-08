@@ -282,6 +282,29 @@ describe("what a framed image's control says", () => {
     }
   });
 
+  test("the media's one control takes the natural tab order, and nothing inside it is a tab stop", () => {
+    mount(newSession(), renderMarkdownToHtml([
+      '<a href="./t.md" tabindex="5"><img src="./a.png" alt="jumping" tabindex="3"></a>',
+      '<a href="./t.md"><picture tabindex="0"><source srcset="./w.png"><img src="./a.png" alt="linked picture" tabindex="0"></picture></a>',
+      '<picture tabindex="4"><source srcset="./w.png"><img src="./a.png" alt="picture"></picture>',
+    ].join("\n\n")).html);
+    const activatorOf = (alt: string) => frameOf(alt).querySelector<HTMLElement>(".media-zoom-activator")!;
+    // A link takes its natural place; anything else is made a tab stop there.
+    expect(activatorOf("jumping").hasAttribute("tabindex")).toBe(false);
+    expect(activatorOf("linked picture").hasAttribute("tabindex")).toBe(false);
+    expect(activatorOf("picture").getAttribute("tabindex")).toBe("0");
+    for (const alt of ["jumping", "linked picture", "picture"]) {
+      expect(activatorOf(alt).querySelectorAll("[tabindex]")).toHaveLength(0);
+    }
+  });
+
+  test("an image inside another interactive element, such as a disclosure's summary, stays plain", () => {
+    mount(newSession(), renderMarkdownToHtml('<details><summary><img src="./a.png" alt="summary image"> More</summary>Body</details>\n\n![plain](./b.png)').html);
+    expect(preview.querySelector('.media-zoom-frame img[alt="summary image"]')).toBeNull();
+    expect(preview.querySelector("summary button, summary [role=button], summary .media-zoom-toolbar")).toBeNull();
+    expect(frameOf("plain")).not.toBeNull();
+  });
+
   test("a description the author linked to the image stays its description, on the link or picture that takes focus", () => {
     mount(newSession(), renderMarkdownToHtml([
       '<a href="./t.md"><img src="./a.png" alt="linked" aria-describedby="note"></a>',
@@ -500,6 +523,20 @@ describe("selecting another file", () => {
     // The second revision's diagrams take the zoom carried for them.
     await renderDiagrams(2);
     expect(scaleOf(preview.querySelector<HTMLElement>(".mermaid > .media-zoom-frame")!)).toBeCloseTo(1.25, 9);
+  });
+
+  test("a Mermaid error diagram is drawn, but offers no zoom", async () => {
+    (globalThis as any).mermaid = {
+      initialize() {},
+      async run({ nodes }: { nodes: HTMLElement[] }) {
+        for (const node of nodes) node.innerHTML = '<svg aria-roledescription="error" viewBox="0 0 400 200"><text class="error-text">Syntax error</text></svg>';
+      },
+    };
+    __resetMermaidStateForTests();
+    mount(newSession(), '<div class="mermaid">graph TD; A--></div>');
+    await renderDiagrams(1);
+    expect(preview.querySelector(".mermaid svg")).not.toBeNull();
+    expect(preview.querySelector(".mermaid .media-zoom-frame")).toBeNull();
   });
 
   test("a load or a diagram render that lands while the old body waits to be replaced writes nothing and opens nothing", async () => {

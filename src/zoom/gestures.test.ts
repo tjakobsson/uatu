@@ -250,6 +250,18 @@ describe("GestureTracker", () => {
     expect(types().filter(type => type === "tap").length).toBe(2);
   });
 
+  test("a second tap pairs by when it was pressed, within the window after the first release, however long it is held", () => {
+    for (const make of [touch, mouse]) {
+      const { tracker, types } = recorder();
+      tracker.down(make(1, 100, 100, 0));
+      tracker.up(make(1, 100, 100, 40));
+      // Pressed 250ms after the first release, released 200ms later.
+      tracker.down(make(1, 100, 100, 290));
+      tracker.up(make(1, 100, 100, 390 + 100));
+      expect(types().filter(type => type === "tap" || type === "double-tap")).toEqual(["tap", "double-tap"]);
+    }
+  });
+
   test("the mouse pairs clicks in the same window as touch, and a slow click is still a click", () => {
     const quick = recorder();
     // A click held 900ms is a click; a second within the window makes a pair.

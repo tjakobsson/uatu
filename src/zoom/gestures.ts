@@ -251,7 +251,11 @@ export class GestureTracker {
       previous &&
       previous.target === target &&
       previous.type === point.type &&
-      point.time - previous.time <= DOUBLE_TAP_MAX_GAP_MS &&
+      // From the first release to the second press: the same moment a
+      // surface stops waiting for a lone tap (the viewer cancels a settling
+      // backdrop tap on that press), so a second press within it pairs
+      // however long it is held.
+      pointer.downTime - previous.time <= DOUBLE_TAP_MAX_GAP_MS &&
       Math.hypot(point.x - previous.x, point.y - previous.y) <= DOUBLE_TAP_SLOP
     ) {
       this.lastTap = null;

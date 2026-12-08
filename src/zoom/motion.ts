@@ -108,6 +108,22 @@ export function writeZoomState(element: Element, { tx, ty, scale }: ZoomTransfor
   element.setAttribute("data-zoom-state", JSON.stringify({ tx, ty, scale }));
 }
 
+// Zoom in and zoom out marked unavailable at the ends of a surface's range,
+// as both toolbars show them: zoom in at `max` (a single rule), zoom out when
+// the surface says it is at its lower end (inline: at fit; the viewer: at
+// its minimum). They stay focusable (`aria-disabled`, not `disabled`), so
+// pressing one to its limit never drops keyboard focus; only a change is
+// written, as this runs on every gesture frame.
+export function markZoomLimits(zoomIn: Element | null | undefined, zoomOut: Element | null | undefined, scale: number, max: number, atLowerEnd: boolean): void {
+  setUnavailable(zoomIn, scale >= max * (1 - 1e-6));
+  setUnavailable(zoomOut, atLowerEnd);
+}
+
+function setUnavailable(button: Element | null | undefined, unavailable: boolean): void {
+  const value = String(unavailable);
+  if (button && button.getAttribute("aria-disabled") !== value) button.setAttribute("aria-disabled", value);
+}
+
 export type RestCommitTarget = {
   // Carries `data-zoom-state` (the committed transform) and
   // `data-zoom-pending` (a commit still to come).

@@ -24,7 +24,7 @@
 // different session closes the viewer and forgets all zoom. A theme change
 // re-renders diagrams in place and keeps their zoom. Nothing here is persisted.
 
-import { onMermaidDiagramRendered, setMermaidRenderPriority } from "../render/preview";
+import { isErrorDiagramSvg, onMermaidDiagramRendered, setMermaidRenderPriority } from "../render/preview";
 import {
   activatorOf,
   attachInlineZoom,
@@ -307,10 +307,11 @@ function previewMedia(root: HTMLElement): [string, InlineZoom | null][] {
 // The reader's dismissal returns focus to the activator of the media's
 // current copy (re-renders update it through `replace`), then to expand when
 // that opened the viewer.
-function openPreviewViewer(descriptor: ViewerDescriptor, identity: string, opener: HTMLElement): void {
+function openPreviewViewer(descriptor: ViewerDescriptor, identity: string, opener: HTMLElement, viaKeyboard: boolean): void {
   if (!presents(opener)) return;
   const focus = viewerFocusReturn(opener);
   const session = openMediaViewer(descriptor, {
+    viaKeyboard,
     returnFocusTo: focus.returnFocusTo,
     afterClose: () => {
       // The preview's own close (closePreviewViewer) has let it go already.
@@ -351,12 +352,20 @@ function closePreviewViewer(): void {
 function activatorFor(image: HTMLImageElement): HTMLElement | null {
   if (image.closest(`.${FRAME_CLASS}`)) return null;
   const media = pictureOf(image) ?? image;
+  // Inside another interactive element (a disclosure's <summary>, a button,
+  // a label), framing would nest a control in it, as in a link with other
+  // content: the image stays plain.
+  if (media.parentElement?.closest(INTERACTIVE_ANCESTOR)) return null;
   const link = enclosingLink(media);
   if (!link) return media;
   // A link that holds more than the image stays a plain link: framing the
   // image inside it would nest a control in a link.
   return isOnlyContent(link, media) ? link : null;
 }
+
+// Interactive elements an image must not be framed inside. A link is judged
+// on its own (it can be the image's activator).
+const INTERACTIVE_ANCESTOR = "summary, button, label, select, textarea, [role=button], [role=link], [role=tab], [role=menuitem], [contenteditable]";
 
 function pictureOf(image: HTMLImageElement): HTMLElement | null {
   const parent = image.parentElement;
@@ -391,7 +400,7 @@ function attachImage({ image, activator, verticalAlign, float }: ImageCandidate)
     get kind() {
       return imageKind(shownSource(image), image.baseURI);
     },
-    open: opener => openPreviewViewer(imageDescriptor(image, frame), identity(), opener),
+    open: (opener, viaKeyboard) => openPreviewViewer(imageDescriptor(image, frame), identity(), opener, viaKeyboard),
     active: () => presents(frame),
   });
 
@@ -449,12 +458,13 @@ function attachDiagram(node: HTMLElement): void {
   const framed = node.querySelector<HTMLElement>(`:scope > .${FRAME_CLASS}`);
   const trigger = framed ? activatorOf(framed) : node.querySelector<HTMLElement>(":scope > button.mermaid-trigger");
   const svg = trigger?.querySelector<SVGElement>(":scope > svg");
-  if (!trigger?.matches("button.mermaid-trigger") || !svg) return;
+  // A syntax error drawn as a diagram is a message, not media to inspect.
+  if (!trigger?.matches("button.mermaid-trigger") || !svg || isErrorDiagramSvg(svg)) return;
   const frame = framed ?? createInlineFrame(trigger, svg, "diagram");
   const identity = mermaidIdentity(node, root);
   const zoom = attachInlineZoom(frame, {
     kind: "mermaid",
-    open: opener => openPreviewViewer({ kind: "mermaid", svg }, mermaidIdentity(node, root), opener),
+    open: (opener, viaKeyboard) => openPreviewViewer({ kind: "mermaid", svg }, mermaidIdentity(node, root), opener, viaKeyboard),
     active: () => presents(frame),
   });
   // The same node rendered again (a theme change) keeps the zoom its last

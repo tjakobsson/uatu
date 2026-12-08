@@ -376,12 +376,17 @@ describe("inline controller", () => {
     const image = document.getElementById("i") as HTMLImageElement;
     const frame = createInlineFrame(image, image);
     layOut(frame, { width: 400, height: 300 });
-    const openers: HTMLElement[] = [];
-    attachInlineZoom(frame, { kind: "raster", open: opener => openers.push(opener) });
+    const openers: [HTMLElement, boolean][] = [];
+    attachInlineZoom(frame, { kind: "raster", open: (opener, viaKeyboard) => openers.push([opener, viaKeyboard]) });
     image.dispatchEvent(event(window, "click", { detail: 1 }));
     image.dispatchEvent(event(window, "keydown", { key: "Enter" }));
-    control(frame, "Open fullscreen viewer").click();
-    expect(openers).toEqual([image, image, control(frame, "Open fullscreen viewer")]);
+    image.dispatchEvent(event(window, "click", { detail: 0 }));
+    const expand = control(frame, "Open fullscreen viewer");
+    expand.dispatchEvent(event(window, "click", { detail: 1 }));
+    expand.dispatchEvent(event(window, "click", { detail: 0 }));
+    // And how: a pointer's click, or the keyboard (a key, or a click with no
+    // pointer detail, as Enter on a button or a link makes).
+    expect(openers).toEqual([[image, false], [image, true], [image, true], [expand, false], [expand, true]]);
   });
 
   test("Enter and Space on an image activator open the viewer", () => {
@@ -680,37 +685,80 @@ describe("inline controller", () => {
 });
 
 describe("a controller whose surface no longer presents its media", () => {
-  test("writes nothing to its frame, whatever loads, resizes, scrolls or is pressed", () => {
-    const { window, document, resize, nextFrame } = dom('<p><img id="i" alt="Shot" width="50%" src="a.png"></p>');
+  test("writes nothing and calls nothing, whatever loads, resizes, scrolls, settles, resolves or is pressed", () => {
+    const { window, document, resize, nextFrame } = dom('<p><picture id="pic"><source srcset="dense.png 2x"><img id="i" alt="Shot" src="a.png"></picture></p>');
     window.innerWidth = 400;
     window.innerHeight = 600;
-    const image = document.getElementById("i") as HTMLImageElement;
-    const frame = createInlineFrame(image, image);
-    layOut(frame, { width: 120, height: 300 });
-    setRect(frame.parentElement!, { width: 400, height: 300 });
-    let active = true;
-    const zoom = attachInlineZoom(frame, { kind: "raster", open: () => {}, active: () => active });
-    control(frame, "Zoom in").click();
-    expect(zoom.transform().scale).toBeCloseTo(1.25, 9);
-    // Another file is selected; this body stays on screen while it loads.
-    active = false;
-    const before = frame.outerHTML;
-    Object.defineProperties(image, { complete: { configurable: true, value: true }, naturalWidth: { configurable: true, value: 800 }, naturalHeight: { configurable: true, value: 600 } });
-    image.dispatchEvent(new window.Event("load"));
-    layOut(frame, { width: 60, height: 150 });
-    setRect(frame.parentElement!, { width: 200, height: 150 });
-    resize(frame);
-    resize(frame.parentElement!);
-    document.dispatchEvent(new window.Event("scroll"));
-    for (const type of ["pointerenter", "focusin"]) frame.dispatchEvent(event(window, type));
-    const touch = (identifier: number, clientX: number) => ({ identifier, clientX, clientY: 150, target: image });
-    image.dispatchEvent(event(window, "touchstart", { touches: [touch(1, 10), touch(2, 50)], changedTouches: [touch(1, 10), touch(2, 50)], timeStamp: 0 }));
-    image.dispatchEvent(event(window, "pointerdown", { pointerType: "mouse", button: 0, pointerId: 1, clientX: 30, clientY: 30, timeStamp: 0 }));
-    image.dispatchEvent(event(window, "keydown", { key: "ArrowLeft" }));
-    control(frame, "Zoom in").click();
-    nextFrame();
-    nextFrame();
-    expect(frame.outerHTML).toBe(before);
+    window.devicePixelRatio = 1;
+    window.visualViewport = null;
+    // Timers the test runs: a settle commit can be pending when the surface lets go.
+    const timers: (() => void)[] = [];
+    const savedTimeout = Object.getOwnPropertyDescriptor(globalThis, "setTimeout");
+    Object.defineProperty(globalThis, "setTimeout", { configurable: true, writable: true, value: (callback: () => void) => timers.push(callback) });
+    const probes: HTMLImageElement[] = [];
+    const create = document.createElement.bind(document);
+    (document as any).createElement = (tag: string) => {
+      const element = create(tag);
+      if (tag === "img") probes.push(element as HTMLImageElement);
+      return element;
+    };
+    try {
+      const image = document.getElementById("i") as HTMLImageElement;
+      Object.defineProperties(image, {
+        currentSrc: { configurable: true, value: "http://127.0.0.1/dense.png" },
+        naturalWidth: { configurable: true, value: 400 },
+        naturalHeight: { configurable: true, value: 300 },
+      });
+      const picture = document.getElementById("pic") as HTMLElement;
+      const frame = createInlineFrame(picture, image);
+      layOut(frame, { width: 120, height: 300 });
+      setRect(frame.parentElement!, { width: 400, height: 300 });
+      let active = true;
+      const calls: string[] = [];
+      const zoom = attachInlineZoom(frame, { kind: "raster", open: () => calls.push("open"), active: () => active });
+      control(frame, "Zoom in").click();
+      expect(zoom.transform().scale).toBeCloseTo(1.25, 9);
+      // A pinch still settling, and a bitmap probe still loading.
+      const touch = (identifier: number, clientX: number) => ({ identifier, clientX, clientY: 150, target: image });
+      const fingers = (type: string, touches: object[], changed = touches) => image.dispatchEvent(event(window, type, { touches, changedTouches: changed, timeStamp: 0 }));
+      fingers("touchstart", [touch(1, 40), touch(2, 80)]);
+      fingers("touchmove", [touch(1, 30), touch(2, 90)]);
+      fingers("touchend", [], [touch(1, 30), touch(2, 90)]);
+      expect(frame.hasAttribute("data-zoom-pending")).toBe(true);
+      expect(probes).toHaveLength(1);
+      const status = () => document.querySelector("body > .media-zoom-status")?.textContent;
+      const said = status();
+
+      // Another file is selected; this body stays on screen while it loads.
+      active = false;
+      const before = frame.outerHTML;
+      Object.defineProperty(image, "complete", { configurable: true, value: true });
+      image.dispatchEvent(new window.Event("load"));
+      Object.defineProperty(probes[0]!, "naturalWidth", { configurable: true, value: 800 });
+      probes[0]!.dispatchEvent(new window.Event("load"));
+      for (const run of timers.splice(0)) run();
+      layOut(frame, { width: 60, height: 150 });
+      setRect(frame.parentElement!, { width: 200, height: 150 });
+      resize(frame);
+      resize(frame.parentElement!);
+      document.dispatchEvent(new window.Event("scroll"));
+      for (const type of ["pointerenter", "focusin"]) frame.dispatchEvent(event(window, type));
+      fingers("touchstart", [touch(1, 10), touch(2, 50)]);
+      fingers("touchmove", [touch(1, 5), touch(2, 60)]);
+      image.dispatchEvent(event(window, "pointerdown", { pointerType: "mouse", button: 0, pointerId: 1, clientX: 30, clientY: 30, timeStamp: 0 }));
+      for (const key of ["ArrowLeft", "Enter", " "]) picture.dispatchEvent(event(window, "keydown", { key }));
+      const click = event(window, "click", { detail: 0 });
+      picture.dispatchEvent(click);
+      for (const label of ["Zoom in", "Fit", "Open fullscreen viewer"]) control(frame, label).click();
+      nextFrame();
+      nextFrame();
+      for (const run of timers.splice(0)) run();
+      expect(frame.outerHTML).toBe(before);
+      expect(calls).toEqual([]);
+      expect(status()).toBe(said);
+    } finally {
+      if (savedTimeout) Object.defineProperty(globalThis, "setTimeout", savedTimeout);
+    }
   });
 
   test("a frame taken out of the document lets go of its observers and listeners at its next notification", () => {

@@ -161,9 +161,9 @@ function bindVisualZoom(visual: HTMLElement, image: HTMLImageElement): void {
   const kind = chatMediaKind(visual.dataset.visualType);
   attachInlineZoom(frame, {
     kind,
-    open: opener => {
+    open: (opener, viaKeyboard) => {
       const { width, height } = frame.getBoundingClientRect();
-      openChatMedia({ source: image.getAttribute("src") ?? "", name: image.alt, kind, opener, fallbackSize: { width, height } });
+      openChatMedia({ source: image.getAttribute("src") ?? "", name: image.alt, kind, opener, viaKeyboard, fallbackSize: { width, height } });
     },
   });
 }

@@ -176,7 +176,13 @@ export async function standardBeforeEach(page: Page, request: APIRequestContext,
   });
   await page.reload();
   const touch = (await page.locator("html").getAttribute("data-ui-mode")) === "touch";
-  if (touch) await page.locator("#touch-tab-files").click();
+  if (touch) {
+    // Boot loads the first preview only while Preview is the tab in front:
+    // with Files in front it is deferred until Preview is shown again. So
+    // the first preview mounts before the switch to Files, never after it.
+    await expect(page.locator("#preview-path")).toHaveText("README.md");
+    await page.locator("#touch-tab-files").click();
+  }
   // Tree rows are rendered inside `@pierre/trees`' shadow DOM with
   // `role="treeitem"` and `data-item-path` — Playwright pierces the shadow
   // root automatically when given a CSS selector.

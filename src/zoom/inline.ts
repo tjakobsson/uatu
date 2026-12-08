@@ -34,7 +34,7 @@ import { escapeHtmlAttribute } from "../shared/html";
 import { announceZoom, createZoomStatus } from "./announce";
 import { capturePointer, GestureTracker, pointerPoint, touchPoint } from "./gestures";
 import { COMPACT_MEDIA_PX, devicePixelScale, isMermaidIdentity, isSmallMedia, naturalSize, rasterEnlarged, sameAspectRatio, type MediaKind } from "./media";
-import { gestureZoom, keyPan, panBy, RestCommit, writeZoomState } from "./motion";
+import { gestureZoom, keyPan, markZoomLimits, panBy, RestCommit, writeZoomState } from "./motion";
 import { boundCover, MAX_SCALE, ZOOM_STEP, zoomAt, type Size, type ZoomTransform } from "./transform";
 
 export const FRAME_CLASS = "media-zoom-frame";
@@ -103,7 +103,10 @@ export type InlineZoomOptions = {
   kind: MediaKind;
   // Open the fullscreen viewer on this media, at fit. `opener` is the control
   // used: the activator, or the expand control (see `viewerFocusReturn`).
-  open: (opener: HTMLElement) => void;
+  // `viaKeyboard` is how the reader activated it, read from the activation
+  // itself: a key, or a click with no pointer detail (Enter on a button or a
+  // link), rather than a pointer's click or tap.
+  open: (opener: HTMLElement, viaKeyboard: boolean) => void;
   // Whether the media may zoom now, read on each input; omitted, always. A
   // surface that leaves media on screen after it stopped presenting it (the
   // preview, while the next file loads) refuses zoom there.
@@ -154,16 +157,17 @@ export function createInlineFrame(activator: HTMLElement, stage: Element, mediaN
   const document = activator.ownerDocument;
   activator.classList.add(ACTIVATOR_CLASS);
   stage.classList.add(STAGE_CLASS);
-  // The media's one tab stop is its activator: an image inside a link or a
-  // <picture> that activates for it keeps no tab stop of its own (an author's
-  // `tabindex` on it survives sanitizing).
-  if (stage !== activator && stage.hasAttribute("tabindex")) stage.removeAttribute("tabindex");
+  // The media's one tab stop is its activator, in the natural tab order:
+  // nothing inside it (an image or a <picture> in a link, an image in a
+  // <picture>) keeps a tab stop of its own, and an author's `tabindex` on it
+  // (sanitizing keeps them) neither takes it out of the order nor moves it
+  // ahead, which would carry Tab away from its toolbar. A link or a button
+  // takes its natural place; anything else is made a tab stop there.
+  for (const inner of Array.from(activator.querySelectorAll("[tabindex]"))) inner.removeAttribute("tabindex");
   if (activator.tagName !== "BUTTON" && activator.tagName !== "A") {
     activator.setAttribute("tabindex", "0");
     activator.setAttribute("role", "button");
-  } else if (Number.parseInt(activator.getAttribute("tabindex") ?? "", 10) < 0) {
-    // The media's one control stays in the tab order, even where its author
-    // took the link out of it: the keyboard must reach what a click opens.
+  } else {
     activator.removeAttribute("tabindex");
   }
   // The activator is the media's one named control. A name the author gave
@@ -400,6 +404,7 @@ class InlineController implements InlineZoom {
       canPan: () => this.zoomed || this.touchOwned,
       panning: active => {
         this.scrolledOverflow = 0;
+        // Also reached through endGesture, while not owned.
         if (this.active) this.frame.classList.toggle("is-panning", active && this.zoomed);
       },
       panOverflow: dy => this.handOffScroll(dy),
@@ -435,12 +440,16 @@ class InlineController implements InlineZoom {
     }
     this.activator = activator;
     this.stage = stage;
+    // Its commit timer is an entry point like any other (see owned).
     this.rest = new RestCommit({
       element: frame,
       setTransform: css => frame.style.setProperty("--media-zoom-transform", css),
       setLayoutScale: scale => {
         if (this.box) this.setStageSize(this.box, scale);
       },
+    }, {
+      set: (callback, ms) => setTimeout(this.owned(callback), ms),
+      clear: handle => clearTimeout(handle as ReturnType<typeof setTimeout>),
     });
     this.writeState();
     this.syncControls();
@@ -449,59 +458,86 @@ class InlineController implements InlineZoom {
     // The status region is in the page before it first speaks: some screen
     // readers miss a change made to a region as it is inserted.
     inlineStatus(frame.ownerDocument);
+    // Every listener goes through `owned`, the one gate (see there).
+    const on = <E extends Event>(target: EventTarget, type: string, handler: (event: E) => void, whenNotOwned?: (event: E) => void, options?: AddEventListenerOptions) =>
+      target.addEventListener(type, this.owned(event => handler(event as E), event => whenNotOwned?.(event as E)), options);
     // A compact toolbar is placed as it is about to show, and again as the
     // page scrolls while it shows.
-    const showing = this.owned(() => {
+    const showing = () => {
       this.placeToolbar();
       this.watchScroll();
-    });
-    frame.addEventListener("pointerenter", showing);
-    frame.addEventListener("focusin", showing);
-
-    stage.addEventListener("load", this.owned(() => {
+    };
+    on(frame, "pointerenter", showing);
+    on(frame, "focusin", showing);
+    on(stage, "load", () => {
       this.syncFluid();
       // Another source can have another bitmap (see bitmapWidth).
       if (this.zoomed) this.updatePixelation();
-    }));
+    });
     this.watchSize();
-    childWithClass(frame, TOOLBAR_CLASS)?.addEventListener("click", this.owned(event => this.onToolbarClick(event)));
+    const toolbar = childWithClass(frame, TOOLBAR_CLASS);
+    if (toolbar) on(toolbar, "click", event => this.onToolbarClick(event));
 
-    // A click and a key keep their handling while not owned, which writes to
-    // nothing until the surface accepts the action (see onClick, onKeyDown):
-    // a linked image must not follow its link meanwhile.
-    activator.addEventListener("click", event => this.onClick(event as MouseEvent));
-    activator.addEventListener("keydown", event => this.onKeyDown(event as KeyboardEvent));
-    activator.addEventListener("dragstart", event => {
+    // Not owned, a click still keeps a linked image from following its link
+    // (the surface is not presenting it, so neither the viewer nor the link
+    // is to happen); a gesture under way ends.
+    on<MouseEvent>(activator, "click", event => this.onClick(event), event => {
+      if (this.claimsClick(event)) event.preventDefault();
+    });
+    on<KeyboardEvent>(activator, "keydown", event => this.onKeyDown(event));
+    on(activator, "dragstart", event => {
       if (this.zoomed) event.preventDefault();
     });
-    activator.addEventListener("pointerdown", this.owned(event => this.onPointerDown(event as PointerEvent)));
-    activator.addEventListener("pointermove", this.owned(event => this.onPointer(event as PointerEvent, "move")));
-    activator.addEventListener("pointerup", event => this.onPointer(event as PointerEvent, "up"));
-    activator.addEventListener("pointercancel", event => this.onPointer(event as PointerEvent, "cancel"));
+    const endGesture = () => this.endGesture();
+    on<PointerEvent>(activator, "pointerdown", event => this.onPointerDown(event));
+    on<PointerEvent>(activator, "pointermove", event => this.onPointer(event, "move"), endGesture);
+    on<PointerEvent>(activator, "pointerup", event => this.onPointer(event, "up"), endGesture);
+    on<PointerEvent>(activator, "pointercancel", event => this.onPointer(event, "cancel"), endGesture);
     // Non-passive: claiming a second finger has to be able to cancel it.
     const nonPassive = { passive: false };
-    activator.addEventListener("touchstart", this.owned(event => this.onTouchStart(event as TouchEvent)), nonPassive);
-    activator.addEventListener("touchmove", event => this.onTouch(event as TouchEvent, "move"), nonPassive);
-    activator.addEventListener("touchend", event => this.onTouch(event as TouchEvent, "up"), nonPassive);
-    activator.addEventListener("touchcancel", event => this.onTouch(event as TouchEvent, "cancel"), nonPassive);
+    on<TouchEvent>(activator, "touchstart", event => this.onTouchStart(event), undefined, nonPassive);
+    on<TouchEvent>(activator, "touchmove", event => this.onTouch(event, "move"), endGesture, nonPassive);
+    on<TouchEvent>(activator, "touchend", event => this.onTouch(event, "up"), endGesture, nonPassive);
+    on<TouchEvent>(activator, "touchcancel", event => this.onTouch(event, "cancel"), endGesture, nonPassive);
   }
 
-  // The one gate for everything this controller does on its own: event
-  // listeners, observers, scroll placement, deferred frames and bitmap probes
-  // act, and write to the frame, only while the surface still presents the
-  // media (`InlineZoomOptions.active`). The surface's own calls (fit, restore,
-  // dispose) are commands and are not gated.
-  private owned<A extends unknown[]>(handler: (...args: A) => void): (...args: A) => void {
+  // The one gate. Every entry point of this controller, that is, everything
+  // it runs on its own rather than as the surface's command (fit, restore,
+  // refit, snapshot, dispose), runs through here: each event listener, both
+  // ResizeObservers, every deferred animation frame, the document scroll
+  // listener, the bitmap probe's load and the commit timer. The handler runs
+  // only while the surface presents the media (`InlineZoomOptions.active`);
+  // otherwise `whenNotOwned` does, which writes nothing to the frame and
+  // calls nothing on the surface.
+  private owned<A extends unknown[]>(handler: (...args: A) => void, whenNotOwned?: (...args: A) => void): (...args: A) => void {
     return (...args: A) => {
       if (this.active) handler(...args);
+      else whenNotOwned?.(...args);
     };
+  }
+
+  // A gesture under way ends, its touches the browser's again. No DOM write:
+  // the tracker's own state only (its idle intent writes nothing unowned).
+  private endGesture(): void {
+    this.touchOwned = false;
+    this.tracker.reset();
+  }
+
+  // Whether a click on the activator is the reader's activation of the media,
+  // which the controller handles, rather than the surface following its link
+  // (a programmatic click) or a modified click on a link, which keep the
+  // browser's behaviour.
+  private claimsClick(event: MouseEvent): boolean {
+    if (!event.isTrusted) return false;
+    const modified = event.metaKey || event.ctrlKey || event.shiftKey || event.altKey;
+    return !(modified && this.activator.tagName === "A");
   }
 
   // A frame taken out of the document (a reply cleared from the timeline, a
   // body replaced) needs nothing more: its controller lets go of its
   // observers and listeners at their next call, which would otherwise keep
   // the frame alive. Its snapshot still answers.
-  private released(): boolean {
+  private disposeIfDetached(): boolean {
     if (this.frame.isConnected) return false;
     this.dispose();
     return true;
@@ -582,28 +618,29 @@ class InlineController implements InlineZoom {
     // Fluid sizing resizes the frame, so it waits for the next frame: resizing
     // an observed element inside its own notification makes the browser
     // report a ResizeObserver loop.
-    this.sizeWatch = new Observer(() => {
-      if (this.released() || !this.active) return;
+    const nextFrame = (callback: () => void) => {
+      const view = this.frame.ownerDocument.defaultView;
+      const gated = this.owned(callback);
+      if (view?.requestAnimationFrame) view.requestAnimationFrame(gated);
+      else gated();
+    };
+    this.sizeWatch = new Observer(this.owned(() => {
+      if (this.disposeIfDetached()) return;
       this.measure();
       if (this.pending && !this.zoomed) {
-        const apply = () => {
-          if (!this.active) return;
+        nextFrame(() => {
           const state = this.pending;
           const { width, height } = this.mediaBox();
           if (state && width > 0 && height > 0) this.restore(state);
-        };
-        const view = this.frame.ownerDocument.defaultView;
-        if (view?.requestAnimationFrame) view.requestAnimationFrame(apply);
-        else apply();
+        });
       }
       if (this.frame.classList.contains("is-fluid")) return;
-      const fluid = () => {
-        if (this.active && this.sizeWatch && !this.frame.classList.contains("is-fluid")) this.syncFluid();
-      };
-      const view = this.frame.ownerDocument.defaultView;
-      if (view?.requestAnimationFrame) view.requestAnimationFrame(fluid);
-      else fluid();
-    });
+      nextFrame(() => {
+        if (this.sizeWatch && !this.frame.classList.contains("is-fluid")) this.syncFluid();
+      });
+    }, () => {
+      this.disposeIfDetached();
+    }));
     this.sizeWatch.observe(this.frame);
     const container = layoutContainer(this.frame);
     if (container) this.sizeWatch.observe(container);
@@ -723,32 +760,27 @@ class InlineController implements InlineZoom {
         this.announce();
         return;
       case "expand":
-        this.options.open(button!);
+        this.options.open(button!, (event as MouseEvent).detail === 0);
         return;
     }
   }
 
   private onClick(event: MouseEvent): void {
-    // A programmatic click is the surface itself following the link (the
-    // viewer's "Open link"), not the reader activating the media.
-    if (!event.isTrusted) return;
-    const modified = event.metaKey || event.ctrlKey || event.shiftKey || event.altKey;
-    if (modified && this.activator.tagName === "A") return;
+    if (!this.claimsClick(event)) return;
     event.preventDefault();
     // `detail` 0 is a keyboard activation of a button or link, which always
     // opens the viewer. A pointer click opens it only at fit; zoomed, a click
     // belongs to panning.
     if (event.detail !== 0 && this.zoomed) return;
-    if (!this.active) return;
     this.measure();
-    this.options.open(this.activator);
+    this.options.open(this.activator, event.detail === 0);
   }
 
   // Arrow keys pan zoomed media (at fit they keep their default, scrolling).
   // Buttons and links activate natively on Enter (and buttons on Space); the
   // rest is handled here.
   private onKeyDown(event: KeyboardEvent): void {
-    const pan = this.zoomed && this.active ? keyPan(event) : null;
+    const pan = this.zoomed ? keyPan(event) : null;
     if (pan) {
       event.preventDefault();
       this.apply(panBy(this.current, pan), "now");
@@ -758,7 +790,7 @@ class InlineController implements InlineZoom {
     const tag = this.activator.tagName;
     if (tag === "BUTTON" || (tag === "A" && event.key === "Enter")) return;
     event.preventDefault();
-    this.options.open(this.activator);
+    this.options.open(this.activator, true);
   }
 
   private onPointerDown(event: PointerEvent): void {
@@ -790,12 +822,6 @@ class InlineController implements InlineZoom {
 
   private onTouch(event: TouchEvent, phase: TrackPhase): void {
     if (!this.touchOwned) return;
-    // The surface stopped presenting the media mid-gesture: the gesture ends.
-    if (!this.active) {
-      this.touchOwned = false;
-      this.tracker.reset();
-      return;
-    }
     // Also suppresses the click a claimed gesture would otherwise end in.
     if (event.cancelable) event.preventDefault();
     for (const touch of Array.from(event.changedTouches)) this.tracker[phase](touchPoint(touch, event));
@@ -884,8 +910,7 @@ class InlineController implements InlineZoom {
   // never drops keyboard focus.
   private syncControls(): void {
     const toolbar = childWithClass(this.frame, TOOLBAR_CLASS);
-    toolbar?.querySelector(".media-zoom-zoom-out")?.setAttribute("aria-disabled", String(!this.zoomed));
-    toolbar?.querySelector(".media-zoom-zoom-in")?.setAttribute("aria-disabled", String(this.current.scale >= INLINE_LIMITS.max * (1 - 1e-6)));
+    markZoomLimits(toolbar?.querySelector(".media-zoom-zoom-in"), toolbar?.querySelector(".media-zoom-zoom-out"), this.current.scale, INLINE_LIMITS.max, !this.zoomed);
   }
 
   // Hold the frame at the media's fit box, so the stage can leave the flow and
@@ -950,7 +975,7 @@ class InlineController implements InlineZoom {
   }
 
   // The width of the bitmap a raster image shows. A responsive image (in a
-  // <picture>, or with a `srcset`) can show a candidate the browser picked by
+  // <picture>) can show a candidate the browser picked by
   // a density or width descriptor, and then reports its width over that
   // descriptor (an 800px "2x" candidate reports 400) even when its URL is the
   // fallback's own: whether it is responsive, not whether the URL differs,
@@ -960,7 +985,9 @@ class InlineController implements InlineZoom {
   // and a vector candidate is never loaded twice.
   private bitmapWidth(): number {
     const image = this.stage as HTMLImageElement;
-    const responsive = image.parentElement?.tagName === "PICTURE" || image.hasAttribute("srcset");
+    // Sanitizing strips an <img>'s own `srcset`, and chat emits none: only a
+    // <picture> picks a candidate.
+    const responsive = image.parentElement?.tagName === "PICTURE";
     if (!responsive) return image.naturalWidth;
     const source = image.currentSrc;
     if (!source) return 0;
@@ -968,11 +995,14 @@ class InlineController implements InlineZoom {
       const bitmap = { source, width: 0 };
       this.bitmap = bitmap;
       const probe = image.ownerDocument.createElement("img");
-      probe.addEventListener("load", () => {
+      probe.addEventListener("load", this.owned(() => {
         if (this.bitmap !== bitmap) return;
         bitmap.width = probe.naturalWidth;
-        if (this.active) this.updatePixelation();
-      }, { once: true });
+        this.updatePixelation();
+      }, () => {
+        // Measured for nothing: a later zoom measures it again.
+        if (this.bitmap === bitmap) this.bitmap = null;
+      }), { once: true });
       probe.src = source;
     }
     return this.bitmap.width;
@@ -1003,24 +1033,26 @@ class InlineController implements InlineZoom {
     const Observer = view?.ResizeObserver;
     if (!container || !Observer || this.containerWatch) return;
     // The first notification, delivered on observe, records the width.
-    const observer = new Observer(entries => {
+    const observer = new Observer(this.owned((entries: ResizeObserverEntry[]) => {
       const width = entries[0]?.contentRect.width;
       const watch = this.containerWatch;
       // A frame taken out of the page (a re-render) keeps its zoom for the
       // copy that replaces it. Nor does a container hidden (the touch preview
       // behind another tab), which has no width to lay the media out at: the
-      // zoom waits for it. Nor anything the surface no longer presents.
-      if (this.released() || !this.active || width === undefined || width <= 0 || !watch) return;
+      // zoom waits for it.
+      if (this.disposeIfDetached() || width === undefined || width <= 0 || !watch) return;
       if (watch.width === null) watch.width = width;
       else if (Math.abs(width - watch.width) > 0.5) {
         watch.width = width;
-        const relayout = () => {
-          if (this.active && this.containerWatch === watch) this.refit();
-        };
+        const relayout = this.owned(() => {
+          if (this.containerWatch === watch) this.refit();
+        });
         if (view.requestAnimationFrame) view.requestAnimationFrame(relayout);
         else relayout();
       }
-    });
+    }, () => {
+      this.disposeIfDetached();
+    }));
     this.containerWatch = { observer, width: null };
     observer.observe(container);
   }
@@ -1040,12 +1072,15 @@ class InlineController implements InlineZoom {
     const document = this.frame.ownerDocument;
     const view = document.defaultView;
     let queued = false;
-    const place = () => {
+    const place = this.owned(() => {
       queued = false;
-      if (this.released()) return;
-      if (this.active && this.toolbarShows()) this.placeToolbar();
+      if (this.disposeIfDetached()) return;
+      if (this.toolbarShows()) this.placeToolbar();
       else this.unwatchScroll();
-    };
+    }, () => {
+      queued = false;
+      if (!this.disposeIfDetached()) this.unwatchScroll();
+    });
     const onScroll = () => {
       if (queued) return;
       queued = true;
