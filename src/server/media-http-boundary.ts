@@ -55,17 +55,21 @@ const trimOws = (text: string) => text.replace(/^[ \t]+|[ \t]+$/g, "");
  * stands for. Exported for its unit tests. */
 export function createBodyFramingTracker(method: string | undefined, status: string | undefined, headerLines: string[]): BodyFramingTracker | undefined {
   if (method === "HEAD" || status === "204" || status === "304") return fixedBodyEnd(0);
+  // A folded (obs-fold) line anywhere continues some field whose value this
+  // line-by-line reading would get wrong, so it breaks the framing.
+  if (headerLines.some(line => line.startsWith(" ") || line.startsWith("\t"))) return undefined;
   const values = (name: string) => headerLines.flatMap(line => {
     const colon = line.indexOf(":");
     return colon > 0 && line.slice(0, colon).toLowerCase() === name ? [trimOws(line.slice(colon + 1))] : [];
   });
   // Every listed coding must be a plain token (no parameters, no empty
-  // element); otherwise the framing is broken. Any Transfer-Encoding, even an
+  // element), with chunked only last; otherwise the framing is broken. Any Transfer-Encoding, even an
   // empty one, rules out Content-Length.
   const transferEncodings = values("transfer-encoding");
   if (transferEncodings.length) {
     const codings = transferEncodings.join(",").split(",").map(coding => trimOws(coding).toLowerCase());
     if (!codings.every(coding => /^[!#$%&'*+.^_`|~0-9a-z-]+$/.test(coding))) return undefined;
+    if (codings.slice(0, -1).includes("chunked")) return undefined;
     return codings.at(-1) === "chunked" ? chunkedBodyEnd() : undefined;
   }
   const lengths = values("content-length");
@@ -291,7 +295,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
   //   private connect  write the upgrade request -> pending
   //   private 1xx      relay as is, stay pending
   //   private 101      relay, write the held bytes -> accepted; the private
-  //                    side stays paused until the 101 has drained
+  //                    side stays paused until the 101 has been flushed
   //   private final    relay with Connection: close, drop held -> refused
   //   answer complete  refused: end the client side, destroy it once the
   //                    answer has drained, and destroy the private side
@@ -339,11 +343,11 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     };
     // Writes to the client honour backpressure: the private side pauses
     // until the client drains, and resumes only if it is still being read.
-    let draining = false, readingUpstream = true;
-    const stopDraining = () => { if (draining) { draining = false; options.metrics?.inc("media.upgrade_backpressure_active", -1); } };
-    const writeClient = (data: Buffer | string) => {
-      if (socket.write(data) || draining) return;
-      draining = true; upstream.pause(); options.metrics?.inc("media.upgrade_backpressure_active", 1);
+    let waitingForClientDrain = false, readingUpstream = true;
+    const stopDraining = () => { if (waitingForClientDrain) { waitingForClientDrain = false; options.metrics?.inc("media.upgrade_backpressure_active", -1); } };
+    const writeClient = (data: Buffer) => {
+      if (socket.write(data) || waitingForClientDrain) return;
+      waitingForClientDrain = true; upstream.pause(); options.metrics?.inc("media.upgrade_backpressure_active", 1);
       socket.once("drain", () => { stopDraining(); if (readingUpstream) upstream.resume(); });
     };
     const resetUpgradeBookkeeping = () => { dropHeld(); holdEnd(false); stopDraining(); dropAnswerHead(); };
@@ -353,8 +357,9 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
       if (canForwardClientEof) upstream.end();
       holdEnd(!canForwardClientEof);
     };
+    const closeBoth = () => { socket.destroy(); upstream.destroy(); };
     const hold = (chunk: Buffer) => {
-      if (heldBytes + chunk.length > HELD_UPGRADE_INPUT_LIMIT) { socket.destroy(); upstream.destroy(); return; }
+      if (heldBytes + chunk.length > HELD_UPGRADE_INPUT_LIMIT) { closeBoth(); return; }
       held.push(chunk); heldBytes += chunk.length; options.metrics?.inc("media.upgrade_held_bytes", chunk.length);
     };
     // An upgrade socket allows half-open, so ending it alone would leave a
@@ -387,7 +392,6 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     // are kept, and never past the limit.
     function dropAnswerHead() { headChunks = []; setHeadLength(0); }
     const setHeadLength = (length: number) => { options.metrics?.inc("media.upgrade_answer_head_bytes", length - headLength); headLength = length; };
-    const closeBoth = () => { socket.destroy(); upstream.destroy(); };
     const onUpgradeResponseData = (data: Buffer) => {
       for (;;) {
         let end = -1;
@@ -409,15 +413,20 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
         readingUpstream = false;
         if (status === "101") {
           // The 101 and what followed it reach the client first; the private
-          // side stays paused until they have drained, then the pipes take
-          // over flow control in both directions.
+          // side stays paused until they have been flushed, then the pipes
+          // take over flow control in both directions.
           phase = "accepted";
           for (const chunk of held) upstream.write(chunk);
           dropHeld(); forwardEnd();
+          // Counted as paused for the client until the write callback says
+          // the handoff has been flushed; write() returning true only means
+          // it is below the high-water mark.
           socket.pause();
-          const startTunnel = () => { socket.pipe(upstream, { end: false }); upstream.pipe(socket); };
-          writeClient(Buffer.concat([block, rest]));
-          if (draining) socket.once("drain", startTunnel); else startTunnel();
+          if (!waitingForClientDrain) { waitingForClientDrain = true; options.metrics?.inc("media.upgrade_backpressure_active", 1); }
+          socket.write(Buffer.concat([block, rest]), error => {
+            stopDraining();
+            if (!error && !socket.destroyed) { socket.pipe(upstream, { end: false }); upstream.pipe(socket); }
+          });
           return;
         }
         phase = "refused";
@@ -443,7 +452,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
       upstream.on("data", relay);
       readingUpstream = true;
       relay(first);
-      if (readingUpstream && !draining) upstream.resume();
+      if (readingUpstream && !waitingForClientDrain) upstream.resume();
     };
   }
   const readiness = Promise.withResolvers<void>();

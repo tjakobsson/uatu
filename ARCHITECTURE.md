@@ -648,23 +648,24 @@ only, is written), then accepted on a final 101 or refused on any other final
 answer. Informational answers (Bun sends 100 Continue for an `Expect`) are
 relayed as they are. What the browser sends after its handshake is held until
 the final answer, forwarded in order after a 101 and discarded on refusal; on a
-101 the private side stays paused until the 101 and what followed it have
-drained to the client, and when Bun closes its side, what is queued for the
-client still drains first; clients may not send data before a 101, so input
-that would take the hold past 64 KiB, including bytes sent with the handshake,
-closes the connection. The browser's EOF follows everything Bun receives: it is
-passed on once the request is written if nothing is held, after the held bytes
-on a 101, and at once after a refusal, so it still ends a refused answer that
-streams. A refused upgrade is relayed with `Connection: close`, and the
-boundary finds the answer's end from its framing: none for HEAD, 204 and 304, a
-single Content-Length of at most 15 significant digits, the last chunk and
-trailers of a chunked body (CRLF line ends, chunk sizes of at most 13
-significant hex digits, `;`-introduced extensions), or else, and whenever that
-framing is broken, Bun closing. An answer header block that would grow past 64
-KiB closes both connections before more of it is kept, framing values are
-trimmed of spaces and tabs only, and a transfer-coding list frames the body
-only if every element is a plain token ending in `chunked`. It then destroys
-the private connection at once and ends the public one, destroying it once the
+101 the private side stays paused until the 101 and what followed it have been
+flushed to the client (the write's callback), and when Bun closes its side,
+what is queued for the client still drains first; clients may not send data
+before a 101, so input that would take the hold past 64 KiB, including bytes
+sent with the handshake, closes the connection. The browser's EOF follows
+everything Bun receives: it is passed on once the request is written if nothing
+is held, after the held bytes on a 101, and at once after a refusal, so it
+still ends a refused answer that streams. A refused upgrade is relayed with
+`Connection: close`, and the boundary finds the answer's end from its framing:
+none for HEAD, 204 and 304, a single Content-Length of at most 15 significant
+digits, the last chunk and trailers of a chunked body (CRLF line ends, chunk
+sizes of at most 13 significant hex digits, `;`-introduced extensions), or
+else, and whenever that framing is broken, Bun closing. An answer header block
+that would grow past 64 KiB closes both connections before more of it is kept,
+framing values are trimmed of spaces and tabs only, and a transfer-coding list
+frames the body only if every element is a plain token and only the last is
+`chunked`; a folded header line breaks the framing. It then destroys the
+private connection at once and ends the public one, destroying it once the
 answer has drained, even if the client keeps its side open. Chunk extensions
 and trailer lines of any length are skipped without being stored. Writes to the
 client honour backpressure: the private side is paused until the client drains,

@@ -442,7 +442,7 @@ test("a refused answer without a body or with a Content-Length ends the connecti
     const connection = openConnectionWithTeardown(app);
     connection.socket.write(websocketUpgradeRequest("/refused", app.host));
     await until(() => connection.closed() && app.wire.ended);
-    const [status, body] = [answer.slice(9, 12), answer.slice(answer.indexOf("\r\n\r\n") + 4)];
+    const [status, body] = [answer.slice(9, 12), bodyAfterHead(answer)];
     expect(connection.received()).toStartWith(`HTTP/1.1 ${status}`);
     expect(connection.received()).toMatch(/^connection: close\r$/im);
     expect(bodyAfterHead(connection.received())).toBe(body);
@@ -584,7 +584,7 @@ test("an answer framing the boundary does not trust ends only when the applicati
   for (const [name, rest] of cases) {
     const answer = `HTTP/1.1 404 Not Found\r\n${rest}`;
     const { app, connection, privateSide } = await refusedAnswerThatStaysOpen(answer);
-    await until(() => connection.received().endsWith(answer.slice(answer.indexOf("\r\n\r\n") + 4)));
+    await until(() => connection.received().endsWith(bodyAfterHead(answer)));
     expect({ name, closed: connection.closed(), privateEnded: app.wire.ended }).toEqual({ name, closed: false, privateEnded: false });
     privateSide.end();
     await until(() => connection.closed());
@@ -615,6 +615,15 @@ test("framing stays exact up to 15 significant decimal and 13 significant hex di
   expect(chunkSize("10000000000000")).toBe(false);
 });
 
+test("a folded header line anywhere in the answer head breaks the framing", () => {
+  const framed = (...lines: string[]) => createBodyFramingTracker("GET", "404", lines)?.framed ?? false;
+  expect(framed("Content-Length: 5")).toBe(true);
+  // A continuation of the framing field itself, and of an unrelated one.
+  expect(framed("Content-Length: 5", " 0")).toBe(false);
+  expect(framed("Transfer-Encoding: chunked", "\tgzip")).toBe(false);
+  expect(framed("X-Note: first", " second", "Content-Length: 5")).toBe(false);
+});
+
 test("a transfer-coding list with any malformed or empty element breaks the framing", () => {
   const framed = (...lines: string[]) => createBodyFramingTracker("GET", "404", lines)?.framed ?? false;
   expect(framed("Transfer-Encoding: gzip , chunked")).toBe(true);
@@ -625,6 +634,8 @@ test("a transfer-coding list with any malformed or empty element breaks the fram
   // An empty Transfer-Encoding still governs: no fallback to Content-Length.
   expect(framed("Transfer-Encoding: ", "Content-Length: 5")).toBe(false);
   expect(framed("Transfer-Encoding: chunked;foo=bar")).toBe(false);
+  // chunked may only be the last coding (RFC 9112 6.1).
+  expect(framed("Transfer-Encoding: chunked, chunked")).toBe(false);
 });
 
 test("an answer head that grows past the limit without ending closes both connections", async () => {
@@ -668,6 +679,22 @@ test("the session passes its metrics registry to the boundary (a source check)",
 });
 
 // Accepted upgrades.
+
+test("the private side stays paused until the 101 handoff has been flushed to the client", async () => {
+  let privateSide!: NetSocket;
+  const app = await privateListenerBoundary(socket => {
+    privateSide = socket; socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n");
+  });
+  app.wire.answer();
+  const connection = openConnectionWithTeardown(app);
+  connection.socket.write(websocketUpgradeRequest("/socket", app.host));
+  await until(() => connection.received().startsWith("HTTP/1.1 101") && app.backpressure() === 0);
+  // The boundary counted its private side as paused for the client while the
+  // handoff was in flight, and only then started relaying the tunnel.
+  expect(app.peakBackpressure()).toBe(1);
+  privateSide.write("tunnel bytes");
+  await until(() => connection.received().endsWith("tunnel bytes"));
+});
 
 test("a 101 and a tunnel the application sends and closes at once reach a slow client whole", async () => {
   const tunnel = "t".repeat(8 * 1024 * 1024);

@@ -25,6 +25,7 @@ export function upgradeGauges(metrics: PeakMetrics) {
     heldEnds: () => metrics.get("media.upgrade_held_ends"),
     peakHeld: () => metrics.peaks.get("media.upgrade_held_bytes") ?? 0,
     backpressure: () => metrics.get("media.upgrade_backpressure_active"),
+    peakBackpressure: () => metrics.peaks.get("media.upgrade_backpressure_active") ?? 0,
     answerHead: () => metrics.get("media.upgrade_answer_head_bytes"),
     peakAnswerHead: () => metrics.peaks.get("media.upgrade_answer_head_bytes") ?? 0,
   };
