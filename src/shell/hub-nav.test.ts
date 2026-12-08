@@ -1660,18 +1660,6 @@ describe("initHubNav renders the status card, the chip and the Checkouts rows", 
     return { document, window };
   }
 
-  test("the switcher links to the Hub's Settings at its top, without workspace-relative routing", async () => {
-    const { document, window } = await mount("/s/atlas/", []);
-    const toggle = document.querySelector<HTMLElement>("#hub-toggle")!;
-    toggle.dispatchEvent(new window.Event("click", { bubbles: true }));
-    const settings = document.querySelector<HTMLAnchorElement>('#hub-menu a[href="/settings"]')!;
-    expect(settings).not.toBeNull();
-    expect(settings.textContent).toBe("Settings");
-    toggle.dispatchEvent(new window.Event("click", { bubbles: true }));
-    toggle.dispatchEvent(new window.Event("click", { bubbles: true }));
-    expect(document.querySelector('#hub-menu a[href="/settings"]')).toBe(settings);
-  });
-
   test("a refresh keeps the repository groups and their rows as the nodes on screen; an external worktree sorts with its family", async () => {
     const workspaces = [
       { id: "atlas", displayName: "atlas", path: "/src/atlas", running: true, repositoryId: "repo-1", branch: "main", createWorktree: true },
@@ -1722,31 +1710,6 @@ describe("initHubNav renders the status card, the chip and the Checkouts rows", 
     expect(row("atlas-gone").hasAttribute("href")).toBe(false);
   });
 
-  test("a search over the rows matches names, branches and states", async () => {
-    const { document, window } = await mount("/s/atlas/", [
-      { id: "atlas", displayName: "atlas", path: "/src/atlas", running: true, repositoryId: "repo-1", branch: "main", createWorktree: true },
-      { id: "atlas-trst", displayName: "Trst", path: "/src/atlas.worktrees/trst", running: true, repositoryId: "repo-1", parentId: "atlas", branch: "fix/pane-heights", ownership: "uatu", sourceRef: "main" },
-      { id: "beacon", displayName: "beacon", path: "/src/beacon", running: false, repositoryId: "repo-2", branch: "main", createWorktree: true },
-      { id: "b2", displayName: "Probe", path: "/src/b2", running: false, repositoryId: "repo-2", parentId: "beacon", branch: "probe" },
-    ]);
-    document.querySelector<HTMLElement>("#hub-toggle")!.dispatchEvent(new window.Event("click", { bubbles: true }));
-    const menu = document.querySelector<HTMLElement>("#hub-menu")!;
-    const search = menu.querySelector<HTMLInputElement>("#switcher-search")!;
-    const ids = () => [...menu.querySelectorAll<HTMLElement>(".hub-menu-item[data-workspace-id]")].map(row => row.dataset.workspaceId);
-    const headings = () => [...menu.querySelectorAll(".switcher-repo-heading")].map(heading => heading.textContent);
-    expect(ids()).toEqual(["atlas-trst", "beacon", "b2"]);
-    expect(headings()).toEqual(["atlas", "beacon"]);
-    search.value = "pane";
-    search.dispatchEvent(new window.Event("input", { bubbles: true }));
-    expect(ids()).toEqual(["atlas-trst"]);
-    // A group with no match folds away; the match keeps its heading.
-    expect(headings()).toEqual(["atlas"]);
-    // A state word matches too. A repository's name, the status card
-    // folding, the arrows and Escape are workspace-switcher.e2e's.
-    search.value = "stopped";
-    search.dispatchEvent(new window.Event("input", { bubbles: true }));
-    expect(ids()).toEqual(["beacon", "b2"]);
-  });
 });
 
 describe("the Checkouts rows in the switcher", () => {

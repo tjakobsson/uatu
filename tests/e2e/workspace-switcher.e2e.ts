@@ -132,7 +132,7 @@ test.describe("desktop", () => {
     await expect(page.locator("#hub-toggle")).toBeVisible();
   });
 
-  test("one search over the checkouts: a repository's name or a branch word", async ({ hub, hubContext }) => {
+  test("one search over the checkouts: a repository's name, a branch word or a state", async ({ hub, hubContext }) => {
     const page = await hubContext.newPage();
     await openAtlas(hub, page);
     await openSwitcher(page);
@@ -146,6 +146,11 @@ test.describe("desktop", () => {
 
     await search(page).fill("feat");
     expect(await lineOne(checkoutRows(page))).toEqual(["feature/alpha", "feat/search"]);
+
+    // A state word: the stopped worktrees, each under its heading.
+    await search(page).fill("stopped");
+    await expect(page.locator("#switcher-checkouts .switcher-repo-heading")).toHaveText(["atlas", "beacon"]);
+    expect(await lineOne(checkoutRows(page))).toEqual(["feature/alpha", "fix/pane-heights", "feat/search"]);
 
     // Nothing matches: the section folds away.
     await search(page).fill("no-such-checkout");
