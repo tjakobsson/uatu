@@ -9,9 +9,8 @@ import { startMediaHttpBoundary, UPGRADE_LINGER_MS, type MediaHttpBoundary } fro
 import { controlledHandoff, holdEndCallbacks, holdLowLevelWrites, recordTimers } from "../../tests/media-boundary-doubles";
 import { waitFor } from "../../tests/wait";
 import { bodyAfterHead, expectRefusedConnectionNotReused, maskedTextFrame, openRawHttpConnection, websocketUpgradeRequest, type HttpEndpoint } from "../../tests/raw-http-assertions";
-import { MetricsRegistry } from "../debug/metrics";
-import { ACCEPTED_101, answerQueuedForPausedClient, answerToPausedClient, capturePrivateConnections, observeTunnelStart as observeTunnelStartWith, openClientConnection, pausedUpgradeClient, refusalWithBody, startPrivateListenerBoundary, type PrivateAnswer } from "../../tests/private-listener-boundary";
-import { recordStops, startBunBoundary, startUpgradeFixture, type BoundaryDispatch } from "../../tests/bun-boundary-fixtures";
+import { ACCEPTED_101, answerQueuedForPausedClient, answerToPausedClient, capturePrivateConnections, startAnsweringBoundary, observeTunnelStart, openClientConnection, pausedUpgradeClient, refusalWithBody, startPrivateListenerBoundary, type PrivateAnswer } from "../../tests/private-listener-boundary";
+import { recordStops, startBunBoundary, startUpgradeFixture } from "../../tests/bun-boundary-fixtures";
 
 const disposals: (() => unknown | Promise<unknown>)[] = [];
 afterEach(async () => { for (const dispose of disposals.splice(0).reverse()) await dispose(); });
@@ -22,21 +21,15 @@ const addDisposal = (dispose: () => unknown) => { disposals.push(dispose); };
 // closes it, a stop destroys it, or a test fires the timer itself. A test
 // that needs a linger to run injects a shorter one (upgradeLingerMs).
 beforeEach(() => { recordTimers(dispose => disposals.push(dispose), { hold: [UPGRADE_LINGER_MS] }); });
-/** The boundary in front of a Bun listener that runs `dispatch`
- * (tests/bun-boundary-fixtures.ts). */
-const fixture = (dispatch: BoundaryDispatch, tls?: { cert: Buffer; key: Buffer }, metrics?: MetricsRegistry) =>
-  startBunBoundary(dispatch, dispose => disposals.push(dispose), { tls, metrics });
-/** The upgrade fixture (tests/bun-boundary-fixtures.ts). */
-const upgradeFixture = () => startUpgradeFixture(dispose => disposals.push(dispose));
 
 test("only GET/HEAD media use Node framing, with the same dispatch and public facade", async () => {
   const observed: string[] = [];
-  const app = fixture((request, server) => {
+  const app = startBunBoundary((request, server) => {
     observed.push(`${request.method}:${server.port}:${new URL(request.url).port}`);
     return new Response(request.method === "HEAD" ? null : new ReadableStream({ start(controller) { controller.enqueue(new Uint8Array(4096)); controller.close(); } }), {
       status: request.method === "POST" ? 201 : 200, headers: { "content-length": "4096", "x-public-port": String(server.port) },
     });
-  });
+  }, addDisposal);
   await app.ready;
   expect(app.server.port).not.toBe(app.inner.port);
   for (const method of ["GET", "HEAD"]) {
@@ -50,9 +43,9 @@ test("only GET/HEAD media use Node framing, with the same dispatch and public fa
 });
 
 test("normal and media requests retain Host/Origin/cookies, streamed bodies and genuine client IP despite forged headers", async () => {
-  const app = fixture(async (request, server) => Response.json({ url: request.url, peer: server.requestIP(request),
+  const app = startBunBoundary(async (request, server) => Response.json({ url: request.url, peer: server.requestIP(request),
     host: request.headers.get("host"), origin: request.headers.get("origin"), cookie: request.headers.get("cookie"),
-    forwarded: request.headers.get("x-forwarded-for"), body: request.method === "POST" ? await request.text() : null }));
+    forwarded: request.headers.get("x-forwarded-for"), body: request.method === "POST" ? await request.text() : null }), addDisposal);
   await app.ready;
   const call = (pathname: string, method = "GET") => new Promise<any>((resolve, reject) => {
     let clientPort = 0;
@@ -79,7 +72,7 @@ test("normal and media requests retain Host/Origin/cookies, streamed bodies and 
 
 test("SSE remains incremental and WebSocket upgrades keep Bun handlers and public context", async () => {
   let events!: ReadableStreamDefaultController<Uint8Array>, cancelled = false;
-  const app = fixture((request, server) => {
+  const app = startBunBoundary((request, server) => {
     const url = new URL(request.url);
     if (url.pathname === "/socket") {
       if (server.upgrade(request, { data: { context: `${request.url}|${server.requestIP(request)?.address}` } })) return;
@@ -90,7 +83,7 @@ test("SSE remains incremental and WebSocket upgrades keep Bun handlers and publi
       cancel() { cancelled = true; },
     }), { headers: { "content-type": "text/event-stream" } });
     return new Response("status");
-  });
+  }, addDisposal);
   await app.ready;
   const abort = new AbortController();
   const stream = await fetch(new URL("/events", app.server.url), { signal: abort.signal });
@@ -112,14 +105,14 @@ test("graceful stop drains a media response; force stop aborts a pending reader 
   for (const force of [false, true]) {
     const gate = Promise.withResolvers<void>();
     let aborted = false;
-    const app = fixture(request => {
+    const app = startBunBoundary(request => {
       request.signal.addEventListener("abort", () => { aborted = true; gate.resolve(); });
       let pulls = 0;
       return new Response(new ReadableStream({ async pull(controller) {
         if (pulls++) { await gate.promise; if (aborted) { controller.error(new Error("aborted")); return; } controller.enqueue(new Uint8Array(4096)); controller.close(); }
         else controller.enqueue(new Uint8Array(4096));
       } }, { highWaterMark: 0 }), { headers: { "content-length": "8192" } });
-    });
+    }, addDisposal);
     await app.ready;
     const response = await fetch(new URL("/api/media", app.server.url)); const reader = response.body!.getReader();
     expect((await reader.read()).value!.byteLength).toBe(4096);
@@ -139,11 +132,11 @@ test("graceful stop drains a media response; force stop aborts a pending reader 
 
 test("downstream abort cancels a pending body reader even when its producer does not observe the request signal", async () => {
   const gate = Promise.withResolvers<void>(); let cancelled = false;
-  const app = fixture(() => new Response(new ReadableStream({
+  const app = startBunBoundary(() => new Response(new ReadableStream({
     start(controller) { controller.enqueue(new Uint8Array(65536)); },
     pull() { return gate.promise; },
     cancel() { cancelled = true; gate.resolve(); },
-  }, { highWaterMark: 0 }), { headers: { "content-length": String(64 * 1024 * 1024) } }));
+  }, { highWaterMark: 0 }), { headers: { "content-length": String(64 * 1024 * 1024) } }), addDisposal);
   await app.ready;
   const abort = new AbortController();
   const response = await fetch(new URL("/api/media", app.server.url), { signal: abort.signal });
@@ -157,14 +150,13 @@ test("TLS termination retains public HTTPS URL, Origin, cookies and peer for bot
   disposals.push(() => rm(directory, { recursive: true, force: true }));
   const key = path.join(directory, "key.pem"), cert = path.join(directory, "cert.pem");
   execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-keyout", key, "-out", cert, "-days", "1", "-nodes", "-subj", "/CN=localhost"], { stdio: "ignore" });
-  const app = fixture((request, server) => {
+  const app = startBunBoundary((request, server) => {
     if (new URL(request.url).pathname === "/socket") {
       if (server.upgrade(request, { data: { context: request.url } })) return;
       return new Response(null, { status: 400 });
     }
     return Response.json({ url: request.url, origin: request.headers.get("origin"), cookie: request.headers.get("cookie"), peer: server.requestIP(request)?.address });
-  },
-    { key: await readFile(key), cert: await readFile(cert) });
+  }, addDisposal, { tls: { key: await readFile(key), cert: await readFile(cert) } });
   await app.ready;
   for (const pathname of ["/ordinary", "/api/media"]) {
     const response = await fetch(new URL(pathname, app.server.url), { tls: { rejectUnauthorized: false }, headers: { origin: app.server.url.origin, cookie: "session=secure" } });
@@ -178,7 +170,7 @@ test("TLS termination retains public HTTPS URL, Origin, cookies and peer for bot
 });
 
 test("reload and fetch remain Bun-compatible through the public facade", async () => {
-  const app = fixture(() => new Response("before")); await app.ready;
+  const app = startBunBoundary(() => new Response("before"), addDisposal); await app.ready;
   app.server.reload({ fetch(request, server) { return new Response(`${new URL(request.url).port}:${server.port}:after`); } });
   expect(await (await fetch(app.server.url)).text()).toBe(`${app.server.port}:${app.server.port}:after`);
   expect(await (await fetch(new URL("/api/media", app.server.url))).text()).toBe(`${app.server.port}:${app.server.port}:after`);
@@ -190,7 +182,7 @@ test("reload and fetch remain Bun-compatible through the public facade", async (
 });
 
 test("force stop releases an upgraded connection and both listeners", async () => {
-  const app = fixture((request, server) => server.upgrade(request, { data: { context: "ready" } }) ? undefined : new Response(null, { status: 400 }));
+  const app = startBunBoundary((request, server) => server.upgrade(request, { data: { context: "ready" } }) ? undefined : new Response(null, { status: 400 }), addDisposal);
   await app.ready;
   const innerStops = recordStops(app.inner);
   const address = new URL("/socket", app.server.url); address.protocol = "ws:";
@@ -203,7 +195,7 @@ test("force stop releases an upgraded connection and both listeners", async () =
 });
 
 test("a public bind failure releases the already-created private Bun listener", async () => {
-  const occupying = fixture(() => new Response("occupied")); await occupying.ready;
+  const occupying = startBunBoundary(() => new Response("occupied"), addDisposal); await occupying.ready;
   const inner = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("private") });
   const innerStops = recordStops(inner);
   try {
@@ -270,7 +262,7 @@ const handshakeWithFrame = (host: string, text: string) => Buffer.concat([Buffer
 // Refusal and reuse.
 
 test("a refused upgrade closes the browser's connection instead of capturing its next request", async () => {
-  const app = upgradeFixture(); await app.ready;
+  const app = startUpgradeFixture(addDisposal); await app.ready;
   const connection = openConnectionWithTeardown(app, { allowHalfOpen: true });
   connection.socket.write(websocketUpgradeRequest("/refused", app.host));
   await waitFor(() => connection.contentLengthResponse() !== undefined, "a complete answer");
@@ -283,7 +275,7 @@ test("a refused upgrade closes the browser's connection instead of capturing its
 });
 
 test("bytes sent with a refused handshake never reach the private listener, whatever the protocol", async () => {
-  const app = upgradeFixture(); await app.ready;
+  const app = startUpgradeFixture(addDisposal); await app.ready;
   for (const handshake of [websocketUpgradeRequest("/refused", app.host), h2cUpgradeRequest("GET", "/refused", app.host)]) {
     const connection = openConnectionWithTeardown(app);
     // One write, so the follow-up request reaches the boundary with the upgrade.
@@ -367,7 +359,7 @@ test("a Host that forms no URL closes the connection without opening a private o
 });
 
 test("held input up to the limit is kept, and one byte more closes the connection", async () => {
-  const app = upgradeFixture(); await app.ready;
+  const app = startUpgradeFixture(addDisposal); await app.ready;
   const kept = openConnectionWithTeardown(app);
   kept.socket.write(websocketUpgradeRequest("/stream", app.host));
   await waitFor(() => app.seen.streamRequested, "the application to receive the stream request");
@@ -382,7 +374,7 @@ test("held input up to the limit is kept, and one byte more closes the connectio
 });
 
 test("bytes past the limit sent with the handshake close the connection without holding them", async () => {
-  const app = upgradeFixture(); await app.ready;
+  const app = startUpgradeFixture(addDisposal); await app.ready;
   const connection = openConnectionWithTeardown(app);
   connection.socket.write(Buffer.concat([Buffer.from(websocketUpgradeRequest("/stream", app.host)), Buffer.alloc(64 * 1024 + 1)]));
   await waitFor(() => connection.closed(), "the client connection to close");
@@ -391,7 +383,7 @@ test("bytes past the limit sent with the handshake close the connection without 
 });
 
 test("held input past the limit closes the connection, so its EOF cannot wait behind unread bytes", async () => {
-  const app = upgradeFixture(); await app.ready;
+  const app = startUpgradeFixture(addDisposal); await app.ready;
   const connection = openConnectionWithTeardown(app, { allowHalfOpen: true });
   connection.socket.write(websocketUpgradeRequest("/stream", app.host));
   await waitFor(() => app.seen.streamRequested, "the application to receive the stream request");
@@ -525,12 +517,10 @@ test("a refused answer without framing is relayed whole and ends when the applic
  * application's socket once it has answered. Callers wait for their own
  * condition. */
 async function upgradeAnsweredWith(answer: string) {
-  let privateSide: NetSocket | undefined;
-  const app = await privateListenerBoundary(socket => { privateSide = socket; socket.write(answer, "latin1"); });
-  app.wire.answer();
+  const { app, applicationSocket } = await startAnsweringBoundary(socket => socket.write(answer, "latin1"), addDisposal);
   const connection = openConnectionWithTeardown(app);
   connection.socket.write(websocketUpgradeRequest("/refused", app.host));
-  return { app, connection, privateSide: () => privateSide };
+  return { app, connection, privateSide: applicationSocket };
 }
 
 /** A refused answer the private listener sends whole while keeping its
@@ -868,11 +858,39 @@ test("after an abort, a private close relays nothing, not even an unfinished hea
   // public side's close event can clear the unfinished head.
   const boundarySide = privateConnections.opened[0]!;
   const destroy = boundarySide.destroy.bind(boundarySide);
-  boundarySide.destroy = (error?: Error) => { destroy(error); boundarySide.emit("error", new Error("private side ended during the abort")); return boundarySide; };
+  let headKeptAfterAbort: number | undefined;
+  boundarySide.destroy = (error?: Error) => {
+    destroy(error);
+    boundarySide.emit("error", new Error("private side ended during the abort"));
+    // The unfinished head was not taken: the scanner still keeps it.
+    headKeptAfterAbort = app.answerHead();
+    return boundarySide;
+  };
   connection.socket.write(Buffer.alloc(64 * 1024 + 1));
   await waitFor(() => connection.closed() && boundarySide.destroyed, "the client connection to close and the private side to be destroyed");
+  expect(headKeptAfterAbort).toBe(unfinishedHead.length);
   expect(connection.received()).toBe("");
   expect(app.answerBytes()).toBe(0);
+});
+
+test("once retiring has started, the refused body's framing is no longer fed", async () => {
+  // A framed refusal whose body is still arriving; a private error starts
+  // retiring while the private connection stays open. The rest of the body,
+  // read late, must not reach the framing tracker, whose end would destroy
+  // the private side.
+  const privateConnections = capturePrivateConnections();
+  const app = await privateListenerBoundary(socket => socket.write("HTTP/1.1 404 Not Found\r\nContent-Length: 10\r\n\r\nhello"),
+    { connectPrivate: privateConnections.connectPrivate });
+  app.wire.answer();
+  const connection = openConnectionWithTeardown(app, { allowHalfOpen: true });
+  connection.socket.write(websocketUpgradeRequest("/refused", app.host));
+  await waitFor(() => bodyAfterHead(connection.received()) === "hello", "the first half of the body");
+  const boundarySide = privateConnections.opened[0]!;
+  boundarySide.emit("error", new Error("injected private error"));
+  expect(app.retiring()).toBe(1);
+  boundarySide.emit("data", Buffer.from("world"));
+  expect(boundarySide.destroyed).toBe(false);
+  expect(bodyAfterHead(connection.received())).toBe("hello");
 });
 
 test("after an abort, a late 101 from the application is not processed: nothing is relayed or counted", async () => {
@@ -951,9 +969,6 @@ test("a client's EOF during retirement never reaches an application connection t
 
 // Accepted upgrades.
 
-/** Where the tunnel starts (tests/private-listener-boundary.ts). */
-const observeTunnelStart = (answer: string) => observeTunnelStartWith(answer, addDisposal);
-
 test("the tunnel starts only once the 101 handoff's write callback has fired", () => {
   const handoff = controlledHandoff();
   handoff.handOff();
@@ -982,7 +997,7 @@ test("a 101 behind a backpressured informational answer is delivered whole, the 
   // Coverage over the wire; the ownership rule itself is the test above.
   const hint = `HTTP/1.1 103 Early Hints\r\nLink: <${"l".repeat(60 * 1024)}>\r\n\r\n`;
   const tunnel = "t".repeat(256 * 1024);
-  const { app, connection, tunnelStarts } = await observeTunnelStart(`${hint}${ACCEPTED_101}${tunnel}`);
+  const { app, connection, tunnelStarts } = await observeTunnelStart(`${hint}${ACCEPTED_101}${tunnel}`, addDisposal);
   await waitFor(() => connection.received().endsWith(tunnel), "the whole tunnel");
   expect(tunnelStarts).toEqual([{ paused: true, waiting: 0 }]);
   expect(app.backpressure()).toBe(0);
@@ -990,10 +1005,10 @@ test("a 101 behind a backpressured informational answer is delivered whole, the 
 });
 
 test("the application's end of a tunnel retires the client side while writes toward the application are blocked", async () => {
-  let privateSide!: NetSocket;
+  let applicationSocket!: NetSocket;
   const privateConnections = capturePrivateConnections();
   const app = await privateListenerBoundary(socket => {
-    privateSide = socket;
+    applicationSocket = socket;
     socket.write(ACCEPTED_101);
   }, { connectPrivate: privateConnections.connectPrivate, upgradeLingerMs: 300 });
   app.wire.answer();
@@ -1004,17 +1019,17 @@ test("the application's end of a tunnel retires the client side while writes tow
   // control: its private socket's low-level writes never complete, so what
   // the client sends stays in that socket's buffer, which needs a drain for
   // the rest of the test (even once the socket ends its own side).
-  const boundarySide = privateConnections.opened[0]!;
-  holdLowLevelWrites(boundarySide);
+  const boundaryUpstream = privateConnections.opened[0]!;
+  holdLowLevelWrites(boundaryUpstream);
   const filler = Buffer.alloc(256 * 1024);
-  await waitFor(() => { if (!boundarySide.writableNeedDrain) connection.socket.write(filler); return boundarySide.writableNeedDrain; }, "the writes toward the application to need a drain");
-  privateSide.end("last words");
+  await waitFor(() => { if (!boundaryUpstream.writableNeedDrain) connection.socket.write(filler); return boundaryUpstream.writableNeedDrain; }, "the writes toward the application to need a drain");
+  applicationSocket.end("last words");
   await waitFor(() => connection.ended(), "the client to see the boundary's end");
   expect(bodyAfterHead(connection.received())).toBe("last words");
   // Retirement started at the application's EOF, with the writes toward it
   // still held: the private side was destroyed with it, and the client side
   // retires (it may already be gone: the linger is short).
-  expect(boundarySide.destroyed).toBe(true);
+  expect(boundaryUpstream.destroyed).toBe(true);
   expect(app.peakRetiring()).toBe(1);
   await waitForClosureWhileWriting(connection);
   await stopGracefully(app.server);
@@ -1052,7 +1067,7 @@ test("a request that declares a body is refused with 400 even if its Host forms 
 
 test("the private side stays paused, and the tunnel's pipes do not start, until the 101 handoff's write completes", async () => {
   const tunnel = "t".repeat(1024 * 1024);
-  const { connection, tunnelStarts } = await observeTunnelStart(`${ACCEPTED_101}${tunnel}`);
+  const { connection, tunnelStarts } = await observeTunnelStart(`${ACCEPTED_101}${tunnel}`, addDisposal);
   await waitFor(() => bodyAfterHead(connection.received()).length === tunnel.length, "the whole tunnel");
   expect(connection.received()).toStartWith("HTTP/1.1 101");
   expect(tunnelStarts).toEqual([{ paused: true, waiting: 0 }]);
@@ -1114,7 +1129,7 @@ test("the answer-bytes counter counts a 101's head but never tunnel bytes, howev
 });
 
 test("bytes sent with an accepted handshake reach the WebSocket after its 101", async () => {
-  const app = upgradeFixture(); await app.ready;
+  const app = startUpgradeFixture(addDisposal); await app.ready;
   const connection = openConnectionWithTeardown(app);
   connection.socket.write(handshakeWithFrame(app.host, "early"));
   await waitFor(() => connection.received().includes("early"), "the early frame to come back");
@@ -1123,7 +1138,7 @@ test("bytes sent with an accepted handshake reach the WebSocket after its 101", 
 });
 
 test("a frame and EOF sent with the handshake reach the WebSocket, the frame first", async () => {
-  const app = upgradeFixture(); await app.ready;
+  const app = startUpgradeFixture(addDisposal); await app.ready;
   const connection = openConnectionWithTeardown(app, { allowHalfOpen: true });
   connection.socket.end(handshakeWithFrame(app.host, "before eof"));
   // The application sees the frame, then the end of input, which closes it.
@@ -1148,7 +1163,7 @@ test("bytes and an EOF held while a 101 is pending reach the tunnel in order, th
 });
 
 test("an informational answer before a refusal is relayed, and the final answer still ends the connection", async () => {
-  const app = upgradeFixture(); await app.ready;
+  const app = startUpgradeFixture(addDisposal); await app.ready;
   const connection = openConnectionWithTeardown(app);
   // Bun answers `Expect: 100-continue` with 100 Continue before its answer.
   connection.socket.write(websocketUpgradeRequest("/refused", app.host, { Expect: "100-continue" }) + afterHandshakeRequest(app.host));
@@ -1160,7 +1175,7 @@ test("an informational answer before a refusal is relayed, and the final answer 
 });
 
 test("an informational answer before a 101 still opens the tunnel", async () => {
-  const app = upgradeFixture(); await app.ready;
+  const app = startUpgradeFixture(addDisposal); await app.ready;
   const connection = openConnectionWithTeardown(app);
   connection.socket.write(websocketUpgradeRequest("/socket", app.host, { Expect: "100-continue" }));
   await waitFor(() => connection.received().includes("open"), "the WebSocket greeting");
@@ -1172,7 +1187,7 @@ test("an informational answer before a 101 still opens the tunnel", async () => 
 // Closing and the client's EOF.
 
 test("graceful stop completes after a refused upgrade whose client keeps its side open", async () => {
-  const app = upgradeFixture(); await app.ready;
+  const app = startUpgradeFixture(addDisposal); await app.ready;
   const connection = openConnectionWithTeardown(app, { allowHalfOpen: true });
   connection.socket.write(websocketUpgradeRequest("/refused", app.host));
   await waitFor(() => connection.ended(), "the client to see the boundary's end");
@@ -1221,14 +1236,14 @@ test("a client's EOF that arrives while the private connection is opening waits 
 });
 
 // A refused `/stream` upgrade from a client that keeps reading after its EOF.
-function refusedStream(app: ReturnType<typeof upgradeFixture>) {
+function refusedStream(app: ReturnType<typeof startUpgradeFixture>) {
   const connection = openConnectionWithTeardown(app, { allowHalfOpen: true });
   connection.socket.write(websocketUpgradeRequest("/stream", app.host));
   return { connection, waitForCancellationAndClose: () => waitFor(() => app.seen.streamCancelled && connection.closed(), "the stream to be cancelled and the connection to close") };
 }
 
 test("a client's EOF after the answer began ends a refused upgrade's streaming answer", async () => {
-  const app = upgradeFixture(); await app.ready; app.releaseStreamResponse();
+  const app = startUpgradeFixture(addDisposal); await app.ready; app.releaseStreamResponse();
   const stream = refusedStream(app);
   await waitFor(() => stream.connection.received().includes(": open"), "the streaming answer to begin");
   expect(stream.connection.received()).toMatch(/^connection: close\r$/im);
@@ -1237,7 +1252,7 @@ test("a client's EOF after the answer began ends a refused upgrade's streaming a
 });
 
 test("a client's EOF before any answer, with nothing held, reaches the application at once", async () => {
-  const app = upgradeFixture(); await app.ready;
+  const app = startUpgradeFixture(addDisposal); await app.ready;
   const stream = refusedStream(app);
   await waitFor(() => app.seen.streamRequested, "the application to receive the stream request");
   stream.connection.socket.end();
@@ -1248,7 +1263,7 @@ test("a client's EOF before any answer, with nothing held, reaches the applicati
 });
 
 test("a client's EOF behind held bytes reaches the application when the upgrade is refused", async () => {
-  const app = upgradeFixture(); await app.ready;
+  const app = startUpgradeFixture(addDisposal); await app.ready;
   const stream = refusedStream(app);
   await waitFor(() => app.seen.streamRequested, "the application to receive the stream request");
   const followUp = afterHandshakeRequest(app.host);

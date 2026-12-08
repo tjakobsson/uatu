@@ -469,7 +469,17 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
       if (canForwardClientEof) upstream.end();
       heldInput.holdEof(!canForwardClientEof);
     };
-    const closeBoth = () => { clientRetirement.retire("abort"); upstream.off("data", onUpgradeResponseData); upstream.destroy(); };
+    // The reader of the application's answer: the answer-head handler, then
+    // a refusal's body relay. Retiring (an abort included) stops it, so
+    // nothing more of the answer is parsed, taken or relayed.
+    let answerReader: ((data: Buffer) => void) | undefined;
+    const readAnswerWith = (reader: ((data: Buffer) => void) | undefined) => {
+      if (answerReader) upstream.off("data", answerReader);
+      answerReader = reader;
+      if (reader) upstream.on("data", reader);
+    };
+    const stopAnswerProcessing = () => readAnswerWith(undefined);
+    const closeBoth = () => { clientRetirement.retire("abort"); stopAnswerProcessing(); upstream.destroy(); };
     const hold = (chunk: Buffer) => { if (!heldInput.add(chunk)) closeBoth(); };
     // The client side is retired through one state machine (see
     // createUpgradeClientRetirement); before draining starts, the relay stops holding
@@ -480,7 +490,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     // forwarded anymore.
     const clientRetirement = createUpgradeClientRetirement(socket, () => {
       socket.off("data", hold); socket.unpipe(upstream); upstream.unpipe(socket);
-      upstream.off("data", onUpgradeResponseData);
+      stopAnswerProcessing();
       clientWait.resumeOnDrain = false; upstream.pause();
       heldInput.release();
     });
@@ -491,6 +501,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     // CRLF CRLF, for example with bare LF line ends) is relayed as it came
     // before retiring: a refusal whose framing is broken, ended by the close.
     const relayUnfinishedHead = () => {
+      if (clientRetirement.started || socket.destroyed) return;
       if (phase !== "connecting" && phase !== "pending") return;
       const unfinished = answerHead.takeUnfinished();
       if (!unfinished.length || socket.writableEnded) return;
@@ -531,7 +542,6 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     const answerHead = createAnswerHeadScanner(UPGRADE_ANSWER_HEAD_LIMIT, length => {
       options.metrics?.inc(UPGRADE_METRICS.answerHeadBytes, length - answerHeadLength); answerHeadLength = length;
     });
-    // Declared as a function so retirement, set up above, can remove it.
     // Once retiring has started (an abort included) or the public socket is
     // destroyed, nothing more of the answer is processed: a late read, even
     // one carrying a 101, is ignored.
@@ -547,7 +557,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
         // refusal whose framing is broken, so it never opens a tunnel.
         const status = statusOf(lines[0]!);
         if (status?.startsWith("1") && status !== "101") { writeClient(block); data = rest; continue; }
-        upstream.pause(); upstream.off("data", onUpgradeResponseData); socket.off("data", hold);
+        upstream.pause(); stopAnswerProcessing(); socket.off("data", hold);
         clientWait.resumeOnDrain = false;
         if (status === "101") {
           // The 101 and what followed it are written to the client first; the
@@ -574,7 +584,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
         return;
       }
     }
-    upstream.on("data", onUpgradeResponseData);
+    readAnswerWith(onUpgradeResponseData);
     // Relays a refused answer's body with backpressure. At the end its framing
     // gives, the private side is destroyed at once (the application has given
     // its whole answer) and the client side is retired through the shared
@@ -584,9 +594,9 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
       const relay = (data: Buffer) => {
         const taken = body ? body.feed(data) : data.length;
         if (taken > 0) writeClient(data.subarray(0, taken));
-        if (body?.done) { clientWait.resumeOnDrain = false; upstream.off("data", relay); finishWithApplicationDone(); }
+        if (body?.done) { clientWait.resumeOnDrain = false; stopAnswerProcessing(); finishWithApplicationDone(); }
       };
-      upstream.on("data", relay);
+      readAnswerWith(relay);
       clientWait.resumeOnDrain = true;
       relay(first);
       if (clientWait.resumeOnDrain && !clientWait.active) upstream.resume();

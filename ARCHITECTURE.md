@@ -700,8 +700,10 @@ error, and a Host that forms no URL (a request that also declares a body gets
 the 400 instead); an abort takes precedence over a refused answer still being
 relayed, drained or lingering, and once retiring has started or the public
 socket is destroyed, the relay processes nothing more of the application's
-answer, a late 101 included, and writes (and counts) nothing more toward the
-client. Retiring connections count the client input they read and discard in
+answer, a late 101, an unfinished head or more of a refusal's body included
+(one function, `stopAnswerProcessing`, removes whichever reader is attached),
+and writes (and counts) nothing more toward the client. Retiring connections
+count the client input they read and discard in
 `media.upgrade_discarded_bytes_total`. Graceful stop destroys lingering
 connections rather than waiting, and one still draining when stop starts is
 destroyed once drained. A failing private connection (from its error, not its

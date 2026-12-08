@@ -135,15 +135,23 @@ export function pausedUpgradeClient(endpoint: HttpEndpoint, addDisposal: AddDisp
   return connection;
 }
 
+/** A boundary whose application answers by running `write` on its socket
+ * (answering is released at once); `applicationSocket()` is that socket
+ * once it has answered. */
+export async function startAnsweringBoundary(write: (socket: Socket) => void, addDisposal: AddDisposal, boundaryOptions?: BoundaryOptions) {
+  let applicationSocket: Socket | undefined;
+  const app = await startPrivateListenerBoundary(socket => { applicationSocket = socket; write(socket); }, addDisposal, boundaryOptions);
+  app.wire.answer();
+  return { app, applicationSocket: () => applicationSocket };
+}
+
 /** The application answers an upgrade of `/refused` by running `write` on
  * its socket, for a client that keeps its side open and reads nothing yet;
  * `privateSide()` is the application's socket once it has answered. */
 export async function answerToPausedClient(write: (socket: Socket) => void, addDisposal: AddDisposal, boundaryOptions?: BoundaryOptions) {
-  let privateSide: Socket | undefined;
-  const app = await startPrivateListenerBoundary(socket => { privateSide = socket; write(socket); }, addDisposal, boundaryOptions);
-  app.wire.answer();
+  const { app, applicationSocket } = await startAnsweringBoundary(write, addDisposal, boundaryOptions);
   const connection = pausedUpgradeClient(app, addDisposal);
-  return { app, connection, privateSide: () => privateSide };
+  return { app, connection, privateSide: applicationSocket };
 }
 
 /** As answerToPausedClient, resolving once the boundary has paused the

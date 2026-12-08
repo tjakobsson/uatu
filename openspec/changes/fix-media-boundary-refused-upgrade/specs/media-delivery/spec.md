@@ -65,6 +65,7 @@ Media GET/HEAD SHALL use revision-bound routes under the workspace base path, en
 #### Scenario: A connection the relay ends otherwise retires gracefully
 - **WHEN** a connection the boundary's relay owns ends for any reason other than those aborts: a refused answer is complete, the application connection fails or closes, the application ends its side of a tunnel, or the boundary has answered an upgrade request that declares a body with its 400
 - **THEN** the boundary's queued writes toward the client complete locally, the boundary ends the client connection's write side, and the connection lingers, reading and discarding what the client still sends, until the client ends or closes it or for at most 2 seconds
+- **AND** from the moment retiring starts, as with an abort, nothing more of the application's answer is read, parsed, taken or relayed: no further answer head, no unfinished head, and no more of a refusal's body, whose framing is no longer tracked
 - **AND** graceful shutdown destroys lingering connections instead of waiting for them, a connection still draining when shutdown starts is destroyed once drained instead of lingering, and a forced shutdown destroys connections directly
 - **AND** requests the public HTTP parser rejects never reach the relay
 
