@@ -10,7 +10,7 @@ import { afterDestroy, controlledHandoff, holdLowLevelWrites, recordTimers, wait
 import { waitFor } from "../../tests/wait";
 import { expectRefusedConnectionNotReused } from "../../tests/raw-http-assertions";
 import { afterHandshakeRequest, bodyAfterHead, h2cUpgradeRequest, handshakeWithFrame, maskedTextFrame, openRawHttpConnection, websocketUpgradeRequest } from "../../tests/raw-http";
-import { ACCEPTED_101, answerHeadToClient, answerToPausedClient, capturePrivateConnections, chunkedRefusalToClient, informationalFloodToPausedClient, lingeringBoundary400, lingeringRefusal, observeTunnelStart, openClientConnection, pendingUpgradeWithCapturedUpstream, refusalQueuedForPausedClient, refusalRelayedUntilApplicationCloses, refusalStarted, refusalWithBody, refusalWithClientWritesHeld, SMALL_REFUSAL, startPrivateListenerBoundary, upgradeWithWritesTowardApplicationHeld, waitForClientClosedAndApplicationEof, waitForClosureWhileWriting } from "../../tests/private-listener-boundary";
+import { ACCEPTED_101, answerHeadToClient, answerToPausedClient, capturePrivateConnections, chunkedRefusalToClient, informationalFloodToPausedClient, lingeringBoundary400, lingeringRefusal, observeTunnelStart, openClientConnection, pendingUpgradeWithCapturedUpstream, refusalDrainingWithClientWritesHeld, refusalQueuedForPausedClient, refusalRelayedUntilApplicationCloses, refusalStarted, refusalWithBody, refusalWithClientWritesHeld, SMALL_REFUSAL, startPrivateListenerBoundary, upgradeWithWritesTowardApplicationHeld, waitForClientClosedAndApplicationEof, waitForClosureWhileWriting } from "../../tests/private-listener-boundary";
 import { recordStops, refusedStream, requestWithForgedForwarding, startBunBoundary, startUpgradeFixture, stopGracefully } from "../../tests/bun-boundary-fixtures";
 
 const disposals: (() => unknown | Promise<unknown>)[] = [];
@@ -544,8 +544,11 @@ test("a Connection line with a bare CR in its value is passed through untouched 
 });
 
 test("a malformed 101 status line is relayed as a close-delimited refusal and never opens a tunnel", async () => {
-  const { app, connection } = await refusalRelayedUntilApplicationCloses("HTTP/1.1 101 Switching\rProtocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\nafter", "after", addDisposal, open => {
-    open.socket.write("not tunnelled");
+  const { app, connection } = await refusalRelayedUntilApplicationCloses("HTTP/1.1 101 Switching\rProtocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\nafter", "after", addDisposal, async (open, openApp) => {
+    // Client bytes, then its EOF: once refused, the EOF is passed on, so when
+    // the application sees it, the boundary has read the bytes before it.
+    open.socket.end("not tunnelled");
+    await waitFor(() => openApp.wire.ended, "the application to see the client's EOF");
     expect(open.closed()).toBe(false);
   });
   expect(connection.received()).toBe("HTTP/1.1 101 Switching\rProtocols\r\nUpgrade: websocket\r\nConnection: close\r\n\r\nafter");
@@ -622,14 +625,10 @@ test("lingering: the linger timer destroys a connection whose client never ends 
 });
 
 test("draining: a connection still draining when stop starts is destroyed once flushed, without lingering", async () => {
-  // A linger no other timer uses, so arming it would show.
-  const lingerMs = 1234;
-  const timers = recordTimers(addDisposal);
   // The refusal is complete, but none of it has left for the client: its
   // writes are held, so retirement is provably still draining at the stop.
-  const body = "x".repeat(1024);
-  const { app, connection, clientWrites } = await refusalWithClientWritesHeld(body, addDisposal, { upgradeLingerMs: lingerMs });
-  await waitFor(() => app.wire.ended && app.retiring() === 1, "the refusal to be complete and draining");
+  // Its injected linger is a delay no other timer uses, so arming it shows.
+  const { app, connection, clientWrites, body, timers, lingerMs } = await refusalDrainingWithClientWritesHeld(addDisposal);
   expect(connection.received()).toBe("");
   const stopped = stopGracefully(app.server);
   // The queued bytes still go out, then the connection is destroyed
@@ -646,10 +645,7 @@ test("draining: a connection still draining when stop starts is destroyed once f
 });
 
 test("forced stop destroys a refusal still draining at once, without drain or linger", async () => {
-  const lingerMs = 1234;
-  const timers = recordTimers(addDisposal);
-  const { app, connection } = await refusalWithClientWritesHeld("x".repeat(1024), addDisposal, { upgradeLingerMs: lingerMs });
-  await waitFor(() => app.wire.ended && app.retiring() === 1, "the refusal to be complete and draining");
+  const { app, connection, timers, lingerMs } = await refusalDrainingWithClientWritesHeld(addDisposal);
   // The writes stay held: a forced stop must not wait for them.
   await app.server.stop(true);
   expect(app.retiring()).toBe(0);

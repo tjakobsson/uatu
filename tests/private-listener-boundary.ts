@@ -105,11 +105,6 @@ export function openUpgradeClient(endpoint: HttpEndpoint, addDisposal: AddDispos
   return connection;
 }
 
-/** A client that reads nothing yet and asks `endpoint` to upgrade `target`;
- * it keeps its side open unless `allowHalfOpen` is false. */
-export const pausedUpgradeClient = (endpoint: HttpEndpoint, addDisposal: AddDisposal, target = "/refused", allowHalfOpen = true) =>
-  openUpgradeClient(endpoint, addDisposal, target, { allowHalfOpen, paused: true });
-
 /** The boundary over a raw private listener, as startPrivateListenerBoundary
  * starts it. */
 export type PrivateListenerApp = Awaited<ReturnType<typeof startPrivateListenerBoundary>>;
@@ -134,7 +129,7 @@ export async function startAnsweringBoundary(write: (socket: Socket) => void, ad
  * answered. */
 export async function answerToPausedClient(write: (socket: Socket) => void, addDisposal: AddDisposal, boundaryOptions?: BoundaryOptions) {
   const { app, getApplicationSocket } = await startAnsweringBoundary(write, addDisposal, boundaryOptions);
-  const connection = pausedUpgradeClient(app, addDisposal);
+  const connection = openUpgradeClient(app, addDisposal, "/refused", { allowHalfOpen: true, paused: true });
   return { app, connection, getApplicationSocket };
 }
 
@@ -155,7 +150,7 @@ export async function observeTunnelStart(answer: string, addDisposal: AddDisposa
   const privateConnections = capturePrivateConnections(socket => tunnelStarts.push({ paused: socket.isPaused(), waiting: app.backpressure() }));
   const app = await startPrivateListenerBoundary(socket => socket.write(answer), addDisposal, { connectPrivate: privateConnections.connectPrivate });
   app.wire.answer();
-  const connection = pausedUpgradeClient(app, addDisposal, "/socket", false);
+  const connection = openUpgradeClient(app, addDisposal, "/socket", { paused: true });
   await waitFor(() => app.peakBackpressure() === 1, "the 101 handoff to wait");
   connection.socket.resume();
   return { app, connection, tunnelStarts };
@@ -184,10 +179,10 @@ export async function refusalStarted(answer: string, addDisposal: AddDisposal): 
  * received up to `tail`; `whileOpen` runs then, before the application
  * closes and the connection with it. */
 export async function refusalRelayedUntilApplicationCloses(answer: string, tail: string, addDisposal: AddDisposal,
-  whileOpen?: (connection: RawHttpConnection, app: Awaited<ReturnType<typeof startPrivateListenerBoundary>>) => void) {
+  whileOpen?: (connection: RawHttpConnection, app: PrivateListenerApp) => void | Promise<void>) {
   const { app, connection, applicationSocket } = await refusalStarted(answer, addDisposal);
   await waitFor(() => connection.received().endsWith(tail), "the answer up to its tail");
-  whileOpen?.(connection, app);
+  await whileOpen?.(connection, app);
   applicationSocket.end();
   await waitFor(() => connection.closed(), "the client connection to close");
   return { app, connection };
@@ -322,4 +317,17 @@ export async function refusalWithClientWritesHeld(body: string, addDisposal: Add
   const connection = openUpgradeClient(app, addDisposal, "/refused", { allowHalfOpen: true });
   app.wire.answer();
   return { app, connection, privateConnections, clientWrites: () => clientWrites };
+}
+
+/** A complete refusal (1 KiB of body) still draining toward a client whose
+ * writes are held at the boundary (refusalWithClientWritesHeld), under an
+ * injected linger of `lingerMs`, a delay no other timer uses, with the timers
+ * recorded so a test can show that linger was never armed. Resolves once the
+ * answer is complete and retirement is draining, with nothing sent yet. */
+export async function refusalDrainingWithClientWritesHeld(addDisposal: AddDisposal, lingerMs = 1234) {
+  const timers = recordTimers(addDisposal);
+  const body = "x".repeat(1024);
+  const held = await refusalWithClientWritesHeld(body, addDisposal, { upgradeLingerMs: lingerMs });
+  await waitFor(() => held.app.wire.ended && held.app.retiring() === 1, "the refusal to be complete and draining");
+  return { ...held, body, timers, lingerMs };
 }

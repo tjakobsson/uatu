@@ -196,9 +196,9 @@ function chunkedBodyEnd(): BodyFramingTracker {
     sizePart = "digits"; trailerLine = createFieldLineCheck(); significantHex = ""; sawSizeDigit = false; lineHasBytes = false;
   };
   // After the size's digits or an extension value: spaces or tabs (staying
-  // in `whitespace`), then only a `;`.
-  const thenOnlySemicolon = <W extends "space" | "after-value">(whitespace: W) => (char: string) =>
-    isBws(char) ? whitespace : char === ";" ? "before-name" as const : "unframed" as const;
+  // in `spaceState`), then only a `;`.
+  const thenOnlySemicolon = <S extends "space" | "after-value">(spaceState: S) => (char: string) =>
+    isBws(char) ? spaceState : char === ";" ? "before-name" as const : "unframed" as const;
   const afterSize = thenOnlySemicolon("space");
   // After an extension name: spaces or tabs, another `;`, or `=` and a value.
   const afterName = (char: string) => isBws(char) ? "after-name" as const : char === ";" ? "before-name" as const
