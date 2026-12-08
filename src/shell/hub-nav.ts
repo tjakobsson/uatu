@@ -860,7 +860,7 @@ export function initHubNav(): void {
       // first, so the dialog is the one dialog on screen and gives focus
       // back to the control that opened the switcher.
       const opener = returnFocus();
-      newMenu = openWorktreeFork(
+      openWorktreeFork(
         {
           // The published family's base path, straight from Hub state —
           // never a literal, and never relocated under the session's base
@@ -873,6 +873,9 @@ export function initHubNav(): void {
             ...(source.signing === undefined ? {} : { signing: source.signing }),
           },
           onChoose: () => closeSwitcher({ restoreFocus: false }),
+          // Before the menu takes focus: the switcher's focus guard must
+          // already know the menu is its own.
+          onOpen: menu => { newMenu = menu; },
         },
         fork,
         opener,

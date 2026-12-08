@@ -263,6 +263,57 @@ test.describe("desktop", () => {
       expect(await (await focusedElement(page)).inside("#hub-menu"), `focus after ${index + 1} Tab presses`).toBe(true);
     }
   });
+  test("+ New works from the keyboard: Tab, Enter, the arrows and Enter open the worktree dialog; Escape closes the menu, then the switcher", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    const chip = page.locator("#hub-toggle");
+    const newButton = page.locator("#switcher-new-slot").getByRole("button", { name: "New worktree in atlas" });
+    const worktreeMenu = page.getByRole("menu", { name: "Create worktree" });
+    const tabToNew = async () => {
+      for (let presses = 0; presses < 6 && !(await newButton.evaluate(element => element === document.activeElement)); presses += 1) {
+        await page.keyboard.press("Tab");
+      }
+      await expect(newButton).toBeFocused();
+    };
+
+    await chip.focus();
+    await page.keyboard.press("Enter");
+    await expect(search(page)).toBeFocused();
+    await tabToNew();
+    await page.keyboard.press("Enter");
+    await expect(worktreeMenu).toBeVisible();
+    // The menu keeps focus: the switcher's focus guard knows it as its own.
+    await expect(worktreeMenu.getByRole("menuitem", { name: "New branch / worktree" })).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(worktreeMenu.getByRole("menuitem", { name: "Existing branch" })).toBeFocused();
+    await page.keyboard.press("ArrowUp");
+    await expect(worktreeMenu.getByRole("menuitem", { name: "New branch / worktree" })).toBeFocused();
+    await page.keyboard.press("Enter");
+    const dialog = page.getByRole("dialog", { name: "New branch / worktree · atlas" });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByLabel("Name", { exact: true })).toBeVisible();
+    await expect(worktreeMenu).toHaveCount(0);
+    await expect(menu(page)).toBeHidden();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+
+    // Escape closes the menu first, onto + New, with the switcher still open;
+    // a second Escape closes the switcher onto the chip, leaving no menu.
+    await chip.focus();
+    await page.keyboard.press("Enter");
+    await expect(search(page)).toBeFocused();
+    await tabToNew();
+    await page.keyboard.press("Enter");
+    await expect(worktreeMenu.getByRole("menuitem").first()).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(worktreeMenu).toHaveCount(0);
+    await expect(newButton).toBeFocused();
+    await expect(menu(page)).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(menu(page)).toBeHidden();
+    await expect(chip).toBeFocused();
+    await expect(page.getByRole("menu")).toHaveCount(0);
+  });
 });
 
 test.describe("touch", () => {
