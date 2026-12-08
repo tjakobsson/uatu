@@ -35,6 +35,22 @@ function summary(id: string, running: boolean, displayName = id, path = "/src/" 
   return { id, displayName, path, running };
 }
 
+// Polls, a millisecond at a time and at most `attempts` times, until
+// `condition` holds. The assertion after it reports a timeout.
+async function waitFor(condition: () => boolean, attempts = 100): Promise<void> {
+  for (let attempt = 0; attempt < attempts && !condition(); attempt += 1) await Bun.sleep(1);
+}
+
+// Resolves once the work already queued has run: every pending microtask
+// (a fake fetch's answer and the page's handling of it are microtasks only)
+// and every zero-delay timer registered before this call (the stop
+// reconcile's schedule in these tests). An ordering, not a delay: used only
+// after the positive event a check depends on, to show that something did
+// not follow it.
+function queuedWorkDone(): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, 0));
+}
+
 describe("workspaceIdFromBasePath", () => {
   test("extracts the id from a hub-shaped base path", () => {
     expect(workspaceIdFromBasePath("/s/uatu/")).toBe("uatu");
@@ -260,7 +276,7 @@ describe("startWorkspaceSession", () => {
       // the hold goes with the wait, so the next timed-out recovery
       // reloads as it always did, whatever the stalled request does later.
       for (const listener of [...listeners]) listener("live");
-      await Bun.sleep(0);
+      await queuedWorkDone();
       const later = requestManualRecovery();
       scheduled.at(-1)!();
       await later;
@@ -683,8 +699,10 @@ describe("initHubNav with the live activity topic", () => {
     const fetchesBefore = stateFetches;
     workspaces.push({ id: "three", displayName: "New", path: "/src/three", running: true });
     deliver!("three", { running: true, working: false, awaiting: true });
-    for (let attempt = 0; attempt < 100 && badge.hidden; attempt += 1) await Bun.sleep(1);
-    await Bun.sleep(5);
+    // Two reads: the one for the unknown workspace, and the stop reconcile's,
+    // whose zero-delay timer issues it. The poll wakes in a later timer
+    // turn, so the answer to the second read has been handled by then.
+    await waitFor(() => !badge.hidden && stateFetches === fetchesBefore + 2);
     expect(stateFetches).toBe(fetchesBefore + 2);
     // The list's stale word on the stopped session does not put the dot back.
     expect(chipDot.className).toBe("indicator-dot");
@@ -710,10 +728,6 @@ describe("initHubNav with the live activity topic", () => {
   const stopped: Facts = { running: false, working: false, awaiting: false, finished: false };
   const workspace = (id: string, displayName: string, running = true): Workspace =>
     ({ id, displayName, path: `/src/${id}`, running });
-  const waitFor = async (condition: () => boolean) => {
-    for (let attempt = 0; attempt < 100 && !condition(); attempt += 1) await Bun.sleep(1);
-  };
-  const settle = () => Bun.sleep(5);
 
   // A session page at /s/uatu/ on a hub, holding the page's real live channel
   // over fake streams and timers. Its document consumer does what
@@ -880,7 +894,8 @@ describe("initHubNav with the live activity topic", () => {
     const statusesBefore = page.statuses.length;
     page.show();
     expect(page.sources).toHaveLength(2);
-    await settle();
+    // A read here would be issued as the stream opens; a later one would
+    // still show in the exact count once hello's answer has landed.
     expect(page.hub.stateFetches).toBe(fetchesBefore);
 
     // It says hello, its snapshot no longer mentions Scratch, and the stopped
@@ -921,7 +936,7 @@ describe("initHubNav with the live activity topic", () => {
         page.runPendingTimer();
       }
       expect(page.sources).toHaveLength(2 + failedAttempts);
-      await settle();
+      // As above: the exact count after hello catches a read issued late.
       expect(page.hub.stateFetches).toBe(fetchesBefore);
 
       page.latest().hello("stream-back");
@@ -936,7 +951,7 @@ describe("initHubNav with the live activity topic", () => {
       const fetchesAtOpen = page.hub.stateFetches;
       page.latest().documentState();
       expect(page.statuses.at(-1)).toBe("live");
-      await settle();
+      await queuedWorkDone();
       expect(page.hub.stateFetches).toBe(fetchesAtOpen);
     });
   }
@@ -957,7 +972,7 @@ describe("initHubNav with the live activity topic", () => {
       expect(page.heldAnswers()).toBe(1);
       if (order === "before") {
         page.release(0);
-        await settle();
+        await waitFor(() => page.badge.hidden === true);
         expect(page.badge.hidden).toBe(true);
       }
 
@@ -980,7 +995,7 @@ describe("initHubNav with the live activity topic", () => {
         // whose report is newer than the answer and is kept; Scratch's old
         // question, reported before the request, is dropped.
         page.release(0);
-        await settle();
+        await waitFor(() => page.badge.className === "hub-activity-badge is-working");
         expect(page.badge.className).toBe("hub-activity-badge is-working");
       }
 
@@ -1001,7 +1016,6 @@ describe("initHubNav with the live activity topic", () => {
     installStopReconcileForTests([0, 0, 0]);
     const page = await mountHubPage([workspace("uatu", "Uatu"), workspace("two", "Payments")]);
     await page.boot([["uatu", idle], ["two", idle]]);
-    await settle();
     expect(page.facts).toEqual([null, true]);
     const fetchesBefore = page.hub.stateFetches;
 
@@ -1012,7 +1026,8 @@ describe("initHubNav with the live activity topic", () => {
     page.latest().activity("uatu", stopped);
     page.latest().documentUnavailable();
     await waitFor(() => page.hub.stateFetches === fetchesBefore + 3);
-    await settle();
+    // The third answer has been handled; a fourth read would be queued now.
+    await queuedWorkDone();
     expect(page.hub.stateFetches).toBe(fetchesBefore + 3);
     expect(currentSessionRunningFact()).toBe(true);
     expect(page.facts).toEqual([null, true]);
@@ -1020,7 +1035,7 @@ describe("initHubNav with the live activity topic", () => {
 
     // The child is back: no read, the fact is untouched.
     page.latest().activity("uatu", idle);
-    await settle();
+    await queuedWorkDone();
     expect(page.hub.stateFetches).toBe(fetchesBefore + 3);
     expect(currentSessionRunningFact()).toBe(true);
 
@@ -1038,7 +1053,7 @@ describe("initHubNav with the live activity topic", () => {
     page.hub.workspaces = [workspace("uatu", "Uatu"), workspace("two", "Payments")];
     page.latest().activity("uatu", idle);
     expect(currentSessionRunningFact()).toBe(true);
-    await settle();
+    await queuedWorkDone();
     expect(page.hub.stateFetches).toBe(fetchesBefore + 5);
     expect(page.toggle.querySelector(".indicator-dot")!.className).toBe("indicator-dot is-live");
   });
@@ -1047,7 +1062,6 @@ describe("initHubNav with the live activity topic", () => {
     installStopReconcileForTests([0, 0]);
     const page = await mountHubPage([workspace("uatu", "Uatu"), workspace("two", "Payments")]);
     await page.boot([["uatu", idle], ["two", idle]]);
-    await settle();
     const fetchesBefore = page.hub.stateFetches;
 
     // A replacement stream's hello reads the list; the stop arrives while
@@ -1060,7 +1074,9 @@ describe("initHubNav with the live activity topic", () => {
     expect(page.heldAnswers()).toBe(1);
     page.latest().activity("uatu", stopped);
     page.latest().documentUnavailable();
-    await settle();
+    // The reconcile's zero-delay attempt runs, finds the read outstanding,
+    // and issues none of its own.
+    await queuedWorkDone();
     expect(page.heldAnswers()).toBe(1);
     expect(currentSessionRunningFact()).toBe(true);
 
@@ -1087,7 +1103,7 @@ describe("initHubNav with the live activity topic", () => {
     expect(currentSessionRunningFact()).toBe(true);
 
     page.release(0);
-    await settle();
+    await queuedWorkDone();
     expect(currentSessionRunningFact()).toBe(true);
     expect(page.facts).toEqual([null, true, false, true]);
     expect(page.toggle.querySelector(".indicator-dot")!.className).toBe("indicator-dot is-live");
@@ -1102,7 +1118,6 @@ describe("initHubNav with the live activity topic", () => {
     installStopReconcileForTests([0]);
     const page = await mountHubPage([workspace("uatu", "Uatu"), workspace("two", "Payments")]);
     await page.boot([["uatu", idle], ["two", idle]]);
-    await settle();
     const fetchesBefore = page.hub.stateFetches;
 
     // The menu opens and asks for the list; that answer is slow. The stop
@@ -1112,7 +1127,8 @@ describe("initHubNav with the live activity topic", () => {
     expect(page.heldAnswers()).toBe(1);
     page.latest().activity("uatu", stopped);
     page.latest().documentUnavailable();
-    await settle();
+    // As above: the reconcile's attempt finds the read outstanding.
+    await queuedWorkDone();
     expect(page.heldAnswers()).toBe(1);
     expect(page.hub.stateFetches).toBe(fetchesBefore + 1);
 
@@ -1131,12 +1147,15 @@ describe("initHubNav with the live activity topic", () => {
     installStopReconcileForTests([0]);
     const page = await mountHubPage([workspace("uatu", "Uatu"), workspace("two", "Payments")]);
     await page.boot([["uatu", idle], ["two", idle]]);
-    await settle();
+    const fetchesBefore = page.hub.stateFetches;
 
-    // The stream says not running; the list keeps saying running.
+    // The stream says not running; the list keeps saying running. The
+    // reconcile's read, issued from its zero-delay timer, has been answered
+    // by the time the poll (a later timer turn) sees it.
     page.latest().activity("uatu", stopped);
     page.latest().documentUnavailable();
-    await settle();
+    await waitFor(() => page.hub.stateFetches === fetchesBefore + 1);
+    expect(page.hub.stateFetches).toBe(fetchesBefore + 1);
     expect(currentSessionRunningFact()).toBe(true);
     const items = page.openMenu();
     // The current workspace is not a row; the card says neither Stopped nor
@@ -1163,7 +1182,8 @@ describe("initHubNav with the live activity topic", () => {
     const start = () => page.menu.querySelector<HTMLElement>("[data-switcher-start]");
     const click = (element: HTMLElement) => element.dispatchEvent(new (globalThis.window as unknown as { Event: typeof Event }).Event("click", { bubbles: true, cancelable: true }));
     page.openMenu();
-    await settle();
+    // The opening's read answers before the click below.
+    await queuedWorkDone();
     expect(page.menu.querySelector("#switcher-status")!.textContent).toContain("Stopped");
     expect(start()!.textContent).toBe("Start");
     click(start()!);
@@ -1171,7 +1191,7 @@ describe("initHubNav with the live activity topic", () => {
     // A second click while starting does not start again.
     click(start()!);
     await waitFor(() => page.hub.starts.length === 1);
-    await settle();
+    await queuedWorkDone();
     expect(page.hub.starts).toEqual(["uatu"]);
 
     // Payments reports activity: the open dialog re-renders.
@@ -1200,7 +1220,8 @@ describe("initHubNav with the live activity topic", () => {
     click(page.menu.querySelector<HTMLElement>("[data-switcher-start]")!);
     expect(page.menu.querySelector("[data-switcher-start]")!.textContent).toBe("Starting…");
     await waitFor(() => page.hub.starts.length === 1);
-    await settle();
+    // The start's answer is handled; a navigation would be queued by now.
+    await queuedWorkDone();
     expect(page.hub.starts).toEqual(["uatu"]);
     // No navigation: the page is already here, and recovers from the stream.
     expect(page.navigations).toEqual([]);
@@ -1217,7 +1238,7 @@ describe("initHubNav with the live activity topic", () => {
   test("the page's first stream saying hello asks the hub for nothing beyond the boot probe", async () => {
     const page = await mountHubPage([workspace("uatu", "Uatu"), workspace("two", "Payments")]);
     await page.boot([["uatu", idle], ["two", working]]);
-    await settle();
+    await queuedWorkDone();
     expect(page.hub.stateFetches).toBe(1);
     expect(page.statuses).toEqual(["live"]);
     expect(page.badge.className).toBe("hub-activity-badge is-working");
@@ -1281,7 +1302,8 @@ describe("initHubNav with the live activity topic", () => {
 
     // The first, older answer finally lands.
     release();
-    await Bun.sleep(5);
+    // Its answer is handled; a resurrected entry would be on screen now.
+    await queuedWorkDone();
     expect(menu.hidden).toBe(false);
     expect(entries()).not.toContain("/s/scratch/");
     expect(badge.hidden).toBe(true);
@@ -1408,8 +1430,11 @@ describe("the viewed acknowledgement", () => {
       dispose() {},
     } as unknown as LiveChannel);
     initHubNav();
-    for (let attempt = 0; attempt < 100 && probes === 0; attempt += 1) await Bun.sleep(1);
-    await Bun.sleep(2);
+    // A hub's probe answer registers the activity listener; a page without
+    // a hub registers nothing once the 404 has been handled.
+    if (options.hub === false) await queuedWorkDone();
+    else await waitFor(() => deliver !== null);
+    expect(probes).toBe(1);
     return {
       document,
       posts,
@@ -1418,9 +1443,9 @@ describe("the viewed acknowledgement", () => {
       chatInView: (open: boolean) => document.documentElement.setAttribute("data-chat-panel", open ? "open" : "collapsed"),
       hide: () => { visibility = "hidden"; },
       surfaceActive: () => document.dispatchEvent(new window.Event("uatu:chat-surface-active")),
-      // Lets the POST's promise chain settle, as the page would between
-      // the hub's 204 and the next activity update.
-      settle: () => Bun.sleep(2),
+      // Lets the POSTs already answered be handled, as they would be
+      // between the hub's answer and the next activity update.
+      settle: queuedWorkDone,
     };
   }
 
@@ -1459,7 +1484,7 @@ describe("the viewed acknowledgement", () => {
     // The answer lands; the user is still looking at a finished chat, and
     // nothing else will cue.
     held.shift()!();
-    await page.settle();
+    await waitFor(() => page.posts.length === 2);
     expect(page.posts).toHaveLength(2);
     held.shift()!();
     await page.settle();
@@ -1472,10 +1497,10 @@ describe("the viewed acknowledgement", () => {
     page.chatInView(true);
     page.deliver("uatu", finished);
     await page.settle();
-    await page.settle();
     expect(page.posts).toHaveLength(1);
     // The next cue retries, once.
     page.surfaceActive();
+    await waitFor(() => page.posts.length === 2);
     await page.settle();
     expect(page.posts).toHaveLength(2);
   });
@@ -1810,8 +1835,10 @@ describe("the Checkouts rows in the switcher", () => {
     const cold = page.entry("cold");
     // The opening's background read answers with the same list: nothing a
     // pointer, a keyboard focus or an in-flight click is on may be replaced.
-    for (let attempt = 0; attempt < 100 && page.stateReads() === readsBefore; attempt += 1) await Bun.sleep(1);
-    await Bun.sleep(5);
+    // The read goes out as the menu opens; its answer is handled once the
+    // queued work has run, and anything it replaced would be gone by then.
+    await waitFor(() => page.stateReads() === readsBefore + 1);
+    await queuedWorkDone();
     expect(page.stateReads()).toBe(readsBefore + 1);
     // Identity, compared as booleans: a linkedom node diff never finishes printing.
     expect(page.list.children.length).toBe(shown.length);
