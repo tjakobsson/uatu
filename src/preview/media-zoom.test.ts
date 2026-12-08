@@ -421,6 +421,27 @@ describe("what a framed image's control says", () => {
     }
   });
 
+  test("an activation waiting for a picture's source goes with its frame: unframed and framed again, the picture's load opens nothing", () => {
+    const media = flippableMedia({ "(min-width: 600px)": true });
+    try {
+      mount(newSession(), '<p><picture><source media="(min-width: 600px)" srcset="./wide.png"><img alt="flipping" width="400" height="300"></picture></p>');
+      layOutAll();
+      // Activated while its source loads: the open waits.
+      pressEnter("flipping");
+      expect(viewerOpen()).toBe(false);
+      // Its only source stops matching (the frame goes), then matches again
+      // (a new frame), and only then does the source load.
+      media.set("(min-width: 600px)", false);
+      expect(preview.querySelector(".media-zoom-frame")).toBeNull();
+      media.set("(min-width: 600px)", true);
+      expect(frameOf("flipping")).not.toBeNull();
+      load("flipping", `${BASE}wide.png`);
+      expect(viewerOpen()).toBe(false);
+    } finally {
+      delete (window as any).matchMedia;
+    }
+  });
+
   test("a description the author linked to the image stays its description, on the link or picture that takes focus", () => {
     mount(newSession(), renderMarkdownToHtml([
       '<a href="./t.md"><img src="./a.png" alt="linked" aria-describedby="note"></a>',

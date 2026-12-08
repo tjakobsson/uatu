@@ -208,14 +208,13 @@ export function createInlineFrame(activator: HTMLElement, stage: Element, mediaN
   if (!hasAuthoredName(activator)) activator.setAttribute("aria-label", "Open image in fullscreen viewer");
   else if (activator.tagName !== "BUTTON" && !activator.hasAttribute("aria-describedby")) activator.setAttribute("aria-description", OPENS_VIEWER);
 
-  const frame = document.createElement("span");
-  frame.className = `${FRAME_CLASS} ${SMALL_CLASS}`;
-  const clip = document.createElement("span");
-  clip.className = CLIP_CLASS;
+  // The one frame skeleton (inlineFrameHtml), with the activator moved into
+  // its clip.
+  const template = document.createElement("template");
+  template.innerHTML = inlineFrameHtml("", mediaName ?? (stage.tagName === "IMG" ? stage.getAttribute("alt") ?? "" : ""));
+  const frame = template.content.firstElementChild as HTMLElement;
   activator.replaceWith(frame);
-  clip.append(activator);
-  frame.append(clip);
-  frame.insertAdjacentHTML("beforeend", toolbarHtml(mediaName ?? (stage.tagName === "IMG" ? stage.getAttribute("alt") ?? "" : "")));
+  childWithClass(frame, CLIP_CLASS)!.append(activator);
   framings.set(frame, { activator, stage, attributes });
   return frame;
 }

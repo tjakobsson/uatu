@@ -2234,10 +2234,11 @@ writes nothing to the frame and calls nothing on the surface; only
 the surface's own commands (`fit`, `restore`, `relayout`, `dispose`) are
 not gated, and disposal is terminal (its abort signal removes every element
 listener; adopting a kept body makes each retained controller measure again
-with `relayout`). A frame taken out of the
-document (a cleared timeline, a replaced body) releases its observers and
-listeners at their next call, so a chat conversation switch leaves nothing
-watching its visuals.
+with `relayout`). A frame taken out of the document releases its observers
+and listeners at their next call; chat does not wait for that: it disposes
+the zoom of every visual it discards there and then (`releaseChatVisuals`,
+for a re-render's unused visual, a removed or rebuilt entry and a reset
+timeline), so a conversation switch leaves nothing watching its visuals.
 
 **Zoom session and identity.** Preview zoom lives for one session: the
 selected document, view mode and layout. A watched-file edit re-renders the
@@ -2326,10 +2327,13 @@ toolbar stays in view over the caption
 starts on the toolbar between its controls pans, like one from the backdrop
 (the tracker's `chrome` target, also the caption's; an overflowing caption
 is a tab stop whose scroll keys scroll it, and a mouse drag from it pans;
-on an overflowing toolbar or caption a touch press waits 8 px for its
-direction: mostly vertical, it is that element's scroll and never reaches
-the tracker, otherwise it pans from where it began; such a press is part of
-the gesture state, which `endGesture` clears);
+on an overflowing toolbar or caption a touch press that is the only one
+down waits 8 px for its direction: mostly vertical, it is that element's
+scroll and never reaches the tracker, otherwise it pans from where it began;
+a second touch, anywhere, makes every waiting touch part of the gesture, so
+two fingers pinch, while one the browser has already taken for the chrome's
+scroll stays the chrome's; such a press is part of the gesture state, which
+`endGesture` clears);
 the area the margin is kept in is the largest stretch of the view's height
 the caption and toolbar leave uncovered (`panArea`: between them, or above
 the caption or below the toolbar where those are larger), capped to that
@@ -2373,8 +2377,9 @@ distance is read in pixels whatever unit it scrolls in (`wheelPixels`: 16px
 a line, the viewport's height a page). A `<picture>` activated before the
 browser has picked its source opens the viewer once it has, on what it
 picked (`openOnceSourcePicked`); at most one such open waits, and it acts
-only if the viewer has neither opened nor closed since (`viewerActivity`)
-and the picture is still presented. A replacement the viewer keeps across a
+only if the viewer has neither opened nor closed since (`viewerLifecycleGeneration`)
+and the picture is still in the frame it was activated from (releasing that
+frame cancels it). A replacement the viewer keeps across a
 `retarget` waits for a copy to confirm its source before it is shown.
 Chat lets go of the zoom of every visual it discards (`releaseChatVisuals`:
 a re-render's unused visual, a removed or rebuilt entry, a reset timeline),
@@ -2462,8 +2467,10 @@ one that matches what actually broke.
 
 1. Pick the right feature file under `tests/e2e/` (look at the existing file names — they mirror the `src/` folder taxonomy). If your test doesn't fit any existing file, create a new one named after the feature.
 2. Import the shared setup: `import { standardBeforeEach } from "./fixtures";`.
-   Two kinds of suite are the exception. Chat tests (`chat-*.e2e.ts`):
-   `standardBeforeEach` opens the desktop file-tree page without the chat
+   It boots whichever UI mode the project's device gives (desktop, or touch,
+   where it passes through the Files tab and lands on Preview). Two kinds of
+   suite are the exception. Chat tests (`chat-*.e2e.ts`):
+   `standardBeforeEach` opens the file-tree page without the chat
    token, so each chat file uses its own tokenized chat setup instead. And
    suites that test what only the real CLI serves (`base-path.e2e.ts`, the
    relocated production bundle; `dev-bundle.e2e.ts`, Bun's dev bundle): they

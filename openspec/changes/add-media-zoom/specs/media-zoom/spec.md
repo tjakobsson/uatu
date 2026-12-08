@@ -520,9 +520,14 @@ The viewer SHALL close on Escape, on its close control, or on a single click or 
 - **THEN** the media pans with the drag and the viewer remains open
 
 #### Scenario: A vertical touch drag on overflowing chrome scrolls it
-- **WHEN** the toolbar or the caption overflows its share of a very short view and the user drags mostly vertically on it with one finger
+- **WHEN** the toolbar or the caption overflows its share of a very short view and the user drags mostly vertically on it with one finger, the only touch down
 - **THEN** it scrolls, and the media does not pan
 - **AND** a sideways touch drag from it, or a mouse drag, pans the media
+
+#### Scenario: Two fingers pinch even when one rests on overflowing chrome
+- **WHEN** one finger rests on an overflowing toolbar or caption, not yet moved enough to scroll it, and a second lands on the media and moves away from it
+- **THEN** the two fingers pinch the media
+- **AND** a finger already scrolling the chrome stays the chrome's, so the second finger alone pans
 
 #### Scenario: A click on the media does not close the viewer
 - **WHEN** the user clicks or taps the media inside the viewer
@@ -616,6 +621,7 @@ For raster media, the viewer SHALL offer a "1:1 actual pixels" action that shows
 - **WHEN** the user activates a sized `<picture>` before the browser has picked its source
 - **THEN** the viewer opens once the browser has picked it, showing that source, never the fallback or another candidate guessed in its place
 - **AND** if anything happens to the viewer before then (another image opens it, or it is opened and closed), or the picture is no longer presented, that activation does nothing: only the latest one ever acts
+- **AND** the activation belongs to the frame it came from: when that frame goes (the picture's only source stops matching), it goes too, and the picture framed again later opens nothing until it is activated again
 
 #### Scenario: A responsive image's SVG fallback opens with its real content
 - **WHEN** a `<picture>` whose fallback is an SVG has just scrolled into view and its SVG is still loading, and the user opens the viewer on it

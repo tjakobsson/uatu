@@ -498,9 +498,13 @@ press passes through it; one that overflows its share (a very short view)
 takes input so it can scroll, by touch, wheel or keyboard (it becomes a tab
 stop whose scroll keys are its own), and a mouse drag from it still pans
 the media, as from the backdrop. On an overflowing toolbar or caption, a
-touch press waits for its first 8 px of movement: mostly vertical, it is
-that element's own scroll and never reaches the gesture tracker; otherwise
-the tracker takes it from where it began, and it pans. Without that wait
+touch press that is the only one down waits for its first 8 px of movement:
+mostly vertical, it is that element's own scroll and never reaches the
+gesture tracker; otherwise the tracker takes it from where it began, and it
+pans. A second touch, anywhere, makes every waiting touch part of the
+gesture, so two fingers pinch; a touch the browser has already taken for
+the chrome's scroll stays the chrome's (the browser cancels it for the
+page), and the second finger pans alone. Without that wait
 the tracker would pan with the press until the browser took the scroll. That is as the
 removed chat dialog did. The preview passes no caption, so the viewer adds no
 text there.
@@ -556,7 +560,7 @@ both at once and keeps the loading one, which only a different source
 supersedes, and which is shown only once a copy confirms its source (a
 load that comes first waits). A `<picture>` activated before its source is
 picked opens the viewer on what is picked, as the one pending open, voided
-by anything that happens to the viewer meanwhile (`viewerActivity`). A `<picture>`'s candidates come only from the `<source>`
+by anything that happens to the viewer meanwhile (`viewerLifecycleGeneration`). A `<picture>`'s candidates come only from the `<source>`
 elements before its `<img>`, as the browser reads them. A `<picture>` whose fallback has no source is watched while its
 body is mounted (its image's load and error, and each `<source media>`
 query's `change`): it is framed once a source matches and unframed when

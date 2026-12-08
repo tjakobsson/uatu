@@ -9,7 +9,7 @@
 import { expect, test } from "./fixtures";
 import { openTreeFile, treeRow } from "./tree-helpers";
 import { expectStageTransform, readStageScale, readStageTransform } from "./transform-helpers";
-import { expectViewerOpen } from "./media-viewer-helpers";
+import { expectViewerOpen, touchPointer, touchSequence, type TouchStep } from "./media-viewer-helpers";
 
 function readStoredValue(page: import("@playwright/test").Page, suffix: string): Promise<string | null> {
   return page.evaluate(s => {
@@ -262,31 +262,7 @@ test.describe("iPad mermaid viewer", () => {
     await page.locator("#touch-tab-preview").click();
     await openDiagramViewer(page);
 
-    const send = async (
-      type: "pointerdown" | "pointermove" | "pointerup",
-      pointerId: number,
-      x: number,
-      y: number,
-    ) => {
-      await page.evaluate(
-        ({ type, pointerId, x, y }) => {
-          document.querySelector<HTMLElement>(".media-viewer-viewport")!.dispatchEvent(
-            new PointerEvent(type, {
-              pointerId,
-              pointerType: "touch",
-              isPrimary: pointerId === 1,
-              clientX: x,
-              clientY: y,
-              button: 0,
-              buttons: type === "pointerup" ? 0 : 1,
-              bubbles: true,
-              cancelable: true,
-            }),
-          );
-        },
-        { type, pointerId, x, y },
-      );
-    };
+    const send = (...step: TouchStep) => touchPointer(page, ...step);
     const fitted = (await readStageTransform(page))!;
     const before = await readStageScale(page);
 
@@ -302,28 +278,12 @@ test.describe("iPad mermaid viewer", () => {
     // the pairing window is 300ms of `event.timeStamp`, so dispatching them as
     // separate round-trips would measure harness latency rather than the
     // viewer, and stop pairing on a loaded runner.
-    await page.evaluate(() => {
-      const viewport = document.querySelector<HTMLElement>(".media-viewer-viewport")!;
-      for (const [type, pointerId] of [
-        ["pointerdown", 3],
-        ["pointerup", 3],
-        ["pointerdown", 4],
-        ["pointerup", 4],
-      ] as Array<[string, number]>) {
-        viewport.dispatchEvent(
-          new PointerEvent(type, {
-            pointerId,
-            pointerType: "touch",
-            clientX: 500,
-            clientY: 380,
-            button: 0,
-            buttons: type === "pointerup" ? 0 : 1,
-            bubbles: true,
-            cancelable: true,
-          }),
-        );
-      }
-    });
+    await touchSequence(page, [
+      ["pointerdown", 3, 500, 380],
+      ["pointerup", 3, 500, 380],
+      ["pointerdown", 4, 500, 380],
+      ["pointerup", 4, 500, 380],
+    ]);
     await expectStageTransform(page, fitted);
   });
 });

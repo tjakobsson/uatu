@@ -49,7 +49,7 @@ import {
   mermaidIndexOf,
   occurrenceIdentities,
 } from "../zoom/media";
-import { openMediaViewer, viewerActivity, type MediaViewerSession, type ViewerDescriptor } from "../zoom/viewer";
+import { openMediaViewer, viewerLifecycleGeneration, type MediaViewerSession, type ViewerDescriptor } from "../zoom/viewer";
 import { srcsetCandidateUrls } from "./srcset";
 import { observePreviewSvgImages, previewImageSource, showsPreviewPlaceholder } from "./svg-images";
 
@@ -243,6 +243,7 @@ function reconcilePicture(image: HTMLImageElement): void {
     // It is no media now: a viewer on it keeps what it shows, at fit, and
     // the link (or the picture) is plain again.
     if (viewer?.identity && viewer.identity === identityOf(image)) orphanViewer();
+    cancelPendingOpen(frame);
     attachments.get(image)?.();
     attachments.delete(image);
     releaseInlineFrame(frame);
@@ -562,7 +563,7 @@ function attachImage({ image, activator, verticalAlign, float }: ImageCandidate)
     get kind() {
       return imageKind(shownSource(image), image.baseURI);
     },
-    open: (opener, viaKeyboard) => openOnceSourcePicked(image, () => openPreviewViewer(imageDescriptor(image, frame), identity(), opener, viaKeyboard)),
+    open: (opener, viaKeyboard) => openOnceSourcePicked(image, frame, () => openPreviewViewer(imageDescriptor(image, frame), identity(), opener, viaKeyboard)),
     active: () => presents(frame),
     // The image file preview caps the image at a share of the view's height.
     fitFollowsViewHeight: frame.closest(".image-preview") !== null,
@@ -611,32 +612,41 @@ function attachImage({ image, activator, verticalAlign, float }: ImageCandidate)
 // error), on what it picked: the viewer shows the real content, never a
 // guess at it. Any other image opens at once. At most one open waits, and
 // it acts only if nothing has happened since it began: any newer
-// activation replaces it, and an open or a close of the viewer from
-// anywhere (viewerActivity), or the image no longer presented, voids it.
-function openOnceSourcePicked(image: HTMLImageElement, open: () => void): void {
+// activation replaces it, an open or a close of the viewer from anywhere
+// (viewerLifecycleGeneration) voids it, and so does its frame going. It
+// belongs to the frame it was activated from: releasing that frame cancels
+// it, and it acts only while the image is still in that very frame, so a
+// frame made for the picture later (its source matching again) cannot
+// stand in for it.
+function openOnceSourcePicked(image: HTMLImageElement, frame: HTMLElement, open: () => void): void {
   cancelPendingOpen();
   if (!pictureOf(image) || image.currentSrc) {
     open();
     return;
   }
   const waiting = new AbortController();
-  const since = viewerActivity();
-  pendingOpen = waiting;
+  const since = viewerLifecycleGeneration();
+  const pending = { waiting, frame };
+  pendingOpen = pending;
   const picked = () => {
     waiting.abort();
-    if (pendingOpen !== waiting) return;
+    if (pendingOpen !== pending) return;
     pendingOpen = null;
-    if (presents(image) && viewerActivity() === since) open();
+    const owned = frame.isConnected && image.closest(`.${FRAME_CLASS}`) === frame && presents(frame);
+    if (owned && viewerLifecycleGeneration() === since) open();
   };
   image.addEventListener("load", picked, { signal: waiting.signal });
   image.addEventListener("error", picked, { signal: waiting.signal });
 }
 
-// The one open waiting for a picture's source (see openOnceSourcePicked).
-let pendingOpen: AbortController | null = null;
+// The one open waiting for a picture's source, with the frame it was
+// activated from (see openOnceSourcePicked).
+let pendingOpen: { waiting: AbortController; frame: HTMLElement } | null = null;
 
-function cancelPendingOpen(): void {
-  pendingOpen?.abort();
+// Cancel the open waiting, or only the one activated from `frame`.
+function cancelPendingOpen(frame?: HTMLElement): void {
+  if (!pendingOpen || (frame && pendingOpen.frame !== frame)) return;
+  pendingOpen.waiting.abort();
   pendingOpen = null;
 }
 
@@ -655,7 +665,8 @@ function imageDescriptor(image: HTMLImageElement, frame: HTMLElement): ViewerDes
 // A diagram that has rendered: framed for inline zoom, with its controller,
 // carried zoom and viewer, only when it belongs to the body presented. One
 // rendered in a body no longer presented (an earlier revision's, another
-// file's while it loads) stays a plain trigger: no zoom markup, no state.
+// file's while it loads) stays an unwrapped diagram: no trigger, no zoom
+// markup, no state.
 function attachDiagram(node: HTMLElement, outcome: DiagramOutcome): void {
   const root = previewRoot();
   if (!root || !presents(node)) return;

@@ -1159,6 +1159,27 @@ describe("a viewer session across re-renders", () => {
       expect(dialogOpen()).toBe(true);
     });
 
+    test("a finger resting on an overflowing toolbar and one moving on the media pinch, rather than one of them panning", () => {
+      fitted();
+      const toolbar = h.document.querySelector<HTMLElement>(".media-viewer-toolbar")!;
+      toolbar.classList.add("is-overflowing");
+      const fit = state();
+      const onToolbar = new h.window.Event("pointerdown", { bubbles: true });
+      for (const [key, value] of Object.entries({ pointerId: 1, clientX: 400, clientY: 565, timeStamp: 0, pointerType: "touch", button: 0 })) {
+        Object.defineProperty(onToolbar, key, { value });
+      }
+      // One finger on the toolbar: it waits to see whether it scrolls it.
+      toolbar.dispatchEvent(onToolbar);
+      // A second lands on the media and moves away from the first.
+      pointer("pointerdown", 2, 400, 300, 10);
+      pointer("pointermove", 2, 400, 200, 26);
+      pointer("pointermove", 2, 400, 100, 42);
+      settle();
+      expect(state().scale).toBeGreaterThan(fit.scale * 1.2);
+      pointer("pointerup", 2, 400, 100, 58);
+      pointer("pointerup", 1, 400, 565, 58);
+    });
+
     test("a touch press still deciding on an overflowing toolbar ends with the gesture, and never comes back as a pan", () => {
       fitted();
       press("Zoom in");

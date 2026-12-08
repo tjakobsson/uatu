@@ -617,6 +617,19 @@ E2E fixtures go through `/__e2e/reset` extras, as in
   wording; one touch-event builder in the mobile e2e;
   `cancelReplacementAndFit`.
 
+## 30. Twenty-third review fixes
+
+- [x] 30.1 A waiting picture activation belongs to its frame: releasing
+  the frame cancels it, and only that frame can act on it.
+- [x] 30.2 The chrome-scroll wait applies only to a lone touch; a second
+  touch makes waiting touches part of a pinch.
+- [x] 30.3 The slow-source e2e holds the request until after activation and
+  sees the viewer wait; mermaid e2e waits for the viewer's readiness.
+- [x] 30.4 ARCHITECTURE on chat's synchronous release and the touch boot of
+  `standardBeforeEach`; the unwrapped-diagram comment.
+- [x] 30.5 One frame skeleton, one touch-event helper for the mobile and
+  iPad e2e, `viewerLifecycleGeneration`.
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with

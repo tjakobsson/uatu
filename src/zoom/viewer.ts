@@ -184,11 +184,11 @@ let viewer: ViewerInternals | null = null;
 let cloneCounter = 0;
 // Every open and every close of the viewer, counted: a surface that waits to
 // open it (a picture whose source is not picked yet) opens it only if nothing
-// has happened to it since it began waiting (see viewerActivity).
-let activity = 0;
+// has happened to it since it began waiting (see viewerLifecycleGeneration).
+let lifecycleGeneration = 0;
 
-export function viewerActivity(): number {
-  return activity;
+export function viewerLifecycleGeneration(): number {
+  return lifecycleGeneration;
 }
 
 export function openMediaViewer(descriptor: ViewerDescriptor, options: ViewerOpenOptions = {}): MediaViewerSession {
@@ -372,9 +372,20 @@ function createViewer(): ViewerInternals {
     surface.addEventListener("pointerdown", event => {
       if (event.button !== 0) return;
       pressObserver?.down(event);
-      if (event.pointerType === "touch" && surface !== viewport && surface.classList.contains("is-overflowing")) {
+      const touch = event.pointerType === "touch";
+      // The chrome's scroll is a one-finger gesture: a touch waits on
+      // overflowing chrome only while it is the only one down. A second
+      // touch, anywhere, makes every touch still waiting part of the gesture,
+      // from where it began, so two fingers pinch. A touch the browser has
+      // already taken for the chrome's scroll is no longer the viewer's.
+      const alone = deciding.size === 0 && internals.tracker.size === 0;
+      if (touch && alone && surface !== viewport && surface.classList.contains("is-overflowing")) {
         deciding.set(event.pointerId, { start: event, captor: captor(event) });
         return;
+      }
+      if (touch) {
+        for (const [, waiting] of deciding) begin(waiting.start, waiting.captor);
+        deciding.clear();
       }
       begin(event, captor(event));
     });
@@ -625,7 +636,7 @@ function openViewer(internals: ViewerInternals, descriptor: ViewerDescriptor, op
   // A close whose event has not arrived yet (Escape) is finished first, so
   // the previous open's focus return and hooks run, and run for it alone.
   if (!internals.dialog.open) finishClose(internals);
-  activity += 1;
+  lifecycleGeneration += 1;
   cancelPendingClose(internals);
   internals.session += 1;
   internals.contentGeneration += 1;
@@ -745,7 +756,7 @@ function endGesture(internals: ViewerInternals): void {
 function finishClose(internals: ViewerInternals): void {
   if (internals.lastClosedSession === internals.session) return;
   internals.lastClosedSession = internals.session;
-  activity += 1;
+  lifecycleGeneration += 1;
   cancelPendingClose(internals);
   endGesture(internals);
   internals.visible.detach();

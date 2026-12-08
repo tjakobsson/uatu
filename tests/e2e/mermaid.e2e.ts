@@ -6,7 +6,6 @@ import { workspacePath } from "./config";
 import { openTreeFile, treeRow } from "./tree-helpers";
 import { expectStageTransform, readStageScale, readStageTransform } from "./transform-helpers";
 import { standardBeforeEach } from "./fixtures";
-import { afterAnimationFrames } from "./sync-helpers";
 import { expectViewerOpen } from "./media-viewer-helpers";
 
 
@@ -456,11 +455,7 @@ test.describe("desktop layout", () => {
   test("wheel scrolling inside the diagram viewer changes the stage transform", async ({ page }) => {
     await openTreeFile(page, "diagram.md");
     await page.locator("#preview .mermaid-trigger").click();
-    await expect(page.locator("dialog.media-viewer")).toHaveAttribute("open", "");
-
-    // The viewer fits on the frame after it opens; let that frame run.
-    await afterAnimationFrames(page);
-    const before = (await readStageTransform(page))!;
+    const before = await expectViewerOpen(page);
 
     const viewport = page.locator(".media-viewer-viewport");
     const box = await viewport.boundingBox();
@@ -475,8 +470,7 @@ test.describe("desktop layout", () => {
     await openTreeFile(page, "diagram.md");
     await page.locator("#preview .mermaid-trigger").click();
     const dialog = page.locator("dialog.media-viewer");
-    await expect(dialog).toHaveAttribute("open", "");
-    await afterAnimationFrames(page);
+    await expectViewerOpen(page);
     await page.keyboard.press("+");
     await page.keyboard.press("+");
     await expect.poll(() => readStageScale(page)).toBeGreaterThan(1);

@@ -590,15 +590,23 @@ test.describe("responsive images whose source changes after the mount", () => {
     page.on("request", request => {
       if (/\/photo\.png/.test(request.url())) fallbackRequests.push(request.url());
     });
-    // The picked source takes its time.
+    // The picked source is held until the picture has been activated.
+    let release = () => {};
+    const released = new Promise<void>(resolve => (release = resolve));
     await page.route(/\/slow\.png/, async route => {
-      await new Promise(resolve => setTimeout(resolve, 800));
+      await released;
       await route.continue();
     });
     await openTreeFile(page, "slow-pick.md");
     const frame = page.locator('#preview .media-zoom-frame:has(img[alt="slow pick"])');
     await expect(frame).toHaveCount(1);
+    // Held, the picture has picked nothing yet as far as the page can tell.
+    expect(await frame.locator("img").evaluate(image => (image as HTMLImageElement).currentSrc)).toBe("");
     await frame.click();
+    // The viewer waits for the pick rather than guessing.
+    await afterAnimationFrames(page);
+    await expectViewerClosed(page);
+    release();
     await expectViewerOpen(page);
     await expect(page.locator(".media-viewer-stage img")).toHaveAttribute("src", /\/slow\.png/);
     expect(fallbackRequests).toEqual([]);

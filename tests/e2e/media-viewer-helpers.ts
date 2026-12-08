@@ -71,6 +71,40 @@ export async function mediaShownBetween(page: Page, top: number, bottom: number)
   return { shown: Math.max(0, Math.min(media.y + media.height, bottom) - Math.max(media.y, top)), mediaHeight: media.height };
 }
 
+// Touch pointer events as the viewer's viewport receives them, the whole
+// sequence in ONE page evaluation: a double-tap is classified from
+// `event.timeStamp` against a 300ms window, so separate round-trips would
+// measure the harness's latency, not the viewer, and stop pairing on a
+// loaded runner. `isPrimary` matters: the second finger is not primary.
+export type TouchStep = ["pointerdown" | "pointermove" | "pointerup", number, number, number];
+
+export async function touchSequence(page: Page, steps: TouchStep[]): Promise<void> {
+  await page.evaluate(sequence => {
+    const viewport = document.querySelector<HTMLElement>(".media-viewer-viewport");
+    if (!viewport) throw new Error("no viewer viewport");
+    for (const [type, pointerId, x, y] of sequence) {
+      viewport.dispatchEvent(
+        new PointerEvent(type, {
+          pointerId,
+          pointerType: "touch",
+          isPrimary: pointerId === 1,
+          clientX: x,
+          clientY: y,
+          button: 0,
+          buttons: type === "pointerup" ? 0 : 1,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    }
+  }, steps);
+}
+
+// One touch pointer event (see touchSequence).
+export function touchPointer(page: Page, ...step: TouchStep): Promise<void> {
+  return touchSequence(page, [step]);
+}
+
 // The centre of the media in the viewer.
 export async function viewerMediaPoint(page: Page): Promise<Point> {
   return centreOf(page.locator(".media-viewer-stage"));
