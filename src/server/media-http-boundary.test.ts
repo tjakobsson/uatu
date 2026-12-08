@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { Socket as NetSocket } from "node:net";
 import path from "node:path";
 import os from "node:os";
-import { startMediaHttpBoundary, UPGRADE_LINGER_MS, type MediaHttpBoundary } from "./media-http-boundary";
+import { mustRefuseUpgradeBody, startMediaHttpBoundary, UPGRADE_LINGER_MS, type MediaHttpBoundary } from "./media-http-boundary";
 import { afterDestroy, captureDataListeners, controlledHandoff, holdEndCallbacks, holdLowLevelWrites, recordTimers, waitForArmedLinger, whenSocketListens } from "../../tests/media-boundary-doubles";
 import { waitFor } from "../../tests/wait";
 import { expectRefusedConnectionNotReused } from "../../tests/raw-http-assertions";
@@ -1053,6 +1053,32 @@ test("client bytes sent while a refused answer's body is still arriving never re
   privateSide.write("second half");
   await waitFor(() => connection.contentLengthResponse()?.body === body, "the whole body");
   expect(app.afterRequest()).toBe("");
+});
+
+test("an upgrade request's body is refused unless its framing says, strictly, that there is none", () => {
+  const refuse = (...headers: [string, string][]) => mustRefuseUpgradeBody(headers.flat());
+  expect(refuse()).toBe(false);
+  expect(refuse(["Content-Length", "0"])).toBe(false);
+  expect(refuse(["Content-Length", "00"])).toBe(false);
+  // Only spaces and tabs are trimmed, as for an answer's framing.
+  expect(refuse(["Content-Length", " \t0\t "])).toBe(false);
+  expect(refuse(["Content-Length", "0\u00a0"])).toBe(true);
+  expect(refuse(["Content-Length", "\u00a00"])).toBe(true);
+  expect(refuse(["Content-Length", "0\u000b"])).toBe(true);
+  expect(refuse(["Content-Length", ""])).toBe(true);
+  expect(refuse(["Content-Length", "5"])).toBe(true);
+  expect(refuse(["Content-Length", "0"], ["content-length", "0"])).toBe(true);
+  expect(refuse(["Transfer-Encoding", "chunked"])).toBe(true);
+});
+
+test("a framed refusal the application ends early relays only what arrived, then ends", async () => {
+  // Content-Length 10, but the application sends 5 bytes and then its EOF.
+  const app = await startPrivateListenerBoundary(socket => socket.end("HTTP/1.1 404 Not Found\r\nContent-Length: 10\r\n\r\nhello"), addDisposal);
+  app.wire.answer();
+  const connection = openClientConnection(app, addDisposal, { allowHalfOpen: true });
+  connection.socket.write(websocketUpgradeRequest("/refused", app.host));
+  await waitFor(() => connection.ended(), "the client to see the boundary's end");
+  expect(connection.received()).toBe("HTTP/1.1 404 Not Found\r\nContent-Length: 10\r\nConnection: close\r\n\r\nhello");
 });
 
 test("a request that declares a body is refused with 400 even if its Host forms no URL", async () => {

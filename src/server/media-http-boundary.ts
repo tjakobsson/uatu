@@ -4,7 +4,7 @@ import { connect, type AddressInfo, type Socket } from "node:net";
 import type { Duplex } from "node:stream";
 import type { Server, SocketAddress } from "bun";
 import type { MetricsRegistry } from "../debug/metrics";
-import { createAnswerHeadScanner, createBodyFramingTracker, statusOf, withoutWellFormedConnectionFields, type BodyFramingTracker } from "./upgrade-framing";
+import { createAnswerHeadScanner, createBodyFramingTracker, statusOf, trimOws, withoutWellFormedConnectionFields, type BodyFramingTracker } from "./upgrade-framing";
 
 /** The existing Bun listener must be private HTTP on a loopback ephemeral port.
  * Keep its literal HTMLBundle routes and WebSocket handlers at their callsite.
@@ -153,6 +153,21 @@ function* rawHeaderPairs(rawHeaders: string[]): Generator<[name: string, value: 
   for (let i = 0; i < rawHeaders.length; i += 2) yield [rawHeaders[i]!, rawHeaders[i + 1]!];
 }
 
+/** Whether the boundary must refuse an upgrade request for declaring a body
+ * (or malformed framing) from its raw headers: any Transfer-Encoding, more
+ * than one Content-Length, or a Content-Length that is not one run of
+ * decimal digits worth zero after trimming spaces and tabs only. Exported
+ * for its unit tests. */
+export function mustRefuseUpgradeBody(rawHeaders: string[]): boolean {
+  const lengths: string[] = [];
+  for (const [rawName, value] of rawHeaderPairs(rawHeaders)) {
+    const name = rawName.toLowerCase();
+    if (name === "transfer-encoding") return true;
+    if (name === "content-length") lengths.push(trimOws(value));
+  }
+  return lengths.length > 1 || (lengths.length === 1 && !/^0+$/.test(lengths[0]!));
+}
+
 /** Only GET/HEAD media use the Node response writer. Other traffic is streamed
  * to the original Bun server, upgrades included. Peer provenance is correlated
  * by private upstream connection port, never by caller-supplied trust headers.
@@ -201,17 +216,6 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     return { url: new URL(request.url ?? "/", `${originProtocol}//${host}`).href,
       peer: socket.remoteAddress ? { address: socket.remoteAddress, port: socket.remotePort ?? 0,
         family: socket.remoteFamily === "IPv6" ? "IPv6" : "IPv4" } : null };
-  }
-  /** Any Transfer-Encoding, or a Content-Length that is not one run of
-   * decimal digits worth zero, declares a body (or is malformed). */
-  function declaresBody(request: IncomingMessage): boolean {
-    const lengths: string[] = [];
-    for (const [rawName, value] of rawHeaderPairs(request.rawHeaders)) {
-      const name = rawName.toLowerCase();
-      if (name === "transfer-encoding") return true;
-      if (name === "content-length") lengths.push(value.trim());
-    }
-    return lengths.length > 1 || (lengths.length === 1 && !/^0+$/.test(lengths[0]!));
   }
   function webRequest(request: IncomingMessage, context: Context, signal: AbortSignal): Request {
     const headers = new Headers();
@@ -409,7 +413,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
       // Browsers never send an upgrade with a body (a WebSocket handshake is
       // a bodyless GET; fetch forbids Upgrade). Bun's node:http delivers such
       // a body on the request stream, which this relay does not carry.
-      if (declaresBody(request)) {
+      if (mustRefuseUpgradeBody(request.rawHeaders)) {
         // Answered, then retired like any refusal, so a body the client is
         // still sending is read and discarded instead of resetting the 400.
         // Bun's node:http hands that body to the request stream, which is
@@ -504,31 +508,32 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
       if (reader) upstream.on("data", reader);
     };
     const stopAnswerProcessing = () => readAnswerWith(undefined);
-    // Detaches the relay from both sides' input: the hold of client input,
-    // both pipes, and whichever reader of the answer is attached. Retiring
-    // (drain) and an abort both do it.
-    const detachRelay = () => {
+    // Stops the relay, for retiring (drain) and an abort alike: detaches it
+    // from both sides' input (the hold of client input, both pipes, and
+    // whichever reader of the answer is attached), stops resuming the
+    // private side on a client drain, and releases what was held for an
+    // answer, which will not be forwarded anymore. Retiring then pauses the
+    // private side; an abort destroys it.
+    const stopRelaying = () => {
       socket.off("data", hold); socket.unpipe(upstream); upstream.unpipe(socket);
       stopAnswerProcessing();
+      clientWait.resumeOnDrain = false;
+      heldInput.release();
     };
-    // An abort: destroy both sides, detach the relay, and release what was
-    // held for an answer at once rather than at the client socket's close.
-    const closeBoth = () => { clientRetirement.retire("abort"); detachRelay(); heldInput.release(); upstream.destroy(); };
+    // An abort: destroy both sides and stop relaying, at once rather than
+    // at the client socket's close.
+    const closeBoth = () => { clientRetirement.retire("abort"); stopRelaying(); upstream.destroy(); };
     function hold(chunk: Buffer): void {
       if (!relayIsLive()) return;
       if (!heldInput.add(chunk)) closeBoth();
     }
     // The client side is retired through one state machine (see
-    // createUpgradeClientRetirement); before draining starts, the relay stops holding
-    // client input and unpipes both ways.
-    // Once retiring, nothing more is relayed either way: the client's input
-    // is discarded and the private side is no longer read.
-    // What was held for a final answer is released too: it will not be
-    // forwarded anymore.
+    // createUpgradeClientRetirement); before draining starts, the relay stops
+    // (stopRelaying) and the private side is paused: once retiring, nothing
+    // more is relayed either way, the client's input is discarded and the
+    // private side is no longer read.
     const clientRetirement = createUpgradeClientRetirement(socket, () => {
-      detachRelay();
-      clientWait.resumeOnDrain = false; upstream.pause();
-      heldInput.release();
+      stopRelaying(); upstream.pause();
     });
     // A private error retires the client side through the draining path at
     // once, rather than discarding queued bytes, and without waiting for the

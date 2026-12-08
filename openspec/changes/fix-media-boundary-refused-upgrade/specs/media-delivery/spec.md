@@ -27,7 +27,7 @@ Media GET/HEAD SHALL use revision-bound routes under the workspace base path, en
 #### Scenario: A refused upgrade ends its connection
 - **WHEN** the application gives an upgrade request through the boundary, for WebSocket or any other protocol, a final answer other than `101 Switching Protocols`
 - **THEN** the boundary writes toward the client any informational (1xx) answers before it unchanged, then that final answer with its well-formed `Connection` field, continuation lines included, replaced by `Connection: close`; only header lines are rewritten, never the status line; a `Connection` field followed by a continuation line with any byte other than visible characters, obs-text, spaces and tabs, and malformed lines such as one with whitespace before its colon or a bare CR or LF in its value, are passed through unchanged (the same line rule decides framing)
-- **AND** the boundary writes the complete answer toward the client unless the application connection fails before it has all been sent, in which case it writes what it had already received from the application (see "A failing application connection still lets the client drain"), or an abort ends the connection
+- **AND** the boundary writes the complete answer toward the client unless the application connection fails before it has all been sent, in which case it writes what it had already received from the application (see "A failing application connection still lets the client drain"), the application ends its side early, before the end its framing gives (then it writes only the bytes received before that end), or an abort ends the connection
 - **AND** a request the client sends next on that connection SHALL NOT be answered as, or correlated with, the refused upgrade
 - **AND** once that answer is complete, the boundary closes the application connection at once, since the application has nothing more to send on it, and ends the client connection's write side once its writes toward the client have completed locally (handed to the operating system, as for the `101`, which does not mean the client has received them), even if either keeps its side open
 - **AND** the ended client connection then retires gracefully, lingering so input the client sent after the upgrade does not reset the connection before the answer arrives (see "A connection the relay ends otherwise retires gracefully")
@@ -55,7 +55,7 @@ Media GET/HEAD SHALL use revision-bound routes under the workspace base path, en
 #### Scenario: A client that reads slowly gets the whole refused answer
 - **WHEN** a client reads a refused upgrade's answer slowly while keeping its side open
 - **THEN** the boundary stops reading the application's answer while the client is not taking it, instead of buffering it
-- **AND** the boundary writes the complete answer toward the client, and those writes complete locally before it ends the client connection's write side, unless the application connection fails first (then it writes what it had already received from the application) or an abort ends the connection
+- **AND** the boundary writes the complete answer toward the client, and those writes complete locally before it ends the client connection's write side, unless the application connection fails first or the application ends its side early (then it writes what it had already received from the application) or an abort ends the connection
 
 #### Scenario: Some failures abort the connection at once
 - **WHEN** held client input would pass 64 KiB (including bytes that arrive with the handshake), an answer's header block would pass 64 KiB, the client connection fails, or an upgrade request's Host forms no URL (and it declares no body; one that does gets the boundary's 400 instead)
@@ -92,11 +92,11 @@ Media GET/HEAD SHALL use revision-bound routes under the workspace base path, en
 #### Scenario: An upgrade request whose Host forms no URL is closed
 - **WHEN** an upgrade request that declares no body has a Host header that cannot form the request's public URL
 - **THEN** the boundary closes the connection at once, without opening a connection to the application
-- **AND** a request that also declares a body is not closed this way: it gets the boundary's 400 and is retired gracefully, its body read and discarded (see "An upgrade request with a body is refused at the boundary")
+- **AND** a request that also declares a body is not closed this way: it gets the boundary's 400 and is retired gracefully (see "An upgrade request with a body is refused at the boundary")
 
 #### Scenario: An upgrade request with a body is refused at the boundary
-- **WHEN** an upgrade request that reaches the boundary carries a `Transfer-Encoding`, more than one `Content-Length` (even if all are zero), or a `Content-Length` that is not a run of decimal digits worth zero (`0` and `00` are both zero)
-- **THEN** the boundary answers `400 Bad Request` with `Connection: close` and retires the connection like a refused upgrade's (see "A connection the relay ends otherwise retires gracefully"): the body the client is still sending is read and discarded, and once the 400 has drained, the connection lingers until the client ends it or for at most 2 seconds
+- **WHEN** an upgrade request that reaches the boundary carries a `Transfer-Encoding`, more than one `Content-Length` (even if all are zero), or a `Content-Length` that is not a run of decimal digits worth zero (`0` and `00` are both zero) once spaces and tabs around it are trimmed (no other whitespace)
+- **THEN** the boundary answers `400 Bad Request` with `Connection: close` and retires the connection like a refused upgrade's (see "A connection the relay ends otherwise retires gracefully"): what of the body the client is still sending gets delivered to the boundary is discarded, so it does not reset the connection (once the 400's write side has ended, Bun may stop delivering the rest), and once the 400 has drained, the connection lingers until the client ends it or for at most 2 seconds
 - **AND** nothing reaches the application, and this rule applies before the Host is checked, so a request that declares a body is refused with this 400 even if its Host forms no URL
 
 #### Scenario: The public HTTP parser rejects an upgrade request's framing first

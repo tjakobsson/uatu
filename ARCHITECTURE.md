@@ -680,40 +680,43 @@ HEAD, 204 and 304, a single Content-Length of at most 15 significant digits,
 the last chunk and trailers of a chunked body (CRLF line ends, chunk sizes of
 at most 13 significant hex digits, `;`-introduced extensions), or else, and
 whenever that framing is broken, Bun ending its side (its EOF, without waiting
-for writes toward Bun to drain) or closing. An answer header block that would
-grow past 64 KiB closes both connections before more of it is kept; one the
-application leaves unfinished (no CRLF CRLF, such as bare LF line ends) when it
-ends its side (its EOF), closes or its connection fails is relayed as it came
-before the client side is retired; framing values are trimmed of spaces and
-tabs only, and a transfer-coding list frames the body only if every element is
-a plain token and only the last is `chunked`, and a `Content-Length` beside it
-is still validated; malformed framing (a folded or malformed header line, a
-bare CR or LF, an invalid framing value, a field value, continuation line or
-reason phrase with a byte other than visible characters, obs-text, spaces and
-tabs, judged by one byte rule everywhere) breaks the framing, even of a HEAD,
-204 or 304 answer. At the answer's end it destroys the private connection at
-once and ends the public one; once its writes toward the client have completed
-locally (handed to the operating system), the public one lingers, reading and
-discarding client input until the client ends it or for at most 2 s (RFC 9112
-9.6), and is then destroyed, even if the client keeps its side open. Some
-failures abort instead, destroying the public connection at once with no drain
-or linger (and the private one with it): held input or an answer head past 64
-KiB, a public socket error, and a Host that forms no URL (a request that also
-declares a body gets the 400 instead); an abort takes precedence over a refused
-answer still being relayed, drained or lingering, and once retiring has started
-or the public socket is destroyed, the relay processes nothing more of the
-application's answer, a late 101, an unfinished head or more of a refusal's
-body included (one function, `stopAnswerProcessing`, removes whichever reader
-is attached, and each reader, like the hold of client input, also ignores a
-read already dispatched to it, through one check, `relayIsLive`), and writes
-(and counts) nothing more toward the client. Retiring connections count the
-client input they read from the public socket and discard, while draining or
-lingering, in `media.upgrade_discarded_bytes_total`; the body of an upgrade
-request the boundary answers 400 is not counted, because node:http hands it to
-the request stream, which the boundary only resumes. Graceful stop destroys
-lingering connections rather than waiting, and one still draining when stop
-starts is destroyed once drained. A failing private connection (from its error,
-not its later close), an application closing an accepted tunnel, and the
+for writes toward Bun to drain; an EOF before a framed answer's end ends that
+answer early, with only the bytes received relayed) or closing. An answer
+header block that would grow past 64 KiB closes both connections before more of
+it is kept; one the application leaves unfinished (no CRLF CRLF, such as bare
+LF line ends) when it ends its side (its EOF), closes or its connection fails
+is relayed as it came before the client side is retired; framing values are
+trimmed of spaces and tabs only, and a transfer-coding list frames the body
+only if every element is a plain token and only the last is `chunked`, and a
+`Content-Length` beside it is still validated; malformed framing (a folded or
+malformed header line, a bare CR or LF, an invalid framing value, a field
+value, continuation line or reason phrase with a byte other than visible
+characters, obs-text, spaces and tabs, judged by one byte rule everywhere)
+breaks the framing, even of a HEAD, 204 or 304 answer. At the answer's end it
+destroys the private connection at once and ends the public one; once its
+writes toward the client have completed locally (handed to the operating
+system), the public one lingers, reading and discarding client input until the
+client ends it or for at most 2 s (RFC 9112 9.6), and is then destroyed, even
+if the client keeps its side open. Some failures abort instead, destroying the
+public connection at once with no drain or linger (and the private one with
+it): held input or an answer head past 64 KiB, a public socket error, and a
+Host that forms no URL (a request that also declares a body gets the 400
+instead); an abort takes precedence over a refused answer still being relayed,
+drained or lingering, and once retiring has started or the public socket is
+destroyed, the relay processes nothing more of the application's answer, a late
+101, an unfinished head or more of a refusal's body included (one function,
+`stopAnswerProcessing`, removes whichever reader is attached, and each reader,
+like the hold of client input, also ignores a read already dispatched to it,
+through one check, `relayIsLive`), and writes (and counts) nothing more toward
+the client. Retiring connections count the client input they read from the
+public socket and discard, while draining or lingering, in
+`media.upgrade_discarded_bytes_total`; the body of an upgrade request the
+boundary answers 400 is not counted, because node:http hands it to the request
+stream, which the boundary only resumes, discarding what is delivered (once the
+400's write side has ended, Bun may stop delivering the rest). Graceful stop
+destroys lingering connections rather than waiting, and one still draining when
+stop starts is destroyed once drained. A failing private connection (from its
+error, not its later close), an application closing an accepted tunnel, and the
 boundary's own 400 retire the public one through the same path (one function,
 `createUpgradeClientRetirement`, with the states open, draining, lingering and
 destroyed, and the `media.upgrade_retiring` gauge), while accepted tunnels keep
@@ -737,13 +740,14 @@ request into the refused upgrade's tunnel and get the upgrade's answer. This
 holds for every `Upgrade` protocol; Bun accepts only WebSocket, so the others
 are always refused. An upgrade request that declares a body (any
 `Transfer-Encoding`, more than one `Content-Length` even if all are zero, or a
-`Content-Length` that is not zero, however spelled) gets a 400 from the
-boundary (the public HTTP parser already answers a non-numeric `Content-Length`
-with its own 400 and `Connection: close`, and closes): browsers cannot send one
-(a WebSocket handshake is a bodyless GET, and `fetch` forbids the `Upgrade`
-header), and Bun's node:http hands that body over on a stream the relay does
-not carry. An upgrade whose Host forms no URL is closed before any private
-connection opens. The `media.upgrade_held_bytes`, `media.upgrade_held_ends` and
+`Content-Length` that is not zero, however spelled, with only spaces and tabs
+trimmed around it) gets a 400 from the boundary (the public HTTP parser already
+answers a non-numeric `Content-Length` with its own 400 and `Connection:
+close`, and closes): browsers cannot send one (a WebSocket handshake is a
+bodyless GET, and `fetch` forbids the `Upgrade` header), and Bun's node:http
+hands that body over on a stream the relay does not carry. An upgrade whose
+Host forms no URL is closed before any private connection opens. The
+`media.upgrade_held_bytes`, `media.upgrade_held_ends` and
 `media.upgrade_answer_head_bytes` gauges show what upgrades awaiting their
 answer hold (held client input is released at the answer, as soon as retiring
 starts, or at an abort, at once), and `media.upgrade_answer_bytes_total` counts

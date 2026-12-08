@@ -241,20 +241,32 @@ export async function lingeringRefusal(upgradeLingerMs: number, expectedDelay: n
 export const waitForClosureWhileWriting = (connection: RawHttpConnection) =>
   waitFor(() => { if (!connection.socket.destroyed) connection.socket.write("x"); return connection.closed(); }, "the connection to close while the client writes");
 
+/** An upgrade of `target` whose application never answers by itself, with
+ * the boundary's private connections captured (`onPipe` runs as in
+ * capturePrivateConnections) and, with `holdWrites`, the boundary's writes
+ * toward the application held from the start (holdLowLevelWrites). Callers
+ * wait for their own condition. */
+async function upgradeWithCapturedUpstream(target: string, addDisposal: AddDisposal,
+  { onPipe, holdWrites = false, allowHalfOpen = false }: { onPipe?: (socket: Socket) => void; holdWrites?: boolean; allowHalfOpen?: boolean } = {}) {
+  const privateConnections = capturePrivateConnections(onPipe);
+  const app = await startPrivateListenerBoundary(() => {}, addDisposal, { connectPrivate: options => {
+    const socket = privateConnections.connectPrivate(options);
+    if (holdWrites) holdLowLevelWrites(socket);
+    return socket;
+  } });
+  app.wire.answer();
+  const connection = openClientConnection(app, addDisposal, { allowHalfOpen });
+  connection.socket.write(websocketUpgradeRequest(target, app.host));
+  return { app, connection, privateConnections };
+}
+
 /** An upgrade of `/refused` whose application has accepted the connection
  * but has not answered, while the boundary's writes toward it never
  * complete (the request itself stays queued), so the boundary's private
  * socket cannot finish its own side and close after the application's FIN.
  * The test answers through `applicationSocket`. */
 export async function upgradeWithWritesTowardApplicationHeld(addDisposal: AddDisposal) {
-  const privateConnections = capturePrivateConnections();
-  const app = await startPrivateListenerBoundary(() => {}, addDisposal, { connectPrivate: options => {
-    const socket = privateConnections.connectPrivate(options);
-    holdLowLevelWrites(socket);
-    return socket;
-  } });
-  const connection = openClientConnection(app, addDisposal, { allowHalfOpen: true });
-  connection.socket.write(websocketUpgradeRequest("/refused", app.host));
+  const { app, connection, privateConnections } = await upgradeWithCapturedUpstream("/refused", addDisposal, { holdWrites: true, allowHalfOpen: true });
   await waitFor(() => app.applicationSockets().length === 1, "the application connection");
   return { app, connection, applicationSocket: app.applicationSockets()[0]!, boundaryUpstream: privateConnections.opened[0]! };
 }
@@ -270,11 +282,7 @@ export const waitForClientClosedAndApplicationEof = (connection: RawHttpConnecti
  * capturePrivateConnections), so the test can answer by feeding reads to
  * `boundaryUpstream`. */
 export async function pendingUpgradeWithCapturedUpstream(target: string, addDisposal: AddDisposal, onPipe?: (socket: Socket) => void) {
-  const privateConnections = capturePrivateConnections(onPipe);
-  const app = await startPrivateListenerBoundary(() => {}, addDisposal, { connectPrivate: privateConnections.connectPrivate });
-  app.wire.answer();
-  const connection = openClientConnection(app, addDisposal);
-  connection.socket.write(websocketUpgradeRequest(target, app.host));
+  const { app, connection, privateConnections } = await upgradeWithCapturedUpstream(target, addDisposal, { onPipe });
   await waitFor(() => app.wire.requested, "the application to receive the upgrade request");
   return { app, connection, boundaryUpstream: privateConnections.opened[0]! };
 }
