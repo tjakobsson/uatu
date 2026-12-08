@@ -4,7 +4,7 @@ import { connect, type AddressInfo, type Socket } from "node:net";
 import type { Duplex } from "node:stream";
 import type { Server, SocketAddress } from "bun";
 import type { MetricsRegistry } from "../debug/metrics";
-import { createAnswerHeadScanner, createBodyFramingTracker, isWellFormedFieldLine, statusOf, type BodyFramingTracker } from "./upgrade-framing";
+import { createAnswerHeadScanner, createBodyFramingTracker, statusOf, withoutConnectionFields, type BodyFramingTracker } from "./upgrade-framing";
 
 /** The existing Bun listener must be private HTTP on a loopback ephemeral port.
  * Keep its literal HTMLBundle routes and WebSocket handlers at their callsite.
@@ -19,8 +19,8 @@ export type MediaHttpBoundaryOptions<S extends Server<any>> = {
   metrics?: MetricsRegistry;
   /** The SAME authenticated route/Hub dispatch used by the Bun assembly. */
   fetch: (request: Request, server: S) => Response | undefined | Promise<Response | undefined>;
-  /** How long a retired upgrade connection lingers (default 2000 ms); tests
-   * shorten it to check its bounds. */
+  /** How long a retired upgrade connection lingers (default and maximum
+   * 2000 ms); tests shorten it to check its bounds. */
   upgradeLingerMs?: number;
   /** Opens an upgrade's private connection (default `net.connect`); tests
    * wrap it to observe or drive the boundary's private socket. */
@@ -268,7 +268,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
       if (state !== "draining") return;
       if (shuttingDown || socket.readableEnded) { destroy(); return; }
       state = "lingering"; lingering.add(socket);
-      lingerTimer = setTimeout(destroy, options.upgradeLingerMs ?? UPGRADE_LINGER_MS);
+      lingerTimer = setTimeout(destroy, Math.min(options.upgradeLingerMs ?? UPGRADE_LINGER_MS, UPGRADE_LINGER_MS));
       socket.once("end", destroy);
     };
     socket.once("close", destroy);
@@ -299,10 +299,10 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
         retirement.retire("drain");
         return;
       }
-      relayUpgrade(request, socket, head);
+      validateAndDialUpgrade(request, socket, head);
     } catch { socket.destroy(); }
   });
-  function relayUpgrade(request: IncomingMessage, socket: Duplex, head: Buffer): void {
+  function validateAndDialUpgrade(request: IncomingMessage, socket: Duplex, head: Buffer): void {
     // Resolved first: a Host that forms no URL throws before any private
     // connection exists, and the caller destroys the public socket.
     const context = incomingContext(request);
@@ -413,15 +413,10 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
           return;
         }
         phase = "refused";
-        // A well-formed Connection field is replaced, continuation lines
-        // included. Malformed lines (such as whitespace before the colon) are
-        // passed through as they came: they already make the answer
-        // close-delimited.
-        let inConnection = false;
-        const kept = lines.filter(line => {
-          inConnection = /^[ \t]/.test(line) ? inConnection : isWellFormedFieldLine(line) && /^connection:/i.test(line);
-          return !inConnection;
-        });
+        // Well-formed Connection fields in the header lines (never the status
+        // line) are replaced; malformed ones are passed through as they came,
+        // since they already make the answer close-delimited.
+        const kept = [lines[0]!, ...withoutConnectionFields(lines.slice(1))];
         writeClient(Buffer.from(`${kept.join("\r\n")}\r\nConnection: close\r\n\r\n`, "latin1"));
         socket.resume(); // discard what the browser sends next
         dropHeld(); forwardEnd();

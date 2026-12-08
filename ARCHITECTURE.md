@@ -659,33 +659,34 @@ bytes sent with the handshake, closes the connection. The browser's EOF follows
 everything Bun receives: it is passed on once the request is written if nothing
 is held, after the held bytes on a 101, and at once after a refusal, so it
 still ends a refused answer that streams. A refused upgrade is relayed with its
-well-formed `Connection` field replaced by `Connection: close` (malformed
-lines, judged by the same rule as framing, pass through unchanged; a malformed
-status line, even one beginning like a 101, is relayed as a close-delimited
-refusal and never opens a tunnel), and the boundary finds the answer's end from
-its framing: none for HEAD, 204 and 304, a single Content-Length of at most 15
-significant digits, the last chunk and trailers of a chunked body (CRLF line
-ends, chunk sizes of at most 13 significant hex digits, `;`-introduced
-extensions), or else, and whenever that framing is broken, Bun closing. An
-answer header block that would grow past 64 KiB closes both connections before
-more of it is kept, framing values are trimmed of spaces and tabs only, and a
-transfer-coding list frames the body only if every element is a plain token and
-only the last is `chunked`, and a `Content-Length` beside it is still
-validated; malformed framing (a folded or malformed header line, a bare CR or
-LF, an invalid framing value) breaks the framing, even of a HEAD, 204 or 304
-answer. It then destroys the private connection at once and ends the public
-one; once the answer has drained, the public one lingers, reading and
-discarding client input until the client ends it or for at most 2 s (RFC 9112
-9.6), and is then destroyed, even if the client keeps its side open. Graceful
-stop destroys lingering connections rather than waiting, and one still draining
-when stop starts is destroyed once drained. A failing private connection (from
-its error, not its later close), an application closing an accepted tunnel, and
-the boundary's own 400 retire the public one through the same path (one
-function, `createUpgradeClientRetirement`, with the states open, draining,
-lingering and destroyed, and the `media.upgrade_retiring` gauge), while
-accepted tunnels keep their protocol and application close semantics; so what
-is queued still drains, and from then on client input is discarded rather than
-held. Chunk extensions and trailer lines of any length are skipped without
+well-formed `Connection` field replaced by `Connection: close` (only header
+lines, never the status line; malformed lines, judged by the same rule as
+framing, and a Connection field with a malformed continuation pass through
+unchanged; a malformed status line, even one beginning like a 101, is relayed
+as a close-delimited refusal and never opens a tunnel), and the boundary finds
+the answer's end from its framing: none for HEAD, 204 and 304, a single
+Content-Length of at most 15 significant digits, the last chunk and trailers of
+a chunked body (CRLF line ends, chunk sizes of at most 13 significant hex
+digits, `;`-introduced extensions), or else, and whenever that framing is
+broken, Bun closing. An answer header block that would grow past 64 KiB closes
+both connections before more of it is kept, framing values are trimmed of
+spaces and tabs only, and a transfer-coding list frames the body only if every
+element is a plain token and only the last is `chunked`, and a `Content-Length`
+beside it is still validated; malformed framing (a folded or malformed header
+line, a bare CR or LF, an invalid framing value) breaks the framing, even of a
+HEAD, 204 or 304 answer. It then destroys the private connection at once and
+ends the public one; once the answer has drained, the public one lingers,
+reading and discarding client input until the client ends it or for at most 2 s
+(RFC 9112 9.6), and is then destroyed, even if the client keeps its side open.
+Graceful stop destroys lingering connections rather than waiting, and one still
+draining when stop starts is destroyed once drained. A failing private
+connection (from its error, not its later close), an application closing an
+accepted tunnel, and the boundary's own 400 retire the public one through the
+same path (one function, `createUpgradeClientRetirement`, with the states open,
+draining, lingering and destroyed, and the `media.upgrade_retiring` gauge),
+while accepted tunnels keep their protocol and application close semantics; so
+what is queued still drains, and from then on client input is discarded rather
+than held. Chunk extensions and trailer lines of any length are skipped without
 being stored. Writes to the client honour backpressure: the private side is
 paused until the client drains, shown by the
 `media.upgrade_backpressure_active` gauge. The forwarded request still asks Bun

@@ -41,9 +41,28 @@ const TOKEN = "[!#$%&'*+.^_`|~0-9A-Za-z-]+";
 const FIELD_LINE = new RegExp(`^${TOKEN}:[^\\r\\n]*$`);
 export const isWellFormedFieldLine = (line: string) => FIELD_LINE.test(line);
 
-/** The status code of a well-formed status line (`HTTP/1.x SP 3DIGIT`, then
- * optionally SP and a reason phrase, with no bare CR or LF), or undefined. */
-export const statusOf = (line: string) => /^HTTP\/1\.[01] (\d{3})(?: [^\r\n]*)?$/.exec(line)?.[1];
+/** The status code of a well-formed status line (`HTTP/1.x SP 3DIGIT`, x
+ * one digit, then optionally SP and a reason phrase, with no bare CR or LF),
+ * or undefined. */
+export const statusOf = (line: string) => /^HTTP\/1\.\d (\d{3})(?: [^\r\n]*)?$/.exec(line)?.[1];
+
+/** Header lines without their well-formed Connection fields. A field is the
+ * line and its continuation lines; it is removed only if the line is well
+ * formed and every continuation is free of bare CR and LF. Anything else,
+ * malformed Connection fields included, is kept as it came. */
+export function withoutConnectionFields(headerLines: string[]): string[] {
+  const kept: string[] = [];
+  for (let start = 0; start < headerLines.length;) {
+    let end = start + 1;
+    while (end < headerLines.length && /^[ \t]/.test(headerLines[end]!)) end++;
+    const field = headerLines.slice(start, end);
+    const removable = isWellFormedFieldLine(field[0]!) && /^connection:/i.test(field[0]!)
+      && field.slice(1).every(line => !/[\r\n]/.test(line));
+    if (!removable) kept.push(...field);
+    start = end;
+  }
+  return kept;
+}
 
 /** Strips HTTP optional whitespace (SP and HTAB) only, unlike `trim()`. */
 const trimOws = (text: string) => text.replace(/^[ \t]+|[ \t]+$/g, "");

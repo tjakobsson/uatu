@@ -670,6 +670,18 @@ test("a malformed 101 status line is relayed as a close-delimited refusal and ne
   expect(app.afterRequest()).toBe("");
 });
 
+test("a malformed status line shaped like a Connection field is kept by the refusal rewrite", async () => {
+  let privateSide!: NetSocket;
+  const app = await privateListenerBoundary(socket => { privateSide = socket; socket.write("Connection: bogus\r\nX-A: 1\r\n\r\nbody"); });
+  app.wire.answer();
+  const connection = openConnectionWithTeardown(app);
+  connection.socket.write(websocketUpgradeRequest("/refused", app.host));
+  await until(() => connection.received().endsWith("body"));
+  privateSide.end();
+  await until(() => connection.closed());
+  expect(connection.received()).toBe("Connection: bogus\r\nX-A: 1\r\nConnection: close\r\n\r\nbody");
+});
+
 test("a malformed Connection line is passed through untouched by the refusal rewrite", async () => {
   let privateSide!: NetSocket;
   const app = await privateListenerBoundary(socket => {
@@ -719,6 +731,17 @@ test("a client that keeps sending gets the whole refusal, the boundary lingering
 // Retiring the client side: open -> draining -> lingering -> destroyed.
 
 const smallRefusal = "HTTP/1.1 404 Not Found\r\nContent-Length: 7\r\n\r\nrefused";
+
+test("lingering: a longer injected linger is clamped to the default 2 seconds", async () => {
+  const app = await privateListenerBoundary(socket => socket.write(smallRefusal), { upgradeLingerMs: 60_000 });
+  app.wire.answer();
+  const connection = openConnectionWithTeardown(app, { allowHalfOpen: true });
+  connection.socket.write(websocketUpgradeRequest("/refused", app.host));
+  await until(() => connection.ended());
+  const ended = Date.now();
+  await until(() => { if (!connection.socket.destroyed) connection.socket.write("x"); return connection.closed(); });
+  expect(Date.now() - ended).toBeLessThan(3000);
+});
 
 test("lingering: graceful stop ends it at once, well before the linger timer", async () => {
   // The application and the client both keep their sides open.

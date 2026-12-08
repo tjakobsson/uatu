@@ -1,5 +1,13 @@
 import { expect, test } from "bun:test";
-import { createAnswerHeadScanner, createBodyFramingTracker, isWellFormedFieldLine, statusOf } from "./upgrade-framing";
+import { createAnswerHeadScanner, createBodyFramingTracker, isWellFormedFieldLine, statusOf, withoutConnectionFields } from "./upgrade-framing";
+
+test("only well-formed Connection fields are removed, with continuations that are themselves well formed", () => {
+  expect(withoutConnectionFields(["Connection: keep-alive", "  , upgrade", "X-A: 1"])).toEqual(["X-A: 1"]);
+  // A malformed continuation keeps the whole field as it came.
+  expect(withoutConnectionFields(["Connection: keep-alive", "  , up\rgrade", "X-A: 1"])).toEqual(["Connection: keep-alive", "  , up\rgrade", "X-A: 1"]);
+  // Malformed Connection lines, and continuations of other fields, stay.
+  expect(withoutConnectionFields(["Connection : close", "Connection: a\rb", "X-B: 1", " more"])).toEqual(["Connection : close", "Connection: a\rb", "X-B: 1", " more"]);
+});
 
 test("one line rule and one status-line rule serve framing and the boundary's decisions", () => {
   expect(isWellFormedFieldLine("Connection: close")).toBe(true);
@@ -11,6 +19,9 @@ test("one line rule and one status-line rule serve framing and the boundary's de
   expect(statusOf("HTTP/1.1 101 Switching\rProtocols")).toBeUndefined();
   expect(statusOf("HTTP/1.1 1011")).toBeUndefined();
   expect(statusOf("HTTP/2 101")).toBeUndefined();
+  // Any HTTP/1 minor version, as the status-line rule says.
+  expect(statusOf("HTTP/1.2 404 Not Found")).toBe("404");
+  expect(statusOf("HTTP/1.10 404")).toBeUndefined();
 });
 
 /** Whether an answer with these header lines would be framed. */

@@ -26,10 +26,10 @@ Media GET/HEAD SHALL use revision-bound routes under the workspace base path, en
 
 #### Scenario: A refused upgrade ends its connection
 - **WHEN** the application gives an upgrade request through the boundary, for WebSocket or any other protocol, a final answer other than `101 Switching Protocols`
-- **THEN** the client receives any informational (1xx) answers before it unchanged, then that complete final answer with its well-formed `Connection` field, continuation lines included, replaced by `Connection: close`; malformed lines, such as one with whitespace before its colon or a bare CR or LF in its value, are passed through unchanged (the same line rule decides framing)
+- **THEN** the client receives any informational (1xx) answers before it unchanged, then that complete final answer with its well-formed `Connection` field, continuation lines included, replaced by `Connection: close`; only header lines are rewritten, never the status line; a `Connection` field followed by a continuation line containing a bare CR or LF, and malformed lines such as one with whitespace before its colon or a bare CR or LF in its value, are passed through unchanged (the same line rule decides framing)
 - **AND** a request the client sends next on that connection SHALL NOT be answered as, or correlated with, the refused upgrade
 - **AND** once that answer is complete, the boundary closes the application connection at once, since the application has nothing more to send on it, and ends the client connection after the answer has drained to the client, even if either keeps its side open
-- **AND** the ended client connection lingers, reading and discarding what the client still sends, until the client ends or closes it or for at most 2 seconds, so input the client sent after the upgrade does not reset the connection before the answer arrives; graceful shutdown destroys lingering connections instead of waiting for them, and a connection still draining when shutdown starts is destroyed once drained instead of lingering
+- **AND** the ended client connection lingers, reading and discarding what the client still sends, until the client ends or closes it or for at most 2 seconds, so input the client sent after the upgrade does not reset the connection before the answer arrives; the linger never exceeds 2 seconds, and graceful shutdown destroys lingering connections instead of waiting for them, and a connection still draining when shutdown starts is destroyed once drained instead of lingering
 
 #### Scenario: A failing application connection still lets the client drain
 - **WHEN** the application connection fails, for example with a reset, while bytes are queued for the client, whether or not its close has followed yet
@@ -37,8 +37,8 @@ Media GET/HEAD SHALL use revision-bound routes under the workspace base path, en
 - **AND** from then on, client input is read and discarded instead of held, so it cannot trigger the hold limit and cut what is queued, including informational answers sent before any final answer
 
 #### Scenario: The boundary finds the end of a refused answer
-- **WHEN** a refused upgrade's final answer is complete, whether or not the application closes its connection afterwards
-- **THEN** the boundary takes the answer as complete after its headers for a HEAD request or a 204 or 304 status, after a single `Content-Length` of at most 15 significant digits worth of body bytes, or after the terminating zero-size chunk and trailers of a chunked body, however the bytes are split
+- **WHEN** the boundary receives a refused upgrade's final answer whose framing is well formed: no body for a HEAD request or a 204 or 304 status, a single `Content-Length` of at most 15 significant digits, or a chunked body
+- **THEN** it determines where the answer ends from that framing (after the headers, after that many body bytes, or after the terminating zero-size chunk and trailers, however the bytes are split) and closes the connections there, whether or not the application closes its connection
 - **AND** a chunked body counts as framed only if every line ends with CRLF, every chunk size has at most 13 significant hex digits, and anything after a size is an extension introduced by `;` (optionally after spaces or tabs); extension and trailer lines may be of any length
 - **AND** framing header values are trimmed of HTTP whitespace (spaces and tabs) only; other whitespace, such as a no-break space, is not trimmed, and the remaining value must match its field's grammar or the framing is broken
 - **AND** a `Transfer-Encoding` frames the body as chunked only if every listed coding is a plain token, without parameters or empty elements, and `chunked` appears only as the last; a `Content-Length` beside it is still validated, and when both are valid the `Transfer-Encoding` delimits the body
@@ -51,7 +51,7 @@ Media GET/HEAD SHALL use revision-bound routes under the workspace base path, en
 - **AND** the client receives the complete answer before its connection closes
 
 #### Scenario: A malformed status line never opens a tunnel
-- **WHEN** the application's answer to an upgrade request has a status line that is not `HTTP/1.x`, a space and a three-digit status, optionally followed by a space and a reason phrase without a bare CR or LF
+- **WHEN** the application's answer to an upgrade request has a status line that is not `HTTP/1.` and one digit, a space and a three-digit status, optionally followed by a space and a reason phrase without a bare CR or LF
 - **THEN** the boundary relays it as a refusal whose framing is broken, complete when the application closes, and never opens a tunnel, even if it begins like a `101`
 
 #### Scenario: An oversized answer header block closes both connections
