@@ -3377,9 +3377,6 @@ html[data-ui-mode="touch"] #files-pane-filter button { min-height: 36px; }
 }
 
 .image-preview img {
-  /* The border counts toward the cap, so a wide image never overflows the
-     pane by its border, framed for inline zoom or not. */
-  box-sizing: border-box;
   max-width: 100%;
   max-height: var(--image-preview-max-height);
   object-fit: contain;
@@ -3395,13 +3392,32 @@ html[data-ui-mode="touch"] #files-pane-filter button { min-height: 36px; }
   border-radius: 0.375rem;
 }
 
+/* The caps bound the image's content, its border outside them, as without
+   inline zoom: an image as wide as the column runs past it by its border.
+   Its frame holds the whole image, content and border, borrowing the
+   border's width from either side (negative margins), so it can be the
+   column plus the border yet centre as the image alone did; the image's own
+   width cap inside it is the column's width again (the frame's less the
+   border). At fit and zoomed the frame is the image's box, and nothing
+   around it moves. */
+.image-preview .media-zoom-frame:not(.is-fluid) {
+  margin-inline: calc(-1 * var(--image-preview-border));
+  max-width: calc(100% + 2 * var(--image-preview-border));
+}
+
+.image-preview .media-zoom-frame .media-zoom-stage {
+  max-width: calc(100% - 2 * var(--image-preview-border));
+}
+
 /* A fluid image (see .media-zoom-frame.is-fluid) is narrowed below the column
    by its height cap, as it is unframed: the frame follows, through the aspect
-   ratio of the image's content box that the controller measured. */
+   ratio of the image's content box that the controller measured. The caps
+   bound the image's content, its border outside them, as without inline
+   zoom: the frame is the content the cap allows plus that border. */
 .image-preview .media-zoom-frame.is-fluid {
   width: min(
     100%,
-    calc((var(--image-preview-max-height) - 2 * var(--image-preview-border)) * var(--media-zoom-ratio, 1) + 2 * var(--image-preview-border))
+    calc(var(--image-preview-max-height) * var(--media-zoom-ratio, 1) + 2 * var(--image-preview-border))
   );
 }
 

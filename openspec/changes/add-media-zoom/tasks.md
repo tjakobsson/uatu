@@ -809,6 +809,20 @@ E2E fixtures go through `/__e2e/reset` extras, as in
 - [x] 41.5 One probe for clear and cover; one candidate builder in the
   preview; no `unwatchScroll` middle man.
 
+## 42. Thirty-fifth review fixes
+
+- [x] 42.1 The viewer's carry input comes from one measure, `ownBox()`
+  (margin-free, as laid out now, a rendered real source's only), for every
+  descriptor, as `carryBox`, apart from the display `fallbackSize`.
+- [x] 42.2 Every load of the media an open viewer shows decides the carry
+  again, whatever its kind.
+- [x] 42.3 A closed viewer lets go of what had focus when it opened.
+- [x] 42.4 Covers come from the page's sticky and fixed elements over a
+  place, not only from the sampled hits; one ranking in the spec.
+- [x] 42.5 The image file preview's caps bound its content again, as on
+  main; the fluid frame adds the border (e2e against main's numbers).
+- [x] 42.6 `scrollJustBelowHeader`, `ImageKind`, no `inView` wrapper.
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with

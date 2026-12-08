@@ -140,6 +140,15 @@ export type InlineZoom = {
   fit(): void;
   // The zoom to carry to a re-rendered copy of this media; null at fit.
   snapshot(): InlineZoomState | null;
+  // The media's own box, the one measure a surface gives the viewer to
+  // decide whether its zoom carries to a newer copy: margin-free (the
+  // media's own laid-out box, never the frame around margins), as laid out
+  // now at fit (zoomed, the box held since zooming began, which the media
+  // is laid out at), and only from a real source that has rendered (null
+  // while a stand-in shows, or before an image has loaded, whose box is no
+  // shape; or before the media has a box). A surface asks again once its
+  // media loads.
+  ownBox(): Size | null;
   // Whether the reader has set this media's zoom: zoomed, panned or pinched
   // it, or fitted it from a zoom, with a control, a key or a gesture, each
   // only where it changed the zoom. Not whether it is zoomed: a carried zoom,
@@ -628,6 +637,14 @@ class InlineController implements InlineZoom {
     return this.chosenByReader;
   }
 
+  ownBox(): Size | null {
+    if (!this.showsRealSource()) return null;
+    if (this.stage.tagName === "IMG" && !naturalSize(this.stage as HTMLImageElement)) return null;
+    if (this.zoomed && this.box) return { ...this.box };
+    const { width, height } = this.mediaBox();
+    return width > 0 && height > 0 ? { width, height } : null;
+  }
+
   snapshot(): InlineZoomState | null {
     if (!this.zoomed || !this.box) return this.pending && { ...this.pending };
     return {
@@ -755,7 +772,7 @@ class InlineController implements InlineZoom {
   // placeCompactToolbar); a toolbar that is not compact is cleared.
   private placeToolbar(): void {
     const compact = this.frame.classList.contains(COMPACT_CLASS);
-    placeCompactToolbar(this.frame, compact ? childWithClass(this.frame, TOOLBAR_CLASS) : null, () => this.mediaBox());
+    placeCompactToolbar(this.frame, compact ? childWithClass(this.frame, TOOLBAR_CLASS) : null, () => this.mediaBox(), `.${FRAME_CLASS}`);
   }
 
   // See InlineZoomOptions.showsRealSource.

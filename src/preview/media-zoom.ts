@@ -49,6 +49,7 @@ import {
   mermaidIndexOf,
   occurrenceIdentities,
 } from "../zoom/media";
+import type { Size } from "../zoom/transform";
 import { openMediaViewer, viewerLifecycleGeneration, type MediaViewerSession, type ViewerDescriptor } from "../zoom/viewer";
 import { onFrontSurfaceChange, previewIsFrontSurface } from "../shell/front-surface";
 import { srcsetCandidateUrls } from "./srcset";
@@ -648,10 +649,13 @@ function attachImage({ image, activator, verticalAlign, float }: ImageCandidate)
     // Fit) wins over the zoom carried to it, which is let go.
     if (!placeholder && zoom.readerChoseZoom()) carry.forget(identity());
     if (!placeholder && !carry.restore(identity(), zoom)) zoom.refit();
-    // A responsive image's source is known now (see syncPreviewViewer), also
-    // when it is a fallback still on its placeholder: the viewer loads the
-    // fallback's real source itself.
-    if (pictureOf(image) && viewer?.identity === identity()) syncPreviewViewer();
+    // The copy's real box is known now, or has changed (a file rewritten in
+    // place loads at its new size): an open viewer on it decides again
+    // whether its zoom carries (mediaOwnBox), whatever the media's kind. A
+    // responsive image's source is known now too (see syncPreviewViewer),
+    // also when it is a fallback still on its placeholder: the viewer loads
+    // the fallback's real source itself.
+    if (viewer?.identity === identity()) syncPreviewViewer();
   };
   image.addEventListener("load", loaded, { signal: listening.signal });
   // A responsive image's viewer waits for its copy's load (see
@@ -750,13 +754,15 @@ function cancelPendingOpen(frame?: HTMLElement): void {
   pendingOpen = null;
 }
 
-// A diagram for the viewer, with the box its frame lays it out at, which the
-// viewer compares a newer copy's with (a copy that became small is shown at
-// fit there too).
-// A frame not laid out (a hidden tab) has no box to say anything by.
+// The media's own box, for the viewer's carry decision (`carryBox`), the one
+// measure every descriptor takes it from: its controller's (InlineZoom.ownBox:
+// margin-free, a real source's only, as laid out now); null where unknown.
+function mediaOwnBox(frame: HTMLElement): Size | null {
+  return inlineZoomOf(frame)?.ownBox() ?? null;
+}
+
 function diagramDescriptor(svg: SVGElement, frame: HTMLElement): ViewerDescriptor {
-  const { width, height } = frame.getBoundingClientRect();
-  return width > 0 && height > 0 ? { kind: "mermaid", svg, fallbackSize: { width, height } } : { kind: "mermaid", svg };
+  return { kind: "mermaid", svg, carryBox: mediaOwnBox(frame) };
 }
 
 function imageDescriptor(image: HTMLImageElement, frame: HTMLElement): ViewerDescriptor {
@@ -767,6 +773,7 @@ function imageDescriptor(image: HTMLImageElement, frame: HTMLElement): ViewerDes
     src: media.source,
     alt: image.alt,
     fallbackSize: { width: rect.width, height: rect.height },
+    carryBox: mediaOwnBox(frame),
     link: media.link,
   };
 }

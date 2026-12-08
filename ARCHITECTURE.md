@@ -2177,9 +2177,12 @@ top of the part in view, wrapped to that side's room where it needs to be,
 or over that top as a last resort; each place is taken only if the
 toolbar's whole measured box fits the visible area, in that order, and
 where none does the one showing the most visible square pixels of it (the
-box within the visible area, less the union of the covers the hit tests
-meet, each by its own rect), a tie going to the larger share of it, then to
-the controls less squeezed (`betterPlacement`, `visiblePixels`). It
+box within the visible area, less the union of every piece of page chrome
+over it, each by its own rect: the page's sticky and fixed elements, kept
+per document and found again after the page changes, so one between the
+hit-test samples counts too; the samples still count a cover with no box),
+a tie going to the larger share of it, then to the controls less squeezed
+(`betterPlacement`, `visiblePixels`, `pageChrome`). It
 registers no `wheel` listener, so it never holds up a scroll. Touch gets a
 pinch through `touch-action: pan-x pan-y` at fit plus a non-passive listener
 that claims a second finger, and `touch-action: none` once zoomed; media a

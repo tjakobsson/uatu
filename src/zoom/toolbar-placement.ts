@@ -51,8 +51,37 @@ function probe(frame: HTMLElement, x: number, y: number): { clear: boolean; cove
   return { clear: !(scroller && scroller !== document.scrollingElement && !scroller.contains(hit)), cover: null };
 }
 
-function inView(frame: HTMLElement, x: number, y: number): boolean {
-  return probe(frame, x, y).clear;
+// The page's chrome: its sticky and fixed elements, wherever they are, so a
+// cover between hit-test samples is not missed. Kept per document and
+// found again after the page changes (an element added or removed, a class
+// or style changed), which a MutationObserver notes; without one, found
+// each time. Changes inside the media's own frames (`ownSelector`: the
+// placement's own classes and styles, as it places a toolbar) are not the
+// page's, or every placement would find it all again.
+const chromeOf = new WeakMap<Document, { elements: Element[] | null; watched: boolean }>();
+function pageChrome(document: Document, ownSelector: string): Element[] {
+  let entry = chromeOf.get(document);
+  if (!entry) {
+    entry = { elements: null, watched: false };
+    chromeOf.set(document, entry);
+    const Observer = document.defaultView?.MutationObserver;
+    if (Observer) {
+      const stale = entry;
+      const pageChanged = (records: MutationRecord[]) => records.some(record => !(record.target as Element).closest?.(ownSelector));
+      new Observer(records => { if (pageChanged(records)) stale.elements = null; })
+        .observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ["class", "style", "hidden"] });
+      entry.watched = true;
+    }
+  }
+  if (entry.elements && entry.watched) return entry.elements;
+  const view = document.defaultView;
+  entry.elements = view
+    ? Array.from(document.body?.querySelectorAll("*") ?? []).filter(element => {
+      const position = view.getComputedStyle?.(element)?.position;
+      return position === "sticky" || position === "fixed";
+    })
+    : [];
+  return entry.elements;
 }
 
 // The page chrome (a sticky or fixed element) covering the point near
@@ -80,13 +109,13 @@ function visibleTop(frame: HTMLElement, rect: DOMRect, visible: Box): number {
   const start = Math.max(rect.top, visible.top);
   const end = Math.min(rect.top + rect.height, visible.bottom);
   const x = rect.left + rect.width / 2;
-  const clear = (y: number) => inView(frame, x, y + EDGE_PROBE);
+  const clear = (y: number) => probe(frame, x, y + EDGE_PROBE).clear;
   if (end - start <= 2 * EDGE_PROBE || clear(start)) return start;
   const edge = chromeAt(frame, x, start + EDGE_PROBE)?.getBoundingClientRect().bottom;
   if (edge !== undefined && edge > start && edge < end && clear(edge)) return edge;
   // Bisected on the points themselves, so the row returned starts at or
   // below the cover's edge: `covered` is a covered point, `uncovered` a clear one.
-  const clearAt = (y: number) => inView(frame, x, y);
+  const clearAt = (y: number) => probe(frame, x, y).clear;
   let covered = start + EDGE_PROBE;
   let uncovered = end - EDGE_PROBE;
   if (!clearAt(uncovered)) return start;
@@ -161,7 +190,8 @@ type ToolbarCandidate = { place: "above" | "below" | "beside" | "overlay"; layou
 // as far as it would otherwise run past the right of the visible area (a
 // right-aligned image), but never past its left; the whole toolbar, not one
 // point of it, has to be in view where it goes.
-export function placeCompactToolbar(host: HTMLElement, toolbar: HTMLElement | null, mediaBox: () => ClientBox): void {
+// `ownSelector` matches the media's frames (see pageChrome).
+export function placeCompactToolbar(host: HTMLElement, toolbar: HTMLElement | null, mediaBox: () => ClientBox, ownSelector: string): void {
   for (const property of [TOOLBAR_SHIFT, TOOLBAR_LEFT, TOOLBAR_TOP, TOOLBAR_WIDTH]) host.style.removeProperty(property);
   host.classList.remove(TOOLBAR_BESIDE_CLASS, TOOLBAR_WRAPPED_CLASS, TOOLBAR_BELOW_CLASS);
   if (!toolbar) return;
@@ -208,10 +238,13 @@ export function placeCompactToolbar(host: HTMLElement, toolbar: HTMLElement | nu
   // inside the visible area and hit-test as the page's own. The outer
   // points lie on the box's own edges (half a pixel in, inside its pixels),
   // so a header over even its edge row keeps the box from being clear.
+  // The page's chrome that could cover a place: its sticky and fixed
+  // elements, other than those around or inside the media.
+  const chrome = pageChrome(host.ownerDocument, ownSelector).filter(element => !element.contains(host) && !host.contains(element));
   // How much of the toolbar shows at a place (see PlacementScore): its
-  // visible square pixels from the covers the samples meet (each by its own
-  // rect, as for the first uncovered row; a cover with no box of its own is
-  // counted by the samples alone).
+  // visible square pixels, less every piece of the page's chrome over the
+  // box (by its own rect, as for the first uncovered row), wherever it lies,
+  // samples or not; the samples also count a cover with no box of its own.
   const shown = (candidate: ToolbarCandidate): PlacementScore => {
     const { x, y, layout } = candidate;
     const box = { left: x, top: y, right: x + layout.width, bottom: y + layout.height };
@@ -219,6 +252,10 @@ export function placeCompactToolbar(host: HTMLElement, toolbar: HTMLElement | nu
     const rows = Math.max(2, Math.ceil(layout.height / 44) + 1);
     let showing = 0;
     const covers = new Map<Element, Box>();
+    for (const element of chrome) {
+      const rect = element.getBoundingClientRect();
+      if (intersection(box, rect)) covers.set(element, rect);
+    }
     let unboxedCover = false;
     for (let column = 0; column < columns; column += 1) {
       for (let row = 0; row < rows; row += 1) {

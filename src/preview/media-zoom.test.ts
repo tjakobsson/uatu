@@ -1014,6 +1014,102 @@ describe("an open viewer across a re-render", () => {
     });
   });
 
+  // The viewer's carry decision reads the media's own box: margin-free, a
+  // real source's only, as laid out now, the same way in every state.
+  function withLayout(rect: (element: Element) => [number, number], run: () => void): void {
+    const own = Object.getOwnPropertyDescriptor(elementProto, "getBoundingClientRect")!;
+    Object.defineProperty(elementProto, "getBoundingClientRect", {
+      configurable: true,
+      value(this: Element) {
+        const [width, height] = rect(this);
+        return { left: 0, top: 0, x: 0, y: 0, right: width, bottom: height, width, height };
+      },
+    });
+    try { run(); } finally { Object.defineProperty(elementProto, "getBoundingClientRect", own); }
+  }
+
+  // Open the viewer on `alt`, already loaded, let its own copy load, and zoom
+  // it; returns its zoomed state.
+  function zoomInViewer(alt: string): string | null {
+    pressEnter(alt);
+    const shown = document.querySelector<HTMLImageElement>(".media-viewer-stage img")!;
+    for (const [field, value] of Object.entries({ naturalWidth: 800, naturalHeight: 600 })) Object.defineProperty(shown, field, { configurable: true, value });
+    shown.dispatchEvent(new window.Event("load"));
+    nextFrame();
+    document.querySelector<HTMLButtonElement>('.media-viewer-toolbar [aria-label="Zoom in"]')!.click();
+    return document.querySelector(".media-viewer-stage")!.getAttribute("data-zoom-state");
+  }
+  const viewerState = () => document.querySelector(".media-viewer-stage")!.getAttribute("data-zoom-state");
+
+  test("an image with side margins, opened zoomed inline, keeps its viewer zoom through an unrelated edit", () => {
+    // `hspace`: at fit the frame holds the 20px margins around the 400×300
+    // image; zoomed inline, the frame is the image's own box.
+    withLayout(element => {
+      if (element.classList.contains("media-zoom-stage")) return [400, 300];
+      if (element.classList.contains("media-zoom-frame")) return element.classList.contains("is-zoomed") ? [400, 300] : [440, 300];
+      return [0, 0];
+    }, () => {
+      const key = newSession();
+      const body = '<p><img src="./a.png" alt="spaced" width="400" height="300" hspace="20"></p>';
+      mount(key, body);
+      load("spaced");
+      zoomIn("spaced");
+      const zoomed = zoomInViewer("spaced");
+      mount(key, `<p>Edited.</p>${body}`);
+      expect(viewerOpen()).toBe(true);
+      expect(viewerState()).toBe(zoomed);
+    });
+  });
+
+  test("a box laid out around the off-screen placeholder is no shape: the viewer keeps its zoom", () => {
+    (globalThis as any).IntersectionObserver = InertObserver;
+    let placeholderShows = false;
+    withLayout(element => {
+      if (!element.classList.contains("media-zoom-stage") && !element.classList.contains("media-zoom-frame")) return [0, 0];
+      // Width-only SVG: around the 2:1 placeholder it is 400×200.
+      return placeholderShows ? [400, 200] : [400, 400];
+    }, () => {
+      const key = newSession();
+      const body = '<p><img src="./square.svg?revision=1" alt="square" width="400"></p>';
+      mount(key, body);
+      const image = frameOf("square").querySelector("img")!;
+      image.setAttribute("src", previewImageSource(image));
+      load("square", undefined, [400, 400]);
+      const zoomed = zoomInViewer("square");
+      // An unrelated edit; the new copy shows the placeholder (off-screen).
+      placeholderShows = true;
+      mount(key, `<p>Edited.</p>${body}`);
+      const copy = frameOf("square").querySelector("img")!;
+      Object.defineProperty(copy, "currentSrc", { configurable: true, value: copy.getAttribute("src") });
+      copy.dispatchEvent(new window.Event("load"));
+      expect(viewerState()).toBe(zoomed);
+    });
+  });
+
+  test("a standalone image rewritten smaller, now small, puts an open viewer at fit once the new copy shows its box", () => {
+    recordingImages(created => {
+      let size: [number, number] = [400, 400];
+      withLayout(element => (element.classList.contains("media-zoom-stage") || element.classList.contains("media-zoom-frame") ? size : [0, 0]), () => {
+        const key = newSession();
+        mount(key, '<p><img src="./a.png?revision=1" alt="photo"></p>');
+        load("photo");
+        const zoomed = zoomInViewer("photo");
+        // The file is rewritten 64×64: the image element swaps its source in
+        // place, and once the new revision loads its box is 64×64.
+        const image = frameOf("photo").querySelector("img")!;
+        image.setAttribute("src", `${BASE}a.png?revision=2`);
+        size = [64, 64];
+        load("photo", undefined, [64, 64]);
+        // The viewer's own copy of the new revision loads.
+        const replacement = created.find(element => !preview.contains(element) && element.getAttribute("src") === `${BASE}a.png?revision=2`)!;
+        for (const [field, value] of Object.entries({ naturalWidth: 64, naturalHeight: 64 })) Object.defineProperty(replacement, field, { configurable: true, value });
+        replacement.dispatchEvent(new window.Event("load"));
+        expect(viewerOpen()).toBe(true);
+        expect(viewerState()).not.toBe(zoomed);
+      });
+    });
+  });
+
   test("a responsive image whose new copy fails to load leaves an open viewer on what it showed, at fit", () => {
     const key = newSession();
     const body = '<p><picture><source srcset="./wide.png" media="(min-width: 1px)"><img src="./a.png" alt="responsive"></picture></p>';

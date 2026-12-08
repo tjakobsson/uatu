@@ -1220,6 +1220,30 @@ describe("inline controls for narrow media", () => {
     expect(frame.style.getPropertyValue("--media-zoom-toolbar-top")).toBe("600px");
   });
 
+  test("page chrome between the hit-test samples still rules a place out: covers come from the page, not only from the samples", () => {
+    // A fixed 10×10 button at 170–180 × 120–130, inside the place above the
+    // media (150–340 × 102–150) yet between every sample point there.
+    const { window, document } = dom('<button id="fab"></button><p><img id="i" alt="Narrow" src="a.png"></p>');
+    window.innerWidth = 400;
+    window.innerHeight = 600;
+    const fab = document.getElementById("fab")!;
+    placeAt(fab, 170, 120, 10, 10);
+    (document as any).elementFromPoint = (x: number, y: number) =>
+      x < 0 || y < 0 || x > 400 || y > 600 ? null : x >= 170 && x <= 180 && y >= 120 && y <= 130 ? fab : document.body;
+    window.getComputedStyle = (element: Element) => ({
+      position: element === fab ? "fixed" : "static",
+      getPropertyValue: (name: string) => (name === "position" && element === fab ? "fixed" : ""),
+    });
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    placeAt(frame, 150, 150, 100, 100);
+    placeAt(image, 150, 150, 100, 100);
+    wrappingToolbar(frame, 150, 102);
+    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    frame.dispatchEvent(event(window, "focusin"));
+    expect(frame.classList.contains("has-toolbar-below")).toBe(true);
+  });
+
   test("a sticky header over a single pixel of the place above is enough to send the toolbar below", () => {
     const { window, document } = dom('<header id="bar"></header><p><img id="i" alt="Narrow" src="a.png"></p>');
     window.innerWidth = 400;

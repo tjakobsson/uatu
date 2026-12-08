@@ -11,11 +11,13 @@
 
 import type { Size } from "./transform";
 
-export type MediaKind = "raster" | "svg-image" | "mermaid";
+// An image's kind: a bitmap, or an SVG shown as an image.
+export type ImageKind = "raster" | "svg-image";
+export type MediaKind = ImageKind | "mermaid";
 
 // What the viewer needs to know about an image beyond what the surface holds.
 export type ImageDescriptor = {
-  kind: "raster" | "svg-image";
+  kind: ImageKind;
   // The resolved real source.
   source: string;
   link: HTMLAnchorElement | null;
@@ -89,7 +91,7 @@ function dataMimeType(source: string): string | null {
 // offered for what may be an SVG: an extensionless URL (a shields.io badge, a
 // GitHub attachment, a same-origin route), whose type is not readable before
 // it is shown.
-export function imageKind(source: string, base: string): "raster" | "svg-image" {
+export function imageKind(source: string, base: string): ImageKind {
   if (isRasterMimeType(dataMimeType(source))) return "raster";
   try {
     const url = new URL(source, base);

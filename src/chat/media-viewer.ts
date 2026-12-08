@@ -8,7 +8,7 @@
 
 import { viewerFocusReturn } from "../zoom/inline";
 import type { Size } from "../zoom/transform";
-import { isRasterMimeType } from "../zoom/media";
+import { isRasterMimeType, type ImageKind } from "../zoom/media";
 import { openMediaViewer } from "../zoom/viewer";
 
 export function chatMediaSource(source: string, pageUrl: string): string | null {
@@ -26,7 +26,7 @@ export function chatMediaSource(source: string, pageUrl: string): string | null 
 // extensionless serving route) name no format, so the zoom rule that reads
 // it from the URL cannot apply; the MIME type chat recorded is trusted
 // instead. Only a raster type is raster; SVG and anything unknown are vector.
-export function chatMediaKind(mimeType: string | null | undefined): "raster" | "svg-image" {
+export function chatMediaKind(mimeType: string | null | undefined): ImageKind {
   return isRasterMimeType(mimeType) ? "raster" : "svg-image";
 }
 
@@ -35,7 +35,7 @@ export type ChatMedia = {
   // The attachment's file name or the visual's alt text: the image's text
   // alternative, and the viewer's visible caption, as chat has always shown.
   name: string;
-  kind: "raster" | "svg-image";
+  kind: ImageKind;
   // The control that opened the viewer: focus returns to it, or for a visual
   // to its media and then its expand control (`viewerFocusReturn`).
   opener: HTMLElement;

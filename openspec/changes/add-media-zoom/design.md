@@ -843,9 +843,21 @@ box and intrinsic size keep their shape where both sides are known; a copy
 unchanged in all of that always carries, so a small badge zoomed in the
 viewer keeps its zoom through an unrelated edit, while inline zoom never
 zooms small media at all, a rule of its own). The viewer compares the
-copies' laid-out boxes it is told (`fallbackSize`, a diagram's included, the
-newest copy's at a confirmed replacement's load), so a copy that became
-small or reshaped is shown at fit. A picture whose pick has already failed has
+copies' boxes it is told, and every descriptor (open, replace, a diagram's)
+takes that box from one measure, the controller's `ownBox()` through the
+preview's `mediaOwnBox`: the media's own box, margin-free, as laid out now
+(zoomed, the box held since zooming began), and only from a real source
+that has rendered (null while a placeholder shows or before an image
+loads). It travels as `carryBox`, apart from `fallbackSize`, which only
+sizes an SVG with no intrinsic size; a confirmed replacement settles with
+the newest copy's. Every load of the media an open viewer shows decides
+again, whatever its kind, so a file rewritten at a small size in place puts
+the viewer at fit. The image file preview keeps its caps on the image's
+content, as without inline zoom (its 1px border outside them, so an image as
+wide as the column runs past it by its border); its frame holds the whole
+bordered image by borrowing the border's width with negative inline
+margins, centring where the image alone did, and the fluid frame adds the
+border to the capped width. At fit and zoomed the frame is the image's box. A picture whose pick has already failed has
 nothing to wait for: `awaitPick` ends at once on a complete image. A place
 for the compact toolbar that shows only part of it is ranked by its visible
 square pixels (the box within the visible area, less the union of the

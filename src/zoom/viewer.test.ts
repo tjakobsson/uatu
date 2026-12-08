@@ -195,6 +195,28 @@ describe("Open link and focus", () => {
   });
 });
 
+describe("a closed viewer holds nothing of the page", () => {
+  test("what had focus when it opened is let go once it closes, so a pane that leaves can be collected", async () => {
+    let pane: HTMLElement | null = h.document.createElement("button") as unknown as HTMLElement;
+    h.document.body.append(pane);
+    // The pane has focus as the viewer opens.
+    let focused: Element | null = pane;
+    Object.defineProperty(h.document, "activeElement", { configurable: true, get: () => focused });
+    const gone = new WeakRef(pane);
+    const session = h.viewer.openMediaViewer({ kind: "raster", src: "http://localhost/shot.png" }, {});
+    session.close();
+    // The pane leaves the page; nothing of the test holds it.
+    focused = null;
+    pane.remove();
+    pane = null;
+    for (let attempt = 0; attempt < 5 && gone.deref(); attempt += 1) {
+      Bun.gc(true);
+      await new Promise(resolve => setTimeout(resolve, 0));
+    }
+    expect(gone.deref()).toBeUndefined();
+  });
+});
+
 describe("Open link and the browser's own focus return", () => {
   test("focus leaves the dialog before it closes, so the browser returns none to the media the link leaves", () => {
     // Focus as the browser moves it: showModal() takes it into the dialog,
@@ -654,13 +676,13 @@ describe("a viewer session across re-renders", () => {
     test(`a same-source copy laid out as ${name} ${keeps ? "keeps" : "resets"} the viewer's zoom, the viewer staying open`, () => {
       runFrames();
       const images = recordImages();
-      const session = h.viewer.openMediaViewer({ kind: "raster", src: "http://localhost/shot.png", fallbackSize: { width: 200, height: 150 } }, {});
+      const session = h.viewer.openMediaViewer({ kind: "raster", src: "http://localhost/shot.png", carryBox: { width: 200, height: 150 } }, {});
       sizeViewport();
       finishLoading(images[0]!, 640, 480);
       const fitted = state();
       press("Zoom in");
       const zoomed = state();
-      session.replace({ kind: "raster", src: "http://localhost/shot.png", fallbackSize: copy });
+      session.replace({ kind: "raster", src: "http://localhost/shot.png", carryBox: copy });
       expect(h.document.querySelector("dialog.media-viewer")!.hasAttribute("open")).toBe(true);
       expect(state()).toEqual(keeps ? zoomed : fitted);
     });
@@ -668,13 +690,13 @@ describe("a viewer session across re-renders", () => {
 
   test("a diagram whose re-rendered copy became small is shown at fit, the viewer staying open; one laid out as before keeps its zoom", () => {
     for (const [copy, keeps] of [[{ width: 400, height: 200 }, true], [{ width: 80, height: 40 }, false]] as const) {
-      const session = h.viewer.openMediaViewer({ kind: "mermaid", svg: diagram("0 0 400 200", "One"), fallbackSize: { width: 400, height: 200 } }, {});
+      const session = h.viewer.openMediaViewer({ kind: "mermaid", svg: diagram("0 0 400 200", "One"), carryBox: { width: 400, height: 200 } }, {});
       sizeViewport();
       press("Fit to screen");
       const fitted = state();
       press("Zoom in");
       const zoomed = state();
-      session.replace({ kind: "mermaid", svg: diagram("0 0 400 200", "Two"), fallbackSize: copy });
+      session.replace({ kind: "mermaid", svg: diagram("0 0 400 200", "Two"), carryBox: copy });
       expect(h.document.querySelector("dialog.media-viewer")!.hasAttribute("open")).toBe(true);
       expect(state()).toEqual(keeps ? zoomed : fitted);
       session.close();
@@ -709,14 +731,14 @@ describe("a viewer session across re-renders", () => {
     // zooms. An unrelated edit syncs the viewer with the very same copy.
     runFrames();
     const images = recordImages();
-    const session = h.viewer.openMediaViewer({ kind: "raster", src: "http://localhost/badge.png", fallbackSize: { width: 60, height: 60 } }, {});
+    const session = h.viewer.openMediaViewer({ kind: "raster", src: "http://localhost/badge.png", carryBox: { width: 60, height: 60 } }, {});
     sizeViewport();
     finishLoading(images[0]!, 300, 300);
     const fitted = state();
     press("Zoom in");
     const zoomed = state();
     expect(zoomed).not.toEqual(fitted);
-    session.replace({ kind: "raster", src: "http://localhost/badge.png", fallbackSize: { width: 60, height: 60 } });
+    session.replace({ kind: "raster", src: "http://localhost/badge.png", carryBox: { width: 60, height: 60 } });
     expect(state()).toEqual(zoomed);
   });
 

@@ -21,7 +21,7 @@ import { whileInert } from "../shared/while-inert";
 import { viewerActionLabel, type ZoomAction } from "./actions";
 import { announceLevelChange, createZoomStatus, zoomLevelLabel } from "./announce";
 import { capturePointer, classifyPress, DOUBLE_TAP_MAX_GAP_MS, GestureTracker, pointerPoint, PressTravel } from "./gestures";
-import { devicePixelScale, naturalSize, rasterEnlarged, sameAspectRatio, zoomCarriesTo, type MediaKind } from "./media";
+import { devicePixelScale, naturalSize, rasterEnlarged, sameAspectRatio, zoomCarriesTo, type ImageKind, type MediaKind } from "./media";
 import { type CommitMode, gestureZoom, keyPan, markZoomLimits, panBy, RestCommit } from "./motion";
 import {
   actualPixelsScale,
@@ -44,23 +44,22 @@ import {
 export type { MediaKind } from "./media";
 
 export type ViewerMedia =
+  | { kind: "mermaid"; svg: SVGElement; carryBox?: Size | null }
   | {
-      kind: "mermaid";
-      svg: SVGElement;
-      // The box the surface laid the diagram out at: a newer copy's is
-      // compared with it (zoomCarriesTo), so one that became small is shown
-      // at fit.
-      fallbackSize?: Size;
-    }
-  | {
-      kind: "raster" | "svg-image";
+      kind: ImageKind;
       // The real source to load — never a deferred-loading placeholder.
       src: string;
       alt?: string;
       // Used when the loaded image reports no intrinsic size (an SVG with
-      // only a viewBox): the size the surface laid the media out at.
+      // only a viewBox): the size the surface laid the media out at. Display
+      // sizing only, never a carry decision (see carryBox).
       fallbackSize?: Size;
+      carryBox?: Size | null;
     };
+// `carryBox`, on either: the media's own box on the page, as the surface
+// measures it (margin-free, a real source's only, as laid out now): a newer
+// copy's is compared with it (zoomCarriesTo), so one that became small or
+// reshaped is shown at fit. Absent or null: unknown, nothing compared.
 
 export type ViewerDescriptor = ViewerMedia & {
   // The link enclosing the media, if any. "Open link" closes the viewer and
@@ -135,9 +134,9 @@ type PendingImage = { src: string; image: HTMLImageElement; confirmed: boolean; 
 // What the stage shows: its kind, its unscaled size (null until known: an
 // image still loading), a raster's intrinsic pixel size, and an image's
 // source (null for a diagram).
-// `copyBox` is the box the surface laid the media's copy out at (the
-// descriptor's `fallbackSize`), when it says: the zoom shown was taken
-// against it, and a newer copy's is compared with it (zoomCarriesTo).
+// `copyBox` is the media's own box on the page (the descriptor's `carryBox`),
+// when the surface knows it: the zoom shown was taken against it, and a
+// newer copy's is compared with it (zoomCarriesTo).
 type ShownContent = { kind: MediaKind | null; base: Size | null; natural: Size | null; src: string | null; copyBox?: Size | null };
 
 type ViewerInternals = {
@@ -735,12 +734,12 @@ function openViewer(internals: ViewerInternals, descriptor: ViewerDescriptor, op
   stage.style.visibility = "hidden";
 
   if (descriptor.kind === "mermaid") {
-    const diagram = stageDiagram(descriptor.svg, descriptor.fallbackSize);
+    const diagram = stageDiagram(descriptor.svg, descriptor.carryBox);
     stage.replaceChildren(diagram.element);
     internals.content = diagram.content;
   } else {
     internals.content.src = descriptor.src;
-    internals.content.copyBox = descriptor.fallbackSize ?? null;
+    internals.content.copyBox = descriptor.carryBox ?? null;
     const image = stageImage(descriptor.alt);
     const settle = () => {
       if (generation !== internals.contentGeneration) return;
@@ -836,6 +835,8 @@ function finishClose(internals: ViewerInternals): void {
   internals.returnFocusTo = null;
   internals.afterClose = null;
   internals.link = null;
+  // What had focus at showModal() matters only while open (see Open link).
+  internals.openedFrom = null;
   const returned = target !== null && document.body.contains(target);
   if (returned) target.focus();
   afterClose?.(returned);
@@ -955,7 +956,7 @@ function replaceContent(
   // still loading no longer is the media's current copy.
   if (descriptor.kind === "mermaid") {
     internals.pending = null;
-    swapContent(internals, stageDiagram(descriptor.svg, descriptor.fallbackSize));
+    swapContent(internals, stageDiagram(descriptor.svg, descriptor.carryBox));
     return;
   }
   // The image's source and its name are updated independently: a source
@@ -966,7 +967,7 @@ function replaceContent(
   if (descriptor.src === internals.content.src) {
     internals.pending = null;
     renameImages(internals, descriptor.alt ?? "");
-    const copyBox = descriptor.fallbackSize ?? null;
+    const copyBox = descriptor.carryBox ?? null;
     const carries = zoomCarriesTo({ box: internals.content.copyBox ?? null, intrinsic: null }, { box: copyBox, intrinsic: null });
     if (copyBox) internals.content.copyBox = copyBox;
     if (!internals.fitted && !carries) fitToViewport(internals);
@@ -997,7 +998,7 @@ function replaceContent(
     const natural = naturalSize(image);
     const { copy } = pending;
     internals.pending = null;
-    swapContent(internals, { element: image, content: { kind: copy.kind, base: imageBase(natural, copy), natural, src: copy.src, copyBox: copy.fallbackSize ?? null } });
+    swapContent(internals, { element: image, content: { kind: copy.kind, base: imageBase(natural, copy), natural, src: copy.src, copyBox: copy.carryBox ?? null } });
   }), { once: true });
   // A source that fails to load leaves the content shown, at fit.
   image.addEventListener("error", () => whenConfirmed(() => abandonReplacement(internals)), { once: true });
@@ -1064,7 +1065,7 @@ function swapContent(internals: ViewerInternals, { element, content }: StageCont
 // A diagram's stage content, for an open and a replacement alike: its clone,
 // at the size its viewBox gives it.
 // `copyBox` is the box the surface laid this copy out at, when it says.
-function stageDiagram(svg: SVGElement, copyBox?: Size): StageContent {
+function stageDiagram(svg: SVGElement, copyBox?: Size | null): StageContent {
   const { clone, size } = cloneDiagram(svg);
   return { element: clone, content: { kind: "mermaid", base: size, natural: null, src: null, copyBox: copyBox ?? null } };
 }

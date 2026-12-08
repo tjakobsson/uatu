@@ -62,6 +62,10 @@ Inline zoom SHALL scale and pan the media inside the box it occupies at fit, cli
 - **AND** the text above and below the image does not move
 - **AND** the zoomed image is clipped to its box
 
+#### Scenario: A capped image file preview draws as large as without inline zoom
+- **WHEN** an image file preview capped by the view's height or the column's width, with its 1px border, is shown at fit
+- **THEN** its content is as large as before inline zoom existed: the caps bound its content, its border outside them
+
 #### Scenario: Inline zoom cannot shrink below fit
 - **WHEN** inline media is at fit and the user activates zoom out
 - **THEN** the media stays at fit
@@ -162,7 +166,7 @@ Zoomable media narrower than 200 CSS pixels SHALL show its inline toolbar outsid
 - **THEN** its toolbar is shown beside the media at the top of the visible area, inside it
 - **AND** no control covers the media
 - **AND** under a sticky header that top is the header's own edge, found exactly, so a stretch only just tall enough for the toolbar is found; where no stretch is tall enough, the toolbar starts there and shows what it can, never under the header
-- **AND** where no place shows the whole toolbar, the place showing the most of it in square pixels wins (its box within the visible area, less the union of what covers it), a tie going to the larger share of it seen, then to the place whose rows squeeze its controls less
+- **AND** where no place shows the whole toolbar, it goes where most of it shows, ranked as in "Where no place fits the toolbar whole, it goes where most of it shows"
 
 #### Scenario: In a short pane, the toolbar goes where it fits whole
 - **WHEN** narrow media runs past both edges of a short visible area, and one side has room for its toolbar's rows in width but not in height while the other fits them in both
@@ -171,7 +175,8 @@ Zoomable media narrower than 200 CSS pixels SHALL show its inline toolbar outsid
 
 #### Scenario: Where no place fits the toolbar whole, it goes where most of it shows
 - **WHEN** narrow media's toolbar fits whole in none of its places (above, below, beside on either side, over the top of the part in view), such as under a sticky header in a view shorter than the toolbar
-- **THEN** it goes to the place where the largest share of it is actually visible
+- **THEN** it goes to the place showing the most of it in square pixels: its box within the visible area, less the union of all page chrome over it (a sticky or fixed element, wherever it lies, even between the points the page is sampled at)
+- **AND** a tie goes to the place showing the larger share of the toolbar, then to the one whose rows squeeze its controls less
 
 #### Scenario: Beside tall media, a toolbar wraps to fit one side
 - **WHEN** narrow media runs past both edges of the visible area and neither side has room for its toolbar in one row, but one side has room for it in rows
@@ -769,6 +774,11 @@ When the shown file changes on disk and the preview re-renders, inline zoom and 
 - **THEN** that copy is shown at fit without inline zoom controls
 - **AND** an open viewer zoomed on it, the source unchanged, a diagram or an image, is shown at fit too and stays open; one rule decides for both, also for a copy laid out in another shape
 - **AND** media that was small all along, zoomed in the viewer (which zooms small media too), keeps its zoom when an unrelated edit brings the same copy unchanged
+
+#### Scenario: The viewer judges a copy by the media's own box
+- **WHEN** the viewer is zoomed on media and an edit brings a new copy of it, or the shown file is rewritten in place
+- **THEN** whether its zoom carries is decided from the media's own box on the page, measured one way in every state: without the margins around it (an image's `hspace`), as laid out now, whether the inline copy is zoomed or at fit, and only once its real source has rendered (a box laid out around the off-screen placeholder, or before an image has loaded, is no shape)
+- **AND** it is decided again whenever the copy's real box becomes known or changes, whatever the media's kind, so a standalone image rewritten at a small size puts the viewer at fit
 
 #### Scenario: Removing one copy of an image keeps the other's zoom
 - **WHEN** a document shows an image unlinked and then linked, the linked copy is zoomed inline and open in the viewer, and an edit removes the unlinked copy

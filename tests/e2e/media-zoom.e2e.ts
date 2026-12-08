@@ -322,6 +322,16 @@ function expectSameLayout(actual: { media: Rect; next: Rect | null }, expected: 
   }
 }
 
+// Scroll the preview until `frame` sits just below its sticky header (4px
+// under it), where the space above the frame is under the header.
+async function scrollJustBelowHeader(frame: Locator): Promise<void> {
+  await frame.evaluate(element => {
+    const shell = document.querySelector(".preview-shell")!;
+    const header = document.querySelector(".preview-header")!.getBoundingClientRect();
+    shell.scrollTop += element.getBoundingClientRect().top - header.bottom - 4;
+  });
+}
+
 // Narrow media's inline controls lie beside its box, never over it, and
 // inside the visible window, so they hide none of the media and stay in reach.
 async function expectControlsBeside(frame: Locator, names: string[]): Promise<void> {
@@ -896,6 +906,32 @@ test.describe("the media viewer on a narrow touch screen", () => {
     const stage = (await page.locator(".media-viewer-stage").boundingBox())!;
     const toolbar = (await page.locator(".media-viewer-toolbar").boundingBox())!;
     expect(stage.y + stage.height).toBeLessThanOrEqual(toolbar.y + 0.5);
+  });
+});
+
+test.describe("the standalone image preview at fit", () => {
+  test.use({ viewport: { width: 1280, height: 900 } });
+
+  // What the image file preview draws before any zoom is what it drew
+  // without inline zoom: its caps (the column's width, 75vh) bound the
+  // image's content, its 1px border outside them. Measured on main at
+  // 1280×900: a 400×1600 PNG draws 168.75×675.
+  test("a bordered image capped by the view's height draws as large as it did without inline zoom", async ({ page, request }) => {
+    await seed(page, request, { ...MEDIA_PNGS, "very-tall.png": [400, 1600] });
+    await openTreeFile(page, "very-tall.png");
+    const frame = page.locator("#preview .image-preview .media-zoom-frame");
+    await expectLaidOut(frame);
+    const content = await frame.locator("img").evaluate(image => {
+      const rect = image.getBoundingClientRect();
+      const style = getComputedStyle(image);
+      const edge = (...names: string[]) => names.reduce((sum, name) => sum + Number.parseFloat(style.getPropertyValue(name)), 0);
+      return {
+        width: rect.width - edge("border-left-width", "border-right-width", "padding-left", "padding-right"),
+        height: rect.height - edge("border-top-width", "border-bottom-width", "padding-top", "padding-bottom"),
+      };
+    });
+    expect(content.width).toBeCloseTo(168.75, 1);
+    expect(content.height).toBeCloseTo(675, 1);
   });
 });
 
@@ -1497,12 +1533,7 @@ test.describe("inline zoom on desktop", () => {
     await openTreeFile(page, "long-square.md");
     const frame = page.locator('#preview .media-zoom-frame:has(> .media-zoom-clip > img[alt="square"])');
     await expectLaidOut(frame);
-    // Scroll the image up to just below the preview's sticky header.
-    await frame.evaluate(element => {
-      const shell = document.querySelector(".preview-shell")!;
-      const header = document.querySelector(".preview-header")!.getBoundingClientRect();
-      shell.scrollTop += element.getBoundingClientRect().top - header.bottom - 4;
-    });
+    await scrollJustBelowHeader(frame);
     const centre = await centreOf(frame);
     await page.mouse.move(centre.x, centre.y);
     const toolbar = frame.locator(".media-zoom-toolbar");
@@ -1525,11 +1556,7 @@ test.describe("inline zoom on desktop", () => {
     await expect(toolbar).toBeVisible();
     expect((await toolbar.boundingBox())!.y).toBeLessThan((await frame.boundingBox())!.y);
     // The page scrolls the image up to just below the sticky header.
-    await frame.evaluate(element => {
-      const shell = document.querySelector(".preview-shell")!;
-      const header = document.querySelector(".preview-header")!.getBoundingClientRect();
-      shell.scrollTop += element.getBoundingClientRect().top - header.bottom - 4;
-    });
+    await scrollJustBelowHeader(frame);
     await expect.poll(async () => (await toolbar.boundingBox())!.y >= (await frame.boundingBox())!.y + (await frame.boundingBox())!.height - 0.5).toBe(true);
     await expectControlsBeside(frame, ["Zoom in"]);
   });
