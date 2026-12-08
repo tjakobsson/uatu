@@ -1064,10 +1064,13 @@ html[data-ui-mode="touch"] .switcher-start {
   margin-top: 0.35rem;
 }
 
+/* The name truncates; a path tail that tells two same-named repositories
+   apart keeps its own space and is cut only when it alone is too wide. */
 .switcher-repo-heading {
   position: sticky;
   top: 0;
   z-index: 1;
+  display: flex;
   padding: 0.3rem 0.15rem 0.25rem;
   background: var(--surface-raised);
   color: var(--text-subtle);
@@ -1075,12 +1078,21 @@ html[data-ui-mode="touch"] .switcher-start {
   font-weight: 600;
   line-height: 1.3;
   overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.switcher-repo-heading > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .switcher-repo-detail {
+  flex: 0 0 auto;
+  max-width: 100%;
   font-weight: 400;
+  /* Keeps the space before the separator. */
+  white-space: pre;
 }
 
 .switcher-repo-rows {

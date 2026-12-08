@@ -489,6 +489,38 @@ test.describe("touch", () => {
     }
   });
 
+  test("repositories sharing a long name keep their path tails whole on a phone; the name is cut instead", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    const long = "the-documentation-workspace-with-a-long-shared-name";
+    const rename = (id: string, name: string) => page.evaluate(async ({ id, name }) => (await fetch(`/api/hub/workspaces/${id}/display-name`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ displayName: name }),
+    })).ok, { id, name });
+    expect(await rename("atlas", long)).toBe(true);
+    expect(await rename("beacon", long)).toBe(true);
+    try {
+      await openSwitcher(page, { tap: true });
+      const headings = page.locator("#switcher-checkouts > .switcher-repo-group > .switcher-repo-heading");
+      await expect(headings).toHaveText([`${long} · …/atlas`, `${long} · …/beacon`]);
+      const shown = await headings.evaluateAll(elements => elements.map(element => {
+        const box = element.getBoundingClientRect();
+        const detail = element.querySelector<HTMLElement>(".switcher-repo-detail")!;
+        const name = detail.previousElementSibling as HTMLElement;
+        const tail = detail.getBoundingClientRect();
+        return {
+          tailWhole: detail.scrollWidth <= detail.clientWidth + 1 && tail.right <= box.right + 1 && tail.left >= box.left - 1,
+          nameCut: name.scrollWidth > name.clientWidth + 1,
+        };
+      }));
+      expect(shown).toEqual([{ tailWhole: true, nameCut: true }, { tailWhole: true, nameCut: true }]);
+    } finally {
+      expect(await rename("atlas", "atlas")).toBe(true);
+      expect(await rename("beacon", "beacon")).toBe(true);
+    }
+  });
+
   test("repository headings stay pinned at the top of the scrolling list", async ({ hub, hubContext }) => {
     const page = await hubContext.newPage();
     await openAtlas(hub, page);
@@ -545,3 +577,4 @@ test.describe("touch landscape", () => {
     await captureScreenshot(page, testInfo, "switcher-touch-landscape");
   });
 });
+
