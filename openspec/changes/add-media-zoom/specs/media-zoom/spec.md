@@ -279,6 +279,10 @@ An image that is the only content of a link, apart from whitespace, SHALL open t
 ### Requirement: An image sharing its link with other content stays a plain link
 An image inside a link that also holds other content, such as text other than whitespace, a caption or another element, SHALL stay part of a plain link. It SHALL offer no inline zoom and no viewer, and activating it SHALL follow the link under the preview's normal link rules. So SHALL an image inside a disclosure's `<summary>`, the one other interactive element document sanitizing keeps around an image.
 
+#### Scenario: An image with no usable source stays plain
+- **WHEN** a document has an image whose source is malformed or was removed by sanitizing, alone or as the only content of a link
+- **THEN** it offers no inline zoom and no viewer, and activating its link follows the link
+
 #### Scenario: An image inside a disclosure's summary stays plain
 - **WHEN** a document puts an image inside a `<details>` element's `<summary>`
 - **THEN** the image shows no inline zoom controls and the viewer does not open from it
@@ -343,6 +347,11 @@ A single fullscreen viewer SHALL present media from every zoomable surface. It S
 - **WHEN** the viewer opens in a visible viewport shorter or narrower than its usual fit margin, such as a phone held landscape with the software keyboard up
 - **THEN** the media fits at a positive size inside it, the margin shrinking to what the viewport has
 
+#### Scenario: A very short view keeps every control and the whole caption reachable
+- **WHEN** the viewer shows a linked raster image with all six controls, or an attachment with a long name, in a visible viewport 320 CSS pixels wide and 100 tall
+- **THEN** the toolbar and the caption stay inside it without overlapping: the toolbar takes at most three fifths of the height left between their margins, never less than one row of controls, and the caption at most a third, never more than the toolbar leaves
+- **AND** each scrolls inside itself past that share, so every control and every line of the caption can be reached
+
 #### Scenario: The viewer fills the visible viewport
 - **WHEN** the viewer opens
 - **THEN** it occupies the full window width and the full visible height, even when the nominal viewport is taller than the visible area
@@ -370,7 +379,7 @@ A single fullscreen viewer SHALL present media from every zoomable surface. It S
 - **AND** each control is at least 44px on a coarse pointer
 
 ### Requirement: The viewer supports pointer, touch, toolbar and keyboard navigation
-The viewer SHALL support single-pointer drag-to-pan, cursor-anchored wheel and trackpad-pinch zoom, midpoint-anchored two-finger pinch, double-click and double-tap on the media or the empty backdrop to fit, a toolbar with zoom in, zoom out, fit and close, the `+`, `-`, `0` and `f` keys, and arrow keys to pan, Shift with an arrow by a larger step. Panning SHALL keep in view, on each axis, 96 CSS pixels of the media or, if less, all of it or the viewport; zoom SHALL be clamped to a bounded range.
+The viewer SHALL support single-pointer drag-to-pan, cursor-anchored wheel and trackpad-pinch zoom, midpoint-anchored two-finger pinch, double-click and double-tap on the media or the empty backdrop to fit, a toolbar with zoom in, zoom out, fit and close, the `+`, `-`, `0` and `f` keys, and arrow keys to pan, by more with Shift. Panning SHALL keep 96 CSS pixels of the media (all of it, if less) in view on each axis, clear of the caption and toolbar; zoom SHALL be clamped to a bounded range.
 
 #### Scenario: A Safari trackpad pinch zooms the viewer, not the page
 - **WHEN** the viewer is open in Safari on a Mac and the user pinches on the trackpad
@@ -381,6 +390,7 @@ The viewer SHALL support single-pointer drag-to-pan, cursor-anchored wheel and t
 - **WHEN** the viewer is open and the user scrolls the wheel, or pinches on a trackpad, over its toolbar
 - **THEN** the media zooms
 - **AND** the page behind the viewer is not zoomed
+- **AND** where the toolbar or the caption overflows its share of a very short view, a plain wheel over it scrolls it instead, and a trackpad pinch still zooms the media
 
 #### Scenario: Wheel zoom centers on the cursor
 - **WHEN** the viewer is open and the user scrolls the wheel over the media
@@ -407,6 +417,10 @@ The viewer SHALL support single-pointer drag-to-pan, cursor-anchored wheel and t
 - **WHEN** the user pans repeatedly in one direction, at any zoom level
 - **THEN** part of the media remains visible in the viewer
 - **AND** no recovery control is needed to bring it back
+
+#### Scenario: Panning cannot hide the media behind the toolbar
+- **WHEN** the user pans small, zoomed-out media down toward the toolbar, or up toward the caption
+- **THEN** the media's kept margin stays in view clear of them, not behind them
 
 #### Scenario: Double-click and double-tap fit the media
 - **WHEN** the user double-clicks the media, or taps it twice in quick succession with a touch pointer, the second press within the same interval for both
@@ -466,7 +480,7 @@ The viewer SHALL close on Escape, on its close control, or on a single click or 
 - **AND** a double-tap there does not fit the media, nor does a tap on the caption followed at once by a tap on the media beside it, either way round
 
 #### Scenario: A pan gesture never dismisses the viewer
-- **WHEN** the user drags across the viewer, downward with one finger or with the mouse, at any speed and starting anywhere, including the empty backdrop
+- **WHEN** the user drags across the viewer, downward with one finger or with the mouse, at any speed and starting anywhere, including the empty backdrop and the toolbar between its controls
 - **THEN** the media pans with the drag and the viewer remains open
 
 #### Scenario: A click on the media does not close the viewer

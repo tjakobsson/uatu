@@ -2174,7 +2174,8 @@ placed again on each scroll, page or pinch-zoomed visual viewport, while it show
 top of the part in view, wrapped to that side's room where it needs to be,
 or over that top as a last resort; each place is taken only if the
 toolbar's whole measured box fits the visible area, in that order, and
-where none does the one showing most of it. It
+where none does the one showing most of it, as hit-tested (points across
+the box, one per control at least, that the page itself shows). It
 registers no `wheel` listener, so it never holds up a scroll. Touch gets a
 pinch through `touch-action: pan-x pan-y` at fit plus a non-passive listener
 that claims a second finger, and `touch-action: none` once zoomed; media a
@@ -2310,8 +2311,14 @@ while zoomed.
 
 **Viewer details.** Fit keeps the media between the caption and the toolbar
 (`fitBands`), unless together they would take more than half its height (a
-short landscape phone), where the media is fitted larger beneath them, and panning keeps at least 96 CSS px of it in view on each axis, or all of it, or the whole viewport, where that is less
-(`PAN_KEEP_VISIBLE`); the media has an edge and a shadow so it never melts
+short landscape phone), where the media is fitted larger beneath them, and panning keeps at least 96 CSS px of it in view on each axis, or all of it where that is less, between those same bands, never behind the toolbar or the caption
+(`PAN_KEEP_VISIBLE`, `boundKeepVisible`); in a very short view the toolbar
+takes at most three fifths of the height between its and the caption's
+margins (never less than a row) and the caption at most a third (never more
+than the toolbar leaves), each scrolling inside itself past that share
+(`is-overflowing`, which also lets a plain wheel scroll it); a drag that
+starts on the toolbar between its controls pans, like one from the backdrop
+(the tracker's `chrome` target, also the caption's); the media has an edge and a shadow so it never melts
 into the backdrop. Zoom levels are relative to fit, inline and in the
 viewer: the viewer's toolbar shows the level, zoom in and out are
 `aria-disabled` (still focusable) at their limits, and a level a control or a
@@ -2325,8 +2332,9 @@ the native `dblclick`, measured from the first release to the second press), so 
 the backdrop fits; the toolbar's controls are controls, so pressing one twice
 runs it twice. The
 viewport cancels every `touchend`, so the click a closing tap would end in
-never reaches the page. Closing tears the open down at once rather than on
-the dialog's queued `close` event, which would otherwise clear a viewer
+never reaches the page. Closing, Escape included (the dialog's `cancel`,
+taken through the close control's path), tears the open down at once rather
+than on the dialog's queued `close` event, which would otherwise clear a viewer
 opened again in between. Opened by a click or a tap, focus on close shows no
 ring until a key is pressed (`data-pointer-opened`), judged by the activation
 itself (`viaKeyboard`: a key, or a click with no pointer detail), passed by
@@ -2336,7 +2344,7 @@ level holds its place in the toolbar before the first fit writes it, and
 fitted media fits again whenever the toolbar or the caption changes size (a
 toolbar wrapping into a second row), so outside that exception the toolbar
 never covers it. A press on the caption's text is a target of its own in
-the gesture tracker (`caption`): it never dismisses and pairs with no other
+the gesture tracker (`chrome`, as is the toolbar between its controls): it never dismisses and pairs with no other
 tap, so it never fits. Any further press in the viewer, a toolbar control's too,
 keeps a backdrop tap from closing it and from pairing with the next one
 (`forgetTap` for a press the tracker does not see), and a Safari trackpad pinch (WebKit

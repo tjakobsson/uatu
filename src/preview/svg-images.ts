@@ -27,8 +27,9 @@ function placeholder(width: number, height: number): string {
   return `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" ${PLACEHOLDER_MARKER}="" width="${width}" height="${height}"/>`)}`;
 }
 
-// The path as written: zoom's own SVG test reads an encoded name
-// (`figure%2Esvg`) as the server does, but loading stays as it was.
+// The loader's own policy, by the path as written: zoom's kind test
+// (`imageKind`) reads an encoded name (`figure%2Esvg`) as the server does,
+// but loading stays as it was.
 function isSvgSource(source: string): boolean {
   if (/^data:image\/svg\+xml[;,]/i.test(source)) return true;
   try {

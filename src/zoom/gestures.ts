@@ -56,9 +56,10 @@ export type GestureIntent =
   | { type: "tap"; x: number; y: number; pointerType: string; target: TapTarget }
   | { type: "double-tap"; x: number; y: number };
 
-// "caption" is a target of its own that never pairs: a tap there pairs
-// with no other tap, on any target, so it can never make a double-tap.
-export type TapTarget = "media" | "backdrop" | "caption";
+// "chrome" is a surface's own controls around the media (the viewer's
+// caption and toolbar), a target of its own that never pairs: a tap there
+// pairs with no other tap, on any target, so it can never make a double-tap.
+export type TapTarget = "media" | "backdrop" | "chrome";
 
 // A press, from where it landed to where it was released.
 export type Press = { start: { x: number; y: number }; end: { x: number; y: number } };
@@ -254,7 +255,7 @@ export class GestureTracker {
     const press = { start: { x: pointer.downX, y: pointer.downY }, end: { x: point.x, y: point.y } };
     const target = this.options.tapTarget?.(press) ?? "media";
     const tap = { type: "tap", x: point.x, y: point.y, pointerType: point.type, target } as const;
-    if (target === "caption") {
+    if (target === "chrome") {
       this.lastTap = null;
       this.emit(tap);
       return;

@@ -7,6 +7,7 @@ import {
   backdropPoint,
   centreOf,
   checkerboardPng,
+  expectViewerChromeReachable,
   expectViewerClosed,
   expectViewerOpen,
   pinch,
@@ -558,6 +559,17 @@ test.describe("attachment viewer", () => {
     // The media fits below the caption, however many lines it takes.
     const image = (await page.locator(".media-viewer-stage img").boundingBox())!;
     expect(image.y).toBeGreaterThanOrEqual(layout.bottom - 1);
+  });
+
+  test("at 320×100, a long caption and every control stay reachable", async ({ page }) => {
+    const name = `screenshot  of the  ${"very ".repeat(30)}long  dialog.png`;
+    await newConversation(page);
+    await attachViaPicker(page, name, checkerboardPng(400, 300));
+    await page.locator("#chat-attachments .chat-attachment-view").click();
+    await expectViewerOpen(page);
+    await page.setViewportSize({ width: 320, height: 100 });
+    await afterAnimationFrames(page);
+    await expectViewerChromeReachable(page);
   });
 
   test("a cross-origin thumbnail source never opens the viewer", async ({ page }) => {

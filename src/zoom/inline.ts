@@ -788,14 +788,28 @@ class InlineController implements InlineZoom {
     // A place is taken only if the toolbar's whole box, width and height,
     // shows there: inside the visible area, and the page's own (no sticky
     // header over it). The first that does wins, in that order; where none
-    // does, the one showing most of it.
+    // does, the one showing most of it, as the page actually shows it: the
+    // share of points across the box, at least one per control, that are
+    // inside the visible area and hit-test as the page's own.
     const shown = (candidate: ToolbarCandidate) => {
       const { x, y, layout } = candidate;
-      const width = Math.max(0, Math.min(x + layout.width, visible.right) - Math.max(x, visible.left));
-      const height = Math.max(0, Math.min(y + layout.height, visible.bottom) - Math.max(y, visible.top));
-      const whole = width >= layout.width - 0.5 && height >= layout.height - 0.5;
-      if (whole && inView(this.frame, x + 4, y + 2) && inView(this.frame, x + layout.width - 4, y + layout.height - 2)) return 1;
-      return whole ? 0.999 : (width * height) / Math.max(1, layout.width * layout.height);
+      const columns = Math.max(2, Math.ceil(layout.width / 44) + 1);
+      const rows = Math.max(2, Math.ceil(layout.height / 44) + 1);
+      let showing = 0;
+      for (let column = 0; column < columns; column += 1) {
+        for (let row = 0; row < rows; row += 1) {
+          const px = x + 2 + ((layout.width - 4) * column) / (columns - 1);
+          const py = y + 2 + ((layout.height - 4) * row) / (rows - 1);
+          const inside = px >= visible.left && px <= visible.right && py >= visible.top && py <= visible.bottom;
+          if (inside && inView(this.frame, px, py)) showing += 1;
+        }
+      }
+      const share = showing / (columns * rows);
+      const whole =
+        x >= visible.left - 0.5 && x + layout.width <= visible.right + 0.5 && y >= visible.top - 0.5 && y + layout.height <= visible.bottom + 0.5;
+      // Whole and wholly the page's: taken. Otherwise ranked by what shows,
+      // never as high as a place that shows it all.
+      return whole && share === 1 ? 1 : Math.min(share, 0.999);
     };
     let chosen = candidates[candidates.length - 1]!;
     let best = -1;

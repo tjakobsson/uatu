@@ -75,6 +75,46 @@ export async function expectViewerControlsVisible(page: Page): Promise<void> {
   }
 }
 
+// In a viewer too short for its chrome, every control and the whole caption
+// stay reachable: the toolbar and the caption lie inside the visible viewport
+// without overlapping, each control can be scrolled into the toolbar's view,
+// and a caption longer than its share scrolls to its last line.
+export async function expectViewerChromeReachable(page: Page): Promise<void> {
+  const report = await page.evaluate(() => {
+    const vv = window.visualViewport;
+    const visible = vv
+      ? { left: vv.offsetLeft, top: vv.offsetTop, right: vv.offsetLeft + vv.width, bottom: vv.offsetTop + vv.height }
+      : { left: 0, top: 0, right: innerWidth, bottom: innerHeight };
+    const within = (inner: DOMRect, outer: { left: number; top: number; right: number; bottom: number }) =>
+      inner.left >= outer.left - 0.5 && inner.top >= outer.top - 0.5 && inner.right <= outer.right + 0.5 && inner.bottom <= outer.bottom + 0.5;
+    const toolbar = document.querySelector<HTMLElement>(".media-viewer-toolbar")!;
+    const caption = document.querySelector<HTMLElement>(".media-viewer-caption")!;
+    const toolbarBox = toolbar.getBoundingClientRect();
+    const problems: string[] = [];
+    if (!within(toolbarBox, visible)) problems.push(`toolbar ${JSON.stringify(toolbarBox)} outside ${JSON.stringify(visible)}`);
+    for (const button of Array.from(toolbar.querySelectorAll<HTMLElement>("button"))) {
+      toolbar.scrollTop = button.offsetTop - toolbar.clientTop;
+      const box = button.getBoundingClientRect();
+      if (!within(box, toolbar.getBoundingClientRect()) || !within(box, visible)) problems.push(`${button.getAttribute("aria-label")} unreachable at ${JSON.stringify(box)}`);
+    }
+    toolbar.scrollTop = 0;
+    if (!caption.hidden) {
+      const captionBox = caption.getBoundingClientRect();
+      if (!within(captionBox, visible)) problems.push(`caption ${JSON.stringify(captionBox)} outside ${JSON.stringify(visible)}`);
+      if (captionBox.bottom > toolbarBox.top + 0.5) problems.push("caption runs under the toolbar");
+      if (caption.scrollHeight > caption.clientHeight + 1) {
+        const style = getComputedStyle(caption);
+        if (style.overflowY !== "auto" || style.pointerEvents === "none") problems.push(`a caption longer than its box cannot scroll (${style.overflowY}, ${style.pointerEvents})`);
+        caption.scrollTop = caption.scrollHeight;
+        if (Math.abs(caption.scrollTop + caption.clientHeight - caption.scrollHeight) > 1) problems.push("the caption's last line is out of reach");
+        caption.scrollTop = 0;
+      }
+    }
+    return problems;
+  });
+  expect(report).toEqual([]);
+}
+
 // --- Fixtures -------------------------------------------------------------------
 
 // A width × height checkerboard PNG, for raster media of a known size.

@@ -1091,6 +1091,48 @@ describe("inline controls for narrow media", () => {
     expect(frame.style.getPropertyValue("--media-zoom-toolbar-top")).toBe("504px");
   });
 
+  test("where no place shows the toolbar whole, it goes where most of it is actually visible, not under a sticky header", () => {
+    const { window, document } = dom('<header id="bar"></header><p><img id="i" alt="Narrow" src="a.png"></p>');
+    window.innerWidth = 400;
+    window.innerHeight = 150;
+    // A sticky header over the top 100px: the page shows only 100–150.
+    const header = document.getElementById("bar")!;
+    (document as any).elementFromPoint = (x: number, y: number) =>
+      x < 0 || y < 0 || x > 400 || y > 150 ? null : y < 100 ? header : document.body;
+    window.getComputedStyle = (element: Element) => ({
+      position: element === header ? "sticky" : "static",
+      getPropertyValue: (name: string) => (name === "position" && element === header ? "sticky" : ""),
+    });
+    const at = (element: Element, x: number, y: number, width: number, height: number) =>
+      Object.defineProperty(element, "getBoundingClientRect", {
+        configurable: true,
+        value: () => ({ left: x, top: y, x, y, right: x + width, bottom: y + height, width, height }),
+      });
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    // 100px wide at x 150–250, from just under the header past the bottom.
+    at(frame, 150, 100, 100, 600);
+    at(image, 150, 100, 100, 600);
+    const toolbar = frame.querySelector<HTMLElement>(".media-zoom-toolbar")!;
+    Object.defineProperty(toolbar, "getBoundingClientRect", {
+      configurable: true,
+      value: () => {
+        const given = Number.parseFloat(frame.style.getPropertyValue("--media-zoom-toolbar-width")) || Infinity;
+        const perRow = Math.max(1, Math.min(4, Math.floor((given - 14) / 44)));
+        const width = perRow * 44 + 14;
+        const height = Math.ceil(4 / perRow) * 48;
+        return { left: 150, top: 52, x: 150, y: 52, right: 150 + width, bottom: 52 + height, width, height };
+      },
+    });
+    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    frame.dispatchEvent(event(window, "focusin"));
+    // Above it would be inside the window but wholly under the header; over
+    // the top of the part in view, all but its last 2px show.
+    expect(frame.classList.contains("has-toolbar-beside")).toBe(true);
+    expect(frame.style.getPropertyValue("--media-zoom-toolbar-left")).toBe("0px");
+    expect(frame.style.getPropertyValue("--media-zoom-toolbar-top")).toBe("4px");
+  });
+
   test("in a short pane, the toolbar goes to the side where its wrapped rows fit in height too, not the first that fits in width", () => {
     const { window, document } = dom('<div id="pane"><p><img id="i" alt="Tall" src="a.png"></p></div>');
     window.innerWidth = 400;

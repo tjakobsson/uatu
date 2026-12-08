@@ -277,6 +277,27 @@ describe("lazy mermaid render queue", () => {
     expect(renderedSources).toEqual(["graph A", "graph B", "graph C"]);
   });
 
+  test("the rendered-diagram listener hears each render's outcome: a drawing, an error drawing, or nothing", async () => {
+    const run = mock(async (options: { nodes: HTMLElement[] }) => {
+      for (const node of options.nodes) {
+        const source = (node.textContent ?? "").trim();
+        if (source.includes("NOTHING")) throw new Error("bad front matter");
+        node.innerHTML = source.includes("BROKEN")
+          ? '<svg aria-roledescription="error" viewBox="0 0 10 10"></svg>'
+          : '<svg viewBox="0 0 10 10"></svg>';
+      }
+    });
+    (globalThis as { mermaid?: unknown }).mermaid = { initialize: mock(() => undefined), run };
+    const heard: [string, string][] = [];
+    onMermaidDiagramRendered((node, outcome) => heard.push([(node.dataset.mermaidSource ?? "").trim(), outcome]));
+    try {
+      await installAndDrain(containerWith("graph OUTCOME", "graph BROKEN", "graph NOTHING"));
+      expect(heard.sort()).toEqual([["graph BROKEN", "error"], ["graph NOTHING", "none"], ["graph OUTCOME", "drawing"]]);
+    } finally {
+      onMermaidDiagramRendered(null);
+    }
+  });
+
   test("the rendered-diagram listener hears each rendered diagram, fresh and from the cache", async () => {
     const run = okRun();
     (globalThis as { mermaid?: unknown }).mermaid = { initialize: mock(() => undefined), run };

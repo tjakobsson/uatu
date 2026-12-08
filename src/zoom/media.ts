@@ -32,15 +32,6 @@ export function isSmallMedia(size: Size): boolean {
   return size.width < SMALL_MEDIA_PX || size.height < SMALL_MEDIA_PX;
 }
 
-export function isSvgSource(source: string, base: string): boolean {
-  if (/^data:image\/svg\+xml[;,]/i.test(source)) return true;
-  try {
-    return filePath(new URL(source, base)).toLowerCase().endsWith(".svg");
-  } catch {
-    return false;
-  }
-}
-
 // A URL's path as the server reads it, decoded (`figure%2Esvg` is served as
 // `figure.svg`); a malformed encoding is read as written.
 function filePath(url: URL): string {
@@ -97,7 +88,6 @@ function dataMimeType(source: string): string | null {
 // GitHub attachment, a same-origin route), whose type is not readable before
 // it is shown.
 export function imageKind(source: string, base: string): "raster" | "svg-image" {
-  if (isSvgSource(source, base)) return "svg-image";
   if (isRasterMimeType(dataMimeType(source))) return "raster";
   try {
     const url = new URL(source, base);

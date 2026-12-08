@@ -77,8 +77,10 @@ that change.
 - `src/preview/mermaid-viewer.ts` is folded into `src/zoom/`; its callers in
   `src/preview/` (`mount.ts`, `image.ts`, `empty.ts`, `binary.ts`, `diff.ts`,
   `commit-message.ts`, `mermaid.ts`) move to the new API.
-- `src/render/preview.ts` restructures the inline Mermaid trigger so toolbar
-  buttons are not nested inside a button.
+- `src/render/preview.ts` only draws and sizes a diagram and reports each
+  render's outcome; `src/preview/media-zoom.ts` makes the diagram's viewer
+  trigger with its frame, so toolbar buttons are never nested inside a
+  button.
 - `src/preview/svg-images.ts` is read for the real source of off-screen SVGs.
 - Chat: `src/chat/markdown.ts`, `src/chat/timeline-renderer.ts`,
   `src/chat/ui.ts` and the dialog in `src/index.html`.

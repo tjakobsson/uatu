@@ -11,7 +11,6 @@ import {
   imageKind,
   isRasterMimeType,
   isSmallMedia,
-  isSvgSource,
   isMermaidIdentity,
   mermaidIdentity,
   occurrenceIdentities,
@@ -43,20 +42,20 @@ describe("occurrence identities", () => {
 });
 
 describe("media kind", () => {
-  test("SVG is recognised by path or data URL, ignoring query and fragment", () => {
-    expect(isSvgSource("./a.svg?revision=1", BASE)).toBe(true);
-    expect(isSvgSource("./A.SVG", BASE)).toBe(true);
-    expect(isSvgSource("data:image/svg+xml,%3Csvg%2F%3E", BASE)).toBe(true);
-    expect(isSvgSource("./a.png", BASE)).toBe(false);
-    expect(isSvgSource("./a.svg.png", BASE)).toBe(false);
+  test("SVG is vector by path or data URL, ignoring query and fragment; a raster extension is raster", () => {
+    expect(imageKind("./a.svg?revision=1", BASE)).toBe("svg-image");
+    expect(imageKind("./A.SVG", BASE)).toBe("svg-image");
+    expect(imageKind("data:image/svg+xml,%3Csvg%2F%3E", BASE)).toBe("svg-image");
+    expect(imageKind("./a.png", BASE)).toBe("raster");
+    expect(imageKind("./a.svg.png", BASE)).toBe("raster");
   });
 
   test("an encoded file name is read decoded, as the server reads it; a malformed encoding is read as written", () => {
-    expect(isSvgSource("./figure%2Esvg?revision=1", BASE)).toBe(true);
-    expect(isSvgSource("./figure%2esvg", BASE)).toBe(true);
-    expect(isSvgSource("./figure%2Epng", BASE)).toBe(false);
-    expect(isSvgSource("./bad%E0%A4%A.svg", BASE)).toBe(true);
-    expect(isSvgSource("./bad%E0%A4%A.png", BASE)).toBe(false);
+    expect(imageKind("./figure%2Esvg?revision=1", BASE)).toBe("svg-image");
+    expect(imageKind("./figure%2esvg", BASE)).toBe("svg-image");
+    expect(imageKind("./figure%2Epng", BASE)).toBe("raster");
+    expect(imageKind("./bad%E0%A4%A.svg", BASE)).toBe("svg-image");
+    expect(imageKind("./bad%E0%A4%A.png", BASE)).toBe("raster");
   });
 });
 

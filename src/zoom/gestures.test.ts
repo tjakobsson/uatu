@@ -262,8 +262,8 @@ describe("GestureTracker", () => {
     }
   });
 
-  test("a tap on a target that never pairs (the viewer's caption) pairs with nothing, either way round", () => {
-    for (const order of [["caption", "media"], ["media", "caption"], ["caption", "caption"]] as const) {
+  test("a tap on a target that never pairs (the viewer's chrome) pairs with nothing, either way round", () => {
+    for (const order of [["chrome", "media"], ["media", "chrome"], ["chrome", "chrome"]] as const) {
       let next = 0;
       const intents: GestureIntent[] = [];
       const tracker = new GestureTracker(intent => intents.push(intent), { tapTarget: () => order[next++]! });

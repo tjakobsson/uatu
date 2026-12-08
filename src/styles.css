@@ -4139,6 +4139,32 @@ html[data-ui-mode="touch"] #files-pane-filter button { min-height: 36px; }
   box-sizing: border-box;
   background: var(--surface-raised);
   border: 1px solid var(--border-soft);
+  /* Each takes at most its share of the height the two have between their
+     margins, so in a very short view (a phone held landscape with the
+     keyboard up) neither runs past the dialog or over the other; past its
+     share it scrolls inside itself, every control and every line of the
+     caption still reachable. The toolbar gets three fifths, never less than
+     one row of its controls; the caption a third, never more than what the
+     toolbar leaves. The room is the dialog's height less the margins,
+     scaled back by the page zoom as the element is. */
+  --media-viewer-toolbar-row: calc(2.6rem + 2px);
+  --media-viewer-chrome-room: calc(
+    (100% - (1.75rem + env(safe-area-inset-top) + env(safe-area-inset-bottom)) / var(--page-zoom)) * var(--page-zoom)
+  );
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* Overflowing its share, the toolbar's own vertical drag scrolls it, and
+   the caption takes input so it can be scrolled (see syncOverflow in
+   src/zoom/viewer.ts). */
+.media-viewer-toolbar.is-overflowing {
+  touch-action: pan-y;
+}
+
+.media-viewer-caption.is-overflowing {
+  pointer-events: auto;
+  touch-action: pan-y;
 }
 
 .media-viewer-toolbar {
@@ -4152,6 +4178,7 @@ html[data-ui-mode="touch"] #files-pane-filter button { min-height: 36px; }
      phone's. The bar is as wide as its controls in one row (max-content)
      until that exceeds the box. */
   width: max-content;
+  max-height: max(var(--media-viewer-toolbar-row), calc(var(--media-viewer-chrome-room) * 0.6));
   display: inline-flex;
   flex-wrap: wrap;
   justify-content: center;
@@ -4173,6 +4200,10 @@ html[data-ui-mode="touch"] #files-pane-filter button { min-height: 36px; }
   top: calc((0.75rem + env(safe-area-inset-top)) / var(--page-zoom));
   transform-origin: 50% 0;
   width: max-content;
+  max-height: max(
+    0px,
+    min(calc(var(--media-viewer-chrome-room) * 0.34), calc(var(--media-viewer-chrome-room) - var(--media-viewer-toolbar-row) - 0.25rem))
+  );
   margin-block: 0;
   padding: 0.25rem 0.75rem;
   white-space: pre-wrap;
@@ -4255,6 +4286,11 @@ html[data-ui-mode="touch"] #files-pane-filter button { min-height: 36px; }
   .media-viewer-toolbar {
     gap: 0.35rem;
     padding: 0.35rem;
+  }
+
+  .media-viewer-toolbar,
+  .media-viewer-caption {
+    --media-viewer-toolbar-row: calc(3.45rem + 2px);
   }
 }
 

@@ -132,20 +132,23 @@ export function viewerScaleLimits(content: Size, box: Size, actualPixels: number
 }
 
 // The viewer's pan bound: keep at least `PAN_KEEP_VISIBLE` of the scaled
-// content inside the box on each axis. Content smaller than the margin can
-// only ever keep its whole self visible, so the margin shrinks to it rather
-// than producing an empty range.
-export function boundKeepVisible(t: ZoomTransform, content: Size, box: Size): ZoomTransform {
+// content in view on each axis, vertically between the bands (the caption
+// above, the toolbar below), which cover what is behind them. Content, or a
+// visible area, smaller than the margin can only ever keep its whole self in
+// view, so the margin shrinks to it rather than producing an empty range.
+export function boundKeepVisible(t: ZoomTransform, content: Size, box: Size, bands: Bands = NO_BANDS): ZoomTransform {
   if (box.width <= 0 || box.height <= 0 || content.width <= 0 || content.height <= 0) {
     return t;
   }
   const scaledWidth = content.width * t.scale;
   const scaledHeight = content.height * t.scale;
+  const top = bands.top;
+  const bottom = Math.max(top, box.height - bands.bottom);
   const marginX = Math.min(PAN_KEEP_VISIBLE, scaledWidth, box.width);
-  const marginY = Math.min(PAN_KEEP_VISIBLE, scaledHeight, box.height);
+  const marginY = Math.min(PAN_KEEP_VISIBLE, scaledHeight, bottom - top);
   return {
     tx: clamp(t.tx, marginX - scaledWidth, box.width - marginX),
-    ty: clamp(t.ty, marginY - scaledHeight, box.height - marginY),
+    ty: clamp(t.ty, top + marginY - scaledHeight, bottom - marginY),
     scale: t.scale,
   };
 }

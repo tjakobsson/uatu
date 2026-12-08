@@ -257,6 +257,22 @@ describe("closing the media viewer", () => {
     expect(h.document.querySelector(".media-viewer-stage")!.children.length).toBe(0);
   });
 
+  test("Escape (the dialog's cancel) tears the open down at once, not on the queued close event", () => {
+    const calls: string[] = [];
+    h.viewer.openMediaViewer({ kind: "raster", src: "http://localhost/shot.png" }, { afterClose: () => calls.push("afterClose") });
+    deferCloseEvents();
+    const dialog = h.document.querySelector("dialog.media-viewer")! as unknown as HTMLDialogElement;
+    const cancel = new h.window.Event("cancel", { cancelable: true });
+    dialog.dispatchEvent(cancel);
+    // The browser closes the dialog unless the cancel was prevented.
+    if (!cancel.defaultPrevented) dialog.close();
+    expect(dialog.hasAttribute("open")).toBe(false);
+    expect(calls).toEqual(["afterClose"]);
+    expect(h.document.querySelector(".media-viewer-stage")!.children.length).toBe(0);
+    flushCloseEvents();
+    expect(calls).toEqual(["afterClose"]);
+  });
+
   test("the surface closing it (another file selected) returns no focus, and runs afterClose", () => {
     const thumb = h.document.getElementById("thumb") as unknown as HTMLImageElement;
     const calls: string[] = [];
@@ -1020,6 +1036,37 @@ describe("a viewer session across re-renders", () => {
       }
     });
 
+    test("a drag that starts on the toolbar's padding pans the media; a tap there neither closes the viewer nor pairs", () => {
+      fitted();
+      const toolbar = h.document.querySelector<HTMLElement>(".media-viewer-toolbar")!;
+      // The toolbar across the bottom, 250–550 by 540–590, below the media.
+      Object.defineProperty(toolbar, "getBoundingClientRect", {
+        configurable: true,
+        value: () => ({ left: 250, right: 550, x: 250, y: 540, top: 540, bottom: 590, width: 300, height: 50 }),
+      });
+      const onToolbar = (type: string, id: number, x: number, y: number, time: number) => {
+        const event = new h.window.Event(type, { bubbles: true });
+        for (const [key, value] of Object.entries({ pointerId: id, clientX: x, clientY: y, timeStamp: time, pointerType: "touch", button: 0 })) {
+          Object.defineProperty(event, key, { value });
+        }
+        toolbar.dispatchEvent(event);
+      };
+      const before = state();
+      // Pressed on the toolbar between its controls; the moves and the release
+      // reach the viewport, which captured the pointer.
+      onToolbar("pointerdown", 1, 400, 565, 0);
+      pointer("pointermove", 1, 400, 515, 16);
+      pointer("pointermove", 1, 400, 465, 32);
+      pointer("pointerup", 1, 400, 465, 48);
+      settle();
+      expect(state().ty).toBeLessThan(before.ty - 50);
+      // A tap there is the viewer's chrome: it does not close the viewer.
+      onToolbar("pointerdown", 2, 300, 565, 1000);
+      pointer("pointerup", 2, 300, 565, 1016);
+      settle();
+      expect(dialogOpen()).toBe(true);
+    });
+
     test("a tap on the caption's text is not the empty backdrop: the viewer stays open", () => {
       h.viewer.openMediaViewer({ kind: "mermaid", svg: diagram("0 0 400 200", "One") }, {});
       const caption = h.document.querySelector<HTMLElement>(".media-viewer-caption")!;
@@ -1046,10 +1093,14 @@ describe("a viewer session across re-renders", () => {
       const zoomed = state();
       // Above the zoomed media, on the empty backdrop.
       tapAt(1, [400, 20], [401, 20], 1000);
-      // A press on the toolbar that runs nothing (it ends off the control).
+      // A press on the toolbar that runs nothing (between its controls),
+      // released where the viewport, which captured it, hears it.
       const down = new h.window.Event("pointerdown", { bubbles: true });
-      Object.defineProperty(down, "button", { value: 0 });
+      for (const [key, value] of Object.entries({ pointerId: 9, clientX: 400, clientY: 565, timeStamp: 1050, pointerType: "touch", button: 0 })) {
+        Object.defineProperty(down, key, { value });
+      }
       h.document.querySelector(".media-viewer-toolbar")!.dispatchEvent(down);
+      pointer("pointerup", 9, 400, 565, 1060);
       tapAt(2, [400, 22], [401, 22], 1100);
       expect(state()).toEqual(zoomed);
       settle();
@@ -1367,6 +1418,24 @@ describe("a viewer session across re-renders", () => {
       at(".media-viewer-toolbar", toolbarTop, toolbarTop + 44);
       if (captionBottom !== null) at(".media-viewer-caption", captionBottom - 24, captionBottom);
     }
+
+    test("panning keeps the media's margin in view above the toolbar, not behind it", () => {
+      h.viewer.openMediaViewer({ kind: "mermaid", svg: diagram("0 0 200 400", "Tall") }, {});
+      sizeViewport();
+      placeBands(null, 540);
+      press("Fit to screen");
+      press("Zoom out");
+      press("Zoom out");
+      for (let step = 0; step < 40; step += 1) {
+        const event = new h.window.Event("keydown", { bubbles: true, cancelable: true });
+        for (const [name, value] of Object.entries({ key: "ArrowUp", shiftKey: true, ctrlKey: false, metaKey: false, altKey: false })) Object.defineProperty(event, name, { value });
+        h.document.querySelector(".media-viewer-close")!.dispatchEvent(event);
+      }
+      const { ty, scale } = state();
+      const kept = Math.min(PAN_KEEP_VISIBLE, 400 * scale);
+      // The toolbar's band starts at 540: the kept margin ends there.
+      expect(ty + kept).toBeCloseTo(540, 6);
+    });
 
     test("tall media fits between the caption and the toolbar", () => {
       h.viewer.openMediaViewer({ kind: "mermaid", svg: diagram("0 0 200 400", "Tall") }, {});

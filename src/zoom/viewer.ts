@@ -261,10 +261,11 @@ function createViewer(): ViewerInternals {
       // Before an image has a size nothing is on show, so the whole
       // viewport is empty backdrop.
       tapTarget: press => {
-        // The caption takes no input (a tap passes through it), but its text
-        // is not empty backdrop: a press on it is a target of its own, which
-        // never dismisses and never pairs into a double-tap (gestures.ts).
-        if (onCaption(internals, press.start) || onCaption(internals, press.end)) return "caption";
+        // The viewer's chrome is not empty backdrop: a press on the caption
+        // (which takes no input, so a tap passes through it) or on the
+        // toolbar between its controls is a target of its own, which never
+        // dismisses and never pairs into a double-tap (gestures.ts).
+        if (onChrome(internals, press.start) || onChrome(internals, press.end)) return "chrome";
         const rect = mediaRect(internals);
         return rect ? classifyPress(press, rect) : "backdrop";
       },
@@ -338,8 +339,15 @@ function createViewer(): ViewerInternals {
     link?.click();
   }));
 
-  // Escape closes the dialog natively. Its close event is queued as a task,
-  // so by the time it arrives the viewer may be open again (see finishClose).
+  // Escape arrives as the dialog's `cancel`: it closes through the same path
+  // as the close control, at once, rather than leaving the teardown to the
+  // native close event, which is queued as a task. That event still comes
+  // (a close by any other means) and is a no-op for an open already torn
+  // down; by the time it arrives the viewer may be open again (finishClose).
+  dialog.addEventListener("cancel", event => {
+    event.preventDefault();
+    closeViewer(internals);
+  });
   dialog.addEventListener("close", () => {
     if (!dialog.open) finishClose(internals);
   });
@@ -399,6 +407,15 @@ function createViewer(): ViewerInternals {
     internals.trackpadPinch = null;
   });
 
+  // A press on the toolbar between its controls is a press on the viewer:
+  // a drag from there pans, as from anywhere else. The viewport captures the
+  // pointer, so its moves and release reach the tracker there. A control
+  // stays a control.
+  toolbar.addEventListener("pointerdown", event => {
+    if (event.button !== 0 || (event.target as Element | null)?.closest("button")) return;
+    if (internals.tracker.down(pointerPoint(event))) capturePointer(viewport, event.pointerId);
+  });
+
   viewport.addEventListener("pointerdown", event => {
     if (event.button !== 0) {
       return;
@@ -425,6 +442,9 @@ function createViewer(): ViewerInternals {
   dialog.addEventListener(
     "wheel",
     event => {
+      // A caption or toolbar scrolling its own overflow (a very short view)
+      // takes a plain wheel; a trackpad pinch (Ctrl+wheel) still zooms.
+      if (!event.ctrlKey && (event.target as Element | null)?.closest?.(".is-overflowing")) return;
       event.preventDefault();
       const factor = Math.exp(-event.deltaY * WHEEL_ZOOM_RATE);
       const geometry = measure(internals);
@@ -459,6 +479,7 @@ function createViewer(): ViewerInternals {
   if (Observer) {
     new Observer(() => {
       if (!dialog.open) return;
+      syncOverflow(internals);
       endGesture(internals);
       if (!internals.content.base) return;
       if (internals.fitted) fitToViewport(internals);
@@ -468,6 +489,7 @@ function createViewer(): ViewerInternals {
     // media fits again when either changes size: a toolbar wrapping into
     // another row, a font arriving late. A zoom the reader chose stays.
     const bands = new Observer(() => {
+      syncOverflow(internals);
       if (dialog.open && internals.content.base && internals.fitted) fitToViewport(internals);
     });
     bands.observe(toolbar);
@@ -745,6 +767,15 @@ function syncToolbar(internals: ViewerInternals): void {
   if (lostFocus) buttons.close.focus();
 }
 
+// Whether the caption and the toolbar each overflow the share of the height
+// they get (styles.css): one that does scrolls inside itself and takes the
+// input that scrolls it (`is-overflowing`).
+function syncOverflow(internals: ViewerInternals): void {
+  for (const element of [internals.caption, internals.toolbar]) {
+    element.classList.toggle("is-overflowing", !element.hidden && element.scrollHeight > element.clientHeight + 1);
+  }
+}
+
 // Text only, so a hostile file name stays inert, and as given: the name the
 // surface passes is shown unchanged.
 function syncCaption(internals: ViewerInternals, caption: string | undefined): void {
@@ -900,10 +931,15 @@ function toViewport(internals: ViewerInternals, point: Point): Point {
 }
 
 // Whether a client point is on the caption shown across the top.
-function onCaption(internals: ViewerInternals, point: Point): boolean {
-  if (internals.caption.hidden) return false;
-  const rect = internals.caption.getBoundingClientRect();
-  return rect.width > 0 && point.x >= rect.left && point.x <= rect.right && point.y >= rect.top && point.y <= rect.bottom;
+// Whether `point` is on the viewer's chrome: the caption's text, or the
+// toolbar.
+function onChrome(internals: ViewerInternals, point: Point): boolean {
+  const within = (element: HTMLElement) => {
+    if (element.hidden) return false;
+    const rect = element.getBoundingClientRect();
+    return rect.width > 0 && point.x >= rect.left && point.x <= rect.right && point.y >= rect.top && point.y <= rect.bottom;
+  };
+  return within(internals.caption) || within(internals.toolbar);
 }
 
 // The media's displayed rectangle in client coordinates.
@@ -932,7 +968,7 @@ function apply(internals: ViewerInternals, next: ZoomTransform, mode: CommitMode
     return;
   }
   const geometry = measured ?? measure(internals);
-  const bounded = boundKeepVisible(next, internals.content.base, geometry.viewport);
+  const bounded = boundKeepVisible(next, internals.content.base, geometry.viewport, geometry.bands);
   // Only a move away from it ends the fit: a step that cannot change the
   // scale (zoom out at the minimum) leaves fitted media to fit a new size.
   if (!sameTransform(bounded, internals.transform)) internals.fitted = false;

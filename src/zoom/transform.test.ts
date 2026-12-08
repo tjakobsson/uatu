@@ -236,6 +236,20 @@ describe("boundKeepVisible", () => {
   });
 });
 
+describe("boundKeepVisible between bands", () => {
+  test("the margin stays in view between the caption and toolbar bands, not behind them", () => {
+    const tiny = { width: 10, height: 10 };
+    const bands = { top: 40, bottom: 80 };
+    const down = boundKeepVisible({ tx: 0, ty: 5000, scale: 1 }, tiny, VIEWPORT, bands);
+    expect(down.ty).toBe(VIEWPORT.height - bands.bottom - 10);
+    const up = boundKeepVisible({ tx: 0, ty: -5000, scale: 1 }, tiny, VIEWPORT, bands);
+    expect(up.ty).toBe(bands.top);
+    const content = { width: 400, height: 300 };
+    const below = boundKeepVisible({ tx: 0, ty: 5000, scale: 2 }, content, VIEWPORT, bands);
+    expect(below.ty).toBe(VIEWPORT.height - bands.bottom - PAN_KEEP_VISIBLE);
+  });
+});
+
 describe("boundCover", () => {
   // Inline zoom: the box is the media's at-fit box, the content is the media
   // at its at-fit size, so fit is scale 1 at the origin.

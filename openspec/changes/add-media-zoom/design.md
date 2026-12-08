@@ -131,8 +131,9 @@ stay tied to Mermaid, and the import graph gains a cycle risk.
 
 ### 2. Frame and toolbar markup that never nests controls
 
-Each zoomable media gets a clipping frame (`overflow: hidden`). The frame
-takes on the media's at-fit layout box (`display: inline-block`,
+Each zoomable media gets a frame, which does not clip itself: the clip
+inside it does (the toolbar, outside the clip, can sit outside the media).
+The frame takes on the media's at-fit layout box (`display: inline-block`,
 `max-width: 100%`, `line-height: 0`, the image's own vertical alignment),
 so at fit nothing moves. Inside the frame are:
 
@@ -211,7 +212,9 @@ Markdown, and the spec excludes them.
 
 Mermaid's expand badge becomes the toolbar's expand control. The render
 module only draws and sizes a diagram, and tells the adapter of every
-outcome: a drawing, an error drawing, or nothing. Its button that opens the
+outcome, classified once (`DiagramOutcome`: a drawing, an error drawing, or
+nothing), the same classification that keeps error drawings out of its
+cache. Its button that opens the
 viewer is made, with its frame, by the preview adapter on the owned path, so
 a diagram that renders in a body no longer presented, or a syntax-error
 drawing, offers no control that opens nothing. Both failures count as the
@@ -458,7 +461,15 @@ is open it is also placed on the visual viewport (through
 reader has pinch-zoomed it covers what is visible, and its toolbar is scaled
 back by the page zoom to keep its usual on-screen size. The toolbar is kept
 inside the safe box and wraps into rows when its controls do not fit one
-(six 44px controls on a 320px phone). When the viewport changes size (a
+(six 44px controls on a 320px phone). One rule keeps the chrome inside a
+very short view (320×100): the toolbar takes at most three fifths of the
+height between its and the caption's margins, never less than one row, and
+the caption at most a third, never more than the toolbar leaves; each
+scrolls inside itself past its share. An overflowing caption takes input so
+it can scroll (it otherwise passes presses through), and a plain wheel over
+either scrolls it, a trackpad pinch still zooming the media. Simpler
+alternatives fall short: a single scrolling row hides controls off its
+ends at every size, and a side column leaves a long caption no room. When the viewport changes size (a
 rotation, a resize), fitted media fits again and zoomed media keeps its
 scale, brought back within the pan bound. The kept scale can then lie below
 the new range (a viewport that grew raises the minimum fit had lowered), so
@@ -521,7 +532,7 @@ or cleared with no transform set (an open, a close, a resize before the
 media has a size) ends it through the same helper, `endGesture`, rather than
 let its next update jump from the old size. A press outside the viewport (a
 toolbar control's), which the tracker does not see, also breaks tap pairing
-(`forgetTap`), so backdrop, toolbar, backdrop is no double-tap. The caption is a target of its own in the gesture tracker: a tap there
+(`forgetTap`), so backdrop, toolbar, backdrop is no double-tap. The caption, and the toolbar between its controls, are a target of their own in the gesture tracker (`chrome`): a tap there
 never dismisses, never fits, and pairs with no other tap, on any target. A
 shown compact toolbar is placed again on any change of the view's or its
 container's size, height alone included, as on a scroll, and on a visual
@@ -544,7 +555,10 @@ Every place is a candidate judged the same way, in that order (above,
 below, right, left, over the top), each with the toolbar laid out for its
 room and measured: a place counts only if the toolbar's whole box, width and
 height, is inside the visible area and the page's own there. The first that
-is wins; where none is, the one showing the largest share of the toolbar.
+is wins; where none is, the one showing the largest share of the toolbar,
+as the page actually shows it: points across the box, at least one per
+control, inside the visible area and hit-tested as the page's own, so a
+place under a sticky header counts for nothing.
 In a short pane the side whose wrapped rows fit in height is taken over one
 that only fits them in width.
 

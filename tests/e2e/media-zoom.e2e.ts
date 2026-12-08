@@ -33,6 +33,7 @@ import {
   checkerboardPng as png,
   expectViewerClosed,
   expectViewerControlsVisible,
+  expectViewerChromeReachable,
   expectViewerOpen,
   mouseDrag,
   pinch,
@@ -540,6 +541,23 @@ test.describe("the media viewer on a pinch-zoomed page", () => {
       expect(Math.abs(layout.dialog[side] - layout.visible[side]), `dialog ${side}`).toBeLessThan(1);
     }
     await expectViewerControlsVisible(page);
+  });
+});
+
+test.describe("the media viewer in a very short view", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+
+  test("a linked raster's six controls all stay reachable at 320×100", async ({ page, request }) => {
+    await seed(page, request);
+    await openTouchFile(page, "media.md");
+    const linked = page.locator('#preview .media-zoom-frame:has(> .media-zoom-clip > a > img[alt="linked photo"])');
+    await expectLaidOut(linked);
+    await linked.tap();
+    await expectViewerOpen(page);
+    await expect(page.locator(".media-viewer-toolbar button")).toHaveCount(6);
+    await page.setViewportSize({ width: 320, height: 100 });
+    await afterAnimationFrames(page);
+    await expectViewerChromeReachable(page);
   });
 });
 

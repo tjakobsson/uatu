@@ -484,6 +484,21 @@ E2E fixtures go through `/__e2e/reset` extras, as in
 - [x] 20.5 One e2e transform tolerance, `CommitMode` exported from
   `motion.ts`, a typed `PreviewZoomSession`.
 
+## 21. Fourteenth review fixes
+
+- [x] 21.1 An image with no usable source (malformed, or removed by
+  sanitizing) stays plain, its link too.
+- [x] 21.2 In a very short view the toolbar and caption each keep to a share
+  of the height and scroll inside it (320×100 e2e).
+- [x] 21.3 The viewer's pan bound keeps the margin clear of the toolbar and
+  caption bands.
+- [x] 21.4 A drag from the toolbar between its controls pans (`chrome` tap
+  target); Escape closes through the immediate path (`cancel`).
+- [x] 21.5 The inline fallback placement ranks by hit-tested visible share.
+- [x] 21.6 The render outcome passes through the Mermaid callback
+  (`DiagramOutcome`); the zoom-side SVG test is gone; proposal and design
+  wording fixed.
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with

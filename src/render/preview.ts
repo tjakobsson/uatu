@@ -76,10 +76,25 @@ const renderedSvgCache = new Map<string, string>();
 // such as malformed front matter, or no Mermaid runtime). The preview attaches
 // inline zoom to a valid diagram as it renders out of the lazy queue, and
 // treats the other outcomes as the diagram gone.
-let diagramRenderedListener: ((node: HTMLElement) => void) | null = null;
+let diagramRenderedListener: ((node: HTMLElement, outcome: DiagramOutcome) => void) | null = null;
 
-export function onMermaidDiagramRendered(listener: ((node: HTMLElement) => void) | null): void {
+export function onMermaidDiagramRendered(listener: ((node: HTMLElement, outcome: DiagramOutcome) => void) | null): void {
   diagramRenderedListener = listener;
+}
+
+// What a render left in a diagram's node: a valid drawing, Mermaid's error
+// drawing, or nothing at all. The one classification the cache and the
+// listener both use.
+export type DiagramOutcome = "drawing" | "error" | "none";
+
+function diagramOutcome(node: HTMLElement): DiagramOutcome {
+  const svg = node.querySelector<SVGElement>("svg");
+  if (!svg) return "none";
+  return isErrorDiagramSvg(svg) ? "error" : "drawing";
+}
+
+function notifyRendered(node: HTMLElement): void {
+  diagramRenderedListener?.(node, diagramOutcome(node));
 }
 
 // Picks diagrams that render as soon as they are installed instead of waiting
@@ -288,7 +303,7 @@ async function renderSingleDiagram(
     node.innerHTML = cachedSvg;
     node.classList.remove(PENDING_CLASS);
     normalizeRenderedDiagram(node);
-    diagramRenderedListener?.(node);
+    notifyRendered(node);
     return;
   }
 
@@ -301,7 +316,7 @@ async function renderSingleDiagram(
   }
   if (!mermaid) {
     node.classList.remove(PENDING_CLASS);
-    diagramRenderedListener?.(node);
+    notifyRendered(node);
     return;
   }
   if (!lastThemeInputs || !themeInputsEqual(lastThemeInputs, themeInputs)) {
@@ -327,7 +342,7 @@ async function renderSingleDiagram(
 
   const svg = node.querySelector<SVGElement>("svg");
   normalizeRenderedDiagram(node);
-  if (svg && !isErrorDiagramSvg(svg)) {
+  if (svg && diagramOutcome(node) === "drawing") {
     // Still cached even when superseded below — the SVG is valid for its
     // own theme inputs, so flipping back becomes a cache hit.
     renderedSvgCache.set(cacheKey, svg.outerHTML);
@@ -353,14 +368,14 @@ async function renderSingleDiagram(
     }
     return;
   }
-  diagramRenderedListener?.(node);
+  notifyRendered(node);
 }
 
 // Mermaid's suppressErrors path paints a syntax-error SVG instead of a
 // diagram. Those must not enter the cache — a live reload delivering the
 // corrected source has to re-render. Detection covers Mermaid's error
 // markers across versions plus the explicit attribute our tests stub.
-export function isErrorDiagramSvg(svg: SVGElement): boolean {
+function isErrorDiagramSvg(svg: SVGElement): boolean {
   if (svg.getAttribute("aria-roledescription") === "error") return true;
   if (svg.hasAttribute("data-mermaid-error")) return true;
   return svg.querySelector(".error-icon, .error-text") !== null;

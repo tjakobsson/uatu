@@ -24,7 +24,7 @@
 // different session closes the viewer and forgets all zoom. A theme change
 // re-renders diagrams in place and keeps their zoom. Nothing here is persisted.
 
-import { isErrorDiagramSvg, onMermaidDiagramRendered, setMermaidRenderPriority } from "../render/preview";
+import { type DiagramOutcome, onMermaidDiagramRendered, setMermaidRenderPriority } from "../render/preview";
 import { withoutRevision } from "../shared/revision-url";
 import {
   activatorOf,
@@ -383,6 +383,10 @@ function closePreviewViewer(): void {
 // <picture> is framed, and activates, in the image's place.
 function activatorFor(image: HTMLImageElement): HTMLElement | null {
   if (image.closest(`.${FRAME_CLASS}`)) return null;
+  // An image with no source the viewer could show (a malformed URL, or one
+  // sanitizing removed, which would resolve to the document itself) is no
+  // media: it and its link stay plain, and a click follows the link.
+  if (!hasUsableSource(image)) return null;
   const media = pictureOf(image) ?? image;
   // Inside a disclosure's <summary>, framing would nest a control in it, as
   // in a link with other content: the image stays plain.
@@ -392,6 +396,17 @@ function activatorFor(image: HTMLImageElement): HTMLElement | null {
   // A link that holds more than the image stays a plain link: framing the
   // image inside it would nest a control in a link.
   return isOnlyContent(link, media) ? link : null;
+}
+
+function hasUsableSource(image: HTMLImageElement): boolean {
+  const source = previewImageSource(image).trim();
+  if (!source) return false;
+  try {
+    new URL(source, image.baseURI);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // The interactive element, besides a link, that document sanitizing keeps
@@ -493,7 +508,7 @@ function imageDescriptor(image: HTMLImageElement, frame: HTMLElement): ViewerDes
 // carried zoom and viewer, only when it belongs to the body presented. One
 // rendered in a body no longer presented (an earlier revision's, another
 // file's while it loads) stays a plain trigger: no zoom markup, no state.
-function attachDiagram(node: HTMLElement): void {
+function attachDiagram(node: HTMLElement, outcome: DiagramOutcome): void {
   const root = previewRoot();
   if (!root || !presents(node)) return;
   const identity = mermaidIdentity(node, root);
@@ -503,8 +518,7 @@ function attachDiagram(node: HTMLElement): void {
   // controller a redraw of this node would take its zoom from), so a later
   // fix starts at fit; an open viewer on it keeps the last valid drawing, at
   // fit (orphan).
-  const drawn = node.querySelector<SVGElement>("svg");
-  if (!drawn || isErrorDiagramSvg(drawn)) {
+  if (outcome !== "drawing") {
     carry.forget(identity);
     diagramZoom.get(node)?.dispose();
     diagramZoom.delete(node);

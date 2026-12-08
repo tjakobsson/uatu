@@ -324,6 +324,19 @@ describe("what a framed image's control says", () => {
     expect(frameOf("was in a label")).not.toBeNull();
   });
 
+  test("an image with no usable source, a malformed one or one sanitizing removed, stays plain, and so does its link", () => {
+    mount(newSession(), '<p><a href="./t.md"><img src="http://[" alt="malformed"></a></p><p><a href="./u.md"><img alt="removed"></a></p><p><img src="  " alt="blank"></p>');
+    expect(preview.querySelector(".media-zoom-frame")).toBeNull();
+    for (const link of Array.from(preview.querySelectorAll("a"))) {
+      const click = new window.Event("click", { bubbles: true, cancelable: true });
+      for (const [key, value] of Object.entries({ isTrusted: true, detail: 1 })) Object.defineProperty(click, key, { value });
+      link.querySelector("img")!.dispatchEvent(click);
+      // The link is followed as any plain link is: nothing claims the click.
+      expect(click.defaultPrevented).toBe(false);
+    }
+    expect(viewerOpen()).toBe(false);
+  });
+
   test("a description the author linked to the image stays its description, on the link or picture that takes focus", () => {
     mount(newSession(), renderMarkdownToHtml([
       '<a href="./t.md"><img src="./a.png" alt="linked" aria-describedby="note"></a>',
