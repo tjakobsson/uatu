@@ -675,24 +675,25 @@ a chunked body (CRLF line ends, chunk sizes of at most 13 significant hex
 digits, `;`-introduced extensions), or else, and whenever that framing is
 broken, Bun closing. An answer header block that would grow past 64 KiB closes
 both connections before more of it is kept; one the application leaves
-unfinished (no CRLF CRLF, such as bare LF line ends) when it closes is relayed
-as it came before the client side is retired; framing values are trimmed of
-spaces and tabs only, and a transfer-coding list frames the body only if every
-element is a plain token and only the last is `chunked`, and a `Content-Length`
-beside it is still validated; malformed framing (a folded or malformed header
-line, a bare CR or LF, an invalid framing value, a field value, continuation
-line or reason phrase with a byte other than visible characters, obs-text,
-spaces and tabs, judged by one byte rule everywhere) breaks the framing, even
-of a HEAD, 204 or 304 answer. It then destroys the private connection at once
-and ends the public one; once the answer has drained, the public one lingers,
-reading and discarding client input until the client ends it or for at most 2 s
-(RFC 9112 9.6), and is then destroyed, even if the client keeps its side open.
-Some failures abort instead, destroying the public connection at once with no
-drain or linger (and the private one with it): held input or an answer head
-past 64 KiB, a public socket error, and a Host that forms no URL (a request
-that also declares a body gets the 400 instead); an abort takes precedence over
-a refused answer still being relayed, drained or lingering. Retiring
-connections count the client input they read and discard in
+unfinished (no CRLF CRLF, such as bare LF line ends) when it closes or its
+connection fails is relayed as it came before the client side is retired;
+framing values are trimmed of spaces and tabs only, and a transfer-coding list
+frames the body only if every element is a plain token and only the last is
+`chunked`, and a `Content-Length` beside it is still validated; malformed
+framing (a folded or malformed header line, a bare CR or LF, an invalid framing
+value, a field value, continuation line or reason phrase with a byte other than
+visible characters, obs-text, spaces and tabs, judged by one byte rule
+everywhere) breaks the framing, even of a HEAD, 204 or 304 answer. At the
+answer's end it destroys the private connection at once and ends the public
+one; once the answer has drained, the public one lingers, reading and
+discarding client input until the client ends it or for at most 2 s (RFC 9112
+9.6), and is then destroyed, even if the client keeps its side open. Some
+failures abort instead, destroying the public connection at once with no drain
+or linger (and the private one with it): held input or an answer head past 64
+KiB, a public socket error, and a Host that forms no URL (a request that also
+declares a body gets the 400 instead); an abort takes precedence over a refused
+answer still being relayed, drained or lingering. Retiring connections count
+the client input they read and discard in
 `media.upgrade_discarded_bytes_total`. Graceful stop destroys lingering
 connections rather than waiting, and one still draining when stop starts is
 destroyed once drained. A failing private connection (from its error, not its

@@ -39,7 +39,8 @@ Media GET/HEAD SHALL use revision-bound routes under the workspace base path, en
 
 #### Scenario: The boundary finds the end of a refused answer
 - **WHEN** the boundary receives a refused upgrade's final answer whose framing is well formed: no body for a HEAD request or a 204 or 304 status, a single `Content-Length` of at most 15 significant digits, or a chunked body
-- **THEN** it determines where the answer ends from that framing (after the headers, after that many body bytes, or after the terminating zero-size chunk and trailers, however the bytes are split) and closes the connections there, whether or not the application closes its connection
+- **THEN** it determines where the answer ends from that framing (after the headers, after that many body bytes, or after the terminating zero-size chunk and trailers, however the bytes are split), whether or not the application closes its connection
+- **AND** there the boundary closes the application connection at once and retires the client connection gracefully: what is queued drains, then it is ended and lingers (see "A connection the relay ends otherwise retires gracefully")
 - **AND** a chunked body counts as framed only if every line ends with CRLF, every chunk size has at most 13 significant hex digits, anything after a size is one or more extensions, each `;` then a token name, optionally `=` and a token or quoted-string value, with spaces or tabs allowed around `;` and `=` but never at the line's end, and every trailer line is a well-formed field line; extension and trailer lines may be of any length
 - **AND** framing header values are trimmed of HTTP whitespace (spaces and tabs) only; other whitespace, such as a no-break space, is not trimmed, and the remaining value must match its field's grammar or the framing is broken
 - **AND** every header and trailer field value, and the status line's reason phrase, may hold only visible characters, obs-text, spaces and tabs; any other byte, such as NUL or DEL, breaks the framing
@@ -87,8 +88,9 @@ Media GET/HEAD SHALL use revision-bound routes under the workspace base path, en
 - **THEN** the boundary closes the connection, ending the application's request, without holding more than 64 KiB or pausing reads, including bytes that arrive with the handshake
 
 #### Scenario: An upgrade request whose Host forms no URL is closed
-- **WHEN** an upgrade request's Host header cannot form the request's public URL
-- **THEN** the boundary closes the connection without opening a connection to the application
+- **WHEN** an upgrade request that declares no body has a Host header that cannot form the request's public URL
+- **THEN** the boundary closes the connection at once, without opening a connection to the application
+- **AND** a request that also declares a body is not closed this way: it gets the boundary's 400 and is retired gracefully, its body read and discarded (see "An upgrade request with a body is refused at the boundary")
 
 #### Scenario: An upgrade request with a body is refused at the boundary
 - **WHEN** an upgrade request that reaches the boundary carries a `Transfer-Encoding`, more than one `Content-Length` (even if all are zero), or a `Content-Length` that is not a run of decimal digits worth zero (`0` and `00` are both zero)

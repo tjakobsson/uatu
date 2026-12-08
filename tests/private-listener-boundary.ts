@@ -104,5 +104,7 @@ export async function startPrivateListenerBoundary(answerWith: PrivateAnswer,
   addDisposal(() => boundary.server.stop(true)); await boundary.ready;
   // What reached the private wire after the upgrade request's headers.
   const afterRequest = () => bodyAfterHead(wire.received);
-  return { ...boundary, wire, ...upgradeGauges(metrics), afterRequest, host: `127.0.0.1:${boundary.server.port}` };
+  // The application's sockets that are still open.
+  const applicationSockets = () => [...accepted];
+  return { ...boundary, wire, ...upgradeGauges(metrics), afterRequest, applicationSockets, host: `127.0.0.1:${boundary.server.port}` };
 }
