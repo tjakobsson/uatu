@@ -25,7 +25,8 @@ export const UPGRADE_METRICS = {
   backpressure: "media.upgrade_backpressure_active",
   /** Bytes of unfinished answer header blocks. */
   answerHeadBytes: "media.upgrade_answer_head_bytes",
-  /** Answer bytes written toward clients. */
+  /** Relayed application answer bytes written toward clients (not the
+   * boundary's own 400). */
   answerBytes: "media.upgrade_answer_bytes_total",
   /** Client sides draining or lingering. */
   retiring: "media.upgrade_retiring",
@@ -100,11 +101,35 @@ export function createClientBackpressureWait(
     /** Takes the wait over for the 101 handoff: the private side stays
      * paused, and only `clearClientWait` ends the wait. */
     holdPrivateUntilHandoffWritten() { stopListening(); begin(); },
-    /** Ends the wait. The private side resumes through its next owner: the
-     * drain path above, or the tunnel's pipes after the handoff. */
-    clearClientWait() { if (active) { active = false; gauge(-1); } },
+    /** Cancels the wait: removes any pending drain listener and clears the
+     * accounting. The private side resumes through its next owner: the drain
+     * path above, or the tunnel's pipes after the handoff. */
+    clearClientWait() { stopListening(); if (active) { active = false; gauge(-1); } },
   };
   return wait;
+}
+
+/** Writes the 101 handoff (the 101 and what followed it) to the client with
+ * the private side held paused, and starts the tunnel, both pipes, only in
+ * that write's callback: write() returning true would only mean the bytes
+ * are below the high-water mark. Exported for its unit tests. */
+export function writeHandoffThenTunnel(
+  client: { pause(): unknown; write(data: Buffer, callback: (error?: Error | null) => void): unknown; readonly writableEnded: boolean; pipe(destination: never, options: { end: false }): unknown },
+  privateSide: { pipe(destination: never, options: { end: false }): unknown },
+  handoff: Buffer,
+  wait: ReturnType<typeof createClientBackpressureWait>,
+): void {
+  client.pause();
+  wait.holdPrivateUntilHandoffWritten();
+  client.write(handoff, error => {
+    wait.clearClientWait();
+    // Neither pipe ends the other side: the private side's end or close
+    // retires the client side, and the client's EOF is forwarded by the
+    // relay. If the application ended its side first, its EOF has already
+    // retired the client side and destroyed the private one; no direction
+    // is left to start.
+    if (!error && !client.writableEnded) { client.pipe(privateSide as never, { end: false }); privateSide.pipe(client as never, { end: false }); }
+  });
 }
 
 /** Only GET/HEAD media use the Node response writer. Other traffic is streamed
@@ -273,7 +298,8 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
   //                    bytes), refused: forward; otherwise keep for later
   //   private connect  write the upgrade request -> pending
   //   private 1xx      relay as is, stay pending
-  //   private 101      relay, write the held bytes -> accepted; the private
+  //   private 101      forward the held bytes (then a held EOF) to the
+  //                    application, relay the 101 -> accepted; the private
   //                    side stays paused until the 101 has been flushed
   //   private final    relay with Connection: close, drop held -> refused
   //   answer complete  refused: destroy the private side, retire the
@@ -452,17 +478,17 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
       if (!unfinished.length || socket.writableEnded) return;
       phase = "refused"; writeClient(unfinished);
     };
-    upstream.on("error", () => { relayUnfinishedHead(); clientRetirement.retire("drain"); });
+    // The private side's error or close: relay an unfinished head, then
+    // retire the client side gracefully.
+    const retireAfterPrivateEnded = () => { relayUnfinishedHead(); clientRetirement.retire("drain"); };
+    upstream.on("error", retireAfterPrivateEnded);
     socket.on("error", closeBoth);
     socket.on("close", () => { upstream.destroy(); cleanUpOnSocketClose(); });
-    upstream.on("close", () => { relayUnfinishedHead(); cleanUpOnSocketClose(); clientRetirement.retire("drain"); });
-    // On a tunnel, the application's end of its side reaches the client as
-    // soon as it arrives (after what was piped before it); retirement still
-    // owns destroying the connection once the private side closes.
-    // The application's EOF ends the tunnel: what it sent before is already
-    // queued for the client, so the client side is retired at once and the
-    // private side destroyed, rather than waiting for its close, which
-    // writes the application no longer reads could hold back forever.
+    upstream.on("close", () => { retireAfterPrivateEnded(); cleanUpOnSocketClose(); });
+    // On a tunnel, the application's EOF ends the tunnel: what it sent
+    // before is already queued for the client, so the client side is retired
+    // at once and the private side destroyed, rather than waiting for its
+    // close, which writes the application no longer reads could hold back.
     upstream.on("end", () => { if (phase === "accepted") { clientRetirement.retire("drain"); upstream.destroy(); } });
     if (head.length) hold(head);
     socket.on("data", hold);
@@ -503,20 +529,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
           phase = "accepted";
           for (const chunk of heldInput.take()) upstream.write(chunk);
           forwardOrHoldClientEof();
-          // Counted as paused for the client until the write callback says
-          // the handoff has been flushed; write() returning true only means
-          // it is below the high-water mark.
-          socket.pause();
-          clientWait.holdPrivateUntilHandoffWritten();
-          socket.write(recordAnswerBytes(Buffer.concat([block, rest])), error => {
-            clientWait.clearClientWait();
-            // Neither pipe ends the other side: the private side's close retires
-            // the client side, the client's EOF is forwarded by forwardOrHoldClientEof.
-            // If the application ended its side first, its EOF has already
-            // retired the client side and destroyed the private one; no
-            // direction is left to start.
-            if (!error && !socket.writableEnded) { socket.pipe(upstream, { end: false }); upstream.pipe(socket, { end: false }); }
-          });
+          writeHandoffThenTunnel(socket, upstream, recordAnswerBytes(Buffer.concat([block, rest])), clientWait);
           return;
         }
         phase = "refused";

@@ -51,7 +51,7 @@ export function capturePrivateConnections(onPipe: (socket: Socket) => void = () 
 
 /** A complete 404 refusal with a Content-Length `body`, as an application
  * sends it. */
-export const refusalWithBody = (body: string) => `HTTP/1.1 404 Not Found\r\nContent-Length: ${body.length}\r\n\r\n${body}`;
+export const refusalWithBody = (body: string) => `HTTP/1.1 404 Not Found\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`;
 
 /** A well-formed 101 for a WebSocket upgrade, as an application sends it. */
 export const ACCEPTED_101 = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n";

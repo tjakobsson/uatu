@@ -6,7 +6,7 @@ import { connect, createServer as createNetServer, type AddressInfo, type Socket
 import path from "node:path";
 import os from "node:os";
 import type { Server } from "bun";
-import { createClientBackpressureWait, startMediaHttpBoundary, type MediaHttpBoundary } from "./media-http-boundary";
+import { createClientBackpressureWait, startMediaHttpBoundary, writeHandoffThenTunnel, type MediaHttpBoundary } from "./media-http-boundary";
 import { EventEmitter } from "node:events";
 import { bodyAfterHead, expectRefusedConnectionNotReused, maskedTextFrame, openRawHttpConnection, websocketUpgradeRequest } from "../../tests/raw-http-connection";
 import { MetricsRegistry } from "../debug/metrics";
@@ -711,22 +711,29 @@ const waitForClosureWhileWriting = (connection: ReturnType<typeof openRawHttpCon
 
 const smallRefusal = refusalWithBody("refused");
 
-test("lingering: a longer injected linger is clamped to the default 2 seconds", async () => {
-  const app = await privateListenerBoundary(socket => socket.write(smallRefusal), { upgradeLingerMs: 60_000 });
-  app.wire.answer();
-  // Record the delays the boundary asks timers for, instead of timing them.
+/** Records the delays timers are asked for until `stop`, instead of timing
+ * them; the real timers still run. */
+function recordTimerDelays() {
   const delays: number[] = [];
   const realSetTimeout = globalThis.setTimeout;
   globalThis.setTimeout = ((handler: () => void, delay?: number, ...rest: unknown[]) => {
     delays.push(delay ?? 0); return realSetTimeout(handler, delay, ...rest);
   }) as typeof setTimeout;
-  disposals.push(() => { globalThis.setTimeout = realSetTimeout; });
+  const stop = () => { globalThis.setTimeout = realSetTimeout; };
+  disposals.push(stop);
+  return { delays, stop };
+}
+
+test("lingering: a longer injected linger is clamped to the default 2 seconds", async () => {
+  const app = await privateListenerBoundary(socket => socket.write(smallRefusal), { upgradeLingerMs: 60_000 });
+  app.wire.answer();
+  const timers = recordTimerDelays();
   const connection = openConnectionWithTeardown(app, { allowHalfOpen: true });
   connection.socket.write(websocketUpgradeRequest("/refused", app.host));
   await until(() => connection.ended() && app.retiring() === 1);
-  globalThis.setTimeout = realSetTimeout;
-  expect(delays).toContain(2000);
-  expect(Math.max(...delays)).toBe(2000);
+  timers.stop();
+  expect(timers.delays).toContain(2000);
+  expect(Math.max(...timers.delays)).toBe(2000);
 });
 
 test("lingering: graceful stop ends it at once, well before the linger timer", async () => {
@@ -743,14 +750,16 @@ test("lingering: the linger timer destroys a connection whose client never ends 
   // A short injected linger keeps the bounds meaningful under load.
   const app = await privateListenerBoundary(socket => socket.write(smallRefusal), { upgradeLingerMs: 300 });
   app.wire.answer();
+  const timers = recordTimerDelays();
   const connection = openConnectionWithTeardown(app, { allowHalfOpen: true });
   connection.socket.write(websocketUpgradeRequest("/refused", app.host));
-  await until(() => connection.ended());
-  const ended = Date.now();
-  // Writes are discarded while it lingers, and reset once it is destroyed.
+  await until(() => connection.ended() && app.retiring() === 1);
+  timers.stop();
+  // The linger asked for exactly the configured delay...
+  expect(timers.delays).toContain(300);
+  // ...and the connection closes: writes are discarded while it lingers,
+  // and reset once it is destroyed.
   await waitForClosureWhileWriting(connection);
-  expect(Date.now() - ended).toBeGreaterThanOrEqual(250);
-  expect(Date.now() - ended).toBeLessThan(1500);
 });
 
 /** A refusal the application starts with 8 MiB of a longer body, to a
@@ -908,6 +917,25 @@ async function observeTunnelStart(answer: string) {
   connection.socket.resume();
   return { app, connection, tunnelStarts };
 }
+
+test("the tunnel starts only once the 101 handoff's write callback has fired", () => {
+  // The public socket's write callback is held here, which the wire cannot do.
+  const pipes: string[] = [];
+  let writeCallback: ((error?: Error | null) => void) | undefined;
+  const client = Object.assign(new EventEmitter(), {
+    writableEnded: false, paused: false,
+    pause() { this.paused = true; },
+    write(_data: Buffer, callback: (error?: Error | null) => void) { writeCallback = callback; return false; },
+    pipe() { pipes.push("client -> application"); },
+  });
+  const privateSide = { pause() {}, resume() {}, pipe() { pipes.push("application -> client"); } };
+  let gauge = 0;
+  const wait = createClientBackpressureWait(client, privateSide, delta => { gauge += delta; });
+  writeHandoffThenTunnel(client, privateSide, Buffer.from("HTTP/1.1 101 Switching Protocols\r\n\r\n"), wait);
+  expect({ pipes, paused: client.paused, gauge }).toEqual({ pipes: [], paused: true, gauge: 1 });
+  writeCallback!();
+  expect({ pipes, gauge }).toEqual({ pipes: ["client -> application", "application -> client"], gauge: 0 });
+});
 
 test("the 101 handoff takes the backpressure wait over from a pending drain", () => {
   // Over the wire this ordering cannot be seen: Bun emits the informational
