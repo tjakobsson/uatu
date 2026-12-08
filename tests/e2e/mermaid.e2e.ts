@@ -744,7 +744,7 @@ test.describe("desktop layout", () => {
     await page.mouse.move(centreX, centreY);
     await page.mouse.wheel(0, -240);
     // One wheel event, one zoom step: once it has landed the anchor can be read.
-    await expect.poll(scale).toBeGreaterThan(fittedScale);
+    await expect.poll(() => readStageScale(page)).toBeGreaterThan(fittedScale);
     const anchorAfter = await page.evaluate(
       ({ x, y }) => {
         const stageEl = document.querySelector<HTMLElement>(".media-viewer-stage")!;
@@ -772,7 +772,7 @@ test.describe("desktop layout", () => {
     await page.keyboard.press("+");
     expect(await readStageScale(page)).toBeGreaterThan(fittedScale);
     await page.keyboard.press("-");
-    await expect.poll(scale).toBeCloseTo(fittedScale, 3);
+    await expect.poll(() => readStageScale(page)).toBeCloseTo(fittedScale, 3);
     await page.keyboard.press("+");
     await page.keyboard.press("0");
     await expectStageTransform(page, fitted);
