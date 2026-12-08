@@ -545,6 +545,47 @@ describe("an open viewer across a re-render", () => {
     });
   });
 
+  test("a responsive image still waiting to open does not open once another image has opened the viewer, nor after it was closed", () => {
+    mount(newSession(), [
+      '<p><picture><source srcset="./wide.png" media="(min-width: 1px)"><img src="./a.png" alt="slow" width="400" height="300"></picture></p>',
+      '<p><img src="./b.png" alt="other"></p>',
+    ].join(""));
+    layOutAll();
+    load("other");
+    // The slow picture is activated; it waits for its source.
+    pressEnter("slow");
+    expect(viewerOpen()).toBe(false);
+    // Another image is opened meanwhile.
+    pressEnter("other");
+    expect(viewerOpen()).toBe(true);
+    const shown = () => document.querySelector(".media-viewer-stage img")!.getAttribute("src");
+    expect(shown()).toBe(`${BASE}b.png`);
+    // The slow picture's source arrives: the newer viewer stays as it is.
+    load("slow", `${BASE}wide.png`);
+    expect(shown()).toBe(`${BASE}b.png`);
+    // And once the reader has closed it, it stays closed.
+    document.querySelector<HTMLButtonElement>(".media-viewer-close")!.click();
+    expect(viewerOpen()).toBe(false);
+    frameOf("slow").querySelector("img")!.dispatchEvent(new window.Event("load"));
+    expect(viewerOpen()).toBe(false);
+  });
+
+  test("a responsive image still waiting to open does not open once the viewer has opened and closed in between", () => {
+    mount(newSession(), [
+      '<p><picture><source srcset="./wide.png" media="(min-width: 1px)"><img src="./a.png" alt="slow" width="400" height="300"></picture></p>',
+      '<p><img src="./b.png" alt="other"></p>',
+    ].join(""));
+    layOutAll();
+    load("other");
+    pressEnter("slow");
+    // Something opens the viewer and the reader dismisses it, all before the
+    // slow picture's source arrives: what it asked for is stale.
+    pressEnter("other");
+    document.querySelector<HTMLButtonElement>(".media-viewer-close")!.click();
+    load("slow", `${BASE}wide.png`);
+    expect(viewerOpen()).toBe(false);
+  });
+
   test("follows a linked responsive image's new copy to its link at once, before the browser picks its source", () => {
     const key = newSession();
     const body = '<p><a href="./t.md"><picture><source srcset="./wide.png" media="(min-width: 1px)"><img src="./a.png" alt="linked responsive"></picture></a></p>';

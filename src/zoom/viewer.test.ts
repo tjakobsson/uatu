@@ -699,6 +699,36 @@ describe("a viewer session across re-renders", () => {
     expect(focused).toEqual(["second"]);
   });
 
+  test("a replacement kept across a retarget is shown only once the newer copy confirms its source", () => {
+    runFrames();
+    const images = recordImages();
+    const session = h.viewer.openMediaViewer({ kind: "raster", src: "http://localhost/a.png" }, {});
+    sizeViewport();
+    finishLoading(images[0]!, 640, 480);
+    press("Zoom in");
+    const zoomed = state();
+    session.replace({ kind: "raster", src: "http://localhost/b.png" });
+    // A newer copy, not yet picked: the replacement goes on loading, but
+    // loaded, it waits.
+    session.retarget({ link: null, returnFocusTo: null });
+    finishLoading(images[1]!, 640, 300);
+    expect(h.document.querySelector(".media-viewer-stage img")).toBe(images[0]!);
+    // The copy picks what is already on show: the replacement goes, and
+    // the zoom stays.
+    session.replace({ kind: "raster", src: "http://localhost/a.png" });
+    expect(h.document.querySelector(".media-viewer-stage img")).toBe(images[0]!);
+    expect(state()).toEqual(zoomed);
+    // Again, and this time the copy confirms the replacement's source: it is
+    // shown at once, with nothing loaded twice.
+    session.replace({ kind: "raster", src: "http://localhost/c.png" });
+    session.retarget({ link: null, returnFocusTo: null });
+    finishLoading(images[2]!, 640, 480);
+    expect(h.document.querySelector(".media-viewer-stage img")).toBe(images[0]!);
+    session.replace({ kind: "raster", src: "http://localhost/c.png" });
+    expect(images).toHaveLength(3);
+    expect(h.document.querySelector(".media-viewer-stage img")).toBe(images[2]!);
+  });
+
   test("retarget keeps a replacement still loading and renames it; only a different source picked later supersedes it", () => {
     runFrames();
     const images = recordImages();

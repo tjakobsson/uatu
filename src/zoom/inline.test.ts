@@ -1684,6 +1684,21 @@ describe("raster pixels inline", () => {
     expect(vector.classList.contains("is-pixelated")).toBe(false);
   });
 
+  test("a raster enlarged past its native size on either axis renders sharp: a 400×100 image shown 200×200", () => {
+    const { window, document } = dom('<p><img id="i" alt="Shot" src="a.png"></p>');
+    window.devicePixelRatio = 1;
+    window.visualViewport = null;
+    const image = document.getElementById("i") as HTMLImageElement;
+    Object.defineProperty(image, "naturalWidth", { configurable: true, value: 400 });
+    Object.defineProperty(image, "naturalHeight", { configurable: true, value: 100 });
+    const frame = createInlineFrame(image, image);
+    layOut(frame, { width: 200, height: 200 });
+    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    // 1.25×: 250 wide (under 400) but 250 tall, past its 100.
+    control(frame, "Zoom in").click();
+    expect(frame.classList.contains("is-pixelated")).toBe(true);
+  });
+
   // A <picture> whose picked candidate is a 800px-wide "2x" source, which
   // reports 400 natural px. Returns the bitmap probes created.
   function responsive(candidate: string, fallback: string, kind: "raster" | "svg-image" = "raster") {

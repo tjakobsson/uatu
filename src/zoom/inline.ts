@@ -495,8 +495,8 @@ class InlineController implements InlineZoom {
   // How far the page has scrolled for the current touch pan (see handOffScroll).
   private scrolledOverflow = 0;
   private sizeWatch: ResizeObserver | null = null;
-  // The bitmap a responsive image's picked candidate has (see bitmapWidth).
-  private bitmap: { source: string; width: number } | null = null;
+  // The bitmap a responsive image's picked candidate has (see bitmapSize).
+  private bitmap: { source: string; width: number; height: number } | null = null;
   private containerWatch: { observer: ResizeObserver; width: number | null } | null = null;
   // A carried zoom whose copy had no box to apply it to yet (laid out while
   // hidden): applied once the copy is laid out, and carried on meanwhile.
@@ -548,7 +548,7 @@ class InlineController implements InlineZoom {
     on(frame, "focusin", showing);
     on(stage, "load", () => {
       this.syncFluid();
-      // Another source can have another bitmap (see bitmapWidth).
+      // Another source can have another bitmap (see bitmapSize).
       if (this.zoomed) this.updatePixelation();
     });
     this.watchSize();
@@ -1179,7 +1179,7 @@ class InlineController implements InlineZoom {
     writeZoomState(this.frame, this.current);
   }
 
-  // The width of the bitmap a raster image shows. A responsive image (in a
+  // The size of the bitmap a raster image shows. A responsive image (in a
   // <picture>) can show a candidate the browser picked by
   // a density or width descriptor, and then reports its width over that
   // descriptor (an 800px "2x" candidate reports 400) even when its URL is the
@@ -1188,21 +1188,22 @@ class InlineController implements InlineZoom {
   // as the viewer shows it, and counts as unknown (0: smooth) until then.
   // Asked only for raster media zoomed past fit, so nothing is loaded at fit
   // and a vector candidate is never loaded twice.
-  private bitmapWidth(): number {
+  private bitmapSize(): Size {
     const image = this.stage as HTMLImageElement;
     // Sanitizing strips an <img>'s own `srcset`, and chat emits none: only a
     // <picture> picks a candidate.
     const responsive = image.parentElement?.tagName === "PICTURE";
-    if (!responsive) return image.naturalWidth;
+    if (!responsive) return { width: image.naturalWidth, height: image.naturalHeight };
     const source = image.currentSrc;
-    if (!source) return 0;
+    if (!source) return { width: 0, height: 0 };
     if (this.bitmap?.source !== source) {
-      const bitmap = { source, width: 0 };
+      const bitmap = { source, width: 0, height: 0 };
       this.bitmap = bitmap;
       const probe = image.ownerDocument.createElement("img");
       probe.addEventListener("load", this.owned(() => {
         if (this.bitmap !== bitmap) return;
         bitmap.width = probe.naturalWidth;
+        bitmap.height = probe.naturalHeight;
         this.updatePixelation();
       }, () => {
         // Measured for nothing: a later zoom measures it again.
@@ -1210,15 +1211,15 @@ class InlineController implements InlineZoom {
       }), { once: true });
       probe.src = source;
     }
-    return this.bitmap.width;
+    return { width: this.bitmap.width, height: this.bitmap.height };
   }
 
   // Only zoomed past fit (see `rasterEnlarged`); at fit the browser smooths,
   // and `reset` drops the class.
   private updatePixelation(): void {
     const enlarging = this.zoomed && this.options.kind === "raster" && this.stage.tagName === "IMG";
-    const natural = enlarging ? this.bitmapWidth() : 0;
-    const shown = this.zoomed && this.box ? this.box.width * this.current.scale : 0;
+    const natural = enlarging ? this.bitmapSize() : { width: 0, height: 0 };
+    const shown = this.zoomed && this.box ? { width: this.box.width * this.current.scale, height: this.box.height * this.current.scale } : { width: 0, height: 0 };
     const ratio = devicePixelScale(this.frame.ownerDocument.defaultView);
     this.frame.classList.toggle("is-pixelated", rasterEnlarged(natural, shown, ratio));
   }

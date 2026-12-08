@@ -8,7 +8,7 @@ import { loginActionMarkup, type LoginAction } from "./login-action";
 import { renderTerminalText, tailStart, terminalLinesToHtml, terminalTextToHtml } from "./ansi";
 import { appState } from "../shell/state";
 import { renderChatMarkdown } from "./markdown";
-import { decorateChatVisuals, reconcileChatVisuals } from "./visual-ui";
+import { decorateChatVisuals, reconcileChatVisuals, releaseChatVisuals } from "./visual-ui";
 import { retainShellSelection, ShellOutputController, type ShellMutationHooks, type ShellOutputMetadata, type ShellPresentation } from "./shell-output";
 import { measureChatWork } from "./performance";
 import { resolveWorkspaceFileReference } from "./file-references";
@@ -262,6 +262,8 @@ export class TimelineRenderer {
         node.addEventListener("toggle", () => { if (node.hasAttribute("open")) materialize(); });
       }
       if (completedAssistant) decorateAssistantCopyActions(node);
+      // The entry rebuilt: its old node is discarded, with its visuals' zoom.
+      if (entry) releaseChatVisuals(entry.node);
       entry?.node.remove();
       this.entries.set(item.id, { node, item, active, variant });
       nodes.set(item.id, node);
@@ -382,6 +384,7 @@ export class TimelineRenderer {
         this.shells.get(id)?.dispose();
         this.shells.delete(id);
         deferredBodies.delete(entry.node);
+        releaseChatVisuals(entry.node);
         entry.node.remove();
         this.entries.delete(id);
       }
@@ -549,7 +552,11 @@ export class TimelineRenderer {
     } else if (!retainShellPresentation) this.shellPresentations.clear();
     for (const shell of this.shells.values()) shell.dispose();
     this.shells.clear();
-    for (const entry of this.entries.values()) deferredBodies.delete(entry.node);
+    for (const entry of this.entries.values()) {
+      deferredBodies.delete(entry.node);
+      // The timeline is cleared: no entry's visual will be reused.
+      releaseChatVisuals(entry.node);
+    }
     this.entries.clear();
     this.draftEntries.clear();
     this.groupEntries.clear();

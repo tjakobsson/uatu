@@ -4167,16 +4167,24 @@ html[data-ui-mode="touch"] #files-pane-filter button { min-height: 36px; }
   /* The device's safe-area insets, through properties of their own. */
   --media-viewer-safe-top: env(safe-area-inset-top);
   --media-viewer-safe-bottom: env(safe-area-inset-bottom);
-  /* A control's height, and the toolbar's padding and gaps around one. In a
-     view so short that a row with them does not fit above the safe areas,
-     the padding and gaps give way, then the border, down to nothing, so a
-     row of controls is whole wherever the view has its height. */
-  --media-viewer-control: 2rem;
+  /* One size rule for a row of controls, whatever sets the room for it (the
+     view's height, the safe areas) or the size it would like (the root font):
+     the room is the dialog's height above the safe areas; a control is its
+     ideal size, or as much less as that room needs, but never under its
+     floor (44px on a coarse pointer); and the toolbar's padding and gaps,
+     then its border, give way to what is left, down to nothing. So a row of
+     controls is whole wherever the view has the floor's height. */
+  --media-viewer-control-floor: 2rem;
+  --media-viewer-control-ideal: 2rem;
   --media-viewer-toolbar-pad: 0.3rem;
   --media-viewer-toolbar-gap: 0.25rem;
-  --media-viewer-slack: calc(
-    100cqh * var(--page-zoom) - var(--media-viewer-safe-top) - var(--media-viewer-safe-bottom) - var(--media-viewer-control)
+  --media-viewer-row-room: calc(100cqh * var(--page-zoom) - var(--media-viewer-safe-top) - var(--media-viewer-safe-bottom));
+  --media-viewer-control: clamp(
+    var(--media-viewer-control-floor),
+    var(--media-viewer-row-room),
+    max(var(--media-viewer-control-floor), var(--media-viewer-control-ideal))
   );
+  --media-viewer-slack: calc(var(--media-viewer-row-room) - var(--media-viewer-control));
   --media-viewer-toolbar-border: clamp(0px, calc(var(--media-viewer-slack) / 2), 1px);
   --media-viewer-toolbar-inset: clamp(0px, calc(var(--media-viewer-slack) / 2 - 1px), var(--media-viewer-toolbar-pad));
   --media-viewer-toolbar-row: calc(
@@ -4339,10 +4347,11 @@ html[data-ui-mode="touch"] #files-pane-filter button { min-height: 36px; }
     padding: 0 0.75rem;
   }
 
-  /* Never under 44px, whatever the root font size. */
+  /* Targets of at least 44px, whatever the root font size or the room. */
   .media-viewer-toolbar,
   .media-viewer-caption {
-    --media-viewer-control: max(44px, 2.75rem);
+    --media-viewer-control-floor: 44px;
+    --media-viewer-control-ideal: 2.75rem;
     --media-viewer-toolbar-pad: 0.35rem;
     --media-viewer-toolbar-gap: 0.35rem;
   }

@@ -553,7 +553,10 @@ edit that changes only an image's alt text renames the viewer's copy in
 place, with no reload and no change of zoom, and so it does a copy still
 loading; a newer copy whose source is not picked yet (`retarget`) renames
 both at once and keeps the loading one, which only a different source
-supersedes. A `<picture>`'s candidates come only from the `<source>`
+supersedes, and which is shown only once a copy confirms its source (a
+load that comes first waits). A `<picture>` activated before its source is
+picked opens the viewer on what is picked, as the one pending open, voided
+by anything that happens to the viewer meanwhile (`viewerActivity`). A `<picture>`'s candidates come only from the `<source>`
 elements before its `<img>`, as the browser reads them. A `<picture>` whose fallback has no source is watched while its
 body is mounted (its image's load and error, and each `<source media>`
 query's `change`): it is framed once a source matches and unframed when
@@ -567,7 +570,7 @@ top, and `apply` in its "now" mode (the rest: a fit from the toolbar or a
 key, a zoom step, a key pan, actual pixels, a swap, a resize, the first
 load's fit, a failed replacement's fit), so no caller can forget it. A
 responsive image's new copy whose picked source fails to load (only `error`
-fires) is handled the same way: the preview calls `keepShown`, and the
+fires) is handled the same way: the preview calls `cancelReplacementAndFit`, and the
 viewer keeps what it shows, at fit, its gesture ended; the
 inline controller follows the same rule in `fit` (the preview's discard),
 `restore` (and so refit and relayout) and `apply`'s "now" mode; content replaced
@@ -798,7 +801,9 @@ either:
   screen. The viewer loads an image's real source itself, as soon as a mount
   or an in-place revision refresh makes it known, rather than waiting for the
   inline copy (an off-screen SVG holds its placeholder and never loads). The
-  diagram the viewer shows renders ahead of the lazy queue. An image is preloaded, then the
+  diagram the viewer shows is queued for rendering at once, without waiting
+  to come near the viewport, in the same first-in, first-out queue as the
+  others. An image is preloaded, then the
   `src` is swapped, so nothing blanks. A Mermaid diagram is re-cloned when
   its re-render completes. Scale and pan are kept, subject to the same
   aspect check, with the scale clamped to the new content's zoom range.
@@ -896,7 +901,8 @@ unit test asserts that `src/zoom/` imports none of `shell/state`,
 - [Restoring Mermaid zoom waits on the lazy queue. A diagram far off-screen
   restores only when it renders.] → This is acceptable because its state is
   invisible until then. An edit can move an open viewer's diagram off-screen,
-  so that one diagram is rendered ahead of the queue
+  so that one diagram is queued for rendering without waiting to come near
+  the viewport, in the same order as any other
   (`setMermaidRenderPriority` in `src/render/preview.ts`).
 - [Removing `#chat-image-viewer` touches tests in the in-flight
   `add-agent-chat-visuals` change.] → That change's requirement ("enlarge an

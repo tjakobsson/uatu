@@ -477,7 +477,7 @@ E2E fixtures go through `/__e2e/reset` extras, as in
   top) are each judged by the whole measured box, width and height; the first
   that fits wins, else the one showing most of it.
 - [x] 20.2 A responsive image's new copy that fails to load leaves an open
-  viewer on what it showed, at fit, its gesture ended (`keepShown`).
+  viewer on what it showed, at fit, its gesture ended (`cancelReplacementAndFit`).
 - [x] 20.3 Fit in a box smaller than its margin stays positive.
 - [x] 20.4 A drag from the backdrop pans the media (scenario and e2e);
   design, spec and the Mermaid delta say a click on zoomed media does
@@ -600,6 +600,22 @@ E2E fixtures go through `/__e2e/reset` extras, as in
   device while nothing hovers the media.
 - [x] 28.6 ARCHITECTURE qualifies the wheel; the chrome's boxes are read
   once per measure; a local timer fixture; a shared `ClientBox`.
+
+## 29. Twenty-second review fixes
+
+- [x] 29.1 At most one open waits for a picture's source, voided by any
+  newer activation, open or close of the viewer, or ownership change.
+- [x] 29.2 A replacement kept across a retarget is shown only once a copy
+  confirms its source.
+- [x] 29.3 Chat lets go of the zoom of every visual it discards
+  (`releaseChatVisuals`).
+- [x] 29.4 One control size rule (`clamp(floor, room, ideal)`) for root
+  font, insets and view height.
+- [x] 29.5 Raster pixelation compares both axes.
+- [x] 29.6 Browser e2e for a fallback-less picture gaining and losing its
+  controls and for activation while the picked source arrives; render-queue
+  wording; one touch-event builder in the mobile e2e;
+  `cancelReplacementAndFit`.
 
 ## Workflow follow-up
 

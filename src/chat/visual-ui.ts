@@ -1,6 +1,6 @@
 import { attachCopyButtons } from "../preview/code-block";
 import { appUrl } from "../shared/app-url";
-import { attachInlineZoom, FRAME_CLASS, removeInlineFrame } from "../zoom/inline";
+import { attachInlineZoom, FRAME_CLASS, inlineZoomOf, removeInlineFrame } from "../zoom/inline";
 import { copyChatText } from "./copy-actions";
 import { chatMediaKind, openChatMedia } from "./media-viewer";
 
@@ -10,6 +10,9 @@ import { chatMediaKind, openChatMedia } from "./media-viewer";
 export function reconcileChatVisuals(content: HTMLElement, next: HTMLElement): HTMLElement | null {
   const selector = ".chat-visual[data-visual-occurrence]";
   const retained = new Map(Array.from(content.querySelectorAll<HTMLElement>(selector), visual => [visual.dataset.visualOccurrence!, visual]));
+  // Every visual the re-render does not reuse is discarded with the old
+  // content: its zoom is let go (see releaseChatVisuals).
+  const reused = new Set<HTMLElement>();
   const active = content.ownerDocument.activeElement as HTMLElement | null;
   let focus: HTMLElement | null = null;
   for (const visual of next.querySelectorAll<HTMLElement>(selector)) {
@@ -21,6 +24,7 @@ export function reconcileChatVisuals(content: HTMLElement, next: HTMLElement): H
       // decode-failure fallback and controls without requesting them again.
       previous.dataset.visualIndex = visual.dataset.visualIndex;
       visual.replaceWith(previous);
+      reused.add(previous);
       if (active && previous.contains(active)) focus = active;
       continue;
     }
@@ -57,6 +61,7 @@ export function reconcileChatVisuals(content: HTMLElement, next: HTMLElement): H
       copy.setAttribute("aria-disabled", "true");
     }
   }
+  for (const visual of retained.values()) if (!reused.has(visual)) releaseChatVisuals(visual);
   return focus;
 }
 
@@ -147,11 +152,20 @@ export function decorateChatVisuals(root: HTMLElement): void {
   }
 }
 
+// Let go of the inline zoom of every visual in `root`, which chat is
+// discarding (a re-render's unused visual, a removed entry, a cleared
+// timeline). A controller otherwise lets go only at its next event, and the
+// window and visual viewport listeners it holds would keep the discarded DOM
+// alive until then.
+export function releaseChatVisuals(root: ParentNode): void {
+  for (const frame of Array.from(root.querySelectorAll<HTMLElement>(`.${FRAME_CLASS}`))) inlineZoomOf(frame)?.dispose();
+}
+
 // Inline zoom for a visual, with the shared viewer behind its click at fit and
 // its expand control. Zoom lives on the frame, and the frame lives on the
 // retained visual: `reconcileChatVisuals` keeps a captured visual's node
-// across streamed text by its snapshot key, which is its resolved source, so
-// a text delta never resets the zoom.
+// across streamed text, matched by its occurrence while its snapshot and
+// state hold, so a text delta never resets the zoom.
 function bindVisualZoom(visual: HTMLElement, image: HTMLImageElement): void {
   const frame = image.closest<HTMLElement>(`.${FRAME_CLASS}`);
   const button = image.closest<HTMLElement>(".chat-visual-enlarge");

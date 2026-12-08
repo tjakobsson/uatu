@@ -207,14 +207,17 @@ describe("device pixel scale", () => {
 });
 
 describe("raster enlargement", () => {
-  test("counts device pixels, at fit as when zoomed", () => {
+  test("counts device pixels, at fit as when zoomed, on either axis", () => {
+    const square = (side: number) => ({ width: side, height: side });
     // A 200px image shown 200 CSS px wide on a 2× screen covers 400 device px.
-    expect(rasterEnlarged(200, 200, 2)).toBe(true);
-    expect(rasterEnlarged(200, 200, 1)).toBe(false);
-    expect(rasterEnlarged(400, 200, 2)).toBe(false);
+    expect(rasterEnlarged(square(200), square(200), 2)).toBe(true);
+    expect(rasterEnlarged(square(200), square(200), 1)).toBe(false);
+    expect(rasterEnlarged(square(400), square(200), 2)).toBe(false);
     // Exactly native size (actual pixels), give or take rounding, is not enlarged.
-    expect(rasterEnlarged(3000, 3000 / 3 + 1e-9, 3)).toBe(false);
+    expect(rasterEnlarged(square(3000), square(3000 / 3 + 1e-9), 3)).toBe(false);
+    // Past its native height alone (a 400×100 image shown 250×250) is enlarged.
+    expect(rasterEnlarged({ width: 400, height: 100 }, square(250), 1)).toBe(true);
     // An image with no known size never is.
-    expect(rasterEnlarged(0, 200, 2)).toBe(false);
+    expect(rasterEnlarged(square(0), square(200), 2)).toBe(false);
   });
 });

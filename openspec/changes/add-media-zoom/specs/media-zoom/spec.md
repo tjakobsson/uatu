@@ -371,7 +371,7 @@ A single fullscreen viewer SHALL present media from every zoomable surface. It S
 - **WHEN** the viewer shows a linked raster image in a visible viewport 320 CSS pixels wide and 60 tall, shorter than a row of controls with its margins
 - **THEN** the toolbar's bottom margin gives way and the toolbar stays wholly inside the view, one row of controls showing and the rest reached by scrolling it; a caption, where there is one, may sit under it
 - **AND** on a device with a bottom safe-area inset, only the margin above the inset gives way: the controls never enter the safe area
-- **AND** where a row of controls with the toolbar's padding does not fit above the safe areas, the padding, gaps and border give way, so a row of 44 CSS pixel controls is whole whenever the view has 44 CSS pixels above them, as at 320×60 above a 14 CSS pixel inset
+- **AND** where a row of controls with the toolbar's padding does not fit above the safe areas, the padding, gaps and border give way, and a control enlarged by a large root font gives up its extra size, never going under 44 CSS pixels, so a row of controls is whole whenever the view has 44 CSS pixels above the safe areas, as at 320×60 above a 14 CSS pixel inset with a 20 CSS pixel root font
 - **AND** panning keeps media in the largest stretch the toolbar and caption leave uncovered, here above or below the toolbar, so some of it always shows outside them; only where they cover the whole view does it keep media anywhere in the view
 
 #### Scenario: The viewer fills the visible viewport
@@ -582,6 +582,10 @@ For raster media, the viewer SHALL offer a "1:1 actual pixels" action that shows
 - **WHEN** a raster image is zoomed beyond its native size, inline or in the viewer
 - **THEN** its pixels are rendered as sharp-edged blocks without smoothing
 
+#### Scenario: A raster stretched to another shape is sharp once either axis is enlarged
+- **WHEN** a 400×100 raster image shown in a 200×200 box is zoomed inline to 1.25×, past its native height but not its native width
+- **THEN** its pixels are rendered as sharp-edged blocks
+
 #### Scenario: A raster is smooth at fit and sharp once zoomed past its native size
 - **WHEN** a raster image is shown at fit covering more device pixels than it has, such as a 200-pixel-wide PNG laid out 200 CSS pixels wide on a 2× display, or a small image the viewer enlarges to fit
 - **THEN** it is smoothed, inline and in the viewer
@@ -611,6 +615,7 @@ For raster media, the viewer SHALL offer a "1:1 actual pixels" action that shows
 #### Scenario: A responsive image activated before its source is picked opens on what is picked
 - **WHEN** the user activates a sized `<picture>` before the browser has picked its source
 - **THEN** the viewer opens once the browser has picked it, showing that source, never the fallback or another candidate guessed in its place
+- **AND** if anything happens to the viewer before then (another image opens it, or it is opened and closed), or the picture is no longer presented, that activation does nothing: only the latest one ever acts
 
 #### Scenario: A responsive image's SVG fallback opens with its real content
 - **WHEN** a `<picture>` whose fallback is an SVG has just scrolled into view and its SVG is still loading, and the user opens the viewer on it
@@ -665,6 +670,10 @@ When the shown file changes on disk and the preview re-renders, inline zoom and 
 #### Scenario: A zoomed image scrolled off-screen keeps its zoom through an edit
 - **WHEN** a zoomed document SVG is scrolled off-screen, so its placeholder loads, and the document is edited without changing the image
 - **THEN** the re-rendered image is shown with the zoom it had
+
+#### Scenario: A replacement still loading waits for the new copy to confirm it
+- **WHEN** the viewer is loading a new copy of a responsive image's source, and an edit re-renders the image before that copy has picked its source
+- **THEN** the replacement goes on loading but is not shown until the new copy picks the same source; if the new copy picks the source already on show, the viewer stays as it is, zoom included
 
 #### Scenario: An edit to an image's alt text renames it in the viewer
 - **WHEN** the viewer is open and zoomed on an image and an edit changes only its alt text, also while a new copy of that image is still loading, and also for a responsive image whose new copy has not picked its source yet

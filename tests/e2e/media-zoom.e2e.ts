@@ -559,6 +559,52 @@ test.describe("the media viewer on a pinch-zoomed page", () => {
   });
 });
 
+test.describe("responsive images whose source changes after the mount", () => {
+  test.use({ viewport: { width: 1280, height: 900 } });
+
+  test.beforeEach(async ({ page, request }) => {
+    await seed(page, request, { ...MEDIA_PNGS, "slow.png": [300, 200] }, {
+      // No fallback source: media only while its <source> matches.
+      "media-switch.md": '# Switch\n\nIntro.\n\n<a href="./target.md"><picture><source srcset="./photo.png" media="(min-width: 1000px)"><img alt="switching"></picture></a>\n\nAfter the picture.\n',
+      // A picked source that arrives slowly.
+      "slow-pick.md": '# Slow\n\nIntro.\n\n<picture><source srcset="./slow.png" media="(min-width: 1px)"><img src="./photo.png" alt="slow pick" width="300" height="200"></picture>\n\nAfter the picture.\n',
+    });
+  });
+
+  test("a picture with no fallback source gains its zoom controls when its <source media> comes to match, and loses them when it stops", async ({ page }) => {
+    await openTreeFile(page, "media-switch.md");
+    const frame = page.locator('#preview .media-zoom-frame:has(img[alt="switching"])');
+    await expect(frame).toHaveCount(1);
+    // Narrower than its condition: a plain link, with no controls left.
+    await page.setViewportSize({ width: 800, height: 900 });
+    await expect(frame).toHaveCount(0);
+    await expect(page.locator('#preview a > picture > img[alt="switching"]')).toHaveCount(1);
+    // Wide again: zoomable again.
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await expect(frame).toHaveCount(1);
+    await expect(frame.locator(".media-zoom-toolbar")).toHaveCount(1);
+  });
+
+  test("a picture activated while its picked source is still arriving opens the viewer on that source, never the fallback", async ({ page }) => {
+    const fallbackRequests: string[] = [];
+    page.on("request", request => {
+      if (/\/photo\.png/.test(request.url())) fallbackRequests.push(request.url());
+    });
+    // The picked source takes its time.
+    await page.route(/\/slow\.png/, async route => {
+      await new Promise(resolve => setTimeout(resolve, 800));
+      await route.continue();
+    });
+    await openTreeFile(page, "slow-pick.md");
+    const frame = page.locator('#preview .media-zoom-frame:has(img[alt="slow pick"])');
+    await expect(frame).toHaveCount(1);
+    await frame.click();
+    await expectViewerOpen(page);
+    await expect(page.locator(".media-viewer-stage img")).toHaveAttribute("src", /\/slow\.png/);
+    expect(fallbackRequests).toEqual([]);
+  });
+});
+
 test.describe("the media viewer in a very short view", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
 
@@ -633,17 +679,20 @@ test.describe("the media viewer in a very short view", () => {
     }
   });
 
-  test("at 320×60 above a 14px safe area, the toolbar's padding gives way so a whole row of 44px controls fits", async ({ page, request }) => {
+  for (const rootFont of [16, 20]) {
+  test(`at 320×60 above a 14px safe area, with a ${rootFont}px root font, a whole row of controls of at least 44px fits`, async ({ page, request }) => {
     await seed(page, request);
     await openTouchFile(page, "media.md");
     const linked = page.locator('#preview .media-zoom-frame:has(> .media-zoom-clip > a > img[alt="linked photo"])');
     await expectLaidOut(linked);
     await tapOnceStill(page, linked);
     await expectViewerOpen(page);
-    await page.addStyleTag({ content: ".media-viewer-toolbar, .media-viewer-caption { --media-viewer-safe-bottom: 14px !important; }" });
+    await page.addStyleTag({ content: `html { font-size: ${rootFont}px !important; } .media-viewer-toolbar, .media-viewer-caption { --media-viewer-safe-bottom: 14px !important; }` });
     await page.setViewportSize({ width: 320, height: 60 });
     await afterAnimationFrames(page);
-    // 46px above the inset: a 44px row fits, whatever padding it gives up.
+    // 46px above the inset: a row of controls fits, whatever padding it gives
+    // up, and a control enlarged by the root font (2.75rem is 55px at 20px)
+    // gives up its extra size too, never going under 44px.
     const placed = await page.evaluate(() => {
       const toolbar = document.querySelector<HTMLElement>(".media-viewer-toolbar")!;
       return Array.from(toolbar.querySelectorAll<HTMLElement>("button")).map(button => {
@@ -661,6 +710,7 @@ test.describe("the media viewer in a very short view", () => {
       expect(control.inBar, control.name!).toBe(true);
     }
   });
+  }
 
   test("on a toolbar that overflows, a vertical touch drag scrolls it and a sideways one pans the media", async ({ page, request }) => {
     await seed(page, request);

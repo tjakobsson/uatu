@@ -19,7 +19,8 @@
 // size: an image on its first load of the real source, a diagram when it
 // renders. An open viewer follows its media to the new copy, whether or not
 // that copy is on screen: an image's real source as soon as it is known (the
-// viewer loads it itself), a diagram rendered ahead of the lazy queue. When
+// viewer loads it itself), a diagram queued for rendering without waiting to
+// come near the viewport (in the same queue as the rest). When
 // its media is gone it stays on what it shows, at fit, without a link. A
 // different session closes the viewer and forgets all zoom. A theme change
 // re-renders diagrams in place and keeps their zoom. Nothing here is persisted.
@@ -48,7 +49,7 @@ import {
   mermaidIndexOf,
   occurrenceIdentities,
 } from "../zoom/media";
-import { openMediaViewer, type MediaViewerSession, type ViewerDescriptor } from "../zoom/viewer";
+import { openMediaViewer, viewerActivity, type MediaViewerSession, type ViewerDescriptor } from "../zoom/viewer";
 import { srcsetCandidateUrls } from "./srcset";
 import { observePreviewSvgImages, previewImageSource, showsPreviewPlaceholder } from "./svg-images";
 
@@ -132,6 +133,7 @@ export function discardPreviewZoom(): void {
 // no zoomable media (a binary notice, a commit, a diff, an empty state, a
 // media player): its controllers are released along with the media.
 export function releasePreviewZoom(): void {
+  cancelPendingOpen();
   carry.clear();
   closePreviewViewer();
   presentedBody = null;
@@ -169,6 +171,7 @@ export function adoptPreviewMedia(): void {
 // not loaded its real source yet: `previewMedia` leaves those out only so that
 // saving never overwrites what is carried for them.
 function dropShownZoom(): void {
+  cancelPendingOpen();
   closePreviewViewer();
   presentedBody = null;
   const root = previewRoot();
@@ -191,6 +194,7 @@ function savePreviewZoom(): void {
 
 // Every controller of the body about to go, and its pictures' watches.
 function disposeShownZoom(root: HTMLElement): void {
+  cancelPendingOpen();
   for (const zoom of shownControllers(root)) zoom.dispose();
   for (const stop of pictureWatches) stop();
   pictureWatches = [];
@@ -593,7 +597,7 @@ function attachImage({ image, activator, verticalAlign, float }: ImageCandidate)
   // syncPreviewViewer); a source that fails instead ends that wait: the
   // viewer keeps what it shows, at fit, as for any replacement that fails.
   image.addEventListener("error", () => {
-    if (pictureOf(image) && presents(image) && viewer?.identity === identity()) viewer.session.keepShown();
+    if (pictureOf(image) && presents(image) && viewer?.identity === identity()) viewer.session.cancelReplacementAndFit();
   }, { signal: listening.signal });
   const ifLoaded = () => {
     if (image.complete) loaded();
@@ -605,27 +609,36 @@ function attachImage({ image, activator, verticalAlign, float }: ImageCandidate)
 // A responsive image activated before the browser has picked its source
 // (no `currentSrc` yet) opens the viewer once it has (its load, or its
 // error), on what it picked: the viewer shows the real content, never a
-// guess at it. Any other image opens at once. A second activation while one
-// waits replaces it.
+// guess at it. Any other image opens at once. At most one open waits, and
+// it acts only if nothing has happened since it began: any newer
+// activation replaces it, and an open or a close of the viewer from
+// anywhere (viewerActivity), or the image no longer presented, voids it.
 function openOnceSourcePicked(image: HTMLImageElement, open: () => void): void {
-  waitingOpens.get(image)?.abort();
-  waitingOpens.delete(image);
+  cancelPendingOpen();
   if (!pictureOf(image) || image.currentSrc) {
     open();
     return;
   }
   const waiting = new AbortController();
-  waitingOpens.set(image, waiting);
+  const since = viewerActivity();
+  pendingOpen = waiting;
   const picked = () => {
     waiting.abort();
-    waitingOpens.delete(image);
-    if (presents(image)) open();
+    if (pendingOpen !== waiting) return;
+    pendingOpen = null;
+    if (presents(image) && viewerActivity() === since) open();
   };
   image.addEventListener("load", picked, { signal: waiting.signal });
   image.addEventListener("error", picked, { signal: waiting.signal });
 }
 
-const waitingOpens = new WeakMap<HTMLImageElement, AbortController>();
+// The one open waiting for a picture's source (see openOnceSourcePicked).
+let pendingOpen: AbortController | null = null;
+
+function cancelPendingOpen(): void {
+  pendingOpen?.abort();
+  pendingOpen = null;
+}
 
 function imageDescriptor(image: HTMLImageElement, frame: HTMLElement): ViewerDescriptor {
   const rect = frame.getBoundingClientRect();

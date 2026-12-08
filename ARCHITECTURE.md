@@ -2258,8 +2258,9 @@ render again in place keeps the zoom its last frame had, for an edit that
 comes first. An open viewer
 follows its media to the new copy even when that copy is off-screen: it loads
 an image's real source itself (`syncPreviewViewer`, after a mount or an
-in-place revision refresh), and its diagram renders ahead of the lazy queue
-(`setMermaidRenderPriority`). When the media is gone it stays on what it
+in-place revision refresh), and its diagram is queued for rendering without
+waiting to come near the viewport, in the same first-in, first-out queue as
+the rest (`setMermaidRenderPriority`). When the media is gone it stays on what it
 shows, at fit, without its "Open link". Each viewer load is owned by
 what it would show: the latest replacement request wins (one for the source
 already shown included), and losing the media abandons only a pending
@@ -2306,7 +2307,7 @@ are redrawn sharp at the displayed scale. The committed state is
 fit), with `data-zoom-pending` marking a commit still to come; tests read
 those instead of parsing `style.transform`. Raster media renders
 `image-rendering: pixelated` only once the reader has zoomed it in past fit
-and its pixels are then enlarged past native size (`rasterEnlarged` in
+and its pixels are then enlarged past native size on either axis (`rasterEnlarged` in
 `media.ts`, for both surfaces); at fit it is smoothed, even when fitting
 enlarges it. Inline, a visual-viewport resize (a page pinch) re-decides it
 while zoomed.
@@ -2371,8 +2372,16 @@ it; Ctrl+wheel still zooms), zooms the media rather than the page. A wheel's
 distance is read in pixels whatever unit it scrolls in (`wheelPixels`: 16px
 a line, the viewport's height a page). A `<picture>` activated before the
 browser has picked its source opens the viewer once it has, on what it
-picked (`openOnceSourcePicked`). Coarse-pointer controls are never under
-44px (`max(44px, 2.75rem)`), and media a touch zoomed shows fit and expand,
+picked (`openOnceSourcePicked`); at most one such open waits, and it acts
+only if the viewer has neither opened nor closed since (`viewerActivity`)
+and the picture is still presented. A replacement the viewer keeps across a
+`retarget` waits for a copy to confirm its source before it is shown.
+Chat lets go of the zoom of every visual it discards (`releaseChatVisuals`:
+a re-render's unused visual, a removed or rebuilt entry, a reset timeline),
+since a controller otherwise lets go only at its next event. Coarse-pointer controls are never under
+44px: one size rule, `clamp(floor, room above the safe areas, ideal)`, with
+the toolbar's padding, gaps and border giving way to what is left, so root
+font, insets and view height are one calculation; and media a touch zoomed shows fit and expand,
 not the zoom steps, while nothing hovers it, on any device. A compact
 toolbar's place counts as fitting it only with its controls at full size. A step
 that cannot change the scale (zoom out at the minimum), from a control, a

@@ -613,34 +613,15 @@ test.describe("touch mermaid viewer", () => {
   }
 
   // Playwright has no pinch primitive; drive the pointer events the viewer
-  // actually listens to. `isPrimary` matters — the second finger is not.
-  async function dispatchPointer(
+  // actually listens to (one at a time; see dispatchSequence).
+  function dispatchPointer(
     page: import("@playwright/test").Page,
     type: "pointerdown" | "pointermove" | "pointerup",
     pointerId: number,
     x: number,
     y: number,
   ): Promise<void> {
-    await page.evaluate(
-      ({ type, pointerId, x, y }) => {
-        const viewport = document.querySelector<HTMLElement>(".media-viewer-viewport");
-        if (!viewport) throw new Error("no viewer viewport");
-        viewport.dispatchEvent(
-          new PointerEvent(type, {
-            pointerId,
-            pointerType: "touch",
-            isPrimary: pointerId === 1,
-            clientX: x,
-            clientY: y,
-            button: 0,
-            buttons: type === "pointerup" ? 0 : 1,
-            bubbles: true,
-            cancelable: true,
-          }),
-        );
-      },
-      { type, pointerId, x, y },
-    );
+    return dispatchSequence(page, [[type, pointerId, x, y]]);
   }
 
   test("the close control sits inside the visible viewport and closes by touch", async ({ page }) => {
@@ -733,7 +714,9 @@ test.describe("touch mermaid viewer", () => {
     await dispatchPointer(page, "pointerup", 1, 240, 440);
   });
 
-  // Dispatch a whole sequence inside ONE page.evaluate. A double-tap is
+  // Touch pointer events as the viewer's viewport receives them; `isPrimary`
+  // matters — the second finger is not. A whole sequence goes inside ONE
+  // page.evaluate. A double-tap is
   // classified from `event.timeStamp` against a 300ms window, so sending the
   // four events as four round-trips makes the test measure the harness's
   // dispatch latency rather than the viewer — it pairs on a fast machine and

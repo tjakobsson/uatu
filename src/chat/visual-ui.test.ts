@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { parseHTML } from "linkedom";
 import { renderChatMarkdown } from "./markdown";
-import { decorateChatVisuals, reconcileChatVisuals } from "./visual-ui";
+import { inlineZoomOf } from "../zoom/inline";
+import { decorateChatVisuals, reconcileChatVisuals, releaseChatVisuals } from "./visual-ui";
 const VISUAL_ID = "a".repeat(64);
 
 describe("chat visual controls", () => {
@@ -45,6 +46,38 @@ describe("chat visual controls", () => {
       if (navigatorDescriptor) Object.defineProperty(globalThis, "navigator", navigatorDescriptor);
       else Reflect.deleteProperty(globalThis, "navigator");
     }
+  });
+
+  test("a visual a re-render does not reuse lets its zoom go, and one it reuses keeps it; clearing a timeline lets every one go", () => {
+    const { document } = parseHTML('<div id="root"></div>');
+    const root = document.querySelector("#root") as unknown as HTMLElement;
+    const ready = (id: string) => [{ index: 0, status: "ready" as const, id, mimeType: "image/svg+xml" }];
+    root.innerHTML = renderChatMarkdown("```svg\n<svg/>\n```\n", { visuals: ready(VISUAL_ID) });
+    decorateChatVisuals(root);
+    // Each controller, as it is let go.
+    const released: string[] = [];
+    const watch = (name: string) => {
+      const zoom = inlineZoomOf(root.querySelector<HTMLElement>(".media-zoom-frame")!)!;
+      const dispose = zoom.dispose.bind(zoom);
+      zoom.dispose = () => { released.push(name); dispose(); };
+    };
+    watch("first");
+    // The same snapshot again: the visual is reused, its zoom kept.
+    const stage = document.createElement("div") as unknown as HTMLElement;
+    stage.innerHTML = renderChatMarkdown("```svg\n<svg/>\n```\n\nMore.", { visuals: ready(VISUAL_ID) });
+    reconcileChatVisuals(root, stage);
+    root.replaceChildren(...Array.from(stage.childNodes));
+    expect(released).toEqual([]);
+    // Another snapshot in its place: the old visual is discarded with its zoom.
+    stage.innerHTML = renderChatMarkdown("```svg\n<svg/>\n```\n", { visuals: ready("b".repeat(64)) });
+    reconcileChatVisuals(root, stage);
+    root.replaceChildren(...Array.from(stage.childNodes));
+    expect(released).toEqual(["first"]);
+    // A timeline cleared lets go of every visual's zoom it held.
+    decorateChatVisuals(root);
+    watch("second");
+    releaseChatVisuals(root);
+    expect(released).toEqual(["first", "second"]);
   });
 
   test("pending Source and focused Copy survive capture while handlers load only the newly issued immutable source", async () => {

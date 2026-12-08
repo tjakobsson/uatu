@@ -101,7 +101,7 @@ export type MediaViewerSession = {
   // The media's copy on the page cannot be shown (its source failed to
   // load): keep what is shown, at fit, as for a replacement that fails, and
   // abandon a replacement still loading. Its link and focus return stay.
-  keepShown(): void;
+  cancelReplacementAndFit(): void;
   // The surface closes the viewer because it stopped presenting the media
   // (another file selected, by the reader or by Follow): unlike the reader's
   // own dismissal, focus is not returned to the opener, which belongs to what
@@ -113,7 +113,10 @@ const DEFAULT_SIZE: Size = { width: 300, height: 150 };
 
 // A replacement image loading before it is swapped in. The one in
 // `ViewerInternals.pending` is the latest request; any other is stale.
-type PendingImage = { src: string; image: HTMLImageElement };
+// `confirmed` says the media's current copy shows this source: a newer copy
+// whose source is not picked yet (retarget) leaves it unconfirmed, and its
+// load or failure (`settle`) waits until a copy confirms it (replace).
+type PendingImage = { src: string; image: HTMLImageElement; confirmed: boolean; settle: (() => void) | null };
 
 // What the stage shows: its kind, its unscaled size (null until known: an
 // image still loading), a raster's intrinsic pixel size, and an image's
@@ -179,6 +182,14 @@ type ViewerInternals = {
 
 let viewer: ViewerInternals | null = null;
 let cloneCounter = 0;
+// Every open and every close of the viewer, counted: a surface that waits to
+// open it (a picture whose source is not picked yet) opens it only if nothing
+// has happened to it since it began waiting (see viewerActivity).
+let activity = 0;
+
+export function viewerActivity(): number {
+  return activity;
+}
 
 export function openMediaViewer(descriptor: ViewerDescriptor, options: ViewerOpenOptions = {}): MediaViewerSession {
   const internals = (viewer ??= createViewer());
@@ -197,10 +208,11 @@ export function openMediaViewer(descriptor: ViewerDescriptor, options: ViewerOpe
       // it. The name is the copy's own, and follows it now.
       internals.link = link;
       internals.returnFocusTo = returnFocusTo;
+      if (internals.pending) internals.pending.confirmed = false;
       if (alt !== undefined) renameImages(internals, alt);
       syncToolbar(internals);
     },
-    keepShown: () => {
+    cancelReplacementAndFit: () => {
       if (!current()) return;
       internals.pending = null;
       fitToViewport(internals);
@@ -613,6 +625,7 @@ function openViewer(internals: ViewerInternals, descriptor: ViewerDescriptor, op
   // A close whose event has not arrived yet (Escape) is finished first, so
   // the previous open's focus return and hooks run, and run for it alone.
   if (!internals.dialog.open) finishClose(internals);
+  activity += 1;
   cancelPendingClose(internals);
   internals.session += 1;
   internals.contentGeneration += 1;
@@ -732,6 +745,7 @@ function endGesture(internals: ViewerInternals): void {
 function finishClose(internals: ViewerInternals): void {
   if (internals.lastClosedSession === internals.session) return;
   internals.lastClosedSession = internals.session;
+  activity += 1;
   cancelPendingClose(internals);
   endGesture(internals);
   internals.visible.detach();
@@ -879,24 +893,35 @@ function replaceContent(
     return;
   }
   if (internals.pending?.src === descriptor.src) {
+    const pending = internals.pending;
     renameImages(internals, descriptor.alt ?? "");
+    // The copy confirms it: one that has loaded (or failed) meanwhile is
+    // settled now.
+    pending.confirmed = true;
+    const settle = pending.settle;
+    pending.settle = null;
+    settle?.();
     return;
   }
   const image = stageImage(descriptor.alt);
-  const pending: PendingImage = { src: descriptor.src, image };
+  const pending: PendingImage = { src: descriptor.src, image, confirmed: true, settle: null };
   internals.pending = pending;
-  image.addEventListener("load", () => {
+  // Settled at once while the copy confirms the source, else held for it.
+  const whenConfirmed = (settle: () => void) => {
     if (internals.pending !== pending) return;
+    if (pending.confirmed) settle();
+    else pending.settle = settle;
+  };
+  image.addEventListener("load", () => whenConfirmed(() => {
     const natural = naturalSize(image);
     internals.pending = null;
     swapContent(internals, { element: image, content: { kind: descriptor.kind, base: imageBase(natural, descriptor), natural, src: descriptor.src } });
-  }, { once: true });
+  }), { once: true });
   // A source that fails to load leaves the content shown, at fit.
-  image.addEventListener("error", () => {
-    if (internals.pending !== pending) return;
+  image.addEventListener("error", () => whenConfirmed(() => {
     internals.pending = null;
     fitToViewport(internals);
-  }, { once: true });
+  }), { once: true });
   image.src = descriptor.src;
 }
 
@@ -1154,7 +1179,7 @@ function updatePixelation(internals: ViewerInternals, geometry: Geometry): void 
     natural !== null &&
     base !== null &&
     scale > fitScale(internals, geometry) * (1 + 1e-6) &&
-    rasterEnlarged(natural.width, base.width * scale, devicePixelScale(window));
+    rasterEnlarged(natural, { width: base.width * scale, height: base.height * scale }, devicePixelScale(window));
   internals.stage.classList.toggle("is-pixelated", enlarged);
 }
 

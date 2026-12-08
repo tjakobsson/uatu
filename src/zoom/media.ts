@@ -165,12 +165,15 @@ function aspectRatio(size: Size): number | null {
 }
 
 // Whether raster pixels each cover more than one device pixel: the image is
-// shown `displayedWidth` CSS px wide, at `deviceScale` device pixels per CSS
-// px (see `devicePixelScale`). The viewer and inline zoom both ask this, only
-// once the reader has zoomed in past fit, to render sharp blocks; at fit, and
-// below native size, the browser's smoothing stays.
-export function rasterEnlarged(naturalWidth: number, displayedWidth: number, deviceScale: number): boolean {
-  return naturalWidth > 0 && displayedWidth * deviceScale > naturalWidth + 0.5;
+// shown `displayed` CSS px, at `deviceScale` device pixels per CSS px (see
+// `devicePixelScale`), and is enlarged once either axis is past its native
+// size (an image stretched to a box of another shape is enlarged on one
+// first). The viewer and inline zoom both ask this, only once the reader has
+// zoomed in past fit, to render sharp blocks; at fit, and below native size,
+// the browser's smoothing stays.
+export function rasterEnlarged(natural: Size, displayed: Size, deviceScale: number): boolean {
+  if (natural.width <= 0 || natural.height <= 0) return false;
+  return displayed.width * deviceScale > natural.width + 0.5 || displayed.height * deviceScale > natural.height + 0.5;
 }
 
 // Device pixels per CSS pixel as drawn on screen: the device pixel ratio
