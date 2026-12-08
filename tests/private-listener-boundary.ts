@@ -5,6 +5,7 @@
 
 import type { Server } from "bun";
 import { connect, createServer, type AddressInfo, type Socket } from "node:net";
+import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import { startMediaHttpBoundary, UPGRADE_LINGER_MS, type MediaHttpBoundaryOptions } from "../src/server/media-http-boundary";
 import { PeakMetrics, upgradeMetricReaders } from "./upgrade-metrics";
@@ -93,6 +94,14 @@ export function openClientConnection(endpoint: HttpEndpoint, addDisposal: AddDis
   return connection;
 }
 
+/** A raw client connection to `endpoint` that has sent a WebSocket upgrade
+ * request for `target`, in one write. */
+export function openUpgradeClient(endpoint: HttpEndpoint, addDisposal: AddDisposal, target = "/refused", options?: { allowHalfOpen?: boolean }) {
+  const connection = openClientConnection(endpoint, addDisposal, options);
+  connection.socket.write(websocketUpgradeRequest(target, endpoint.host));
+  return connection;
+}
+
 /** A client that reads nothing yet and asks `endpoint` to upgrade `target`;
  * it keeps its side open unless `allowHalfOpen` is false. */
 export function pausedUpgradeClient(endpoint: HttpEndpoint, addDisposal: AddDisposal, target = "/refused", allowHalfOpen = true) {
@@ -151,8 +160,7 @@ export async function observeTunnelStart(answer: string, addDisposal: AddDisposa
  * answered. Callers wait for their own condition. */
 export async function upgradeAnsweredWith(answer: string, addDisposal: AddDisposal) {
   const { app, getApplicationSocket } = await startAnsweringBoundary(socket => socket.write(answer, "latin1"), addDisposal);
-  const connection = openClientConnection(app, addDisposal);
-  connection.socket.write(websocketUpgradeRequest("/refused", app.host));
+  const connection = openUpgradeClient(app, addDisposal);
   return { app, connection, getApplicationSocket };
 }
 
@@ -190,11 +198,6 @@ export async function answerHeadToClient(start: string, addDisposal: AddDisposal
 /** A small complete refusal, "refused" with Content-Length framing. */
 export const SMALL_REFUSAL = refusalWithBody("refused");
 
-/** A refusal with a `body` of Content-Length framing, sent whole by the
- * application, to a client that keeps its side open and reads nothing yet. */
-export const refusalToPausedClient = (body: string, addDisposal: AddDisposal, boundaryOptions?: BoundaryOptions) =>
-  answerToPausedClient(socket => socket.write(refusalWithBody(body)), addDisposal, boundaryOptions);
-
 /** A refusal the application starts with 8 MiB of a longer body, queued
  * for a client that reads nothing yet. */
 export function refusalQueuedForPausedClient(addDisposal: AddDisposal, boundaryOptions?: BoundaryOptions) {
@@ -228,8 +231,7 @@ export async function lingeringRefusal(upgradeLingerMs: number, expectedDelay: n
   const app = await startPrivateListenerBoundary(socket => socket.write(SMALL_REFUSAL), addDisposal, { upgradeLingerMs });
   app.wire.answer();
   const timers = recordTimers(addDisposal, { hold: [expectedDelay] });
-  const connection = openClientConnection(app, addDisposal, { allowHalfOpen: true });
-  connection.socket.write(websocketUpgradeRequest("/refused", app.host));
+  const connection = openUpgradeClient(app, addDisposal, "/refused", { allowHalfOpen: true });
   const linger = await waitForArmedLinger(connection, timers, expectedDelay);
   return { app, connection, timers, linger };
 }
@@ -253,8 +255,7 @@ async function upgradeWithCapturedUpstream(target: string, addDisposal: AddDispo
     return socket;
   } });
   app.wire.answer();
-  const connection = openClientConnection(app, addDisposal, { allowHalfOpen });
-  connection.socket.write(websocketUpgradeRequest(target, app.host));
+  const connection = openUpgradeClient(app, addDisposal, target, { allowHalfOpen });
   return { app, connection, privateConnections };
 }
 
@@ -289,13 +290,14 @@ export async function pendingUpgradeWithCapturedUpstream(target: string, addDisp
  * keeps its side open, to a boundary that answers it 400 and lingers, with
  * the default linger timer held (it fires only through `linger.fire()`).
  * Resolves once the 400 has drained and the linger timer is armed, with the
- * boundary's public socket for that client, as the boundary received it. */
+ * boundary's public socket for that client and its upgrade request, as the
+ * boundary received them. */
 export async function lingeringBoundary400(addDisposal: AddDisposal) {
-  let publicSocket: Duplex | undefined;
-  const app = await startPrivateListenerBoundary("refuseAndClose", addDisposal, { onUpgradeSocket: socket => { publicSocket = socket; } });
+  let publicSocket: Duplex | undefined, request: IncomingMessage | undefined;
+  const app = await startPrivateListenerBoundary("refuseAndClose", addDisposal, { onUpgradeSocket: (socket, upgradeRequest) => { publicSocket = socket; request = upgradeRequest; } });
   const timers = recordTimers(addDisposal, { hold: [UPGRADE_LINGER_MS] });
   const connection = openClientConnection(app, addDisposal, { allowHalfOpen: true });
   connection.socket.write(h2cUpgradeRequest("POST", "/state", app.host, "Content-Length: 5\r\n", "hello"));
   const linger = await waitForArmedLinger(connection, timers);
-  return { app, connection, timers, linger, publicSocket: publicSocket! };
+  return { app, connection, timers, linger, publicSocket: publicSocket!, request: request! };
 }

@@ -10,7 +10,7 @@ import { afterDestroy, controlledHandoff, holdEndCallbacks, holdLowLevelWrites, 
 import { waitFor } from "../../tests/wait";
 import { expectRefusedConnectionNotReused } from "../../tests/raw-http-assertions";
 import { afterHandshakeRequest, bodyAfterHead, h2cUpgradeRequest, handshakeWithFrame, maskedTextFrame, openRawHttpConnection, websocketUpgradeRequest } from "../../tests/raw-http";
-import { ACCEPTED_101, answerHeadToClient, capturePrivateConnections, chunkedRefusalToClient, informationalFloodToPausedClient, lingeringBoundary400, lingeringRefusal, observeTunnelStart, openClientConnection, pendingUpgradeWithCapturedUpstream, refusalQueuedForPausedClient, refusalRelayedUntilApplicationCloses, refusalToPausedClient, refusalWithBody, refusedAnswerThatStaysOpen, SMALL_REFUSAL, startPrivateListenerBoundary, upgradeWithWritesTowardApplicationHeld, waitForClientClosedAndApplicationEof, waitForClosureWhileWriting } from "../../tests/private-listener-boundary";
+import { ACCEPTED_101, answerHeadToClient, answerToPausedClient, capturePrivateConnections, chunkedRefusalToClient, informationalFloodToPausedClient, lingeringBoundary400, lingeringRefusal, observeTunnelStart, openClientConnection, pendingUpgradeWithCapturedUpstream, refusalQueuedForPausedClient, refusalRelayedUntilApplicationCloses, refusalWithBody, refusedAnswerThatStaysOpen, SMALL_REFUSAL, startPrivateListenerBoundary, upgradeWithWritesTowardApplicationHeld, waitForClientClosedAndApplicationEof, waitForClosureWhileWriting } from "../../tests/private-listener-boundary";
 import { recordStops, refusedStream, requestWithForgedForwarding, startBunBoundary, startUpgradeFixture, stopGracefully } from "../../tests/bun-boundary-fixtures";
 
 const disposals: (() => unknown | Promise<unknown>)[] = [];
@@ -452,7 +452,9 @@ test("a chunked refused answer with an extension and a trailer over 16 KiB still
 
 test("a client that does not read makes the boundary pause the application side until it does", async () => {
   const body = "x".repeat(8 * 1024 * 1024);
-  const { app, connection } = await refusalToPausedClient(body, addDisposal);
+  // A refusal with `body`, sent whole, to a client that keeps its side open
+  // and reads nothing yet.
+  const { app, connection } = await answerToPausedClient(socket => socket.write(refusalWithBody(body)), addDisposal);
   await waitFor(() => app.backpressure() === 1, "the boundary to pause for the client");
   expect(app.wire.ended).toBe(false);
   connection.socket.resume();
@@ -734,16 +736,20 @@ test("the boundary's 400 lingers for a client that keeps its side open, until th
   expect(app.wire.connections).toBe(0);
 });
 
-test("a client error on the boundary's 400 aborts through retirement at once: no retiring connection, no linger left", async () => {
-  const { app, connection, linger, publicSocket } = await lingeringBoundary400(addDisposal);
-  expect(app.retiring()).toBe(1);
-  // A client error: retirement is left at once, before any close event.
-  publicSocket.emit("error", new Error("client connection failed"));
-  expect(app.retiring()).toBe(0);
-  expect({ cleared: linger.cleared, fired: linger.fired }).toEqual({ cleared: true, fired: false });
-  // The boundary's side is gone: a client write is reset.
-  await waitForClosureWhileWriting(connection);
-});
+for (const emitter of ["socket", "request"] as const) {
+  test(`a client error on the boundary's 400 (on its ${emitter}) aborts through retirement at once: no retiring connection, no linger left`, async () => {
+    const { app, connection, linger, publicSocket, request } = await lingeringBoundary400(addDisposal);
+    expect(app.retiring()).toBe(1);
+    // A client error, reported on the public socket or (an interrupted
+    // body) on the request stream: retirement is left at once, before any
+    // close event.
+    (emitter === "socket" ? publicSocket : request).emit("error", new Error("client connection failed"));
+    expect(app.retiring()).toBe(0);
+    expect({ cleared: linger.cleared, fired: linger.fired }).toEqual({ cleared: true, fired: false });
+    // The boundary's side is gone: a client write is reset.
+    await waitForClosureWhileWriting(connection);
+  });
+}
 
 test("a reset of the private side still lets the client drain what was queued for it", async () => {
   const { app, connection, applicationSocket } = await refusalQueuedForPausedClient(addDisposal);

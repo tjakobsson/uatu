@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createAnswerHeadScanner, createBodyFramingTracker, isWellFormedFieldLine, statusOf, trimOws, withoutWellFormedConnectionFields } from "./upgrade-framing";
+import { createAnswerHeadScanner, createBodyFramingTracker, isWellFormedFieldLine, parseStatusCode, trimOws, withoutWellFormedConnectionFields } from "./upgrade-framing";
 
 test("a Connection continuation with a control byte keeps the whole field", () => {
   expect(withoutWellFormedConnectionFields(["Connection: keep-alive", "  , up\u0000grade", "X-A: 1"])).toEqual(["Connection: keep-alive", "  , up\u0000grade", "X-A: 1"]);
@@ -20,14 +20,14 @@ test("one line rule and one status-line rule serve framing and the boundary's de
   expect(isWellFormedFieldLine("Connection: keep\ralive")).toBe(false);
   expect(isWellFormedFieldLine("Connection : close")).toBe(false);
   expect(isWellFormedFieldLine(" close")).toBe(false);
-  expect(statusOf("HTTP/1.1 101 Switching Protocols")).toBe("101");
-  expect(statusOf("HTTP/1.1 204")).toBe("204");
-  expect(statusOf("HTTP/1.1 101 Switching\rProtocols")).toBeUndefined();
-  expect(statusOf("HTTP/1.1 1011")).toBeUndefined();
-  expect(statusOf("HTTP/2 101")).toBeUndefined();
+  expect(parseStatusCode("HTTP/1.1 101 Switching Protocols")).toBe("101");
+  expect(parseStatusCode("HTTP/1.1 204")).toBe("204");
+  expect(parseStatusCode("HTTP/1.1 101 Switching\rProtocols")).toBeUndefined();
+  expect(parseStatusCode("HTTP/1.1 1011")).toBeUndefined();
+  expect(parseStatusCode("HTTP/2 101")).toBeUndefined();
   // Any HTTP/1 minor version, as the status-line rule says.
-  expect(statusOf("HTTP/1.2 404 Not Found")).toBe("404");
-  expect(statusOf("HTTP/1.10 404")).toBeUndefined();
+  expect(parseStatusCode("HTTP/1.2 404 Not Found")).toBe("404");
+  expect(parseStatusCode("HTTP/1.10 404")).toBeUndefined();
 });
 
 /** Whether a whole chunked body, fed at once, is framed and complete. */
@@ -197,7 +197,7 @@ test("field values allow only visible characters, obs-text, spaces and tabs, in 
   expect(isWellFormedFieldLine("X-A: a\u0000b")).toBe(false);
   expect(isWellFormedFieldLine("X-A: a\u007fb")).toBe(false);
   expect(framed("X-A: a\u0000b", "Content-Length: 5")).toBe(false);
-  expect(statusOf("HTTP/1.1 404 Not\u0000Found")).toBeUndefined();
+  expect(parseStatusCode("HTTP/1.1 404 Not\u0000Found")).toBeUndefined();
   const trailerFramed = (trailer: string) => chunkedBodyFramed(`5\r\nhello\r\n0\r\n${trailer}\r\n\r\n`);
   expect(trailerFramed("X-Trailer: fine\u00e9")).toBe(true);
   expect(trailerFramed("X-Trailer: a\u0000b")).toBe(false);

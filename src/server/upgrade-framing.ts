@@ -89,7 +89,7 @@ const isWellFormedContinuation = (line: string) => (line[0] === " " || line[0] =
 /** The status code of a well-formed status line (`HTTP/1.x SP 3DIGIT`, x
  * one digit, then optionally SP and a reason phrase of field-value
  * characters), or undefined. */
-export const statusOf = (line: string) => {
+export const parseStatusCode = (line: string) => {
   const match = /^HTTP\/1\.\d (\d{3})(?: (.*))?$/s.exec(line);
   return match && isFieldValueText(match[2] ?? "") ? match[1] : undefined;
 };

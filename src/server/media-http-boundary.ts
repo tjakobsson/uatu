@@ -4,7 +4,7 @@ import { connect, type AddressInfo, type Socket } from "node:net";
 import type { Duplex } from "node:stream";
 import type { Server, SocketAddress } from "bun";
 import type { MetricsRegistry } from "../debug/metrics";
-import { createAnswerHeadScanner, createBodyFramingTracker, statusOf, trimOws, withoutWellFormedConnectionFields, type BodyFramingTracker } from "./upgrade-framing";
+import { createAnswerHeadScanner, createBodyFramingTracker, parseStatusCode, trimOws, withoutWellFormedConnectionFields, type BodyFramingTracker } from "./upgrade-framing";
 
 /** The existing Bun listener must be private HTTP on a loopback ephemeral port.
  * Keep its literal HTMLBundle routes and WebSocket handlers at their callsite.
@@ -54,10 +54,10 @@ export type MediaHttpBoundaryOptions<S extends Server<any>> = {
   /** Opens an upgrade's private connection (default `net.connect`); tests
    * wrap it to observe or drive the boundary's private socket. */
   connectPrivate?: (options: { host: string; port: number }) => Socket;
-  /** Called with each upgrade request's public socket as the boundary
-   * receives it, before it reads or writes; tests instrument that very
-   * socket (its class differs across Bun versions). */
-  onUpgradeSocket?: (socket: Duplex) => void;
+  /** Called with each upgrade request's public socket (and its request) as
+   * the boundary receives it, before it reads or writes; tests instrument
+   * that very socket (its class differs across Bun versions). */
+  onUpgradeSocket?: (socket: Duplex, request: IncomingMessage) => void;
 };
 
 export type MediaHttpBoundary<S extends Server<any>> = {
@@ -413,7 +413,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     };
   }
   front.on("upgrade", (request, socket, head) => {
-    options.onUpgradeSocket?.(socket);
+    options.onUpgradeSocket?.(socket, request);
     try {
       // Browsers never send an upgrade with a body (a WebSocket handshake is
       // a bodyless GET; fetch forbids Upgrade). Bun's node:http delivers such
@@ -426,9 +426,13 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
         // 400's side has ended, Bun may not deliver them at all).
         request.resume();
         // A client error aborts through the same retirement as every other
-        // abort, so its state, gauge and linger are left at once.
+        // abort, so its state, gauge and linger are left at once, whether it
+        // is reported on the socket or on the request stream carrying the
+        // body (Bun reports an interrupted body as the request's end, not
+        // as an error; the handler also keeps an error from going unhandled).
         const retirement = createUpgradeClientRetirement(socket, () => {});
         socket.on("error", () => retirement.retire("abort"));
+        request.on("error", () => retirement.retire("abort"));
         socket.write("HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
         retirement.retire("drain");
         return;
@@ -599,7 +603,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
         const lines = block.toString("latin1", 0, block.length - 4).split("\r\n");
         // A malformed status line is never acted on: it is relayed as a
         // refusal whose framing is broken, so it never opens a tunnel.
-        const status = statusOf(lines[0]!);
+        const status = parseStatusCode(lines[0]!);
         if (status?.startsWith("1") && status !== "101") { writeClient(block); data = rest; continue; }
         upstream.pause(); stopAnswerProcessing(); socket.off("data", hold);
         clientWait.resumeOnDrain = false;
