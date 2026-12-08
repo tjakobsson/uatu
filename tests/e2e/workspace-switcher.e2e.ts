@@ -433,7 +433,9 @@ test.describe("desktop", () => {
     await expect(worktreeMenu).toHaveCount(0);
     await expect(menu(page)).toBeHidden();
     await page.keyboard.press("Escape");
+    // Closed at once, removed (focus back on the chip) on its close event.
     await expect(dialog).toHaveCount(0);
+    await expect(chip).toBeFocused();
 
     // Escape closes the menu first, onto + New, with the switcher still open;
     // a second Escape closes the switcher onto the chip, leaving no menu.
