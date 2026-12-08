@@ -6,8 +6,8 @@ import { connect, createServer as createNetServer, type AddressInfo, type Socket
 import path from "node:path";
 import os from "node:os";
 import type { Server } from "bun";
-import { createClientBackpressureWait, startMediaHttpBoundary, type MediaHttpBoundary } from "./media-http-boundary";
-import { EventEmitter } from "node:events";
+import { startMediaHttpBoundary, type MediaHttpBoundary } from "./media-http-boundary";
+import { controlledHandoff, recordTimers } from "../../tests/media-boundary-doubles";
 import { bodyAfterHead, expectRefusedConnectionNotReused, maskedTextFrame, openRawHttpConnection, websocketUpgradeRequest } from "../../tests/raw-http-connection";
 import { MetricsRegistry } from "../debug/metrics";
 import { ACCEPTED_101, capturePrivateConnections, refusalWithBody, PeakMetrics, startPrivateListenerBoundary, upgradeGauges, type PrivateAnswer } from "../../tests/private-listener-boundary";
@@ -711,25 +711,6 @@ const waitForClosureWhileWriting = (connection: ReturnType<typeof openRawHttpCon
 
 const smallRefusal = refusalWithBody("refused");
 
-/** Records the timers set until `stop`: the delay each asked for, and
- * whether it fired or was cleared. The real timers still run. */
-function recordTimers() {
-  const timers: { delay: number; fired: boolean; cleared: boolean; handle: unknown }[] = [];
-  const realSetTimeout = globalThis.setTimeout, realClearTimeout = globalThis.clearTimeout;
-  globalThis.setTimeout = ((handler: (...args: unknown[]) => void, delay?: number, ...rest: unknown[]) => {
-    const timer = { delay: delay ?? 0, fired: false, cleared: false, handle: undefined as unknown };
-    timer.handle = realSetTimeout((...args: unknown[]) => { timer.fired = true; handler(...args); }, delay, ...rest);
-    timers.push(timer); return timer.handle;
-  }) as typeof setTimeout;
-  globalThis.clearTimeout = ((handle: Parameters<typeof clearTimeout>[0]) => {
-    for (const timer of timers) if (timer.handle === handle) timer.cleared = true;
-    realClearTimeout(handle);
-  }) as typeof clearTimeout;
-  const stop = () => { globalThis.setTimeout = realSetTimeout; globalThis.clearTimeout = realClearTimeout; };
-  disposals.push(stop);
-  return { timers, delays: () => timers.map(timer => timer.delay), stop };
-}
-
 /** A refused upgrade from a client that keeps its side open, under the given
  * injected linger; resolves once the client has the whole refusal and the
  * boundary has armed its linger timer, which records the retirement
@@ -738,7 +719,7 @@ function recordTimers() {
 async function lingeringRefusal(upgradeLingerMs: number, expectedDelay: number) {
   const app = await privateListenerBoundary(socket => socket.write(smallRefusal), { upgradeLingerMs });
   app.wire.answer();
-  const timers = recordTimers();
+  const timers = recordTimers(dispose => disposals.push(dispose));
   const connection = openConnectionWithTeardown(app, { allowHalfOpen: true });
   connection.socket.write(websocketUpgradeRequest("/refused", app.host));
   await until(() => connection.ended() && timers.delays().includes(expectedDelay));
@@ -773,25 +754,28 @@ test("lingering: the linger timer destroys a connection whose client never ends 
   await waitForClosureWhileWriting(connection);
 });
 
-/** A refusal the application starts with 8 MiB of a longer body, to a
- * client that reads nothing yet; resolves once the boundary has paused for
- * that client, with the application's socket for the test to reset. */
-async function refusalQueuedForPausedClient(boundaryOptions?: Parameters<typeof startPrivateListenerBoundary>[2]) {
-  const sent = 8 * 1024 * 1024;
+/** What the application writes, with `write`, to a client that reads
+ * nothing yet; resolves once the boundary has paused for that client, with
+ * the application's socket for the test to reset. */
+async function answerQueuedForPausedClient(write: (socket: NetSocket) => void, boundaryOptions?: Parameters<typeof startPrivateListenerBoundary>[2]) {
   let privateSide!: NetSocket;
-  const app = await privateListenerBoundary(socket => {
-    privateSide = socket; socket.write(`HTTP/1.1 404 Not Found\r\nContent-Length: ${sent * 2}\r\n\r\n${"x".repeat(sent)}`);
-  }, boundaryOptions);
+  const app = await privateListenerBoundary(socket => { privateSide = socket; write(socket); }, boundaryOptions);
   app.wire.answer();
   const connection = pausedClientOfRefusedUpgrade(app);
   await until(() => app.backpressure() === 1);
   return { app, connection, privateSide };
 }
 
+/** A refusal the application starts with 8 MiB of a longer body. */
+function refusalQueuedForPausedClient(boundaryOptions?: Parameters<typeof startPrivateListenerBoundary>[2]) {
+  const sent = 8 * 1024 * 1024;
+  return answerQueuedForPausedClient(socket => socket.write(`HTTP/1.1 404 Not Found\r\nContent-Length: ${sent * 2}\r\n\r\n${"x".repeat(sent)}`), boundaryOptions);
+}
+
 test("draining: a connection still draining when stop starts is destroyed once flushed, without lingering", async () => {
   // A linger no other timer uses, so arming it would show.
   const lingerMs = 1234;
-  const timers = recordTimers();
+  const timers = recordTimers(dispose => disposals.push(dispose));
   const { app, connection, privateSide } = await refusalQueuedForPausedClient({ upgradeLingerMs: lingerMs });
   privateSide.resetAndDestroy();
   await until(() => app.retiring() === 1);
@@ -817,16 +801,10 @@ test("accepted: an application that closes its tunnel retires a client that keep
   await until(() => connection.closed());
 });
 
-/** Informational answers (128 large 103s) the application sends to a client
- * that reads nothing yet, until the boundary pauses for it. */
-async function informationalFloodToPausedClient(boundaryOptions?: Parameters<typeof startPrivateListenerBoundary>[2]) {
+/** Informational answers (128 large 103s) and no final answer yet. */
+function informationalFloodToPausedClient(boundaryOptions?: Parameters<typeof startPrivateListenerBoundary>[2]) {
   const hint = `HTTP/1.1 103 Early Hints\r\nLink: <${"l".repeat(60 * 1024)}>\r\n\r\n`;
-  let privateSide!: NetSocket;
-  const app = await privateListenerBoundary(socket => { privateSide = socket; for (let i = 0; i < 128; i++) socket.write(hint); }, boundaryOptions);
-  app.wire.answer();
-  const connection = pausedClientOfRefusedUpgrade(app);
-  await until(() => app.backpressure() === 1);
-  return { app, connection, privateSide };
+  return answerQueuedForPausedClient(socket => { for (let i = 0; i < 128; i++) socket.write(hint); }, boundaryOptions);
 }
 
 test("pending: a failure with informational output queued drains it, discarding later client input", async () => {
@@ -965,29 +943,6 @@ async function observeTunnelStart(answer: string) {
   await until(() => app.peakBackpressure() === 1);
   connection.socket.resume();
   return { app, connection, tunnelStarts };
-}
-
-/** A backpressure wait over fake sockets whose write callback and drain
- * the test fires itself, which the wire cannot do; records the pipes the
- * tunnel starts. */
-function controlledHandoff() {
-  const pipes: string[] = [];
-  let writeCallback: ((error?: Error | null) => void) | undefined;
-  const client = Object.assign(new EventEmitter(), {
-    writableEnded: false, paused: false,
-    pause() { this.paused = true; },
-    write(_data: Buffer, callback: (error?: Error | null) => void) { writeCallback = callback; return false; },
-    pipe() { pipes.push("client -> application"); },
-  });
-  const privateSide = { paused: false, pause() { this.paused = true; }, resume() { this.paused = false; }, pipe() { pipes.push("application -> client"); } };
-  let gauge = 0;
-  const wait = createClientBackpressureWait(client, privateSide, delta => { gauge += delta; });
-  return {
-    client, privateSide, pipes, wait, gauge: () => gauge,
-    handOff: () => wait.writeHandoffThenTunnel(Buffer.from("HTTP/1.1 101 Switching Protocols\r\n\r\n")),
-    /** Fires the handoff write's callback. */
-    flushHandoff: () => writeCallback!(),
-  };
 }
 
 test("the tunnel starts only once the 101 handoff's write callback has fired", () => {

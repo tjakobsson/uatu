@@ -489,6 +489,10 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     // The private side's error or close: relay an unfinished head, then
     // retire the client side gracefully.
     const retireAfterPrivateEnded = () => { relayUnfinishedHead(); clientRetirement.retire("drain"); };
+    // The application has given everything it will (a refusal's framed end,
+    // or its EOF on a tunnel): retire the client side and close the private
+    // side at once, without waiting for its close.
+    const finishWithApplicationDone = () => { clientRetirement.retire("drain"); upstream.destroy(); };
     upstream.on("error", retireAfterPrivateEnded);
     socket.on("error", closeBoth);
     socket.on("close", () => { upstream.destroy(); cleanUpOnSocketClose(); });
@@ -497,7 +501,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     // before is already queued for the client, so the client side is retired
     // at once and the private side destroyed, rather than waiting for its
     // close, which writes the application no longer reads could hold back.
-    upstream.on("end", () => { if (phase === "accepted") { clientRetirement.retire("drain"); upstream.destroy(); } });
+    upstream.on("end", () => { if (phase === "accepted") finishWithApplicationDone(); });
     if (head.length) hold(head);
     socket.on("data", hold);
     socket.once("end", () => { heldInput.clientEnded = true; forwardOrHoldClientEof(); });
@@ -562,7 +566,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
       const relay = (data: Buffer) => {
         const taken = body ? body.feed(data) : data.length;
         if (taken > 0) writeClient(data.subarray(0, taken));
-        if (body?.done) { clientWait.resumeOnDrain = false; upstream.off("data", relay); clientRetirement.retire("drain"); upstream.destroy(); }
+        if (body?.done) { clientWait.resumeOnDrain = false; upstream.off("data", relay); finishWithApplicationDone(); }
       };
       upstream.on("data", relay);
       clientWait.resumeOnDrain = true;

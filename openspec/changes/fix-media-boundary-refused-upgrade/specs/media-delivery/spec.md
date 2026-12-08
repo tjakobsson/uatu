@@ -26,15 +26,16 @@ Media GET/HEAD SHALL use revision-bound routes under the workspace base path, en
 
 #### Scenario: A refused upgrade ends its connection
 - **WHEN** the application gives an upgrade request through the boundary, for WebSocket or any other protocol, a final answer other than `101 Switching Protocols`
-- **THEN** the client receives any informational (1xx) answers before it unchanged, then that complete final answer with its well-formed `Connection` field, continuation lines included, replaced by `Connection: close`; only header lines are rewritten, never the status line; a `Connection` field followed by a continuation line with any byte other than visible characters, obs-text, spaces and tabs, and malformed lines such as one with whitespace before its colon or a bare CR or LF in its value, are passed through unchanged (the same line rule decides framing)
+- **THEN** the client receives any informational (1xx) answers before it unchanged, then that final answer with its well-formed `Connection` field, continuation lines included, replaced by `Connection: close`; only header lines are rewritten, never the status line; a `Connection` field followed by a continuation line with any byte other than visible characters, obs-text, spaces and tabs, and malformed lines such as one with whitespace before its colon or a bare CR or LF in its value, are passed through unchanged (the same line rule decides framing)
+- **AND** the client receives the answer complete unless the application connection fails before it has all been sent, in which case the client receives what the boundary had already received from the application (see "A failing application connection still lets the client drain"), or an abort ends the connection
 - **AND** a request the client sends next on that connection SHALL NOT be answered as, or correlated with, the refused upgrade
 - **AND** once that answer is complete, the boundary closes the application connection at once, since the application has nothing more to send on it, and ends the client connection after the answer has drained to the client, even if either keeps its side open
 - **AND** the ended client connection then retires gracefully, lingering so input the client sent after the upgrade does not reset the connection before the answer arrives (see "A connection the relay ends otherwise retires gracefully")
-- **AND** an abort takes precedence over the complete answer: if one of the aborts in "Some failures abort the connection at once" happens while the answer is still being relayed or drained, for example the client connection fails, the boundary destroys the connection at once without relaying the rest
+- **AND** an abort takes precedence over delivering the answer: if one of the aborts in "Some failures abort the connection at once" happens while the answer is still being relayed or drained, for example the client connection fails, the boundary destroys the connection at once without relaying the rest
 
 #### Scenario: A failing application connection still lets the client drain
 - **WHEN** the application connection fails, for example with a reset, while bytes are queued for the client, whether or not its close has followed yet
-- **THEN** the boundary ends the client connection the same way as when the application closes it: what is already queued reaches the client before its connection ends, and whatever client input was held for an answer is released; a client end of input arriving from then on is neither held nor forwarded
+- **THEN** the boundary ends the client connection the same way as when the application closes it: what the boundary had received from the application, and so queued, reaches the client before its connection ends, while anything the application sent that the boundary had not yet read is lost with the failed connection, and whatever client input was held for an answer is released; a client end of input arriving from then on is neither held nor forwarded
 - **AND** from then on, client input is read and discarded instead of held, so it cannot trigger the hold limit and cut what is queued, including informational answers sent before any final answer
 
 #### Scenario: The boundary finds the end of a refused answer
@@ -54,7 +55,7 @@ Media GET/HEAD SHALL use revision-bound routes under the workspace base path, en
 #### Scenario: A client that reads slowly gets the whole refused answer
 - **WHEN** a client reads a refused upgrade's answer slowly while keeping its side open
 - **THEN** the boundary stops reading the application's answer while the client is not taking it, instead of buffering it
-- **AND** the client receives the complete answer before its connection closes, unless an abort ends the connection first
+- **AND** the client receives the complete answer before its connection closes, unless the application connection fails first (then it receives what the boundary had already received from the application) or an abort ends the connection
 
 #### Scenario: Some failures abort the connection at once
 - **WHEN** held client input would pass 64 KiB (including bytes that arrive with the handshake), an answer's header block would pass 64 KiB, the client connection fails, or an upgrade request's Host forms no URL (and it declares no body; one that does gets the boundary's 400 instead)
