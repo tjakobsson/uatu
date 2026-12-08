@@ -1659,16 +1659,16 @@ describe("initHubNav renders the status card, the chip and the Checkouts rows", 
     return { document, window };
   }
 
-  test("workspace Hub menu links to personal Settings without workspace-relative routing", async () => {
+  test("the switcher links to the Hub's Settings at its top, without workspace-relative routing", async () => {
     const { document, window } = await mount("/s/atlas/", []);
     const toggle = document.querySelector<HTMLElement>("#hub-toggle")!;
     toggle.dispatchEvent(new window.Event("click", { bubbles: true }));
-    const settings = document.querySelector<HTMLAnchorElement>('#hub-menu a[href="/settings#personal-chat-preferences-pane"]')!;
+    const settings = document.querySelector<HTMLAnchorElement>('#hub-menu a[href="/settings"]')!;
     expect(settings).not.toBeNull();
     expect(settings.textContent).toBe("Settings");
     toggle.dispatchEvent(new window.Event("click", { bubbles: true }));
     toggle.dispatchEvent(new window.Event("click", { bubbles: true }));
-    expect(document.querySelector('#hub-menu a[href="/settings#personal-chat-preferences-pane"]')).toBe(settings);
+    expect(document.querySelector('#hub-menu a[href="/settings"]')).toBe(settings);
   });
 
   test("the chip names the branch, the status card the repository, and the rows are grouped by repository", async () => {

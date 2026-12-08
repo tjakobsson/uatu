@@ -36,12 +36,11 @@ async function leaveThroughFooter(page: Page, link: "Hub dashboard" | "Settings"
   const footerLink = page.locator("#switcher-footer").getByRole("link", { name: link });
   if (tap) await tapCentre(page, footerLink);
   else await footerLink.click();
-  await expect(page).toHaveURL(link === "Settings" ? /\/settings(#.*)?$/ : /\/$/);
+  await expect(page).toHaveURL(link === "Settings" ? /\/settings$/ : /\/$/);
 }
 
-// The pinned bar is on screen and answers a tap or click at its centre, and
-// the Settings pane the footer's anchor scrolled to is not under it.
-async function expectPinnedInView(page: Page, settingsAnchor: boolean): Promise<void> {
+// The pinned bar is on screen and answers a tap or click at its centre.
+async function expectPinnedInView(page: Page): Promise<void> {
   const link = back(page);
   await expect(link).toBeVisible();
   const box = (await link.boundingBox())!;
@@ -49,12 +48,24 @@ async function expectPinnedInView(page: Page, settingsAnchor: boolean): Promise<
   expect(box.y).toBeGreaterThanOrEqual(0);
   expect(box.y + box.height).toBeLessThanOrEqual(viewport.height);
   expect(await centreMiss(link)).toBeNull();
-  if (settingsAnchor) {
-    expect(await page.evaluate(() => window.scrollY), "the anchor scrolled the page").toBeGreaterThan(0);
-    const bar = (await page.locator("[data-hub-return]").boundingBox())!;
-    const pane = (await page.locator("#personal-chat-preferences-pane").boundingBox())!;
-    expect(pane.y, "the anchored pane starts below the pinned bar").toBeGreaterThanOrEqual(bar.y + bar.height - 0.5);
-  }
+}
+
+// The switcher's Settings link opens Settings at its top, with Notifications
+// in view.
+async function expectSettingsAtTop(page: Page): Promise<void> {
+  await expect(page).toHaveURL(/\/settings$/);
+  expect(await page.evaluate(() => window.scrollY), "Settings opens at its top").toBe(0);
+  await expect(page.locator(".hub-nav").getByRole("button", { name: "Notifications", exact: true })).toBeInViewport();
+}
+
+// A link to one of Settings' panes scrolls the page; the pane starts below
+// the pinned bar, not under it.
+async function expectAnchoredBelowBar(page: Page): Promise<void> {
+  await expect.poll(() => page.evaluate(() => window.scrollY), { message: "the anchor scrolled the page" }).toBeGreaterThan(0);
+  await expectPinnedInView(page);
+  const bar = (await page.locator("[data-hub-return]").boundingBox())!;
+  const pane = (await page.locator("#personal-chat-preferences-pane").boundingBox())!;
+  expect(pane.y, "the anchored pane starts below the pinned bar").toBeGreaterThanOrEqual(bar.y + bar.height - 0.5);
 }
 
 // A folder registered (the Hub makes it a Git repository) and started for
@@ -110,22 +121,26 @@ test.describe("desktop", () => {
     await page.setViewportSize({ width: 1280, height: 420 });
     await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
     expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
-    await expectPinnedInView(page, false);
+    await expectPinnedInView(page);
     await page.setViewportSize({ width: 1280, height: 900 });
 
     await back(page).click();
     await expectNotesRestored(hub, page, location);
   });
 
-  test("Settings offers the same Back, pinned above its anchored pane, and it reopens the document", async ({ hub, hubContext }, testInfo) => {
+  test("Settings offers the same Back, at its top through the switcher and pinned above an anchored pane, and it reopens the document", async ({ hub, hubContext }, testInfo) => {
     const page = await hubContext.newPage();
     const location = await openNotes(hub, page);
     await leaveThroughFooter(page, "Settings");
 
     await expect(back(page)).toHaveAccessibleName("Back to atlas · NOTES.md");
-    // The footer's link lands on its pane; the pinned bar is still in view.
-    await expectPinnedInView(page, true);
+    await expectSettingsAtTop(page);
+    await expectPinnedInView(page);
     await captureScreenshot(page, testInfo, "hub-return-settings-desktop");
+    // A link to one of its panes: the pane starts below the pinned bar.
+    await page.setViewportSize({ width: 1280, height: 600 });
+    await page.goto(`${hub.origin}/settings#personal-chat-preferences-pane`);
+    await expectAnchoredBelowBar(page);
     await back(page).click();
     await expectNotesRestored(hub, page, location);
   });
@@ -161,7 +176,7 @@ test.describe("desktop", () => {
     await page.goto(`${hub.origin}/clone`);
     await expect(page.locator(".hub-nav a[aria-current=page]")).toHaveText("Add workspace");
     await expect(back(page)).toHaveAccessibleName("Back to atlas · NOTES.md");
-    await expectPinnedInView(page, false);
+    await expectPinnedInView(page);
     await back(page).click();
     await expectNotesRestored(hub, page, location);
   });
@@ -294,15 +309,18 @@ test.describe("phone", () => {
     expect(rowBox.width).toBeGreaterThan(330);
     expect(rowBox.x + rowBox.width).toBeLessThanOrEqual(390);
     await expectTouchTarget(row, "Back row");
-    await expectPinnedInView(page, false);
+    await expectPinnedInView(page);
     await captureScreenshot(page, testInfo, "hub-return-dashboard-phone");
     await tapCentre(page, row);
     await expectNotesRestored(hub, page, location);
 
-    // Settings through the switcher's footer: its anchor scrolls the page,
-    // and the row stays pinned in view above the pane.
+    // Settings through the switcher's footer: at its top, Notifications in
+    // view; a link to one of its panes leaves the row pinned above the pane.
     await leaveThroughFooter(page, "Settings", true);
-    await expectPinnedInView(page, true);
+    await expectSettingsAtTop(page);
+    await expectPinnedInView(page);
+    await page.goto(`${page.url()}#personal-chat-preferences-pane`);
+    await expectAnchoredBelowBar(page);
     await expect(row).toHaveAccessibleName("Back to atlas · NOTES.md");
     expect((await row.boundingBox())!.height).toBeGreaterThanOrEqual(44);
     await captureScreenshot(page, testInfo, "hub-return-settings-phone");

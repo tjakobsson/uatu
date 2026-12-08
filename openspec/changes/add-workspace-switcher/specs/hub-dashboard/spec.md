@@ -4,7 +4,7 @@
 The Hub dashboard, Settings and Add workspace pages SHALL offer `← Back to <label>` to the workspace location this Hub user last had open on this device (workspace-switcher), and activating it SHALL open exactly that location. It SHALL be keyboard-reachable, with an accessible name starting `Back to` and naming the label, and shown only while that workspace is registered and present. A location that no longer resolves is left to the session page's fallbacks.
 
 #### Scenario: Pinned in view
-- **WHEN** a Hub page with a location to go back to is scrolled, including by the switcher's Settings link to its personal chat preferences pane
+- **WHEN** a Hub page with a location to go back to is scrolled, including by a link to one of Settings' panes
 - **THEN** the control stays pinned at the top of the viewport, below any titlebar inset, as a compact centred bar on desktop
 - **AND** an anchored section starts below it, not under it
 

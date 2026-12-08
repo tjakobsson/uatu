@@ -116,14 +116,14 @@ for (const browserName of ["chromium", "webkit"] as const) test.describe(`${brow
     // The switcher is the tab bar's button in touch mode.
     const toggle = page.locator("#switcher-button");
     await toggle.tap();
-    const settings = page.locator('#hub-menu a[href="/settings#personal-chat-preferences-pane"]');
+    const settings = page.locator('#hub-menu a[href="/settings"]');
     await expect(settings).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(toggle).toBeFocused();
     await toggle.tap();
     await settings.focus();
     await page.keyboard.press("Enter");
-    await expect(page).toHaveURL(`${hub.origin}/settings#personal-chat-preferences-pane`);
+    await expect(page).toHaveURL(`${hub.origin}/settings`);
     const input = page.getByLabel("Keep workers running when I steer");
     await expect(input).toBeEnabled();
     const pane = page.locator("#personal-chat-preferences-pane");

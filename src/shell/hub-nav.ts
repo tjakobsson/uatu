@@ -912,7 +912,7 @@ export function initHubNav(): void {
     },
     footerLinks: () => [
       { label: "Hub dashboard", href: "/" },
-      { label: "Settings", href: "/settings#personal-chat-preferences-pane" },
+      { label: "Settings", href: "/settings" },
     ],
     refresh: () => { void refreshHubState(); },
   };
