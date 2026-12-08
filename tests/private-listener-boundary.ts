@@ -17,13 +17,16 @@ export class PeakMetrics extends MetricsRegistry {
 }
 
 /** The boundary's upgrade gauges: bytes and client EOFs held for upgrades
- * awaiting their final answer, and upgrades paused for a slow client. */
+ * awaiting their final answer, bytes of unfinished answer header blocks, and
+ * upgrades paused for a slow client. */
 export function upgradeGauges(metrics: PeakMetrics) {
   return {
     held: () => metrics.get("media.upgrade_held_bytes"),
     heldEnds: () => metrics.get("media.upgrade_held_ends"),
     peakHeld: () => metrics.peaks.get("media.upgrade_held_bytes") ?? 0,
     backpressure: () => metrics.get("media.upgrade_backpressure_active"),
+    answerHead: () => metrics.get("media.upgrade_answer_head_bytes"),
+    peakAnswerHead: () => metrics.peaks.get("media.upgrade_answer_head_bytes") ?? 0,
   };
 }
 

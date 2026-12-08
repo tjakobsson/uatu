@@ -6,7 +6,7 @@ import type { Socket as NetSocket } from "node:net";
 import path from "node:path";
 import os from "node:os";
 import type { Server } from "bun";
-import { startMediaHttpBoundary, type MediaHttpBoundary } from "./media-http-boundary";
+import { bodyEnd, startMediaHttpBoundary, type MediaHttpBoundary } from "./media-http-boundary";
 import { expectRefusedConnectionNotReused, maskedTextFrame, openRawHttpConnection, websocketUpgradeRequest } from "../../tests/raw-http-connection";
 import { MetricsRegistry } from "../debug/metrics";
 import { PeakMetrics, startPrivateListenerBoundary, upgradeGauges, type PrivateAnswer } from "../../tests/private-listener-boundary";
@@ -496,15 +496,20 @@ test("graceful stop completes after a complete refused answer whose application 
   await stopGracefully(app.server);
 });
 
-test("a chunked refused answer with an extension and a trailer over 16 KiB still ends the connection", async () => {
-  const long = "v".repeat(20 * 1024);
-  const body = `5;name=${long}\r\nhello\r\n0\r\nX-Trailer: ${long}\r\n\r\n`;
+/** A chunked refusal with `body`, sent whole by an application that keeps its
+ * connection open, ends both connections and reaches the client unchanged. */
+async function expectChunkedRefusalEnds(body: string) {
   const app = await privateListenerBoundary(socket => socket.write(`HTTP/1.1 404 Not Found\r\nTransfer-Encoding: chunked\r\n\r\n${body}`));
   app.wire.answer();
   const connection = openConnectionWithTeardown(app);
   connection.socket.write(websocketUpgradeRequest("/refused", app.host));
   await until(() => connection.closed() && app.wire.ended);
   expect(bodyAfterHead(connection.received())).toBe(body);
+}
+
+test("a chunked refused answer with an extension and a trailer over 16 KiB still ends the connection", async () => {
+  const long = "v".repeat(20 * 1024);
+  await expectChunkedRefusalEnds(`5;name=${long}\r\nhello\r\n0\r\nX-Trailer: ${long}\r\n\r\n`);
 });
 
 test("a client that does not read makes the boundary pause the application side until it does", async () => {
@@ -523,13 +528,7 @@ test("a client that does not read makes the boundary pause the application side 
 });
 
 test("a zero-padded last chunk still ends a chunked refused answer", async () => {
-  const body = `5\r\nhello\r\n${"0".repeat(17)}\r\n\r\n`;
-  const app = await privateListenerBoundary(socket => socket.write(`HTTP/1.1 404 Not Found\r\nTransfer-Encoding: chunked\r\n\r\n${body}`));
-  app.wire.answer();
-  const connection = openConnectionWithTeardown(app);
-  connection.socket.write(websocketUpgradeRequest("/refused", app.host));
-  await until(() => connection.closed() && app.wire.ended);
-  expect(bodyAfterHead(connection.received())).toBe(body);
+  await expectChunkedRefusalEnds(`5\r\nhello\r\n${"0".repeat(17)}\r\n\r\n`);
 });
 
 test("a refused HEAD upgrade ends after the answer's headers, whatever its Content-Length", async () => {
@@ -561,7 +560,7 @@ test("a refused answer without framing is relayed whole and ends when the applic
  * connection open, which a test closes later through `privateSide`. */
 async function refusedAnswerThatStaysOpen(answer: string) {
   let privateSide: NetSocket | undefined;
-  const app = await privateListenerBoundary(socket => { privateSide = socket; socket.write(answer); }); app.wire.answer();
+  const app = await privateListenerBoundary(socket => { privateSide = socket; socket.write(answer, "latin1"); }); app.wire.answer();
   const connection = openConnectionWithTeardown(app);
   connection.socket.write(websocketUpgradeRequest("/refused", app.host));
   await until(() => privateSide !== undefined && connection.received().length > 0);
@@ -576,6 +575,8 @@ test("an answer framing the boundary does not trust ends only when the applicati
     // Beyond the exact bounds: 14 significant hex digits, 16 decimal digits.
     ["chunked, oversized chunk", "Transfer-Encoding: chunked\r\n\r\n0001000000000000a\r\nhello\r\n0\r\n\r\n"],
     ["oversized Content-Length", "Content-Length: 0001000000000000000\r\n\r\nhello"],
+    // A no-break space is not HTTP whitespace, so this length is invalid.
+    ["Content-Length with a no-break space", "Content-Length: 5\u00a0\r\n\r\nhello world"],
   ];
   for (const [name, rest] of cases) {
     const answer = `HTTP/1.1 404 Not Found\r\n${rest}`;
@@ -595,6 +596,22 @@ test("chunk sizes and Content-Length up to their exact bounds still frame the an
   }
 });
 
+test("framing stays exact up to 15 significant decimal and 13 significant hex digits, and falls back beyond", () => {
+  // Bodies this long cannot be sent, so the trackers are asked directly.
+  const contentLength = (value: string) => bodyEnd("GET", "404", [`Content-Length: ${value}`])?.framed ?? false;
+  expect(contentLength("999999999999999")).toBe(true);
+  expect(contentLength("000999999999999999")).toBe(true);
+  expect(contentLength("1000000000000000")).toBe(false);
+  const chunkSize = (size: string) => {
+    const body = bodyEnd("GET", "404", ["Transfer-Encoding: chunked"])!;
+    body.feed(Buffer.from(`${size}\r\n`));
+    return body.framed;
+  };
+  expect(chunkSize("fffffffffffff")).toBe(true);
+  expect(chunkSize("000fffffffffffff")).toBe(true);
+  expect(chunkSize("10000000000000")).toBe(false);
+});
+
 test("an answer head that grows past the limit without ending closes both connections", async () => {
   let privateSide!: NetSocket;
   const app = await privateListenerBoundary(socket => { privateSide = socket; socket.write("HTTP/1.1 404 Not Found\r\n"); });
@@ -607,13 +624,28 @@ test("an answer head that grows past the limit without ending closes both connec
   expect(connection.received()).toBe("");
 });
 
-test("every production boundary records its gauges in the process's metrics registry", () => {
-  for (const file of ["src/cli.ts", "src/hub/server.ts"]) {
-    const source = readFileSync(path.resolve(import.meta.dir, "../..", file), "utf8");
-    const call = /startMediaHttpBoundary\(\{([\s\S]*?)\}\);/.exec(source)?.[1];
-    expect({ file, call: call !== undefined }).toEqual({ file, call: true });
-    expect({ file, metrics: /(^|[\s,{])metrics([\s,:]|$)/.test(call!) }).toEqual({ file, metrics: true });
-  }
+test("an unfinished answer head never holds more than the limit", async () => {
+  let privateSide!: NetSocket;
+  const start = "HTTP/1.1 404 Not Found\r\nX-Filler: ";
+  const app = await privateListenerBoundary(socket => { privateSide = socket; socket.write(start + "v".repeat(64 * 1024 - 10 - start.length)); });
+  app.wire.answer();
+  const connection = openConnectionWithTeardown(app);
+  connection.socket.write(websocketUpgradeRequest("/refused", app.host));
+  await until(() => app.answerHead() === 64 * 1024 - 10);
+  privateSide.write("v".repeat(1000));
+  await until(() => connection.closed() && app.wire.ended);
+  expect(app.peakAnswerHead()).toBeLessThanOrEqual(64 * 1024);
+  expect(app.answerHead()).toBe(0);
+  expect(connection.received()).toBe("");
+});
+
+test("the session passes its metrics registry to the boundary (a source check)", () => {
+  // The session child cannot be assembled in-process; the Hub's wiring is
+  // exercised for real in media-boundary-regressions.integration.test.ts.
+  const source = readFileSync(path.resolve(import.meta.dir, "../cli.ts"), "utf8");
+  const call = /startMediaHttpBoundary\(\{([\s\S]*?)\}\);/.exec(source)?.[1];
+  expect(call).toBeDefined();
+  expect(call).toMatch(/(^|[\s,{])metrics([\s,:]|$)/);
 });
 
 // Accepted upgrades.

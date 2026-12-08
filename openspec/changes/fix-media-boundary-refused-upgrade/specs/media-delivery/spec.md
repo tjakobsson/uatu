@@ -34,13 +34,17 @@ Media GET/HEAD SHALL use revision-bound routes under the workspace base path, en
 - **WHEN** a refused upgrade's final answer is complete, whether or not the application closes its connection afterwards
 - **THEN** the boundary takes the answer as complete after its headers for a HEAD request or a 204 or 304 status, after a single `Content-Length` of at most 15 significant digits worth of body bytes, or after the terminating zero-size chunk and trailers of a chunked body, however the bytes are split
 - **AND** a chunked body counts as framed only if every line ends with CRLF, every chunk size has at most 13 significant hex digits, and anything after a size is an extension introduced by `;` (optionally after spaces or tabs); extension and trailer lines may be of any length
+- **AND** framing header values are trimmed of HTTP whitespace (spaces and tabs) only, so a value with any other character, such as a no-break space, breaks the framing
 - **AND** an answer without any of these framings, or whose framing breaks those rules, is complete when the application closes its connection
 
 #### Scenario: A client that reads slowly gets the whole refused answer
 - **WHEN** a client reads a refused upgrade's answer slowly while keeping its side open
 - **THEN** the boundary stops reading the application's answer while the client is not taking it, instead of buffering it
-- **AND** an answer whose header block grows past 64 KiB without ending closes both connections instead of being buffered further
 - **AND** the client receives the complete answer before its connection closes
+
+#### Scenario: An oversized answer header block closes both connections
+- **WHEN** the application's answer to an upgrade request has a header block that grows past 64 KiB without ending
+- **THEN** the boundary closes the client connection and the application connection without ever keeping more than 64 KiB of that block
 
 #### Scenario: Bytes after a refused handshake are not forwarded
 - **WHEN** a client sends bytes after its upgrade request's headers, in the same write or later, and the upgrade is refused

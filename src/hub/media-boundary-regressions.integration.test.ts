@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { testRunningSession } from "../../tests/contracts/session-link";
 import { expectRefusedConnectionNotReused, openRawHttpConnection, websocketUpgradeRequest } from "../../tests/raw-http-connection";
+import { PeakMetrics } from "../../tests/private-listener-boundary";
 import { HubSessionStore, hubCookieName } from "./auth";
 import { EMPTY_CREDENTIAL_CONTEXT_RESOLVER } from "./credential-context";
 import { PersonalWorkspaceStateStore } from "./personal-state";
@@ -23,6 +24,8 @@ let releaseUpgrade: (() => void) | null = null;
 let upgradesSettled = 0, upgradesSucceeded = 0, wsOpened = 0;
 const wsCloses: Array<{ code: number; reason: string }> = [];
 const credential = "synthetic-boundary-child-credential";
+// The Hub's own registry, to see the media boundary's gauges in production assembly.
+const hubMetrics = new PeakMetrics();
 const encoder = new TextEncoder();
 
 async function waitFor(predicate: () => boolean, what: string, timeoutMs = 4000) {
@@ -85,7 +88,7 @@ beforeAll(async () => {
   const personalState = new PersonalWorkspaceStateStore(path.join(directory, "personal.json"));
   await personalState.load();
   hub = startHubServer({ config: { host: "127.0.0.1", port: 0, tls: null, stateDir: directory,
-    users: [{ name: "test", passwordHash: "unused" }] }, registry, sessions, sessionStore, personalState });
+    users: [{ name: "test", passwordHash: "unused" }] }, registry, sessions, sessionStore, personalState, metrics: hubMetrics });
   origin = `http://127.0.0.1:${hub.port}`;
   cookie = `${hubCookieName(new URL(origin))}=${bearer}`;
 });
@@ -178,6 +181,17 @@ describe("media boundary preserves the other Hub protocols", () => {
       // Never forwarded: the browser retries on a fresh connection.
       await expectRefusedConnectionNotReused(connection,
         `GET /s/project/api/state HTTP/1.1\r\nHost: ${host}\r\nCookie: ${cookie}\r\n\r\n`, check => waitFor(check, "refused connection close"));
+    } finally { connection.socket.destroy(); }
+  });
+
+  test("the Hub's media boundary records its upgrade gauges in the Hub's metrics registry", async () => {
+    const connection = openRawHttpConnection(hub.port!);
+    try {
+      const after = "bytes after the handshake";
+      connection.socket.write(websocketUpgradeRequest("/s/project/api/terminal?t=forged", `127.0.0.1:${hub.port}`, { Origin: origin }) + after);
+      await waitFor(() => connection.closed(), "refused upgrade close");
+      expect(hubMetrics.peaks.get("media.upgrade_held_bytes")).toBe(after.length);
+      expect(hubMetrics.get("media.upgrade_held_bytes")).toBe(0);
     } finally { connection.socket.destroy(); }
   });
 

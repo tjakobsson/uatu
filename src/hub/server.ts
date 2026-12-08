@@ -260,10 +260,7 @@ export function createHubFetchHandler(deps: HubDeps) {
     credentials: deps.cloneCredentials,
     reservations: deps.reservations,
   });
-  // One registry for the Hub process: the live broker's and the media
-  // boundary's gauges.
-  const metrics = deps.metrics ?? new MetricsRegistry();
-  const { live, liveBroker } = assembleLive({ ...deps, metrics });
+  const { live, liveBroker } = assembleLive(deps);
   const worktreeReconciler = assembleWorktreeReconciler(deps, liveBroker);
   const limiter = new LoginRateLimiter();
   const credentialLimiter = new CredentialOperationRateLimiter();
@@ -2192,7 +2189,7 @@ export function createHubFetchHandler(deps: HubDeps) {
 // The live broker and its endpoint over the hub's own session table and
 // registry. Every configured user may access every registered workspace, so
 // the workspace resolver is registry membership alone.
-function assembleLive(deps: HubDeps): { live: LiveEndpoint; liveBroker: LiveBroker } {
+function assembleLive(deps: HubDeps): { live: LiveEndpoint; liveBroker: LiveBroker; metrics: MetricsRegistry } {
   const metrics = deps.metrics ?? new MetricsRegistry();
   const liveBroker = deps.liveBroker ?? new LiveBroker(
     createHubUpstreamSource({ sessions: deps.sessions, registry: deps.registry }),
@@ -2215,7 +2212,7 @@ function assembleLive(deps: HubDeps): { live: LiveEndpoint; liveBroker: LiveBrok
   // production endpoint. Changed marks notify after atomic commits; storage
   // health invalidations make personal reads report failure without touching chat.
   if (deps.workerDismissals) bindWorkerDismissals(deps.workerDismissals, live);
-  return { live, liveBroker };
+  return { live, liveBroker, metrics };
 }
 
 const dismissalBindings = new WeakMap<LiveEndpoint, WeakSet<WorkerDismissalsStore>>();
@@ -2248,8 +2245,7 @@ export function startHubServer(deps: HubDeps) {
   });
   // One registry for the Hub process: the live broker's and the media
   // boundary's gauges.
-  const metrics = deps.metrics ?? new MetricsRegistry();
-  const { live, liveBroker } = assembleLive({ ...deps, metrics });
+  const { live, liveBroker, metrics } = assembleLive(deps);
   // Pushes wait while the user has a visible session page (src/hub/presence.ts).
   deps.notifications?.usePresence(liveBroker);
   const worktreeReconciler = assembleWorktreeReconciler(deps, liveBroker);
