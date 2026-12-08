@@ -21,7 +21,8 @@ const PERF = /@perf\b/;
 // (14.1m) versus 873 in leg 2 (cancelled at the 25m job limit). Moving the
 // three large new chat suites gives 636 versus 645. Counts guard against
 // drift (scripts/e2e-partition.test.ts); CI worker time remains the authority
-// for rebalancing, especially for suites that launch WebKit.
+// for rebalancing, especially for suites that launch WebKit. The workspace
+// switcher's suite is short and in leg 1; hub-return lands in leg 2.
 // Unset, the project runs the whole suite. No test's project or identity changes.
 const LEG_ONE_FILES = [
   "asciidoc", "chat-agents", "chat-cost-receipt", "chat-hold-to-queue",
@@ -34,7 +35,7 @@ const LEG_ONE_FILES = [
   "notifications", "outline-presentation", "preview-renderers",
   "project-search", "pwa", "recent-files", "terminal-clipboard", "terminal-font",
   "terminal-session-manager", "terminal-switcher", "terminal", "theme",
-  "touch-scroll", "view-and-layout",
+  "touch-scroll", "view-and-layout", "workspace-switcher",
 ].map(name => `**/${name}.e2e.ts`);
 
 function legFiles(): { testMatch?: string[]; testIgnore?: string[] } {

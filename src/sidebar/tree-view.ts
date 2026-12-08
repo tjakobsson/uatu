@@ -27,6 +27,31 @@ const TREE_THEMES: Record<ColorScheme, TreeThemeStyles> = {
   dark: themeToTreeStyles({ type: "dark" }),
 };
 
+// Row text that must stay readable (4.5:1) on the tree's background and its
+// selected-row tint. The library's light Git status colors and muted
+// decoration gray measure 1.9–3.5:1 there, so light mode uses darker
+// shades of the same hues; dark mode keeps the library's status colors and
+// only lifts the decoration gray. `--uatu-tree-meta-color` colors the row
+// decorations (write age; see the decoration callback below).
+const TREE_TEXT_COLORS: Record<ColorScheme, Record<string, string>> = {
+  light: {
+    "--trees-git-modified-color-override": "#0b6f8c",
+    "--trees-git-added-color-override": "#0a7565",
+    "--trees-git-untracked-color-override": "#0a7565",
+    "--trees-git-renamed-color-override": "#835f00",
+    "--trees-git-deleted-color-override": "#c4122b",
+    "--uatu-tree-meta-color": "#5f5f64",
+  },
+  dark: {
+    "--trees-git-modified-color-override": "",
+    "--trees-git-added-color-override": "",
+    "--trees-git-untracked-color-override": "",
+    "--trees-git-renamed-color-override": "",
+    "--trees-git-deleted-color-override": "",
+    "--uatu-tree-meta-color": "#a0a0a6",
+  },
+};
+
 export type TreeViewSelectionHandler = (documentId: string) => void;
 
 export type TreeViewOptions = {
@@ -183,6 +208,7 @@ export class TreeView {
   private applyTreeTheme(scheme: ColorScheme): void {
     Object.assign(this.container.style, TREE_THEMES[scheme]);
     this.container.style.setProperty("--trees-git-ignored-color-override", "var(--trees-fg-muted)");
+    for (const [name, value] of Object.entries(TREE_TEXT_COLORS[scheme])) this.container.style.setProperty(name, value);
   }
 
   // Replace the visible tree with the given roots. Safe to call repeatedly;
@@ -357,7 +383,7 @@ export class TreeView {
             const age = Date.now() - doc.mtimeMs < 86_400_000 ? relativeWriteAge(doc.mtimeMs) : "";
             if (!playing && !latest && !age) return null;
             const text = `${playing ? "▶ " : ""}${latest ? "◷ " : ""}${age}`.trim();
-            return { text, parts: [{ text: playing ? "▶ " : "", color: "var(--trees-accent)" }, { text: `${latest ? "◷ " : ""}${age}`.trim() }],
+            return { text, parts: [{ text: playing ? "▶ " : "", color: "var(--trees-accent)" }, { text: `${latest ? "◷ " : ""}${age}`.trim(), color: "var(--uatu-tree-meta-color, var(--trees-fg-muted))" }],
               title: `${playing ? "Playing. " : ""}${latest ? "Latest write. " : ""}Last written ${new Date(doc.mtimeMs).toISOString()}` };
           },
           onSelectionChange: selected => this.handleSelectionChange(selected),

@@ -1,0 +1,242 @@
+// The workspace switcher through a real Hub (add-workspace-switcher): the
+// desktop chip and touch mode's fifth button, the status card, one search,
+// Checkouts grouped by repository, the footer, the keyboard (the combobox,
+// Escape, focus return, Tab kept inside), and touch and landscape layouts.
+//
+// Two workspaces, each its own Git repository (atlas and beacon), with
+// stopped linked worktrees made through the Hub's worktree API.
+
+import type { Locator, Page } from "@playwright/test";
+
+import { captureScreenshot } from "./evidence";
+import { expect, openHubMenu, test, type HubE2EInfo } from "./hub-fixtures";
+import { centreMiss, expectTouchTarget, focusedElement } from "./touch-target-helpers";
+
+test.use({ hubWorktrees: true, hubWorkspaces: ["atlas", "beacon"] });
+
+const WORKTREES = [["atlas", "feature/alpha"], ["atlas", "fix/pane-heights"], ["beacon", "feat/search"]] as const;
+
+// The linked worktrees the list shows, made once per worker (the Hub's
+// registry outlives a test's reset), stopped.
+async function ensureWorktrees(page: Page): Promise<void> {
+  for (const [source, branch] of WORKTREES) {
+    const inventory = await page.request.get(`/api/hub/worktrees?source=${source}`).then(answer => answer.json()) as { inventory: { checkouts: { branch: string | null }[] } };
+    if (inventory.inventory.checkouts.some(checkout => checkout.branch === branch)) continue;
+    const created = await page.evaluate(async ({ source, branch }) => {
+      const response = await fetch("/api/hub/worktrees/create", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ sourceWorkspaceId: source, mode: "new-branch", branch, base: { kind: "local", ref: "main" }, start: false }),
+      });
+      return (await response.json() as { ok?: boolean }).ok === true;
+    }, { source, branch });
+    expect(created, `worktree ${branch} in ${source}`).toBe(true);
+  }
+}
+
+// atlas's session, connected, with the worktrees listed.
+async function openAtlas(hub: HubE2EInfo, page: Page): Promise<void> {
+  await page.goto(`${hub.origin}/s/atlas/`);
+  await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
+  await ensureWorktrees(page);
+}
+
+const menu = (page: Page) => page.locator("#hub-menu");
+const search = (page: Page) => page.locator("#switcher-search");
+const checkoutRows = (page: Page) => page.locator("#switcher-checkouts [role=option]");
+const lineOne = (rows: Locator) => rows.locator(".switcher-row-line1").allInnerTexts().then(texts => texts.map(text => text.replace(/\s+/g, " ").trim()));
+
+async function openSwitcher(page: Page, options: { tap?: boolean } = {}): Promise<void> {
+  await openHubMenu(page, options);
+  await expect(checkoutRows(page)).toHaveCount(4);
+}
+
+test.describe("desktop", () => {
+  test.use({ viewport: { width: 1440, height: 1000 } });
+
+  test("the chip names where you work; the dialog holds the status card, Checkouts by repository, and the Hub's pages", async ({ hub, hubContext }, testInfo) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    await page.reload();
+    const chip = page.locator("#hub-toggle");
+    await expect(chip).toHaveAccessibleName("Switch. Working in atlas, main.");
+    await expect(chip).toHaveAttribute("aria-haspopup", "dialog");
+    await openSwitcher(page);
+    await expect(chip).toHaveAttribute("aria-expanded", "true");
+    await expect(menu(page)).toHaveAttribute("role", "dialog");
+    await expect(page.locator("#switcher-status")).toHaveText(/Working in\s*atlas\s*·\s*main/);
+
+    // Checkouts: one labelled group per repository, this one first; the
+    // checkout you are in is the status card, not a row.
+    const groups = page.locator("#switcher-checkouts > .switcher-repo-group");
+    await expect(groups).toHaveCount(2);
+    await expect(groups.locator(".switcher-repo-heading")).toHaveText(["atlas", "beacon"]);
+    for (const group of await groups.all()) {
+      await expect(group).toHaveAttribute("role", "group");
+      await expect(group).toHaveAttribute("aria-label", (await group.locator(".switcher-repo-heading").innerText()).trim());
+    }
+    expect(await lineOne(groups.nth(0).locator("[role=option]"))).toEqual(["feature/alpha", "fix/pane-heights"]);
+    expect(await lineOne(groups.nth(1).locator("[role=option]"))).toEqual(["beacon", "feat/search"]);
+    await expect(groups.nth(0).locator('[data-workspace-id="feature-alpha"]')).toHaveAccessibleName("feature/alpha, Stopped. Start and go to checkout");
+    // + New belongs to this repository.
+    await expect(page.locator("#switcher-new-slot").getByRole("button", { name: "New worktree in atlas" })).toBeVisible();
+
+    // The footer: the Hub's pages; Sign out lives there, not here.
+    await expect(page.locator("#switcher-footer").getByRole("link", { name: "Hub dashboard" })).toHaveAttribute("href", "/");
+    await expect(page.locator("#switcher-footer").getByRole("link", { name: "Settings" })).toBeVisible();
+    await expect(menu(page).getByText("Sign out", { exact: true })).toHaveCount(0);
+    await captureScreenshot(page, testInfo, "switcher-desktop-open");
+  });
+
+  test("one search over the checkouts: a repository's name or a branch word", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    await openSwitcher(page);
+
+    await search(page).fill("beacon");
+    // Searching folds the status card away.
+    await expect(menu(page)).toHaveAttribute("data-searching", "");
+    await expect(page.locator("#switcher-status")).toBeHidden();
+    await expect(page.locator("#switcher-checkouts .switcher-repo-heading")).toHaveText(["beacon"]);
+    expect(await lineOne(checkoutRows(page))).toEqual(["beacon", "feat/search"]);
+
+    await search(page).fill("feat");
+    expect(await lineOne(checkoutRows(page))).toEqual(["feature/alpha", "feat/search"]);
+
+    // Nothing matches: the section folds away.
+    await search(page).fill("no-such-checkout");
+    await expect(checkoutRows(page)).toHaveCount(0);
+    await expect(page.locator("#switcher-checkouts-section")).toBeHidden();
+
+    await search(page).fill("");
+    await expect(checkoutRows(page)).toHaveCount(4);
+    await expect(menu(page)).not.toHaveAttribute("data-searching");
+    await expect(page.locator("#switcher-status")).toBeVisible();
+  });
+
+  test("the keyboard: Enter opens on the combobox, arrows move through the rows, Escape closes onto the chip", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    const chip = page.locator("#hub-toggle");
+    await chip.focus();
+    const refreshed = page.waitForResponse(response => new URL(response.url()).pathname === "/api/hub/state");
+    await page.keyboard.press("Enter");
+    await refreshed;
+    await expect(menu(page)).toBeVisible();
+    await expect(search(page)).toBeFocused();
+    await expect(search(page)).toHaveAttribute("role", "combobox");
+    await expect(search(page)).toHaveAttribute("aria-controls", "switcher-checkouts");
+    await expect(checkoutRows(page)).toHaveCount(4);
+    const expected = ["switcher-checkout-feature-alpha", "switcher-checkout-fix-pane-heights", "switcher-checkout-beacon", "switcher-checkout-feat-search"];
+    for (const id of expected) {
+      await page.keyboard.press("ArrowDown");
+      await expect(search(page)).toHaveAttribute("aria-activedescendant", id);
+      await expect(page.locator(`#${id}`)).toHaveAttribute("aria-selected", "true");
+    }
+    // Down from the last row wraps to the first; Up from the first to the last.
+    await page.keyboard.press("ArrowDown");
+    await expect(search(page)).toHaveAttribute("aria-activedescendant", expected[0]!);
+    await page.keyboard.press("ArrowUp");
+    await expect(search(page)).toHaveAttribute("aria-activedescendant", expected.at(-1)!);
+    await page.keyboard.press("Escape");
+    await expect(menu(page)).toBeHidden();
+    await expect(chip).toBeFocused();
+    await expect(chip).toHaveAttribute("aria-expanded", "false");
+  });
+
+  test("Tab stays inside the dialog", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    await openSwitcher(page);
+    for (let index = 0; index < 24; index += 1) {
+      await page.keyboard.press(index % 5 === 4 ? "Shift+Tab" : "Tab");
+      expect(await (await focusedElement(page)).inside("#hub-menu"), `focus after ${index + 1} Tab presses`).toBe(true);
+    }
+  });
+});
+
+test.describe("touch", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+
+  test("the fifth button, outside the tablist, opens the sheet; every row is tall and taken at its centre", async ({ hub, hubContext }, testInfo) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    const button = page.locator("#switcher-button");
+    await expect(button).toBeVisible();
+    expect(await button.evaluate(element => element.closest("#touch-tab-bar") !== null && element.closest("[role=tablist]") === null)).toBe(true);
+    await expect(button).toHaveAttribute("aria-haspopup", "dialog");
+    await expect(button).toHaveAccessibleName("Switch. Working in atlas, main.");
+    await expect(page.locator("#touch-tab-bar [role=tab]")).toHaveCount(4);
+    await expectTouchTarget(button, "the switcher button");
+    // The header dropdown is gone on touch: the button takes its place.
+    await page.locator("#touch-tab-files").click();
+    await expect(page.locator("#hub-control")).toBeHidden();
+    await openSwitcher(page, { tap: true });
+    // On touch the search is not focused: the keyboard would cover the list.
+    await expect(search(page)).not.toBeFocused();
+    for (const row of await page.locator("#hub-menu .switcher-row").all()) {
+      await row.evaluate(element => element.scrollIntoView({ block: "nearest" }));
+      const box = (await row.boundingBox())!;
+      expect(box.height, `${(await row.innerText()).split("\n")[0]} is ${Math.round(box.height)}px tall`).toBeGreaterThanOrEqual(54);
+      expect(await centreMiss(row)).toBeNull();
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await captureScreenshot(page, testInfo, "switcher-touch-open");
+  });
+
+  test("repository headings stay pinned at the top of the scrolling list", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    await openSwitcher(page, { tap: true });
+    const sticky = await page.evaluate(() => {
+      const scroller = document.querySelector<HTMLElement>("#hub-menu .switcher-scroll")!;
+      // Four rows fit a phone's sheet: a shorter list makes it scroll.
+      scroller.style.maxHeight = "100px";
+      const group = document.querySelectorAll<HTMLElement>("#switcher-checkouts > .switcher-repo-group")[1]!;
+      scroller.scrollTop += group.getBoundingClientRect().top - scroller.getBoundingClientRect().top + 12;
+      const heading = group.querySelector<HTMLElement>(".switcher-repo-heading")!.getBoundingClientRect();
+      const top = scroller.getBoundingClientRect().top;
+      return {
+        scrolledPast: group.getBoundingClientRect().top < top,
+        atTop: Math.abs(heading.top - top) <= 1,
+        onTop: Boolean(document.elementFromPoint(heading.left + 20, heading.top + heading.height / 2)?.closest(".switcher-repo-heading")),
+      };
+    });
+    expect(sticky).toEqual({ scrolledPast: true, atTop: true, onTop: true });
+  });
+});
+
+test.describe("touch landscape", () => {
+  test.use({ viewport: { width: 844, height: 390 }, hasTouch: true, isMobile: true });
+
+  test("the sheet is two columns whose list scrolls, the sheet itself never does, and every control is 44px and taken", async ({ hub, hubContext }, testInfo) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    // The button keeps its glyph and name on one line in the slim bar, and
+    // a tap at its centre reaches it.
+    const button = page.locator("#switcher-button");
+    expect(await centreMiss(button)).toBeNull();
+    const line = await button.evaluate(element => {
+      const glyph = element.querySelector(".switcher-glyph")!.getBoundingClientRect();
+      const name = element.querySelector(".touch-switcher-name")!.getBoundingClientRect();
+      return Math.abs((glyph.top + glyph.bottom) / 2 - (name.top + name.bottom) / 2);
+    });
+    expect(line).toBeLessThanOrEqual(4);
+    await openSwitcher(page, { tap: true });
+    const shape = await page.evaluate(() => {
+      const sheet = document.querySelector<HTMLElement>("#hub-menu")!;
+      const lists = sheet.querySelector<HTMLElement>(".switcher-scroll")!.getBoundingClientRect();
+      const status = sheet.querySelector<HTMLElement>("#switcher-status")!.getBoundingClientRect();
+      return { twoColumns: lists.left > status.right - 1, sheetScrolls: sheet.scrollHeight > sheet.clientHeight + 1, lists: lists.height };
+    });
+    expect(shape.twoColumns).toBe(true);
+    expect(shape.sheetScrolls).toBe(false);
+    expect(shape.lists).toBeGreaterThanOrEqual(100);
+    const controls = page.locator("#hub-menu").locator("button, input, a[href], [role=option]");
+    for (const control of await controls.all()) {
+      if (!(await control.isVisible())) continue;
+      await expectTouchTarget(control, (await control.getAttribute("aria-label")) ?? (await control.innerText()).trim().slice(0, 24), { width: 0, height: 44 });
+    }
+    await captureScreenshot(page, testInfo, "switcher-touch-landscape");
+  });
+});
