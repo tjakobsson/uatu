@@ -323,11 +323,11 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
   //   private final    relay with Connection: close, drop held -> refused
   //   answer complete  refused: destroy the private side, retire the
   //                    client side
-  //   private EOF      in any phase (finishWithApplicationDone): relay
-  //                    an unfinished head, retire the client side, destroy
-  //                    the private side without waiting for its close
-  //   private close    relay an unfinished head, retire the client side
-  //                    (a no-op if retiring already)
+  //   private EOF      in any phase (applicationEndedDestroyPrivate):
+  //                    relay an unfinished head, retire the client side,
+  //                    destroy the private side without waiting for its close
+  //   private close    (applicationEnded) relay an unfinished head, retire
+  //                    the client side (a no-op if retiring already)
   //   private error    as close, at once, before the close Bun defers
   //   client error     abort: destroy both sides
   //   client close     destroy the private side
@@ -546,13 +546,13 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     // end the private side is destroyed at once too, without waiting for its
     // close, which writes toward the application could hold back; on its
     // close it is gone, and on an error its close follows.
-    const applicationGone = () => { relayUnfinishedHead(); clientRetirement.retire("drain"); };
-    const finishWithApplicationDone = () => { applicationGone(); upstream.destroy(); };
-    upstream.on("error", applicationGone);
+    const applicationEnded = () => { relayUnfinishedHead(); clientRetirement.retire("drain"); };
+    const applicationEndedDestroyPrivate = () => { applicationEnded(); upstream.destroy(); };
+    upstream.on("error", applicationEnded);
     socket.on("error", closeBoth);
     socket.on("close", () => { upstream.destroy(); cleanUpOnSocketClose(); });
-    upstream.on("close", () => { applicationGone(); cleanUpOnSocketClose(); });
-    upstream.on("end", finishWithApplicationDone);
+    upstream.on("close", () => { applicationEnded(); cleanUpOnSocketClose(); });
+    upstream.on("end", applicationEndedDestroyPrivate);
     if (head.length) hold(head);
     socket.on("data", hold);
     socket.once("end", () => { heldInput.clientEnded = true; forwardOrHoldClientEof(); });
@@ -619,8 +619,8 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     // gives, the private side is destroyed at once (the application has given
     // its whole answer) and the client side is retired through the shared
     // path (createUpgradeClientRetirement: drain, then linger); without
-    // framing, the application's EOF or close ends it (finishWithApplicationDone
-    // or applicationGone).
+    // framing, the application's EOF or close ends it
+    // (applicationEndedDestroyPrivate or applicationEnded).
     const relayRefusedBody = (body: BodyFramingTracker | undefined, first: Buffer) => {
       const relay = (data: Buffer) => {
         // As for the head: once retiring (an abort included) or with the
@@ -628,7 +628,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
         if (!relayIsLive()) return;
         const taken = body ? body.feed(data) : data.length;
         if (taken > 0) writeClient(data.subarray(0, taken));
-        if (body?.done) finishWithApplicationDone(); // retiring stops this reader and the drain resume
+        if (body?.done) applicationEndedDestroyPrivate(); // retiring stops this reader and the drain resume
       };
       readAnswerWith(relay);
       clientWait.resumeOnDrain = true;

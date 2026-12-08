@@ -5,7 +5,7 @@ import { Socket as NetSocket } from "node:net";
 import path from "node:path";
 import os from "node:os";
 import { startMediaHttpBoundary, UPGRADE_LINGER_MS, type MediaHttpBoundary } from "./media-http-boundary";
-import { afterDestroy, captureDataListeners, controlledHandoff, holdEndCallbacks, holdLowLevelWrites, recordTimers } from "../../tests/media-boundary-doubles";
+import { afterDestroy, captureDataListeners, controlledHandoff, holdEndCallbacks, holdLowLevelWrites, recordTimers, waitForArmedLinger } from "../../tests/media-boundary-doubles";
 import { waitFor } from "../../tests/wait";
 import { expectRefusedConnectionNotReused } from "../../tests/raw-http-assertions";
 import { afterHandshakeRequest, bodyAfterHead, h2cUpgradeRequest, handshakeWithFrame, maskedTextFrame, openRawHttpConnection, websocketUpgradeRequest } from "../../tests/raw-http";
@@ -717,14 +717,14 @@ test("the boundary's 400 lingers for a client that keeps its side open, until th
   const connection = openClientConnection(app, addDisposal, { allowHalfOpen: true });
   connection.socket.write(h2cUpgradeRequest("POST", "/state", app.host, "Content-Length: 5\r\n", "hello"));
   // The 400 drains, the boundary ends its side, and the linger timer is armed.
-  await waitFor(() => connection.ended() && timers.delays().includes(UPGRADE_LINGER_MS), "the 400 and the armed linger timer");
+  const linger = await waitForArmedLinger(connection, timers);
   timers.stop();
   expect(connection.contentLengthResponse()?.status).toBe(400);
   // Lingering: with the timer held and the client's side open, the
   // connection stays.
   expect(connection.closed()).toBe(false);
   // Firing the timer destroys the connection.
-  timers.timers.find(timer => timer.delay === UPGRADE_LINGER_MS)!.fire();
+  linger.fire();
   await waitForClosureWhileWriting(connection);
   expect(app.wire.connections).toBe(0);
 });
@@ -738,30 +738,35 @@ test("a reset of the private side still lets the client drain what was queued fo
   expect(connection.received().length).toBe(app.answerBytes());
 });
 
-test("after an abort, a private close relays nothing, not even an unfinished head, and counts nothing", async () => {
-  const unfinishedHead = "HTTP/1.1 404 Not Found\r\nContent-Le";
-  const privateConnections = capturePrivateConnections();
-  const app = await startPrivateListenerBoundary(socket => socket.write(unfinishedHead), addDisposal, { connectPrivate: privateConnections.connectPrivate });
-  app.wire.answer();
-  const connection = openClientConnection(app, addDisposal);
-  connection.socket.write(websocketUpgradeRequest("/refused", app.host));
-  await waitFor(() => app.answerHead() === unfinishedHead.length, "the unfinished head to be kept");
-  // Held input past the limit aborts: the public side is destroyed, then
-  // the private side. The private side reports its end at once, before the
-  // public side's close event can clear the unfinished head.
-  const boundarySide = privateConnections.opened[0]!;
-  let headKeptAfterAbort: number | undefined;
-  afterDestroy(boundarySide, () => {
-    boundarySide.emit("error", new Error("private side ended during the abort"));
-    // The unfinished head was not taken: the scanner still keeps it.
-    headKeptAfterAbort = app.answerHead();
+for (const privateEnd of ["error", "close"] as const) {
+  test(`after an abort, a private ${privateEnd} relays nothing, not even an unfinished head, and counts nothing`, async () => {
+    const unfinishedHead = "HTTP/1.1 404 Not Found\r\nContent-Le";
+    const privateConnections = capturePrivateConnections();
+    const app = await startPrivateListenerBoundary(socket => socket.write(unfinishedHead), addDisposal, { connectPrivate: privateConnections.connectPrivate });
+    app.wire.answer();
+    const connection = openClientConnection(app, addDisposal);
+    connection.socket.write(websocketUpgradeRequest("/refused", app.host));
+    await waitFor(() => app.answerHead() === unfinishedHead.length, "the unfinished head to be kept");
+    // Held input past the limit aborts: the public side is destroyed, then
+    // the private side. The private side reports its end (an error, or its
+    // close) at once, before the public side's close event can clear the
+    // unfinished head.
+    const boundarySide = privateConnections.opened[0]!;
+    let headKeptAfterAbort: number | undefined;
+    afterDestroy(boundarySide, () => {
+      if (privateEnd === "error") boundarySide.emit("error", new Error("private side ended during the abort"));
+      else boundarySide.emit("close", false);
+      headKeptAfterAbort = app.answerHead();
+    });
+    connection.socket.write(Buffer.alloc(64 * 1024 + 1));
+    await waitFor(() => connection.closed() && boundarySide.destroyed, "the client connection to close and the private side to be destroyed");
+    // After an error the unfinished head was not taken: the scanner still
+    // keeps it. A close also cleans the scanner up, so it keeps nothing.
+    expect(headKeptAfterAbort).toBe(privateEnd === "error" ? unfinishedHead.length : 0);
+    expect(connection.received()).toBe("");
+    expect(app.answerBytes()).toBe(0);
   });
-  connection.socket.write(Buffer.alloc(64 * 1024 + 1));
-  await waitFor(() => connection.closed() && boundarySide.destroyed, "the client connection to close and the private side to be destroyed");
-  expect(headKeptAfterAbort).toBe(unfinishedHead.length);
-  expect(connection.received()).toBe("");
-  expect(app.answerBytes()).toBe(0);
-});
+}
 
 test("once retiring has started, the refused body's framing is no longer fed", async () => {
   // A framed refusal whose body is still arriving; a private error starts
@@ -825,34 +830,44 @@ test("after an abort, a client read already dispatched to the hold is not held",
   expect(app.heldBytes()).toBe(0);
 });
 
-test("a close-delimited refusal ends at the application's EOF, even with writes toward the application held", async () => {
-  // The boundary's writes toward the application never complete (the
-  // request itself stays queued), so its private socket cannot finish its
-  // own side and close after the application's FIN. The application answers
-  // without reading the request: a refusal without framing, then its EOF.
-  const { connection, applicationSocket, boundaryUpstream } = await upgradeWithWritesTowardApplicationHeld(addDisposal);
-  const answer = "HTTP/1.1 404 Not Found\r\n\r\nclose-delimited body";
-  applicationSocket.end(answer);
-  // The FIN ends the answer: the client gets all of it, then the end.
-  await waitFor(() => connection.ended(), "the client to see the end");
-  expect(bodyAfterHead(connection.received())).toBe("close-delimited body");
-  expect(connection.received()).toMatch(/^connection: close\r$/im);
-  expect(boundaryUpstream.destroyed).toBe(true);
-});
+// The boundary's writes toward the application never complete (the request
+// itself stays queued), so its private socket cannot finish its own side and
+// close after the application's FIN; the application answers without reading
+// the request, then ends its side.
+for (const { name, answer, expected } of [
+  // A refusal without framing: the client gets all of it, rewritten.
+  { name: "a close-delimited refusal", answer: "HTTP/1.1 404 Not Found\r\n\r\nclose-delimited body",
+    expected: "HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\nclose-delimited body" },
+  // An unfinished head (no CRLF CRLF): relayed as it came.
+  { name: "an unfinished head", answer: "HTTP/1.1 404 Not Found\r\nContent-Le", expected: "HTTP/1.1 404 Not Found\r\nContent-Le" },
+]) {
+  test(`${name} ends at the application's EOF, even with writes toward the application held`, async () => {
+    const { connection, applicationSocket, boundaryUpstream } = await upgradeWithWritesTowardApplicationHeld(addDisposal);
+    applicationSocket.end(answer);
+    // The EOF ends the answer: the client gets it, then the end.
+    await waitFor(() => connection.ended(), "the client to see the end");
+    expect(connection.received()).toBe(expected);
+    expect(boundaryUpstream.destroyed).toBe(true);
+  });
+}
 
-test("an unfinished head ends at the application's EOF, even with writes toward the application held", async () => {
-  // As for a close-delimited refusal: the boundary's writes toward the
-  // application never complete, so its private socket cannot close after
-  // the application's FIN. The application sends an unfinished head (it
-  // never ends with CRLF CRLF), then its EOF.
-  const { connection, applicationSocket, boundaryUpstream } = await upgradeWithWritesTowardApplicationHeld(addDisposal);
-  const unfinishedHead = "HTTP/1.1 404 Not Found\r\nContent-Le";
-  applicationSocket.end(unfinishedHead);
-  // The EOF ends the answer: the head is relayed as it came, then the end.
-  await waitFor(() => connection.ended(), "the client to see the end");
-  expect(connection.received()).toBe(unfinishedHead);
-  expect(boundaryUpstream.destroyed).toBe(true);
-});
+for (const { framing, head, body } of [
+  { framing: "Content-Length", head: "HTTP/1.1 404 Not Found\r\nContent-Length: 5\r\n\r\n", body: "hello" },
+  { framing: "chunked", head: "HTTP/1.1 404 Not Found\r\nTransfer-Encoding: chunked\r\n\r\n", body: "5\r\nhello\r\n0\r\n\r\n" },
+]) {
+  test(`a framed refusal (${framing}) relays exactly its framed bytes, not surplus in the same read`, async () => {
+    const privateConnections = capturePrivateConnections();
+    const app = await startPrivateListenerBoundary(() => {}, addDisposal, { connectPrivate: privateConnections.connectPrivate });
+    app.wire.answer();
+    const connection = openClientConnection(app, addDisposal);
+    connection.socket.write(websocketUpgradeRequest("/refused", app.host));
+    await waitFor(() => app.wire.requested, "the application to receive the upgrade request");
+    // The whole answer and surplus after its framed end, in one read.
+    privateConnections.opened[0]!.emit("data", Buffer.from(`${head}${body}surplus after the end`, "latin1"));
+    await waitFor(() => connection.closed(), "the client connection to close");
+    expect(bodyAfterHead(connection.received())).toBe(body);
+  });
+}
 
 test("after an abort, a late 101 from the application is not processed: nothing is relayed or counted", async () => {
   const privateConnections = capturePrivateConnections();

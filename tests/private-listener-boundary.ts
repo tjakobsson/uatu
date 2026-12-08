@@ -8,7 +8,7 @@ import { connect, createServer, type AddressInfo, type Socket } from "node:net";
 import { startMediaHttpBoundary, type MediaHttpBoundaryOptions } from "../src/server/media-http-boundary";
 import { PeakMetrics, upgradeMetricReaders } from "./upgrade-metrics";
 import { bodyAfterHead, loopbackEndpoint, openRawHttpConnection, websocketUpgradeRequest, type HttpEndpoint, type RawHttpConnection } from "./raw-http";
-import { holdLowLevelWrites, recordTimers } from "./media-boundary-doubles";
+import { holdLowLevelWrites, recordTimers, waitForArmedLinger } from "./media-boundary-doubles";
 import { waitFor } from "./wait";
 
 /** Private connections a boundary opens (pass `connectPrivate` to it), so a
@@ -215,10 +215,7 @@ export function informationalFloodToPausedClient(addDisposal: AddDisposal, bound
  * its connection open, to a client that reads; resolves once the client's
  * connection has closed and the application has seen its EOF. */
 export async function chunkedRefusalToClient(body: string, addDisposal: AddDisposal) {
-  const app = await startPrivateListenerBoundary(socket => socket.write(`HTTP/1.1 404 Not Found\r\nTransfer-Encoding: chunked\r\n\r\n${body}`), addDisposal);
-  app.wire.answer();
-  const connection = openClientConnection(app, addDisposal);
-  connection.socket.write(websocketUpgradeRequest("/refused", app.host));
+  const { app, connection } = await upgradeAnsweredWith(`HTTP/1.1 404 Not Found\r\nTransfer-Encoding: chunked\r\n\r\n${body}`, addDisposal);
   await waitForClientClosedAndApplicationEof(connection, app);
   return { app, connection };
 }
@@ -235,8 +232,8 @@ export async function lingeringRefusal(upgradeLingerMs: number, expectedDelay: n
   const timers = recordTimers(addDisposal, { hold: [expectedDelay] });
   const connection = openClientConnection(app, addDisposal, { allowHalfOpen: true });
   connection.socket.write(websocketUpgradeRequest("/refused", app.host));
-  await waitFor(() => connection.ended() && timers.delays().includes(expectedDelay), "the refusal and the armed linger timer");
-  return { app, connection, timers, linger: timers.timers.find(timer => timer.delay === expectedDelay)! };
+  const linger = await waitForArmedLinger(connection, timers, expectedDelay);
+  return { app, connection, timers, linger };
 }
 
 /** Keeps writing as a client would until the boundary's side is gone and a

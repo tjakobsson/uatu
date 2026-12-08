@@ -12,9 +12,6 @@ export class PeakMetrics extends MetricsRegistry {
   }
   /** The highest value `name` has reached (0 if never set). */
   peak(name: string): number { return this.peaks.get(name) ?? 0; }
-  /** Starts `name`'s peak again from its current value, so a test can see
-   * what one request raises it to. */
-  resetPeak(name: string): void { this.peaks.set(name, this.get(name)); }
 }
 
 /** The boundary's upgrade gauges: bytes and client EOFs held for upgrades

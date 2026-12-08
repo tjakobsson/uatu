@@ -5,6 +5,7 @@
 
 import { EventEmitter } from "node:events";
 import { Socket } from "node:net";
+import { waitFor } from "./wait";
 import { createClientBackpressureWait, UPGRADE_LINGER_MS } from "../src/server/media-http-boundary";
 
 /** Records the timers set until `stop`: the delay each asked for, and
@@ -75,6 +76,14 @@ export function holdLowLevelWrites(socket: Socket): void {
   const writable = socket as unknown as { _write: unknown; _writev: unknown };
   writable._write = (_chunk: unknown, _encoding: unknown, callback: unknown) => { held.push(callback); };
   writable._writev = (_chunks: unknown, callback: unknown) => { held.push(callback); };
+}
+
+/** Waits until retirement has reached its linger: the client has seen the
+ * boundary's end, and the linger timer of `delay` (recorded by `timers`) is
+ * armed. Returns that timer. */
+export async function waitForArmedLinger(connection: { ended(): boolean }, timers: ReturnType<typeof recordTimers>, delay = UPGRADE_LINGER_MS) {
+  await waitFor(() => connection.ended() && timers.delays().includes(delay), "the boundary's end and its armed linger timer");
+  return timers.timers.find(timer => timer.delay === delay)!;
 }
 
 /** Runs `run` with the boundary's default linger timer held (recordTimers),
