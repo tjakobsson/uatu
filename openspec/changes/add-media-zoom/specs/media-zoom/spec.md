@@ -162,7 +162,7 @@ Zoomable media narrower than 200 CSS pixels SHALL show its inline toolbar outsid
 - **THEN** its toolbar is shown beside the media at the top of the visible area, inside it
 - **AND** no control covers the media
 - **AND** under a sticky header that top is the header's own edge, found exactly, so a stretch only just tall enough for the toolbar is found; where no stretch is tall enough, the toolbar starts there and shows what it can, never under the header
-- **AND** where no place shows the whole toolbar, the place showing the most of its area wins, measured from what covers it, a tie going to the larger share of it seen
+- **AND** where no place shows the whole toolbar, the place showing the most of it in square pixels wins (its box within the visible area, less the union of what covers it), a tie going to the larger share of it seen, then to the place whose rows squeeze its controls less
 
 #### Scenario: In a short pane, the toolbar goes where it fits whole
 - **WHEN** narrow media runs past both edges of a short visible area, and one side has room for its toolbar's rows in width but not in height while the other fits them in both
@@ -767,7 +767,8 @@ When the shown file changes on disk and the preview re-renders, inline zoom and 
 #### Scenario: Media that became small resets to fit
 - **WHEN** zoomed inline media is replaced by a copy rendered under 96 CSS pixels on a side
 - **THEN** that copy is shown at fit without inline zoom controls
-- **AND** an open viewer zoomed on it, the source unchanged, is shown at fit too and stays open; one rule decides for both, also for a copy laid out in another shape
+- **AND** an open viewer zoomed on it, the source unchanged, a diagram or an image, is shown at fit too and stays open; one rule decides for both, also for a copy laid out in another shape
+- **AND** media that was small all along, zoomed in the viewer (which zooms small media too), keeps its zoom when an unrelated edit brings the same copy unchanged
 
 #### Scenario: Removing one copy of an image keeps the other's zoom
 - **WHEN** a document shows an image unlinked and then linked, the linked copy is zoomed inline and open in the viewer, and an edit removes the unlinked copy

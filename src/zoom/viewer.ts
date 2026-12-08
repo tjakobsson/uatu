@@ -44,7 +44,14 @@ import {
 export type { MediaKind } from "./media";
 
 export type ViewerMedia =
-  | { kind: "mermaid"; svg: SVGElement }
+  | {
+      kind: "mermaid";
+      svg: SVGElement;
+      // The box the surface laid the diagram out at: a newer copy's is
+      // compared with it (zoomCarriesTo), so one that became small is shown
+      // at fit.
+      fallbackSize?: Size;
+    }
   | {
       kind: "raster" | "svg-image";
       // The real source to load — never a deferred-loading placeholder.
@@ -119,7 +126,11 @@ const DEFAULT_SIZE: Size = { width: 300, height: 150 };
 // `confirmed` says the media's current copy shows this source: a newer copy
 // whose source is not picked yet (retarget) leaves it unconfirmed, and its
 // load or failure (`settle`) waits until a copy confirms it (replace).
-type PendingImage = { src: string; image: HTMLImageElement; confirmed: boolean; settle: (() => void) | null };
+// `copy` is the newest copy's descriptor for this source, each confirmation
+// updating it: its laid-out size is what the load settles with.
+// An image's descriptor (any kind but a diagram).
+type ImageCopy = Exclude<ViewerDescriptor, { kind: "mermaid" }>;
+type PendingImage = { src: string; image: HTMLImageElement; confirmed: boolean; settle: (() => void) | null; copy: ImageCopy };
 
 // What the stage shows: its kind, its unscaled size (null until known: an
 // image still loading), a raster's intrinsic pixel size, and an image's
@@ -724,7 +735,7 @@ function openViewer(internals: ViewerInternals, descriptor: ViewerDescriptor, op
   stage.style.visibility = "hidden";
 
   if (descriptor.kind === "mermaid") {
-    const diagram = stageDiagram(descriptor.svg);
+    const diagram = stageDiagram(descriptor.svg, descriptor.fallbackSize);
     stage.replaceChildren(diagram.element);
     internals.content = diagram.content;
   } else {
@@ -944,7 +955,7 @@ function replaceContent(
   // still loading no longer is the media's current copy.
   if (descriptor.kind === "mermaid") {
     internals.pending = null;
-    swapContent(internals, stageDiagram(descriptor.svg));
+    swapContent(internals, stageDiagram(descriptor.svg, descriptor.fallbackSize));
     return;
   }
   // The image's source and its name are updated independently: a source
@@ -964,8 +975,9 @@ function replaceContent(
   if (internals.pending?.src === descriptor.src) {
     const pending = internals.pending;
     renameImages(internals, descriptor.alt ?? "");
-    // The copy confirms it: one that has loaded (or failed) meanwhile is
-    // settled now.
+    // The copy confirms it, and is the one the load settles with: one that
+    // has loaded (or failed) meanwhile is settled now.
+    pending.copy = descriptor;
     pending.confirmed = true;
     const settle = pending.settle;
     pending.settle = null;
@@ -973,7 +985,7 @@ function replaceContent(
     return;
   }
   const image = stageImage(descriptor.alt);
-  const pending: PendingImage = { src: descriptor.src, image, confirmed: true, settle: null };
+  const pending: PendingImage = { src: descriptor.src, image, confirmed: true, settle: null, copy: descriptor };
   internals.pending = pending;
   // Settled at once while the copy confirms the source, else held for it.
   const whenConfirmed = (settle: () => void) => {
@@ -983,8 +995,9 @@ function replaceContent(
   };
   image.addEventListener("load", () => whenConfirmed(() => {
     const natural = naturalSize(image);
+    const { copy } = pending;
     internals.pending = null;
-    swapContent(internals, { element: image, content: { kind: descriptor.kind, base: imageBase(natural, descriptor), natural, src: descriptor.src, copyBox: descriptor.fallbackSize ?? null } });
+    swapContent(internals, { element: image, content: { kind: copy.kind, base: imageBase(natural, copy), natural, src: copy.src, copyBox: copy.fallbackSize ?? null } });
   }), { once: true });
   // A source that fails to load leaves the content shown, at fit.
   image.addEventListener("error", () => whenConfirmed(() => abandonReplacement(internals)), { once: true });
@@ -1050,9 +1063,10 @@ function swapContent(internals: ViewerInternals, { element, content }: StageCont
 
 // A diagram's stage content, for an open and a replacement alike: its clone,
 // at the size its viewBox gives it.
-function stageDiagram(svg: SVGElement): StageContent {
+// `copyBox` is the box the surface laid this copy out at, when it says.
+function stageDiagram(svg: SVGElement, copyBox?: Size): StageContent {
   const { clone, size } = cloneDiagram(svg);
-  return { element: clone, content: { kind: "mermaid", base: size, natural: null, src: null } };
+  return { element: clone, content: { kind: "mermaid", base: size, natural: null, src: null, copyBox: copyBox ?? null } };
 }
 
 // Clone a rendered diagram for the stage. Ids are re-namespaced so internal

@@ -796,6 +796,19 @@ E2E fixtures go through `/__e2e/reset` extras, as in
   and the compact toolbar's placement and scroll watch moved to
   `zoom/toolbar-placement.ts`.
 
+## 41. Thirty-fourth review fixes
+
+- [x] 41.1 `zoomCarriesTo` resets only a copy that became small; one small
+  all along, unchanged, keeps the viewer's zoom (regression from 40.3).
+- [x] 41.2 A confirmed replacement settles with the newest copy's size.
+- [x] 41.3 A diagram's laid-out box reaches the viewer, so a copy that
+  became small is shown at fit there too.
+- [x] 41.4 Fallback toolbar places rank by visible square pixels (the union
+  of covers subtracted once), then share, then the less squeezed controls;
+  spec, design and ARCHITECTURE agree.
+- [x] 41.5 One probe for clear and cover; one candidate builder in the
+  preview; no `unwatchScroll` middle man.
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with

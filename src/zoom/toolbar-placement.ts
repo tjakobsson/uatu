@@ -34,18 +34,25 @@ function boxArea(box: Box): number {
 // column of pixels, so a cover over only that row still counts.
 const EDGE_PROBE = 0.5;
 
-// Whether the page shows its own content at a point near `frame`: inside the
-// window and the frame's scroller, and not under page chrome (a sticky or
-// fixed element) or outside the content (a header beside the scroller).
-function inView(frame: HTMLElement, x: number, y: number): boolean {
+// What a point near `frame` shows, from one hit test: `clear` where the page
+// shows its own content there (inside the window and the frame's scroller,
+// not under page chrome, not outside the content such as a header beside
+// the scroller), and the page chrome (a sticky or fixed element) covering
+// it, if that is what does.
+function probe(frame: HTMLElement, x: number, y: number): { clear: boolean; cover: Element | null } {
   const document = frame.ownerDocument;
   const view = document.defaultView;
-  if (!view || x < 0 || y < 0 || x > view.innerWidth || y > view.innerHeight) return false;
+  if (!view || x < 0 || y < 0 || x > view.innerWidth || y > view.innerHeight) return { clear: false, cover: null };
   const hit = document.elementFromPoint?.(x, y);
-  if (!hit) return false;
+  if (!hit) return { clear: false, cover: null };
+  const cover = chromeAt(frame, x, y, hit);
+  if (cover) return { clear: false, cover };
   const scroller = verticalScroller(frame);
-  if (scroller && scroller !== document.scrollingElement && !scroller.contains(hit)) return false;
-  return !chromeAt(frame, x, y, hit);
+  return { clear: !(scroller && scroller !== document.scrollingElement && !scroller.contains(hit)), cover: null };
+}
+
+function inView(frame: HTMLElement, x: number, y: number): boolean {
+  return probe(frame, x, y).clear;
 }
 
 // The page chrome (a sticky or fixed element) covering the point near
@@ -201,18 +208,17 @@ export function placeCompactToolbar(host: HTMLElement, toolbar: HTMLElement | nu
   // inside the visible area and hit-test as the page's own. The outer
   // points lie on the box's own edges (half a pixel in, inside its pixels),
   // so a header over even its edge row keeps the box from being clear.
-  // The share of the box that is the page's own, by area: the box clipped
-  // to the visible area, less what each piece of page chrome the samples
-  // meet covers of it (its own rect, as for the first uncovered row; a
-  // cover with no box of its own is counted by the samples alone). And the
-  // sample share itself, which breaks ties.
-  const shown = (candidate: ToolbarCandidate) => {
+  // How much of the toolbar shows at a place (see PlacementScore): its
+  // visible square pixels from the covers the samples meet (each by its own
+  // rect, as for the first uncovered row; a cover with no box of its own is
+  // counted by the samples alone).
+  const shown = (candidate: ToolbarCandidate): PlacementScore => {
     const { x, y, layout } = candidate;
     const box = { left: x, top: y, right: x + layout.width, bottom: y + layout.height };
     const columns = Math.max(2, Math.ceil(layout.width / 44) + 1);
     const rows = Math.max(2, Math.ceil(layout.height / 44) + 1);
     let showing = 0;
-    const covers = new Set<Element>();
+    const covers = new Map<Element, Box>();
     let unboxedCover = false;
     for (let column = 0; column < columns; column += 1) {
       for (let row = 0; row < rows; row += 1) {
@@ -220,49 +226,40 @@ export function placeCompactToolbar(host: HTMLElement, toolbar: HTMLElement | nu
         const py = y + EDGE_PROBE + ((layout.height - 2 * EDGE_PROBE) * row) / (rows - 1);
         const inside = px >= visible.left && px <= visible.right && py >= visible.top && py <= visible.bottom;
         if (!inside) continue;
-        if (inView(host, px, py)) showing += 1;
+        const { clear, cover } = probe(host, px, py);
+        if (clear) showing += 1;
         else {
           // A cover is measured by its own rect only where that rect holds
           // the point it covers; otherwise the samples speak for it.
-          const cover = chromeAt(host, px, py);
           const rect = cover?.getBoundingClientRect();
-          if (cover && rect && px >= rect.left && px <= rect.right && py >= rect.top && py <= rect.bottom) covers.add(cover);
+          if (cover && rect && px >= rect.left && px <= rect.right && py >= rect.top && py <= rect.bottom) covers.set(cover, rect);
           else unboxedCover = true;
         }
       }
     }
-    const sampled = showing / (columns * rows);
-    const clipped = intersection(box, visible);
-    let area = clipped ? boxArea(clipped) : 0;
-    for (const cover of covers) {
-      const covered = clipped && intersection(clipped, cover.getBoundingClientRect());
-      if (covered) area -= boxArea(covered);
-    }
     const total = layout.width * layout.height;
-    const byArea = total > 0 ? Math.max(0, area) / total : 0;
-    const share = unboxedCover ? Math.min(byArea, sampled) : byArea;
+    let pixels = visiblePixels(box, visible, Array.from(covers.values()));
+    if (unboxedCover) pixels = Math.min(pixels, (showing / (columns * rows)) * total);
     const whole =
       x >= visible.left - 0.5 && x + layout.width <= visible.right + 0.5 && y >= visible.top - 0.5 && y + layout.height <= visible.bottom + 0.5;
     // A place fits the toolbar only with its controls at their real size
-    // (as in one row): where its rows would squeeze them, it counts for as
-    // much of them as is left.
+    // (as in one row): where its rows would squeeze them, `kept` says how
+    // much of them is left.
     const kept = oneRow.narrowest > 0 ? Math.min(1, layout.narrowest / oneRow.narrowest) : 1;
-    // Whole, wholly the page's and full size: taken. Otherwise ranked by
-    // what shows, never as high as a place that shows it all.
-    if (whole && sampled === 1 && share > 0.999 && kept > 0.99) return { score: 1, sampled };
-    return { score: Math.min(share * kept, 0.999), sampled };
+    const share = total > 0 ? pixels / total : 0;
+    return { pixels, share, kept, whole: whole && showing === columns * rows && share > 0.999 && kept > 0.99 };
   };
   let chosen = candidates[candidates.length - 1]!;
-  let best = { score: -1, sampled: -1 };
+  let best: PlacementScore | null = null;
   for (const candidate of candidates) {
-    const result = shown(candidate);
-    if (result.score >= 1) {
+    const score = shown(candidate);
+    // Whole, wholly the page's and full size: taken, in the candidates' order.
+    if (score.whole) {
       chosen = candidate;
       break;
     }
-    const better = result.score > best.score + 1e-9 || (Math.abs(result.score - best.score) <= 1e-9 && result.sampled > best.sampled);
-    if (better) {
-      best = result;
+    if (!best || betterPlacement(score, best)) {
+      best = score;
       chosen = candidate;
     }
   }
@@ -275,6 +272,52 @@ export function placeCompactToolbar(host: HTMLElement, toolbar: HTMLElement | nu
   host.classList.add(TOOLBAR_BESIDE_CLASS);
   host.style.setProperty(TOOLBAR_LEFT, `${chosen.x - frame.left}px`);
   host.style.setProperty(TOOLBAR_TOP, `${chosen.y - frame.top}px`);
+}
+
+// How much of a toolbar placed somewhere the reader sees: its visible square
+// pixels, the share of its area that is, and how much of its controls'
+// width its rows leave them (`kept`, 1 at full size); `whole` for a place
+// that shows all of it, the page's own and at full size.
+export type PlacementScore = { pixels: number; share: number; kept: number; whole: boolean };
+
+// Whether `a` is the better place: one that shows the toolbar whole first;
+// then the one showing more square pixels of it; within half a pixel of
+// each other, the larger share of it; then the controls less squeezed.
+export function betterPlacement(a: PlacementScore, b: PlacementScore): boolean {
+  if (a.whole !== b.whole) return a.whole;
+  if (Math.abs(a.pixels - b.pixels) > 0.5) return a.pixels > b.pixels;
+  if (Math.abs(a.share - b.share) > 1e-9) return a.share > b.share;
+  return a.kept > b.kept + 1e-9;
+}
+
+// The square pixels of `box` the reader sees: the box within the visible
+// area, less the union of what covers it (overlapping covers counted once).
+export function visiblePixels(box: Box, visible: Box, covers: Box[]): number {
+  const clipped = intersection(box, visible);
+  if (!clipped) return 0;
+  const covered = covers.map(cover => intersection(clipped, cover)).filter((cover): cover is Box => cover !== null);
+  return boxArea(clipped) - unionArea(covered);
+}
+
+// The area the boxes cover together: swept across in strips between their
+// edges, each strip's covered runs merged.
+function unionArea(boxes: Box[]): number {
+  const xs = Array.from(new Set(boxes.flatMap(box => [box.left, box.right]))).sort((a, b) => a - b);
+  let area = 0;
+  for (let i = 0; i + 1 < xs.length; i += 1) {
+    const left = xs[i]!;
+    const right = xs[i + 1]!;
+    const runs = boxes.filter(box => box.left <= left && box.right >= right).map(box => [box.top, box.bottom] as const).sort((a, b) => a[0] - b[0]);
+    let covered = 0;
+    let end = -Infinity;
+    for (const [top, bottom] of runs) {
+      if (bottom <= end) continue;
+      covered += bottom - Math.max(top, end);
+      end = bottom;
+    }
+    area += covered * (right - left);
+  }
+  return area;
 }
 
 // Lay the compact toolbar out in rows `wrap` wide (null: one row) and

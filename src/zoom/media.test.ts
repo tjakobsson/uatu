@@ -14,6 +14,7 @@ import {
   isMermaidIdentity,
   mermaidIdentityAt,
   mermaidIndexOf,
+  zoomCarriesTo,
   occurrenceIdentities,
   sameAspectRatio,
   SMALL_MEDIA_PX,
@@ -181,6 +182,27 @@ describe("descriptors", () => {
     expect([0, 1, 2].map(mermaidIdentityAt)).toEqual(["mermaid:0", "mermaid:1", "mermaid:2"]);
     expect(mermaidIndexOf(mermaidIdentityAt(2))).toBe(2);
     expect(mermaidIndexOf("img:a")).toBeNull();
+  });
+});
+
+describe("whether a zoom carries to another copy", () => {
+  const box = (width: number, height: number) => ({ width, height });
+  test("a copy that became small does not; one small all along, unchanged, does", () => {
+    expect(zoomCarriesTo({ box: box(400, 300), intrinsic: null }, { box: box(80, 60), intrinsic: null })).toBe(false);
+    expect(zoomCarriesTo({ box: box(60, 60), intrinsic: null }, { box: box(60, 60), intrinsic: null })).toBe(true);
+    // Nothing known of the copy before: it cannot be said to have become small.
+    expect(zoomCarriesTo({ box: null, intrinsic: null }, { box: box(60, 60), intrinsic: null })).toBe(true);
+  });
+
+  test("a stand-in's box is no shape, yet still says whether the copy became small", () => {
+    expect(zoomCarriesTo({ box: null, laidOut: box(400, 200), intrinsic: null }, { box: box(400, 400), intrinsic: null })).toBe(true);
+    expect(zoomCarriesTo({ box: null, laidOut: box(400, 200), intrinsic: null }, { box: box(60, 60), intrinsic: null })).toBe(false);
+  });
+
+  test("a new shape, of the box or of the intrinsic size, does not carry", () => {
+    expect(zoomCarriesTo({ box: box(400, 300), intrinsic: null }, { box: box(400, 400), intrinsic: null })).toBe(false);
+    expect(zoomCarriesTo({ box: box(400, 300), intrinsic: box(800, 600) }, { box: box(400, 300), intrinsic: box(600, 600) })).toBe(false);
+    expect(zoomCarriesTo({ box: box(400, 300), intrinsic: box(800, 600) }, { box: box(200, 150), intrinsic: box(1600, 1200) })).toBe(true);
   });
 });
 

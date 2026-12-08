@@ -654,7 +654,7 @@ class InlineController implements InlineZoom {
     // are known: a box laid out around a stand-in, now or when the zoom was
     // taken, says nothing; nor does a stand-in's intrinsic size, which is
     // never recorded. Small media is refused by `apply` as well.
-    const before = { box: state.boxMeasuredFromRealSource ? state.box : null, intrinsic: state.intrinsic };
+    const before = { box: state.boxMeasuredFromRealSource ? state.box : null, laidOut: state.box, intrinsic: state.intrinsic };
     const after = { box: this.showsRealSource() ? box : null, laidOut: box, intrinsic: this.intrinsicSize() };
     if (!zoomCarriesTo(before, after)) return false;
     const ratio = box.width / state.box.width;
@@ -686,7 +686,7 @@ class InlineController implements InlineZoom {
     this.sizeWatch?.disconnect();
     this.sizeWatch = null;
     this.unwatchContainer();
-    this.unwatchScroll();
+    this.scrollWatch.unwatch();
   }
 
   private get zoomed(): boolean {
@@ -1172,10 +1172,6 @@ class InlineController implements InlineZoom {
   // Keep a compact toolbar placed while it shows (see ToolbarScrollWatch).
   private watchScroll(): void {
     if (this.frame.classList.contains(COMPACT_CLASS)) this.scrollWatch.watch();
-  }
-
-  private unwatchScroll(): void {
-    this.scrollWatch.unwatch();
   }
 
   private toolbarShows(): boolean {

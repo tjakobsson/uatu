@@ -666,6 +666,60 @@ describe("a viewer session across re-renders", () => {
     });
   }
 
+  test("a diagram whose re-rendered copy became small is shown at fit, the viewer staying open; one laid out as before keeps its zoom", () => {
+    for (const [copy, keeps] of [[{ width: 400, height: 200 }, true], [{ width: 80, height: 40 }, false]] as const) {
+      const session = h.viewer.openMediaViewer({ kind: "mermaid", svg: diagram("0 0 400 200", "One"), fallbackSize: { width: 400, height: 200 } }, {});
+      sizeViewport();
+      press("Fit to screen");
+      const fitted = state();
+      press("Zoom in");
+      const zoomed = state();
+      session.replace({ kind: "mermaid", svg: diagram("0 0 400 200", "Two"), fallbackSize: copy });
+      expect(h.document.querySelector("dialog.media-viewer")!.hasAttribute("open")).toBe(true);
+      expect(state()).toEqual(keeps ? zoomed : fitted);
+      session.close();
+    }
+  });
+
+  test("a replacement still loading, confirmed by a newer copy, settles with that copy's size", () => {
+    runFrames();
+    const images = recordImages();
+    // An SVG with only a viewBox: its size is the copy's laid-out box.
+    const session = h.viewer.openMediaViewer({ kind: "svg-image", src: "http://localhost/a.svg", fallbackSize: { width: 400, height: 300 } }, {});
+    sizeViewport();
+    finishLoading(images[0]!, 0, 0);
+    // The file changes: its new copy laid out 400×300, the replacement loads.
+    session.replace({ kind: "svg-image", src: "http://localhost/b.svg", fallbackSize: { width: 400, height: 300 } });
+    // A newer copy of the same source, laid out 200×200, confirms it.
+    session.replace({ kind: "svg-image", src: "http://localhost/b.svg", fallbackSize: { width: 200, height: 200 } });
+    finishLoading(images[1]!, 0, 0);
+    press("Fit to screen");
+    const settled = state();
+    session.close();
+    // What that copy alone would show.
+    const fresh = h.viewer.openMediaViewer({ kind: "svg-image", src: "http://localhost/b.svg", fallbackSize: { width: 200, height: 200 } }, {});
+    finishLoading(images[2]!, 0, 0);
+    press("Fit to screen");
+    expect(settled).toEqual(state());
+    fresh.close();
+  });
+
+  test("small media zoomed in the viewer keeps its zoom when a sync brings the same, unchanged copy", () => {
+    // A badge laid out at 60×60: small media inline, which the viewer still
+    // zooms. An unrelated edit syncs the viewer with the very same copy.
+    runFrames();
+    const images = recordImages();
+    const session = h.viewer.openMediaViewer({ kind: "raster", src: "http://localhost/badge.png", fallbackSize: { width: 60, height: 60 } }, {});
+    sizeViewport();
+    finishLoading(images[0]!, 300, 300);
+    const fitted = state();
+    press("Zoom in");
+    const zoomed = state();
+    expect(zoomed).not.toEqual(fitted);
+    session.replace({ kind: "raster", src: "http://localhost/badge.png", fallbackSize: { width: 60, height: 60 } });
+    expect(state()).toEqual(zoomed);
+  });
+
   test("a replacement in another format brings that format's actions once it is swapped in, and focus on a control that goes moves to close", () => {
     runFrames();
     const images = recordImages();

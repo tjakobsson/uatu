@@ -242,10 +242,9 @@ function reconcilePicture(image: HTMLImageElement): void {
   const frame = image.closest<HTMLElement>(`.${FRAME_CLASS}`);
   const usable = hasUsableSource(image);
   if (usable && !frame) {
-    const activator = activatorFor(image);
-    if (!activator) return;
-    const { verticalAlign, float } = getComputedStyle(image);
-    const checkAlreadyLoaded = attachImage({ image, activator, verticalAlign, float });
+    const candidate = imageCandidate(image);
+    if (!candidate) return;
+    const checkAlreadyLoaded = attachImage(candidate);
     const root = previewRoot();
     if (root) assignImageIdentities(root);
     checkAlreadyLoaded();
@@ -304,6 +303,17 @@ export function mountPreviewMedia(replace: () => ParentNode): void {
 // Attach inline zoom to every image in a freshly mounted container. Call it
 // after `preparePreviewHtml` and `observePreviewSvgImages`. Styles are read for
 // every image before any is wrapped, so the batch costs one style pass.
+// An image to frame, with what framing it needs read now: its activator, and
+// its alignment, from computed styles, which are live, so read before any
+// wrapping (a batch reads every image's before it wraps any: one style
+// pass). Null for an image that is not zoomable here.
+function imageCandidate(image: HTMLImageElement): ImageCandidate | null {
+  const activator = activatorFor(image);
+  if (!activator) return null;
+  const { verticalAlign, float } = getComputedStyle(image);
+  return { image, activator, verticalAlign, float };
+}
+
 function attachPreviewMediaZoom(container: ParentNode): void {
   mountGeneration += 1;
   presentedBody = container;
@@ -311,11 +321,9 @@ function attachPreviewMediaZoom(container: ParentNode): void {
   const candidates: ImageCandidate[] = [];
   for (const image of Array.from(container.querySelectorAll<HTMLImageElement>("img"))) {
     watchPicture(image);
-    const activator = activatorFor(image);
-    if (!activator) continue;
-    // Computed styles are live: read the values now, before any wrapping.
-    const { verticalAlign, float } = getComputedStyle(image);
-    candidates.push({ image, activator, verticalAlign, float });
+    // Each read before any is wrapped (see imageCandidate).
+    const candidate = imageCandidate(image);
+    if (candidate) candidates.push(candidate);
   }
   const loaded = candidates.map(attachImage);
   const root = previewRoot();
@@ -742,6 +750,15 @@ function cancelPendingOpen(frame?: HTMLElement): void {
   pendingOpen = null;
 }
 
+// A diagram for the viewer, with the box its frame lays it out at, which the
+// viewer compares a newer copy's with (a copy that became small is shown at
+// fit there too).
+// A frame not laid out (a hidden tab) has no box to say anything by.
+function diagramDescriptor(svg: SVGElement, frame: HTMLElement): ViewerDescriptor {
+  const { width, height } = frame.getBoundingClientRect();
+  return width > 0 && height > 0 ? { kind: "mermaid", svg, fallbackSize: { width, height } } : { kind: "mermaid", svg };
+}
+
 function imageDescriptor(image: HTMLImageElement, frame: HTMLElement): ViewerDescriptor {
   const rect = frame.getBoundingClientRect();
   const media = describeImage(image, shownSource(image), image.baseURI);
@@ -783,7 +800,7 @@ function attachDiagram(node: HTMLElement, outcome: DiagramOutcome): void {
   const frame = framed ?? createInlineFrame(trigger, svg, "diagram");
   const zoom = attachInlineZoom(frame, {
     kind: "mermaid",
-    open: (opener, viaKeyboard) => openPreviewViewer({ kind: "mermaid", svg }, diagramIdentity(node, root), opener, viaKeyboard),
+    open: (opener, viaKeyboard) => openPreviewViewer(diagramDescriptor(svg, frame), diagramIdentity(node, root), opener, viaKeyboard),
     active: () => presents(frame),
   });
   // The same node rendered again (a theme change) keeps the zoom its last
@@ -795,7 +812,7 @@ function attachDiagram(node: HTMLElement, outcome: DiagramOutcome): void {
   diagramZoom.set(node, zoom);
   if (previous) zoom.restore(previous);
   else carry.restore(identity, zoom);
-  if (viewer?.identity === identity) viewer.session.replace({ kind: "mermaid", svg }, { returnFocusTo: trigger });
+  if (viewer?.identity === identity) viewer.session.replace(diagramDescriptor(svg, frame), { returnFocusTo: trigger });
 }
 
 // A rendered diagram's one control: the button that opens the viewer, around

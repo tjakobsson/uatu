@@ -150,15 +150,21 @@ export function sameAspectRatio(a: Size, b: Size): boolean {
 }
 
 // Whether a zoom taken on one copy of media carries to another (a re-render's,
-// a source swapped in place), inline and in the viewer alike: the new copy is
-// not small media, its laid-out box keeps the aspect ratio, and so does its
-// intrinsic size, each compared only where both sides know it (a box laid
-// out around a stand-in, or an intrinsic size not yet loaded, is null).
-// Otherwise the copy is shown at fit.
-export type ZoomShape = { box: Size | null; intrinsic: Size | null };
-export function zoomCarriesTo(before: ZoomShape, after: ZoomShape & { laidOut?: Size | null }): boolean {
-  const laidOut = after.laidOut ?? after.box;
-  if (laidOut && isSmallMedia(laidOut)) return false;
+// a source swapped in place), inline and in the viewer alike: the copy did
+// not become small media (its laid-out box was not small and now is), its
+// box keeps the aspect ratio, and so does its intrinsic size, each compared
+// only where both sides know it (a box laid out around a stand-in, or an
+// intrinsic size not yet loaded, is null). A copy unchanged in all of that
+// always carries, small or not: the viewer zooms small media too. Otherwise
+// the copy is shown at fit. (Inline zoom never zooms small media at all, a
+// rule of its own, see InlineController.apply.)
+// `laidOut` is the box the copy was laid out at, where `box` is null only
+// because its shape is unknown (a stand-in): it still says whether it is small.
+export type ZoomShape = { box: Size | null; intrinsic: Size | null; laidOut?: Size | null };
+export function zoomCarriesTo(before: ZoomShape, after: ZoomShape): boolean {
+  const was = before.laidOut ?? before.box;
+  const now = after.laidOut ?? after.box;
+  if (was && now && !isSmallMedia(was) && isSmallMedia(now)) return false;
   if (before.box && after.box && !sameAspectRatio(after.box, before.box)) return false;
   return !(before.intrinsic && after.intrinsic && !sameAspectRatio(after.intrinsic, before.intrinsic));
 }

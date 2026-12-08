@@ -646,10 +646,11 @@ Every place is a candidate judged the same way, in that order (above,
 below, right, left, over the top), each with the toolbar laid out for its
 room and measured: a place counts only if the toolbar's whole box, width and
 height, is inside the visible area and the page's own there. The first that
-is wins; where none is, the one showing the largest share of the toolbar,
-as the page actually shows it: points across the box, at least one per
-control, inside the visible area and hit-tested as the page's own, so a
-place under a sticky header counts for nothing.
+is wins; where none is, the one showing the most visible square pixels of
+the toolbar: the box within the visible area, less the union of what covers
+it (each cover the hit tests meet, by its own rect; overlapping covers count
+once), so a place under a sticky header counts for nothing. A tie goes to
+the larger share of the toolbar shown, then to the controls less squeezed.
 In a short pane the side whose wrapped rows fit in height is taken over one
 that only fits them in width.
 
@@ -837,14 +838,19 @@ image has loaded its real source (an off-screen SVG holds its placeholder),
 a controller at fit may be so only because the restore has not happened, so
 a further re-render keeps what was saved for it rather than saving that fit.
 One rule decides whether a zoom carries to another copy, inline and in the
-viewer (`zoomCarriesTo`: not small, the laid-out box and the intrinsic size
-in the same shape where both are known); the viewer compares the copies'
-laid-out boxes it is told (`fallbackSize`), so a same-source copy now small
-or reshaped is shown at fit. A picture whose pick has already failed has
+viewer (`zoomCarriesTo`: the copy did not become small, and its laid-out
+box and intrinsic size keep their shape where both sides are known; a copy
+unchanged in all of that always carries, so a small badge zoomed in the
+viewer keeps its zoom through an unrelated edit, while inline zoom never
+zooms small media at all, a rule of its own). The viewer compares the
+copies' laid-out boxes it is told (`fallbackSize`, a diagram's included, the
+newest copy's at a confirmed replacement's load), so a copy that became
+small or reshaped is shown at fit. A picture whose pick has already failed has
 nothing to wait for: `awaitPick` ends at once on a complete image. A place
-for the compact toolbar that shows only part of it is ranked by the exact
-area showing (the box clipped to the visible area, less each sampled
-cover's rect), ties going to the sampled share. What the reader chose is theirs, loaded or not: the controller tracks it
+for the compact toolbar that shows only part of it is ranked by its visible
+square pixels (the box within the visible area, less the union of the
+covers' rects), a tie going to the larger share, then to the controls less
+squeezed (see the placement above). What the reader chose is theirs, loaded or not: the controller tracks it
 apart from being zoomed (`readerChoseZoom`: a toolbar zoom or Fit, a key
 pan or a gesture, each only where it changed the zoom, `byReader`; never a
 restore, a refit or a carried zoom, nor a no-op such as zoom out at fit). It is what an edit carries, and on a copy whose
