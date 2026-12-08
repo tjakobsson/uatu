@@ -65,6 +65,7 @@ import { announceConversationInventory, renderConversationInventoryAwareness, re
 import { ConversationInventoryTracker, SerializedInventoryReconciler, conversationActivitySuffix, conversationDayGroup, dedupeConversationInventory, isConversationChooserActivationKey, patchConversationOptions, retainedPresentationConversationIds } from "./inventory-reconciler";
 import { dateTime, nextLocalMidnight } from "./dates";
 import { watchPinnedDayLabels } from "./pinned-day";
+import { rememberHubLocation } from "../shell/hub-return";
 
 const PRESENTATION_KEY = "uatu:chat-presentation";
 const TOO_LATE = "Too late — already delivered";
@@ -126,6 +127,7 @@ export function initChat(api = new ChatApiClient()): void {
       url.searchParams.delete("awaiting");
       if (id) url.searchParams.set("conversation", id);
       window.history.replaceState(window.history.state, "", url);
+      rememberHubLocation();
     }
   };
   const surface = document.querySelector<HTMLElement>("#chat-surface");
@@ -3181,6 +3183,7 @@ export function initChat(api = new ChatApiClient()): void {
       const url = new URL(window.location.href);
       url.searchParams.set("conversation", id);
       window.history.replaceState(window.history.state, "", url);
+      rememberHubLocation();
     }
     const conversation = conversations.find(item => item.id === id);
     if (chatTitle) chatTitle.textContent = conversation ? displayConversationTitle(conversation) : chatHeading();

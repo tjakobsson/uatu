@@ -1,4 +1,5 @@
 import { appUrl } from "../shared/app-url";
+import { rememberHubLocation } from "../shell/hub-return";
 import { Terminal, type IBuffer, type ITheme } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
@@ -92,6 +93,7 @@ export function captureTerminalToken(): string | null {
       url.searchParams.delete("t");
       const next = url.pathname + (url.search ? url.search : "") + url.hash;
       window.history.replaceState(null, "", next);
+      rememberHubLocation();
       return fromUrl;
     }
     return window.sessionStorage.getItem(TERMINAL_TOKEN_KEY);

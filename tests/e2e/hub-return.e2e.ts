@@ -3,7 +3,7 @@
 // and the Hub's pages offer to go back there in a bar pinned to the top of
 // the viewport: a compact pill on desktop, a full-width 44px row on phones.
 
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { Locator, Page } from "@playwright/test";
@@ -11,6 +11,7 @@ import type { Locator, Page } from "@playwright/test";
 import { captureScreenshot } from "./evidence";
 import { expect, openHubMenu, signIn, test, type HubE2EInfo } from "./hub-fixtures";
 import { centreMiss, expectTouchTarget, focusedElement, tapCentre } from "./touch-target-helpers";
+import { openTreeFile } from "./tree-helpers";
 
 test.use({ hubWorktrees: true, hubWorkspaces: ["atlas", "beacon"], hubSecondUser: true });
 
@@ -219,6 +220,28 @@ test.describe("desktop", () => {
     await expect(back(settings)).toHaveAccessibleName("Back to atlas · NOTES.md");
     await back(settings).click();
     await expectNotesRestored(hub, settings, location);
+  });
+
+  test("a document opened in-app is remembered at once, with no page left or hidden", async ({ hub, hubContext }) => {
+    const atlas = hub.workspaces.find(workspace => workspace.id === "atlas")!;
+    const file = path.join(atlas.path, "OTHER.md");
+    await writeFile(file, "# Other\n\nAnother document.\n");
+    try {
+      const page = await hubContext.newPage();
+      await openNotes(hub, page);
+      const settings = await hubContext.newPage();
+      await settings.goto(`${hub.origin}/settings`);
+      await expect(back(settings)).toHaveAccessibleName("Back to atlas · NOTES.md");
+      // A click in the Files tree: an in-app move, no navigation.
+      await openTreeFile(page, "OTHER.md");
+      await expect(page).toHaveURL(`${hub.origin}/s/atlas/OTHER.md`);
+      await expect(back(settings)).toHaveAccessibleName("Back to atlas · OTHER.md");
+      await back(settings).click();
+      await expect(settings).toHaveURL(`${hub.origin}/s/atlas/OTHER.md`);
+      await expect(settings.locator("#preview-path")).toHaveText("OTHER.md");
+    } finally {
+      await rm(file, { force: true });
+    }
   });
 
   test("Add workspace offers the same Back, and it reopens the document", async ({ hub, hubContext }) => {

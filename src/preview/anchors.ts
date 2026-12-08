@@ -11,6 +11,7 @@ import { renderEmptyPreview } from "./empty";
 import { renderSidebar } from "../sidebar/shell";
 import { syncFollowToggle } from "../shell/follow";
 import { pushSelection, scrollToFragment } from "../shell/history";
+import { rememberHubLocation } from "../shell/hub-return";
 import { appState } from "../shell/state";
 import { setPreviewMode, setSelectedId } from "../shell/selection";
 import { setFollowEnabled } from "../shell/follow";
@@ -79,6 +80,7 @@ export function initInPageAnchorHandler() {
       + window.location.hash;
     if (targetUrl !== currentUrl) {
       window.history.pushState(null, "", targetUrl);
+      rememberHubLocation();
     }
   });
 }
@@ -178,6 +180,7 @@ export function initCrossDocAnchorHandler() {
       if (appState.scope.kind === "file") {
         const pinnedDoc = appState.selectedId ? findDocumentById(appState.selectedId) : null;
         window.history.pushState(null, "", resolved.pathname);
+        rememberHubLocation();
         renderSidebar();
         renderEmptyPreview(
           "Session pinned",
@@ -191,6 +194,7 @@ export function initCrossDocAnchorHandler() {
       setSelectedId(null, "navigation");
       setPreviewMode({ kind: "empty" });
       window.history.pushState(null, "", resolved.pathname);
+      rememberHubLocation();
       syncFollowToggle();
       renderSidebar();
       renderEmptyPreview("Document not found", `Document not found at ${relativePath}.`);

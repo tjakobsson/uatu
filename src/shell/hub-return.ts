@@ -1,11 +1,12 @@
 // Remembers where this Hub session page is, for the Hub's "← Back to …"
 // control on its dashboard and Settings (hub/hub-return.ts reads it). Written
-// only while the page is shown: when the switcher learns it runs under a Hub,
-// on every in-app move (pushState/replaceState, which raise no event) and
-// Back/Forward, when the page comes back into view, and as it is left.
-// Never as it is hidden, so a tab going into the background cannot overwrite
-// the one coming to the front, whichever of their events comes first. Nothing
-// is written outside a Hub, or when the Hub named no user.
+// only while the page is shown: when the switcher learns it runs under a Hub
+// (trackHubLocation), after every in-app move (each site that pushes or
+// replaces the session URL calls rememberHubLocation), on Back/Forward, when
+// the page comes back into view, and as it is left. Never as it is hidden, so
+// a tab going into the background cannot overwrite the one coming to the
+// front, whichever of their events comes first. Nothing is written outside a
+// Hub, or when the Hub named no user.
 
 import { appBasePath } from "../shared/app-url";
 import { stripBasePath } from "../shared/base-path";
@@ -37,10 +38,19 @@ export function hubReturnLocation(workspace: string, name: string, url: URL, bas
   };
 }
 
-export function rememberHubLocation(workspace: string, workspaceName: () => string): void {
+// Set once the page knows it runs under a Hub that named its user.
+let remember: (() => void) | null = null;
+
+// Records the current location, if this is a Hub session page in view.
+// Call after changing the session URL in-app; a no-op anywhere else.
+export function rememberHubLocation(): void {
+  if (remember && document.visibilityState === "visible") remember();
+}
+
+export function trackHubLocation(workspace: string, workspaceName: () => string): void {
   const scope = document.querySelector(`meta[name="${HUB_USER_SCOPE_META}"]`)?.getAttribute("content");
   if (!scope) return;
-  const remember = () => {
+  remember = () => {
     const location = hubReturnLocation(workspace, workspaceName(), new URL(window.location.href), appBasePath());
     try {
       window.localStorage.setItem(hubReturnStorageKey(scope), JSON.stringify(location));
@@ -48,19 +58,9 @@ export function rememberHubLocation(workspace: string, workspaceName: () => stri
       // Best effort: storage may be disabled or full.
     }
   };
-  const rememberIfShown = () => {
-    if (document.visibilityState === "visible") remember();
-  };
-  rememberIfShown();
-  for (const method of ["pushState", "replaceState"] as const) {
-    const move = window.history[method];
-    window.history[method] = function (this: History, ...args: Parameters<History["pushState"]>) {
-      move.apply(this, args);
-      rememberIfShown();
-    };
-  }
-  window.addEventListener("pageshow", rememberIfShown);
-  window.addEventListener("popstate", rememberIfShown);
-  window.addEventListener("pagehide", rememberIfShown);
-  document.addEventListener("visibilitychange", rememberIfShown);
+  rememberHubLocation();
+  window.addEventListener("pageshow", rememberHubLocation);
+  window.addEventListener("popstate", rememberHubLocation);
+  window.addEventListener("pagehide", rememberHubLocation);
+  document.addEventListener("visibilitychange", rememberHubLocation);
 }

@@ -22,6 +22,7 @@ import {
   commitPreviewParamsFromUrl,
 } from "./url";
 import { previewScrollRoot } from "./preview-scroll-root";
+import { rememberHubLocation } from "./hub-return";
 
 // Local query for the preview body. We can't import this from `../app`
 // without widening the type to `HTMLElement | null` for consumers — the
@@ -48,11 +49,13 @@ export function pushSelection(documentId: string, relativePath: string) {
     return;
   }
   window.history.pushState({ documentId }, "", carryNotificationTarget(url, window.location.search));
+  rememberHubLocation();
 }
 
 export function recordEmptySelection(replace = false): void {
   const method = replace ? "replaceState" : "pushState";
   window.history[method]({ selectionCleared: true }, "", carryNotificationTarget(appUrl("/"), window.location.search));
+  rememberHubLocation();
 }
 
 export function buildCommitPreviewPath(repositoryId: string, sha: string): string {
@@ -69,6 +72,7 @@ export function pushCommitPreview(repositoryId: string, sha: string) {
     return;
   }
   window.history.pushState({ commitRepositoryId: repositoryId, commitSha: sha }, "", nextPath);
+  rememberHubLocation();
 }
 
 // Replace the current history entry with a new selection. Used for follow-mode
@@ -80,6 +84,7 @@ export function pushCommitPreview(repositoryId: string, sha: string) {
 export function replaceSelection(documentId: string, relativePath: string) {
   const url = carryNotificationTarget(buildDocumentPath(relativePath) + window.location.hash, window.location.search);
   window.history.replaceState({ documentId }, "", url);
+  rememberHubLocation();
 }
 
 export function scrollToFragment(rawId: string) {
