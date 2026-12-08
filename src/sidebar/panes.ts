@@ -498,9 +498,10 @@ function normalizePaneHeightsToStack() {
     availableHeight,
     paneIdToGrow() ?? visibleExpanded.at(-1)!.id,
   );
+  // The fit is the DOM's alone: the stored heights stay what the user asked
+  // for, so a window shrunk and then restored gets them back.
   for (const pane of visibleExpanded) {
     const height = Math.round(heights.get(pane.id) ?? 0);
-    pane.state.height = height;
     pane.element.style.flex = `0 0 ${height}px`;
   }
 }

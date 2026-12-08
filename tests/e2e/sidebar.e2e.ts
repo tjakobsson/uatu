@@ -88,6 +88,31 @@ test("sidebar panes can be hidden, restored, resized, and survive whole-sidebar 
   expect(sidebarReloaded).toBeGreaterThan(sidebarBefore + 50);
 });
 
+test("shrinking the window fits the panes without forgetting their heights; restoring it brings them back", async ({ page }) => {
+  const overviewPane = page.locator('[data-pane-id="change-overview"]');
+  await expect(overviewPane).toBeVisible();
+  // Ask for a taller Change Overview, so its stored height is the user's.
+  const resizer = page.locator('[data-pane-resizer="change-overview"]');
+  const box = (await resizer.boundingBox())!;
+  await page.mouse.move(box.x + 4, box.y + 3);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 4, box.y + 80);
+  await page.mouse.up();
+  await expect.poll(sidebarPanesFitVisibleHeight(page)).toBe(true);
+  const heights = () => page.locator(".sidebar-pane:not([hidden])").evaluateAll(panes =>
+    panes.map(pane => `${(pane as HTMLElement).dataset.paneId}:${Math.round(pane.getBoundingClientRect().height)}`));
+  const asked = await heights();
+
+  const viewport = page.viewportSize()!;
+  await page.setViewportSize({ width: viewport.width, height: 420 });
+  // Fitted to the short window: the panes shrink.
+  await expect.poll(async () => (await overviewPane.boundingBox())!.height).toBeLessThan(Number(asked.find(entry => entry.startsWith("change-overview:"))!.split(":")[1]));
+  await expect.poll(sidebarPanesFitVisibleHeight(page)).toBe(true);
+
+  await page.setViewportSize(viewport);
+  await expect.poll(heights).toEqual(asked);
+});
+
 test("Files-pane header title does not visually overlap the file count", async ({ page }) => {
   // Exercise a populated header rather than the empty-tree shape.
   const documentCount = page.locator("#document-count");

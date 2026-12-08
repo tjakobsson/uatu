@@ -23,6 +23,7 @@ Every expanded pane SHALL keep its fixed chrome (header and any toolbar) plus a 
 #### Scenario: The stack refits when its height changes
 - **WHEN** the window is resized, the mode changes, or touch mode's Files tab comes forward
 - **THEN** the panes are fitted again to the stack's new height
+- **AND** the fit leaves the stored heights as the user asked for them, so a window shrunk and then restored shows the panes at their stored heights again
 
 ### Requirement: The Files pane's chrome is one header row and one toolbar row
 The Files pane SHALL spend one header row (title, count, options and pane actions) and one slim toolbar row (All / Recent / Changed and the filename filter) before its tree or Recent list. Recent rows SHALL be one line each. The build identifier SHALL sit under the connection status in the sidebar header, not in a footer row.
