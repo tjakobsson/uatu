@@ -223,6 +223,18 @@ async function openDiagramViewer(page: Page): Promise<StageTransform> {
 
 const FIT: StageTransform = { tx: 0, ty: 0, scale: 1 };
 
+// Media above it still loading on a narrow screen moves it: tap it once the
+// layout holds still, or the tap lands on what moved there.
+async function tapOnceStill(page: Page, target: Locator): Promise<void> {
+  await expect.poll(async () => {
+    const before = await target.boundingBox();
+    await afterAnimationFrames(page);
+    const after = await target.boundingBox();
+    return before !== null && after !== null && Math.abs(before.y - after.y) < 0.5;
+  }).toBe(true);
+  await target.tap();
+}
+
 // The frame has its rendered size: an image has loaded, a diagram rendered.
 async function expectLaidOut(frame: Locator, min = 96): Promise<void> {
   await frame.scrollIntoViewIfNeeded();
@@ -552,7 +564,7 @@ test.describe("the media viewer in a very short view", () => {
     await openTouchFile(page, "media.md");
     const linked = page.locator('#preview .media-zoom-frame:has(> .media-zoom-clip > a > img[alt="linked photo"])');
     await expectLaidOut(linked);
-    await linked.tap();
+    await tapOnceStill(page, linked);
     await expectViewerOpen(page);
     await expect(page.locator(".media-viewer-toolbar button")).toHaveCount(6);
     await page.setViewportSize({ width: 320, height: 100 });
@@ -569,15 +581,7 @@ test.describe("the media viewer on a narrow touch screen", () => {
     await openTouchFile(page, "media.md");
     const linked = page.locator('#preview .media-zoom-frame:has(> .media-zoom-clip > a > img[alt="linked photo"])');
     await expectLaidOut(linked);
-    // The media above it is still loading on a narrow screen, which moves it:
-    // tap it once the layout holds still, or the tap lands on what moved there.
-    await expect.poll(async () => {
-      const before = await linked.boundingBox();
-      await afterAnimationFrames(page);
-      const after = await linked.boundingBox();
-      return before !== null && after !== null && Math.abs(before.y - after.y) < 0.5;
-    }).toBe(true);
-    await linked.tap();
+    await tapOnceStill(page, linked);
     await expectViewerOpen(page);
     await expect(page.locator(".media-viewer-toolbar button")).toHaveCount(6);
     await expectViewerControlsVisible(page);
