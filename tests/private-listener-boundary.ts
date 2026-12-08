@@ -6,7 +6,7 @@
 import type { Server } from "bun";
 import { connect, createServer, type AddressInfo, type Socket } from "node:net";
 import { MetricsRegistry } from "../src/debug/metrics";
-import { startMediaHttpBoundary, type MediaHttpBoundaryOptions } from "../src/server/media-http-boundary";
+import { startMediaHttpBoundary, UPGRADE_METRICS, type MediaHttpBoundaryOptions } from "../src/server/media-http-boundary";
 import { bodyAfterHead } from "./raw-http-connection";
 
 /** A registry that also records the highest value each gauge reached. */
@@ -22,15 +22,15 @@ export class PeakMetrics extends MetricsRegistry {
  * upgrades paused for a slow client. */
 export function upgradeGauges(metrics: PeakMetrics) {
   return {
-    held: () => metrics.get("media.upgrade_held_bytes"),
-    heldEnds: () => metrics.get("media.upgrade_held_ends"),
-    peakHeld: () => metrics.peaks.get("media.upgrade_held_bytes") ?? 0,
-    backpressure: () => metrics.get("media.upgrade_backpressure_active"),
-    peakBackpressure: () => metrics.peaks.get("media.upgrade_backpressure_active") ?? 0,
-    answerHead: () => metrics.get("media.upgrade_answer_head_bytes"),
-    peakAnswerHead: () => metrics.peaks.get("media.upgrade_answer_head_bytes") ?? 0,
-    answerBytes: () => metrics.get("media.upgrade_answer_bytes_total"),
-    retiring: () => metrics.get("media.upgrade_retiring"),
+    held: () => metrics.get(UPGRADE_METRICS.heldBytes),
+    heldEnds: () => metrics.get(UPGRADE_METRICS.heldEnds),
+    peakHeld: () => metrics.peaks.get(UPGRADE_METRICS.heldBytes) ?? 0,
+    backpressure: () => metrics.get(UPGRADE_METRICS.backpressure),
+    peakBackpressure: () => metrics.peaks.get(UPGRADE_METRICS.backpressure) ?? 0,
+    answerHead: () => metrics.get(UPGRADE_METRICS.answerHeadBytes),
+    peakAnswerHead: () => metrics.peaks.get(UPGRADE_METRICS.answerHeadBytes) ?? 0,
+    answerBytes: () => metrics.get(UPGRADE_METRICS.answerBytes),
+    retiring: () => metrics.get(UPGRADE_METRICS.retiring),
   };
 }
 

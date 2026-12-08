@@ -54,6 +54,10 @@ Media GET/HEAD SHALL use revision-bound routes under the workspace base path, en
 - **WHEN** the application's answer to an upgrade request has a status line that is not `HTTP/1.` and one digit, a space and a three-digit status, optionally followed by a space and a reason phrase without a bare CR or LF
 - **THEN** the boundary relays it as a refusal whose framing is broken, complete when the application closes, and never opens a tunnel, even if it begins like a `101`
 
+#### Scenario: An answer head that never ends is relayed when the application closes
+- **WHEN** the application closes or fails before its answer's header block has ended with CRLF CRLF, for example because it uses bare LF line ends, and the block is within 64 KiB
+- **THEN** the boundary relays the bytes it received as they came, as a refusal whose framing is broken, and then retires the client connection
+
 #### Scenario: An oversized answer header block closes both connections
 - **WHEN** a header block of the application's answer to an upgrade request, counted with its terminating blank line, exceeds 64 KiB, whether it arrives over several reads or completes within one
 - **THEN** the boundary closes the client connection and the application connection without ever keeping more than 64 KiB of that block
@@ -90,7 +94,7 @@ Media GET/HEAD SHALL use revision-bound routes under the workspace base path, en
 - **WHEN** the application accepts an upgrade request with `101 Switching Protocols`, after any informational answers
 - **THEN** the connection carries the upgraded protocol in both directions, including bytes the client sent after its handshake, in order, with the same handlers and public context, and the WebSocket protocol and the application's close semantics are unchanged
 - **AND** the TCP retirement of the client connection follows the same drain-and-linger rule as a refused upgrade's
-- **AND** on the `101`, the client bytes held so far (at most 64 KiB) and then any held end of input are forwarded to the application, the `101` and what followed it are written to the client with backpressure, and the tunnel starts only once that write has been flushed to the client, the application's side not being read further before then; and when the application closes, what is already queued for the client still reaches it, after which the client connection is retired like a refused one (lingering at most 2 seconds), even if the client keeps its side open
+- **AND** on the `101`, the client bytes held so far (at most 64 KiB) and then any held end of input are forwarded to the application, the `101` and what followed it are written to the client with backpressure, and the tunnel starts only once that write has been flushed to the client, the application's side not being read further before then; and when the application ends its side, that end of input reaches the client after what was relayed before it, without waiting for writes toward the application to drain; when the application closes, what is already queued for the client still reaches it, after which the client connection is retired like a refused one (lingering at most 2 seconds), even if the client keeps its side open
 
 #### Scenario: An ignored audio file is requested
 - **WHEN** an authenticated client requests an indexed, permitted ignored audio file

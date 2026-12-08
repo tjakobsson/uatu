@@ -11,6 +11,8 @@ export function createAnswerHeadScanner(limit: number, onLength: (length: number
   const setLength = (next: number) => { length = next; onLength(next); };
   return {
     reset() { chunks = []; terminatorBytesMatched = 0; if (length) setLength(0); },
+    /** The bytes of an unfinished block, which are then no longer kept. */
+    takeUnfinished(): Buffer { const unfinished = Buffer.concat(chunks); this.reset(); return unfinished; },
     feed(data: Buffer): { block: Buffer; rest: Buffer } | "pending" | "overflow" {
       let end = -1;
       for (let k = 0; k < data.length; k++) {
@@ -73,7 +75,7 @@ const trimOws = (text: string) => text.replace(/^[ \t]+|[ \t]+$/g, "");
  * framing when it is the last of a well-formed transfer-coding list; or a
  * single Content-Length of at most 15 significant digits (an exact number).
  * Anything else is delimited by the connection's close. */
-export function createBodyFramingTracker(method: string | undefined, status: string | undefined, headerLines: string[]): BodyFramingTracker | undefined {
+export function createBodyFramingTracker(method: string | undefined, status: string, headerLines: string[]): BodyFramingTracker | undefined {
   // Malformed framing breaks the framing, even of an answer that would have
   // no body: a folded (obs-fold) line, which continues some field this
   // line-by-line reading would get wrong; a bare CR or LF inside a line; a

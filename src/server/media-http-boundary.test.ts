@@ -267,12 +267,14 @@ function upgradeFixture() {
 const privateListenerBoundary = (answerWith: PrivateAnswer = "refuseAndClose",
   boundaryOptions?: Parameters<typeof startPrivateListenerBoundary>[2]) =>
   startPrivateListenerBoundary(answerWith, dispose => disposals.push(dispose), boundaryOptions);
-/** Graceful stop must finish within the usual wait. */
-async function stopGracefully(server: { stop: (force?: boolean) => Promise<void> }) {
+/** Starts a graceful stop; the returned wait requires it to finish within
+ * the usual wait. */
+function startGracefulStop(server: { stop: (force?: boolean) => Promise<void> }) {
   let stopped = false;
   const stopping = server.stop(false).then(() => { stopped = true; });
-  await until(() => stopped); await stopping;
+  return async () => { await until(() => stopped); await stopping; };
 }
+const stopGracefully = (server: { stop: (force?: boolean) => Promise<void> }) => startGracefulStop(server)();
 function openConnectionWithTeardown(app: { server: { port?: number } }, options?: { allowHalfOpen?: boolean }) {
   const connection = openRawHttpConnection(app.server.port!, options);
   disposals.push(() => connection.socket.destroy());
@@ -637,13 +639,7 @@ test("a complete answer head over the limit closes both connections", async () =
 });
 
 test("a Connection line with a bare CR in its value is passed through untouched by the refusal rewrite", async () => {
-  let privateSide!: NetSocket;
-  const app = await privateListenerBoundary(socket => {
-    privateSide = socket; socket.write("HTTP/1.1 404 Not Found\r\nConnection: keep\ralive\r\n\r\nbody");
-  });
-  app.wire.answer();
-  const connection = openConnectionWithTeardown(app);
-  connection.socket.write(websocketUpgradeRequest("/refused", app.host));
+  const { connection, privateSide } = await refusedAnswerThatStaysOpen("HTTP/1.1 404 Not Found\r\nConnection: keep\ralive\r\n\r\nbody");
   await until(() => connection.received().endsWith("body"));
   // The line is malformed, so the answer is close-delimited, and it is kept.
   expect(connection.closed()).toBe(false);
@@ -653,14 +649,7 @@ test("a Connection line with a bare CR in its value is passed through untouched 
 });
 
 test("a malformed 101 status line is relayed as a close-delimited refusal and never opens a tunnel", async () => {
-  let privateSide!: NetSocket;
-  const app = await privateListenerBoundary(socket => {
-    privateSide = socket;
-    socket.write("HTTP/1.1 101 Switching\rProtocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\nafter");
-  });
-  app.wire.answer();
-  const connection = openConnectionWithTeardown(app);
-  connection.socket.write(websocketUpgradeRequest("/socket", app.host));
+  const { app, connection, privateSide } = await refusedAnswerThatStaysOpen("HTTP/1.1 101 Switching\rProtocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\nafter");
   await until(() => connection.received().endsWith("after"));
   connection.socket.write("not tunnelled");
   expect(connection.closed()).toBe(false);
@@ -671,11 +660,7 @@ test("a malformed 101 status line is relayed as a close-delimited refusal and ne
 });
 
 test("a malformed status line shaped like a Connection field is kept by the refusal rewrite", async () => {
-  let privateSide!: NetSocket;
-  const app = await privateListenerBoundary(socket => { privateSide = socket; socket.write("Connection: bogus\r\nX-A: 1\r\n\r\nbody"); });
-  app.wire.answer();
-  const connection = openConnectionWithTeardown(app);
-  connection.socket.write(websocketUpgradeRequest("/refused", app.host));
+  const { connection, privateSide } = await refusedAnswerThatStaysOpen("Connection: bogus\r\nX-A: 1\r\n\r\nbody");
   await until(() => connection.received().endsWith("body"));
   privateSide.end();
   await until(() => connection.closed());
@@ -683,13 +668,7 @@ test("a malformed status line shaped like a Connection field is kept by the refu
 });
 
 test("a malformed Connection line is passed through untouched by the refusal rewrite", async () => {
-  let privateSide!: NetSocket;
-  const app = await privateListenerBoundary(socket => {
-    privateSide = socket; socket.write("HTTP/1.1 404 Not Found\r\nConnection : keep-alive\r\nConnection: upgrade\r\n\r\nbody");
-  });
-  app.wire.answer();
-  const connection = openConnectionWithTeardown(app);
-  connection.socket.write(websocketUpgradeRequest("/refused", app.host));
+  const { connection, privateSide } = await refusedAnswerThatStaysOpen("HTTP/1.1 404 Not Found\r\nConnection : keep-alive\r\nConnection: upgrade\r\n\r\nbody");
   await until(() => connection.received().endsWith("body"));
   privateSide.end();
   await until(() => connection.closed());
@@ -699,13 +678,7 @@ test("a malformed Connection line is passed through untouched by the refusal rew
 });
 
 test("a folded Connection field is removed whole when the refusal is rewritten", async () => {
-  let privateSide!: NetSocket;
-  const app = await privateListenerBoundary(socket => {
-    privateSide = socket; socket.write("HTTP/1.1 404 Not Found\r\nConnection: keep-alive\r\n  , upgrade\r\nX-After: 1\r\n\r\nbody");
-  });
-  app.wire.answer();
-  const connection = openConnectionWithTeardown(app);
-  connection.socket.write(websocketUpgradeRequest("/refused", app.host));
+  const { connection, privateSide } = await refusedAnswerThatStaysOpen("HTTP/1.1 404 Not Found\r\nConnection: keep-alive\r\n  , upgrade\r\nX-After: 1\r\n\r\nbody");
   await until(() => connection.received().endsWith("body"));
   privateSide.end();
   await until(() => connection.closed());
@@ -786,13 +759,12 @@ test("draining: a connection still draining when stop starts is destroyed once f
   const { app, connection, privateSide } = await refusalQueuedForPausedClient();
   privateSide.resetAndDestroy();
   await until(() => app.retiring() === 1);
-  let stopped = false;
-  const stopping = app.server.stop(false).then(() => { stopped = true; });
+  const stopped = startGracefulStop(app.server);
   connection.socket.resume();
   await until(() => connection.ended());
   const ended = Date.now();
   expect(connection.received().length).toBe(app.answerBytes());
-  await until(() => stopped); await stopping;
+  await stopped();
   expect(Date.now() - ended).toBeLessThan(1000);
   expect(app.retiring()).toBe(0);
 });
@@ -873,7 +845,38 @@ test("a reset of the private side still lets the client drain what was queued fo
   expect(connection.received().length).toBe(app.answerBytes());
 });
 
+test("an answer whose head never ends with CRLF CRLF is relayed as it came when the application closes", async () => {
+  const answer = "HTTP/1.1 404 Not Found\nContent-Length: 5\n\nhello";
+  const app = await privateListenerBoundary(socket => socket.end(answer)); app.wire.answer();
+  const connection = openConnectionWithTeardown(app);
+  connection.socket.write(websocketUpgradeRequest("/refused", app.host));
+  await until(() => connection.closed());
+  expect(connection.received()).toBe(answer);
+  expect(app.answerHead()).toBe(0);
+});
+
 // Accepted upgrades.
+
+test("the application's end of a tunnel reaches the client while writes toward the application are blocked", async () => {
+  let privateSide!: NetSocket;
+  const app = await privateListenerBoundary(socket => {
+    privateSide = socket;
+    socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n");
+    socket.pause(); // the application stops reading
+  });
+  app.wire.answer();
+  const connection = openConnectionWithTeardown(app, { allowHalfOpen: true });
+  connection.socket.write(websocketUpgradeRequest("/socket", app.host));
+  await until(() => connection.received().startsWith("HTTP/1.1 101"));
+  // Fill every buffer toward the application, which reads nothing.
+  let blocked = false;
+  const filler = Buffer.alloc(1024 * 1024);
+  for (let i = 0; i < 64 && !blocked; i++) blocked = !connection.socket.write(filler);
+  expect(blocked).toBe(true);
+  privateSide.end("last words");
+  await until(() => connection.ended());
+  expect(bodyAfterHead(connection.received())).toBe("last words");
+});
 
 test("tunnel bytes sent with the 101 stay unread until the 101 handoff has been flushed to the client", async () => {
   const tunnel = "t".repeat(1024 * 1024);

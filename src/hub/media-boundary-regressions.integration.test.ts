@@ -5,6 +5,7 @@ import path from "node:path";
 import { testRunningSession } from "../../tests/contracts/session-link";
 import { expectRefusedConnectionNotReused, openRawHttpConnection, websocketUpgradeRequest } from "../../tests/raw-http-connection";
 import { PeakMetrics } from "../../tests/private-listener-boundary";
+import { UPGRADE_METRICS } from "../server/media-http-boundary";
 import { HubSessionStore, hubCookieName } from "./auth";
 import { EMPTY_CREDENTIAL_CONTEXT_RESOLVER } from "./credential-context";
 import { PersonalWorkspaceStateStore } from "./personal-state";
@@ -190,8 +191,8 @@ describe("media boundary preserves the other Hub protocols", () => {
       const after = "bytes after the handshake";
       connection.socket.write(websocketUpgradeRequest("/s/project/api/terminal?t=forged", `127.0.0.1:${hub.port}`, { Origin: origin }) + after);
       await waitFor(() => connection.closed(), "refused upgrade close");
-      expect(hubMetrics.peaks.get("media.upgrade_held_bytes")).toBe(after.length);
-      expect(hubMetrics.get("media.upgrade_held_bytes")).toBe(0);
+      expect(hubMetrics.peaks.get(UPGRADE_METRICS.heldBytes)).toBe(after.length);
+      expect(hubMetrics.get(UPGRADE_METRICS.heldBytes)).toBe(0);
     } finally { connection.socket.destroy(); }
   });
 

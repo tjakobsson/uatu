@@ -10,6 +10,22 @@ import { createAnswerHeadScanner, createBodyFramingTracker, statusOf, withoutCon
  * Keep its literal HTMLBundle routes and WebSocket handlers at their callsite.
  * Its fetch callback uses boundary.normalizeRequest(req) and boundary.server.
  */
+/** The upgrade relay's gauges and counter in the metrics registry. */
+export const UPGRADE_METRICS = {
+  /** Client bytes held for upgrades awaiting their final answer. */
+  heldBytes: "media.upgrade_held_bytes",
+  /** Client EOFs held until the final answer. */
+  heldEnds: "media.upgrade_held_ends",
+  /** Upgrades whose private side is paused for a slow client. */
+  backpressure: "media.upgrade_backpressure_active",
+  /** Bytes of unfinished answer header blocks. */
+  answerHeadBytes: "media.upgrade_answer_head_bytes",
+  /** Answer bytes written toward clients. */
+  answerBytes: "media.upgrade_answer_bytes_total",
+  /** Client sides draining or lingering. */
+  retiring: "media.upgrade_retiring",
+} as const;
+
 export type MediaHttpBoundaryOptions<S extends Server<any>> = {
   server: S;
   hostname: string;
@@ -261,7 +277,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     let lingerTimer: ReturnType<typeof setTimeout> | undefined;
     const destroy = () => {
       if (state === "destroyed") return;
-      if (state !== "open") options.metrics?.inc("media.upgrade_retiring", -1);
+      if (state !== "open") options.metrics?.inc(UPGRADE_METRICS.retiring, -1);
       state = "destroyed"; clearTimeout(lingerTimer); lingering.delete(socket); socket.destroy();
     };
     const linger = () => {
@@ -275,7 +291,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     const retire = (how: "drain" | "abort") => {
       if (how === "abort") { destroy(); return; }
       if (state !== "open") return;
-      state = "draining"; options.metrics?.inc("media.upgrade_retiring", 1);
+      state = "draining"; options.metrics?.inc(UPGRADE_METRICS.retiring, 1);
       stopRelayInput();
       socket.resume(); // no listener: client input is read and discarded
       if (socket.writableFinished) linger();
@@ -316,18 +332,18 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     let clientEnded = false, endHeld = false, heldBytes = 0;
     const held: Buffer[] = [];
     // Gauges of what upgrades awaiting their final answer hold.
-    const dropHeld = () => { options.metrics?.inc("media.upgrade_held_bytes", -heldBytes); held.length = 0; heldBytes = 0; };
+    const dropHeld = () => { options.metrics?.inc(UPGRADE_METRICS.heldBytes, -heldBytes); held.length = 0; heldBytes = 0; };
     const holdEnd = (holding: boolean) => {
-      if (holding !== endHeld) { endHeld = holding; options.metrics?.inc("media.upgrade_held_ends", holding ? 1 : -1); }
+      if (holding !== endHeld) { endHeld = holding; options.metrics?.inc(UPGRADE_METRICS.heldEnds, holding ? 1 : -1); }
     };
     // Writes to the client honour backpressure: the private side pauses
     // until the client drains, and resumes only if it is still being read.
     let waitingForClientDrain = false, drainMayResumeUpstream = true;
-    const markClientBackpressure = () => { if (!waitingForClientDrain) { waitingForClientDrain = true; options.metrics?.inc("media.upgrade_backpressure_active", 1); } };
-    const clearClientBackpressure = () => { if (waitingForClientDrain) { waitingForClientDrain = false; options.metrics?.inc("media.upgrade_backpressure_active", -1); } };
+    const markClientBackpressure = () => { if (!waitingForClientDrain) { waitingForClientDrain = true; options.metrics?.inc(UPGRADE_METRICS.backpressure, 1); } };
+    const clearClientBackpressure = () => { if (waitingForClientDrain) { waitingForClientDrain = false; options.metrics?.inc(UPGRADE_METRICS.backpressure, -1); } };
     // Every answer byte written toward the client is counted, so tests can
     // compare what was queued with what arrived.
-    const countAnswer = (data: Buffer) => { options.metrics?.inc("media.upgrade_answer_bytes_total", data.length); return data; };
+    const countAnswer = (data: Buffer) => { options.metrics?.inc(UPGRADE_METRICS.answerBytes, data.length); return data; };
     const writeClient = (data: Buffer) => {
       if (socket.write(countAnswer(data)) || waitingForClientDrain) return;
       markClientBackpressure(); upstream.pause();
@@ -343,7 +359,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     const closeBoth = () => { clientRetirement.retire("abort"); upstream.destroy(); };
     const hold = (chunk: Buffer) => {
       if (heldBytes + chunk.length > HELD_UPGRADE_INPUT_LIMIT) { closeBoth(); return; }
-      held.push(chunk); heldBytes += chunk.length; options.metrics?.inc("media.upgrade_held_bytes", chunk.length);
+      held.push(chunk); heldBytes += chunk.length; options.metrics?.inc(UPGRADE_METRICS.heldBytes, chunk.length);
     };
     // The client side is retired through one state machine (see
     // createUpgradeClientRetirement); before draining starts, the relay stops holding
@@ -357,9 +373,23 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     // A private error retires the client side through the draining path at
     // once, rather than discarding queued bytes, and without waiting for the
     // close Bun defers past the error.
-    upstream.on("error", () => clientRetirement.retire("drain")); socket.on("error", closeBoth);
+    // An answer head the application leaves unfinished (it never ends with
+    // CRLF CRLF, for example with bare LF line ends) is relayed as it came
+    // before retiring: a refusal whose framing is broken, ended by the close.
+    const relayUnfinishedHead = () => {
+      if (phase !== "connecting" && phase !== "pending") return;
+      const unfinished = answerHead.takeUnfinished();
+      if (!unfinished.length || socket.writableEnded) return;
+      phase = "refused"; writeClient(unfinished);
+    };
+    upstream.on("error", () => { relayUnfinishedHead(); clientRetirement.retire("drain"); });
+    socket.on("error", closeBoth);
     socket.on("close", () => { upstream.destroy(); resetUpgradeBookkeeping(); });
-    upstream.on("close", () => { resetUpgradeBookkeeping(); clientRetirement.retire("drain"); });
+    upstream.on("close", () => { relayUnfinishedHead(); resetUpgradeBookkeeping(); clientRetirement.retire("drain"); });
+    // On a tunnel, the application's end of its side reaches the client as
+    // soon as it arrives (after what was piped before it); retirement still
+    // owns destroying the connection once the private side closes.
+    upstream.on("end", () => { if (phase === "accepted" && !socket.writableEnded) socket.end(); });
     if (head.length) hold(head);
     socket.on("data", hold);
     socket.once("end", () => { clientEnded = true; forwardEnd(); });
@@ -377,7 +407,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     // Answer header blocks; the bytes of an unfinished one are a gauge.
     let answerHeadLength = 0;
     const answerHead = createAnswerHeadScanner(UPGRADE_ANSWER_HEAD_LIMIT, length => {
-      options.metrics?.inc("media.upgrade_answer_head_bytes", length - answerHeadLength); answerHeadLength = length;
+      options.metrics?.inc(UPGRADE_METRICS.answerHeadBytes, length - answerHeadLength); answerHeadLength = length;
     });
     const onUpgradeResponseData = (data: Buffer) => {
       for (;;) {
@@ -416,8 +446,8 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
         // Well-formed Connection fields in the header lines (never the status
         // line) are replaced; malformed ones are passed through as they came,
         // since they already make the answer close-delimited.
-        const kept = [lines[0]!, ...withoutConnectionFields(lines.slice(1))];
-        writeClient(Buffer.from(`${kept.join("\r\n")}\r\nConnection: close\r\n\r\n`, "latin1"));
+        const rewrittenHeadLines = [lines[0]!, ...withoutConnectionFields(lines.slice(1))];
+        writeClient(Buffer.from(`${rewrittenHeadLines.join("\r\n")}\r\nConnection: close\r\n\r\n`, "latin1"));
         socket.resume(); // discard what the browser sends next
         dropHeld(); forwardEnd();
         relayRefusedBody(status === undefined ? undefined : createBodyFramingTracker(request.method, status, lines.slice(1)), rest);
