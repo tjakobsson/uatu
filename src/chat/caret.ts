@@ -11,6 +11,13 @@ export function caretRevealScrollTop(box: { scrollTop: number; clientHeight: num
   return box.scrollTop;
 }
 
+/** Where the caret is: a selection made backwards has its active end at the
+ *  start (the end is the anchor); otherwise at the end. */
+export function activeCaretOffset(input: Pick<HTMLTextAreaElement, "selectionStart" | "selectionEnd" | "selectionDirection" | "value">): number {
+  const offset = input.selectionDirection === "backward" ? input.selectionStart : input.selectionEnd;
+  return offset ?? input.value.length;
+}
+
 // The textarea properties that decide where its text wraps.
 const MIRRORED = ["boxSizing", "width", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "borderTopWidth", "borderRightWidth", "borderBottomWidth", "borderLeftWidth",
   "fontFamily", "fontSize", "fontWeight", "fontStyle", "letterSpacing", "lineHeight", "textTransform", "wordSpacing", "textIndent", "tabSize"] as const;
@@ -21,7 +28,7 @@ export function caretLine(input: HTMLTextAreaElement): { caretTop: number; caret
   const mirror = document.createElement("div");
   for (const property of MIRRORED) mirror.style[property] = css[property];
   Object.assign(mirror.style, { position: "absolute", visibility: "hidden", top: "0", left: "-9999px", whiteSpace: "pre-wrap", overflowWrap: "break-word", wordBreak: css.wordBreak, height: "auto", overflow: "hidden" });
-  mirror.textContent = input.value.slice(0, input.selectionEnd ?? input.value.length);
+  mirror.textContent = input.value.slice(0, activeCaretOffset(input));
   const marker = document.createElement("span");
   marker.textContent = "​";
   mirror.append(marker);

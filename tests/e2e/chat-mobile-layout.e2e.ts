@@ -1154,7 +1154,8 @@ async function caretVisibility(page: Page) {
     const mirror = document.createElement("div");
     for (const property of ["boxSizing", "width", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "borderTopWidth", "borderRightWidth", "borderBottomWidth", "borderLeftWidth", "fontFamily", "fontSize", "fontWeight", "letterSpacing", "lineHeight", "wordSpacing"] as const) mirror.style[property] = css[property];
     Object.assign(mirror.style, { position: "absolute", visibility: "hidden", top: "0", left: "-9999px", whiteSpace: "pre-wrap", overflowWrap: "break-word" });
-    mirror.textContent = input.value.slice(0, input.selectionEnd);
+    // The active end of the selection: its start when made backwards.
+    mirror.textContent = input.value.slice(0, input.selectionDirection === "backward" ? input.selectionStart : input.selectionEnd);
     const marker = document.createElement("span"); marker.textContent = "\u200b"; mirror.append(marker);
     document.body.append(mirror);
     const line = parseFloat(css.lineHeight);
@@ -1345,6 +1346,18 @@ for (const engine of ["chromium", "webkit"] as const) test.describe(`touch compo
     await expect(page.getByRole("button", { name: "2 images", exact: true })).toBeVisible();
     await input.focus();
     await expect.poll(async () => { const caret = await caretVisibility(page); return caret.caretTop >= caret.boxTop - 0.5 && caret.caretBottom <= caret.boxBottom + 0.5; }).toBe(true);
+  });
+
+  test("a backward selection keeps its active caret visible when the input shrinks", async ({ page, request }) => {
+    await bootComposer(page, request);
+    const input = page.locator("#chat-input");
+    await input.fill(TWELVE_LINES);
+    await input.focus();
+    // Selected upwards from the end to the first line: the caret is at the top.
+    await input.evaluate((element: HTMLTextAreaElement) => element.setSelectionRange(3, element.value.length, "backward"));
+    await visualHeight(page, 380);
+    await expect(page.locator("html")).toHaveAttribute("data-chat-keyboard", "");
+    await expect.poll(async () => { const caret = await caretVisibility(page); return caret.max > 0 && caret.caretTop >= caret.boxTop - 0.5 && caret.caretBottom <= caret.boxBottom + 0.5; }).toBe(true);
   });
 
   test("short landscape with the keyboard open puts the image count on the action row", async ({ page, request }, testInfo) => {

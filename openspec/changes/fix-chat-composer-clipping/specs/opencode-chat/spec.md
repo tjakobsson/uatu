@@ -12,7 +12,7 @@ In touch mode the composer input SHALL show at least two lines of text, except u
 #### Scenario: A long draft stays editable with the keyboard open
 - **WHEN** a touch user at 390×844 pastes a multi-paragraph draft while the software keyboard reduces the visible band to 380px
 - **THEN** the input grows to the 40% cap of that band, not to a single line
-- **AND** the rest of the draft scrolls inside the input, with the caret line visible, also when the input shrinks under it (the keyboard opening, the image count appearing); a caret elsewhere is scrolled to no further than its line
+- **AND** the rest of the draft scrolls inside the input, with the caret line visible, also when the input shrinks under it (the keyboard opening, the image count appearing); a caret elsewhere is scrolled to no further than its line, and for a selection the caret is its active end (the start of a selection made backwards)
 - **AND** Send, Stop and the input remain inside the visible band above the keyboard
 
 #### Scenario: A long draft is capped with the keyboard closed
