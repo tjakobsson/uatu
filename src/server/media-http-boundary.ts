@@ -70,6 +70,41 @@ const UPGRADE_ANSWER_HEAD_LIMIT = 64 * 1024;
  * with unread input would reset the connection and could lose the answer). */
 const UPGRADE_LINGER_MS = 2000;
 
+/** The one backpressure wait on an upgrade's client socket. While active,
+ * the boundary has paused the private side for a write toward the client
+ * (the backpressure gauge, reported through `gauge`). An answer write's wait
+ * ends at the client's `drain` and then resumes the private side if it is
+ * still being read; the 101 handoff takes any such wait over, removing its
+ * drain listener, and holds the private side until the handoff's write
+ * callback releases it. Exported for its unit tests. */
+export function createClientBackpressureWait(
+  socket: { once(event: "drain", listener: () => void): unknown; off(event: "drain", listener: () => void): unknown },
+  privateSide: { pause(): unknown; resume(): unknown },
+  gauge: (delta: number) => void,
+) {
+  let active = false, onDrain: (() => void) | undefined;
+  const begin = () => { if (!active) { active = true; gauge(1); } };
+  const stopListening = () => { if (onDrain) { socket.off("drain", onDrain); onDrain = undefined; } };
+  const wait = {
+    /** Whether the private side may resume when the client drains. */
+    resumeOnDrain: true,
+    get active() { return active; },
+    /** Pauses the private side until the client drains. */
+    pausePrivateUntilDrain() {
+      begin(); privateSide.pause();
+      onDrain = () => { onDrain = undefined; wait.releasePrivate(); if (wait.resumeOnDrain) privateSide.resume(); };
+      socket.once("drain", onDrain);
+    },
+    /** Takes the wait over for the 101 handoff: the private side stays
+     * paused, and only `releasePrivate` ends the wait. */
+    holdPrivateUntilHandoffWritten() { stopListening(); begin(); },
+    /** Ends the wait. The private side resumes through its next owner: the
+     * drain path above, or the tunnel's pipes after the handoff. */
+    releasePrivate() { if (active) { active = false; gauge(-1); } },
+  };
+  return wait;
+}
+
 /** Only GET/HEAD media use the Node response writer. Other traffic is streamed
  * to the original Bun server, upgrades included. Peer provenance is correlated
  * by private upstream connection port, never by caller-supplied trust headers.
@@ -334,60 +369,57 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
   function runUpgradeRelay(request: IncomingMessage, socket: Duplex, head: Buffer, upstream: Socket, context: Context): void {
     correlate(upstream, context);
     let phase: "connecting" | "pending" | "accepted" | "refused" = "connecting";
-    let clientEnded = false, endHeld = false, heldBytes = 0;
-    const held: Buffer[] = [];
-    // Gauges of what upgrades awaiting their final answer hold.
-    const dropHeld = () => { options.metrics?.inc(UPGRADE_METRICS.heldBytes, -heldBytes); held.length = 0; heldBytes = 0; };
-    const holdEnd = (holding: boolean) => {
-      if (holding !== endHeld) { endHeld = holding; options.metrics?.inc(UPGRADE_METRICS.heldEnds, holding ? 1 : -1); }
-    };
-    // The one backpressure wait on the client socket: while active, the
-    // boundary has paused the private side for a write toward the client
-    // (the backpressure gauge). An answer write waits for `drain`, then
-    // resumes the private side if it is still being read; the 101 handoff
-    // takes the wait over until its write callback.
-    const clientWait = (() => {
-      let active = false, onDrain: (() => void) | undefined;
-      const begin = () => { if (!active) { active = true; options.metrics?.inc(UPGRADE_METRICS.backpressure, 1); } };
-      const stopListening = () => { if (onDrain) { socket.off("drain", onDrain); onDrain = undefined; } };
+    // Client input held for the final answer, with its gauges: the bytes sent
+    // after the handshake (at most HELD_UPGRADE_INPUT_LIMIT) and the client's
+    // EOF when it must follow those bytes.
+    const heldInput = (() => {
+      const chunks: Buffer[] = [];
+      let bytes = 0, eofHeld = false;
       return {
-        /** Whether the private side may resume when the client drains. */
-        resumeOnDrain: true,
-        get active() { return active; },
-        untilDrain() {
-          begin(); upstream.pause();
-          onDrain = () => { onDrain = undefined; this.end(); if (this.resumeOnDrain) upstream.resume(); };
-          socket.once("drain", onDrain);
+        /** The client has ended its side. */
+        clientEnded: false,
+        get bytes() { return bytes; },
+        /** Keeps a chunk, or returns false if it would pass the limit. */
+        add(chunk: Buffer) {
+          if (bytes + chunk.length > HELD_UPGRADE_INPUT_LIMIT) return false;
+          chunks.push(chunk); bytes += chunk.length; options.metrics?.inc(UPGRADE_METRICS.heldBytes, chunk.length);
+          return true;
         },
-        takeOver() { stopListening(); begin(); },
-        end() { if (active) { active = false; options.metrics?.inc(UPGRADE_METRICS.backpressure, -1); } },
+        /** Hands the held bytes over; they stop counting as held. */
+        take() {
+          const taken = chunks.splice(0);
+          options.metrics?.inc(UPGRADE_METRICS.heldBytes, -bytes); bytes = 0;
+          return taken;
+        },
+        holdEof(holding: boolean) {
+          if (holding !== eofHeld) { eofHeld = holding; options.metrics?.inc(UPGRADE_METRICS.heldEnds, holding ? 1 : -1); }
+        },
+        /** Releases everything held: bytes and EOF. */
+        release() { this.take(); this.holdEof(false); },
       };
     })();
+    // Gauges of what upgrades awaiting their final answer hold.
+    const clientWait = createClientBackpressureWait(socket, upstream, delta => options.metrics?.inc(UPGRADE_METRICS.backpressure, delta));
     // Every answer byte written toward the client is counted, so tests can
     // compare what was queued with what arrived.
     const countAnswer = (data: Buffer) => { options.metrics?.inc(UPGRADE_METRICS.answerBytes, data.length); return data; };
     const writeClient = (data: Buffer) => {
       if (socket.write(countAnswer(data)) || clientWait.active) return;
-      clientWait.untilDrain();
+      clientWait.pausePrivateUntilDrain();
     };
-    /** Releases what was held for a final answer: client bytes and EOF. */
-    const releaseHeldInput = () => { dropHeld(); holdEnd(false); };
     /** Cleanup when either socket closes: held input, the wait, a head. */
-    const cleanUpOnSocketClose = () => { releaseHeldInput(); clientWait.end(); answerHead.reset(); };
+    const cleanUpOnSocketClose = () => { heldInput.release(); clientWait.releasePrivate(); answerHead.reset(); };
     // Once retiring starts, a client EOF is only observed by the retirement
     // itself: it is neither held nor forwarded.
     let retiring = false;
     const forwardOrHoldClientEof = () => {
-      if (retiring || !clientEnded || upstream.writableEnded) return;
-      const canForwardClientEof = phase === "accepted" || phase === "refused" || (phase === "pending" && heldBytes === 0);
+      if (retiring || !heldInput.clientEnded || upstream.writableEnded) return;
+      const canForwardClientEof = phase === "accepted" || phase === "refused" || (phase === "pending" && heldInput.bytes === 0);
       if (canForwardClientEof) upstream.end();
-      holdEnd(!canForwardClientEof);
+      heldInput.holdEof(!canForwardClientEof);
     };
     const closeBoth = () => { clientRetirement.retire("abort"); upstream.destroy(); };
-    const hold = (chunk: Buffer) => {
-      if (heldBytes + chunk.length > HELD_UPGRADE_INPUT_LIMIT) { closeBoth(); return; }
-      held.push(chunk); heldBytes += chunk.length; options.metrics?.inc(UPGRADE_METRICS.heldBytes, chunk.length);
-    };
+    const hold = (chunk: Buffer) => { if (!heldInput.add(chunk)) closeBoth(); };
     // The client side is retired through one state machine (see
     // createUpgradeClientRetirement); before draining starts, the relay stops holding
     // client input and unpipes both ways.
@@ -398,7 +430,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     const clientRetirement = createUpgradeClientRetirement(socket, () => {
       socket.off("data", hold); socket.unpipe(upstream); upstream.unpipe(socket);
       clientWait.resumeOnDrain = false; upstream.pause();
-      retiring = true; releaseHeldInput();
+      retiring = true; heldInput.release();
     });
     // A private error retires the client side through the draining path at
     // once, rather than discarding queued bytes, and without waiting for the
@@ -422,7 +454,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     upstream.on("end", () => { if (phase === "accepted" && !socket.writableEnded) socket.end(); });
     if (head.length) hold(head);
     socket.on("data", hold);
-    socket.once("end", () => { clientEnded = true; forwardOrHoldClientEof(); });
+    socket.once("end", () => { heldInput.clientEnded = true; forwardOrHoldClientEof(); });
     upstream.once("connect", () => {
       upstream.write(`${request.method} ${request.url} HTTP/${request.httpVersion}\r\n`);
       let hasConnectionHeader = false;
@@ -457,15 +489,15 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
           // side stays paused until they have been flushed, then the pipes
           // take over flow control in both directions.
           phase = "accepted";
-          for (const chunk of held) upstream.write(chunk);
-          dropHeld(); forwardOrHoldClientEof();
+          for (const chunk of heldInput.take()) upstream.write(chunk);
+          forwardOrHoldClientEof();
           // Counted as paused for the client until the write callback says
           // the handoff has been flushed; write() returning true only means
           // it is below the high-water mark.
           socket.pause();
-          clientWait.takeOver();
+          clientWait.holdPrivateUntilHandoffWritten();
           socket.write(countAnswer(Buffer.concat([block, rest])), error => {
-            clientWait.end();
+            clientWait.releasePrivate();
             // Neither pipe ends the other side: the private side's close retires
             // the client side, the client's EOF is forwarded by forwardOrHoldClientEof.
             if (!error && !socket.writableEnded) { socket.pipe(upstream, { end: false }); upstream.pipe(socket, { end: false }); }
@@ -479,7 +511,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
         const rewrittenHeadLines = [lines[0]!, ...withoutConnectionFields(lines.slice(1))];
         writeClient(Buffer.from(`${rewrittenHeadLines.join("\r\n")}\r\nConnection: close\r\n\r\n`, "latin1"));
         socket.resume(); // discard what the browser sends next
-        dropHeld(); forwardOrHoldClientEof();
+        heldInput.take(); forwardOrHoldClientEof();
         relayRefusedBody(status === undefined ? undefined : createBodyFramingTracker(request.method, status, lines.slice(1)), rest);
         return;
       }

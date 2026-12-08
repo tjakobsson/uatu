@@ -6,7 +6,8 @@ import { connect, createServer as createNetServer, type AddressInfo, type Socket
 import path from "node:path";
 import os from "node:os";
 import type { Server } from "bun";
-import { startMediaHttpBoundary, type MediaHttpBoundary } from "./media-http-boundary";
+import { createClientBackpressureWait, startMediaHttpBoundary, type MediaHttpBoundary } from "./media-http-boundary";
+import { EventEmitter } from "node:events";
 import { bodyAfterHead, expectRefusedConnectionNotReused, maskedTextFrame, openRawHttpConnection, websocketUpgradeRequest } from "../../tests/raw-http-connection";
 import { MetricsRegistry } from "../debug/metrics";
 import { ACCEPTED_101, capturePrivateConnections, PeakMetrics, startPrivateListenerBoundary, upgradeGauges, type PrivateAnswer } from "../../tests/private-listener-boundary";
@@ -891,21 +892,49 @@ test("a client's EOF during retirement is not held or forwarded", async () => {
 
 // Accepted upgrades.
 
-test("a 101 behind a backpressured informational answer keeps the handoff the gauge's only owner", async () => {
-  const hint = `HTTP/1.1 103 Early Hints\r\nLink: <${"l".repeat(60 * 1024)}>\r\n\r\n`;
-  const tunnel = "t".repeat(256 * 1024);
+/** A boundary whose application answers with `answer` to a client that is
+ * paused until the handoff counts as waiting; records, where the boundary
+ * starts relaying the tunnel, whether the private side was still paused and
+ * the handoff still counted as waiting. */
+async function observeTunnelStart(answer: string) {
   const tunnelStarts: { paused: boolean; waiting: number }[] = [];
   const privateConnections = capturePrivateConnections(socket => tunnelStarts.push({ paused: socket.isPaused(), waiting: app.backpressure() }));
-  const app = await privateListenerBoundary(socket => socket.write(`${hint}${ACCEPTED_101}${tunnel}`), { connectPrivate: privateConnections.connectPrivate });
+  const app = await privateListenerBoundary(socket => socket.write(answer), { connectPrivate: privateConnections.connectPrivate });
   app.wire.answer();
   const connection = openConnectionWithTeardown(app);
   connection.socket.pause();
   connection.socket.write(websocketUpgradeRequest("/socket", app.host));
   await until(() => app.peakBackpressure() === 1);
   connection.socket.resume();
+  return { app, connection, tunnelStarts };
+}
+
+test("the 101 handoff takes the backpressure wait over from a pending drain", () => {
+  // Over the wire this ordering cannot be seen: Bun emits the informational
+  // answer's drain only once the whole buffer, handoff included, is empty.
+  // So the wait's ownership rule is checked here with a socket whose drain
+  // and write callback the test fires itself.
+  const socket = new EventEmitter();
+  const privateSide = { paused: false, pause() { this.paused = true; }, resume() { this.paused = false; } };
+  let gauge = 0;
+  const wait = createClientBackpressureWait(socket, privateSide, delta => { gauge += delta; });
+  wait.pausePrivateUntilDrain(); // an informational answer's write was backpressured
+  expect(socket.listenerCount("drain")).toBe(1);
+  expect({ gauge, paused: privateSide.paused }).toEqual({ gauge: 1, paused: true });
+  wait.resumeOnDrain = false; // the final answer is a 101
+  wait.holdPrivateUntilHandoffWritten();
+  socket.emit("drain"); // the old wait's drain, before the handoff's write callback
+  expect({ gauge, paused: privateSide.paused, active: wait.active }).toEqual({ gauge: 1, paused: true, active: true });
+  wait.releasePrivate(); // the handoff's write callback
+  expect({ gauge, active: wait.active }).toEqual({ gauge: 0, active: false });
+});
+
+test("a 101 behind a backpressured informational answer is delivered whole, the tunnel starting after the handoff", async () => {
+  // Coverage over the wire; the ownership rule itself is the test above.
+  const hint = `HTTP/1.1 103 Early Hints\r\nLink: <${"l".repeat(60 * 1024)}>\r\n\r\n`;
+  const tunnel = "t".repeat(256 * 1024);
+  const { app, connection, tunnelStarts } = await observeTunnelStart(`${hint}${ACCEPTED_101}${tunnel}`);
   await until(() => connection.received().endsWith(tunnel));
-  // The informational answer's drain wait was handed over to the 101 handoff,
-  // which alone cleared the gauge, just before the tunnel started.
   expect(tunnelStarts).toEqual([{ paused: true, waiting: 0 }]);
   expect(app.backpressure()).toBe(0);
   expect(connection.received()).toBe(`${hint}${ACCEPTED_101}${tunnel}`);
@@ -935,19 +964,7 @@ test("the application's end of a tunnel reaches the client while writes toward t
 
 test("tunnel bytes sent with the 101 stay unread until the 101 handoff has been flushed to the client", async () => {
   const tunnel = "t".repeat(1024 * 1024);
-  // Where the boundary starts relaying the tunnel, record whether the private
-  // side was still paused and the handoff still counted as waiting.
-  const tunnelStarts: { paused: boolean; waiting: number }[] = [];
-  const privateConnections = capturePrivateConnections(socket => tunnelStarts.push({ paused: socket.isPaused(), waiting: app.backpressure() }));
-  const app = await privateListenerBoundary(socket => {
-    socket.write(`${ACCEPTED_101}${tunnel}`);
-  }, { connectPrivate: privateConnections.connectPrivate });
-  app.wire.answer();
-  const connection = openConnectionWithTeardown(app);
-  connection.socket.pause();
-  connection.socket.write(websocketUpgradeRequest("/socket", app.host));
-  await until(() => app.peakBackpressure() === 1);
-  connection.socket.resume();
+  const { connection, tunnelStarts } = await observeTunnelStart(`${ACCEPTED_101}${tunnel}`);
   await until(() => bodyAfterHead(connection.received()).length === tunnel.length);
   expect(connection.received()).toStartWith("HTTP/1.1 101");
   expect(tunnelStarts).toEqual([{ paused: true, waiting: 0 }]);

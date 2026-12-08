@@ -30,6 +30,13 @@ test("one line rule and one status-line rule serve framing and the boundary's de
   expect(statusOf("HTTP/1.10 404")).toBeUndefined();
 });
 
+/** Whether a whole chunked body, fed at once, is framed and complete. */
+const chunkedBodyFramed = (body: string) => {
+  const tracker = createBodyFramingTracker("GET", "404", ["Transfer-Encoding: chunked"])!;
+  tracker.feed(Buffer.from(body, "latin1"));
+  return tracker.framed && tracker.done;
+};
+
 /** Whether an answer with these header lines would be framed. */
 const framed = (...lines: string[]) => framedAnswer("GET", "404", ...lines);
 const framedAnswer = (method: string, status: string, ...lines: string[]) => createBodyFramingTracker(method, status, lines)?.framed ?? false;
@@ -93,11 +100,7 @@ test("malformed framing breaks even a bodyless answer's framing", () => {
 });
 
 test("whitespace in a chunk-size line is allowed only around ';' and '='", () => {
-  const chunkedFramed = (sizeLine: string) => {
-    const tracker = createBodyFramingTracker("GET", "404", ["Transfer-Encoding: chunked"])!;
-    tracker.feed(Buffer.from(`${sizeLine}\r\nhello\r\n0\r\n\r\n`, "latin1"));
-    return tracker.framed && tracker.done;
-  };
+  const chunkedFramed = (sizeLine: string) => chunkedBodyFramed(`${sizeLine}\r\nhello\r\n0\r\n\r\n`);
   // BWS before the first ';', after ';', and around '='.
   expect(chunkedFramed("5 ;a")).toBe(true);
   expect(chunkedFramed("5\t; a = b ;c")).toBe(true);
@@ -109,21 +112,16 @@ test("whitespace in a chunk-size line is allowed only around ';' and '='", () =>
 });
 
 test("chunk extensions need a token name, and trailers must be field lines", () => {
-  const chunkedFramed = (body: string) => {
-    const tracker = createBodyFramingTracker("GET", "404", ["Transfer-Encoding: chunked"])!;
-    tracker.feed(Buffer.from(body, "latin1"));
-    return tracker.framed && tracker.done;
-  };
-  expect(chunkedFramed("5;name\r\nhello\r\n0\r\n\r\n")).toBe(true);
-  expect(chunkedFramed("5 ; a=1 ;b=\"x \\\" y\"\r\nhello\r\n0\r\nX-Trailer: 1\r\n\r\n")).toBe(true);
+  expect(chunkedBodyFramed("5;name\r\nhello\r\n0\r\n\r\n")).toBe(true);
+  expect(chunkedBodyFramed("5 ; a=1 ;b=\"x \\\" y\"\r\nhello\r\n0\r\nX-Trailer: 1\r\n\r\n")).toBe(true);
   // An empty extension, an extension without a name, a value missing after
   // `=`, an unterminated quoted value, and a trailer that is not a field.
-  expect(chunkedFramed("5;\r\nhello\r\n0\r\n\r\n")).toBe(false);
-  expect(chunkedFramed("5;=1\r\nhello\r\n0\r\n\r\n")).toBe(false);
-  expect(chunkedFramed("5;a=\r\nhello\r\n0\r\n\r\n")).toBe(false);
-  expect(chunkedFramed("5;a=\"x\r\nhello\r\n0\r\n\r\n")).toBe(false);
-  expect(chunkedFramed("5\r\nhello\r\n0\r\nnot a field\r\n\r\n")).toBe(false);
-  expect(chunkedFramed("5\r\nhello\r\n0\r\n folded: 1\r\n\r\n")).toBe(false);
+  expect(chunkedBodyFramed("5;\r\nhello\r\n0\r\n\r\n")).toBe(false);
+  expect(chunkedBodyFramed("5;=1\r\nhello\r\n0\r\n\r\n")).toBe(false);
+  expect(chunkedBodyFramed("5;a=\r\nhello\r\n0\r\n\r\n")).toBe(false);
+  expect(chunkedBodyFramed("5;a=\"x\r\nhello\r\n0\r\n\r\n")).toBe(false);
+  expect(chunkedBodyFramed("5\r\nhello\r\n0\r\nnot a field\r\n\r\n")).toBe(false);
+  expect(chunkedBodyFramed("5\r\nhello\r\n0\r\n folded: 1\r\n\r\n")).toBe(false);
 });
 
 test("a framing value with a long run of interior spaces is judged in linear time", () => {
@@ -150,11 +148,7 @@ test("field values allow only visible characters, obs-text, spaces and tabs, in 
   expect(isWellFormedFieldLine("X-A: a\u007fb")).toBe(false);
   expect(framed("X-A: a\u0000b", "Content-Length: 5")).toBe(false);
   expect(statusOf("HTTP/1.1 404 Not\u0000Found")).toBeUndefined();
-  const trailerFramed = (trailer: string) => {
-    const tracker = createBodyFramingTracker("GET", "404", ["Transfer-Encoding: chunked"])!;
-    tracker.feed(Buffer.from(`5\r\nhello\r\n0\r\n${trailer}\r\n\r\n`, "latin1"));
-    return tracker.framed && tracker.done;
-  };
+  const trailerFramed = (trailer: string) => chunkedBodyFramed(`5\r\nhello\r\n0\r\n${trailer}\r\n\r\n`);
   expect(trailerFramed("X-Trailer: fine\u00e9")).toBe(true);
   expect(trailerFramed("X-Trailer: a\u0000b")).toBe(false);
   expect(trailerFramed("X-Trailer: a\u007fb")).toBe(false);
