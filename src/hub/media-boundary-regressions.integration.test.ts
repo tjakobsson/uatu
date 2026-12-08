@@ -6,6 +6,7 @@ import { testRunningSession } from "../../tests/contracts/session-link";
 import { expectRefusedUpgradeNotReused, openRawHttpConnection, websocketUpgradeRequest } from "../../tests/raw-http-assertions";
 import { PeakMetrics } from "../../tests/private-listener-boundary";
 import { UPGRADE_METRICS } from "../server/media-http-boundary";
+import { waitFor } from "../../tests/wait";
 import { HubSessionStore, hubCookieName } from "./auth";
 import { EMPTY_CREDENTIAL_CONTEXT_RESOLVER } from "./credential-context";
 import { PersonalWorkspaceStateStore } from "./personal-state";
@@ -28,14 +29,6 @@ const credential = "synthetic-boundary-child-credential";
 // The Hub's own registry, to see the media boundary's gauges in production assembly.
 const hubMetrics = new PeakMetrics();
 const encoder = new TextEncoder();
-
-async function waitFor(predicate: () => boolean, what: string, timeoutMs = 4000) {
-  const deadline = Date.now() + timeoutMs;
-  while (!predicate()) {
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
-    await Bun.sleep(5);
-  }
-}
 
 beforeAll(async () => {
   directory = await mkdtemp(path.join(os.tmpdir(), "uatu-boundary-regressions-"));
@@ -181,13 +174,16 @@ describe("media boundary preserves the other Hub protocols", () => {
   });
 
   test("the Hub's media boundary records its upgrade gauges in the Hub's metrics registry", async () => {
+    // The relayed answer bytes are counted whatever the read boundaries: the
+    // Hub's registry counts exactly what the client received, the refusal.
+    const before = hubMetrics.get(UPGRADE_METRICS.answerBytes);
     const connection = openRawHttpConnection(hub.port!);
     try {
-      const after = "bytes after the handshake";
-      connection.socket.write(websocketUpgradeRequest("/s/project/api/terminal?t=forged", `127.0.0.1:${hub.port}`, { Origin: origin }) + after);
+      connection.socket.write(websocketUpgradeRequest("/s/project/api/terminal?t=forged", `127.0.0.1:${hub.port}`, { Origin: origin }));
       await waitFor(() => connection.closed(), "refused upgrade close");
-      expect(hubMetrics.peak(UPGRADE_METRICS.heldBytes)).toBe(after.length);
-      expect(hubMetrics.get(UPGRADE_METRICS.heldBytes)).toBe(0);
+      expect(connection.contentLengthResponse()?.status).toBe(401);
+      expect(hubMetrics.get(UPGRADE_METRICS.answerBytes) - before).toBe(connection.received().length);
+      expect(hubMetrics.peak(UPGRADE_METRICS.retiring)).toBeGreaterThanOrEqual(1);
     } finally { connection.socket.destroy(); }
   });
 

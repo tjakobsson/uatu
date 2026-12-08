@@ -66,6 +66,17 @@ export function holdEndCallbacks(match: (socket: Socket) => boolean, addDisposal
   };
 }
 
+/** Makes `socket`'s low-level writes never complete: the bytes are never
+ * sent, and their callbacks are kept, so the socket's own buffer fills and
+ * it needs a drain that never comes. Uncorking or ending the socket does not
+ * release them. */
+export function holdLowLevelWrites(socket: Socket): void {
+  const held: unknown[] = [];
+  const writable = socket as unknown as { _write: unknown; _writev: unknown };
+  writable._write = (_chunk: unknown, _encoding: unknown, callback: unknown) => { held.push(callback); };
+  writable._writev = (_chunks: unknown, callback: unknown) => { held.push(callback); };
+}
+
 /** A backpressure wait over fake sockets whose write callback and drain the
  * test fires itself, which the wire cannot do; records the pipes the tunnel
  * starts. */

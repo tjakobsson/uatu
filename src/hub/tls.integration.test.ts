@@ -8,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { expectRefusedUpgradeNotReused, websocketUpgradeRequest } from "../../tests/raw-http-assertions";
+import { waitFor } from "../../tests/wait";
 import { LocalProcessBackend } from "./backend";
 import { EMPTY_CREDENTIAL_CONTEXT_RESOLVER } from "./credential-context";
 import { hashPassword, HubSessionStore } from "./auth";
@@ -69,12 +70,8 @@ describe("hub over HTTPS", () => {
     // As over HTTP: the refusal ends the connection, so a request sent next on
     // it (WebKit's reuse) is never answered as the refused upgrade's URL.
     const host = `127.0.0.1:${server!.port}`;
-    const until = async (check: () => boolean) => {
-      const end = Date.now() + 4000;
-      while (!check()) { if (Date.now() > end) throw new Error("TLS upgrade condition timed out"); await Bun.sleep(5); }
-    };
     // Signed out, so the Hub refuses the upgrade with a 401, not a 101.
-    await expectRefusedUpgradeNotReused({ port: server!.port!, tls: true, status: 401, wait: until,
+    await expectRefusedUpgradeNotReused({ port: server!.port!, tls: true, status: 401, wait: check => waitFor(check, "the refused upgrade over TLS"),
       upgrade: websocketUpgradeRequest("/_bun/hmr", host, { Origin: `https://${host}` }),
       nextRequest: `GET /login HTTP/1.1\r\nHost: ${host}\r\n\r\n` });
   });

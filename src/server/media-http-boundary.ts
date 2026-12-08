@@ -431,7 +431,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
           return true;
         },
         /** Hands the held bytes over; they stop counting as held. */
-        take() {
+        takeBytes() {
           const taken = chunks.splice(0);
           options.metrics?.inc(UPGRADE_METRICS.heldBytes, -bytes); bytes = 0;
           return taken;
@@ -440,7 +440,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
           if (holding !== eofHeld) { eofHeld = holding; options.metrics?.inc(UPGRADE_METRICS.heldEnds, holding ? 1 : -1); }
         },
         /** Releases everything held: bytes and EOF. */
-        release() { this.take(); this.holdEof(false); },
+        release() { this.takeBytes(); this.holdEof(false); },
       };
     })();
     // Gauges of what upgrades awaiting their final answer hold.
@@ -542,7 +542,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
           // callback; the client may not have received it yet), then the pipes
           // take over flow control in both directions.
           phase = "accepted";
-          for (const chunk of heldInput.take()) upstream.write(chunk);
+          for (const chunk of heldInput.takeBytes()) upstream.write(chunk);
           forwardOrHoldClientEof();
           // Only the 101's head is answer bytes; what follows it is tunnel.
           recordAnswerBytes(block);
@@ -556,7 +556,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
         const rewrittenHeadLines = [lines[0]!, ...withoutConnectionFields(lines.slice(1))];
         writeClient(Buffer.from(`${rewrittenHeadLines.join("\r\n")}\r\nConnection: close\r\n\r\n`, "latin1"));
         socket.resume(); // discard what the browser sends next
-        heldInput.take(); forwardOrHoldClientEof();
+        heldInput.takeBytes(); forwardOrHoldClientEof();
         relayRefusedBody(status === undefined ? undefined : createBodyFramingTracker(request.method, status, lines.slice(1)), rest);
         return;
       }

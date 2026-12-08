@@ -92,4 +92,3 @@ export function maskedTextFrame(text: string): Buffer {
   const payload = Buffer.from(text), mask = Buffer.from([1, 2, 3, 4]);
   return Buffer.concat([Buffer.from([0x81, 0x80 | payload.length]), mask, payload.map((byte, i) => byte ^ mask[i % 4]!)]);
 }
-

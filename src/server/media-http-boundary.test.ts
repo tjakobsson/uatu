@@ -6,7 +6,8 @@ import { Socket as NetSocket } from "node:net";
 import path from "node:path";
 import os from "node:os";
 import { startMediaHttpBoundary, UPGRADE_LINGER_MS, type MediaHttpBoundary } from "./media-http-boundary";
-import { controlledHandoff, holdEndCallbacks, recordTimers } from "../../tests/media-boundary-doubles";
+import { controlledHandoff, holdEndCallbacks, holdLowLevelWrites, recordTimers } from "../../tests/media-boundary-doubles";
+import { waitFor } from "../../tests/wait";
 import { bodyAfterHead, expectRefusedConnectionNotReused, maskedTextFrame, openRawHttpConnection, websocketUpgradeRequest } from "../../tests/raw-http-assertions";
 import { MetricsRegistry } from "../debug/metrics";
 import { ACCEPTED_101, capturePrivateConnections, refusalWithBody, startPrivateListenerBoundary, type PrivateAnswer } from "../../tests/private-listener-boundary";
@@ -26,10 +27,7 @@ const fixture = (dispatch: BoundaryDispatch, tls?: { cert: Buffer; key: Buffer }
   startBunBoundary(dispatch, dispose => disposals.push(dispose), { tls, metrics });
 /** The upgrade fixture (tests/bun-boundary-fixtures.ts). */
 const upgradeFixture = () => startUpgradeFixture(dispose => disposals.push(dispose));
-async function until(check: () => boolean) {
-  const end = Date.now() + 4000;
-  while (!check()) { if (Date.now() > end) throw new Error("boundary condition timed out"); await Bun.sleep(5); }
-}
+const until = (check: () => boolean) => waitFor(check, "a boundary condition");
 
 test("only GET/HEAD media use Node framing, with the same dispatch and public facade", async () => {
   const observed: string[] = [];
@@ -534,15 +532,25 @@ test("a refused answer without framing is relayed whole and ends when the applic
   expect(bodyAfterHead(connection.received())).toBe("first second");
 });
 
+/** An upgrade of `/refused` the application answers by writing `answer`
+ * (latin1) and keeping its connection open; `privateSide()` is the
+ * application's socket once it has answered. Callers wait for their own
+ * condition. */
+async function upgradeAnsweredWith(answer: string) {
+  let privateSide: NetSocket | undefined;
+  const app = await privateListenerBoundary(socket => { privateSide = socket; socket.write(answer, "latin1"); });
+  app.wire.answer();
+  const connection = openConnectionWithTeardown(app);
+  connection.socket.write(websocketUpgradeRequest("/refused", app.host));
+  return { app, connection, privateSide: () => privateSide };
+}
+
 /** A refused answer the private listener sends whole while keeping its
  * connection open, which a test closes later through `privateSide`. */
-async function refusedAnswerThatStaysOpen(answer: string, options?: { allowHalfOpen?: boolean }) {
-  let privateSide: NetSocket | undefined;
-  const app = await privateListenerBoundary(socket => { privateSide = socket; socket.write(answer, "latin1"); }); app.wire.answer();
-  const connection = openConnectionWithTeardown(app, options);
-  connection.socket.write(websocketUpgradeRequest("/refused", app.host));
-  await until(() => privateSide !== undefined && connection.received().length > 0);
-  return { app, connection, privateSide: privateSide! };
+async function refusedAnswerThatStaysOpen(answer: string) {
+  const { app, connection, privateSide } = await upgradeAnsweredWith(answer);
+  await until(() => privateSide() !== undefined && connection.received().length > 0);
+  return { app, connection, privateSide: privateSide()! };
 }
 
 /** A refusal the application sends and keeps open until the client has
@@ -592,12 +600,9 @@ test("zero-padded chunk sizes and Content-Length values still frame the answer",
  * EOF: the listener keeps its own side open, so it does not close), and
  * checks the client received nothing. */
 async function answerHeadToClient(start: string) {
-  let privateSide: NetSocket | undefined;
-  const app = await privateListenerBoundary(socket => { privateSide = socket; socket.write(start); });
-  app.wire.answer();
-  const connection = openConnectionWithTeardown(app);
-  connection.socket.write(websocketUpgradeRequest("/refused", app.host));
-  await until(() => privateSide !== undefined);
+  const { app, connection, privateSide: answered } = await upgradeAnsweredWith(start);
+  await until(() => answered() !== undefined);
+  const privateSide = answered();
   const endedWithNothingRelayed = async () => {
     await until(() => connection.closed() && app.wire.ended);
     expect(connection.received()).toBe("");
@@ -974,23 +979,25 @@ test("the application's end of a tunnel retires the client side while writes tow
   const app = await privateListenerBoundary(socket => {
     privateSide = socket;
     socket.write(ACCEPTED_101);
-    socket.pause(); // the application stops reading
   }, { connectPrivate: privateConnections.connectPrivate, upgradeLingerMs: 300 });
   app.wire.answer();
   const connection = openConnectionWithTeardown(app, { allowHalfOpen: true });
   connection.socket.write(websocketUpgradeRequest("/socket", app.host));
   await until(() => connection.received().startsWith("HTTP/1.1 101"));
-  // Keep writing toward the application, which reads nothing, until the
-  // boundary's own write to it is backpressured.
+  // The boundary's writes toward the application are held under test
+  // control: its private socket's low-level writes never complete, so what
+  // the client sends stays in that socket's buffer, which needs a drain for
+  // the rest of the test (even once the socket ends its own side).
   const boundarySide = privateConnections.opened[0]!;
+  holdLowLevelWrites(boundarySide);
   const filler = Buffer.alloc(256 * 1024);
   await until(() => { if (!boundarySide.writableNeedDrain) connection.socket.write(filler); return boundarySide.writableNeedDrain; });
   privateSide.end("last words");
   await until(() => connection.ended());
   expect(bodyAfterHead(connection.received())).toBe("last words");
-  // Retirement started at the application's EOF, not at a close that the
-  // blocked writes would hold back: the private side was destroyed with it,
-  // and the client side retires (it may already be gone: the linger is short).
+  // Retirement started at the application's EOF, with the writes toward it
+  // still held: the private side was destroyed with it, and the client side
+  // retires (it may already be gone: the linger is short).
   expect(boundarySide.destroyed).toBe(true);
   expect(app.peakRetiring()).toBe(1);
   await waitForClosureWhileWriting(connection);
