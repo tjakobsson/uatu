@@ -30,7 +30,9 @@ src/
 │                   ansi renders tool output as terminal text against the
 │                   terminal's palette; media-viewer opens attachments and
 │                   visuals in zoom/'s shared viewer behind the blob:/same-
-│                   origin source guard; conversation-totals folds priced
+│                   origin source guard; attachment-view is the one contract
+│                   for the attributes that let an attachment open in it;
+│                   conversation-totals folds priced
 │                   usage carriers and task rows into the cost receipt, which
 │                   receipt-view itemizes by agent, type, or model;
 │                   task-inspection drives the running-task drill-down —
