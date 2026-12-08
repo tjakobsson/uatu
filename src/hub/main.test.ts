@@ -413,6 +413,19 @@ describe("Hub runtime shutdown", () => {
     expect({ holds, retained, exits, failures }).toEqual({ holds: 0, retained: 0, exits: [1], failures: [teardownError] });
   });
 
+  test("the shutdown callback receives the reason that asked for it", async () => {
+    const reasons: string[] = [];
+    const signal = createHubSignalShutdown({
+      shutdown: async reason => { reasons.push(reason); return { exitCode: 0, stateLeaseHeld: false }; },
+      forceExit: () => {},
+    });
+
+    signal("SIGTERM");
+    signal("SIGINT"); // second call force-exits and does not re-run shutdown
+    await Bun.sleep(0);
+    expect(reasons).toEqual(["SIGTERM"]);
+  });
+
   test("a clean shutdown exits without holding the process", async () => {
     let holds = 0;
     const exits: number[] = [];
