@@ -3712,6 +3712,11 @@ test("a list-price republish during a native history read does not make it read 
     return { table: priceTable({ openai: { id: "openai", models: { sub: { id: "Subscription Fixture", cost: { text: { input: { price: 2 }, output: { price: 10 } } } } } } }) };
   });
   const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory, listPrices: prices });
+  // Event types the adapter has finished applying: the generator resumes past
+  // `yield` only when the pump asks for the next event.
+  const applied: string[] = [];
+  const events = provider.events.bind(provider);
+  provider.events = async function* (signal) { for await (const event of events(signal)) { yield event; applied.push(event.eventType); } };
   const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0, historyReadTimeoutMs: 10_000 });
   try {
     const session = await provider.createSession("Republish during a read");
@@ -3721,6 +3726,8 @@ test("a list-price republish during a native history read does not make it read 
     fake.workerReport(session.id, "Subscription Fixture", "high", 0, "openai");
     const carrier = () => adapter.projectionForTests(session.id).items().find(item => item.type === "assistant_message" && item.id.startsWith("usage:")) as import("./types").AssistantMessageItem | undefined;
     await waitUntil(() => carrier()?.usage?.costUsd === 0);
+    // Its session total follows the step; let it land before the read, so only the republish could dirty it.
+    await waitUntil(() => applied.includes("session.usage.updated"), 10_000);
     // Every history attempt, including one served from the provider's cache.
     let attempts = 0;
     const listMessages = provider.listMessages.bind(provider);
