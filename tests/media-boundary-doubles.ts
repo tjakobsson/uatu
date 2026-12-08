@@ -77,13 +77,29 @@ export function holdLowLevelWrites(socket: Socket): void {
   writable._writev = (_chunks: unknown, callback: unknown) => { held.push(callback); };
 }
 
-/** Runs `then` synchronously each time `socket` is destroyed, right after
- * the destruction, so a test can deliver an event at a moment the wire
- * cannot force: before the destruction's own events, and before the other
- * socket's. */
+/** Runs `then` once, synchronously, right after `socket` is first
+ * destroyed, so a test can deliver an event at a moment the wire cannot
+ * force: before the destruction's own events, and before the other
+ * socket's. Later destroy calls do not run it again. */
 export function afterDestroy(socket: Socket, then: () => void): void {
   const destroy = socket.destroy.bind(socket);
-  socket.destroy = (error?: Error) => { destroy(error); then(); return socket; };
+  let ran = false;
+  socket.destroy = (error?: Error) => { destroy(error); if (!ran) { ran = true; then(); } return socket; };
+}
+
+/** Records the `data` listeners registered on the sockets `match` picks,
+ * in order, so a test can call one directly, as a read already dispatched
+ * to it would. Patches `net.Socket.prototype.on` until `addDisposal`'s
+ * dispose runs. */
+export function captureDataListeners(match: (socket: Socket) => boolean, addDisposal: (dispose: () => void) => void) {
+  const listeners: ((data: Buffer) => void)[] = [];
+  const realOn = Socket.prototype.on;
+  Socket.prototype.on = function (this: Socket, event: string | symbol, listener: (...args: unknown[]) => void) {
+    if (event === "data" && match(this)) listeners.push(listener as (data: Buffer) => void);
+    return realOn.call(this, event, listener);
+  } as typeof Socket.prototype.on;
+  addDisposal(() => { Socket.prototype.on = realOn; });
+  return listeners;
 }
 
 /** A backpressure wait over fake sockets whose write callback and drain the

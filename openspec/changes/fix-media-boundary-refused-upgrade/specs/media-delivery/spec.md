@@ -49,7 +49,7 @@ Media GET/HEAD SHALL use revision-bound routes under the workspace base path, en
 
 #### Scenario: A refused answer without usable framing ends when the application closes
 - **WHEN** the boundary receives a refused upgrade's final answer that can carry a body (not one to a HEAD request or with a 204 or 304 status) and has no body framing (no `Content-Length` or `Transfer-Encoding`, or a `Transfer-Encoding` whose last coding is not `chunked`), or any refused final answer whose framing is malformed (a final answer whose status line is a well-formed `101` opens a tunnel instead, and its framing is never judged)
-- **THEN** the boundary relays the answer until the application closes its connection, and the answer is complete then
+- **THEN** the boundary relays the answer until the application ends its side (its EOF) or closes its connection, and the answer is complete then: the boundary does not wait for its own writes toward the application to drain before ending it
 - **AND** malformed framing counts even for a HEAD request or a 204 or 304 status: a folded (obs-fold) header line anywhere in the answer's header block, a bare CR or LF anywhere in it, a header line that is not a field name directly followed by a colon (such as a name with whitespace before its colon), a field value with a byte the field-value rule excludes, or an invalid `Transfer-Encoding` or `Content-Length` value; only well-formed framing on those answers means no body
 
 #### Scenario: A client that reads slowly gets the whole refused answer

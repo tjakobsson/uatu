@@ -6,7 +6,7 @@ import { Socket as NetSocket } from "node:net";
 import path from "node:path";
 import os from "node:os";
 import { startMediaHttpBoundary, UPGRADE_LINGER_MS, type MediaHttpBoundary } from "./media-http-boundary";
-import { afterDestroy, controlledHandoff, holdEndCallbacks, holdLowLevelWrites, recordTimers } from "../../tests/media-boundary-doubles";
+import { afterDestroy, captureDataListeners, controlledHandoff, holdEndCallbacks, holdLowLevelWrites, recordTimers } from "../../tests/media-boundary-doubles";
 import { waitFor } from "../../tests/wait";
 import { expectRefusedConnectionNotReused } from "../../tests/raw-http-assertions";
 import { bodyAfterHead, maskedTextFrame, openRawHttpConnection, websocketUpgradeRequest } from "../../tests/raw-http";
@@ -189,10 +189,16 @@ test("force stop releases an upgraded connection and both listeners", async () =
   const address = new URL("/socket", app.server.url); address.protocol = "ws:";
   const socket = new WebSocket(address); let opened = false, closed = false;
   socket.onmessage = () => { opened = true; }; socket.onclose = () => { closed = true; };
-  // The stop resolves once the public listener has closed (its close
-  // callback), and it force-stops the private Bun listener.
-  await waitFor(() => opened, "the WebSocket to open"); await app.server.stop(true); await waitFor(() => closed, "the WebSocket to close");
+  await waitFor(() => opened, "the WebSocket to open");
+  expect(app.listening()).toBe(true);
+  await app.server.stop(true); await waitFor(() => closed, "the WebSocket to close");
+  // The public listener has closed: it no longer listens, so the system
+  // refuses new connections on its behalf. (Dialing its released port
+  // instead could reach another test that bound it since.)
+  expect(app.listening()).toBe(false);
+  // The private Bun listener was force-stopped, and Bun reports it closed.
   expect(innerStops).toContain(true);
+  await waitFor(() => app.inner.port === 0, "the private listener to close");
 });
 
 test("a public bind failure releases the already-created private Bun listener", async () => {
@@ -202,7 +208,9 @@ test("a public bind failure releases the already-created private Bun listener", 
   try {
     expect(() => startMediaHttpBoundary({ server: inner, hostname: "127.0.0.1", port: occupying.port,
       isMediaRequest: () => false, fetch: () => new Response("unused") })).toThrow();
+    // Force-stopped, and Bun reports the listener closed (its port is 0).
     expect(innerStops).toEqual([true]);
+    await waitFor(() => inner.port === 0, "the private listener to close");
   } finally { await inner.stop(true); }
 });
 
@@ -212,7 +220,9 @@ test("invalid public TLS configuration releases the private Bun listener", async
   try {
     expect(() => startMediaHttpBoundary({ server: inner, hostname: "127.0.0.1", port: 0,
       tls: { cert: "not a certificate", key: "not a key" }, isMediaRequest: () => false, fetch: () => new Response("unused") })).toThrow();
+    // Force-stopped, and Bun reports the listener closed (its port is 0).
     expect(innerStops).toEqual([true]);
+    await waitFor(() => inner.port === 0, "the private listener to close");
   } finally { await inner.stop(true); }
 });
 
@@ -844,6 +854,47 @@ test("once retiring has started, the refused body's framing is no longer fed", a
   for (const reader of bodyReaders) reader(Buffer.from("world"));
   expect(boundarySide.destroyed).toBe(false);
   expect(bodyAfterHead(connection.received())).toBe("hello");
+});
+
+test("after an abort, a client read already dispatched to the hold is not held", async () => {
+  const app = await privateListenerBoundary(() => {});
+  app.wire.answer();
+  const connection = openClientConnection(app, addDisposal);
+  // The boundary's own data listeners on its public socket for this client.
+  const listeners = captureDataListeners(socket => socket.remotePort === connection.socket.localPort, addDisposal);
+  connection.socket.write(websocketUpgradeRequest("/socket", app.host));
+  await waitFor(() => app.wire.requested, "the application to receive the upgrade request");
+  const hold = listeners.find(listener => listener.name === "hold")!;
+  expect(hold).toBeDefined();
+  // Held input past the limit aborts; the hold then gets a read that was
+  // already dispatched to it.
+  connection.socket.write(Buffer.alloc(64 * 1024 + 1));
+  await waitFor(() => connection.closed() && (app.wire.ended || app.wire.closed), "both connections to end");
+  hold(Buffer.from("late client bytes"));
+  expect(app.heldBytes()).toBe(0);
+});
+
+test("a close-delimited refusal ends at the application's EOF, even with writes toward the application held", async () => {
+  // The boundary's writes toward the application never complete (the
+  // request itself stays queued), so its private socket cannot finish its
+  // own side and close after the application's FIN. The application answers
+  // without reading the request: a refusal without framing, then its EOF.
+  const privateConnections = capturePrivateConnections();
+  const app = await privateListenerBoundary(() => {}, { connectPrivate: options => {
+    const socket = privateConnections.connectPrivate(options);
+    holdLowLevelWrites(socket);
+    return socket;
+  } });
+  const connection = openClientConnection(app, addDisposal, { allowHalfOpen: true });
+  connection.socket.write(websocketUpgradeRequest("/refused", app.host));
+  await waitFor(() => app.applicationSockets().length === 1, "the application connection");
+  const answer = "HTTP/1.1 404 Not Found\r\n\r\nclose-delimited body";
+  app.applicationSockets()[0]!.end(answer);
+  // The FIN ends the answer: the client gets all of it, then the end.
+  await waitFor(() => connection.ended(), "the client to see the end");
+  expect(bodyAfterHead(connection.received())).toBe("close-delimited body");
+  expect(connection.received()).toMatch(/^connection: close\r$/im);
+  expect(privateConnections.opened[0]!.destroyed).toBe(true);
 });
 
 test("after an abort, a late 101 from the application is not processed: nothing is relayed or counted", async () => {

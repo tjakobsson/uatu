@@ -1,18 +1,18 @@
 import { expect, test } from "bun:test";
-import { createAnswerHeadScanner, createBodyFramingTracker, isWellFormedFieldLine, statusOf, trimOws, withoutConnectionFields } from "./upgrade-framing";
+import { createAnswerHeadScanner, createBodyFramingTracker, isWellFormedFieldLine, statusOf, trimOws, withoutWellFormedConnectionFields } from "./upgrade-framing";
 
 test("a Connection continuation with a control byte keeps the whole field", () => {
-  expect(withoutConnectionFields(["Connection: keep-alive", "  , up\u0000grade", "X-A: 1"])).toEqual(["Connection: keep-alive", "  , up\u0000grade", "X-A: 1"]);
-  expect(withoutConnectionFields(["Connection: keep-alive", "\t, up\u007fgrade"])).toEqual(["Connection: keep-alive", "\t, up\u007fgrade"]);
-  expect(withoutConnectionFields(["Connection: keep-alive", "  , upgrade \u00e9"])).toEqual([]);
+  expect(withoutWellFormedConnectionFields(["Connection: keep-alive", "  , up\u0000grade", "X-A: 1"])).toEqual(["Connection: keep-alive", "  , up\u0000grade", "X-A: 1"]);
+  expect(withoutWellFormedConnectionFields(["Connection: keep-alive", "\t, up\u007fgrade"])).toEqual(["Connection: keep-alive", "\t, up\u007fgrade"]);
+  expect(withoutWellFormedConnectionFields(["Connection: keep-alive", "  , upgrade \u00e9"])).toEqual([]);
 });
 
 test("only well-formed Connection fields are removed, with continuations that are themselves well formed", () => {
-  expect(withoutConnectionFields(["Connection: keep-alive", "  , upgrade", "X-A: 1"])).toEqual(["X-A: 1"]);
+  expect(withoutWellFormedConnectionFields(["Connection: keep-alive", "  , upgrade", "X-A: 1"])).toEqual(["X-A: 1"]);
   // A malformed continuation keeps the whole field as it came.
-  expect(withoutConnectionFields(["Connection: keep-alive", "  , up\rgrade", "X-A: 1"])).toEqual(["Connection: keep-alive", "  , up\rgrade", "X-A: 1"]);
+  expect(withoutWellFormedConnectionFields(["Connection: keep-alive", "  , up\rgrade", "X-A: 1"])).toEqual(["Connection: keep-alive", "  , up\rgrade", "X-A: 1"]);
   // Malformed Connection lines, and continuations of other fields, stay.
-  expect(withoutConnectionFields(["Connection : close", "Connection: a\rb", "X-B: 1", " more"])).toEqual(["Connection : close", "Connection: a\rb", "X-B: 1", " more"]);
+  expect(withoutWellFormedConnectionFields(["Connection : close", "Connection: a\rb", "X-B: 1", " more"])).toEqual(["Connection : close", "Connection: a\rb", "X-B: 1", " more"]);
 });
 
 test("one line rule and one status-line rule serve framing and the boundary's decisions", () => {

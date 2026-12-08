@@ -2186,21 +2186,15 @@ export function createHubFetchHandler(deps: HubDeps) {
   };
 }
 
-/** The Hub process's metrics registry: the one in its deps, or a new one.
- * Called once per Hub, by startHubServer (or by a fetch handler assembled
- * without one that must build its own live endpoint). */
-function resolveHubMetrics(deps: HubDeps): MetricsRegistry {
-  return deps.metrics ?? new MetricsRegistry();
-}
-
 // The live broker and its endpoint over the hub's own session table and
 // registry. Every configured user may access every registered workspace, so
 // the workspace resolver is registry membership alone.
 function assembleLive(deps: HubDeps): { live: LiveEndpoint; liveBroker: LiveBroker } {
-  // A registry is resolved only to build what the deps lack, and then once:
-  // a Hub that passes its live endpoint and broker in keeps its own.
+  // A registry (the deps' or a new one) is made only to build what the deps
+  // lack, and then once: a Hub that passes its live endpoint and broker in
+  // keeps its own.
   let metricsRegistry: MetricsRegistry | undefined;
-  const getMetrics = () => metricsRegistry ??= resolveHubMetrics(deps);
+  const getMetrics = () => metricsRegistry ??= deps.metrics ?? new MetricsRegistry();
   const liveBroker = deps.liveBroker ?? new LiveBroker(
     createHubUpstreamSource({ sessions: deps.sessions, registry: deps.registry }),
     { metrics: getMetrics(), marks: deps.activityMarks, watchActivityFromStart: deps.watchActivityFromStart ?? false,
@@ -2255,7 +2249,7 @@ export function startHubServer(deps: HubDeps) {
   });
   // The Hub owns one registry for its process, for the live broker's and
   // the media boundary's gauges.
-  const metrics = resolveHubMetrics(deps);
+  const metrics = deps.metrics ?? new MetricsRegistry();
   const { live, liveBroker } = assembleLive({ ...deps, metrics });
   // Pushes wait while the user has a visible session page (src/hub/presence.ts).
   deps.notifications?.usePresence(liveBroker);

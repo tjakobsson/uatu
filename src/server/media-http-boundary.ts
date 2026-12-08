@@ -4,7 +4,7 @@ import { connect, type AddressInfo, type Socket } from "node:net";
 import type { Duplex } from "node:stream";
 import type { Server, SocketAddress } from "bun";
 import type { MetricsRegistry } from "../debug/metrics";
-import { createAnswerHeadScanner, createBodyFramingTracker, statusOf, withoutConnectionFields, type BodyFramingTracker } from "./upgrade-framing";
+import { createAnswerHeadScanner, createBodyFramingTracker, statusOf, withoutWellFormedConnectionFields, type BodyFramingTracker } from "./upgrade-framing";
 
 /** The existing Bun listener must be private HTTP on a loopback ephemeral port.
  * Keep its literal HTMLBundle routes and WebSocket handlers at their callsite.
@@ -60,6 +60,9 @@ export type MediaHttpBoundary<S extends Server<any>> = {
   ready: Promise<void>;
   /** Restores public URL/TLS and peer context on internally proxied Bun requests. */
   normalizeRequest: (request: Request) => Request;
+  /** Whether the public listener is accepting connections: false before it
+   * listens and once a stop has closed it. */
+  listening: () => boolean;
 };
 
 type Context = { url: string; peer: SocketAddress | null };
@@ -459,10 +462,14 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     // Answer bytes written toward the client are counted (tunnel bytes are
     // not), so tests can compare what was queued with what arrived.
     const recordAnswerBytes = (data: Buffer) => { options.metrics?.inc(UPGRADE_METRICS.answerBytes, data.length); };
-    // Nothing is relayed, or counted, once retiring has started (an abort
-    // included) or the public socket is destroyed.
+    // Whether the relay may still act on either side's input: not once
+    // retiring has started (an abort included) or the public socket is
+    // destroyed. Every reader and writer checks it first, so an event
+    // already dispatched to one after that is ignored.
+    const relayIsLive = () => !clientRetirement.started && !socket.destroyed;
+    // Nothing is relayed, or counted, once the relay is no longer live.
     const writeClient = (data: Buffer) => {
-      if (clientRetirement.started || socket.destroyed) return;
+      if (!relayIsLive()) return;
       recordAnswerBytes(data);
       if (socket.write(data) || clientWait.active) return;
       clientWait.pausePrivateUntilDrain();
@@ -487,8 +494,11 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
       if (reader) upstream.on("data", reader);
     };
     const stopAnswerProcessing = () => readAnswerWith(undefined);
-    const closeBoth = () => { clientRetirement.retire("abort"); stopAnswerProcessing(); upstream.destroy(); };
-    const hold = (chunk: Buffer) => { if (!heldInput.add(chunk)) closeBoth(); };
+    const closeBoth = () => { clientRetirement.retire("abort"); socket.off("data", hold); stopAnswerProcessing(); upstream.destroy(); };
+    function hold(chunk: Buffer): void {
+      if (!relayIsLive()) return;
+      if (!heldInput.add(chunk)) closeBoth();
+    }
     // The client side is retired through one state machine (see
     // createUpgradeClientRetirement); before draining starts, the relay stops holding
     // client input and unpipes both ways.
@@ -509,7 +519,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     // CRLF CRLF, for example with bare LF line ends) is relayed as it came
     // before retiring: a refusal whose framing is broken, ended by the close.
     const relayUnfinishedHead = () => {
-      if (clientRetirement.started || socket.destroyed) return;
+      if (!relayIsLive()) return;
       if (phase !== "connecting" && phase !== "pending") return;
       const unfinished = answerHead.takeUnfinished();
       if (!unfinished.length || socket.writableEnded) return;
@@ -530,7 +540,11 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     // before is already queued for the client, so the client side is retired
     // at once and the private side destroyed, rather than waiting for its
     // close, which writes the application no longer reads could hold back.
-    upstream.on("end", () => { if (phase === "accepted") finishWithApplicationDone(); });
+    // A refusal relayed until the application closes ends at its EOF too:
+    // what it sent before is already relayed, and its FIN is what ends the
+    // answer on the wire, so the relay does not wait for the private
+    // socket's close, which writes toward the application could hold back.
+    upstream.on("end", () => { if (phase === "accepted" || phase === "refused") finishWithApplicationDone(); });
     if (head.length) hold(head);
     socket.on("data", hold);
     socket.once("end", () => { heldInput.clientEnded = true; forwardOrHoldClientEof(); });
@@ -554,7 +568,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     // destroyed, nothing more of the answer is processed: a late read, even
     // one carrying a 101, is ignored.
     function onUpgradeResponseData(data: Buffer): void {
-      if (clientRetirement.started || socket.destroyed) return;
+      if (!relayIsLive()) return;
       for (;;) {
         const scanned = answerHead.feed(data);
         if (scanned === "pending") return;
@@ -584,7 +598,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
         // Well-formed Connection fields in the header lines (never the status
         // line) are replaced; malformed ones are passed through as they came,
         // since they already make the answer close-delimited.
-        const rewrittenHeadLines = [lines[0]!, ...withoutConnectionFields(lines.slice(1))];
+        const rewrittenHeadLines = [lines[0]!, ...withoutWellFormedConnectionFields(lines.slice(1))];
         writeClient(Buffer.from(`${rewrittenHeadLines.join("\r\n")}\r\nConnection: close\r\n\r\n`, "latin1"));
         socket.resume(); // discard what the browser sends next
         heldInput.takeBytes(); forwardOrHoldClientEof();
@@ -602,7 +616,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
       const relay = (data: Buffer) => {
         // As for the head: once retiring (an abort included) or with the
         // public socket gone, a read already dispatched here is ignored.
-        if (clientRetirement.started || socket.destroyed) return;
+        if (!relayIsLive()) return;
         const taken = body ? body.feed(data) : data.length;
         if (taken > 0) writeClient(data.subarray(0, taken));
         if (body?.done) finishWithApplicationDone(); // retiring stops this reader and the drain resume
@@ -679,5 +693,5 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     const value = Reflect.get(target, property, target);
     return typeof value === "function" ? value.bind(target) : value;
   } });
-  return { server: facade, ready: readiness.promise, normalizeRequest };
+  return { server: facade, ready: readiness.promise, normalizeRequest, listening: () => front.listening };
 }

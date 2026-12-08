@@ -78,7 +78,7 @@ export const statusOf = (line: string) => {
  * line and its continuation lines; it is removed only if the line and every
  * continuation are well formed by the field-value byte rule. Anything else,
  * malformed Connection fields included, is kept as it came. */
-export function withoutConnectionFields(headerLines: string[]): string[] {
+export function withoutWellFormedConnectionFields(headerLines: string[]): string[] {
   const kept: string[] = [];
   for (let start = 0; start < headerLines.length;) {
     let end = start + 1;
