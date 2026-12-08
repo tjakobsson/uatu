@@ -7430,7 +7430,7 @@ export class ConversationProjection {
   private replacementRevision = 0;
   private mutationRevision = 0;
 
-  /** Holds a repriced carrier not yet shown for any history read in flight; false when none is. */
+  /** Holds a repriced carrier not shown at zero for any history read in flight, which applies it only over a zero it publishes; false when none is. */
   stashRepriced(item: ConversationItem): boolean {
     for (const read of this.historyReads) read.repriced.set(item.id, item);
     return this.historyReads.size > 0;
