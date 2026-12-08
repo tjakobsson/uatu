@@ -511,7 +511,10 @@ transform from outside a gesture ends it first, before any early return
 (media with no size yet): `fitToViewport` and `showActualPixels` at their
 top, and `apply` in its "now" mode (the rest: a fit from the toolbar or a
 key, a zoom step, a key pan, actual pixels, a swap, a resize, the first
-load's fit, a failed replacement's fit), so no caller can forget it; the
+load's fit, a failed replacement's fit), so no caller can forget it. A
+responsive image's new copy whose picked source fails to load (only `error`
+fires) is handled the same way: the preview calls `keepShown`, and the
+viewer keeps what it shows, at fit, its gesture ended; the
 inline controller follows the same rule in `fit` (the preview's discard),
 `restore` (and so refit and relayout) and `apply`'s "now" mode; content replaced
 or cleared with no transform set (an open, a close, a resize before the
@@ -535,8 +538,15 @@ vanish behind its edge.
 Narrow media taller than the view, with no room above or below in view,
 gets its toolbar beside it, touching it, at the top of the part in view (a
 hit test steps down past a sticky header), on the right or else the left,
-wrapped to the room a side has where neither fits it in one row;
+wrapped to the room a side has where it does not fit there in one row;
 with no room on either side, over that top, the only place left in view.
+Every place is a candidate judged the same way, in that order (above,
+below, right, left, over the top), each with the toolbar laid out for its
+room and measured: a place counts only if the toolbar's whole box, width and
+height, is inside the visible area and the page's own there. The first that
+is wins; where none is, the one showing the largest share of the toolbar.
+In a short pane the side whose wrapped rows fit in height is taken over one
+that only fits them in width.
 
 The activator takes its natural place in the tab order, and nothing inside
 it (an image or a `<picture>` in a link, an image in a `<picture>`) keeps a
@@ -656,8 +666,8 @@ call `closeMermaidViewer()`:
 - **One owner, every write.** No zoom markup, zoom state or cache entry is
   written for a body the preview does not present. A rendered diagram is
   framed for zoom by the preview adapter, in its render hook, only when its
-  body is presented (`src/render/` draws the diagram and its trigger, and no
-  longer frames it), and an image's load marks nothing, not even that it
+  body is presented (`src/render/` only draws and sizes the diagram; the
+  adapter makes its viewer trigger with its frame, in `attachDiagram`), and an image's load marks nothing, not even that it
   loaded, until its body is presented; adopting a kept body runs the checks
   it missed. Every piece of preview media state is owned by one body:
   the container the last mount attached, while its session is the one

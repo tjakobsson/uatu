@@ -35,7 +35,7 @@ import { ZOOM_ACTIONS, type ZoomAction } from "./actions";
 import { announceZoom, createZoomStatus } from "./announce";
 import { capturePointer, GestureTracker, pointerPoint, touchPoint } from "./gestures";
 import { COMPACT_MEDIA_PX, devicePixelScale, isMermaidIdentity, isSmallMedia, naturalSize, rasterEnlarged, sameAspectRatio, type MediaKind } from "./media";
-import { gestureZoom, keyPan, markZoomLimits, panBy, RestCommit, writeZoomState } from "./motion";
+import { type CommitMode, gestureZoom, keyPan, markZoomLimits, panBy, RestCommit, writeZoomState } from "./motion";
 import { boundCover, MAX_SCALE, ZOOM_STEP, zoomAt, type Size, type ZoomTransform } from "./transform";
 
 export const FRAME_CLASS = "media-zoom-frame";
@@ -410,6 +410,12 @@ function childWithClass(parent: Element, className: string): HTMLElement | null 
   return (Array.from(parent.children).find(child => child.classList.contains(className)) as HTMLElement) ?? null;
 }
 
+// A compact toolbar's size laid out in rows `wrap` wide (null: one row).
+type ToolbarLayout = { width: number; height: number; wrap: number | null };
+// Where a compact toolbar can go: above or below the frame, or at a point
+// (beside the media, or over the top of its part in view).
+type ToolbarCandidate = { place: "above" | "below" | "beside"; layout: ToolbarLayout; x: number; y: number };
+
 class InlineController implements InlineZoom {
   private readonly activator: HTMLElement;
   private readonly stage: Element;
@@ -746,75 +752,83 @@ class InlineController implements InlineZoom {
   // point of it, has to be in view where it goes.
   private placeToolbar(): void {
     for (const property of [TOOLBAR_SHIFT, TOOLBAR_LEFT, TOOLBAR_TOP, TOOLBAR_WIDTH]) this.frame.style.removeProperty(property);
-    this.frame.classList.remove(TOOLBAR_BESIDE_CLASS, TOOLBAR_WRAPPED_CLASS);
+    this.frame.classList.remove(TOOLBAR_BESIDE_CLASS, TOOLBAR_WRAPPED_CLASS, TOOLBAR_BELOW_CLASS);
     if (!this.frame.classList.contains(COMPACT_CLASS)) return;
     const toolbar = childWithClass(this.frame, TOOLBAR_CLASS);
     if (!toolbar) return;
     const frame = this.frame.getBoundingClientRect();
     const visible = visibleBox(this.frame);
-    // A visible area narrower than the toolbar in one row (a narrow clipping
-    // pane, four 44px controls) takes it in rows as wide as that area, so
-    // every control stays inside it.
-    const available = visible.right - visible.left;
-    let { width, height } = toolbar.getBoundingClientRect();
-    if (width > available + 0.5 && available > 0) {
-      this.frame.classList.add(TOOLBAR_WRAPPED_CLASS);
-      this.frame.style.setProperty(TOOLBAR_WIDTH, `${available}px`);
-      ({ height } = toolbar.getBoundingClientRect());
-      width = available;
-    }
-    const shift = Math.max(visible.left - frame.left, Math.min(0, visible.right - width - frame.left));
-    if (shift !== 0) this.frame.style.setProperty(TOOLBAR_SHIFT, `${shift}px`);
-    const left = frame.left + shift + 4;
-    const right = frame.left + shift + width - 4;
-    // Room is a band inside the visible box that the page itself shows (no
-    // sticky header over it).
-    const room = (top: number) =>
-      top >= visible.top - 0.5 && top + height <= visible.bottom + 0.5 && inView(this.frame, left, top + 2) && inView(this.frame, right, top + height - 2);
-    const roomAbove = room(frame.top - height);
-    const roomBelow = room(frame.bottom);
-    this.frame.classList.toggle(TOOLBAR_BELOW_CLASS, !roomAbove && roomBelow);
-    if (roomAbove || roomBelow) return;
-    // Neither is in view: the media runs past both edges of the view. The
-    // toolbar goes beside it, touching it, at the top of the part in view,
-    // on the right or, without room there, on the left; where neither side
-    // has room for it as it is, wrapped to the room one side has, the right
-    // first; with room on neither side even so, over the top of the part in
-    // view, the one place left in view. Beside the media's own box, which can
-    // run past the frame's (a width% image with `hspace` fills its frame
-    // before its margins).
+    // The toolbar laid out in rows no wider than `room` (one row where it
+    // fits), measured: four 44px controls wrap in a narrow pane.
+    const oneRow = this.layOutToolbar(toolbar, null);
+    const sizedFor = (room: number): ToolbarLayout =>
+      oneRow.width <= room + 0.5 || room <= 0 ? oneRow : this.layOutToolbar(toolbar, room);
+    // Above and below: from the frame's left edge, moved left as far as it
+    // would otherwise run past the right of the visible area, never past its
+    // left.
+    const across = sizedFor(visible.right - visible.left);
+    const shift = Math.max(visible.left - frame.left, Math.min(0, visible.right - across.width - frame.left));
+    const acrossLeft = frame.left + shift;
+    // Beside: the media's own box, which can run past the frame's (a width%
+    // image with `hspace` fills its frame before its margins), at the top of
+    // the part in view (past any sticky header).
     const media = this.mediaBox();
     const besideRight = media.left + media.width;
-    const space = { right: visible.right - besideRight, left: media.left - visible.left };
-    let side: "right" | "left" | null = width <= space.right + 0.5 ? "right" : width <= space.left + 0.5 ? "left" : null;
-    if (!side) {
-      const wrappedTo = this.frame.style.getPropertyValue(TOOLBAR_WIDTH);
-      for (const candidate of ["right", "left"] as const) {
-        if (space[candidate] <= 0) continue;
-        this.frame.classList.add(TOOLBAR_WRAPPED_CLASS);
-        this.frame.style.setProperty(TOOLBAR_WIDTH, `${space[candidate]}px`);
-        const wrapped = toolbar.getBoundingClientRect();
-        if (wrapped.width <= space[candidate] + 0.5) {
-          ({ width, height } = wrapped);
-          side = candidate;
-          break;
-        }
+    const right = sizedFor(visible.right - besideRight);
+    const left = sizedFor(media.left - visible.left);
+    const topFor = (layout: ToolbarLayout) => visibleTop(this.frame, frame, layout.height, visible) + 4;
+    const candidates: ToolbarCandidate[] = [
+      { place: "above", layout: across, x: acrossLeft, y: frame.top - across.height },
+      { place: "below", layout: across, x: acrossLeft, y: frame.bottom },
+      { place: "beside", layout: right, x: besideRight, y: topFor(right) },
+      { place: "beside", layout: left, x: media.left - left.width, y: topFor(left) },
+      // Over the top of the part in view: the one place left in view.
+      { place: "beside", layout: across, x: acrossLeft, y: topFor(across) },
+    ];
+    // A place is taken only if the toolbar's whole box, width and height,
+    // shows there: inside the visible area, and the page's own (no sticky
+    // header over it). The first that does wins, in that order; where none
+    // does, the one showing most of it.
+    const shown = (candidate: ToolbarCandidate) => {
+      const { x, y, layout } = candidate;
+      const width = Math.max(0, Math.min(x + layout.width, visible.right) - Math.max(x, visible.left));
+      const height = Math.max(0, Math.min(y + layout.height, visible.bottom) - Math.max(y, visible.top));
+      const whole = width >= layout.width - 0.5 && height >= layout.height - 0.5;
+      if (whole && inView(this.frame, x + 4, y + 2) && inView(this.frame, x + layout.width - 4, y + layout.height - 2)) return 1;
+      return whole ? 0.999 : (width * height) / Math.max(1, layout.width * layout.height);
+    };
+    let chosen = candidates[candidates.length - 1]!;
+    let best = -1;
+    for (const candidate of candidates) {
+      const share = shown(candidate);
+      if (share >= 1) {
+        chosen = candidate;
+        break;
       }
-      if (!side) {
-        // Back to what it was: one row, or rows as wide as the visible area.
-        if (wrappedTo) this.frame.style.setProperty(TOOLBAR_WIDTH, wrappedTo);
-        else {
-          this.frame.classList.remove(TOOLBAR_WRAPPED_CLASS);
-          this.frame.style.removeProperty(TOOLBAR_WIDTH);
-        }
+      if (share > best) {
+        best = share;
+        chosen = candidate;
       }
     }
-    const top = visibleTop(this.frame, frame, height, visible) + 4;
-    const x = side === "right" ? besideRight : side === "left" ? media.left - width : frame.left + shift;
-    this.frame.classList.remove(TOOLBAR_BELOW_CLASS);
+    this.layOutToolbar(toolbar, chosen.layout.wrap);
+    if (chosen.place !== "beside") {
+      if (shift !== 0) this.frame.style.setProperty(TOOLBAR_SHIFT, `${shift}px`);
+      this.frame.classList.toggle(TOOLBAR_BELOW_CLASS, chosen.place === "below");
+      return;
+    }
     this.frame.classList.add(TOOLBAR_BESIDE_CLASS);
-    this.frame.style.setProperty(TOOLBAR_LEFT, `${x - frame.left}px`);
-    this.frame.style.setProperty(TOOLBAR_TOP, `${top - frame.top}px`);
+    this.frame.style.setProperty(TOOLBAR_LEFT, `${chosen.x - frame.left}px`);
+    this.frame.style.setProperty(TOOLBAR_TOP, `${chosen.y - frame.top}px`);
+  }
+
+  // Lay the compact toolbar out in rows `wrap` wide (null: one row) and
+  // measure it. A wrapped toolbar is never wider than its rows.
+  private layOutToolbar(toolbar: HTMLElement, wrap: number | null): ToolbarLayout {
+    this.frame.classList.toggle(TOOLBAR_WRAPPED_CLASS, wrap !== null);
+    if (wrap === null) this.frame.style.removeProperty(TOOLBAR_WIDTH);
+    else this.frame.style.setProperty(TOOLBAR_WIDTH, `${wrap}px`);
+    const { width, height } = toolbar.getBoundingClientRect();
+    return { width: wrap === null ? width : Math.min(width, wrap), height, wrap };
   }
 
   // The media's intrinsic size: an image's natural size once it has loaded,
@@ -1009,7 +1023,7 @@ class InlineController implements InlineZoom {
   // The single choke point for moving the media: every route — toolbar,
   // drag, pinch, a carried zoom — is bounded by the cover rule here, so no
   // empty area ever shows inside the box, and none zooms small media.
-  private apply(next: ZoomTransform, mode: "now" | "settle"): void {
+  private apply(next: ZoomTransform, mode: CommitMode): void {
     // "now" is a zoom set from outside a gesture (see fit).
     if (mode === "now") this.endGesture();
     const box = this.zoomBox();

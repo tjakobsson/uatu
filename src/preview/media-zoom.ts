@@ -96,14 +96,19 @@ function presents(node: Node): boolean {
   return presentedBody !== null && presentedBody.contains(node);
 }
 
-export function previewZoomSession(documentId: string, viewMode: string, layout: string): string {
+// A presentation of a file: the document, and how it is viewed. The same
+// document in another view mode or layout is another presentation.
+export type PreviewZoomSession = { documentId: string; viewMode: string; layout: string };
+
+// The key the zoom carry compares presentations by.
+function sessionKey({ documentId, viewMode, layout }: PreviewZoomSession): string {
   return JSON.stringify([documentId, viewMode, layout]);
 }
 
 // Begin presenting `session`. A session other than the one on screen closes
 // the viewer and forgets all inline zoom.
-export function beginPreviewZoom(session: string): void {
-  if (!carry.begin(session)) dropShownZoom();
+export function beginPreviewZoom(session: PreviewZoomSession): void {
+  if (!carry.begin(sessionKey(session))) dropShownZoom();
 }
 
 // End the session on screen while its body stays mounted: another file has
@@ -459,6 +464,12 @@ function attachImage({ image, activator, verticalAlign, float }: ImageCandidate)
     if (pictureOf(image) && viewer?.identity === identity()) syncPreviewViewer();
   };
   image.addEventListener("load", loaded);
+  // A responsive image's viewer waits for its copy's load (see
+  // syncPreviewViewer); a source that fails instead ends that wait: the
+  // viewer keeps what it shows, at fit, as for any replacement that fails.
+  image.addEventListener("error", () => {
+    if (pictureOf(image) && presents(image) && viewer?.identity === identity()) viewer.session.keepShown();
+  });
   const ifLoaded = () => {
     if (image.complete) loaded();
   };

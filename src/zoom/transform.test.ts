@@ -88,6 +88,19 @@ describe("fitTransform between bands", () => {
 });
 
 describe("fitTransform", () => {
+  test("a box smaller than the fit margin, or one the bands fill, still fits at a positive scale inside it", () => {
+    for (const [box, bands] of [
+      [{ width: 20, height: 20 }, { top: 0, bottom: 0 }],
+      [{ width: 32, height: 10 }, { top: 0, bottom: 0 }],
+      [{ width: 300, height: 60 }, { top: 40, bottom: 40 }],
+    ] as const) {
+      const fit = fitTransform({ width: 400, height: 200 }, box, bands);
+      expect(fit.scale).toBeGreaterThan(0);
+      expect(400 * fit.scale).toBeLessThanOrEqual(box.width);
+      expect(200 * fit.scale).toBeLessThanOrEqual(Math.max(box.height - bands.top - bands.bottom, 1));
+    }
+  });
+
   test("fits wide content to the width and centres it vertically", () => {
     const fit = fitTransform({ width: 2000, height: 400 }, VIEWPORT);
     expect(fit.scale).toBeCloseTo((1000 - 32) / 2000, 9);

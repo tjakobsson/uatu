@@ -470,6 +470,20 @@ E2E fixtures go through `/__e2e/reset` extras, as in
   helpers private (tests mount through `mountPreviewMedia`),
   `mountGeneration`, no alias helpers in `mobile.e2e.ts`.
 
+## 20. Thirteenth review fixes
+
+- [x] 20.1 A compact toolbar's places (above, below, right, left, over the
+  top) are each judged by the whole measured box, width and height; the first
+  that fits wins, else the one showing most of it.
+- [x] 20.2 A responsive image's new copy that fails to load leaves an open
+  viewer on what it showed, at fit, its gesture ended (`keepShown`).
+- [x] 20.3 Fit in a box smaller than its margin stays positive.
+- [x] 20.4 A drag from the backdrop pans the media (scenario and e2e);
+  design, spec and the Mermaid delta say a click on zoomed media does
+  nothing and the adapter makes the diagram's trigger.
+- [x] 20.5 One e2e transform tolerance, `CommitMode` exported from
+  `motion.ts`, a typed `PreviewZoomSession`.
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with

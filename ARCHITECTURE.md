@@ -2171,8 +2171,10 @@ scroller), below it, moved left as far as it would otherwise run past the
 visible area (a right-aligned image), the visible area being the viewport
 cut to every ancestor that clips its overflow (an AsciiDoc admonition), and
 placed again on each scroll, page or pinch-zoomed visual viewport, while it shows; media running past both edges of the view gets it beside it at the
-top of the part in view, wrapped to one side's room where neither side
-takes it in one row, or over that top as a last resort. It
+top of the part in view, wrapped to that side's room where it needs to be,
+or over that top as a last resort; each place is taken only if the
+toolbar's whole measured box fits the visible area, in that order, and
+where none does the one showing most of it. It
 registers no `wheel` listener, so it never holds up a scroll. Touch gets a
 pinch through `touch-action: pan-x pan-y` at fit plus a non-passive listener
 that claims a second finger, and `touch-action: none` once zoomed; media a

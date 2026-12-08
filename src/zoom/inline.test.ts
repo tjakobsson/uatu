@@ -1091,6 +1091,50 @@ describe("inline controls for narrow media", () => {
     expect(frame.style.getPropertyValue("--media-zoom-toolbar-top")).toBe("504px");
   });
 
+  test("in a short pane, the toolbar goes to the side where its wrapped rows fit in height too, not the first that fits in width", () => {
+    const { window, document } = dom('<div id="pane"><p><img id="i" alt="Tall" src="a.png"></p></div>');
+    window.innerWidth = 400;
+    window.innerHeight = 600;
+    (document as any).elementFromPoint = (x: number, y: number) => (x >= 0 && y >= 0 && x <= 400 && y <= 600 ? document.body : null);
+    // A pane 330 wide and 150 tall that clips: the visible area.
+    const pane = document.getElementById("pane")!;
+    window.getComputedStyle = (element: Element) => ({
+      getPropertyValue: (name: string) => (element === pane && name.startsWith("overflow") ? "hidden" : ""),
+    });
+    Object.defineProperties(pane, { clientLeft: { value: 0 }, clientTop: { value: 0 }, clientWidth: { value: 330 }, clientHeight: { value: 150 } });
+    const at = (element: Element, x: number, y: number, width: number, height: number) =>
+      Object.defineProperty(element, "getBoundingClientRect", {
+        configurable: true,
+        value: () => ({ left: x, top: y, x, y, right: x + width, bottom: y + height, width, height }),
+      });
+    at(pane, 0, 0, 330, 150);
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    // 160px wide at x 110–270, running past the pane's top and bottom: 60px of
+    // room on the right (one control a row, four rows: too tall), 110px on
+    // the left (two a row, two rows: fits).
+    at(frame, 110, -500, 160, 2000);
+    at(image, 110, -500, 160, 2000);
+    const toolbar = frame.querySelector<HTMLElement>(".media-zoom-toolbar")!;
+    Object.defineProperty(toolbar, "getBoundingClientRect", {
+      configurable: true,
+      value: () => {
+        const given = Number.parseFloat(frame.style.getPropertyValue("--media-zoom-toolbar-width")) || Infinity;
+        const perRow = Math.max(1, Math.min(4, Math.floor((given - 14) / 44)));
+        const width = perRow * 44 + 14;
+        const height = Math.ceil(4 / perRow) * 48;
+        return { left: 110, top: -548, x: 110, y: -548, right: 110 + width, bottom: -548 + height, width, height };
+      },
+    });
+    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    frame.dispatchEvent(event(window, "focusin"));
+    expect(frame.classList.contains("has-toolbar-beside")).toBe(true);
+    expect(frame.style.getPropertyValue("--media-zoom-toolbar-width")).toBe("110px");
+    // Left of the media: 110 - 102 = 8 in the page, -102 from the frame.
+    expect(frame.style.getPropertyValue("--media-zoom-toolbar-left")).toBe("-102px");
+    expect(frame.style.getPropertyValue("--media-zoom-toolbar-top")).toBe("504px");
+  });
+
   test("media narrower than the compact width gets its toolbar outside its box, wider media inside", () => {
     for (const [width, compact] of [[134, true], [199, true], [200, false], [400, false]] as const) {
       const { document } = dom('<p><img id="i" alt="Shot" src="a.png"></p>');

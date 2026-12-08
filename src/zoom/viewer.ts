@@ -21,7 +21,7 @@ import { viewerActionLabel, type ZoomAction } from "./actions";
 import { announceZoom, createZoomStatus, zoomLevelLabel } from "./announce";
 import { capturePointer, classifyPress, DOUBLE_TAP_MAX_GAP_MS, GestureTracker, movedPastSlop, pointerPoint } from "./gestures";
 import { devicePixelScale, naturalSize, rasterEnlarged, sameAspectRatio, type MediaKind } from "./media";
-import { gestureZoom, keyPan, markZoomLimits, panBy, RestCommit } from "./motion";
+import { type CommitMode, gestureZoom, keyPan, markZoomLimits, panBy, RestCommit } from "./motion";
 import {
   actualPixelsScale,
   boundKeepVisible,
@@ -93,6 +93,10 @@ export type MediaViewerSession = {
   // whose source the browser has yet to pick): point "Open link" and the
   // focus return at the copy now on the page, and keep showing what is shown.
   retarget(target: { link: HTMLAnchorElement | null; returnFocusTo: HTMLElement | null }): void;
+  // The media's copy on the page cannot be shown (its source failed to
+  // load): keep what is shown, at fit, as for a replacement that fails, and
+  // abandon a replacement still loading. Its link and focus return stay.
+  keepShown(): void;
   // The surface closes the viewer because it stopped presenting the media
   // (another file selected, by the reader or by Follow): unlike the reader's
   // own dismissal, focus is not returned to the opener, which belongs to what
@@ -101,8 +105,6 @@ export type MediaViewerSession = {
 };
 
 const DEFAULT_SIZE: Size = { width: 300, height: 150 };
-
-type CommitMode = "now" | "settle";
 
 // A replacement image loading before it is swapped in. The one in
 // `ViewerInternals.pending` is the latest request; any other is stale.
@@ -187,6 +189,11 @@ export function openMediaViewer(descriptor: ViewerDescriptor, options: ViewerOpe
       internals.link = link;
       internals.returnFocusTo = returnFocusTo;
       syncToolbar(internals);
+    },
+    keepShown: () => {
+      if (!current()) return;
+      internals.pending = null;
+      fitToViewport(internals);
     },
     orphan: () => {
       if (!current()) return;

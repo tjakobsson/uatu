@@ -14,7 +14,7 @@ import { hideViewToggle } from "./view-mode";
 import { documentRevisionKey } from "../shell/document-state";
 import { withImageRevision } from "./image-revision";
 import { preparePreviewHtml, setPreviewImageSource } from "./svg-images";
-import { adoptPreviewMedia, beginPreviewZoom, mountPreviewMedia, previewZoomSession, syncPreviewViewer } from "./media-zoom";
+import { adoptPreviewMedia, beginPreviewZoom, mountPreviewMedia, syncPreviewViewer } from "./media-zoom";
 
 const previewElementMaybe = document.querySelector<HTMLElement>("#preview");
 
@@ -25,7 +25,7 @@ if (!previewElementMaybe) {
 const previewElement: HTMLElement = previewElementMaybe;
 
 export function renderImagePreview(doc: DocumentMeta): void {
-  beginPreviewZoom(previewZoomSession(doc.id, "image", "single"));
+  beginPreviewZoom({ documentId: doc.id, viewMode: "image", layout: "single" });
   setPreviewBase(doc.relativePath);
   previewTitleElement.textContent = doc.name;
   previewPathElement.textContent = doc.relativePath;

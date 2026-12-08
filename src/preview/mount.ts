@@ -34,7 +34,7 @@ import {
 import { renderImagePreview } from "./image";
 import { imageSources, refreshImageRevisions } from "./image-revision";
 import { preparePreviewHtml } from "./svg-images";
-import { beginPreviewZoom, discardPreviewZoom, mountPreviewMedia, previewZoomSession, releasePreviewZoom, syncPreviewViewer } from "./media-zoom";
+import { beginPreviewZoom, discardPreviewZoom, mountPreviewMedia, releasePreviewZoom, syncPreviewViewer } from "./media-zoom";
 import { canEmbedImages, createEmbeddedImagesLearner, recordEmbeddedImages, type EmbeddedImagesLookup } from "./embedded-images";
 import { fetchWithinBudget } from "../shell/bounded-fetch";
 import { isViewableImageName } from "../shared/viewable-image";
@@ -212,7 +212,7 @@ export async function applyDocumentPayload(
   previewElement.classList.remove("empty");
   setPreviewBase(payload.path);
   // Re-rendering the same presentation keeps zoom; anything else drops it.
-  beginPreviewZoom(previewZoomSession(payload.id, appState.viewMode, appState.viewLayout));
+  beginPreviewZoom({ documentId: payload.id, viewMode: appState.viewMode, layout: appState.viewLayout });
 
   // Rendered and Source share the repository/filesystem facts presentation;
   // Diff wires its comparison-specific variant in diff.ts. In split layouts

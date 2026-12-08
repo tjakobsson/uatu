@@ -20,8 +20,8 @@ import {
   discardPreviewZoom,
   initPreviewMediaZoom,
   mountPreviewMedia,
-  previewZoomSession,
   releasePreviewZoom,
+  type PreviewZoomSession,
 } from "./media-zoom";
 import { preparePreviewHtml, previewImageSource } from "./svg-images";
 
@@ -115,13 +115,13 @@ function nextFrame(): void {
 }
 
 // A presentation of a file, as mount.ts begins one; `same` re-renders it.
-function newSession(): string {
+function newSession(): PreviewZoomSession {
   session += 1;
-  return previewZoomSession(`file-${session}.md`, "rendered", "single");
+  return { documentId: `file-${session}.md`, viewMode: "rendered", layout: "single" };
 }
 
 // Mount a body as mount.ts does, through the one mount path.
-function mount(key: string, html: string): void {
+function mount(key: PreviewZoomSession, html: string): void {
   beginPreviewZoom(key);
   mountPreviewMedia(() => {
     preview.replaceChildren(preparePreviewHtml(html));
@@ -436,6 +436,30 @@ describe("an open viewer across a re-render", () => {
     document.querySelector<HTMLButtonElement>('.media-viewer-toolbar [aria-label="Open link"]')!.click();
     // The link followed is the one on the page, so the preview's link rules see it.
     expect(followed).toEqual([preview.querySelector("a")!]);
+  });
+
+  test("a responsive image whose new copy fails to load leaves an open viewer on what it showed, at fit", () => {
+    const key = newSession();
+    const body = '<p><picture><source srcset="./wide.png" media="(min-width: 1px)"><img src="./a.png" alt="responsive"></picture></p>';
+    mount(key, body);
+    layOutAll();
+    load("responsive", `${BASE}wide.png`);
+    pressEnter("responsive");
+    expect(viewerOpen()).toBe(true);
+    const shown = document.querySelector<HTMLImageElement>(".media-viewer-stage img")!;
+    for (const [field, value] of Object.entries({ naturalWidth: 800, naturalHeight: 600 })) Object.defineProperty(shown, field, { configurable: true, value });
+    shown.dispatchEvent(new window.Event("load"));
+    nextFrame();
+    const stage = document.querySelector(".media-viewer-stage")!;
+    const fitted = stage.getAttribute("data-zoom-state");
+    document.querySelector<HTMLButtonElement>('.media-viewer-toolbar [aria-label="Zoom in"]')!.click();
+    expect(stage.getAttribute("data-zoom-state")).not.toBe(fitted);
+    // An edit re-renders it, and the source the browser then picks fails.
+    mount(key, body);
+    frameOf("responsive").querySelector("img")!.dispatchEvent(new window.Event("error"));
+    expect(viewerOpen()).toBe(true);
+    expect(document.querySelector(".media-viewer-stage img")).toBe(shown);
+    expect(stage.getAttribute("data-zoom-state")).toBe(fitted);
   });
 
   test("follows its image to the new copy, and when the image goes stays open, without Open link", () => {

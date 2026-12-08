@@ -104,17 +104,16 @@ export function pinchTransform(
 // The largest scale that shows the whole content inside the box less
 // `FIT_MARGIN` and the bands, centred between the bands. Capped at the
 // maximum scale, but never raised to the minimum: content too large to fit at
-// the minimum still fits whole.
+// the minimum still fits whole. A box too small for the margin (a very short
+// visual viewport) gives up to half of each side to it, and the room left is
+// never less than a pixel, so the scale stays positive.
 export function fitTransform(content: Size, box: Size, bands: Bands = NO_BANDS): ZoomTransform {
   const height = box.height - bands.top - bands.bottom;
-  if (content.width <= 0 || content.height <= 0 || box.width <= 0 || height <= 0) {
+  if (content.width <= 0 || content.height <= 0 || box.width <= 0 || box.height <= 0) {
     return { tx: 0, ty: 0, scale: 1 };
   }
-  const scale = Math.min(
-    (box.width - FIT_MARGIN) / content.width,
-    (height - FIT_MARGIN) / content.height,
-    MAX_SCALE,
-  );
+  const room = (size: number) => Math.max(1, size - Math.min(FIT_MARGIN, size / 2));
+  const scale = Math.min(room(box.width) / content.width, room(height) / content.height, MAX_SCALE);
   return {
     tx: (box.width - content.width * scale) / 2,
     ty: bands.top + (height - content.height * scale) / 2,

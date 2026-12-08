@@ -149,6 +149,11 @@ Zoomable media narrower than 200 CSS pixels SHALL show its inline toolbar outsid
 - **THEN** its toolbar is shown beside the media at the top of the visible area, inside it
 - **AND** no control covers the media
 
+#### Scenario: In a short pane, the toolbar goes where it fits whole
+- **WHEN** narrow media runs past both edges of a short visible area, and one side has room for its toolbar's rows in width but not in height while the other fits them in both
+- **THEN** the toolbar sits beside the media on the side where it fits whole
+- **AND** where no place fits it whole, it goes where most of it shows
+
 #### Scenario: Beside tall media, a toolbar wraps to fit one side
 - **WHEN** narrow media runs past both edges of the visible area and neither side has room for its toolbar in one row, but one side has room for it in rows
 - **THEN** the toolbar sits beside the media on that side in rows as wide as the room there, rather than over the media
@@ -232,7 +237,7 @@ On touch, a two-finger pinch on zoomable inline media SHALL zoom that media, anc
 - **THEN** its fit and expand controls are shown
 
 ### Requirement: Activating media at fit opens the viewer
-A click or tap on zoomable media at fit SHALL open the fullscreen viewer. While media is zoomed inline, a click, tap or drag on it SHALL only pan it, and pointer input SHALL open the viewer only through the expand control; Enter or Space on the media still opens it. Media at fit SHALL show `cursor: zoom-in`.
+A click or tap on zoomable media at fit SHALL open the fullscreen viewer. While media is zoomed inline, a drag on it SHALL pan it, a click or tap on it SHALL do nothing, and pointer input SHALL open the viewer only through the expand control; Enter or Space on the media still opens it. Media at fit SHALL show `cursor: zoom-in`.
 
 #### Scenario: A click at fit opens the viewer
 - **WHEN** the user clicks or taps inline media at fit
@@ -333,6 +338,10 @@ An image, responsive image or linked image that activates the viewer SHALL keep 
 
 ### Requirement: One shared fullscreen viewer serves every surface
 A single fullscreen viewer SHALL present media from every zoomable surface. It SHALL always open at fit, showing the media's real content rather than any placeholder used for deferred loading. It SHALL fill the visible viewport, keep its controls inside it and clear of device safe areas in every orientation, and present targets of at least 44px on coarse-pointer devices. Closing it SHALL leave inline zoom unchanged.
+
+#### Scenario: A very short visible viewport still fits the media
+- **WHEN** the viewer opens in a visible viewport shorter or narrower than its usual fit margin, such as a phone held landscape with the software keyboard up
+- **THEN** the media fits at a positive size inside it, the margin shrinking to what the viewport has
 
 #### Scenario: The viewer fills the visible viewport
 - **WHEN** the viewer opens
@@ -457,8 +466,8 @@ The viewer SHALL close on Escape, on its close control, or on a single click or 
 - **AND** a double-tap there does not fit the media, nor does a tap on the caption followed at once by a tap on the media beside it, either way round
 
 #### Scenario: A pan gesture never dismisses the viewer
-- **WHEN** the user drags across the viewer with one finger or the mouse, at any speed and starting anywhere, including the empty backdrop
-- **THEN** the viewer remains open
+- **WHEN** the user drags across the viewer, downward with one finger or with the mouse, at any speed and starting anywhere, including the empty backdrop
+- **THEN** the media pans with the drag and the viewer remains open
 
 #### Scenario: A click on the media does not close the viewer
 - **WHEN** the user clicks or taps the media inside the viewer
@@ -651,6 +660,10 @@ When the shown file changes on disk and the preview re-renders, inline zoom and 
 #### Scenario: A diagram broken and then fixed comes back at fit
 - **WHEN** a Mermaid diagram is zoomed inline, an edit or a theme redraw makes it fail, and a later edit or redraw draws it again
 - **THEN** the fixed diagram is shown at fit, not at the zoom it had before it broke
+
+#### Scenario: A responsive image whose new source fails leaves the viewer at fit
+- **WHEN** the viewer is open and zoomed on a `<picture>` image, an edit re-renders it, and the source the browser picks for the new copy fails to load
+- **THEN** the viewer stays open on what it showed, at fit, and a pinch under way ends
 
 #### Scenario: Removed media resets an open viewer to fit
 - **WHEN** the viewer is open on a document image and the edit removes that image from the document

@@ -333,16 +333,18 @@ test.describe("media viewer dismissal", () => {
     await expectViewerClosed(page);
   });
 
-  test("a mouse drag that starts on the backdrop does not close the viewer", async ({ page }) => {
-    await openDiagramViewer(page);
+  test("a mouse drag that starts on the backdrop pans the media and does not close the viewer", async ({ page }) => {
+    const fitted = await openDiagramViewer(page);
     const point = await backdropPoint(page);
     await page.clock.install();
     await mouseDrag(page, point, 120, 80);
-    // The drag panned the diagram, and past the dismissal window the viewer
-    // is still open.
-    expect(await readStageTransform(page)).not.toBeNull();
+    // Past the dismissal window (and the commit at rest) the viewer is still
+    // open, and the drag moved the diagram with it.
     await page.clock.runFor(DOUBLE_TAP_MAX_GAP_MS * 2);
     await expect(viewerDialog(page)).toHaveAttribute("open", "");
+    const panned = (await readStageTransform(page))!;
+    expect(panned.tx).toBeGreaterThan(fitted.tx + 10);
+    expect(panned.ty).toBeGreaterThan(fitted.ty + 10);
   });
 
   test("a slow, short mouse drag that starts and ends on the backdrop does not close the viewer", async ({ page }) => {
@@ -495,14 +497,15 @@ test.describe("media viewer dismissal on touch", () => {
     await expect(viewerDialog(page)).toHaveAttribute("open", "");
   });
 
-  test("a one-finger drag that starts on the backdrop does not close the viewer", async ({ page }) => {
+  test("a one-finger drag downward that starts on the backdrop pans the media and does not close the viewer", async ({ page }) => {
+    const fitted = (await readStageTransform(page))!;
     const point = await backdropPoint(page);
     const cdp = await page.context().newCDPSession(page);
     await page.clock.install();
     await touchDrag(cdp, point, 60, 150);
-    expect(await readStageTransform(page)).not.toBeNull();
     await page.clock.runFor(DOUBLE_TAP_MAX_GAP_MS * 2);
     await expect(viewerDialog(page)).toHaveAttribute("open", "");
+    expect((await readStageTransform(page))!.ty).toBeGreaterThan(fitted.ty + 10);
   });
 });
 

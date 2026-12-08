@@ -144,6 +144,12 @@ const browserTimers: Timers = {
   clear: handle => clearTimeout(handle as ReturnType<typeof setTimeout>),
 };
 
+
+// How a transform is shown: committed at once ("now", a transform set from
+// outside a gesture: a control, a key, a fit) or once input stops
+// ("settle", a gesture's own move).
+export type CommitMode = "now" | "settle";
+
 // Commit at rest: while input runs the stage moves only through `transform`,
 // scaled relative to the layout it was last committed at, which is cheap per
 // frame; COMMIT_DELAY_MS after input stops the stage is laid out at the
@@ -161,7 +167,7 @@ export class RestCommit {
 
   // Show `t`: committed at once ("now": toolbar, keys, fit) or once input
   // stops ("settle": drag, pinch, wheel).
-  show(t: ZoomTransform, mode: "now" | "settle"): void {
+  show(t: ZoomTransform, mode: CommitMode): void {
     this.latest = t;
     if (mode === "now") {
       this.commit();

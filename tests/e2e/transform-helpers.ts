@@ -56,13 +56,11 @@ export function readStageTransform(page: Page): Promise<StageTransform | null> {
 // (fit is `{tx: 0, ty: 0, scale: 1}`).
 export const readInlineTransform = readCommitted;
 
-// A one-off reading matches `expected` within the precision a test of zoom
-// gestures can promise (pointer positions are whole pixels).
+// A one-off reading matches `expected` within the one tolerance every
+// comparison here uses (transformsClose).
 export function expectTransformClose(actual: StageTransform | null, expected: StageTransform): void {
-  expect(actual).not.toBeNull();
-  expect(actual!.scale).toBeCloseTo(expected.scale, 3);
-  expect(actual!.tx).toBeCloseTo(expected.tx, 1);
-  expect(actual!.ty).toBeCloseTo(expected.ty, 1);
+  expect(actual, "a committed transform").not.toBeNull();
+  expect(transformsClose(actual, expected), `${JSON.stringify(actual)} is close to ${JSON.stringify(expected)}`).toBe(true);
 }
 
 // The committed scale, or NaN when there is none.
@@ -70,6 +68,8 @@ export async function readStageScale(page: Page): Promise<number> {
   return (await readStageTransform(page))?.scale ?? Number.NaN;
 }
 
+// The one tolerance policy for comparing transforms: half a device pixel of
+// position, a thousandth of scale.
 export function transformsClose(a: StageTransform | null, b: StageTransform | null): boolean {
   if (!a || !b) return false;
   return (
