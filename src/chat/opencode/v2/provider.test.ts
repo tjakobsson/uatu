@@ -13445,3 +13445,54 @@ test("a stream that ends retires the usage remembered for republishing: its gap 
     expect(queued()).toBe(0);
   } finally { controller.abort(); await pump; await provider.dispose(); }
 });
+
+test("a queued zero that OpenCode then reports with a real price is never republished over it (#591)", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const prices = new ListPrices(async () => {
+    await gate;
+    return { table: priceTable({ openai: { id: "openai", models: { listed: { id: "listed", cost: { text: { input: { price: 2 }, output: { price: 10 } } } } } } }) };
+  });
+  const tokens = { input: 1_000, output: 100, reasoning: 20, cache: { read: 0, write: 0 } };
+  const model = { providerID: "openai", id: "listed" };
+  let cost = 0;
+  let wire!: ReadableStreamDefaultController<Uint8Array>;
+  const frame = (type: string, data: Record<string, unknown>) => wire.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ type, data, location: { directory: WORKSPACE }, created: 30 })}\n\n`));
+  const server = fakeOpenCode({
+    "GET /api/event": ({ signal }) => new Response(new ReadableStream<Uint8Array>({ start(controller) {
+      wire = controller;
+      controller.enqueue(new TextEncoder().encode('data: {"type":"server.connected","data":{}}\n\n'));
+      signal.addEventListener("abort", () => controller.close(), { once: true });
+    } }), { headers: { "content-type": "text/event-stream" } }),
+    "GET /api/session/ses_real": () => session("ses_real"),
+    "GET /api/session/ses_real/message": () => ({ data: [{ id: "msg_history", type: "assistant", time: { created: 10, completed: 11 }, model, content: [], tokens, cost }], cursor: {} }),
+  });
+  const provider = server.provider(WORKSPACE, { listPrices: prices });
+  const queued = () => (provider as unknown as { unpricedCarriers: Map<string, unknown> }).unpricedCarriers.size;
+  const controller = new AbortController();
+  const events: import("../../provider").NormalizedProviderEvent[] = [];
+  let seen: (() => void) | undefined;
+  const pump = (async () => { for await (const event of provider.events(controller.signal)) { events.push(event); seen?.(); } })();
+  const until = async (check: () => boolean) => { while (!check()) await new Promise<void>(resolve => { seen = resolve; }); };
+  try {
+    await until(() => events.some(event => event.eventType === "server.connected"));
+    // Live: a zero, then the same step restated with OpenCode's own price.
+    frame("session.step.started", { sessionID: "ses_real", assistantMessageID: "msg_live", started: 20, model });
+    frame("session.step.ended", { sessionID: "ses_real", assistantMessageID: "msg_live", finish: "stop", tokens, cost: 0 });
+    frame("session.step.ended", { sessionID: "ses_real", assistantMessageID: "msg_live", finish: "stop", tokens, cost: 0.4 });
+    await until(() => events.filter(event => event.assistantUsage?.messageId === "msg_live").length >= 2);
+    // History: read at zero, then read again with a price.
+    await provider.listMessages("ses_real", { limit: 100 });
+    cost = 0.5;
+    // A native change to the session, so the next read is not served from the cached history.
+    frame("session.usage.updated", { sessionID: "ses_real", cost: 0.9, tokens });
+    await until(() => events.some(event => event.eventType === "session.usage.updated"));
+    await provider.listMessages("ses_real", { limit: 100 });
+    expect(queued()).toBe(0);
+    release();
+    await prices.settled();
+    frame("session.revert.cleared", { sessionID: "ses_marker" });
+    await until(() => events.some(event => event.conversationId === "ses_marker"));
+    expect(events.some(event => event.assistantUsage?.usage.listPriced)).toBe(false);
+  } finally { controller.abort(); await pump; await provider.dispose(); }
+}, 10_000);
