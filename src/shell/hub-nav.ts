@@ -865,7 +865,7 @@ export function initHubNav(): void {
   // dashboard.
   let newControl: HTMLButtonElement | null = null;
   // The worktree menu + New opened, while it is on screen: a popup of the
-  // switcher's, outside its panel.
+  // switcher's, mounted inside its panel.
   let newMenu: HTMLElement | null = null;
   const newButton = (returnFocus: () => HTMLElement): HTMLButtonElement | null => {
     const main = mainCheckout();
@@ -902,6 +902,9 @@ export function initHubNav(): void {
             ...(source.signing === undefined ? {} : { signing: source.signing }),
           },
           onChoose: () => closeSwitcher({ restoreFocus: false }),
+          // Inside the switcher's aria-modal panel, so assistive technology
+          // that hides everything outside a modal still reaches the menu.
+          ...(fork.closest<HTMLElement>("#hub-menu") ? { container: fork.closest<HTMLElement>("#hub-menu")! } : {}),
           // Before the menu takes focus: the switcher's focus guard must
           // already know the menu is its own.
           onOpen: menu => { newMenu = menu; },

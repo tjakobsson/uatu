@@ -48,7 +48,7 @@ export type SwitcherHub = {
   // `+ New` for the current repository, or null.
   newControl(returnFocus: () => HTMLElement): HTMLButtonElement | null;
   // Whether `node` is inside a popup the Hub's part opened from the dialog
-  // (+ New's worktree menu): the dialog's own, though outside its panel.
+  // (+ New's worktree menu, mounted in the panel), which keeps its own keys.
   ownsPopup(node: Node): boolean;
   startCurrent(): void;
   footerLinks(): { label: string; href: string }[];
@@ -124,7 +124,7 @@ export function initSwitcher(): void {
     if (!(target instanceof Node) || !target.isConnected || panel.contains(target)) return;
     // The click that opened it (the chip, the button) is still bubbling.
     if (toggle?.contains(target) || button?.contains(target) || rail?.contains(target) || state.opener?.contains(target)) return;
-    // The worktree fork menu opened from + New sits outside the panel.
+    // The worktree dialog opened from + New's menu sits outside the panel.
     if (ownedOutsidePanel(target)) return;
     closeSwitcher({ restoreFocus: false });
   });
@@ -132,8 +132,8 @@ export function initSwitcher(): void {
   refreshSwitcher();
 }
 
-// The dialog's popups outside its panel: + New's worktree menu, and the
-// worktree dialog (a modal <dialog>) its items open.
+// The dialog's popups: + New's worktree menu (in the panel, but with its
+// own keys), and the worktree dialog (a modal <dialog>) its items open.
 function ownedOutsidePanel(node: Node): boolean {
   if (hub?.ownsPopup(node)) return true;
   const element = typeof (node as Element).closest === "function" ? node as Element : node.parentElement;
@@ -337,7 +337,8 @@ function onDocumentKeydown(event: KeyboardEvent): void {
     closeSwitcher();
     return;
   }
-  if (event.key === "Tab" && panel.contains(document.activeElement)) {
+  // The worktree menu from + New handles its own Tab (it closes onto + New).
+  if (event.key === "Tab" && panel.contains(document.activeElement) && !hub?.ownsPopup(document.activeElement!)) {
     const focusables = [...panel.querySelectorAll<HTMLElement>("button, a[href]:not([tabindex='-1']), input, [tabindex='0']")]
       .filter(element => !element.closest("[hidden]") && !(element as HTMLButtonElement).disabled && element.getClientRects?.().length !== 0);
     if (focusables.length === 0) return;

@@ -388,6 +388,8 @@ test.describe("desktop", () => {
     await tabToNew();
     await page.keyboard.press("Enter");
     await expect(worktreeMenu).toBeVisible();
+    // Inside the modal dialog's boundary, so a screen reader does not hide it.
+    await expect(menu(page).getByRole("menu", { name: "Create worktree" })).toHaveCount(1);
     // The menu keeps focus: the switcher's focus guard knows it as its own.
     await expect(worktreeMenu.getByRole("menuitem", { name: "New branch / worktree" })).toBeFocused();
     await page.keyboard.press("ArrowDown");
@@ -412,6 +414,13 @@ test.describe("desktop", () => {
     await page.keyboard.press("Enter");
     await expect(worktreeMenu.getByRole("menuitem").first()).toBeFocused();
     await page.keyboard.press("Escape");
+    await expect(worktreeMenu).toHaveCount(0);
+    await expect(newButton).toBeFocused();
+    await expect(menu(page)).toBeVisible();
+    // Tab closes the menu onto + New too, the switcher still open.
+    await page.keyboard.press("Enter");
+    await expect(worktreeMenu.getByRole("menuitem").first()).toBeFocused();
+    await page.keyboard.press("Tab");
     await expect(worktreeMenu).toHaveCount(0);
     await expect(newButton).toBeFocused();
     await expect(menu(page)).toBeVisible();

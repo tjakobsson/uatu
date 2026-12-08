@@ -611,11 +611,14 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
    *  switcher and the dashboard, to the checkouts Git lists that Uatu has not
    *  registered. Returns the menu, so an owner that hosts it (the
    *  switcher) can tell its own popup from the page behind; `onChoose` runs
-   *  when an item is chosen, before the dialog opens. */
+   *  when an item is chosen, before the dialog opens. The menu is mounted
+   *  in `container` (the page's body unless given): a modal owner (the
+   *  switcher's aria-modal panel) passes itself, so the menu stays inside
+   *  its accessible boundary. */
   function openWorktreeFork(
     // `onOpen` hears of the menu before it takes focus, so an owner that
     // guards focus (the switcher) knows the menu is its own.
-    options: { api: string; source: WorktreeDialogSource; onChoose?: () => void; onOpen?: (menu: HTMLElement) => void },
+    options: { api: string; source: WorktreeDialogSource; onChoose?: () => void; onOpen?: (menu: HTMLElement) => void; container?: HTMLElement },
     anchor: HTMLElement,
     returnFocus: HTMLElement = anchor,
   ): HTMLElement {
@@ -646,7 +649,7 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
       };
       menu.append(button);
     }
-    document.body.append(menu);
+    (options.container ?? document.body).append(menu);
     const rect = anchor.getBoundingClientRect();
     menu.style.left = `${Math.max(8, Math.min(rect.right - 232, innerWidth - 240))}px`;
     menu.style.top = `${Math.max(8, Math.min(rect.bottom + 4, innerHeight - menu.offsetHeight - 8))}px`;
