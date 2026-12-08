@@ -215,8 +215,9 @@ outcome: a drawing, an error drawing, or nothing. Its button that opens the
 viewer is made, with its frame, by the preview adapter on the owned path, so
 a diagram that renders in a body no longer presented, or a syntax-error
 drawing, offers no control that opens nothing. Both failures count as the
-diagram gone: its carried inline zoom is dropped, so a later fix shows it at
-fit, and a viewer showing it stays on the last valid drawing, at fit. The
+diagram gone: its carried inline zoom and the controller a theme redraw of
+the same node would take its zoom from are both dropped, so a later fix or
+redraw shows it at fit, and a viewer showing it stays on the last valid drawing, at fit. The
 small-media test measures the media itself (the stage's content box), not
 the frame, which also holds margins such as an image's `hspace`. It runs
 whenever the frame's box changes (a `ResizeObserver`), because the box is
@@ -306,7 +307,10 @@ restored against the new fit box, as a re-render's copy is: the same
 fit-relative scale, with the pan scaled by the boxes' ratio, which keeps the
 same media point centred. The same shape check applies, so media whose box
 changed shape, or that is now small, stays at fit. Selecting another file
-still discards it. The width watched is that of the nearest ancestor with a
+still discards it. The image file preview caps the image at a share of the
+view's height (75vh), so its fit box changes with the view's height alone:
+that surface passes `fitFollowsViewHeight`, and a change of the window's
+height lays a zoom out again the same way. The width watched is that of the nearest ancestor with a
 box of its own: an image inside an inline element (`*emphasis*`) has an
 inline parent, whose box a ResizeObserver never reports, although the block
 around it still narrows the media. A touch zoom's `is-touch-zoomed` marker
@@ -360,6 +364,8 @@ both themes. Content comes from the descriptor:
   format (a raster extension, or a raster `data:` MIME type), whatever its
   origin: a workspace file is served with the type its extension gives it,
   but a same-origin URL without one (a route) can serve an SVG. Extensions
+  and MIME types come from one table of raster formats (JPEG XL and TIFF
+  included), which `isRasterMimeType` and the extension test share. They
   are read from the decoded path, as the server reads it (`figure%2Esvg` is
   `figure.svg`); a malformed encoding is read as written. Otherwise its
   format cannot be told before it is shown, so it is treated as vector:
@@ -370,7 +376,9 @@ both themes. Content comes from the descriptor:
   the path, so loading is unchanged by zoom.
 - **Image:** a fresh `<img>` whose `src` is the descriptor's real source.
   It is never the svg-images placeholder, which is why the surface supplies
-  `previewImageSource`. SVG stays an `<img>`.
+  `previewImageSource`. The placeholder carries a marker of its own, so a
+  real SVG `data:` URL a `<picture>` picks, encoded the same way, is never
+  taken for it. SVG stays an `<img>`.
 
 Backdrop dismissal: a press and release on the viewport that `gestures.ts`
 classifies as a tap closes the viewer when the whole press was on the empty
@@ -463,7 +471,8 @@ keeps its Safari `.chat-timeline` blur. The chat URL guard (`blob:` or same
 origin) is `chatMediaSource` in `src/chat/media-viewer.ts`, in front of
 `open()`. It is the guard the removed chat dialog had: any `blob:` URL is
 accepted, without tracking which object URLs chat staged. Chat also passes the attachment's name (a visual's alt text) as an
-optional caption, which the viewer shows as text across the top, as the
+optional caption, which the viewer shows as text across the top, exactly
+as given, as the
 removed chat dialog did. The preview passes no caption, so the viewer adds no
 text there.
 
@@ -495,15 +504,21 @@ narrow clipping pane), the toolbar takes rows as wide as that area, so every
 control stays inside it. The viewer's close and "Open link" act on a settled
 click only: a press that moved past the tap slop at any point while held,
 even back onto the control, is a drag, as on the backdrop (the pointer is
-captured so moves off the control are seen). Every path that replaces the
-viewer's content or resets its transform (open, close, a swap, an orphan, a
-viewport resize) ends the active gesture, pointer or trackpad pinch, through
-one helper (`endGesture`), rather than let its next update jump from the old
-size. The caption is a target of its own in the gesture tracker: a tap there
+captured so moves off the control are seen). A transform set at once from
+outside a gesture (`apply` in its "now" mode: a fit from the toolbar or a
+key, a zoom step, a key pan, actual pixels, a swap, a resize, the first
+load's fit, a failed replacement's fit) ends the active gesture, pointer or
+trackpad pinch, inside `apply`, so no caller can forget it; content replaced
+or cleared with no transform set (an open, a close, a resize before the
+media has a size) ends it through the same helper, `endGesture`, rather than
+let its next update jump from the old size. A press outside the viewport (a
+toolbar control's), which the tracker does not see, also breaks tap pairing
+(`forgetTap`), so backdrop, toolbar, backdrop is no double-tap. The caption is a target of its own in the gesture tracker: a tap there
 never dismisses, never fits, and pairs with no other tap, on any target. A
 shown compact toolbar is placed again on any change of the view's or its
 container's size, height alone included, as on a scroll, and on a visual
-viewport scroll or resize (a pinch-zoomed page panned). A syntax-error
+viewport scroll or resize (a pinch-zoomed page panned); media that becomes
+compact while its toolbar shows (focused at fit) starts that watch then. A syntax-error
 drawing keeps the preview's width cap on a bare diagram SVG (CSS), with no
 control around it.
 

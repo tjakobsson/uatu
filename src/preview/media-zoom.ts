@@ -119,6 +119,13 @@ export function releasePreviewZoom(): void {
   if (root) disposeShownZoom(root);
 }
 
+// Tell the zoom carry which media the body now presented holds, for either
+// way a body becomes the presented one (a mount, an adoption): the identities
+// it matched to what it carries.
+function registerMountedMedia(root: HTMLElement): ReadonlySet<string> {
+  return carry.mounted(previewMedia(root).map(([identity]) => identity));
+}
+
 // The body on screen is kept, not re-rendered, for the session just begun (an
 // image file selected again before another file replaced it): its media is
 // the current presentation's again.
@@ -129,7 +136,7 @@ export function adoptPreviewMedia(): void {
   // nothing: what has loaded since is taken in now.
   const root = previewRoot();
   if (!root) return;
-  carry.mounted(previewMedia(root).map(([identity]) => identity));
+  registerMountedMedia(root);
   // Its frames may have been laid out, or their images loaded, while it was
   // not presented, which their controllers did not take in: they measure
   // again at fit (small media, fluid sizing) before any load is caught up.
@@ -213,7 +220,7 @@ export function attachPreviewMediaZoom(container: ParentNode): void {
   const root = previewRoot();
   if (!root) return;
   assignImageIdentities(root);
-  const matched = carry.mounted(previewMedia(root).map(([identity]) => identity));
+  const matched = registerMountedMedia(root);
   if (viewer?.identity && !matched.has(viewer.identity)) {
     viewer.identity = null;
     viewer.session.orphan();
@@ -418,6 +425,8 @@ function attachImage({ image, activator, verticalAlign, float }: ImageCandidate)
     },
     open: (opener, viaKeyboard) => openPreviewViewer(imageDescriptor(image, frame), identity(), opener, viaKeyboard),
     active: () => presents(frame),
+    // The image file preview caps the image at a share of the view's height.
+    fitFollowsViewHeight: frame.closest(".image-preview") !== null,
   });
 
   // Each load of the real source (not the off-screen SVG placeholder) is a new
@@ -473,12 +482,16 @@ function attachDiagram(node: HTMLElement): void {
   if (!root || !presents(node)) return;
   const identity = mermaidIdentity(node, root);
   // A render with no valid diagram, a syntax error drawn as one or nothing
-  // drawn at all, is the diagram gone, as if removed: no zoom, its carried
-  // zoom forgotten (a later fix starts at fit), and an open viewer on it keeps
-  // the last valid drawing, at fit (orphan).
+  // drawn at all, is the diagram gone, as if removed: no zoom, and every
+  // place its zoom is kept lets it go (the carry across a re-render and the
+  // controller a redraw of this node would take its zoom from), so a later
+  // fix starts at fit; an open viewer on it keeps the last valid drawing, at
+  // fit (orphan).
   const drawn = node.querySelector<SVGElement>("svg");
   if (!drawn || isErrorDiagramSvg(drawn)) {
     carry.forget(identity);
+    diagramZoom.get(node)?.dispose();
+    diagramZoom.delete(node);
     if (viewer?.identity === identity) {
       viewer.identity = null;
       viewer.session.orphan();

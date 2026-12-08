@@ -114,6 +114,8 @@ const PERCENT_DOC = [
 const DIAGRAM_A = "```mermaid\ngraph TD\n  Alpha[Alpha source] --> Beta[Beta target]\n  Alpha --> Gamma[Gamma side]\n```";
 const DIAGRAM_B = "```mermaid\ngraph TD\n  Gamma --> Delta\n  Delta --> Epsilon\n```";
 const DIAGRAM_C = "```mermaid\ngraph LR\n  Zeta --> Eta\n```";
+// A Mermaid block that does not parse: Mermaid draws its error in its place.
+const BROKEN_DIAGRAM = "```mermaid\ngraph TD\n  A --> \n  ((( broken\n```";
 const diagramsDoc = (...diagrams: string[]) => ["# Diagrams", ...diagrams.flatMap((d, i) => [d, `After diagram ${i}.`])].join("\n\n");
 
 // Responsive images: the browser picks the <source> (wide-photo.png) over
@@ -1946,6 +1948,42 @@ test.describe("zoom across edits and navigation", () => {
     await expect(page.locator(".media-viewer-stage svg")).toContainText("Epsilon");
     await expect(viewerDialog(page)).toHaveAttribute("open", "");
     await expectStageTransform(page, viewed);
+  });
+
+  test("an edit that breaks the diagram an open viewer shows leaves the viewer on the last valid drawing, at fit", async ({ page }) => {
+    await openTreeFile(page, "diagrams.md");
+    const frames = page.locator(MEDIA_FRAMES.diagram);
+    await expect(frames).toHaveCount(2);
+    await frames.nth(1).click();
+    await expectViewerOpen(page);
+    await page.keyboard.press("+");
+    await page.keyboard.press("+");
+    const viewed = (await readStageTransform(page))!;
+
+    // Same number of diagrams; the second no longer parses.
+    await fs.writeFile(workspacePath("diagrams.md"), diagramsDoc(DIAGRAM_A, BROKEN_DIAGRAM));
+    await expect(page.locator('#preview .mermaid svg[aria-roledescription="error"]')).toHaveCount(1);
+    await expect(viewerDialog(page)).toHaveAttribute("open", "");
+    await expect(page.locator(".media-viewer-stage svg")).toContainText("Epsilon");
+    const fitted = await expectViewerAtFit(page);
+    expect(fitted.scale).not.toBeCloseTo(viewed.scale, 3);
+  });
+
+  test("a diagram zoomed inline, broken by an edit and fixed by the next, comes back at fit", async ({ page }) => {
+    await openTreeFile(page, "diagrams.md");
+    const frames = page.locator(MEDIA_FRAMES.diagram);
+    await expect(frames).toHaveCount(2);
+    await zoomInline(frames.nth(0), "Zoom in", 2);
+
+    await fs.writeFile(workspacePath("diagrams.md"), diagramsDoc(BROKEN_DIAGRAM, DIAGRAM_B));
+    await expect(page.locator('#preview .mermaid svg[aria-roledescription="error"]')).toHaveCount(1);
+    await expect(frames).toHaveCount(1);
+
+    await fs.writeFile(workspacePath("diagrams.md"), diagramsDoc(DIAGRAM_A, DIAGRAM_B));
+    await expect(frames).toHaveCount(2);
+    await expect(page.locator("#preview .mermaid svg").first()).toContainText("Alpha");
+    await expectLaidOut(frames.nth(0));
+    expectClose(await readInlineTransform(frames.nth(0)), FIT);
   });
 
   test("adding a diagram resets every diagram, and an open viewer stays on its diagram at fit", async ({ page }) => {

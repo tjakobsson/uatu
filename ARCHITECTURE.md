@@ -2189,7 +2189,9 @@ width (a sidebar drag, a rotation, a window resize) lays zoomed media out at
 fit again and keeps its zoom against the new fit box, the same level with
 the same media point centred, unless its shape changed (a hidden container,
 of zero width, changes nothing, and a zoom carried to a copy not yet laid out
-waits for its box); the width watched is
+waits for its box); the image file preview, which caps the image at 75vh,
+also lays it out again when the window's height changes
+(`fitFollowsViewHeight`); the width watched is
 the nearest ancestor with a box of its own, since an inline parent (an image
 in `*emphasis*`) never reports one. Zoomed, the
 media's margins (an image's `hspace`) move from inside the frame onto it, so
@@ -2213,8 +2215,9 @@ is treated as vector, so it gets no "1:1 actual pixels" or pixelation. Chat
 is the documented exception: its URLs (`blob:` previews, extensionless
 serving routes) name no format, so it passes the kind from the MIME type it
 recorded for the attachment or the captured visual (`chatMediaKind`,
-`src/chat/media-viewer.ts`, through the one raster MIME list,
-`isRasterMimeType` in `media.ts`), unknown being vector. A responsive image's own
+`src/chat/media-viewer.ts`, through `isRasterMimeType` in `media.ts`,
+whose one table of raster formats, JPEG XL and TIFF included, also gives
+the raster extensions), unknown being vector. A responsive image's own
 bitmap is measured only for raster media zoomed past fit, so zooming never
 loads an SVG again. The inline controller has one gate
 (`owned`, reading `InlineZoomOptions.active`): every entry point of its own,
@@ -2273,7 +2276,9 @@ nor opens the viewer (`InlineZoomOptions.active`). A responsive image is framed 
 shows the source the browser picked (`currentSrc`), following a new copy
 once it has loaded rather than requesting its fallback, and never a
 placeholder: a picture showing its SVG fallback's placeholder gets the
-fallback's real source (`showsPreviewPlaceholder`); a new source the
+fallback's real source (`showsPreviewPlaceholder`, which knows the
+placeholder by a marker of its own, never by the shape any SVG `data:` URL
+shares); a new source the
 viewer swaps in brings its own format's actions (a picked SVG drops "1:1
 actual pixels"). A changed file only a `<source>` names is not refreshed
 live (see the `?revision=` paragraph above).
@@ -2329,7 +2334,8 @@ toolbar wrapping into a second row), so outside that exception the toolbar
 never covers it. A press on the caption's text is a target of its own in
 the gesture tracker (`caption`): it never dismisses and pairs with no other
 tap, so it never fits. Any further press in the viewer, a toolbar control's too,
-keeps a backdrop tap from closing it, and a Safari trackpad pinch (WebKit
+keeps a backdrop tap from closing it and from pairing with the next one
+(`forgetTap` for a press the tracker does not see), and a Safari trackpad pinch (WebKit
 `gesture*` events), like the wheel anywhere in the dialog, zooms the media
 rather than the page. A step
 that cannot change the scale (zoom out at the minimum) leaves fitted media
@@ -2344,8 +2350,12 @@ relative zoom from a scale the new range no longer holds never moves against
 its direction (`zoomAt`, `pinchTransform`). A tap's slop is 12 px for a
 finger and 4 px for a mouse (`movedPastSlop`, shared by the tracker and the
 close and "Open link" controls), so a slow, short mouse drag never
-dismisses. Every path that replaces the viewer's content or resets its
-transform ends the active gesture through `endGesture`.
+dismisses. A transform set from outside a gesture (`apply` in "now" mode:
+fit, a step, a key, actual pixels, a swap, a resize, a load's fit) ends the
+active gesture inside `apply`, and content replaced or cleared without one
+ends it through `endGesture`, so no caller can leave a gesture measuring
+from a stale baseline. The caption shows the name the surface gives,
+unchanged.
 
 ## How to extend
 

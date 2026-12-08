@@ -437,6 +437,23 @@ E2E fixtures go through `/__e2e/reset` extras, as in
   (`isRasterMimeType`), `stageImage` takes only the alt; CLAUDE.md map
   describes the frame, clip, activator and toolbar nesting.
 
+## 18. Eleventh review fixes
+
+- [x] 18.1 A transform set from outside a gesture ends it inside `apply`
+  ("now" mode): toolbar or key fit, a failed replacement, the first load,
+  and a resize before the media has a size included.
+- [x] 18.2 A diagram that fails drops its saved controller too, so a failed
+  theme redraw and a good one bring it back at fit.
+- [x] 18.3 The SVG placeholder carries a marker; a real SVG `data:` URL is
+  never taken for it.
+- [x] 18.4 Media that becomes compact while its toolbar shows starts the
+  scroll watch; the image file preview refits a zoom on a height change.
+- [x] 18.5 One raster format table with JPEG XL and TIFF; a toolbar press
+  breaks tap pairing; the caption shows the name as given.
+- [x] 18.6 Real-browser e2e for a diagram broken under an open viewer and
+  for one zoomed inline, broken and fixed; viewer actions bound once, one
+  carry-registration entry point, `toMediaBox`.
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with

@@ -516,6 +516,30 @@ describe("inline controller", () => {
     expect(zoom.transform()).toEqual(before);
   });
 
+  test("media whose fit follows the view's height (the image file's height cap) is laid out again, zoomed, when the view's height alone changes", () => {
+    for (const follows of [false, true]) {
+      const { window, document, nextFrame } = dom('<p><img id="i" alt="Shot" src="a.png"></p>');
+      window.innerHeight = 800;
+      const image = document.getElementById("i") as HTMLImageElement;
+      const frame = createInlineFrame(image, image);
+      layOut(frame, { width: 400, height: 300 });
+      setRect(frame.parentElement!, { width: 600, height: 300 });
+      const zoom = attachInlineZoom(frame, { kind: "raster", open: () => {}, fitFollowsViewHeight: follows });
+      control(frame, "Zoom in").click();
+      const scale = zoom.transform().scale;
+      // A shorter window: the cap (75vh) now fits the image at 300×225, in
+      // the same column width.
+      window.innerHeight = 600;
+      layOut(frame, { width: 300, height: 225 });
+      window.dispatchEvent(new window.Event("resize"));
+      nextFrame();
+      expect(frame.style.width).toBe(follows ? "300px" : "400px");
+      expect(frame.style.height).toBe(follows ? "225px" : "300px");
+      // The zoom stays relative to fit.
+      expect(zoom.transform().scale).toBe(scale);
+    }
+  });
+
   test("a carried zoom waits for its copy to be laid out, and is still carried by it meanwhile", () => {
     const { frame, zoom, resize, nextFrame } = setup();
     control(frame, "Zoom in").click();
@@ -862,7 +886,7 @@ describe("inline controls for narrow media", () => {
   // A narrow layout for the placement tests below: everything in the window
   // is the page's own content.
   function narrow(body: string, width = 400) {
-    const { window, document, nextFrame } = dom(body);
+    const { window, document, nextFrame, resize } = dom(body);
     window.innerWidth = width;
     window.innerHeight = 600;
     (document as any).elementFromPoint = (x: number, y: number) => (x >= 0 && y >= 0 && x <= width && y <= 600 ? document.body : null);
@@ -871,8 +895,35 @@ describe("inline controls for narrow media", () => {
         configurable: true,
         value: () => ({ left: x, top: y, x, y, right: x + w, bottom: y + h, width: w, height: h }),
       });
-    return { window, document, at, nextFrame };
+    return { window, document, at, nextFrame, resize };
   }
+
+  test("a focused image that becomes compact at fit keeps its toolbar placed as the page scrolls", () => {
+    const { window, document, at, nextFrame, resize } = narrow('<p><img id="i" alt="Narrow" src="a.png"></p>');
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    at(frame, 40, 300, 300, 200);
+    at(image, 40, 300, 300, 200);
+    at(frame.querySelector(".media-zoom-toolbar")!, 40, 252, 190, 48);
+    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    // Focused at fit, while wide enough for its toolbar over its corner.
+    const matches = frame.matches.bind(frame);
+    (frame as any).matches = (selector: string) => selector === ":focus-within" || (selector !== ":hover" && matches(selector));
+    frame.dispatchEvent(event(window, "focusin"));
+    expect(frame.classList.contains("is-compact")).toBe(false);
+    // The pane narrows: the media is now under 200px wide, its toolbar above it.
+    at(frame, 40, 300, 120, 80);
+    at(image, 40, 300, 120, 80);
+    resize(frame);
+    expect(frame.classList.contains("is-compact")).toBe(true);
+    expect(frame.classList.contains("has-toolbar-below")).toBe(false);
+    // The page scrolls until there is no room above it.
+    at(frame, 40, 20, 120, 80);
+    at(image, 40, 20, 120, 80);
+    document.dispatchEvent(new window.Event("scroll"));
+    nextFrame();
+    expect(frame.classList.contains("has-toolbar-below")).toBe(true);
+  });
 
 
   test("a shown compact toolbar is placed again when the view changes size, a height-only change too", () => {

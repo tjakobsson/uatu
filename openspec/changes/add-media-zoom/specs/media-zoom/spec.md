@@ -78,11 +78,15 @@ Inline zoom SHALL scale and pan the media inside the box it occupies at fit, cli
 - **AND** the image's margins and the text around it do not move
 
 ### Requirement: Inline zoom survives a change in width
-When the surface around zoomed inline media changes width for the same file and layout, such as a sidebar drag, a rotation or a window resize, the media SHALL be laid out at fit for the new width and keep its zoom level relative to fit, with the same media point centred. Media whose shape changed, or that is now small media, SHALL return to fit.
+When the surface around zoomed inline media changes width for the same file and layout, such as a sidebar drag, a rotation or a window resize, or the view's height changes for an image file preview, whose fit it caps, the media SHALL be laid out at fit for the new width and keep its zoom level relative to fit, with the same media point centred. Media whose shape changed, or that is now small media, SHALL return to fit.
 
 #### Scenario: A hidden preview keeps the zoom
 - **WHEN** zoomed inline media's surface is hidden, such as the touch preview behind the Files tab, possibly re-rendered by an edit meanwhile, and shown again at the same width
 - **THEN** the media is shown with the zoom it had
+
+#### Scenario: A shorter window keeps an image file's zoom relative to fit
+- **WHEN** an image file preview, fitted within its height cap, is zoomed inline and the window gets shorter without getting narrower
+- **THEN** the image is laid out at fit for the new cap and keeps its zoom level relative to fit
 
 #### Scenario: A narrower preview keeps the zoom
 - **WHEN** a document image zoomed inline to 2× is shown and the user drags the sidebar wider, so the image's box at fit narrows
@@ -135,6 +139,10 @@ Zoomable media narrower than 200 CSS pixels SHALL show its inline toolbar outsid
 #### Scenario: A scroll that hides the space above moves the toolbar below
 - **WHEN** narrow media's toolbar is shown above it and the page scrolls, such as by a touch pan handing off to the page, or a pinch-zoomed page is panned, until that space is under the sticky header or out of the visible area while the media is still in view
 - **THEN** the toolbar moves just below the media, inside the visible area
+
+#### Scenario: Media that becomes narrow while focused keeps its toolbar in view
+- **WHEN** media is focused at fit and its box narrows below 200 CSS pixels, so its toolbar moves outside it, and the page then scrolls
+- **THEN** the toolbar is placed again as the page scrolls, as for media that was narrow when it was focused
 
 #### Scenario: Narrow media taller than the view shows its toolbar beside it
 - **WHEN** narrow media runs past both the top and the bottom of the visible area and the pointer hovers its middle
@@ -396,6 +404,10 @@ The viewer SHALL support single-pointer drag-to-pan, cursor-anchored wheel and t
 - **THEN** the media returns to fit
 - **AND** the viewer remains open
 
+#### Scenario: A toolbar press between two backdrop taps is no double-tap
+- **WHEN** the user taps the empty backdrop, presses the toolbar, and taps the backdrop again at once
+- **THEN** the media does not fit, and the last tap counts as a lone tap
+
 #### Scenario: Arrow keys pan the media
 - **WHEN** the viewer is open and the user presses an arrow key, or Shift with an arrow key
 - **THEN** the view moves a step in that direction, or a larger step with Shift
@@ -524,12 +536,20 @@ For raster media, the viewer SHALL offer a "1:1 actual pixels" action that shows
 - **WHEN** the viewer shows a responsive image and the source the browser picks for it changes between a raster image and an SVG, as the window is resized, also when the SVG is its fallback suspended off-screen
 - **THEN** the viewer shows the new source and offers "1:1 actual pixels" only while that source is the raster image
 
+#### Scenario: A responsive image showing an SVG data URL opens that source
+- **WHEN** a `<picture>` whose browser-picked source is a percent-encoded SVG `data:` URL is opened in the viewer
+- **THEN** the viewer shows that source, not the fallback
+
 #### Scenario: A responsive image's SVG fallback opens with its real content
 - **WHEN** a `<picture>` whose fallback is an SVG has just scrolled into view and its SVG is still loading, and the user opens the viewer on it
 - **THEN** the viewer shows the SVG, not a placeholder
 
 ### Requirement: Images of unknown format are treated as vector
 An image SHALL count as raster only when its format is known: a URL whose path has a raster file extension, of any origin, or a `data:` URL with a raster image MIME type. Chat media, whose URLs name no format, SHALL instead count as raster only when chat recorded a raster MIME type for it. Any other image SHALL be treated as vector: no "1:1 actual pixels" action and smooth scaling.
+
+#### Scenario: JPEG XL and TIFF are raster
+- **WHEN** an image's URL ends in `.jxl`, `.tif` or `.tiff`, or its `data:` URL or recorded MIME type is `image/jxl` or `image/tiff`
+- **THEN** it counts as raster
 
 #### Scenario: A badge service image is treated as vector
 - **WHEN** the viewer shows a cross-origin image whose URL has no recognizable SVG or raster extension
@@ -583,7 +603,7 @@ When the shown file changes on disk and the preview re-renders, inline zoom and 
 - **AND** it shows the re-rendered second diagram
 
 #### Scenario: An edit during a pinch in the viewer ends the pinch
-- **WHEN** the user is pinching in the viewer and an edit swaps in the media's new content or removes it, or the viewer is resized
+- **WHEN** the user is pinching in the viewer and an edit swaps in the media's new content or removes it, a replacement fails to load, the media first loads, the viewer is resized, or the user fits it with the toolbar or a key
 - **THEN** the pinch ends without the media jumping, and a new pinch zooms from what is then shown
 
 #### Scenario: A changed aspect ratio resets to fit
@@ -624,7 +644,7 @@ When the shown file changes on disk and the preview re-renders, inline zoom and 
 - **THEN** the viewer stays open, keeps showing the diagram it had, and resets to fit
 
 #### Scenario: A diagram broken and then fixed comes back at fit
-- **WHEN** a Mermaid diagram is zoomed inline, an edit makes it fail to parse, and a later edit fixes it
+- **WHEN** a Mermaid diagram is zoomed inline, an edit or a theme redraw makes it fail, and a later edit or redraw draws it again
 - **THEN** the fixed diagram is shown at fit, not at the zoom it had before it broke
 
 #### Scenario: Removed media resets an open viewer to fit

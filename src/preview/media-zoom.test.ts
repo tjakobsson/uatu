@@ -12,7 +12,7 @@ import { parseHTML } from "linkedom";
 
 import { installDialogFake, type DialogFake } from "../../tests/dialog-fake";
 import { renderMarkdownToHtml } from "../render/markdown";
-import { __resetMermaidStateForTests, renderMermaidDiagrams } from "../render/preview";
+import { __resetMermaidStateForTests, renderMermaidDiagrams, rerenderMermaidDiagrams } from "../render/preview";
 import { inlineZoomOf } from "../zoom/inline";
 import {
   adoptPreviewMedia,
@@ -595,6 +595,41 @@ describe("selecting another file", () => {
       mount(key, '<div class="mermaid">graph TD; A-->B;</div>');
       await renderDiagrams(1);
       expect(scaleOf(preview.querySelector(".mermaid > .media-zoom-frame")!)).toBe(1);
+      releasePreviewZoom();
+    }
+  });
+
+  test("a theme redraw keeps a diagram's inline zoom, but not through a redraw that failed", async () => {
+    for (const failure of [null, "error", "nothing"] as const) {
+      let outcome: "valid" | "error" | "nothing" = "valid";
+      (globalThis as any).mermaid = {
+        initialize() {},
+        async run({ nodes }: { nodes: HTMLElement[] }) {
+          if (outcome === "nothing") throw new Error("render failed");
+          for (const node of nodes) {
+            node.innerHTML = outcome === "error"
+              ? '<svg aria-roledescription="error" viewBox="0 0 400 200"><text class="error-text">Syntax error</text></svg>'
+              : '<svg viewBox="0 0 400 200"><text>Valid diagram</text></svg>';
+          }
+        },
+      };
+      __resetMermaidStateForTests();
+      mount(newSession(), '<div class="mermaid">graph TD; A-->B;</div>');
+      await renderDiagrams(1);
+      preview.querySelector<HTMLElement>('.mermaid [data-zoom-action="zoom-in"]')!.click();
+      const redraw = async () => {
+        const rendered = frameRequested();
+        await rerenderMermaidDiagrams({ theme: "dark" });
+        await rendered;
+        nextFrame();
+      };
+      if (failure) {
+        outcome = failure;
+        await redraw();
+        outcome = "valid";
+      }
+      await redraw();
+      expect(scaleOf(preview.querySelector(".mermaid > .media-zoom-frame")!)).toBeCloseTo(failure ? 1 : 1.25, 9);
       releasePreviewZoom();
     }
   });

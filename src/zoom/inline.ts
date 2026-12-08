@@ -110,6 +110,11 @@ export type InlineZoomOptions = {
   // surface that leaves media on screen after it stopped presenting it (the
   // preview, while the next file loads) refuses zoom there.
   active?: () => boolean;
+  // The media's fit box depends on the view's height as well as its
+  // container's width (the image file preview caps it at a share of the
+  // view's height): a zoom is laid out again, relative to fit, when the
+  // view's height changes. Omitted, only the container's width counts.
+  fitFollowsViewHeight?: boolean;
 };
 
 // A zoom away from fit, with the fit box it was taken against and the media's
@@ -414,7 +419,7 @@ class InlineController implements InlineZoom {
   private readonly tracker = new GestureTracker(
     gestureZoom({
       transform: () => this.current,
-      toBox: point => this.local(point),
+      toBox: point => this.toMediaBox(point),
       limits: () => INLINE_LIMITS,
       move: next => this.apply(next, "settle"),
       // Zoomed, one finger pans the media. A touch sequence the controller
@@ -501,10 +506,23 @@ class InlineController implements InlineZoom {
     this.watchSize();
     // A page pinch changes the device pixels a CSS pixel covers, with no
     // layout change: zoomed raster media decides its pixelation again.
-    const visual = frame.ownerDocument.defaultView?.visualViewport;
+    const view = frame.ownerDocument.defaultView;
+    const visual = view?.visualViewport;
     if (visual) {
       on(visual, "resize", () => {
         if (this.zoomed) this.updatePixelation();
+      });
+    }
+    // A fit box capped by the view's height changes with that height alone,
+    // which the container's width does not show (see watchContainer).
+    if (view && options.fitFollowsViewHeight) {
+      let height = view.innerHeight;
+      on(view, "resize", () => {
+        if (view.innerHeight === height) return;
+        height = view.innerHeight;
+        if (this.zoomed) this.nextFrame(() => {
+          if (this.zoomed) this.refit();
+        });
       });
     }
     const toolbar = childWithClass(frame, TOOLBAR_CLASS);
@@ -706,8 +724,11 @@ class InlineController implements InlineZoom {
     this.frame.classList.toggle(SMALL_CLASS, this.small);
     this.frame.classList.toggle(COMPACT_CLASS, box.width < COMPACT_MEDIA_PX);
     // Placed now as well as when it shows: laid out while hidden, a toolbar
-    // past the edge of the visible area would widen the page.
+    // past the edge of the visible area would widen the page. One that has
+    // just become compact while it shows (hovered or focused) is kept placed
+    // from here on, as one compact when it showed is.
     this.placeToolbar();
+    if (this.toolbarShows()) this.watchScroll();
     this.syncTouchAction();
   }
 
@@ -922,7 +943,7 @@ class InlineController implements InlineZoom {
     announceZoom(inlineStatus(this.frame.ownerDocument), this.current.scale);
   }
 
-  private local(point: { x: number; y: number }) {
+  private toMediaBox(point: { x: number; y: number }) {
     const box = this.mediaBox();
     return { x: point.x - box.left, y: point.y - box.top };
   }

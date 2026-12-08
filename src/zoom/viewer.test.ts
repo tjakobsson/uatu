@@ -226,6 +226,14 @@ describe("media viewer stage", () => {
     expect(h.document.querySelector<HTMLElement>(".media-viewer-caption")!.textContent).toBe("");
   });
 
+  test("a caption shows the name exactly as given, its spaces too", () => {
+    const name = "  shot  final .png ";
+    h.viewer.openMediaViewer({ kind: "raster", src: "http://localhost/shot.png", alt: "Shot", caption: name }, {});
+    const caption = h.document.querySelector<HTMLElement>(".media-viewer-caption")!;
+    expect(caption.hidden).toBe(false);
+    expect(caption.textContent).toBe(name);
+  });
+
   test("the stage reports no committed state until the media is fitted", () => {
     h.viewer.openMediaViewer({ kind: "raster", src: "http://localhost/shot.png" }, {});
     const stage = h.document.querySelector(".media-viewer-stage")!;
@@ -889,6 +897,58 @@ describe("a viewer session across re-renders", () => {
       }
     });
 
+    test("a fit from the toolbar or a key, a replacement that fails, or the first load mid-pinch ends the pinch", () => {
+      runFrames();
+      const resized: (() => void)[] = [];
+      (h.window as any).ResizeObserver = class {
+        constructor(callback: () => void) { resized.push(callback); }
+        observe() {}
+        disconnect() {}
+      };
+      const images = recordImages();
+      const pinchOut = (time: number) => {
+        pointer("pointerdown", 1, 350, 300, time);
+        pointer("pointerdown", 2, 450, 300, time);
+        pointer("pointermove", 1, 300, 300, time + 16);
+        pointer("pointermove", 2, 500, 300, time + 16);
+      };
+      const expectPinchEnded = (time: number) => {
+        settle();
+        const after = state();
+        pointer("pointermove", 1, 250, 300, time);
+        pointer("pointermove", 2, 550, 300, time);
+        settle();
+        expect(state()).toEqual(after);
+        pointer("pointerup", 1, 250, 300, time + 16);
+        pointer("pointerup", 2, 550, 300, time + 16);
+      };
+      for (const change of ["button", "key", "error", "first load"] as const) {
+        const session = h.viewer.openMediaViewer({ kind: "raster", src: `http://localhost/${change}.png` }, {});
+        sizeViewport();
+        if (change === "first load") {
+          // Pinched before the image has a size, through a resize, then loaded.
+          pinchOut(0);
+          for (const callback of resized) callback();
+          finishLoading(images.at(-1)!, 400, 200);
+        } else {
+          finishLoading(images.at(-1)!, 400, 200);
+          pinchOut(0);
+          if (change === "button") press("Fit to screen");
+          else if (change === "key") {
+            const event = new h.window.Event("keydown", { bubbles: true, cancelable: true });
+            for (const [name, value] of Object.entries({ key: "0", shiftKey: false, ctrlKey: false, metaKey: false, altKey: false })) Object.defineProperty(event, name, { value });
+            h.document.querySelector(".media-viewer-close")!.dispatchEvent(event);
+          }
+          else {
+            session.replace({ kind: "raster", src: "http://localhost/broken.png" });
+            images.at(-1)!.dispatchEvent(new h.window.Event("error"));
+          }
+        }
+        expectPinchEnded(64);
+        session.close();
+      }
+    });
+
     test("a tap on the caption's text is not the empty backdrop: the viewer stays open", () => {
       h.viewer.openMediaViewer({ kind: "mermaid", svg: diagram("0 0 400 200", "One") }, {});
       const caption = h.document.querySelector<HTMLElement>(".media-viewer-caption")!;
@@ -904,6 +964,23 @@ describe("a viewer session across re-renders", () => {
       expect(dialogOpen()).toBe(true);
       // Beside the caption, the backdrop still closes it.
       tapAt(2, [100, 25], [101, 25], 1000);
+      settle();
+      expect(dialogOpen()).toBe(false);
+    });
+
+    test("a press on the toolbar between two backdrop taps keeps them from pairing into a fit", () => {
+      fitted();
+      press("Zoom in");
+      settle();
+      const zoomed = state();
+      // Above the zoomed media, on the empty backdrop.
+      tapAt(1, [400, 20], [401, 20], 1000);
+      // A press on the toolbar that runs nothing (it ends off the control).
+      const down = new h.window.Event("pointerdown", { bubbles: true });
+      Object.defineProperty(down, "button", { value: 0 });
+      h.document.querySelector(".media-viewer-toolbar")!.dispatchEvent(down);
+      tapAt(2, [400, 22], [401, 22], 1100);
+      expect(state()).toEqual(zoomed);
       settle();
       expect(dialogOpen()).toBe(false);
     });

@@ -51,11 +51,29 @@ function filePath(url: URL): string {
   }
 }
 
-// Raster formats a browser shows in an <img>, by file extension and by
-// `data:` MIME subtype.
-const RASTER_EXTENSION = /\.(apng|avif|bmp|gif|ico|jpe?g|png|webp)$/i;
-// Raster image MIME types a browser shows in an <img>.
-const RASTER_MIME = new Set(["image/apng", "image/avif", "image/bmp", "image/gif", "image/x-icon", "image/vnd.microsoft.icon", "image/jpeg", "image/png", "image/webp"]);
+// The raster image formats, each by its MIME types and its file extensions:
+// the one list both a URL's extension and a MIME type are read against. A
+// format a browser cannot show (TIFF outside Safari) is still raster: what
+// shows of it is never vector.
+const RASTER_FORMATS: { mime: string[]; extensions: string[] }[] = [
+  { mime: ["image/apng"], extensions: ["apng"] },
+  { mime: ["image/avif"], extensions: ["avif"] },
+  { mime: ["image/bmp"], extensions: ["bmp"] },
+  { mime: ["image/gif"], extensions: ["gif"] },
+  { mime: ["image/x-icon", "image/vnd.microsoft.icon"], extensions: ["ico"] },
+  { mime: ["image/jpeg"], extensions: ["jpg", "jpeg"] },
+  { mime: ["image/jxl"], extensions: ["jxl"] },
+  { mime: ["image/png"], extensions: ["png"] },
+  { mime: ["image/tiff"], extensions: ["tif", "tiff"] },
+  { mime: ["image/webp"], extensions: ["webp"] },
+];
+const RASTER_MIME = new Set(RASTER_FORMATS.flatMap(format => format.mime));
+const RASTER_EXTENSIONS = new Set(RASTER_FORMATS.flatMap(format => format.extensions));
+
+function hasRasterExtension(path: string): boolean {
+  const dot = path.lastIndexOf(".");
+  return dot >= 0 && !path.slice(dot).includes("/") && RASTER_EXTENSIONS.has(path.slice(dot + 1).toLowerCase());
+}
 
 // Whether a MIME type names a raster image format: a `data:` URL's, or one a
 // surface recorded for media whose URL names no format (chat's).
@@ -84,7 +102,7 @@ export function imageKind(source: string, base: string): "raster" | "svg-image" 
   try {
     const url = new URL(source, base);
     if (url.protocol === "data:") return "svg-image";
-    return RASTER_EXTENSION.test(filePath(url)) ? "raster" : "svg-image";
+    return hasRasterExtension(filePath(url)) ? "raster" : "svg-image";
   } catch {
     return "svg-image";
   }

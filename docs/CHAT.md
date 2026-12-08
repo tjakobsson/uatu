@@ -1096,7 +1096,7 @@ viewer. Attachment thumbnails, in sent messages, the queue and the
 composer, open the same viewer directly, showing the full image. They have
 no inline zoom at any size, because a thumbnail is only a preview of the
 image. The viewer shows the attachment's name, or a visual's alt text, as a
-caption across the top. It opens at fit, clear of the caption and the
+caption across the top, exactly as given. It opens at fit, clear of the caption and the
 toolbar, unless together they would take more than half its height (a phone
 held landscape), where the image is fitted larger beneath them. It supports drag, wheel and pinch zoom, double-click or double-tap
 on the image or the empty area around it to fit, its toolbar, which shows the zoom level relative to fit, the

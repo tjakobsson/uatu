@@ -19,8 +19,12 @@ const knownDimensions = new Map<string, { width: number; height: number }>();
 const MAX_KNOWN_DIMENSIONS = 256;
 let stopObserving: (() => void) | null = null;
 
+// The placeholder carries a marker of its own, ahead of its size, so it is
+// told from a real SVG data URL encoded the same way (a `<picture>` source).
+const PLACEHOLDER_MARKER = "data-uatu-svg-placeholder";
+
 function placeholder(width: number, height: number): string {
-  return `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"/>`)}`;
+  return `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" ${PLACEHOLDER_MARKER}="" width="${width}" height="${height}"/>`)}`;
 }
 
 // The path as written: zoom's own SVG test reads an encoded name
@@ -65,7 +69,8 @@ export function previewImageSource(image: HTMLImageElement): string {
   return images.get(image)?.source ?? image.getAttribute("src") ?? "";
 }
 
-// The shape every placeholder has, whatever its size.
+// The shape every placeholder has, whatever its size: up to and including
+// its marker.
 const PLACEHOLDER_PREFIX = placeholder(0, 0).slice(0, placeholder(0, 0).indexOf("width"));
 
 // Whether what the image shows (`currentSrc`) is this loader's placeholder,

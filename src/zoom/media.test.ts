@@ -9,6 +9,7 @@ import {
   enclosingLink,
   rasterEnlarged,
   imageKind,
+  isRasterMimeType,
   isSmallMedia,
   isSvgSource,
   isMermaidIdentity,
@@ -86,6 +87,17 @@ describe("image kind", () => {
     expect(imageKind("data:image/jpeg;base64,/9j/", BASE)).toBe("raster");
     for (const name of ["a.png", "a.jpg", "a.jpeg", "a.gif", "a.webp", "a.avif", "a.bmp", "a.ico", "a.apng"]) {
       expect(imageKind(`https://cdn.example.com/img/${name}?v=1`, BASE)).toBe("raster");
+    }
+  });
+
+  test("JPEG XL and TIFF are raster, by extension, data: MIME type and recorded MIME type", () => {
+    for (const name of ["a.jxl", "a.tif", "a.tiff", "A.TIFF"]) {
+      expect(imageKind(`https://cdn.example.com/img/${name}`, BASE)).toBe("raster");
+      expect(imageKind(`./${name}?revision=1`, BASE)).toBe("raster");
+    }
+    for (const mime of ["image/jxl", "image/tiff"]) {
+      expect(imageKind(`data:${mime};base64,AAAA`, BASE)).toBe("raster");
+      expect(isRasterMimeType(mime)).toBe(true);
     }
   });
 

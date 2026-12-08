@@ -195,7 +195,6 @@ export function openMediaViewer(descriptor: ViewerDescriptor, options: ViewerOpe
       internals.pending = null;
       internals.link = null;
       syncToolbar(internals);
-      endGesture(internals);
       fitToViewport(internals);
     },
     close: () => {
@@ -318,9 +317,13 @@ function createViewer(): ViewerInternals {
     action();
     announceLevel(internals);
   };
-  buttons.zoomIn.addEventListener("click", announced(() => zoomByStep(internals, ZOOM_STEP)));
-  buttons.zoomOut.addEventListener("click", announced(() => zoomByStep(internals, 1 / ZOOM_STEP)));
-  buttons.fit.addEventListener("click", announced(() => fitToViewport(internals)));
+  // Each action bound once, for its toolbar control and its key alike.
+  const zoomIn = announced(() => zoomByStep(internals, ZOOM_STEP));
+  const zoomOut = announced(() => zoomByStep(internals, 1 / ZOOM_STEP));
+  const fit = announced(() => fitToViewport(internals));
+  buttons.zoomIn.addEventListener("click", zoomIn);
+  buttons.zoomOut.addEventListener("click", zoomOut);
+  buttons.fit.addEventListener("click", fit);
   buttons.actualPixels.addEventListener("click", announced(() => showActualPixels(internals)));
   buttons.openLink.addEventListener("click", settledClick(buttons.openLink, () => {
     const link = internals.link;
@@ -347,20 +350,25 @@ function createViewer(): ViewerInternals {
       return;
     } else if (event.key === "+" || event.key === "=") {
       event.preventDefault();
-      announced(() => zoomByStep(internals, ZOOM_STEP))();
+      zoomIn();
     } else if (event.key === "-" || event.key === "_") {
       event.preventDefault();
-      announced(() => zoomByStep(internals, 1 / ZOOM_STEP))();
+      zoomOut();
     } else if (event.key === "0" || event.key.toLowerCase() === "f") {
       event.preventDefault();
-      announced(() => fitToViewport(internals))();
+      fit();
     }
   });
 
   // Any further press in the viewer, on the media, the backdrop or a toolbar
   // control, means the last backdrop tap was not a lone one: it does not
-  // close the viewer under a reader who has gone on using it.
-  dialog.addEventListener("pointerdown", () => cancelPendingClose(internals), { capture: true });
+  // close the viewer under a reader who has gone on using it. Nor does it
+  // pair with the next one: a press outside the viewport, which the tracker
+  // does not see, breaks the tap sequence too.
+  dialog.addEventListener("pointerdown", event => {
+    cancelPendingClose(internals);
+    if (!viewport.contains(event.target as Node)) internals.tracker.forgetTap();
+  }, { capture: true });
 
   // Safari's trackpad pinch arrives as WebKit gesture events, not as
   // Ctrl+wheel: they zoom the media about the pinch, and are cancelled so the
@@ -443,8 +451,9 @@ function createViewer(): ViewerInternals {
   const Observer = window.ResizeObserver;
   if (Observer) {
     new Observer(() => {
-      if (!dialog.open || !internals.content.base) return;
+      if (!dialog.open) return;
       endGesture(internals);
+      if (!internals.content.base) return;
       if (internals.fitted) fitToViewport(internals);
       else apply(internals, internals.transform, "now");
     }).observe(viewport);
@@ -637,11 +646,12 @@ function closeViewer(internals: ViewerInternals): void {
 // pointer whose `pointerup` never arrived would leave a phantom finger, and a
 // trailing single tap would pair with the first tap of the next open into a
 // double-tap.
-// End any gesture under way: its pointers, and a trackpad pinch. Every path
-// that replaces the content or resets the transform from outside the gesture
-// (an open, a close, a swap, an orphaned media's fit, a viewport resize) ends
-// it here, since the gesture measured from a baseline that no longer holds
-// and its next move would reapply that baseline.
+// End any gesture under way: its pointers, and a trackpad pinch. A transform
+// set from outside the gesture ends it in `apply`; the paths that replace or
+// clear the content without one (an open, a close, a swap, a resize before
+// the media has a size) end it here too, since the gesture measured from a
+// baseline that no longer holds and its next move would reapply that
+// baseline.
 function endGesture(internals: ViewerInternals): void {
   internals.tracker.reset();
   internals.trackpadPinch = null;
@@ -728,9 +738,10 @@ function syncToolbar(internals: ViewerInternals): void {
   if (lostFocus) buttons.close.focus();
 }
 
-// Text only, so a hostile file name stays inert.
+// Text only, so a hostile file name stays inert, and as given: the name the
+// surface passes is shown unchanged.
 function syncCaption(internals: ViewerInternals, caption: string | undefined): void {
-  const text = caption?.trim() ?? "";
+  const text = caption ?? "";
   internals.caption.textContent = text;
   internals.caption.hidden = text === "";
   if (text) internals.dialog.setAttribute("aria-describedby", internals.caption.id);
@@ -897,8 +908,13 @@ function mediaRect(internals: ViewerInternals) {
 
 // The single choke point for moving the media: every route — drag, pinch,
 // wheel, toolbar, keyboard — is bounded here by construction, keeping at
-// least PAN_KEEP_VISIBLE of it on screen, in both input modes.
+// least PAN_KEEP_VISIBLE of it on screen, in both input modes. A transform
+// set at once ("now") is set from outside a gesture (a fit, a step, a key,
+// actual pixels, a swap, a resize), so it ends any gesture under way, even
+// before the media has a size: no caller can leave one measuring from a
+// baseline that no longer holds.
 function apply(internals: ViewerInternals, next: ZoomTransform, mode: CommitMode, measured?: Geometry): void {
+  if (mode === "now") endGesture(internals);
   if (!internals.content.base) {
     return;
   }

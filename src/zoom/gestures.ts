@@ -169,6 +169,12 @@ export class GestureTracker {
     this.end(point, true);
   }
 
+  // A press the tracker does not see (a toolbar control's) still breaks a
+  // tap sequence: the next tap pairs with nothing before it.
+  forgetTap(): void {
+    this.lastTap = null;
+  }
+
   // Drop every live pointer and any pending tap. A surface that is reused
   // (the viewer across opens) calls this so a pointer whose release never
   // arrived does not leave a phantom finger, and a trailing tap does not pair
