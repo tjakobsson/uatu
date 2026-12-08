@@ -12026,4 +12026,10 @@ html[data-ui-mode="touch"] diffs-container {
   background: var(--surface-subtle); color: inherit; font: inherit; cursor: pointer;
 }
 .layout-offer .layout-offer-switch { border-color: var(--accent); background: var(--accent); color: #fff; }
+/* While the bar is offered, --layout-offer-reserve is the viewport height it
+   covers (from its top down): the preview fills the rest of a screen, so its
+   top can scroll to the viewport's top, and the page leaves room below it so
+   nothing ends behind the bar. */
+html[data-layout-offer] .preview-shell { min-height: calc(100dvh - var(--titlebar-inset, 0px) - var(--layout-offer-reserve, 0px)); box-sizing: border-box; }
+html[data-layout-offer][data-ui-mode="desktop"] .app-shell { padding-bottom: calc(var(--device-safe-bottom, 0px) + var(--layout-offer-reserve, 0px)); }
 .layout-offer button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

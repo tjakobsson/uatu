@@ -242,15 +242,13 @@ test.describe("narrow fine-pointer window", () => {
     await expect(offer(page)).toBeVisible();
     await expect(offer(page)).toContainText("Narrow window: switch to touch layout?");
     // The stacked layout puts the sidebar (about 730px here) first; the page
-    // scrolls the preview up into view. The preview shell is shorter than
-    // the viewport, so the scroll stops at the page's end with the whole
-    // preview on screen rather than with its top at the viewport's.
-    await expect.poll(() => page.evaluate(() => {
-      const shell = document.querySelector(".preview-shell")!.getBoundingClientRect();
-      return shell.top >= 0 && shell.top < innerHeight / 2 && shell.bottom <= innerHeight + 1;
-    })).toBe(true);
-    // A bar pinned to the bottom, not a dialog: the preview stays reachable.
+    // scrolls the preview's top to the viewport's top (no fixed chrome sits
+    // above it here), and the preview ends above the offer bar.
+    await expect.poll(() => page.evaluate(() => Math.abs(document.querySelector(".preview-shell")!.getBoundingClientRect().top))).toBeLessThanOrEqual(1);
     const bar = (await offer(page).boundingBox())!;
+    const shell = (await page.locator(".preview-shell").boundingBox())!;
+    expect(shell.y + shell.height, "the preview ends above the offer bar").toBeLessThanOrEqual(bar.y + 1);
+    // A bar pinned to the bottom, not a dialog: the preview stays reachable.
     expect(bar.y + bar.height).toBeGreaterThan(844 - 24);
     expect(bar.x).toBeGreaterThanOrEqual(0);
     expect(bar.x + bar.width).toBeLessThanOrEqual(390);

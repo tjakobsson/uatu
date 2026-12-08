@@ -1,16 +1,18 @@
 // A desktop-layout window narrowed to phone width while a preview is open
 // (a resized browser, a split screen): the stacked layout puts the sidebar
 // above the preview, so what was being read ends up a screen or more down.
-// The window keeps the preview in view (its top scrolled to the viewport's)
-// and offers touch layout with one small, non-blocking bar: "Switch to touch
-// layout?" with Switch and Not now. An explicit desktop choice (the layout
+// The window keeps the preview in view (its top scrolled to the viewport's,
+// below any fixed chrome, with room left so it ends above the bar) and offers
+// touch layout with one small, non-blocking bar: "Switch to touch layout?"
+// with Switch and Not now. An explicit desktop choice (the layout
 // toggle) is respected: no offer then. Not now holds for the page.
 
 import { appState } from "./state";
 import { presentationLocalStorage } from "./presentation-storage";
 import { onUiModeChange, readUiModeOverride, setUiMode, uiMode } from "./ui-mode";
 
-// Phone width: the same breakpoint as styles.css's `(max-width: 640px)`.
+// Phone width: the same breakpoint as styles.css's `(max-width: 640px)`
+// media queries (the stacked layout); change both together.
 export const NARROW_QUERY = "(max-width: 640px)";
 
 export function shouldOfferTouchLayout(input: {
@@ -31,6 +33,20 @@ const previewShown = () => appState.previewMode.kind !== "empty" && !document.qu
 function hideOffer(): void {
   bar?.remove();
   bar = null;
+  window.removeEventListener("resize", reserveRoom);
+  const root = document.documentElement;
+  root.removeAttribute("data-layout-offer");
+  root.style.removeProperty("--layout-offer-reserve");
+}
+
+// The viewport height the bar covers, from its top down: the preview ends
+// above it (styles.css, `html[data-layout-offer]`).
+function reserveRoom(): void {
+  if (!bar?.isConnected) return;
+  const reserve = Math.max(0, Math.ceil(window.innerHeight - bar.getBoundingClientRect().top));
+  const root = document.documentElement;
+  root.style.setProperty("--layout-offer-reserve", `${reserve}px`);
+  root.setAttribute("data-layout-offer", "");
 }
 
 function showOffer(): void {
@@ -51,17 +67,18 @@ function showOffer(): void {
     hideOffer();
   });
   document.body.append(bar);
+  reserveRoom();
+  window.addEventListener("resize", reserveRoom);
 }
 
-// The preview's top to the viewport's top, as opening a preview in the
-// stacked layout does.
+// The preview's top to the viewport's top, below the only fixed chrome that
+// can sit there (UatuCode Desktop's titlebar inset).
 function keepPreviewInView(): void {
   const shell = document.querySelector<HTMLElement>(".preview-shell");
   if (!shell) return;
-  const top = shell.getBoundingClientRect().top;
-  if (top <= window.innerHeight / 2) return;
+  const inset = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--titlebar-inset")) || 0;
   const root = document.scrollingElement ?? document.documentElement;
-  root.scrollTop += top;
+  root.scrollTop += shell.getBoundingClientRect().top - inset;
 }
 
 export function initNarrowLayoutOffer(): void {
