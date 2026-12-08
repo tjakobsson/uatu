@@ -104,6 +104,32 @@ test("chunk extensions need a token name, and trailers must be field lines", () 
   expect(chunkedFramed("5\r\nhello\r\n0\r\n folded: 1\r\n\r\n")).toBe(false);
 });
 
+test("a framing value with a long run of interior spaces is judged in linear time", () => {
+  // Within the 64 KiB head limit; a backtracking trim took seconds here.
+  const spaces = " ".repeat(60_000);
+  const started = performance.now();
+  expect(framed(`Content-Length: 1${spaces}2`)).toBe(false);
+  expect(framed(`Transfer-Encoding: gzip${spaces}x, chunked`)).toBe(false);
+  expect(framed(`Content-Length: ${spaces}5${spaces}`)).toBe(true);
+  expect(performance.now() - started).toBeLessThan(500);
+});
+
+test("field values allow only visible characters, obs-text, spaces and tabs, in head and trailers", () => {
+  expect(isWellFormedFieldLine("X-A: visible \t text \u00e9")).toBe(true);
+  expect(isWellFormedFieldLine("X-A: a\u0000b")).toBe(false);
+  expect(isWellFormedFieldLine("X-A: a\u007fb")).toBe(false);
+  expect(framed("X-A: a\u0000b", "Content-Length: 5")).toBe(false);
+  expect(statusOf("HTTP/1.1 404 Not\u0000Found")).toBeUndefined();
+  const trailerFramed = (trailer: string) => {
+    const tracker = createBodyFramingTracker("GET", "404", ["Transfer-Encoding: chunked"])!;
+    tracker.feed(Buffer.from(`5\r\nhello\r\n0\r\n${trailer}\r\n\r\n`, "latin1"));
+    return tracker.framed && tracker.done;
+  };
+  expect(trailerFramed("X-Trailer: fine\u00e9")).toBe(true);
+  expect(trailerFramed("X-Trailer: a\u0000b")).toBe(false);
+  expect(trailerFramed("X-Trailer: a\u007fb")).toBe(false);
+});
+
 test("a malformed header line in the answer head breaks the framing", () => {
   // Whitespace before the colon would otherwise hide a framing field.
   expect(framed("Transfer-Encoding : chunked", "Content-Length: 5")).toBe(false);

@@ -41,6 +41,7 @@ Media GET/HEAD SHALL use revision-bound routes under the workspace base path, en
 - **THEN** it determines where the answer ends from that framing (after the headers, after that many body bytes, or after the terminating zero-size chunk and trailers, however the bytes are split) and closes the connections there, whether or not the application closes its connection
 - **AND** a chunked body counts as framed only if every line ends with CRLF, every chunk size has at most 13 significant hex digits, anything after a size is one or more extensions, each `;` then a token name, optionally `=` and a token or quoted-string value, with spaces or tabs allowed around them, and every trailer line is a well-formed field line; extension and trailer lines may be of any length
 - **AND** framing header values are trimmed of HTTP whitespace (spaces and tabs) only; other whitespace, such as a no-break space, is not trimmed, and the remaining value must match its field's grammar or the framing is broken
+- **AND** every header and trailer field value, and the status line's reason phrase, may hold only visible characters, obs-text, spaces and tabs; any other byte, such as NUL or DEL, breaks the framing
 - **AND** a `Transfer-Encoding` frames the body as chunked only if every listed coding is a plain token, without parameters or empty elements, and `chunked` appears only as the last; a `Content-Length` beside it is still validated, and when both are valid the `Transfer-Encoding` delimits the body
 - **AND** malformed framing breaks the framing even for a HEAD request or a 204 or 304 status: a folded (obs-fold) header line anywhere in the answer's header block, a bare CR or LF anywhere in it, a header line that is not a field name directly followed by a colon (such as a name with whitespace before its colon), or an invalid `Transfer-Encoding` or `Content-Length` value; only well-formed framing on those answers means no body
 - **AND** an answer without any of these framings, or whose framing breaks those rules, is complete when the application closes its connection
@@ -67,7 +68,7 @@ Media GET/HEAD SHALL use revision-bound routes under the workspace base path, en
 - **THEN** those bytes SHALL NOT reach the application listener
 
 #### Scenario: Input held for an answer is bounded
-- **WHEN** a client sends more than 64 KiB after its upgrade request's headers before the final answer
+- **WHEN** a client sends more than 64 KiB after its upgrade request's headers before the final answer, while the boundary has not started retiring the connection (after that, client input is discarded rather than held)
 - **THEN** the boundary closes the connection, ending the application's request, without holding more than 64 KiB or pausing reads, including bytes that arrive with the handshake
 
 #### Scenario: An upgrade request whose Host forms no URL is closed
@@ -85,7 +86,7 @@ Media GET/HEAD SHALL use revision-bound routes under the workspace base path, en
 - **AND** no connection to the application is opened
 
 #### Scenario: The client's end of input follows what the application receives
-- **WHEN** the client ends its side, at any point, of an upgrade's connection that the boundary forwards to the application (not one it rejects itself, such as an upgrade request with a body)
+- **WHEN** the client ends its side of an upgrade's connection that the boundary forwards to the application (not one it rejects itself, such as an upgrade request with a body), before the boundary starts retiring the connection (after that, the end of input is neither held nor forwarded)
 - **THEN** the application sees that end of input after the complete upgrade request and after every byte of the client's that it receives
 - **AND** while the answer is pending and nothing is held, or once the upgrade is refused, the end of input is passed on without waiting, so a refused answer that streams is ended
 - **AND** if bytes are held for a possible 101, the end of input waits for the final answer and, on a 101, follows those bytes

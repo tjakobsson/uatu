@@ -349,10 +349,14 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     // Every answer byte written toward the client is counted, so tests can
     // compare what was queued with what arrived.
     const countAnswer = (data: Buffer) => { options.metrics?.inc(UPGRADE_METRICS.answerBytes, data.length); return data; };
+    // The drain wait an answer write left pending; the 101 handoff takes the
+    // gauge over from it, so the gauge has one owner at a time.
+    let pendingDrain: (() => void) | undefined;
     const writeClient = (data: Buffer) => {
       if (socket.write(countAnswer(data)) || waitingForClientDrain) return;
       markClientBackpressure(); upstream.pause();
-      socket.once("drain", () => { clearClientBackpressure(); if (drainMayResumeUpstream) upstream.resume(); });
+      pendingDrain = () => { pendingDrain = undefined; clearClientBackpressure(); if (drainMayResumeUpstream) upstream.resume(); };
+      socket.once("drain", pendingDrain);
     };
     /** Releases what was held for a final answer: client bytes and EOF. */
     const releaseHeldInput = () => { dropHeld(); holdEnd(false); };
@@ -360,7 +364,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     // Once retiring starts, a client EOF is only observed by the retirement
     // itself: it is neither held nor forwarded.
     let retiring = false;
-    const forwardEnd = () => {
+    const forwardOrHoldClientEof = () => {
       if (retiring || !clientEnded || upstream.writableEnded) return;
       const canForwardClientEof = phase === "accepted" || phase === "refused" || (phase === "pending" && heldBytes === 0);
       if (canForwardClientEof) upstream.end();
@@ -405,7 +409,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     upstream.on("end", () => { if (phase === "accepted" && !socket.writableEnded) socket.end(); });
     if (head.length) hold(head);
     socket.on("data", hold);
-    socket.once("end", () => { clientEnded = true; forwardEnd(); });
+    socket.once("end", () => { clientEnded = true; forwardOrHoldClientEof(); });
     upstream.once("connect", () => {
       upstream.write(`${request.method} ${request.url} HTTP/${request.httpVersion}\r\n`);
       let hasConnectionHeader = false;
@@ -415,7 +419,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
         upstream.write(`${name}: ${request.rawHeaders[i + 1]}${connectionSuffix}\r\n`);
       }
       upstream.write(hasConnectionHeader ? "\r\n" : "Connection: close\r\n\r\n");
-      phase = "pending"; forwardEnd();
+      phase = "pending"; forwardOrHoldClientEof();
     });
     // Answer header blocks; the bytes of an unfinished one are a gauge.
     let answerHeadLength = 0;
@@ -441,16 +445,17 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
           // take over flow control in both directions.
           phase = "accepted";
           for (const chunk of held) upstream.write(chunk);
-          dropHeld(); forwardEnd();
+          dropHeld(); forwardOrHoldClientEof();
           // Counted as paused for the client until the write callback says
           // the handoff has been flushed; write() returning true only means
           // it is below the high-water mark.
           socket.pause();
+          if (pendingDrain) { socket.off("drain", pendingDrain); pendingDrain = undefined; }
           markClientBackpressure();
           socket.write(countAnswer(Buffer.concat([block, rest])), error => {
             clearClientBackpressure();
             // Neither pipe ends the other side: the private side's close retires
-            // the client side, the client's EOF is forwarded by forwardEnd.
+            // the client side, the client's EOF is forwarded by forwardOrHoldClientEof.
             if (!error && !socket.writableEnded) { socket.pipe(upstream, { end: false }); upstream.pipe(socket, { end: false }); }
           });
           return;
@@ -462,7 +467,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
         const rewrittenHeadLines = [lines[0]!, ...withoutConnectionFields(lines.slice(1))];
         writeClient(Buffer.from(`${rewrittenHeadLines.join("\r\n")}\r\nConnection: close\r\n\r\n`, "latin1"));
         socket.resume(); // discard what the browser sends next
-        dropHeld(); forwardEnd();
+        dropHeld(); forwardOrHoldClientEof();
         relayRefusedBody(status === undefined ? undefined : createBodyFramingTracker(request.method, status, lines.slice(1)), rest);
         return;
       }

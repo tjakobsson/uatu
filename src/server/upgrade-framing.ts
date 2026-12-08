@@ -35,20 +35,27 @@ export function createAnswerHeadScanner(limit: number, onLength: (length: number
  * out of bounds, leaving the answer to end with the connection. */
 export type BodyFramingTracker = { feed: (data: Buffer) => number; readonly done: boolean; readonly framed: boolean };
 
-/** One HTTP token (RFC 9110 5.6.2): field names, transfer codings and chunk
- * extension names and values. */
-const TOKEN = "[!#$%&'*+.^_`|~0-9A-Za-z-]+";
-const TOKEN_CHAR = /^[!#$%&'*+.^_`|~0-9A-Za-z-]$/;
+/** The characters of an HTTP token (RFC 9110 5.6.2): field names, transfer
+ * codings and chunk extension names and values. Every token pattern below is
+ * built from this one class, compiled once. */
+const TOKEN_CLASS = "[!#$%&'*+.^_`|~0-9A-Za-z-]";
+const TOKEN = new RegExp(`^${TOKEN_CLASS}+$`);
+const TOKEN_CHAR = new RegExp(`^${TOKEN_CLASS}$`);
+/** Field-value and reason-phrase characters (RFC 9110 5.5, RFC 9112 4):
+ * HTAB, SP, VCHAR and obs-text, so no CR, LF, NUL or other control. */
+const FIELD_VALUE_CLASS = "[\\t\\x20-\\x7e\\x80-\\xff]";
+const isFieldValueByte = (byte: number) => byte === 0x09 || (byte >= 0x20 && byte !== 0x7f && byte <= 0xff);
 /** Whether a header line is well formed: a token name directly before the
- * colon, and no bare CR or LF anywhere in it. Framing and the refusal's
+ * colon, then only field-value characters. Framing and the refusal's
  * Connection rewrite both use this one rule. */
-const FIELD_LINE = new RegExp(`^${TOKEN}:[^\\r\\n]*$`);
+const FIELD_LINE = new RegExp(`^${TOKEN_CLASS}+:${FIELD_VALUE_CLASS}*$`);
 export const isWellFormedFieldLine = (line: string) => FIELD_LINE.test(line);
 
 /** The status code of a well-formed status line (`HTTP/1.x SP 3DIGIT`, x
- * one digit, then optionally SP and a reason phrase, with no bare CR or LF),
- * or undefined. */
-export const statusOf = (line: string) => /^HTTP\/1\.\d (\d{3})(?: [^\r\n]*)?$/.exec(line)?.[1];
+ * one digit, then optionally SP and a reason phrase of field-value
+ * characters), or undefined. */
+const STATUS_LINE = new RegExp(`^HTTP\\/1\\.\\d (\\d{3})(?: ${FIELD_VALUE_CLASS}*)?$`);
+export const statusOf = (line: string) => STATUS_LINE.exec(line)?.[1];
 
 /** Header lines without their well-formed Connection fields. A field is the
  * line and its continuation lines; it is removed only if the line is well
@@ -68,8 +75,16 @@ export function withoutConnectionFields(headerLines: string[]): string[] {
   return kept;
 }
 
-/** Strips HTTP optional whitespace (SP and HTAB) only, unlike `trim()`. */
-const trimOws = (text: string) => text.replace(/^[ \t]+|[ \t]+$/g, "");
+/** Strips HTTP optional whitespace (SP and HTAB) only, unlike `trim()`, by
+ * scanning inward from both ends: linear, whatever runs of spaces the value
+ * holds inside. */
+function trimOws(text: string): string {
+  const isOws = (index: number) => text[index] === " " || text[index] === "\t";
+  let start = 0, end = text.length;
+  while (start < end && isOws(start)) start++;
+  while (end > start && isOws(end - 1)) end--;
+  return text.slice(start, end);
+}
 
 /** The end of a final answer's body (RFC 9112 6.3). Malformed framing comes
  * first and always means the connection's close, which `undefined` stands
@@ -93,7 +108,7 @@ export function createBodyFramingTracker(method: string | undefined, status: str
   // element), with chunked only last.
   const transferEncodings = values("transfer-encoding");
   const codings = transferEncodings.join(",").split(",").map(coding => trimOws(coding).toLowerCase());
-  if (transferEncodings.length && (!codings.every(coding => new RegExp(`^${TOKEN}$`).test(coding))
+  if (transferEncodings.length && (!codings.every(coding => TOKEN.test(coding))
     || codings.slice(0, -1).includes("chunked"))) return undefined;
   // A Content-Length is validated even beside a Transfer-Encoding, which
   // still delimits the body when both are valid: a single run of digits.
@@ -170,7 +185,7 @@ function chunkedBodyEnd(): BodyFramingTracker {
   };
   const trailerByte = (byte: number) => {
     const char = String.fromCharCode(byte);
-    if (trailerPart === "value") return;
+    if (trailerPart === "value") { if (!isFieldValueByte(byte)) state = "unframed"; return; }
     if (char === ":" && lineHasBytes) trailerPart = "value";
     else if (!isToken(char)) state = "unframed";
   };

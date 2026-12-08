@@ -717,12 +717,19 @@ const smallRefusal = "HTTP/1.1 404 Not Found\r\nContent-Length: 7\r\n\r\nrefused
 test("lingering: a longer injected linger is clamped to the default 2 seconds", async () => {
   const app = await privateListenerBoundary(socket => socket.write(smallRefusal), { upgradeLingerMs: 60_000 });
   app.wire.answer();
+  // Record the delays the boundary asks timers for, instead of timing them.
+  const delays: number[] = [];
+  const realSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = ((handler: () => void, delay?: number, ...rest: unknown[]) => {
+    delays.push(delay ?? 0); return realSetTimeout(handler, delay, ...rest);
+  }) as typeof setTimeout;
+  disposals.push(() => { globalThis.setTimeout = realSetTimeout; });
   const connection = openConnectionWithTeardown(app, { allowHalfOpen: true });
   connection.socket.write(websocketUpgradeRequest("/refused", app.host));
-  await until(() => connection.ended());
-  const ended = Date.now();
-  await waitForClosureWhileWriting(connection);
-  expect(Date.now() - ended).toBeLessThan(3000);
+  await until(() => connection.ended() && app.retiring() === 1);
+  globalThis.setTimeout = realSetTimeout;
+  expect(delays).toContain(2000);
+  expect(Math.max(...delays)).toBe(2000);
 });
 
 test("lingering: graceful stop ends it at once, well before the linger timer", async () => {
@@ -885,6 +892,26 @@ test("a client's EOF during retirement is not held or forwarded", async () => {
 });
 
 // Accepted upgrades.
+
+test("a 101 behind a backpressured informational answer keeps the handoff the gauge's only owner", async () => {
+  const hint = `HTTP/1.1 103 Early Hints\r\nLink: <${"l".repeat(60 * 1024)}>\r\n\r\n`;
+  const tunnel = "t".repeat(256 * 1024);
+  const tunnelStarts: { paused: boolean; waiting: number }[] = [];
+  const privateConnections = capturePrivateConnections(socket => tunnelStarts.push({ paused: socket.isPaused(), waiting: app.backpressure() }));
+  const app = await privateListenerBoundary(socket => socket.write(`${hint}${ACCEPTED_101}${tunnel}`), { connectPrivate: privateConnections.connectPrivate });
+  app.wire.answer();
+  const connection = openConnectionWithTeardown(app);
+  connection.socket.pause();
+  connection.socket.write(websocketUpgradeRequest("/socket", app.host));
+  await until(() => app.peakBackpressure() === 1);
+  connection.socket.resume();
+  await until(() => connection.received().endsWith(tunnel));
+  // The informational answer's drain wait was handed over to the 101 handoff,
+  // which alone cleared the gauge, just before the tunnel started.
+  expect(tunnelStarts).toEqual([{ paused: true, waiting: 0 }]);
+  expect(app.backpressure()).toBe(0);
+  expect(connection.received()).toBe(`${hint}${ACCEPTED_101}${tunnel}`);
+});
 
 test("the application's end of a tunnel reaches the client while writes toward the application are blocked", async () => {
   let privateSide!: NetSocket;
