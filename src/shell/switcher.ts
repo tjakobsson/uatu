@@ -33,7 +33,8 @@ export type SwitcherHubFacts = {
   branchLike: boolean;
   // What the Hub's list says about the current session; null when unknown.
   running: boolean | null;
-  dotClass: string;
+  // Whether the chip's liveness dot shows the session live.
+  live: boolean;
   badge: { kind: "awaiting" | "finished" | "working"; count: number } | null;
   badgeLabel: string;
   start: "starting" | "unlock" | "failed" | null;
@@ -45,6 +46,9 @@ export type SwitcherHub = {
   renderCheckouts(list: HTMLElement, query: string): void;
   // `+ New` for the current repository, or null.
   newControl(returnFocus: () => HTMLElement): HTMLButtonElement | null;
+  // Whether `node` is inside a popup the Hub's part opened from the dialog
+  // (+ New's worktree menu): the dialog's own, though outside its panel.
+  ownsPopup(node: Node): boolean;
   startCurrent(): void;
   footerLinks(): { label: string; href: string }[];
   refresh(): void;
@@ -101,7 +105,7 @@ export function initSwitcher(): void {
   document.addEventListener("focusin", event => {
     if (!state.open) return;
     const target = event.target as Element | null;
-    if (!target || panel.contains(target) || target.closest?.('[role="menu"][aria-label="Create worktree"], dialog')) return;
+    if (!target || panel.contains(target) || ownedOutsidePanel(target)) return;
     if (target === toggle || target === button) return;
     panel.focus({ preventScroll: true });
   });
@@ -113,11 +117,19 @@ export function initSwitcher(): void {
     // The click that opened it (the chip, the button) is still bubbling.
     if (toggle?.contains(target) || button?.contains(target) || state.opener?.contains(target)) return;
     // The worktree fork menu opened from + New sits outside the panel.
-    if ((target as Element).closest?.('[role="menu"][aria-label="Create worktree"], dialog')) return;
+    if (ownedOutsidePanel(target)) return;
     closeSwitcher({ restoreFocus: false });
   });
   window.addEventListener("resize", () => { if (state.open) positionPanel(); });
   refreshSwitcher();
+}
+
+// The dialog's popups outside its panel: + New's worktree menu, and the
+// worktree dialog (a modal <dialog>) its items open.
+function ownedOutsidePanel(node: Node): boolean {
+  if (hub?.ownsPopup(node)) return true;
+  const element = typeof (node as Element).closest === "function" ? node as Element : node.parentElement;
+  return element?.closest("dialog") != null;
 }
 
 function toggleSwitcher(opener: HTMLElement): void {
@@ -157,7 +169,7 @@ function renderChrome(): void {
       } else if (label.textContent !== facts.name || label.children.length) label.textContent = facts.name;
     }
     const dot = toggle.querySelector<HTMLElement>(".indicator-dot");
-    if (dot) dot.className = facts.dotClass;
+    if (dot) dot.className = facts.live ? "indicator-dot is-live" : "indicator-dot";
     toggle.toggleAttribute("data-stopped", facts.running === false);
     paintBadge(toggle.querySelector<HTMLElement>("#hub-activity-badge"), facts.badge);
     toggle.setAttribute("aria-label", spoken);
@@ -210,8 +222,7 @@ export function openSwitcher(options: { opener?: HTMLElement } = {}): void {
   hub.refresh();
   // On touch the search is not focused: the keyboard would cover the list.
   // The dialog itself takes focus there.
-  if (touchMode() || !search) panel.focus({ preventScroll: true });
-  else search.focus({ preventScroll: true });
+  focusDialogStart(panel);
 }
 
 export function closeSwitcher(options: { restoreFocus?: boolean } = {}): void {
@@ -262,7 +273,8 @@ function onDocumentKeydown(event: KeyboardEvent): void {
   if (event.key === "Escape") {
     // A modal dialog above (the worktree dialog) owns its own Escape.
     // So does the worktree menu opened from + New.
-    if ((document.activeElement as Element | null)?.closest?.('dialog[open], [role="menu"][aria-label="Create worktree"]')) return;
+    const active = document.activeElement;
+    if (active && (active.closest?.("dialog[open]") || hub?.ownsPopup(active))) return;
     event.preventDefault();
     closeSwitcher();
     return;
@@ -341,24 +353,60 @@ function renderPanel(): void {
   paintActive();
 }
 
+const START_WORDS = { starting: "Starting…", unlock: "Unlock in Hub…", failed: "Start failed" } as const;
+
+// The status card is updated in place: Start stays the same node through
+// Starting…, Start failed and Unlock in Hub…, so keyboard focus on it
+// survives. When the session runs and Start goes, focus on it moves to where
+// the dialog starts it: the search on desktop, the dialog itself on touch.
 function renderStatus(panel: HTMLElement, current: SwitcherHub): void {
   const status = panel.querySelector<HTMLElement>("#switcher-status");
   if (!status) return;
   const facts = current.facts();
   const stopped = facts.running === false;
-  const startWords = { starting: "Starting…", unlock: "Unlock in Hub…", failed: "Start failed" } as const;
+  let row = status.querySelector<HTMLElement>(".switcher-status-row");
+  if (!row) {
+    status.innerHTML = `<div class="switcher-status-row">
+      <span class="switcher-status-key">Working in</span>
+      <span class="switcher-status-value"></span>
+    </div>`;
+    row = status.querySelector<HTMLElement>(".switcher-status-row")!;
+  }
+  const value = row.querySelector<HTMLElement>(".switcher-status-value")!;
   const where = facts.repository && facts.repository !== facts.name
     ? `<span class="switcher-status-repo">${escapeHtml(facts.repository)}</span><span class="switcher-sep" aria-hidden="true">·</span><strong>${escapeHtml(facts.name)}</strong>`
     : `<strong>${escapeHtml(facts.name)}</strong>`;
-  const html = `<div class="switcher-status-row">
-      <span class="switcher-status-key">Working in</span>
-      <span class="switcher-status-value">${where}${stopped ? `<span class="switcher-sep" aria-hidden="true">·</span><span class="switcher-status-stopped">Stopped</span>` : ""}</span>
-      ${stopped ? `<button type="button" class="switcher-start" data-switcher-start${facts.start === "starting" ? " aria-disabled=\"true\"" : ""}>${facts.start ? startWords[facts.start] : "Start"}</button>` : ""}
-    </div>`;
-  // Kept as the same nodes while unchanged, so a focused Start stays focused.
-  if (status.dataset.html === html) return;
-  status.dataset.html = html;
-  status.innerHTML = html;
+  const valueHtml = `${where}${stopped ? `<span class="switcher-sep" aria-hidden="true">·</span><span class="switcher-status-stopped">Stopped</span>` : ""}`;
+  if (value.dataset.html !== valueHtml) {
+    value.dataset.html = valueHtml;
+    value.innerHTML = valueHtml;
+  }
+  let start = row.querySelector<HTMLButtonElement>("[data-switcher-start]");
+  if (stopped) {
+    if (!start) {
+      start = document.createElement("button");
+      start.type = "button";
+      start.className = "switcher-start";
+      start.setAttribute("data-switcher-start", "");
+      row.appendChild(start);
+    }
+    const words = facts.start ? START_WORDS[facts.start] : "Start";
+    if (start.textContent !== words) start.textContent = words;
+    if (facts.start === "starting") start.setAttribute("aria-disabled", "true");
+    else start.removeAttribute("aria-disabled");
+  } else if (start) {
+    const focused = start === document.activeElement;
+    start.remove();
+    if (focused) focusDialogStart(panel);
+  }
+}
+
+// Where focus starts in the open dialog: the search on desktop; on touch the
+// dialog itself, so the keyboard does not cover the list.
+function focusDialogStart(panel: HTMLElement): void {
+  const search = panel.querySelector<HTMLInputElement>("#switcher-search");
+  if (touchMode() || !search) panel.focus({ preventScroll: true });
+  else search.focus({ preventScroll: true });
 }
 
 function renderCheckouts(panel: HTMLElement, current: SwitcherHub): void {

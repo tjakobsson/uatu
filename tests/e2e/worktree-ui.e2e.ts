@@ -173,15 +173,18 @@ for (const touch of [false, true]) test.describe(touch ? "worktree dialog on tou
 
     // Back through the switcher, then through browser history. The face
     // names this checkout's branch, the status card its repository and
-    // branch, and the Checkouts rows are one flat list (add-workspace-switcher).
+    // branch, and the Checkouts rows are one flat list.
     await picker(page);
     const touchMode = (await page.locator("html").getAttribute("data-ui-mode")) === "touch";
     if (touchMode) await expect(page.locator("#switcher-button .touch-switcher-name")).toHaveText("feature/dialog");
     else await expect(page.locator("#hub-current .hub-toggle-branch")).toHaveText("feature/dialog");
     await expect(page.locator("#switcher-status")).toContainText(parentId);
     await expect(page.locator("#switcher-status")).toContainText("feature/dialog");
-    // No group headers: + New in the Checkouts heading is this repository's.
-    await expect(page.locator("#hub-menu .hub-menu-group")).toHaveCount(0);
+    // No repository headings: + New in the Checkouts heading is this
+    // repository's.
+    await expect(page.locator("#switcher-checkouts")).not.toHaveClass(/\bis-grouped\b/);
+    await expect(page.locator("#switcher-checkouts .switcher-repo-group")).toHaveCount(0);
+    await expect(page.locator("#switcher-checkouts [role=option]").first()).toBeVisible();
     const forkControl = page.locator("#switcher-new-slot").getByRole("button", { name: `New worktree in ${parentId}`, exact: true });
     await expect(forkControl).toBeVisible();
     await expect(forkControl).toHaveText(/New/);
@@ -945,8 +948,8 @@ for (const touch of [false, true]) test.describe(touch ? "worktree dialog on tou
 });
 
 
-// Decision F6 (2026-09-19, second round), kept through the switcher
-// (add-workspace-switcher): many checkouts must not push the switcher's
+// Decision F6 (2026-09-19, second round), kept through the switcher: many
+// checkouts must not push the switcher's
 // lists, or its footer, out of reach on a phone. The sheet's lists scroll on
 // their own and the footer stays pinned.
 test.describe("the workspace picker on a phone-sized viewport", () => {

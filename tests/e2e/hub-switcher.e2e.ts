@@ -8,8 +8,7 @@
 // a backgrounded task still reads working — all from the brokered stream's
 // activity topic, no reload. Each state is captured as a screenshot under
 // the change's screenshots folder at desktop and phone sizes; the phone run
-// is touch mode, where the switcher is the tab bar's button
-// (add-workspace-switcher).
+// is touch mode, where the switcher is the tab bar's button.
 
 
 import { QUIET_BEFORE_NOTICE_MS } from "../../src/shell/attention-notice";

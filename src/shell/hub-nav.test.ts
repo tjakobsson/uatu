@@ -9,11 +9,11 @@ import { currentSessionRunningFact, onCurrentSessionRunning, resetCurrentSession
 import {
   applyWorkspaceActivity,
   checkoutBranchLabel,
+  checkoutName,
+  checkoutRepositoryKey,
   checkoutRow,
   groupCheckouts,
   chipBranchLabel,
-  chipLabel,
-  chipDotClass,
   currentSessionRunning,
   initHubNav,
   installHubNavigationForTests,
@@ -28,7 +28,6 @@ import {
   switcherBadgeLabel,
   workspaceIdFromBasePath,
   workspaceMenuDetail,
-  workspaceMenuLabel,
   workspaceMenuState,
 } from "./hub-nav";
 
@@ -75,7 +74,7 @@ describe("orderCheckouts", () => {
     const a = { ...summary("a", true, "Same name"), repositoryId: "repo-a", createWorktree: true, branch: "main" };
     const childA = { ...summary("child-a", false, "Old label"), repositoryId: "repo-a", parentId: "a", branch: "feature/login" };
     const rows = [childA, a];
-    expect(workspaceMenuLabel(childA)).toBe("feature/login");
+    expect(checkoutName(childA)).toBe("feature/login");
     expect(workspaceMenuDetail(rows, childA)).toBeNull();
     expect(parseHubState({ workspaces: rows })?.workspaces[0]).toMatchObject(childA);
   });
@@ -109,6 +108,15 @@ describe("checkoutRow", () => {
   test("a workspace outside any repository keeps its display name alone", () => {
     expect(checkoutRow(all, plain, new Map())).toMatchObject({ name: "Notes", facts: [], state: null, mark: "live" });
   });
+
+  test("detached worktrees are named by their display names, with Detached HEAD as line 2's fact", () => {
+    // The Hub sends a detached child's display name as its branch.
+    const one = { ...summary("uatu-a", true, "probe-a"), repositoryId: "r", parentId: "uatu", branch: "probe-a", detached: true };
+    const two = { ...summary("uatu-b", true, "probe-b"), repositoryId: "r", parentId: "uatu", branch: "probe-b", detached: true };
+    const rows = [main, one, two];
+    expect(checkoutRow(rows, one, new Map())).toMatchObject({ name: "probe-a", facts: ["Detached HEAD"] });
+    expect(checkoutRow(rows, two, new Map())).toMatchObject({ name: "probe-b", facts: ["Detached HEAD"] });
+  });
 });
 
 describe("groupCheckouts", () => {
@@ -137,22 +145,24 @@ describe("groupCheckouts", () => {
     expect(view(groupCheckouts([main, docs, docsChild], new Map(), "uatu"))).toEqual({ headings: true, groups: [["docs-site", "docs-y", "docs"]] });
   });
 
+  test("folders outside any repository come last, also when the current workspace is one of them", () => {
+    expect(view(groupCheckouts([plain, summary("other", true, "Other"), docs, atlas], new Map(), "notes"))).toEqual({
+      headings: true,
+      groups: [["atlas", "atlas"], ["docs-site", "docs"], ["Other folders", "other"]],
+    });
+  });
+
+  test("repositories that share a name carry their path, or their id without one; unique ones carry nothing", () => {
+    const docsA = { ...summary("docs-a", true, "docs", "/home/a/docs"), createWorktree: true, branch: "main" };
+    const docsB = { ...summary("docs-b", true, "docs", ""), createWorktree: true, branch: "main" };
+    const { groups } = groupCheckouts([main, docsA, docsB], new Map(), "uatu");
+    expect(groups.map(group => [group.name, group.detail])).toEqual([["docs", "/home/a/docs"], ["docs", "docs-b"]]);
+    expect(groupCheckouts([main, docsA, child], new Map(), "uatu").groups.map(group => group.detail)).toEqual([null, null]);
+  });
+
   test("one repository and plain folders are two groups; plain folders alone are one", () => {
     expect(groupCheckouts([main, child, plain], new Map(), "uatu").headings).toBe(true);
     expect(view(groupCheckouts([plain, summary("other", true, "Other")], new Map(), "notes"))).toEqual({ headings: false, groups: [["Other folders", "other"]] });
-  });
-});
-
-describe("chipDotClass", () => {
-  test("live only when the hub reports the current session running", () => {
-    expect(chipDotClass([summary("uatu", true)], "uatu")).toBe("indicator-dot is-live");
-    expect(chipDotClass([summary("uatu", false)], "uatu")).toBe("indicator-dot");
-  });
-
-  test("unknown or absent workspaces read as not running", () => {
-    expect(chipDotClass([], "uatu")).toBe("indicator-dot");
-    expect(chipDotClass([summary("other", true)], "uatu")).toBe("indicator-dot");
-    expect(chipDotClass([summary("uatu", true)], null)).toBe("indicator-dot");
   });
 });
 
@@ -286,12 +296,7 @@ describe("startWorkspaceSession", () => {
   });
 });
 
-describe("chipLabel", () => {
-  test("uses the latest display name and falls back to the stable id", () => {
-    expect(chipLabel([summary("uatu", true, "Uatu Docs")], "uatu")).toBe("Uatu Docs");
-    expect(chipLabel([summary("other", true)], "uatu")).toBe("uatu");
-  });
-
+describe("the current checkout's name", () => {
   // Decision F1 (2026-09-19, second round): the chip reads
   // `<repository> <branch>` for EVERY checkout, so a child names its
   // repository first — `atlas probe/first-attempt` — exactly the way its
@@ -307,18 +312,38 @@ describe("chipLabel", () => {
     };
     const loose = summary("notes", true, "Notes");
     const family = [main, child, loose];
-    expect(chipLabel(family, "atlas-probe")).toBe("atlas");
+    expect(repositoryTitle(family, "atlas-probe")).toBe("atlas");
     expect(chipBranchLabel(family, "atlas-probe")).toBe("probe/first-attempt");
-    expect(chipLabel(family, "atlas")).toBe("atlas");
+    expect(repositoryTitle(family, "atlas")).toBe("atlas");
     expect(chipBranchLabel(family, "atlas")).toBe("main");
     // Detached and unknown heads stay explicit on the chip too.
     expect(chipBranchLabel([{ ...main, detached: true }], "atlas")).toBe("Detached HEAD");
     expect(chipBranchLabel([{ ...main, branch: undefined }], "atlas")).toBe("Branch unknown");
-    // A workspace outside any repository family keeps its display name and
-    // carries no branch at all.
-    expect(chipLabel(family, "notes")).toBe("Notes");
+    // A workspace outside any repository family carries no branch at all.
+    expect(repositoryTitle(family, "notes")).toBeNull();
     expect(chipBranchLabel(family, "notes")).toBeNull();
     expect(chipBranchLabel(family, "missing")).toBeNull();
+  });
+
+  test("the status card and the Checkouts groups read one family rule, apart from fork eligibility", () => {
+    // A main checkout whose folder went missing keeps its children but can
+    // no longer fork: it is still their repository, named on its branch.
+    const main = { ...summary("atlas", false, "atlas"), repositoryId: "repo-1", availability: "missing" as const };
+    const child = { ...summary("atlas-x", true, "x"), repositoryId: "repo-1", parentId: "atlas", branch: "feat/x" };
+    // A linked worktree registered on its own is a Git checkout too.
+    const linked = { ...summary("linked", true, "Linked"), branch: "topic" };
+    const plain = summary("notes", true, "Notes");
+    const all = [main, child, linked, plain];
+    for (const workspace of all) {
+      const key = checkoutRepositoryKey(all, workspace);
+      const title = repositoryTitle(all, workspace.id);
+      expect(title).toBe(key === null ? null : groupCheckouts(all, new Map(), null).groups.find(group => group.key === key)!.name);
+    }
+    expect(repositoryTitle(all, "atlas")).toBe("atlas");
+    expect(chipBranchLabel(all, "atlas")).toBe("Branch unknown");
+    expect(repositoryTitle(all, "linked")).toBe("Linked");
+    expect(chipBranchLabel(all, "linked")).toBe("topic");
+    expect(repositoryTitle(all, "notes")).toBeNull();
   });
 });
 
@@ -388,7 +413,7 @@ describe("workspace menu labels", () => {
       summary("payments-service", false, "Payments API"),
       summary("api", false, "Billing"),
     ];
-    expect(workspaceMenuLabel(workspaces[0]!)).toBe("Payments API");
+    expect(checkoutName(workspaces[0]!)).toBe("Payments API");
     expect(orderCheckouts(workspaces, new Map(), null).map(workspace => workspace.id)).toEqual(["api", "payments-service"]);
   });
 
@@ -1716,6 +1741,9 @@ describe("initHubNav renders the status card, the chip and the Checkouts rows", 
     expect(row("atlas-gone").getAttribute("aria-disabled")).toBe("true");
     expect(row("atlas-gone").querySelector(".hub-menu-state.is-stopped")!.textContent).toBe("Missing checkout");
     expect(row("atlas-gone").title).toBe("Checkout missing. Restore it externally, then reopen the switcher to refresh.");
+    // Not actionable: no link for a middle click or a link menu to open.
+    expect(row("docs").hasAttribute("href")).toBe(false);
+    expect(row("atlas-gone").hasAttribute("href")).toBe(false);
   });
 
   test("a search over the rows matches names, branches and states", async () => {
@@ -1976,6 +2004,12 @@ describe("the Checkouts rows in the switcher", () => {
     expect(page.navigations).toEqual([]);
 
     const cold = page.entry("cold");
+    // A modified click keeps the link's open-elsewhere behaviour and starts
+    // nothing here.
+    for (const modifier of [{ metaKey: true }, { ctrlKey: true }, { shiftKey: true }, { button: 1 }]) {
+      expect(page.click(cold, modifier).defaultPrevented).toBe(false);
+    }
+    expect(page.starts).toEqual(["uatu"]);
     expect(page.click(cold).defaultPrevented).toBe(true);
     for (let attempt = 0; attempt < 50 && page.navigations.length === 0; attempt += 1) await Bun.sleep(1);
     expect(page.starts).toEqual(["uatu", "cold"]);

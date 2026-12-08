@@ -609,12 +609,14 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
    *  opens. Nothing is mutated here; each item only opens the dialog in its
    *  view/mode — "Register worktree…" is the one entry point, from both the
    *  picker and the dashboard, to the checkouts Git lists that Uatu has not
-   *  registered. */
+   *  registered. Returns the menu, so an owner that hosts it (the
+   *  switcher) can tell its own popup from the page behind; `onChoose` runs
+   *  when an item is chosen, before the dialog opens. */
   function openWorktreeFork(
-    options: { api: string; source: WorktreeDialogSource },
+    options: { api: string; source: WorktreeDialogSource; onChoose?: () => void },
     anchor: HTMLElement,
     returnFocus: HTMLElement = anchor,
-  ): void {
+  ): HTMLElement {
     const menu = document.createElement("div");
     menu.setAttribute("role", "menu");
     menu.setAttribute("aria-label", "Create worktree");
@@ -637,6 +639,7 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
       button.addEventListener("blur", () => button.style.background = "transparent");
       button.onclick = () => {
         close();
+        options.onChoose?.();
         openWorktreeDialog({ api: options.api, source: options.source, view: item.view, mode: item.mode }, returnFocus);
       };
       menu.append(button);
@@ -671,6 +674,7 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
     });
     document.addEventListener("pointerdown", event => { if (!menu.contains(event.target as Node)) close(); }, { signal: controller.signal });
     window.addEventListener("pagehide", () => close(), { signal: controller.signal });
+    return menu;
   }
 
   /** The shadow-DOM dialog itself. It owns navigation between views, focus,

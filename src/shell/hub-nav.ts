@@ -67,8 +67,18 @@ export type HubWorkspaceSummary = {
   signing?: string;
 };
 
-export function workspaceMenuLabel(workspace: HubWorkspaceSummary): string {
-  return (workspace.parentId && workspace.branch) || workspace.displayName || workspace.id;
+// A workspace's own name: its display name, or its stable id on a hub from
+// before display names.
+export function workspaceName(workspace: Pick<HubWorkspaceSummary, "id" | "displayName">): string {
+  return workspace.displayName || workspace.id;
+}
+
+// A checkout's own name (a Checkouts row's line 1, the attention notices):
+// the branch for a worktree on one, and otherwise the display name — a main
+// checkout's is its repository's, and a detached worktree's tells it apart
+// from its detached siblings, its `Detached HEAD` being line 2's fact.
+export function checkoutName(workspace: HubWorkspaceSummary): string {
+  return (workspace.parentId && !workspace.detached && workspace.branch) || workspaceName(workspace);
 }
 
 // Duplicate display names are legal; the menu disambiguates them with the
@@ -77,8 +87,8 @@ export function workspaceMenuDetail(
   workspaces: HubWorkspaceSummary[],
   workspace: HubWorkspaceSummary,
 ): string | null {
-  const label = workspaceMenuLabel(workspace);
-  const duplicates = workspaces.filter(candidate => workspaceMenuLabel(candidate) === label
+  const label = checkoutName(workspace);
+  const duplicates = workspaces.filter(candidate => checkoutName(candidate) === label
     && (!workspace.parentId || (candidate.parentId === workspace.parentId && candidate.repositoryId === workspace.repositoryId)));
   if (duplicates.length < 2) return null;
   return workspace.path || workspace.id;
@@ -186,28 +196,6 @@ export function workspaceMenuState(
   return null;
 }
 
-// The chip's indicator class for the current workspace. Live only when the
-// hub reports the session running: a stopped session's page can outlive its
-// server (back/forward-cache restores, a stop from the dashboard), and a
-// hard-coded live dot there contradicts both reality and the menu. Unknown
-// (absent from the list, e.g. forgotten) reads as not running.
-export function chipDotClass(workspaces: HubWorkspaceSummary[], currentId: string | null): string {
-  const current = workspaces.find(workspace => workspace.id === currentId);
-  return current?.running ? "indicator-dot is-live" : "indicator-dot";
-}
-
-// The chip names the checkout in two parts, the same way for EVERY checkout
-// in a repository family: the repository (a child's parent, a main
-// checkout's own name) and then that checkout's branch — a child reads
-// `atlas probe/first-attempt` exactly as its main checkout reads
-// `atlas main`. A workspace outside any repository family has no repository
-// and no branch to name, so it keeps its display name alone.
-export function chipLabel(workspaces: HubWorkspaceSummary[], currentId: string): string {
-  const current = workspaces.find(workspace => workspace.id === currentId);
-  if (!current) return currentId;
-  return repositoryTitle(workspaces, currentId) ?? workspaceMenuLabel(current);
-}
-
 export function chipBranchLabel(workspaces: HubWorkspaceSummary[], currentId: string): string | null {
   const current = workspaces.find(workspace => workspace.id === currentId);
   if (!current || repositoryTitle(workspaces, currentId) === null) return null;
@@ -222,21 +210,19 @@ export function currentSessionRunning(workspaces: HubWorkspaceSummary[], current
   return current ? current.running : null;
 }
 
-// The repository a workspace belongs to: for a child checkout its parent's
-// display name, for a main checkout its own. A workspace outside any
-// repository family has none — which is also what tells the chip it has no
-// branch to name. This is what the chip's leading half reads.
+// The repository the current workspace belongs to, by name: the status card's
+// leading half and the chip's spoken name. The family rule is
+// `checkoutRepositoryKey`'s, the one the Checkouts groups use, so the card
+// and the groups never disagree. Null outside any repository family, which
+// is also what tells the chip it has no branch to name.
 export function repositoryTitle(
   workspaces: HubWorkspaceSummary[],
   currentId: string | null,
 ): string | null {
   const current = workspaces.find(workspace => workspace.id === currentId);
   if (!current) return null;
-  if (current.parentId) {
-    const parent = workspaces.find(candidate => candidate.id === current.parentId);
-    return parent ? parent.displayName || parent.id : null;
-  }
-  return current.createWorktree === true ? current.displayName || current.id : null;
+  const key = checkoutRepositoryKey(workspaces, current);
+  return key === null ? null : repositoryName(workspaces, key);
 }
 
 // A checkout's current branch, as a label. Detached and unknown are explicit;
@@ -528,35 +514,40 @@ export function orderCheckouts(
   currentId: string | null,
 ): HubWorkspaceSummary[] {
   return workspaces.filter(workspace => workspace.id !== currentId)
-    .map(workspace => ({ workspace, rank: checkoutRank(workspace, activity), name: checkoutName(workspaces, workspace) }))
+    .map(workspace => ({ workspace, rank: checkoutRank(workspace, activity), name: checkoutName(workspace) }))
     .sort((a, b) => a.rank - b.rank || a.name.localeCompare(b.name) || a.workspace.id.localeCompare(b.workspace.id))
     .map(entry => entry.workspace);
 }
 
-// A checkout's own name: the repository for a main checkout (one that owns a
-// Git repository or has children), the branch for a worktree, the display
-// name for a workspace outside any repository.
-export function checkoutName(workspaces: readonly HubWorkspaceSummary[], workspace: HubWorkspaceSummary): string {
-  if (workspace.parentId) return checkoutBranchLabel(workspace);
-  return workspace.displayName || workspace.id;
-}
-
-function isRepositoryMain(workspaces: readonly HubWorkspaceSummary[], workspace: HubWorkspaceSummary): boolean {
-  return !workspace.parentId && (workspace.createWorktree === true || workspaces.some(candidate => candidate.parentId === workspace.id));
-}
-
 // The repository family a workspace belongs to, by its main checkout's id: a
-// child's parent, a main checkout itself. Null outside any repository family.
-// Read from the Hub's explicit links, never from names.
+// child's parent, or the workspace itself when it is a Git checkout (it can
+// host worktrees, has children, or reports a HEAD). Null outside any
+// repository family. Read from the Hub's explicit facts, never from names.
+// Whether a main checkout can fork (`createWorktree`) is a separate fact:
+// + New reads that, not this.
 export function checkoutRepositoryKey(workspaces: readonly HubWorkspaceSummary[], workspace: HubWorkspaceSummary): string | null {
   if (workspace.parentId) return workspace.parentId;
-  return isRepositoryMain(workspaces, workspace) || workspace.repositoryId !== undefined ? workspace.id : null;
+  const gitCheckout = workspace.createWorktree === true
+    || workspace.repositoryId !== undefined
+    || workspace.branch !== undefined
+    || workspace.detached === true
+    || workspaces.some(candidate => candidate.parentId === workspace.id);
+  return gitCheckout ? workspace.id : null;
+}
+
+// A repository family's name: its main checkout's, or the key itself while
+// the list does not name the main checkout.
+export function repositoryName(workspaces: readonly HubWorkspaceSummary[], key: string): string {
+  const main = workspaces.find(workspace => workspace.id === key);
+  return main ? workspaceName(main) : key;
 }
 
 // The heading of the folders outside any repository family.
 export const OTHER_FOLDERS_HEADING = "Other folders";
 
-export type CheckoutGroup = { key: string | null; name: string; workspaces: HubWorkspaceSummary[] };
+// `detail` tells apart repositories that share a name: their main
+// checkout's path, or its stable id when no path is known.
+export type CheckoutGroup = { key: string | null; name: string; detail: string | null; workspaces: HubWorkspaceSummary[] };
 
 // The Checkouts list in groups, one per repository (design: "Checkouts by
 // repository"). Headings show only when more than one group is present,
@@ -580,13 +571,17 @@ export function groupCheckouts(
   }
   const keys = new Set(byKey.keys());
   if (currentKey !== undefined) keys.add(currentKey);
-  const name = (key: string | null) => {
-    if (key === null) return OTHER_FOLDERS_HEADING;
-    const main = workspaces.find(workspace => workspace.id === key);
-    return main ? main.displayName || main.id : key;
+  const name = (key: string | null) => key === null ? OTHER_FOLDERS_HEADING : repositoryName(workspaces, key);
+  const detail = (key: string | null): string | null => {
+    if (key === null) return null;
+    const own = name(key);
+    if (![...keys].some(other => other !== null && other !== key && name(other) === own)) return null;
+    return workspaces.find(workspace => workspace.id === key)?.path || key;
   };
-  const rank = (key: string | null) => key === currentKey ? 0 : key === null ? 2 : 1;
-  const groups = [...byKey].map(([key, members]) => ({ key, name: name(key), workspaces: members }))
+  // Other folders always last, also when the current workspace is one of
+  // them; then the current repository first.
+  const rank = (key: string | null) => key === null ? 2 : key === currentKey ? 0 : 1;
+  const groups = [...byKey].map(([key, members]) => ({ key, name: name(key), detail: detail(key), workspaces: members }))
     .sort((a, b) => rank(a.key) - rank(b.key) || a.name.localeCompare(b.name) || (a.key ?? "").localeCompare(b.key ?? ""));
   return { headings: keys.size > 1, groups };
 }
@@ -608,10 +603,13 @@ export function checkoutRow(
   workspace: HubWorkspaceSummary,
   activity: WorkspaceActivityMap,
 ): CheckoutRow {
-  const name = checkoutName(workspaces, workspace);
+  const name = checkoutName(workspace);
   const facts: string[] = [];
-  const branch = workspace.parentId || isRepositoryMain(workspaces, workspace) || workspace.branch ? checkoutBranchLabel(workspace) : null;
-  if (branch !== null && branch !== name && (workspace.branch || workspace.detached || workspace.parentId || isRepositoryMain(workspaces, workspace))) facts.push(branch);
+  // A Git checkout's branch, unless line 1 already is it.
+  if (checkoutRepositoryKey(workspaces, workspace) !== null) {
+    const branch = checkoutBranchLabel(workspace);
+    if (branch !== name) facts.push(branch);
+  }
   const detail = workspaceMenuDetail(workspaces, workspace);
   if (detail !== null) facts.push(detail);
   const state = workspaceMenuState(workspace, activity, workspaces);
@@ -646,7 +644,7 @@ export function initHubNav(): void {
   const renderNotices = () => renderAttentionNotices(document, attention.notices(), {
     label: ws => {
       const workspace = latest.find(entry => entry.id === ws);
-      return workspace ? workspaceMenuLabel(workspace) : ws;
+      return workspace ? checkoutName(workspace) : ws;
     },
     dismiss: ws => attention.dismiss(ws),
   });
@@ -710,7 +708,9 @@ export function initHubNav(): void {
       item.setAttribute("aria-selected", "false");
       item.tabIndex = -1;
       item.dataset.workspaceId = workspace.id;
-      item.href = `/s/${encodeURIComponent(workspace.id)}/`;
+      // An unavailable checkout is not a link at all, so neither a middle
+      // click nor the browser's link menu can open it.
+      if (!workspace.availability) item.href = `/s/${encodeURIComponent(workspace.id)}/`;
       const mark = document.createElement("span");
       mark.className = row.mark === "busy" ? "indicator-dot switcher-spinner" : `indicator-dot${row.mark === "live" ? " is-live" : " is-hollow"}`;
       mark.setAttribute("aria-hidden", "true");
@@ -761,10 +761,13 @@ export function initHubNav(): void {
         item.title = workspace.availability === "missing"
           ? `${workspaceIsCheckout(workspace, latest) ? "Checkout" : "Folder"} missing. Restore it externally, then reopen the switcher to refresh.`
           : "A different checkout occupies this path. Resolve the identity conflict before opening.";
-        item.addEventListener("click", event => event.preventDefault());
       } else if (!workspace.running) {
         // A stopped target's session URL answers 503: Start it, then go.
+        // Only a plain activation (a primary click, Enter) does: a modified
+        // click keeps the link's open-elsewhere behaviour, where the
+        // session page offers its own Start.
         item.addEventListener("click", event => {
+          if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
           event.preventDefault();
           startAndGo(workspace);
         });
@@ -805,9 +808,23 @@ export function initHubNav(): void {
         element.append(heading, rowsElement);
         menuEntrySignatures.set(element, `repository:${key}`);
       }
+      // Repositories sharing a name carry their path (or id) as a muted
+      // second part, in the heading and in the group's accessible name.
       const heading = element.querySelector<HTMLElement>(".switcher-repo-heading")!;
-      if (heading.textContent !== group.name) heading.textContent = group.name;
-      if (element.getAttribute("aria-label") !== group.name) element.setAttribute("aria-label", group.name);
+      const headingText = group.detail === null ? group.name : `${group.name} · ${group.detail}`;
+      if (heading.textContent !== headingText) {
+        const name = document.createElement("span");
+        name.textContent = group.name;
+        heading.replaceChildren(name);
+        if (group.detail !== null) {
+          const detail = document.createElement("span");
+          detail.className = "switcher-repo-detail";
+          detail.textContent = ` · ${group.detail}`;
+          heading.append(detail);
+        }
+      }
+      const groupLabel = group.detail === null ? group.name : `${group.name}, ${group.detail}`;
+      if (element.getAttribute("aria-label") !== groupLabel) element.setAttribute("aria-label", groupLabel);
       reconcileMenuEntries(element.querySelector(".switcher-repo-rows")!, rows, menuEntrySignatures);
       nextGroups.push(element);
     }
@@ -818,10 +835,13 @@ export function initHubNav(): void {
   // repository's main checkout. Other repositories' forks stay on the Hub
   // dashboard.
   let newControl: HTMLButtonElement | null = null;
+  // The worktree menu + New opened, while it is on screen: a popup of the
+  // switcher's, outside its panel.
+  let newMenu: HTMLElement | null = null;
   const newButton = (returnFocus: () => HTMLElement): HTMLButtonElement | null => {
     const main = mainCheckout();
     if (!worktreeApi || !main?.createWorktree) return null;
-    const name = workspaceMenuLabel(main);
+    const name = checkoutName(main);
     const label = `New worktree in ${name}`;
     if (newControl && newControl.dataset.forkFor === main.id && newControl.getAttribute("aria-label") === label) return newControl;
     const fork = document.createElement("button");
@@ -840,7 +860,7 @@ export function initHubNav(): void {
       // first, so the dialog is the one dialog on screen and gives focus
       // back to the control that opened the switcher.
       const opener = returnFocus();
-      openWorktreeFork(
+      newMenu = openWorktreeFork(
         {
           // The published family's base path, straight from Hub state —
           // never a literal, and never relocated under the session's base
@@ -848,17 +868,15 @@ export function initHubNav(): void {
           api: worktreeApi,
           source: {
             id: source.id,
-            name: workspaceMenuLabel(source),
+            name: checkoutName(source),
             ...(source.authentication === undefined ? {} : { authentication: source.authentication }),
             ...(source.signing === undefined ? {} : { signing: source.signing }),
           },
+          onChoose: () => closeSwitcher({ restoreFocus: false }),
         },
         fork,
         opener,
       );
-      document.querySelector('[role="menu"][aria-label="Create worktree"]')?.addEventListener("click", event => {
-        if ((event.target as Element).closest('[role="menuitem"]')) closeSwitcher({ restoreFocus: false });
-      }, { capture: true });
     });
     newControl = fork;
     return fork;
@@ -871,10 +889,12 @@ export function initHubNav(): void {
     const badge = switcherBadge(latest, activity, currentId);
     return {
       repository,
-      name: branch ?? (current ? workspaceMenuLabel(current) : currentId),
+      name: branch ?? (current ? checkoutName(current) : currentId),
       branchLike: branch !== null,
       running: listedRunning,
-      dotClass: chipDotClass(latest, currentId),
+      // From the folded list: the stream's word that the child is gone
+      // dims the dot before the list confirms the stop.
+      live: currentSessionRunning(latest, currentId) === true,
       badge,
       badgeLabel: switcherBadgeLabel(badge),
       start: rowStart.get(currentId) ?? null,
@@ -885,6 +905,7 @@ export function initHubNav(): void {
     facts,
     renderCheckouts,
     newControl: newButton,
+    ownsPopup: node => newMenu !== null && newMenu.isConnected && newMenu.contains(node),
     startCurrent: () => {
       const current = latest.find(entry => entry.id === currentId);
       if (current) startAndGo(current);
@@ -1044,7 +1065,10 @@ export function initHubNav(): void {
     worktreeApi = state.worktreeApi;
     registerSwitcherHub(hubPart);
     // Where this page is, for the Hub dashboard's and Settings' Back control.
-    rememberHubLocation(currentId, () => latest.find(entry => entry.id === currentId)?.displayName || currentId);
+    rememberHubLocation(currentId, () => {
+      const current = latest.find(entry => entry.id === currentId);
+      return current ? workspaceName(current) : currentId;
+    });
 
     // A Hub that serves worktree operations publishes inventory
     // invalidations on the page's existing live stream. The real Hub and the

@@ -83,7 +83,7 @@ test.describe("worktree dialog on an iOS-shaped WebKit", () => {
   });
 
   // Decision F6 in the engine that actually shipped it, kept through the
-  // switcher (add-workspace-switcher): iOS Safari is where the user found a
+  // switcher: iOS Safari is where the user found a
   // picker taller than the screen with nothing to scroll.
   // `-webkit-overflow-scrolling` and `overscroll-behavior` are WebKit's own
   // concerns, so the sheet's scrolling lists are proved here too.

@@ -20,7 +20,7 @@ afterEach(() => {
   savedGlobals.clear();
 });
 
-const runningFacts: SwitcherHubFacts = { repository: "uatu", name: "feat/switcher", branchLike: true, running: true, dotClass: "indicator-dot is-live", badge: null, badgeLabel: "", start: null };
+const runningFacts: SwitcherHubFacts = { repository: "uatu", name: "feat/switcher", branchLike: true, running: true, live: true, badge: null, badgeLabel: "", start: null };
 
 async function mount(options: { hub?: Partial<SwitcherHub> } = {}) {
   const html = await Bun.file(`${import.meta.dir}/../index.html`).text();
@@ -35,6 +35,7 @@ async function mount(options: { hub?: Partial<SwitcherHub> } = {}) {
       facts: () => runningFacts,
       renderCheckouts: () => {},
       newControl: () => null,
+      ownsPopup: () => false,
       startCurrent: () => { started.push("current"); },
       footerLinks: () => [{ label: "Hub dashboard", href: "/" }, { label: "Settings", href: "/settings" }],
       refresh: () => {},
@@ -85,7 +86,7 @@ describe("the dialog", () => {
   });
 
   test("a stopped session: the status card says so and offers Start in place", async () => {
-    const page = await mount({ hub: { facts: () => ({ ...runningFacts, running: false, dotClass: "indicator-dot" }) } });
+    const page = await mount({ hub: { facts: () => ({ ...runningFacts, running: false, live: false }) } });
     openSwitcher();
     expect(page.menu.querySelector("#switcher-status")!.textContent).toContain("Stopped");
     page.click(page.menu.querySelector("[data-switcher-start]")!);

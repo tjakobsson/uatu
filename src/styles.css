@@ -1079,6 +1079,10 @@ html[data-ui-mode="touch"] .switcher-start {
   white-space: nowrap;
 }
 
+.switcher-repo-detail {
+  font-weight: 400;
+}
+
 .switcher-repo-rows {
   border: 1px solid var(--border-soft);
   border-radius: 0.6rem;

@@ -1,4 +1,4 @@
-// The workspace switcher through a real Hub (add-workspace-switcher): the
+// The workspace switcher through a real Hub: the
 // desktop chip and touch mode's fifth button, the status card, one search,
 // Checkouts grouped by repository, the footer, the keyboard (the combobox,
 // Escape, focus return, Tab kept inside), and touch and landscape layouts.
@@ -6,7 +6,10 @@
 // Two workspaces, each its own Git repository (atlas and beacon), with
 // stopped linked worktrees made through the Hub's worktree API.
 
-import type { Locator, Page } from "@playwright/test";
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import type { Locator, Page, Route } from "@playwright/test";
 
 import { captureScreenshot } from "./evidence";
 import { expect, openHubMenu, test, type HubE2EInfo } from "./hub-fixtures";
@@ -142,6 +145,113 @@ test.describe("desktop", () => {
     await expect(menu(page)).toBeHidden();
     await expect(chip).toBeFocused();
     await expect(chip).toHaveAttribute("aria-expanded", "false");
+  });
+
+  test("a modified or middle click on a stopped checkout opens it elsewhere and starts nothing here", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    const here = page.url();
+    await openSwitcher(page);
+    const row = page.locator('#switcher-checkouts [data-workspace-id="feature-alpha"]');
+    await expect(row.locator(".hub-menu-state")).toHaveText("Stopped");
+    await expect(row).toHaveAttribute("href", "/s/feature-alpha/");
+    const starts: string[] = [];
+    page.on("request", request => {
+      if (request.method() === "POST" && /^\/api\/hub\/sessions\/[^/]+\/start$/.test(new URL(request.url()).pathname)) starts.push(request.url());
+    });
+    const gestures: Parameters<Locator["click"]>[0][] = [{ modifiers: ["ControlOrMeta"] }, { button: "middle" }];
+    for (const gesture of gestures) {
+      const opened = hubContext.waitForEvent("page");
+      await row.click(gesture);
+      const elsewhere = await opened;
+      await elsewhere.waitForURL(`${hub.origin}/s/feature-alpha/`);
+      await elsewhere.close();
+      // This page stayed, its dialog open, and the row was never started.
+      await expect(menu(page)).toBeVisible();
+      await expect(row.locator(".hub-menu-state")).toHaveText("Stopped");
+    }
+    expect(page.url()).toBe(here);
+    expect(starts).toEqual([]);
+  });
+
+  test("a missing folder's row is no link, so nothing can open it", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    const folder = await mkdtemp(path.join(os.tmpdir(), "uatu-e2e-missing-"));
+    const id = await page.evaluate(async folder => {
+      const answer = await fetch("/api/hub/workspaces", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ path: folder, init: true, start: false }),
+      });
+      return (await answer.json() as { id: string }).id;
+    }, folder);
+    await rm(folder, { recursive: true, force: true });
+    try {
+      await openHubMenu(page);
+      const row = page.locator(`#switcher-checkouts [data-workspace-id="${id}"]`);
+      await expect(row.locator(".hub-menu-state")).toHaveText("Missing folder");
+      await expect(row).toHaveAttribute("aria-disabled", "true");
+      expect(await row.getAttribute("href")).toBeNull();
+      const here = page.url();
+      // Forced: Playwright itself refuses a click on a disabled control.
+      await row.click({ force: true });
+      await expect(menu(page)).toBeVisible();
+      expect(page.url()).toBe(here);
+    } finally {
+      expect(await page.evaluate(async id => (await fetch(`/api/hub/workspaces/${encodeURIComponent(id)}/forget`, { method: "POST" })).ok, id)).toBe(true);
+    }
+  });
+
+  test("Start in the status card keeps keyboard focus through Starting… and Start failed, then hands it to the search", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    expect(await page.evaluate(async () => (await fetch("/api/hub/sessions/atlas/stop", { method: "POST" })).ok)).toBe(true);
+    // The start answers are held until each state has been seen.
+    const held: Route[] = [];
+    await page.route(url => url.pathname === "/api/hub/sessions/atlas/start", route => { held.push(route); });
+    await openSwitcher(page);
+    const start = page.locator("#switcher-status").getByRole("button");
+    await expect(start).toHaveText("Start");
+    await start.focus();
+
+    await page.keyboard.press("Enter");
+    await expect(start).toHaveText("Starting…");
+    await expect(start).toBeFocused();
+    await expect.poll(() => held.length).toBe(1);
+    await held[0]!.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "the session could not start" }) });
+    await expect(start).toHaveText("Start failed");
+    await expect(start).toBeFocused();
+
+    await page.keyboard.press("Enter");
+    await expect(start).toHaveText("Starting…");
+    await expect(start).toBeFocused();
+    await expect.poll(() => held.length).toBe(2);
+    await held[1]!.continue();
+    // Running again: Start goes, and focus lands where the dialog starts it.
+    await expect(start).toHaveCount(0);
+    await expect(search(page)).toBeFocused();
+    await expect(menu(page)).toBeVisible();
+  });
+
+  test("repositories that share a name are told apart by their paths", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    const rename = (name: string) => page.evaluate(async name => (await fetch("/api/hub/workspaces/beacon/display-name", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ displayName: name }),
+    })).ok, name);
+    expect(await rename("atlas")).toBe(true);
+    try {
+      await openSwitcher(page);
+      const groups = page.locator("#switcher-checkouts > .switcher-repo-group");
+      await expect(groups.locator(".switcher-repo-heading")).toHaveText([/^atlas · \/.*atlas$/, /^atlas · \/.*beacon$/]);
+      await expect(groups.nth(0)).toHaveAccessibleName(/^atlas, \/.*atlas$/);
+      await expect(groups.nth(1)).toHaveAccessibleName(/^atlas, \/.*beacon$/);
+    } finally {
+      expect(await rename("beacon")).toBe(true);
+    }
   });
 
   test("Tab stays inside the dialog", async ({ hub, hubContext }) => {
