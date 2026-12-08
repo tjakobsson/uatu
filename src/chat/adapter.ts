@@ -6145,7 +6145,7 @@ export class ChatAdapter {
             fallbackDeliveries.set(update, normalized.workerOriginUpdates.filter(origin => !origin.toolUseId && origin.messageId === update.delta.id));
           }
         }
-        if (this.provider.waitForEventStream) this.markNativeHistoryDirty(normalized.conversationId,
+        if (this.provider.waitForEventStream && !normalized.repriced) this.markNativeHistoryDirty(normalized.conversationId,
           !this.projections.get(normalized.conversationId)?.reconciledHistoryVisibility?.state.staged);
         coalescer.push(normalized.conversationId, timelineUpdates);
         if (this.provider.waitForEventStream && normalized.updates.some(update => update.kind === "inbox" && update.delta.kind === "settled"

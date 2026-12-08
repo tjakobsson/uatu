@@ -27,6 +27,7 @@ import { MetricsRegistry } from "../debug/metrics";
 import type { ConversationInventorySubscription } from "./inventory-broadcaster";
 import { OpenCodeNotificationLifecycle } from "./opencode/notification-lifecycle";
 import { createOpenCodeV2Provider } from "./opencode/v2/provider";
+import { ListPrices, priceTable } from "./opencode/v2/list-prices";
 import { createOpenCodeV2Memory, createOpenCodeV2Normalizer, normalizeStoredMessage, prepareStoredMessage, storedExecutionLiveness } from "./opencode/v2/normalization";
 import type { AgentNotificationEvent } from "./notifications";
 import { notificationPipeline } from "../../tests/notification-pipeline";
@@ -3579,7 +3580,9 @@ test("real V2 initial history includes a steer delivered before the native hands
     await adapter.prompt(session.id, "initial", "Initial work");
     const steer = await adapter.prompt(session.id, "steer", "Delivered in the handshake gap", undefined, undefined, undefined, undefined, "steer");
     attaching = true;
-    const reading = adapter.history(session.id);
+    // The complete-replacement reader (as after a revert), which a native change dirties.
+    const internals = adapter as unknown as { readCoveredHistory: (id: string, options: {}, recovery: { dirty: boolean }, replacement: {}) => ReturnType<ChatAdapter["history"]> };
+    const reading = internals.readCoveredHistory(session.id, {}, { dirty: false }, {});
     await eventRequested;
     fake.step(session.id);
     connect();
@@ -3699,6 +3702,46 @@ test("real V2 live delivery completion and worker metadata survive an older in-f
       expect(snapshot.items).toContainEqual(expect.objectContaining({ id: `tool:${worker.callId}`, workerSession: { model: "fake-model", effort: null, costUsd: null } }));
     } finally { client.events.cancel(); await clientPump; }
   } finally { release(); await reading?.catch(() => undefined); await adapter.dispose(); await fake.stop(); }
+});
+
+test("a list-price republish during a native history read does not make it read again (#591)", async () => {
+  const directory = process.cwd();
+  const fake = startOpenCodeV2Fake({ directory });
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const prices = new ListPrices(async () => {
+    await gate;
+    return { table: priceTable({ openai: { id: "openai", models: { sub: { id: "Subscription Fixture", cost: { text: { input: { price: 2 }, output: { price: 10 } } } } } } }) };
+  });
+  const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory, listPrices: prices });
+  const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0, historyReadTimeoutMs: 10_000 });
+  try {
+    const session = await provider.createSession("Republish during a read");
+    await adapter.prompt(session.id, "initial", "Initial work");
+    await adapter.history(session.id);
+    // A zero-cost OpenAI step while the catalog is still loading: queued for republishing.
+    fake.workerReport(session.id, "Subscription Fixture", "high", 0, "openai");
+    const carrier = () => adapter.projectionForTests(session.id).items().find(item => item.type === "assistant_message" && item.id.startsWith("usage:")) as import("./types").AssistantMessageItem | undefined;
+    await waitUntil(() => carrier()?.usage?.costUsd === 0);
+    // Every history attempt, including one served from the provider's cache.
+    let attempts = 0;
+    const listMessages = provider.listMessages.bind(provider);
+    provider.listMessages = (sessionId, options) => { if (sessionId === session.id) attempts += 1; return listMessages(sessionId, options); };
+    const reads = () => fake.state().calls.filter(call => call.startsWith(`GET /api/session/${session.id}/message`)).length;
+    fake.holdNextMessageRead(session.id);
+    // The complete-replacement reader (as after a revert), which a native change dirties.
+    const internals = adapter as unknown as { readCoveredHistory: (id: string, options: {}, recovery: { dirty: boolean }, replacement: {}) => ReturnType<ChatAdapter["history"]> };
+    const reading = internals.readCoveredHistory(session.id, {}, { dirty: false }, {});
+    await waitUntil(() => fake.state().heldMessageRead !== null && reads() > 0);
+    const before = attempts;
+    release();
+    await prices.settled();
+    await waitUntil(() => carrier()?.usage?.listPriced === true);
+    fake.releaseMessageRead();
+    await reading;
+    // The held read completes once; a price publication is not a native change to read again for.
+    expect(attempts).toBe(before);
+  } finally { await adapter.dispose(); await fake.stop(); }
 });
 
 test("real V2 reconnect refreshes child model effort and cost without reusing the previous generation", async () => {
@@ -5414,7 +5457,9 @@ test("real V2 a newer native enqueue survives an older list read without reorder
     await adapter.prompt(session.id, "local-A", "A", undefined, undefined, undefined, undefined, "steer");
     await waitUntil(() => browser.queued.length === 2);
     delay = true;
-    const reading = adapter.history(session.id);
+    // The complete-replacement reader (as after a revert), which a native change dirties.
+    const internals = adapter as unknown as { readCoveredHistory: (id: string, options: {}, recovery: { dirty: boolean }, replacement: {}) => ReturnType<ChatAdapter["history"]> };
+    const reading = internals.readCoveredHistory(session.id, {}, { dirty: false }, {});
     await listArrived;
     await provider.prompt(session.id, { id: "external-C", text: "C", delivery: "steer" });
     await waitUntil(() => browser.queued.some(entry => entry.text === "C"));

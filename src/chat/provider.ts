@@ -134,6 +134,9 @@ export type NormalizedProviderEvent = {
   workerOriginUpdates?: WorkerOrigin[];
   workerResultFallbacks?: WorkerResultFallback[];
   catalogsChanged?: boolean;
+  // A price the provider computed for usage it already published, not a
+  // change in the agent's own history: no native history read is dirtied.
+  repriced?: true;
   conversationId?: string;
   updates: NormalizedProviderUpdate[];
   outcome: NormalizedEventOutcome;
