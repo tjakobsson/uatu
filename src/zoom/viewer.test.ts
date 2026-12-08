@@ -308,24 +308,42 @@ describe("closing the media viewer", () => {
     expect(dialog().hasAttribute("data-pointer-opened")).toBe(false);
   });
 
-  test("a press on close dragged off and released elsewhere does not close the viewer; a settled click does", () => {
-    h.viewer.openMediaViewer({ kind: "mermaid", svg: mermaidSvg(h.document) }, {});
-    const close = h.document.querySelector<HTMLButtonElement>(".media-viewer-close")!;
-    const send = (type: string, x: number) => {
-      const event = new h.window.Event(type, { bubbles: true, cancelable: true });
-      for (const [key, value] of Object.entries({ clientX: x, clientY: 10, pointerType: "mouse", button: 0, pointerId: 1, detail: 1 })) Object.defineProperty(event, key, { value });
-      close.dispatchEvent(event);
-    };
+  test("a press on close or Open link that moved past the slop, even back onto it, does nothing; a settled click acts", () => {
+    const link = h.document.getElementById("link") as unknown as HTMLAnchorElement;
+    const followed: string[] = [];
+    link.addEventListener("click", event => {
+      event.preventDefault();
+      followed.push("link");
+    });
     const open = () => h.document.querySelector("dialog.media-viewer")!.hasAttribute("open");
-    // Pressed on one side of close, released 30px away on its other side.
-    send("pointerdown", 10);
-    send("pointerup", 40);
-    send("click", 40);
-    expect(open()).toBe(true);
-    send("pointerdown", 20);
-    send("pointerup", 21);
-    send("click", 21);
-    expect(open()).toBe(false);
+    for (const label of ["Close image viewer", "Open link"]) {
+      h.viewer.openMediaViewer({ kind: "raster", src: "http://localhost/shot.png", link }, {});
+      const control = h.document.querySelector<HTMLButtonElement>(`.media-viewer-toolbar [aria-label="${label}"]`)!;
+      const send = (type: string, x: number) => {
+        const event = new h.window.Event(type, { bubbles: true, cancelable: true });
+        for (const [key, value] of Object.entries({ clientX: x, clientY: 10, pointerType: "mouse", button: 0, pointerId: 1, detail: 1 })) Object.defineProperty(event, key, { value });
+        control.dispatchEvent(event);
+      };
+      // Pressed, dragged 50px away and back, released where it started.
+      send("pointerdown", 10);
+      send("pointermove", 60);
+      send("pointermove", 11);
+      send("pointerup", 11);
+      send("click", 11);
+      expect(open()).toBe(true);
+      expect(followed).toEqual([]);
+      // Released on its other side, 30px from where it was pressed.
+      send("pointerdown", 10);
+      send("pointerup", 40);
+      send("click", 40);
+      expect(open()).toBe(true);
+      expect(followed).toEqual([]);
+      send("pointerdown", 20);
+      send("pointerup", 21);
+      send("click", 21);
+      expect(open()).toBe(false);
+      followed.length = 0;
+    }
   });
 
   test("the close control closes the viewer", () => {
@@ -808,6 +826,25 @@ describe("a viewer session across re-renders", () => {
       expect(state()).toEqual({ tx: 16, ty: 108, scale: 1.92 });
     });
 
+    test("a double-tap on the caption's text neither closes nor fits", () => {
+      h.viewer.openMediaViewer({ kind: "mermaid", svg: diagram("0 0 400 200", "One") }, {});
+      const caption = h.document.querySelector<HTMLElement>(".media-viewer-caption")!;
+      h.viewer.openMediaViewer({ kind: "mermaid", svg: diagram("0 0 400 200", "Two"), caption: "diagram.mmd" }, {});
+      sizeViewport();
+      press("Fit to screen");
+      press("Zoom in");
+      const zoomed = state();
+      Object.defineProperty(caption, "getBoundingClientRect", {
+        configurable: true,
+        value: () => ({ left: 300, right: 500, x: 300, y: 10, top: 10, bottom: 40, width: 200, height: 30 }),
+      });
+      tapAt(1, [400, 25], [400, 25], 0);
+      tapAt(2, [401, 25], [401, 25], 100);
+      settle();
+      expect(dialogOpen()).toBe(true);
+      expect(state()).toEqual(zoomed);
+    });
+
     test("a tap on the caption's text is not the empty backdrop: the viewer stays open", () => {
       h.viewer.openMediaViewer({ kind: "mermaid", svg: diagram("0 0 400 200", "One") }, {});
       const caption = h.document.querySelector<HTMLElement>(".media-viewer-caption")!;
@@ -996,6 +1033,26 @@ describe("a viewer session across re-renders", () => {
       gesture("gesturechange", 4, 300, 250);
       clock.advance(COMMIT_DELAY_MS);
       expect(state()).toEqual(zoomed);
+    });
+
+    test("content swapped in during a pinch ends the pinch, so the next update does not jump", () => {
+      runFrames();
+      const images = recordImages();
+      const session = h.viewer.openMediaViewer({ kind: "raster", src: "http://localhost/a.png" }, {});
+      sizeViewport();
+      finishLoading(images[0]!, 640, 480);
+      press("Zoom in");
+      gesture("gesturestart", 1, 300, 250);
+      gesture("gesturechange", 1.5, 300, 250);
+      clock.advance(COMMIT_DELAY_MS);
+      // A re-render's copy, twice as large in pixels, is swapped in mid-pinch.
+      session.replace({ kind: "raster", src: "http://localhost/a.png?revision=2" });
+      finishLoading(images[1]!, 1280, 960);
+      clock.advance(COMMIT_DELAY_MS);
+      const swapped = state();
+      gesture("gesturechange", 1.5, 300, 250);
+      clock.advance(COMMIT_DELAY_MS);
+      expect(state()).toEqual(swapped);
     });
 
     test("a pinch the viewer closed during leaves nothing for the next open", () => {

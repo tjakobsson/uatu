@@ -1,12 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { parseHTML } from "linkedom";
 
+import { withoutRevision } from "../shared/revision-url";
+
 import {
   describeImage,
   devicePixelScale,
   enclosingLink,
   rasterEnlarged,
-  imageIdentity,
   imageKind,
   isSmallMedia,
   isSvgSource,
@@ -23,32 +24,6 @@ function dom(body: string) {
   const { document } = parseHTML(`<html><body>${body}</body></html>`);
   return document as unknown as Document;
 }
-
-describe("image identity", () => {
-  test("is the resolved URL with the revision parameter removed", () => {
-    expect(imageIdentity("./shot.png?revision=abc123", BASE)).toBe("http://localhost:4711/docs/shot.png");
-    expect(imageIdentity("../img/a.svg", BASE)).toBe("http://localhost:4711/img/a.svg");
-  });
-
-  test("is the source itself when the source is no URL", () => {
-    expect(imageIdentity("http://[bad", BASE)).toBe("http://[bad");
-  });
-
-  test("keeps every other query parameter", () => {
-    expect(imageIdentity("./chart.png?w=2&revision=9&h=3", BASE)).toBe("http://localhost:4711/docs/chart.png?w=2&h=3");
-  });
-
-  test("keeps encoded # and ? that belong to the file name", () => {
-    expect(imageIdentity("./screenshot%232.png?revision=1", BASE)).toBe(
-      "http://localhost:4711/docs/screenshot%232.png",
-    );
-    expect(imageIdentity("./what%3F.png?revision=1", BASE)).toBe("http://localhost:4711/docs/what%3F.png");
-  });
-
-  test("two revisions of one file share an identity", () => {
-    expect(imageIdentity("./a.png?revision=1", BASE)).toBe(imageIdentity("./a.png?revision=2", BASE));
-  });
-});
 
 describe("occurrence identities", () => {
   test("media sharing a key are told apart by their order among that key's copies only", () => {
@@ -198,7 +173,7 @@ describe("aspect ratio matching", () => {
 
   test("diagram identities are told apart from image identities", () => {
     expect(isMermaidIdentity("mermaid:3")).toBe(true);
-    expect(isMermaidIdentity(imageIdentity("./mermaid.png", BASE))).toBe(false);
+    expect(isMermaidIdentity(withoutRevision("./mermaid.png", BASE))).toBe(false);
   });
 });
 

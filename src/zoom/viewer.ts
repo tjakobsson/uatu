@@ -304,29 +304,16 @@ function createViewer(): ViewerInternals {
     tap: intent => {
       if (intent.target === "backdrop") settleBackdropTap(internals);
     },
-    doubleTap: () => {
+    doubleTap: intent => {
       cancelPendingClose(internals);
+      // The caption is a target of its own: a tap there neither closes the
+      // viewer (see tapTarget) nor, doubled, fits it.
+      if (onCaption(internals, intent)) return;
       fitToViewport(internals);
     },
   });
 
-  // Close closes on a settled click only: a press dragged across it and
-  // released past the tap slop is a drag, as it is on the backdrop, even
-  // though the browser still makes a click of it. A keyboard click has no
-  // press (its `detail` is 0).
-  let closePress: { x: number; y: number; slop: number; moved: boolean } | null = null;
-  buttons.close.addEventListener("pointerdown", event => {
-    closePress = { x: event.clientX, y: event.clientY, slop: event.pointerType === "mouse" ? MOUSE_TAP_MOVE_LIMIT : TAP_MOVE_LIMIT, moved: false };
-  });
-  buttons.close.addEventListener("pointerup", event => {
-    if (closePress) closePress.moved = Math.hypot(event.clientX - closePress.x, event.clientY - closePress.y) > closePress.slop;
-  });
-  buttons.close.addEventListener("click", event => {
-    const press = closePress;
-    closePress = null;
-    if (event.detail !== 0 && press?.moved) return;
-    closeViewer(internals);
-  });
+  buttons.close.addEventListener("click", settledClick(buttons.close, () => closeViewer(internals)));
   // Controls and keys announce the level they set; gestures do not.
   const announced = (action: () => void) => () => {
     action();
@@ -336,11 +323,11 @@ function createViewer(): ViewerInternals {
   buttons.zoomOut.addEventListener("click", announced(() => zoomByStep(internals, 1 / ZOOM_STEP)));
   buttons.fit.addEventListener("click", announced(() => fitToViewport(internals)));
   buttons.actualPixels.addEventListener("click", announced(() => showActualPixels(internals)));
-  buttons.openLink.addEventListener("click", () => {
+  buttons.openLink.addEventListener("click", settledClick(buttons.openLink, () => {
     const link = internals.link;
     closeViewer(internals);
     link?.click();
-  });
+  }));
 
   // Escape closes the dialog natively. Its close event is queued as a task,
   // so by the time it arrives the viewer may be open again (see finishClose).
@@ -504,6 +491,31 @@ function releasePointer(viewport: HTMLElement, pointerId: number): void {
   }
 }
 
+// A click handler for a toolbar action that dismisses the viewer or leaves
+// it (close, Open link): it acts on a settled click only. A press that moved
+// past the tap slop at any point while held, even back onto the control, is
+// a drag, as it is on the backdrop, though the browser still makes a click of
+// it. The pointer is captured, so moves off the control are seen. A keyboard
+// click has no press (its `detail` is 0) and always acts.
+function settledClick(button: HTMLButtonElement, act: () => void): (event: MouseEvent) => void {
+  let press: { x: number; y: number; slop: number; moved: boolean } | null = null;
+  const track = (event: PointerEvent) => {
+    if (press && Math.hypot(event.clientX - press.x, event.clientY - press.y) > press.slop) press.moved = true;
+  };
+  button.addEventListener("pointerdown", event => {
+    press = { x: event.clientX, y: event.clientY, slop: event.pointerType === "mouse" ? MOUSE_TAP_MOVE_LIMIT : TAP_MOVE_LIMIT, moved: false };
+    capturePointer(button, event.pointerId);
+  });
+  button.addEventListener("pointermove", track);
+  button.addEventListener("pointerup", track);
+  return event => {
+    const pressed = press;
+    press = null;
+    if (event.detail !== 0 && pressed?.moved) return;
+    act();
+  };
+}
+
 function makeToolbarButton(action: ZoomAction, extraClass?: string): HTMLButtonElement {
   const label = viewerActionLabel(action);
   const button = document.createElement("button");
@@ -566,7 +578,7 @@ function openViewer(internals: ViewerInternals, descriptor: ViewerDescriptor, op
       if (generation !== internals.contentGeneration) return;
       const natural = naturalSize(image);
       internals.content.natural = natural;
-      internals.content.base = natural ?? descriptor.fallbackSize ?? DEFAULT_SIZE;
+      internals.content.base = imageBase(natural, descriptor);
       fitOnNextFrame(internals, generation);
     };
     image.addEventListener("load", settle, { once: true });
@@ -748,7 +760,7 @@ function replaceContent(
     if (internals.pending !== pending) return;
     const natural = naturalSize(image);
     internals.pending = null;
-    swapContent(internals, { kind: descriptor.kind, element: image, base: natural ?? descriptor.fallbackSize ?? DEFAULT_SIZE, natural, src: descriptor.src });
+    swapContent(internals, { kind: descriptor.kind, element: image, base: imageBase(natural, descriptor), natural, src: descriptor.src });
   }, { once: true });
   // A source that fails to load leaves the content shown, at fit.
   image.addEventListener("error", () => {
@@ -757,6 +769,12 @@ function replaceContent(
     fitToViewport(internals);
   }, { once: true });
   image.src = descriptor.src;
+}
+
+// The unscaled size an image is shown at: its intrinsic size, else the size
+// the surface laid it out at (an SVG with only a viewBox), else a default.
+function imageBase(natural: Size | null, descriptor: { fallbackSize?: Size }): Size {
+  return natural ?? descriptor.fallbackSize ?? DEFAULT_SIZE;
 }
 
 // An image for the stage. The caller sets its source after adding its
@@ -776,6 +794,10 @@ function stageImage(descriptor: { src: string; alt?: string }): HTMLImageElement
 type StageContent = { kind: MediaKind; element: Element; base: Size; natural: Size | null; src: string | null };
 
 function swapContent(internals: ViewerInternals, { kind, element, base, natural, src }: StageContent): void {
+  // A gesture under way measured from the old content's size; it ends here,
+  // rather than jump on its next update.
+  internals.tracker.reset();
+  internals.trackpadPinch = null;
   const previous = internals.content.base;
   const keep = previous !== null && !internals.fitted && sameAspectRatio(previous, base);
   const { tx, ty, scale } = internals.transform;

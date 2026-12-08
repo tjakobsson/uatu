@@ -9,7 +9,6 @@
 // `occurrenceIdentities`); a Mermaid diagram is its position among the
 // document's diagrams.
 
-import { withoutRevision } from "../shared/revision-url";
 import type { Size } from "./transform";
 
 export type MediaKind = "raster" | "svg-image" | "mermaid";
@@ -31,12 +30,6 @@ export const COMPACT_MEDIA_PX = 200;
 
 export function isSmallMedia(size: Size): boolean {
   return size.width < SMALL_MEDIA_PX || size.height < SMALL_MEDIA_PX;
-}
-
-// An image's identity is its resolved URL without `revision` (see
-// withoutRevision): two revisions of one file are the same media.
-export function imageIdentity(source: string, base: string): string {
-  return withoutRevision(source, base);
 }
 
 export function isSvgSource(source: string, base: string): boolean {
@@ -98,6 +91,13 @@ export function mermaidIdentity(node: Element, root: ParentNode): string {
 // that walks every diagram (one query, not one per diagram).
 export function mermaidIdentityAt(index: number): string {
   return `${MERMAID_PREFIX}${index}`;
+}
+
+// The position a diagram identity names; null for any other identity.
+export function mermaidIndexOf(identity: string): number | null {
+  if (!isMermaidIdentity(identity)) return null;
+  const index = Number(identity.slice(MERMAID_PREFIX.length));
+  return Number.isInteger(index) && index >= 0 ? index : null;
 }
 
 // Identities for media in document order, each given by a key that says

@@ -10,7 +10,7 @@ documents and chat.
 ## ADDED Requirements
 
 ### Requirement: Supported media is zoomable on every surface
-Uatu SHALL offer zoom and pan for raster image file previews, SVG file previews, images embedded in rendered Markdown and AsciiDoc, rendered Mermaid diagrams, chat assistant visuals, and chat attachment images. Each such media SHALL offer the shared fullscreen viewer and, subject to the small-media rule, inline zoom, except that attachment thumbnails offer only the viewer and an image sharing its link with other content neither. Video, audio, PDF and terminal content MUST NOT gain zoom controls.
+Uatu SHALL offer zoom and pan for raster and SVG file previews, images in rendered Markdown and AsciiDoc, rendered Mermaid diagrams, chat assistant visuals and chat attachment images: the shared viewer and, subject to the small-media rule, inline zoom; attachment thumbnails offer only the viewer. An image sharing its link with other content or inside a `<summary>`, a Mermaid syntax-error drawing, and video, audio, PDF and terminal content MUST NOT gain zoom controls.
 
 #### Scenario: Each surface offers zoom
 - **WHEN** a raster image file, an SVG file, a document with an embedded image, a document with a Mermaid diagram, or an assistant reply with a visual is shown, the media rendered at least 96 CSS pixels on both sides and, if it is linked, the only content of its link
@@ -123,6 +123,10 @@ Zoomable media narrower than 200 CSS pixels SHALL show its inline toolbar outsid
 - **WHEN** narrow media sits in a visible area narrower than its toolbar in one row, such as a 150 CSS pixel pane holding a 120 CSS pixel image with 44px controls
 - **THEN** the toolbar is shown in rows no wider than that area
 - **AND** every control is inside the visible area
+
+#### Scenario: A view that gets shorter moves a shown toolbar below
+- **WHEN** zoomed narrow media shows its toolbar above it and the window gets shorter, so the space above leaves the view
+- **THEN** the toolbar moves just below the media, inside the visible area
 
 #### Scenario: Narrow media near the top of a box that clips shows its toolbar below
 - **WHEN** narrow media sits just below the top edge of an element that clips its overflow, such as an AsciiDoc admonition, and the pointer hovers it
@@ -426,14 +430,15 @@ The viewer SHALL close on Escape, on its close control, or on a single click or 
 - **THEN** the viewer closes
 - **AND** nothing on the page beneath is activated, so no other viewer opens and no link is followed
 
-#### Scenario: A press dragged across close does not close the viewer
-- **WHEN** the user presses the viewer's close control and releases it after moving the pointer past the tap slop
-- **THEN** the viewer remains open
-- **AND** a click on close that holds still closes it
+#### Scenario: A press dragged across close or Open link does nothing
+- **WHEN** the user presses the viewer's close control or its "Open link" and moves the pointer past the tap slop while pressed, even if it is released back on the control
+- **THEN** the viewer remains open and no link is followed
+- **AND** a click that holds still closes the viewer, or follows the link
 
 #### Scenario: A tap on the caption does not close the viewer
-- **WHEN** the viewer shows an attachment's name as a caption across the top and the user clicks or taps that text
+- **WHEN** the viewer shows an attachment's name as a caption across the top and the user clicks or taps that text, once or twice
 - **THEN** the viewer remains open
+- **AND** a double-tap there does not fit the media
 
 #### Scenario: A pan gesture never dismisses the viewer
 - **WHEN** the user drags across the viewer with one finger or the mouse, at any speed and starting anywhere, including the empty backdrop
@@ -572,6 +577,10 @@ When the shown file changes on disk and the preview re-renders, inline zoom and 
 - **WHEN** the viewer is open and zoomed on a document's second Mermaid diagram, and the document is edited without changing its number of diagrams
 - **THEN** the viewer stays open at the same scale and pan
 - **AND** it shows the re-rendered second diagram
+
+#### Scenario: An edit during a pinch in the viewer ends the pinch
+- **WHEN** the user is pinching in the viewer and an edit swaps in the media's new content
+- **THEN** the pinch ends without the media jumping, and a new pinch zooms from the new content
 
 #### Scenario: A changed aspect ratio resets to fit
 - **WHEN** a zoomed image is replaced on disk by one with a different aspect ratio

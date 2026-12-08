@@ -2275,8 +2275,11 @@ fallback's real source (`showsPreviewPlaceholder`); a new source the
 viewer swaps in brings its own format's actions (a picked SVG drops "1:1
 actual pixels"). A changed file only a `<source>` names is not refreshed
 live (see the `?revision=` paragraph above).
-Every preview mount path goes through `mountPreviewMedia` (save, replace,
-then the visibility loader and inline zoom). Chat visuals keep their zoom
+Every fresh mount of zoomable preview content goes through
+`mountPreviewMedia` (save, replace, then the visibility loader and inline
+zoom); the other paths are a body replaced by content with nothing to zoom
+(`releasePreviewZoom`) and a body kept for a file selected again
+(`adoptPreviewMedia`). Chat visuals keep their zoom
 across streamed text because the retained visual node, keyed by its resolved
 source, keeps its frame. Zoom is never persisted:
 no `appState`, storage or URL.

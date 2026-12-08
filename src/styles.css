@@ -3720,7 +3720,13 @@ html[data-ui-mode="touch"] #files-pane-filter button { min-height: 36px; }
   outline: none;
 }
 
-.mermaid-trigger > svg {
+/* A diagram's SVG with no viewer button around it is capped the same way: a
+   syntax error Mermaid draws (inside a wrapper of its own), or a diagram that
+   rendered in a body the preview no longer presents (src/preview/media-zoom.ts
+   adds the button only for a body it presents). */
+.mermaid-trigger > svg,
+.mermaid > svg,
+.mermaid > div > svg {
   display: block;
   /* SVG keeps its `width="W"` attribute (Mermaid's intended display size)
      so the SVG has an explicit intrinsic width. `max-width: 100%`

@@ -1078,7 +1078,9 @@ dragging a zoomed image pans it, as do the arrow keys while it has focus;
 panning a zoomed image this way, by key or by finger, does not stop the
 conversation following a live reply.
 On an image narrower than 200 CSS pixels the controls sit just outside it,
-inside the visible area, so they never hide it. The wheel always scrolls the conversation;
+inside the visible area, so they do not hide it; only where no place beside
+it is in view either (an image taller than the view, in a column with no
+room on either side) do they sit over the top of its visible part. The wheel always scrolls the conversation;
 it never zooms an inline image. On touch, pinch the image to zoom it rather
 than the page, and drag one finger to pan it once zoomed; a drag that reaches
 the image's top or bottom edge goes on scrolling the conversation. At fit, one finger
@@ -1105,8 +1107,8 @@ Escape, its close control, or a single click or tap on the empty area around
 the image once no second press follows (a press that starts or ends on the
 image does not count, and the tap never reaches the page beneath); a click on
 the image, a double-click or a drag leaves it open. Closing it returns
-focus to the image or thumbnail that opened it and leaves any inline zoom as
-it was. Zoom is never saved, so leaving the conversation or reloading
+focus to the image or thumbnail that opened it, or to **Open fullscreen
+viewer** when that opened it, and leaves any inline zoom as it was. Zoom is never saved, so leaving the conversation or reloading
 shows every image at fit. The viewer opens only in-browser object (`blob:`)
 images, such as attachments staged in this browser, or images served by this
 workspace.

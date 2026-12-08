@@ -668,6 +668,9 @@ class InlineController implements InlineZoom {
     // an observed element inside its own notification makes the browser
     // report a ResizeObserver loop.
     this.sizeWatch = new Observer(this.owned(() => {
+      // Any change of the frame's or its container's size, a height-only one
+      // too, moves what a shown compact toolbar has room for.
+      this.requestPlacement();
       this.measure();
       if (this.pending && !this.zoomed) {
         this.nextFrame(() => {
@@ -1123,6 +1126,7 @@ class InlineController implements InlineZoom {
   private watchScroll(): void {
     if (this.scrollWatch || !this.frame.classList.contains(COMPACT_CLASS)) return;
     const document = this.frame.ownerDocument;
+    const view = document.defaultView;
     let queued = false;
     const place = () => {
       queued = false;
@@ -1138,14 +1142,28 @@ class InlineController implements InlineZoom {
       });
     };
     // Scroll does not bubble, but a capturing listener on the document hears
-    // every scroller's.
+    // every scroller's. A change of the view's size (a shorter window, the
+    // visual viewport under a software keyboard), height alone included,
+    // moves what is in view as a scroll does.
     document.addEventListener("scroll", onScroll, { capture: true, passive: true });
-    this.scrollWatch = () => document.removeEventListener("scroll", onScroll, { capture: true });
+    view?.addEventListener("resize", onScroll);
+    view?.visualViewport?.addEventListener("resize", onScroll);
+    this.scrollWatch = () => {
+      document.removeEventListener("scroll", onScroll, { capture: true });
+      view?.removeEventListener("resize", onScroll);
+      view?.visualViewport?.removeEventListener("resize", onScroll);
+    };
+    this.requestPlacement = onScroll;
   }
+
+  // Place a shown compact toolbar again on the next frame (see watchScroll);
+  // nothing while none shows.
+  private requestPlacement: () => void = () => {};
 
   private unwatchScroll(): void {
     this.scrollWatch?.();
     this.scrollWatch = null;
+    this.requestPlacement = () => {};
   }
 
   private toolbarShows(): boolean {

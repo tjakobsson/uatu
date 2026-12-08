@@ -25,6 +25,7 @@
 // re-renders diagrams in place and keeps their zoom. Nothing here is persisted.
 
 import { isErrorDiagramSvg, onMermaidDiagramRendered, setMermaidRenderPriority } from "../render/preview";
+import { withoutRevision } from "../shared/revision-url";
 import {
   activatorOf,
   attachInlineZoom,
@@ -39,11 +40,10 @@ import {
 import {
   describeImage,
   enclosingLink,
-  imageIdentity,
   imageKind,
-  isMermaidIdentity,
   mermaidIdentity,
   mermaidIdentityAt,
+  mermaidIndexOf,
   occurrenceIdentities,
 } from "../zoom/media";
 import { openMediaViewer, type MediaViewerSession, type ViewerDescriptor } from "../zoom/viewer";
@@ -79,6 +79,9 @@ const loadedChecks = new WeakMap<HTMLImageElement, () => void>();
 // edit's fetch still pending) the body on screen is the one presented, since
 // it is what the reader sees. Adopting a body kept in place presents it again.
 let presentedBody: ParentNode | null = null;
+// How many bodies have been mounted: what a lookup made for one mount is
+// good for (see initPreviewMediaZoom).
+let mounts = 0;
 let mountedBody: ParentNode | null = null;
 
 function presents(node: Node): boolean {
@@ -195,6 +198,7 @@ export function mountPreviewMedia(replace: () => ParentNode): void {
 // after `preparePreviewHtml` and `observePreviewSvgImages`. Styles are read for
 // every image before any is wrapped, so the batch costs one style pass.
 export function attachPreviewMediaZoom(container: ParentNode): void {
+  mounts += 1;
   presentedBody = container;
   mountedBody = container;
   const candidates: ImageCandidate[] = [];
@@ -248,10 +252,17 @@ export function initPreviewMediaZoom(): void {
   onMermaidDiagramRendered(attachDiagram);
   // The diagram an open viewer shows renders without waiting to come near the
   // viewport, so the viewer gets its re-render even when an edit moved it away.
+  // The install asks for every diagram: the viewer's is looked up once per
+  // mount and identity, and each is compared with it.
+  let priority: { mount: number; identity: string; node: Element | null } | null = null;
   setMermaidRenderPriority(node => {
-    const root = previewRoot();
     const identity = viewer?.identity;
-    return Boolean(identity && isMermaidIdentity(identity) && viewer?.session.isOpen() && root?.contains(node) && mermaidIdentity(node, root) === identity);
+    const index = identity ? mermaidIndexOf(identity) : null;
+    if (!identity || index === null || !viewer?.session.isOpen()) return false;
+    if (!priority || priority.mount !== mounts || priority.identity !== identity) {
+      priority = { mount: mounts, identity, node: previewRoot()?.querySelectorAll(".mermaid")[index] ?? null };
+    }
+    return priority.node === node;
   });
 }
 
@@ -275,7 +286,7 @@ function imageKey(image: HTMLImageElement): string {
     ? Array.from(picture.querySelectorAll(":scope > source"), source => [source.getAttribute("srcset") ?? "", source.getAttribute("media") ?? ""])
     : [];
   const link = enclosingLink(picture ?? image)?.href ?? null;
-  return JSON.stringify([imageIdentity(previewImageSource(image), image.baseURI), candidates, link]);
+  return JSON.stringify([withoutRevision(previewImageSource(image), image.baseURI), candidates, link]);
 }
 
 // Copies of one image (the same source behind the same link) are told apart

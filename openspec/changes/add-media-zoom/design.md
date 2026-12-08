@@ -489,9 +489,17 @@ so a superseded candidate can never be swapped in.
 Beside tall media the toolbar touches the media's own box, which can run
 past the frame's. In a visible area narrower than the toolbar in one row (a
 narrow clipping pane), the toolbar takes rows as wide as that area, so every
-control stays inside it. The viewer's close closes on a settled click only:
-a press dragged across it past the tap slop is a drag, as on the backdrop.
-Teardown also ends a trackpad pinch the close interrupted.
+control stays inside it. The viewer's close and "Open link" act on a settled
+click only: a press that moved past the tap slop at any point while held,
+even back onto the control, is a drag, as on the backdrop (the pointer is
+captured so moves off the control are seen). Teardown also ends a trackpad
+pinch the close interrupted, and content swapped in during a gesture ends
+it rather than let its next update jump from the old size. The caption is a
+target of its own: a tap there neither dismisses nor, doubled, fits. A shown
+compact toolbar is placed again on any change of the view's or its
+container's size, height alone included, as on a scroll. A syntax-error
+drawing keeps the preview's width cap on a bare diagram SVG (CSS), with no
+control around it.
 
 The visible area a compact toolbar must fit is the viewport cut to every
 ancestor that clips its overflow, not only the scroller: an AsciiDoc

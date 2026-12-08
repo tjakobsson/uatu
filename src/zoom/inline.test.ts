@@ -862,7 +862,7 @@ describe("inline controls for narrow media", () => {
   // A narrow layout for the placement tests below: everything in the window
   // is the page's own content.
   function narrow(body: string, width = 400) {
-    const { window, document } = dom(body);
+    const { window, document, nextFrame } = dom(body);
     window.innerWidth = width;
     window.innerHeight = 600;
     (document as any).elementFromPoint = (x: number, y: number) => (x >= 0 && y >= 0 && x <= width && y <= 600 ? document.body : null);
@@ -871,8 +871,30 @@ describe("inline controls for narrow media", () => {
         configurable: true,
         value: () => ({ left: x, top: y, x, y, right: x + w, bottom: y + h, width: w, height: h }),
       });
-    return { window, document, at };
+    return { window, document, at, nextFrame };
   }
+
+
+  test("a shown compact toolbar is placed again when the view changes size, a height-only change too", () => {
+    const { window, document, at, nextFrame } = narrow('<p><img id="i" alt="Narrow" src="a.png"></p>');
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    at(frame, 40, 300, 100, 100);
+    at(image, 40, 300, 100, 100);
+    at(frame.querySelector(".media-zoom-toolbar")!, 40, 252, 190, 48);
+    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    // Zoomed, so its toolbar shows; there is room above it.
+    control(frame, "Zoom in").click();
+    expect(frame.classList.contains("has-toolbar-below")).toBe(false);
+    // The window gets shorter and the page reflows: the media now sits just
+    // below the top of the view, with no room above it.
+    at(frame, 40, 20, 100, 100);
+    at(image, 40, 20, 100, 100);
+    window.innerHeight = 400;
+    window.dispatchEvent(new window.Event("resize"));
+    nextFrame();
+    expect(frame.classList.contains("has-toolbar-below")).toBe(true);
+  });
 
   test("beside tall media, the toolbar goes beside the media itself, not beside a frame it overruns", () => {
     const { window, document, at } = narrow('<p><img id="i" alt="Tall" src="a.png"></p>');

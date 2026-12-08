@@ -190,6 +190,8 @@ const desktopExtras = () => ({
   // svg-images suspends off-screen.
   "svg-fallback-picture.md": `# SVG fallback picture\n\n<picture><source srcset="./photo.png" media="(max-width: 1000px)"><img src="./wide.svg" alt="svg fallback photo"></picture>\n\n${TRAILING}\n`,
   "density-picture.md": DENSITY_PICTURE_DOC,
+  // A Mermaid block that does not parse: Mermaid draws its error in its place.
+  "broken-diagram.md": "# Broken\n\n```mermaid\ngraph TD\n  A --> \n  ((( broken\n```\n\nAfter the broken diagram.\n",
   // A responsive image whose picked source is an SVG in a wide window and its
   // PNG fallback in a narrower one.
   "mixed-picture.md": '# Mixed picture\n\nIntro paragraph.\n\n<picture><source srcset="./wide.svg" media="(min-width: 1000px)"><img src="./photo.png" alt="mixed photo"></picture>\n\nAfter the mixed photo.\n',
@@ -1058,6 +1060,25 @@ test.describe("inline zoom on desktop", () => {
     expect(narrow.height / narrow.width).toBeCloseTo(wide.height / wide.width, 2);
     const ratio = narrow.width / wide.width;
     expectClose(await readInlineTransform(frame), { tx: zoomed.tx * ratio, ty: zoomed.ty * ratio, scale: zoomed.scale });
+  });
+
+  test("a Mermaid syntax error is drawn within the preview's width, with no zoom or viewer control", async ({ page }) => {
+    await page.setViewportSize({ width: 520, height: 800 });
+    await openTreeFile(page, "broken-diagram.md");
+    await revealDiagram(page);
+    // Mermaid leaves its error drawing in a wrapper of its own.
+    const drawing = page.locator('#preview .mermaid svg[aria-roledescription="error"]');
+    await expect(drawing).toHaveCount(1);
+    await expect(page.locator("#preview .mermaid button, #preview .mermaid .media-zoom-frame")).toHaveCount(0);
+    const sizes = await drawing.evaluate(svg => {
+      const preview = document.querySelector<HTMLElement>("#preview")!;
+      const style = getComputedStyle(preview);
+      const contentWidth = preview.clientWidth - Number.parseFloat(style.paddingLeft) - Number.parseFloat(style.paddingRight);
+      return { contentWidth, intended: Number.parseFloat(svg.getAttribute("width") ?? "0"), rendered: svg.getBoundingClientRect().width };
+    });
+    // Mermaid sizes its error drawing wider than this preview's content.
+    expect(sizes.intended).toBeGreaterThan(sizes.contentWidth);
+    expect(sizes.rendered).toBeLessThanOrEqual(sizes.contentWidth + 0.5);
   });
 
   test("media at fit shows the zoom-in cursor, and zoomed media does not", async ({ page }) => {

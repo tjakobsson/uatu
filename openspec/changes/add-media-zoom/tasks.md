@@ -403,6 +403,23 @@ E2E fixtures go through `/__e2e/reset` extras, as in
 - [x] 15.6 `withoutRevision` in `src/shared/revision-url.ts`; shared
   `src/zoom/actions.ts`; one viewer content record; no no-DOM session.
 
+## 16. Ninth review fixes
+
+- [x] 16.1 Close and Open link act only on a settled click: a press that
+  moved past the slop at any point does nothing. Verified with
+  `viewer.test.ts`.
+- [x] 16.2 A Mermaid syntax-error drawing keeps the responsive width cap.
+  Verified with `media-zoom.e2e.ts` at a 520px window.
+- [x] 16.3 A shown compact toolbar is placed again on any view or
+  container size change. Verified with `inline.test.ts`.
+- [x] 16.4 The caption neither dismisses nor fits; content swapped during
+  a gesture ends it. Verified with `viewer.test.ts`.
+- [x] 16.5 The render-priority lookup resolves the viewer's diagram once per
+  mount.
+- [x] 16.6 Spec, mermaid-rendering delta, `docs/CHAT.md` and ARCHITECTURE
+  name the exceptions; `withoutRevision` used directly (tests moved to
+  `src/shared/revision-url.test.ts`); shared image sizing in the viewer.
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with
