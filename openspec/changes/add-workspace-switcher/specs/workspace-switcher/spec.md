@@ -89,12 +89,16 @@ Activating the switcher SHALL open one labelled modal dialog titled `Switch`: a 
 - **THEN** their rows show states only, never conversation content or titles
 
 ### Requirement: A Hub session page remembers where you are
-While a Hub-served workspace page is shown, it SHALL remember its location for the Hub's Back control (hub-dashboard), per device and Hub user, in the local storage the Hub's pages share: the workspace's slug and name, the in-app path with its query and fragment, and a label naming the workspace and what is open. It MUST NOT store secrets.
+While a Hub-served workspace page is shown, it SHALL remember its location for the Hub's Back control (hub-dashboard), per device and Hub user, in the local storage the Hub's pages share: the workspace's slug, the in-app path with its query and fragment, and a label naming the workspace and what is open. It MUST NOT store secrets.
 
 #### Scenario: When the location is written
-- **WHEN** the page is shown, moves by Back or Forward, or is hidden or left
+- **WHEN** the page is shown or comes back into view, moves within the app (Back and Forward included), or is left while in view
 - **THEN** it writes its current location
-- **AND** a page in a background tab does not overwrite the one in front, and nothing is written outside a Hub
+- **AND** it never writes as it is hidden, so a page going into a background tab does not overwrite the one coming to the front, whichever event comes first; nothing is written outside a Hub
+
+#### Scenario: An open Hub page follows the remembered location
+- **WHEN** Settings, the dashboard or Add workspace is already open in one tab and another tab remembers a new location
+- **THEN** its Back control names the new location without a reload, at once or when the tab comes back into view
 
 #### Scenario: A document
 - **WHEN** the reader leaves workspace `uatu` while `docs/hub.md` is open

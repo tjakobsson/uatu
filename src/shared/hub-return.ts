@@ -15,7 +15,6 @@ export function hubReturnStorageKey(userScope: string): string {
 export type HubReturnLocation = {
   // The workspace's slug: its session lives at /s/<slug>/.
   workspace: string;
-  name: string;
   // The workspace name plus what was open ("uatu · docs/hub.md").
   label: string;
   // Origin-relative: the session path with its query and fragment.

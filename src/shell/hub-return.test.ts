@@ -20,7 +20,6 @@ describe("what the Back control names", () => {
   test("the record keeps the exact in-app location: path, query and fragment", () => {
     expect(hubReturnLocation("uatu-sandbox", "uatu-sandbox", url("/s/uatu-sandbox/docs/guide.md?view=source#install"), "/s/uatu-sandbox/")).toEqual({
       workspace: "uatu-sandbox",
-      name: "uatu-sandbox",
       label: "uatu-sandbox · docs/guide.md",
       href: "/s/uatu-sandbox/docs/guide.md?view=source#install",
     });

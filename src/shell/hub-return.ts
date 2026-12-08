@@ -1,9 +1,11 @@
 // Remembers where this Hub session page is, for the Hub's "← Back to …"
 // control on its dashboard and Settings (hub/hub-return.ts reads it). Written
-// while the page is shown: when the switcher learns it runs under a Hub, on
-// Back/Forward, when the page comes back, and as it is hidden or left. The
-// last one wins, so a tab hidden behind another never overwrites the one in
-// front. Nothing is written outside a Hub, or when the Hub named no user.
+// only while the page is shown: when the switcher learns it runs under a Hub,
+// on every in-app move (pushState/replaceState, which raise no event) and
+// Back/Forward, when the page comes back into view, and as it is left.
+// Never as it is hidden, so a tab going into the background cannot overwrite
+// the one coming to the front, whichever of their events comes first. Nothing
+// is written outside a Hub, or when the Hub named no user.
 
 import { appBasePath } from "../shared/app-url";
 import { stripBasePath } from "../shared/base-path";
@@ -30,7 +32,6 @@ export function hubLocationLabel(name: string, detail: string | null): string {
 export function hubReturnLocation(workspace: string, name: string, url: URL, basePath: string): HubReturnLocation {
   return {
     workspace,
-    name,
     label: hubLocationLabel(name, hubLocationDetail(url, basePath)),
     href: `${url.pathname}${url.search}${url.hash}`,
   };
@@ -51,9 +52,15 @@ export function rememberHubLocation(workspace: string, workspaceName: () => stri
     if (document.visibilityState === "visible") remember();
   };
   rememberIfShown();
+  for (const method of ["pushState", "replaceState"] as const) {
+    const move = window.history[method];
+    window.history[method] = function (this: History, ...args: Parameters<History["pushState"]>) {
+      move.apply(this, args);
+      rememberIfShown();
+    };
+  }
   window.addEventListener("pageshow", rememberIfShown);
   window.addEventListener("popstate", rememberIfShown);
   window.addEventListener("pagehide", rememberIfShown);
-  // Hidden: it was shown until now. Visible again: it is shown.
-  document.addEventListener("visibilitychange", remember);
+  document.addEventListener("visibilitychange", rememberIfShown);
 }

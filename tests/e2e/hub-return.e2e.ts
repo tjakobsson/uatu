@@ -98,6 +98,16 @@ async function signOut(page: Page): Promise<void> {
   await expect(page).toHaveURL(/\/login/);
 }
 
+// Stands in for the browser hiding or showing the tab: Playwright's pages
+// all stay visible.
+async function setVisibility(page: Page, state: "hidden" | "visible"): Promise<void> {
+  await page.evaluate(state => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => state === "hidden" });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, state);
+}
+
 async function expectNotesRestored(hub: HubE2EInfo, page: Page, location: string): Promise<void> {
   await expect(page).toHaveURL(`${hub.origin}${location}`);
   await expect(page.locator("#preview-path")).toHaveText("NOTES.md");
@@ -168,6 +178,47 @@ test.describe("desktop", () => {
     await expect(back(page)).toBeFocused();
     await page.keyboard.press("Enter");
     await expectNotesRestored(hub, page, location);
+  });
+
+  test("an open Settings tab follows the location other tabs remember, and a tab going into the background never overwrites it", async ({ hub, hubContext }) => {
+    const atlas = await hubContext.newPage();
+    const location = await openNotes(hub, atlas);
+    const settings = await hubContext.newPage();
+    await settings.goto(`${hub.origin}/settings`);
+    await expect(back(settings)).toHaveAccessibleName("Back to atlas · NOTES.md");
+
+    // Another workspace in a second tab: the open Settings follows it.
+    const beacon = await hubContext.newPage();
+    await openSession(hub, beacon, "/s/beacon/");
+    await expect(back(settings)).toHaveAccessibleName("Back to beacon · NOTES.md");
+
+    // atlas's tab goes into the background after beacon's came to the front:
+    // it writes nothing.
+    await setVisibility(atlas, "hidden");
+    await setVisibility(settings, "hidden");
+    await setVisibility(settings, "visible");
+    await expect(back(settings)).toHaveAccessibleName("Back to beacon · NOTES.md");
+    expect(await settings.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith("uatu.hub.return-v1:"))
+      .map(key => (JSON.parse(localStorage.getItem(key)!) as { href: string }).href))).toEqual(["/s/beacon/NOTES.md"]);
+
+    // A write this tab did not hear of (its own, which raises no storage
+    // event) shows when the tab comes back into view.
+    await setVisibility(settings, "hidden");
+    await settings.evaluate(href => {
+      const key = Object.keys(localStorage).find(name => name.startsWith("uatu.hub.return-v1:"))!;
+      localStorage.setItem(key, JSON.stringify({ workspace: "atlas", label: "atlas · NOTES.md", href }));
+    }, location);
+    await expect(back(settings)).toHaveAccessibleName("Back to beacon · NOTES.md");
+    await setVisibility(settings, "visible");
+    await expect(back(settings)).toHaveAccessibleName("Back to atlas · NOTES.md");
+
+    // atlas's tab back at the front writes its location again.
+    await openSession(hub, beacon, "/s/beacon/");
+    await expect(back(settings)).toHaveAccessibleName("Back to beacon · NOTES.md");
+    await setVisibility(atlas, "visible");
+    await expect(back(settings)).toHaveAccessibleName("Back to atlas · NOTES.md");
+    await back(settings).click();
+    await expectNotesRestored(hub, settings, location);
   });
 
   test("Add workspace offers the same Back, and it reopens the document", async ({ hub, hubContext }) => {

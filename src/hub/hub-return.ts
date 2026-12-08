@@ -8,7 +8,9 @@
 // The bar follows the Hub's state: it renders from its own read at mount and
 // on a page-cache restore, and again from every read a page announces with
 // HUB_STATE_EVENT (the dashboard's refresh), so stopping or removing the
-// remembered workspace from the open dashboard updates it at once.
+// remembered workspace from the open dashboard updates it at once. It follows
+// the remembered location too: another tab writing it, or this tab coming
+// back into view, renders it again.
 
 import { Buffer } from "node:buffer";
 
@@ -86,13 +88,14 @@ export function mountHubReturn(doc: Document, win: Window, key: string, stateEve
     // Gone from the Hub, or its checkout missing on disk: nothing to go back to.
     if (!workspace || workspace.availability) { hide(); return; }
     const stopped = workspace.running === false;
+    const name = `Back to ${location.label}${stopped ? " (stopped)" : ""}`;
     for (const slot of slots) {
       const link = slot.querySelector("a")!;
       link.href = location.href;
       link.querySelector("[data-hub-return-label]")!.textContent = location.label;
       (link.querySelector("[data-hub-return-stopped]") as HTMLElement).hidden = !stopped;
-      link.setAttribute("aria-label", `Back to ${location.label}${stopped ? " (stopped)" : ""}`);
-      link.title = `Back to ${location.label}${stopped ? " (stopped)" : ""}`;
+      link.setAttribute("aria-label", name);
+      link.title = name;
       slot.hidden = false;
     }
   };
@@ -113,5 +116,9 @@ export function mountHubReturn(doc: Document, win: Window, key: string, stateEve
     show((event as CustomEvent).detail);
   });
   win.addEventListener("pageshow", event => { if ((event as PageTransitionEvent).persisted) void render(); });
+  // Another tab remembered a new location (null: storage was cleared).
+  win.addEventListener("storage", event => { if (event.key === key || event.key === null) void render(); });
+  // Back in view: a write this tab did not hear of while hidden shows now.
+  doc.addEventListener("visibilitychange", () => { if (doc.visibilityState === "visible") void render(); });
   return render();
 }
