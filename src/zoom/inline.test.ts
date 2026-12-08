@@ -774,6 +774,21 @@ describe("inline controller", () => {
     finger("touchend", 100 - top + 40);
   });
 
+  test("a size seen while the surface shows a stand-in for the media is no shape: the zoom holds once the real source loads", () => {
+    let real = false;
+    const { image, frame, zoom } = setup(undefined, { showsRealSource: () => real });
+    // The stand-in, 2:1, fills the 400×300 box.
+    for (const [key, value] of Object.entries({ naturalWidth: 300, naturalHeight: 150, complete: true, clientWidth: 400, getClientRects: () => [{}] })) Object.defineProperty(image, key, { configurable: true, value });
+    control(frame, "Zoom in").click();
+    expect(zoom.snapshot()!.intrinsic).toBeNull();
+    // The real source, 4:3, loads in place.
+    real = true;
+    for (const [key, value] of Object.entries({ naturalWidth: 800, naturalHeight: 600 })) Object.defineProperty(image, key, { configurable: true, value });
+    zoom.refit();
+    expect(zoom.transform().scale).toBeCloseTo(1.25, 9);
+    expect(zoom.snapshot()!.intrinsic).toEqual({ width: 800, height: 600 });
+  });
+
   test("modifier clicks on a linked image keep the browser's link behaviour", () => {
     const { window, document } = dom('<p><a id="l" href="other.md"><img id="i" alt="Logo" src="a.png"></a></p>');
     const link = document.getElementById("l") as HTMLAnchorElement;
@@ -1758,6 +1773,29 @@ describe("raster pixels inline", () => {
     attachInlineZoom(frame, { kind, open: () => {} });
     return frame;
   }
+
+  test("the media's own pixels count, not its border: a bordered image is smooth until its content passes native size", () => {
+    const { window, document } = dom('<p><img id="i" alt="Shot" src="a.png"></p>');
+    window.devicePixelRatio = 1;
+    window.visualViewport = null;
+    const image = document.getElementById("i") as HTMLImageElement;
+    // A 400×300 border box with a 10px border (the image file preview's):
+    // its content is 380×280; the bitmap is 780×580.
+    Object.defineProperty(image, "naturalWidth", { configurable: true, value: 780 });
+    Object.defineProperty(image, "naturalHeight", { configurable: true, value: 580 });
+    window.getComputedStyle = (element: Element) => ({
+      getPropertyValue: (name: string) => (element === image && /^border-(left|right|top|bottom)-width$/.test(name) ? "10px" : ""),
+    });
+    const frame = createInlineFrame(image, image);
+    layOut(frame, { width: 400, height: 300 });
+    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    // At 1.25³ the border box (781×586) is past the bitmap, but the content
+    // laid out inside the unscaled border (761×566) is not.
+    for (let step = 0; step < 3; step += 1) control(frame, "Zoom in").click();
+    expect(frame.classList.contains("is-pixelated")).toBe(false);
+    control(frame, "Zoom in").click();
+    expect(frame.classList.contains("is-pixelated")).toBe(true);
+  });
 
   test("at fit a raster stays smooth, even when it already covers more device pixels than it has", () => {
     expect(atFit(200, 200, 2).classList.contains("is-pixelated")).toBe(false);

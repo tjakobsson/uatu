@@ -152,10 +152,10 @@ function layOutAll(): void {
 
 // The image finishes loading what it shows: its real source unless `shown`
 // says otherwise (a placeholder, a <source> the browser picked).
-function load(alt: string, shown?: string): HTMLImageElement {
+function load(alt: string, shown?: string, [naturalWidth, naturalHeight] = [800, 600]): HTMLImageElement {
   const image = frameOf(alt).querySelector("img")!;
   const current = shown ?? image.getAttribute("src")!;
-  const laidOut = { naturalWidth: 800, naturalHeight: 600, complete: true, currentSrc: current, src: image.getAttribute("src"), clientWidth: 400, getClientRects: () => [{}] };
+  const laidOut = { naturalWidth, naturalHeight, complete: true, currentSrc: current, src: image.getAttribute("src"), clientWidth: 400, getClientRects: () => [{}] };
   for (const [key, value] of Object.entries(laidOut)) {
     Object.defineProperty(image, key, { configurable: true, value });
   }
@@ -249,6 +249,56 @@ describe("matching media across a re-render", () => {
     expect(scaleOf(frameOf("early"))).toBeCloseTo(1.25, 9);
   });
 
+  // Mount `html` as an edit of the session's body, its images still loading
+  // (not complete, no bitmap): the copy waits for its load.
+  function editStillLoading(key: PreviewZoomSession, html: string): void {
+    const prototype = window.HTMLImageElement.prototype;
+    for (const [name, value] of Object.entries({ complete: false, naturalWidth: 0 })) Object.defineProperty(prototype, name, { configurable: true, get: () => value });
+    try {
+      mount(key, html);
+      layOutAll();
+    } finally {
+      for (const name of ["complete", "naturalWidth"]) delete (prototype as any)[name];
+    }
+  }
+
+  // The whole decision a copy's first load makes, as one table: whether a
+  // zoom was carried to it, what the reader did on it before that load
+  // (zoom in, Fit: any of it is their choice, superseding the carried zoom,
+  // Fit included), whether another edit came before the load, and whether
+  // the loaded shape matches the carried one.
+  const rows: { name: string; carried: boolean; actions: ("zoom" | "fit")[]; editAgain?: boolean; shape?: [number, number]; scale: number }[] = [
+    { name: "a carried zoom, untouched, same shape: restored", carried: true, actions: [], scale: 1.25 },
+    { name: "a carried zoom, untouched, another shape: fit", carried: true, actions: [], shape: [600, 600], scale: 1 },
+    { name: "a carried zoom, the reader zooms further: theirs", carried: true, actions: ["zoom", "zoom"], scale: 1.25 ** 2 },
+    { name: "a carried zoom, the reader zooms then fits: fit", carried: true, actions: ["zoom", "fit"], scale: 1 },
+    { name: "a carried zoom, the reader fits at fit: fit", carried: true, actions: ["fit"], scale: 1 },
+    { name: "a carried zoom, untouched, edited again: still carried", carried: true, actions: [], editAgain: true, scale: 1.25 },
+    { name: "a carried zoom, the reader zooms then fits, edited again: fit", carried: true, actions: ["zoom", "fit"], editAgain: true, scale: 1 },
+    { name: "a carried zoom, the reader zooms further, edited again: theirs", carried: true, actions: ["zoom", "zoom"], editAgain: true, scale: 1.25 ** 2 },
+    { name: "a carried zoom, the reader zooms further, another shape: theirs", carried: true, actions: ["zoom", "zoom"], shape: [600, 600], scale: 1.25 ** 2 },
+    { name: "nothing carried, the reader zooms, edited again: theirs", carried: false, actions: ["zoom"], editAgain: true, scale: 1.25 },
+    { name: "nothing carried, untouched: fit", carried: false, actions: [], scale: 1 },
+  ];
+  for (const row of rows) {
+    test(`a copy's first load: ${row.name}`, () => {
+      const key = newSession();
+      const body = '<p><img src="./a.png" alt="copy" width="400" height="300"></p>';
+      mount(key, body);
+      layOutAll();
+      load("copy");
+      if (row.carried) zoomIn("copy");
+      editStillLoading(key, `<p>Edit one.</p>${body}`);
+      for (const action of row.actions) {
+        if (action === "zoom") zoomIn("copy");
+        else frameOf("copy").querySelector<HTMLElement>('[data-zoom-action="fit"]')!.click();
+      }
+      if (row.editAgain) editStillLoading(key, `<p>Edit two.</p>${body}`);
+      load("copy", undefined, row.shape);
+      expect(scaleOf(frameOf("copy"))).toBeCloseTo(row.scale, 9);
+    });
+  }
+
   test("a zoom the reader sets while a carried zoom waits for the load wins over it", () => {
     const key = newSession();
     const body = '<p><img src="./a.png" alt="waiting" width="400" height="300"></p>';
@@ -271,6 +321,23 @@ describe("matching media across a re-render", () => {
     expect(chosen).toBeCloseTo(1.25 ** 2, 9);
     load("waiting");
     expect(scaleOf(frameOf("waiting"))).toBeCloseTo(chosen, 9);
+  });
+
+  test("a sized SVG zoomed while its placeholder shows keeps its zoom once its real source, of another shape, loads", () => {
+    (globalThis as any).IntersectionObserver = InertObserver;
+    mount(newSession(), '<p><img src="./square.svg?revision=1" alt="square" width="200" height="200"></p>');
+    layOutAll();
+    const image = frameOf("square").querySelector("img")!;
+    const placeholder = image.getAttribute("src")!;
+    // The placeholder shows first, at the 300×150 the loader assumes for an
+    // SVG it has not sized yet; the reader zooms the 200×200 box.
+    load("square", placeholder, [300, 150]);
+    zoomIn("square");
+    // The real, square SVG loads: the placeholder's size said nothing about
+    // its shape, so the zoom stays.
+    image.setAttribute("src", previewImageSource(image));
+    load("square", undefined, [200, 200]);
+    expect(scaleOf(frameOf("square"))).toBeCloseTo(1.25, 9);
   });
 
   test("a zoomed image scrolled off-screen onto its placeholder still carries its zoom to the next render", () => {

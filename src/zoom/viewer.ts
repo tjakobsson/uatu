@@ -774,10 +774,9 @@ function closeViewer(internals: ViewerInternals): void {
 // pointer whose `pointerup` never arrived would leave a phantom finger, and a
 // trailing single tap would pair with the first tap of the next open into a
 // double-tap.
-// End any gesture under way: its pointers, and a trackpad pinch. A transform
-// set from outside the gesture ends it in `apply`; the paths that replace or
-// clear the content without one (an open, a close, a swap, a resize before
-// the media has a size) end it here too, since the gesture measured from a
+// End any gesture under way: its pointers, and a trackpad pinch. Each
+// command that sets the transform from outside the gesture calls it first
+// (see apply), as do an open and a close, since the gesture measured from a
 // baseline that no longer holds and its next move would reapply that
 // baseline.
 function endGesture(internals: ViewerInternals): void {

@@ -5,6 +5,7 @@
 import { crc32, deflateSync } from "node:zlib";
 import { expect, type CDPSession, type Locator, type Page } from "@playwright/test";
 
+import { afterAnimationFrames } from "./sync-helpers";
 import { readStageTransform, type StageTransform } from "./transform-helpers";
 
 export const viewerDialog = (page: Page) => page.locator("dialog.media-viewer");
@@ -76,7 +77,7 @@ export async function expectShortViewerInvariants(
     content: `html { font-size: ${rootFont}px !important; } .media-viewer-toolbar, .media-viewer-caption { --media-viewer-safe-bottom: ${inset}px !important; }`,
   });
   await page.setViewportSize({ width: 320, height });
-  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await afterAnimationFrames(page);
   const report = await page.evaluate(({ inset, height, pointer }) => {
     const problems: string[] = [];
     const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
@@ -171,17 +172,35 @@ export async function viewerMediaPoint(page: Page): Promise<Point> {
   return centreOf(page.locator(".media-viewer-stage"));
 }
 
-// Every viewer control lies inside the visible viewport (the area a reader
-// pinch-zoomed into, or the whole window) and inside the toolbar, whose box
-// is what keeps the controls clear of the device's safe areas.
-export async function expectViewerControlsVisible(page: Page): Promise<void> {
-  const layout = await page.evaluate(() => {
+// A client-space box, and the tolerance every containment check here allows
+// for sub-pixel layout.
+type Box = { left: number; top: number; right: number; bottom: number };
+const EDGE_TOLERANCE = 0.5;
+
+function within(inner: Box, outer: Box): boolean {
+  return inner.left >= outer.left - EDGE_TOLERANCE && inner.top >= outer.top - EDGE_TOLERANCE &&
+    inner.right <= outer.right + EDGE_TOLERANCE && inner.bottom <= outer.bottom + EDGE_TOLERANCE;
+}
+
+// The visible viewport: the area a reader pinch-zoomed into, or the whole
+// window.
+function visibleViewport(page: Page): Promise<Box> {
+  return page.evaluate(() => {
     const vv = window.visualViewport;
+    return vv
+      ? { left: vv.offsetLeft, top: vv.offsetTop, right: vv.offsetLeft + vv.width, bottom: vv.offsetTop + vv.height }
+      : { left: 0, top: 0, right: innerWidth, bottom: innerHeight };
+  });
+}
+
+// Every viewer control lies inside the visible viewport and inside the
+// toolbar, whose box is what keeps the controls clear of the device's safe
+// areas.
+export async function expectViewerControlsVisible(page: Page): Promise<void> {
+  const visible = await visibleViewport(page);
+  const layout = await page.evaluate(() => {
     const box = (rect: DOMRect) => ({ left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom });
     return {
-      visible: vv
-        ? { left: vv.offsetLeft, top: vv.offsetTop, right: vv.offsetLeft + vv.width, bottom: vv.offsetTop + vv.height }
-        : { left: 0, top: 0, right: innerWidth, bottom: innerHeight },
       toolbar: box(document.querySelector(".media-viewer-toolbar")!.getBoundingClientRect()),
       controls: Array.from(document.querySelectorAll(".media-viewer-toolbar button")).map(button => ({
         name: button.getAttribute("aria-label"),
@@ -189,13 +208,9 @@ export async function expectViewerControlsVisible(page: Page): Promise<void> {
       })),
     };
   });
-  type Box = { left: number; top: number; right: number; bottom: number };
-  const within = (inner: Box, outer: Box) =>
-    inner.left >= outer.left - 0.5 && inner.top >= outer.top - 0.5 &&
-    inner.right <= outer.right + 0.5 && inner.bottom <= outer.bottom + 0.5;
   expect(layout.controls.length).toBeGreaterThan(0);
   for (const control of layout.controls) {
-    expect(within(control, layout.visible), `${control.name} ${JSON.stringify(control)} in ${JSON.stringify(layout.visible)}`).toBe(true);
+    expect(within(control, visible), `${control.name} ${JSON.stringify(control)} in ${JSON.stringify(visible)}`).toBe(true);
     expect(within(control, layout.toolbar), `${control.name} ${JSON.stringify(control)} in toolbar ${JSON.stringify(layout.toolbar)}`).toBe(true);
   }
 }
@@ -205,18 +220,13 @@ export async function expectViewerControlsVisible(page: Page): Promise<void> {
 // without overlapping, each control can be scrolled into the toolbar's view,
 // and a caption longer than its share scrolls to its last line.
 export async function expectViewerChromeReachable(page: Page): Promise<void> {
-  const report = await page.evaluate(() => {
-    const vv = window.visualViewport;
-    const visible = vv
-      ? { left: vv.offsetLeft, top: vv.offsetTop, right: vv.offsetLeft + vv.width, bottom: vv.offsetTop + vv.height }
-      : { left: 0, top: 0, right: innerWidth, bottom: innerHeight };
-    const within = (inner: DOMRect, outer: { left: number; top: number; right: number; bottom: number }) =>
-      inner.left >= outer.left - 0.5 && inner.top >= outer.top - 0.5 && inner.right <= outer.right + 0.5 && inner.bottom <= outer.bottom + 0.5;
+  const visible = await visibleViewport(page);
+  const { problems, toolbar, caption, controls } = await page.evaluate(visible => {
+    const box = (rect: DOMRect) => ({ left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, height: rect.height });
     const toolbar = document.querySelector<HTMLElement>(".media-viewer-toolbar")!;
     const caption = document.querySelector<HTMLElement>(".media-viewer-caption")!;
     const toolbarBox = toolbar.getBoundingClientRect();
     const problems: string[] = [];
-    if (!within(toolbarBox, visible)) problems.push(`toolbar ${JSON.stringify(toolbarBox)} outside ${JSON.stringify(visible)}`);
     // The shares (styles.css): of the room between the two margins (1.75rem
     // here, with no safe areas or page zoom), the toolbar takes at most three
     // fifths, never less than one row; the caption at most a third, never
@@ -240,27 +250,31 @@ export async function expectViewerChromeReachable(page: Page): Promise<void> {
       const shown = caption.clientHeight - Number.parseFloat(captionStyle.paddingTop) - Number.parseFloat(captionStyle.paddingBottom);
       if (shown < lineHeight - 0.5) problems.push(`caption shows ${shown}px, under one ${lineHeight}px line`);
     }
-    for (const button of Array.from(toolbar.querySelectorAll<HTMLElement>("button"))) {
+    // Each control as it shows once scrolled into the toolbar's view, with
+    // the toolbar's box then.
+    const controls = Array.from(toolbar.querySelectorAll<HTMLElement>("button")).map(button => {
       toolbar.scrollTop = button.offsetTop;
-      const box = button.getBoundingClientRect();
-      if (!within(box, toolbar.getBoundingClientRect()) || !within(box, visible)) problems.push(`${button.getAttribute("aria-label")} unreachable at ${JSON.stringify(box)}`);
-    }
+      return { name: button.getAttribute("aria-label"), box: box(button.getBoundingClientRect()), toolbar: box(toolbar.getBoundingClientRect()) };
+    });
     toolbar.scrollTop = 0;
-    if (!caption.hidden) {
-      const captionBox = caption.getBoundingClientRect();
-      if (!within(captionBox, visible)) problems.push(`caption ${JSON.stringify(captionBox)} outside ${JSON.stringify(visible)}`);
-      if (captionBox.bottom > toolbarBox.top + 0.5) problems.push("caption runs under the toolbar");
-      if (caption.scrollHeight > caption.clientHeight + 1) {
-        const style = getComputedStyle(caption);
-        if (style.overflowY !== "auto" || style.pointerEvents === "none") problems.push(`a caption longer than its box cannot scroll (${style.overflowY}, ${style.pointerEvents})`);
-        caption.scrollTop = caption.scrollHeight;
-        if (Math.abs(caption.scrollTop + caption.clientHeight - caption.scrollHeight) > 1) problems.push("the caption's last line is out of reach");
-        caption.scrollTop = 0;
-      }
+    if (!caption.hidden && caption.scrollHeight > caption.clientHeight) {
+      const style = getComputedStyle(caption);
+      if (style.overflowY !== "auto" || style.pointerEvents === "none") problems.push(`a caption longer than its box cannot scroll (${style.overflowY}, ${style.pointerEvents})`);
+      caption.scrollTop = caption.scrollHeight;
+      if (Math.abs(caption.scrollTop + caption.clientHeight - caption.scrollHeight) > 1) problems.push("the caption's last line is out of reach");
+      caption.scrollTop = 0;
     }
-    return problems;
-  });
-  expect(report).toEqual([]);
+    return { problems, toolbar: box(toolbarBox), caption: caption.hidden ? null : box(caption.getBoundingClientRect()), controls };
+  }, visible);
+  if (!within(toolbar, visible)) problems.push(`toolbar ${JSON.stringify(toolbar)} outside ${JSON.stringify(visible)}`);
+  for (const control of controls) {
+    if (!within(control.box, control.toolbar) || !within(control.box, visible)) problems.push(`${control.name} unreachable at ${JSON.stringify(control.box)}`);
+  }
+  if (caption) {
+    if (!within(caption, visible)) problems.push(`caption ${JSON.stringify(caption)} outside ${JSON.stringify(visible)}`);
+    if (caption.bottom > toolbar.top + EDGE_TOLERANCE) problems.push("caption runs under the toolbar");
+  }
+  expect(problems).toEqual([]);
 }
 
 // --- Fixtures -------------------------------------------------------------------

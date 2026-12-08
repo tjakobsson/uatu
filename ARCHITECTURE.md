@@ -2261,7 +2261,12 @@ among those copies (`occurrenceIdentities`); a responsive image matches by
 every `<source>` before its `<img>`, the ones the browser considers. Diagrams match by position, and a changed diagram
 count resets them all. A changed shape (beyond 1%: the fit box's aspect ratio, or an
 image's intrinsic one, which a fixed `width` and `height` hide from the box)
-resets to fit, and so does a copy now under the small-media size. A body
+resets to fit, and so does a copy now under the small-media size. An
+intrinsic size is known only from a real source (`showsRealSource`: the
+preview's off-screen SVG placeholder is none), and none known compares
+nothing. What the reader chose on a copy before its first load (a zoom, a
+pan, Fit: `readerChoseZoom`, tracked apart from being zoomed) supersedes
+the zoom carried to it and is what the next edit carries. A body
 about to be replaced has its controllers disposed once their zoom is saved,
 or without saving (`releasePreviewZoom`) when a binary notice, commit, diff,
 empty state or media player replaces it. A diagram a theme change queued to
@@ -2321,7 +2326,8 @@ those instead of parsing `style.transform`. Raster media renders
 and its pixels are then enlarged past native size on either axis (`rasterEnlarged` in
 `media.ts`, for both surfaces); at fit it is smoothed, even when fitting
 enlarges it. Inline, a visual-viewport resize (a page pinch) re-decides it
-while zoomed.
+while zoomed, and what counts is the media's content: the scaled box less
+its unscaled border and padding (the image file preview's border).
 
 **Viewer details.** Fit keeps the media between the caption and the toolbar
 (`fitBandsOf`), unless together they would take more than half its height (a
@@ -2423,14 +2429,14 @@ dismisses. A release counts as the press's last move (the
 tracker's `up`), so a drag ends where it is released and a flick reported
 only by its release still pans. Whatever changes the inline controls shown
 (a touch zoom marking `is-touch-zoomed`, through `setTouchZoomed`) places a
-compact toolbar again for them. Every function that sets the transform from outside a gesture
-ends the active gesture first, before any early return for media with no
-size (`fitToViewport`, `showActualPixels`, and `apply` in "now" mode: a
-step, a key, a swap, a resize, a load's fit); the inline controller does
-the same in `fit` (the preview's discard), `restore` and its own "now"
-`apply`, and content replaced or cleared without one
-ends it through `endGesture`, so no caller can leave a gesture measuring
-from a stale baseline. The caption shows the name the surface gives,
+compact toolbar again for them. In the viewer every command that sets the
+transform from outside a gesture owns ending the active gesture, first
+thing, before any early return for media with no size: `fitToViewport`,
+`zoomByStep`, `showActualPixels`, `swapContent`, a key pan and a viewport
+change (`fitChanged`); `apply` itself ends none. The inline controller ends
+it in `fit` (the preview's discard), `restore` and its own "now" `apply`.
+Content opened, closed or cleared ends it through `endGesture`, so no
+caller can leave a gesture measuring from a stale baseline. The caption shows the name the surface gives,
 unchanged: spaces kept (`pre-wrap`), a long name wrapped in full.
 
 ## How to extend

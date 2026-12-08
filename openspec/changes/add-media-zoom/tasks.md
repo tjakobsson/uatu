@@ -702,6 +702,20 @@ E2E fixtures go through `/__e2e/reset` extras, as in
 - [x] 34.7 Commands own ending a gesture; the viewer is placed from the
   metrics it is handed; `writeState` inlined.
 
+## 35. Twenty-eighth review fixes
+
+- [x] 35.1 The reader's choice on a copy (zoom, pan, Fit) is tracked apart
+  from being zoomed (`readerChoseZoom`) and supersedes a carried zoom; the
+  first-load decision is one table test.
+- [x] 35.2 Intrinsic sizes come only from a real source (`showsRealSource`,
+  the preview's placeholder signal); none known compares nothing.
+- [x] 35.3 Pixelation compares the content (less border and padding).
+- [x] 35.4 Docs name the commands as the viewer's gesture-ending owner; the
+  mobile and iPad viewer cases use `standardBeforeEach`.
+- [x] 35.5 Helper cleanups: `afterAnimationFrames`, one viewport measurement
+  and tolerance, `generationAtActivation` / `checkForPickedSource`, no `send`
+  alias.
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with

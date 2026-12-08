@@ -121,6 +121,11 @@ export type InlineZoomOptions = {
   // stays the one writer and counts it as the reader's. Omitted, the
   // controller scrolls the scroller itself.
   scrollForReader?: (scroller: HTMLElement, by: number) => void;
+  // Whether the media shows its real source now, not a stand-in the surface
+  // put in its place (the preview's off-screen SVG placeholder), read when
+  // its intrinsic size matters. A stand-in's size says nothing about the
+  // media's shape: none is recorded or compared then. Omitted, always real.
+  showsRealSource?: () => boolean;
 };
 
 // A zoom away from fit, with the fit box it was taken against and the media's
@@ -138,6 +143,11 @@ export type InlineZoom = {
   fit(): void;
   // The zoom to carry to a re-rendered copy of this media; null at fit.
   snapshot(): InlineZoomState | null;
+  // Whether the reader has set this media's zoom: zoomed, panned or pinched
+  // it, or fitted it (also at fit), with a control, a key or a gesture. Not
+  // whether it is zoomed: a carried zoom, a restore or a refit is no reader
+  // choice, and Fit is one. A surface lets it supersede a zoom it carried.
+  readerChoseZoom(): boolean;
   // Apply a carried zoom against this media's fit box, scaling the pan to
   // it. False, leaving the media at fit, when its shape changed (the box's
   // or the intrinsic aspect ratio is not the saved one's, see
@@ -331,11 +341,18 @@ function hasAuthoredName(element: HTMLElement): boolean {
 // An element's laid-out content box: its border box less borders and padding.
 function contentBox(element: Element): Size {
   const rect = element.getBoundingClientRect();
+  const edges = boxEdges(element);
+  return { width: rect.width - edges.width, height: rect.height - edges.height };
+}
+
+// What an element's border and padding take across and down, in px: the
+// part of its border box that is not its content.
+function boxEdges(element: Element): Size {
   const style = element.ownerDocument.defaultView?.getComputedStyle?.(element);
   const edges = (...sides: string[]) => sides.reduce((sum, side) => sum + (Number.parseFloat(style?.getPropertyValue(side) ?? "") || 0), 0);
   return {
-    width: rect.width - edges("border-left-width", "border-right-width", "padding-left", "padding-right"),
-    height: rect.height - edges("border-top-width", "border-bottom-width", "padding-top", "padding-bottom"),
+    width: edges("border-left-width", "border-right-width", "padding-left", "padding-right"),
+    height: edges("border-top-width", "border-bottom-width", "padding-top", "padding-bottom"),
   };
 }
 
@@ -474,7 +491,13 @@ class InlineController implements InlineZoom {
       transform: () => this.current,
       toBox: point => this.toMediaBox(point),
       limits: () => INLINE_LIMITS,
-      move: next => this.apply(next, "settle"),
+      // A pan or pinch that moves zoomed media, or zooms it, is the
+      // reader's choice; one finger scrolling the page at fit is not.
+      move: next => {
+        const zoomed = this.zoomed;
+        this.apply(next, "settle");
+        if (zoomed || this.zoomed) this.chosenByReader = true;
+      },
       // Zoomed, one finger pans the media. A touch sequence the controller
       // owns pans too at fit, where the media cannot move, so the whole of
       // its movement goes to the page (see handOffScroll).
@@ -489,10 +512,15 @@ class InlineController implements InlineZoom {
   );
   private readonly rest: RestCommit;
   private current: ZoomTransform = FIT;
+  // See readerChoseZoom.
+  private chosenByReader = false;
   // The at-fit box and the media's intrinsic size, taken when zooming starts
   // and held while zoomed (see InlineZoomState).
   private box: Size | null = null;
   private intrinsic: Size | null = null;
+  // The stage's border and padding, taken with the box: zoomed, the stage is
+  // laid out at the scaled box with them unscaled (see updatePixelation).
+  private edges: Size = { width: 0, height: 0 };
   // Small until measured (see SMALL_CLASS).
   private small = true;
   // A touch sequence this controller has claimed from the browser.
@@ -674,6 +702,10 @@ class InlineController implements InlineZoom {
   fit(): void {
     this.endGesture();
     this.reset();
+  }
+
+  readerChoseZoom(): boolean {
+    return this.chosenByReader;
   }
 
   snapshot(): InlineZoomState | null {
@@ -908,10 +940,12 @@ class InlineController implements InlineZoom {
     return { width: wrap === null ? width : Math.min(width, wrap), height, wrap, narrowest };
   }
 
-  // The media's intrinsic size: an image's natural size once it has loaded,
-  // else null (a diagram's box is its shape).
+  // The media's intrinsic size: an image's natural size once its real source
+  // has loaded, else null, unknown (a stand-in shows, see showsRealSource; a
+  // diagram's box is its shape). The shape check compares only known sizes.
   private intrinsicSize(): Size | null {
-    return this.stage.tagName === "IMG" ? naturalSize(this.stage as HTMLImageElement) : null;
+    if (this.stage.tagName !== "IMG" || this.options.showsRealSource?.() === false) return null;
+    return naturalSize(this.stage as HTMLImageElement);
   }
 
   // An image sized against its containing block cannot be sized against the
@@ -964,7 +998,9 @@ class InlineController implements InlineZoom {
 
   private onToolbarClick(event: Event): void {
     const button = (event.target as Element | null)?.closest<HTMLElement>("[data-zoom-action]");
-    switch (button?.dataset.zoomAction) {
+    const action = button?.dataset.zoomAction;
+    if (action === "zoom-in" || action === "zoom-out" || action === "fit") this.chosenByReader = true;
+    switch (action) {
       case "zoom-in":
         this.zoomBy(ZOOM_STEP);
         this.announce();
@@ -1001,6 +1037,7 @@ class InlineController implements InlineZoom {
     const pan = this.zoomed ? keyPan(event) : null;
     if (pan) {
       event.preventDefault();
+      this.chosenByReader = true;
       this.apply(panBy(this.current, pan), "now");
       return;
     }
@@ -1143,6 +1180,7 @@ class InlineController implements InlineZoom {
   private lock(box: Size): void {
     this.box = box;
     this.intrinsic = this.intrinsicSize();
+    this.edges = boxEdges(this.stage);
     // The frame moves onto the media's box, and its margins take up the
     // difference, so its margin box, and the layout around it, stay the ones
     // it had at fit: the media's margins inside it become the frame's, and a
@@ -1250,7 +1288,13 @@ class InlineController implements InlineZoom {
   private updatePixelation(): void {
     const enlarging = this.zoomed && this.options.kind === "raster" && this.stage.tagName === "IMG";
     const natural = enlarging ? this.bitmapSize() : { width: 0, height: 0 };
-    const shown = this.zoomed && this.box ? { width: this.box.width * this.current.scale, height: this.box.height * this.current.scale } : { width: 0, height: 0 };
+    // The media's own pixels: the scaled border box the stage is laid out
+    // at, less its border and padding (a bordered image file preview's
+    // border is no part of the image).
+    const box = this.zoomed ? this.box : null;
+    const shown = box
+      ? { width: Math.max(0, box.width * this.current.scale - this.edges.width), height: Math.max(0, box.height * this.current.scale - this.edges.height) }
+      : { width: 0, height: 0 };
     const ratio = devicePixelScale(this.frame.ownerDocument.defaultView);
     this.frame.classList.toggle("is-pixelated", rasterEnlarged(natural, shown, ratio));
   }

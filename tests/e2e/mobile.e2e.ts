@@ -9,7 +9,7 @@
 import fs from "node:fs/promises";
 
 import { expect, test } from "./fixtures";
-import { waitForPreviewToSettle } from "./fixtures";
+import { standardBeforeEach, waitForPreviewToSettle } from "./fixtures";
 import { treeRow } from "./tree-helpers";
 import { expectViewerOpen, touchPointer, touchSequence } from "./media-viewer-helpers";
 import { workspacePath } from "./config";
@@ -598,7 +598,7 @@ test.describe("touch preview chrome", () => {
 
 test.describe("touch mermaid viewer", () => {
   test.beforeEach(async ({ page, request }) => {
-    await touchBeforeEach(page, request);
+    await standardBeforeEach(page, request);
   });
 
   // Open `diagram.md` and its rendered diagram in the fullscreen viewer.

@@ -611,6 +611,10 @@ For raster media, the viewer SHALL offer a "1:1 actual pixels" action that shows
 - **WHEN** a 400×100 raster image shown in a 200×200 box is zoomed inline to 1.25×, past its native height but not its native width
 - **THEN** its pixels are rendered as sharp-edged blocks
 
+#### Scenario: A bordered image is enlarged only once its own pixels are
+- **WHEN** a raster image with a border, such as the image file preview's, is zoomed until its bordered box, but not its content inside the border, is larger than its native size
+- **THEN** it is still smoothed; it turns sharp once its content is larger than its native size
+
 #### Scenario: A raster is smooth at fit and sharp once zoomed past its native size
 - **WHEN** a raster image is shown at fit covering more device pixels than it has, such as a 200-pixel-wide PNG laid out 200 CSS pixels wide on a 2× display, or a small image the viewer enlarges to fit
 - **THEN** it is smoothed, inline and in the viewer
@@ -700,8 +704,13 @@ When the shown file changes on disk and the preview re-renders, inline zoom and 
 - **THEN** the re-rendered image is shown with the zoom it had
 
 #### Scenario: A zoom set before the image loaded is the reader's
-- **WHEN** the reader zooms an image laid out from its `width` and `height` before it has loaded, and the document is then edited, or zooms a re-rendered copy whose carried zoom is still waiting for its load
-- **THEN** the edit carries the zoom they set, and their zoom on the copy wins over the carried one when the copy loads
+- **WHEN** the reader zooms an image laid out from its `width` and `height` before it has loaded, and the document is then edited, or zooms, pans or fits a re-rendered copy whose carried zoom is still waiting for its load
+- **THEN** the edit carries what they set, and what they set on the copy, Fit included, wins over the carried zoom when the copy loads, also through a further edit before that load
+- **AND** an untouched copy takes the carried zoom when it loads if its shape matches, and is shown at fit if not
+
+#### Scenario: A placeholder's size is no shape
+- **WHEN** a sized SVG is zoomed while its off-screen placeholder shows, and its real source, of another shape than the placeholder, then loads
+- **THEN** it keeps its zoom: only a real source's intrinsic size is compared, and with none known nothing is
 
 #### Scenario: Media no longer zoomable forgets its carried zoom
 - **WHEN** a re-rendered `<picture>` with no fallback source is still waiting to take its carried zoom when its only `<source>` stops matching, and it later matches again

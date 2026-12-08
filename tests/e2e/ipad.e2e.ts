@@ -6,10 +6,10 @@
 // device. A fine-pointer guard describe pins that desktop browsers never
 // see any of this chrome.
 
-import { expect, test } from "./fixtures";
+import { expect, standardBeforeEach, test } from "./fixtures";
 import { openTreeFile, treeRow } from "./tree-helpers";
 import { expectStageTransform, readStageScale, readStageTransform } from "./transform-helpers";
-import { expectViewerOpen, touchPointer, touchSequence, type TouchStep } from "./media-viewer-helpers";
+import { expectViewerOpen, touchPointer, touchSequence } from "./media-viewer-helpers";
 
 function readStoredValue(page: import("@playwright/test").Page, suffix: string): Promise<string | null> {
   return page.evaluate(s => {
@@ -184,6 +184,10 @@ test.describe("iPad mermaid viewer", () => {
   // both — an iPad in desktop mode still has fingers.
   test.use({ viewport: { width: 1024, height: 768 }, hasTouch: true, isMobile: true });
 
+  test.beforeEach(async ({ page, request }) => {
+    await standardBeforeEach(page, request);
+  });
+
   async function openDiagramViewer(page: import("@playwright/test").Page): Promise<void> {
     const trigger = page.locator("#preview .mermaid-trigger");
     await expect(trigger).toBeVisible();
@@ -213,8 +217,7 @@ test.describe("iPad mermaid viewer", () => {
     });
   }
 
-  test("in touch mode the toolbar is reachable with 44px targets", async ({ page, request }) => {
-    await bootClean(page, request);
+  test("in touch mode the toolbar is reachable with 44px targets", async ({ page }) => {
     await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "touch");
     await page.locator("#touch-tab-files").click();
     await openTreeFile(page, "diagram.md");
@@ -236,10 +239,9 @@ test.describe("iPad mermaid viewer", () => {
     expect(geometry!.dialogHeight).toBeLessThanOrEqual(geometry!.visualHeight + 1);
   });
 
-  test("the touch targets survive the flip to desktop mode", async ({ page, request }) => {
+  test("the touch targets survive the flip to desktop mode", async ({ page }) => {
     // The affordance follows the input device, not the persisted mode. An
     // iPad in desktop mode gets the desktop layout but keeps 44px controls.
-    await bootClean(page, request);
     await page.locator("#touch-tab-files").click();
     await page.locator("#ui-mode-toggle").click();
     await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "desktop");
@@ -255,24 +257,22 @@ test.describe("iPad mermaid viewer", () => {
     }
   });
 
-  test("pinch zoom and double-tap fit work on iPad", async ({ page, request }) => {
-    await bootClean(page, request);
+  test("pinch zoom and double-tap fit work on iPad", async ({ page }) => {
     await page.locator("#touch-tab-files").click();
     await openTreeFile(page, "diagram.md");
     await page.locator("#touch-tab-preview").click();
     await openDiagramViewer(page);
 
-    const send = (...step: TouchStep) => touchPointer(page, ...step);
     const fitted = (await readStageTransform(page))!;
     const before = await readStageScale(page);
 
-    await send("pointerdown", 1, 470, 380);
-    await send("pointerdown", 2, 530, 380);
-    await send("pointermove", 1, 380, 380);
-    await send("pointermove", 2, 620, 380);
+    await touchPointer(page, "pointerdown", 1, 470, 380);
+    await touchPointer(page, "pointerdown", 2, 530, 380);
+    await touchPointer(page, "pointermove", 1, 380, 380);
+    await touchPointer(page, "pointermove", 2, 620, 380);
     expect(await readStageScale(page)).toBeGreaterThan(before * 2);
-    await send("pointerup", 1, 380, 380);
-    await send("pointerup", 2, 620, 380);
+    await touchPointer(page, "pointerup", 1, 380, 380);
+    await touchPointer(page, "pointerup", 2, 620, 380);
 
     // Double-tap returns to the fitted view. Both taps go in ONE page.evaluate:
     // the pairing window is 300ms of `event.timeStamp`, so dispatching them as

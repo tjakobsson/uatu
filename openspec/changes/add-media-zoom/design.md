@@ -595,12 +595,11 @@ query's `change`): it is framed once a source matches and unframed when
 none does, `releaseInlineFrame` putting the link and the image back as
 they were. A Mermaid error drawing is
 told by what Mermaid's error renderer emits (its role, or an error icon in
-the SVG's own group), never by a class an author can give a node. Every function that sets the
-transform from outside a gesture ends it first, before any early return
-(media with no size yet): `fitToViewport` and `showActualPixels` at their
-top, and `apply` in its "now" mode (the rest: a fit from the toolbar or a
-key, a zoom step, a key pan, actual pixels, a swap, a resize, the first
-load's fit, a failed replacement's fit), so no caller can forget it. A
+the SVG's own group), never by a class an author can give a node. In the viewer every
+command that sets the transform from outside a gesture ends it first,
+before any early return (media with no size yet): the command owns that
+(`fitToViewport`, `zoomByStep`, `showActualPixels`, `swapContent`, a key
+pan, a viewport change through `fitChanged`), and `apply` ends none. A
 responsive image's new copy whose picked source fails to load (only `error`
 fires) is handled the same way: the preview calls `cancelReplacementAndFit`, and the
 viewer keeps what it shows, at fit, its gesture ended; the
@@ -823,9 +822,18 @@ the source in place, so it goes through the same check on `load`. Until an
 image has loaded its real source (an off-screen SVG holds its placeholder),
 a controller at fit may be so only because the restore has not happened, so
 a further re-render keeps what was saved for it rather than saving that fit.
-A zoom the reader set is theirs, loaded or not: it is what an edit carries,
-and set on a copy whose carried zoom still waits for the load, it wins over
-that one, which is let go. A picture unframed because its only source
+What the reader chose is theirs, loaded or not: the controller tracks it
+apart from being zoomed (`readerChoseZoom`: a toolbar zoom or Fit, a key
+pan, a gesture that moves zoomed media or zooms it; never a restore, a
+refit or a carried zoom). It is what an edit carries, and on a copy whose
+carried zoom still waits for the load it wins over that one, which is let
+go, Fit included. The decision a copy's first load makes is tested as one
+table (carried zoom × reader choice × another edit first × shape). An
+intrinsic size is taken only from a real source (`showsRealSource`, the
+preview's `showsPreviewPlaceholder`): the off-screen SVG placeholder's size
+is unknown shape, so a zoom set on it is not dropped when the real source
+loads. Pixelation compares the media's own pixels: the scaled box the stage
+is laid out at, less its unscaled border and padding. A picture unframed because its only source
 stopped matching forgets its carried zoom, as removed media does. A picture
 activated before its pick opens as soon as `currentSrc` names the pick,
 looked for each animation frame while the open waits (no event announces

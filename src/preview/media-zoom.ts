@@ -69,8 +69,9 @@ const diagramZoom = new WeakMap<HTMLElement, InlineZoom>();
 //   which changes nothing about that zoom. Until then (an off-screen SVG on
 //   its placeholder, a source still loading) a controller at fit may be so
 //   only because the carried zoom has not been applied yet, so it must not
-//   overwrite what is saved for it; a zoom the reader set is theirs, loaded
-//   or not, and is what is carried (see previewMedia);
+//   overwrite what is saved for it; what the reader chose on it (a zoom, a
+//   pan, Fit: `readerChoseZoom`) is theirs, loaded or not, and is what is
+//   carried (see previewMedia);
 // - `checkLoaded`, its check for a load it has already finished;
 // - `detach`, which undoes what attachImage did (its listeners, its float)
 //   for an image unframed again, the record going with it.
@@ -416,10 +417,10 @@ function previewMedia(root: HTMLElement): [string, InlineZoom | null][] {
   });
   for (const image of framedImages(root)) {
     const frame = image.closest<HTMLElement>(`.${FRAME_CLASS}`);
-    // The zoom the reader set, loaded or not; at fit, only once its real
-    // source has loaded (see FramedImageRecord).
+    // What the reader chose, loaded or not (their Fit included); otherwise
+    // only once its real source has loaded (see FramedImageRecord).
     const zoom = frame ? inlineZoomOf(frame) : null;
-    media.push([identityOf(image), zoom && (framedImageRecords.get(image)?.hasLoadedRealSource || zoom.snapshot()) ? zoom : null]);
+    media.push([identityOf(image), zoom && (framedImageRecords.get(image)?.hasLoadedRealSource || zoom.readerChoseZoom()) ? zoom : null]);
   }
   return media;
 }
@@ -593,6 +594,9 @@ function attachImage({ image, activator, verticalAlign, float }: ImageCandidate)
     },
     open: (opener, viaKeyboard) => openOnceSourcePicked(image, frame, () => openPreviewViewer(imageDescriptor(image, frame), identity(), opener, viaKeyboard)),
     active: () => presents(frame),
+    // The loader's off-screen placeholder is no real source: its size is not
+    // the image's (svg-images.ts, one signal for both).
+    showsRealSource: () => !showsPreviewPlaceholder(image),
     // The image file preview caps the image at a share of the view's height.
     fitFollowsViewHeight: frame.closest(".image-preview") !== null,
   });
@@ -614,9 +618,9 @@ function attachImage({ image, activator, verticalAlign, float }: ImageCandidate)
     // For good (see FramedImageRecord).
     const placeholder = showsPreviewPlaceholder(image);
     if (!placeholder) record.hasLoadedRealSource = true;
-    // A zoom the reader set before this load wins over the one carried to
-    // the copy, which is let go.
-    if (!placeholder && zoom.snapshot()) carry.forget(identity());
+    // Whatever the reader chose on this copy before the load (a zoom, a pan,
+    // Fit) wins over the zoom carried to it, which is let go.
+    if (!placeholder && zoom.readerChoseZoom()) carry.forget(identity());
     if (!placeholder && !carry.restore(identity(), zoom)) zoom.refit();
     // A responsive image's source is known now (see syncPreviewViewer), also
     // when it is a fallback still on its placeholder: the viewer loads the
@@ -660,7 +664,7 @@ function openOnceSourcePicked(image: HTMLImageElement, frame: HTMLElement, open:
     return;
   }
   const waiting = new AbortController();
-  const since = viewerLifecycleGeneration();
+  const generationAtActivation = viewerLifecycleGeneration();
   const pending = { waiting, frame };
   pendingOpen = pending;
   const picked = () => {
@@ -668,16 +672,16 @@ function openOnceSourcePicked(image: HTMLImageElement, frame: HTMLElement, open:
     if (pendingOpen !== pending) return;
     pendingOpen = null;
     const owned = frame.isConnected && image.closest(`.${FRAME_CLASS}`) === frame && presents(frame);
-    if (owned && image.currentSrc && viewerLifecycleGeneration() === since) open();
+    if (owned && image.currentSrc && viewerLifecycleGeneration() === generationAtActivation) open();
   };
   image.addEventListener("load", picked, { signal: waiting.signal });
   image.addEventListener("error", picked, { signal: waiting.signal });
-  const look = () => {
+  const checkForPickedSource = () => {
     if (waiting.signal.aborted) return;
     if (image.currentSrc) picked();
-    else requestAnimationFrame(look);
+    else requestAnimationFrame(checkForPickedSource);
   };
-  requestAnimationFrame(look);
+  requestAnimationFrame(checkForPickedSource);
 }
 
 // The one open waiting for a picture's source, with the frame it was
