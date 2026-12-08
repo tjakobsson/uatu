@@ -536,6 +536,8 @@ Type=simple
 User=uatu
 ExecStart=/usr/local/bin/uatu hub --config /home/uatu/.config/uatu/hub.json
 Restart=on-failure
+# Keep the unit running when the kernel OOM-kills one process in its cgroup.
+OOMPolicy=continue
 # The hub prints its URL on stdout and operational notes on stderr.
 StandardOutput=journal
 StandardError=journal
@@ -549,6 +551,44 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now uatu-hub.service
 journalctl -u uatu-hub -f     # watch it come up
 ```
+
+`OOMPolicy=continue` matters because systemd's default (`stop`) stops the
+whole unit when the kernel OOM-kills any process in its cgroup. One session
+process (an agent, a test run, a browser) running out of memory would then
+end every session, and `Restart=on-failure` would bring the hub back with
+none of them. With `continue`, the kill affects only that process. If the
+hub process itself is killed, the unit still fails and `Restart=on-failure`
+restarts it. Don't set a negative `OOMScoreAdjust` to protect the hub: the
+value is inherited by child processes, so it would shield the session
+workloads too and push the OOM killer onto other host processes.
+
+Upgrading `uatu` doesn't change a unit file you've already installed. If
+yours doesn't set `OOMPolicy`, add it with a drop-in:
+
+```sh
+sudo systemctl edit uatu-hub
+```
+
+In the editor, add:
+
+```ini
+[Service]
+OOMPolicy=continue
+```
+
+Then check that it applies: `systemctl show -p OOMPolicy uatu-hub` should
+print `OOMPolicy=continue`.
+
+When the hub stops, its journal line names the signal it received, for
+example `uatu hub: shutting down (SIGTERM)`. The line can't tell you why the
+signal was sent: under the default `stop` policy, systemd sends the same
+`SIGTERM` for `systemctl stop` and for an out-of-memory stop. If the kernel
+kills the hub process itself, the hub writes no shutdown line at all. For
+the cause, look in the journal around the restart: systemd usually notes an
+out-of-memory kill in `journalctl -u uatu-hub` (the wording varies by
+systemd version), and the kernel log (`journalctl -k`, usually root-only)
+names the process the kernel killed. `systemctl show -p Result` doesn't
+help once the unit has restarted, because systemd resets it on every start.
 
 Remember: `systemctl restart uatu-hub` terminates running sessions'
 shells. Workspaces resume from the dashboard.
