@@ -122,7 +122,7 @@ test("every dashboard read of the Hub's state is announced, so the pinned Back c
   const entries = [{ id: "atlas", displayName: "atlas", path: "/src/atlas", running: false }];
   const { refresh, announced } = dashboardRefreshHarness(entries);
   await refresh(true);
-  expect(announced).toEqual([{ worktreeApi: "/api/hub/worktrees", workspaces: entries }]);
+  expect(announced).toEqual([{ requestedAt: expect.any(Number), state: { worktreeApi: "/api/hub/worktrees", workspaces: entries } }]);
 });
 
 // Renders the settings page's real credentialCard() — with the credential

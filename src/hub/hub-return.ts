@@ -8,7 +8,8 @@
 // The bar follows the Hub's state: it renders from its own read at mount and
 // on a page-cache restore, and again from every read a page announces with
 // HUB_STATE_EVENT (the dashboard's refresh), so stopping or removing the
-// remembered workspace from the open dashboard updates it at once. It follows
+// remembered workspace from the open dashboard updates it at once. Whichever
+// read was asked for last wins. It follows
 // the remembered location too: another tab writing it, or this tab coming
 // back into view, renders it again.
 
@@ -26,9 +27,13 @@ export function hubReturnKey(user: string): string {
   return hubReturnStorageKey(hubUserScope(user));
 }
 
-// Dispatched on `window` by a Hub page that has read `/api/hub/state`, with
-// the parsed answer as the event's `detail`.
+// Dispatched on `window` by a Hub page that has read `/api/hub/state`. Its
+// `detail` is a HubStateRead: the parsed answer, and when the read was asked
+// for (`performance.now()` just before the request), which orders it against
+// the bar's own reads.
 export const HUB_STATE_EVENT = "uatu:hub-state";
+
+export type HubStateRead = { requestedAt: number; state: unknown };
 
 // The slot is what shows or hides; the link inside it is the control.
 export const hubReturnBar = `<div class="hub-return-slot" data-hub-return hidden><a class="hub-return" href="/"><span class="hub-return-arrow" aria-hidden="true">←</span><span class="hub-return-text">Back to <span data-hub-return-label></span></span><span class="hub-return-state" data-hub-return-stopped hidden>Stopped</span></a></div>`;
@@ -99,21 +104,28 @@ export function mountHubReturn(doc: Document, win: Window, key: string, stateEve
       slot.hidden = false;
     }
   };
-  // Answers count in order: the bar's own read answering after a newer state
-  // was shown is dropped.
-  let shown = 0;
+  // One freshness rule for both readers, the bar's own and the page's
+  // announced ones: a state is shown only if its read was asked for after the
+  // read of the state on screen, so an older answer arriving late never
+  // undoes a newer one.
+  let shownAt = -Infinity;
+  const offer = (requestedAt: number, state: unknown) => {
+    if (requestedAt < shownAt) return;
+    shownAt = requestedAt;
+    show(state);
+  };
   const render = async () => {
-    const request = ++shown;
+    const requestedAt = performance.now();
     let state: unknown = null;
     try {
       const response = await win.fetch("/api/hub/state");
       state = response.ok ? await response.json() : null;
     } catch { state = null; }
-    if (request === shown) show(state);
+    offer(requestedAt, state);
   };
   win.addEventListener(stateEvent, event => {
-    shown += 1;
-    show((event as CustomEvent).detail);
+    const read = (event as CustomEvent<Partial<HubStateRead> | null>).detail;
+    if (read && typeof read.requestedAt === "number") offer(read.requestedAt, read.state);
   });
   win.addEventListener("pageshow", event => { if ((event as PageTransitionEvent).persisted) void render(); });
   // Another tab remembered a new location (null: storage was cleared).

@@ -1737,13 +1737,15 @@ async function refresh(force) {
   if (!force && uiBusy > 0) return;
   if (!force && document.querySelector('dialog[open], [role="menu"][aria-label="Create worktree"]')) return;
   let state;
+  // When the read was asked for: the pinned Back control orders reads by it.
+  const requestedAt = performance.now();
   try {
     const stateResponse = await fetch("/api/hub/state");
     if (!stateResponse.ok) return;
     state = await stateResponse.json();
   } catch { return; }
   // The pinned Back control (hub-return.ts) follows every read.
-  window.dispatchEvent(new CustomEvent(${JSON.stringify(HUB_STATE_EVENT)}, { detail: state }));
+  window.dispatchEvent(new CustomEvent(${JSON.stringify(HUB_STATE_EVENT)}, { detail: { requestedAt, state } }));
 
   // Capture at render time, not before the request: the user may have moved
   // focus while it was in flight. Rebuilt rows are matched by owner + action.

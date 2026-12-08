@@ -33,3 +33,27 @@ test("the user scope keys the record per Hub user", () => {
   expect(hubReturnKey("alice")).not.toBe(hubReturnKey("bob"));
   expect(hubReturnKey("alice")).toBe(`uatu.hub.return-v1:${Buffer.from("alice").toString("base64url")}`);
 });
+
+test("the newest read wins: a state read before the one on screen is dropped, whichever reader asked", async () => {
+  const { document, window } = parseHTML(`<main>${hubReturnBar}</main>`);
+  Object.assign(window, {
+    localStorage: { getItem: (name: string) => name === key ? JSON.stringify(location) : null },
+    fetch: async () => Response.json({ workspaces: [{ id: "atlas", running: true }] }),
+  });
+  const before = performance.now();
+  await mountHubReturn(document as unknown as Document, window as unknown as Window, key, HUB_STATE_EVENT);
+  const stopped = () => !(document.querySelector("[data-hub-return-stopped]") as unknown as HTMLElement).hidden;
+  const announce = (requestedAt: number, running: boolean) => window.dispatchEvent(new window.CustomEvent(HUB_STATE_EVENT, {
+    detail: { requestedAt, state: { workspaces: [{ id: "atlas", running }] } },
+  }));
+  expect(stopped()).toBe(false);
+  // The dashboard's read, asked before the bar's own: older, so dropped.
+  announce(before - 1, false);
+  expect(stopped()).toBe(false);
+  // A newer one shows; an older one answering after it does not undo it.
+  const newer = performance.now() + 1;
+  announce(newer + 1, false);
+  expect(stopped()).toBe(true);
+  announce(newer, true);
+  expect(stopped()).toBe(true);
+});
