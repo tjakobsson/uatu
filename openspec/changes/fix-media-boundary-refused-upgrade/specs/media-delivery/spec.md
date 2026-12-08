@@ -106,9 +106,10 @@ Media GET/HEAD SHALL use revision-bound routes under the workspace base path, en
 
 #### Scenario: The client's end of input follows what the application receives
 - **WHEN** the client ends its side of an upgrade's connection that the boundary forwards to the application (not one it rejects itself, such as an upgrade request with a body), before the boundary starts retiring the connection (after that, the end of input is neither held nor forwarded)
-- **THEN** the application sees that end of input after the complete upgrade request and after every byte of the client's that it receives
+- **THEN** the end of input is passed toward the application after the complete upgrade request and after every byte of the client's that it receives
 - **AND** while the answer is pending and nothing is held, or once the upgrade is refused, the end of input is passed on without waiting, so a refused answer that streams is ended
 - **AND** if bytes are held for a possible 101, the end of input waits for the final answer and, on a 101, follows those bytes
+- **AND** once a refused answer is complete, the application connection is destroyed at once, so an end of input passed toward it shortly before may never reach it; the application has given its whole answer by then, so it no longer matters
 
 #### Scenario: An accepted upgrade keeps its protocol behavior
 - **WHEN** the application accepts an upgrade request with `101 Switching Protocols`, after any informational answers

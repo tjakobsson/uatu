@@ -5,10 +5,11 @@
 
 import type { Server } from "bun";
 import { connect, createServer, type AddressInfo, type Socket } from "node:net";
+import type { Duplex } from "node:stream";
 import { startMediaHttpBoundary, UPGRADE_LINGER_MS, type MediaHttpBoundaryOptions } from "../src/server/media-http-boundary";
 import { PeakMetrics, upgradeMetricReaders } from "./upgrade-metrics";
 import { bodyAfterHead, h2cUpgradeRequest, loopbackEndpoint, openRawHttpConnection, websocketUpgradeRequest, type HttpEndpoint, type RawHttpConnection } from "./raw-http";
-import { holdLowLevelWrites, recordTimers, waitForArmedLinger, whenSocketListens } from "./media-boundary-doubles";
+import { holdLowLevelWrites, recordTimers, waitForArmedLinger } from "./media-boundary-doubles";
 import { waitFor } from "./wait";
 
 /** Private connections a boundary opens (pass `connectPrivate` to it), so a
@@ -44,7 +45,7 @@ export type PrivateAnswer = "refuseAndClose" | "accept" | ((socket: Socket) => u
  * answer cannot leave half-open connections holding the listener. */
 export async function startPrivateListenerBoundary(answerWith: PrivateAnswer,
   addDisposal: (dispose: () => Promise<unknown>) => void,
-  boundaryOptions: Pick<MediaHttpBoundaryOptions<Server<undefined>>, "upgradeLingerMs" | "connectPrivate"> = {}) {
+  boundaryOptions: Pick<MediaHttpBoundaryOptions<Server<undefined>>, "upgradeLingerMs" | "connectPrivate" | "onUpgradeSocket"> = {}) {
   const answer = Promise.withResolvers<void>();
   const wire = { received: "", connections: 0, requested: false, ended: false, closed: false, answer: answer.resolve };
   const accepted = new Set<Socket>();
@@ -179,14 +180,11 @@ export async function refusalRelayedUntilApplicationCloses(answer: string, tail:
 
 /** An upgrade the application answers with `start`, from a client that
  * reads; resolves with the application's socket, to write more of the
- * answer. `clientClosedAndApplicationSawEof` waits until the client's connection has closed and
- * the application has seen the boundary end its connection (its EOF: the
- * listener keeps its own side open, so it does not close). */
+ * answer. */
 export async function answerHeadToClient(start: string, addDisposal: AddDisposal) {
   const { app, connection, getApplicationSocket } = await upgradeAnsweredWith(start, addDisposal);
   await waitFor(() => getApplicationSocket() !== undefined, "the application to answer");
-  const clientClosedAndApplicationSawEof = () => waitForClientClosedAndApplicationEof(connection, app);
-  return { app, connection, applicationSocket: getApplicationSocket()!, clientClosedAndApplicationSawEof };
+  return { app, connection, applicationSocket: getApplicationSocket()! };
 }
 
 /** A small complete refusal, "refused" with Content-Length framing. */
@@ -291,16 +289,12 @@ export async function pendingUpgradeWithCapturedUpstream(target: string, addDisp
  * keeps its side open, to a boundary that answers it 400 and lingers, with
  * the default linger timer held (it fires only through `linger.fire()`).
  * Resolves once the 400 has drained and the linger timer is armed, with the
- * boundary's public socket for that client, captured as it started reading. */
+ * boundary's public socket for that client, as the boundary received it. */
 export async function lingeringBoundary400(addDisposal: AddDisposal) {
-  const app = await startPrivateListenerBoundary("refuseAndClose", addDisposal);
+  let publicSocket: Duplex | undefined;
+  const app = await startPrivateListenerBoundary("refuseAndClose", addDisposal, { onUpgradeSocket: socket => { publicSocket = socket; } });
   const timers = recordTimers(addDisposal, { hold: [UPGRADE_LINGER_MS] });
-  let publicSocket: Socket | undefined;
-  let clientPort: number | undefined;
-  whenSocketListens(socket => clientPort !== undefined && socket.remotePort === clientPort, addDisposal, socket => { publicSocket = socket; });
   const connection = openClientConnection(app, addDisposal, { allowHalfOpen: true });
-  await new Promise(resolve => connection.socket.once("connect", resolve));
-  clientPort = connection.socket.localPort;
   connection.socket.write(h2cUpgradeRequest("POST", "/state", app.host, "Content-Length: 5\r\n", "hello"));
   const linger = await waitForArmedLinger(connection, timers);
   return { app, connection, timers, linger, publicSocket: publicSocket! };

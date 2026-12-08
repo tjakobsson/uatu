@@ -55,12 +55,32 @@ const isFieldValueText = (text: string) => {
   for (let i = 0; i < text.length; i++) if (!isFieldValueByte(text.charCodeAt(i))) return false;
   return true;
 };
+/** Checks one field line byte by byte, whether it is stored (a header
+ * line) or streamed (a chunked body's trailer line): a token name directly
+ * before the colon, then only field-value bytes. `byte` returns false from
+ * the first byte that breaks the rule; `complete` says whether the line seen
+ * so far is a whole, well-formed field line. */
+const createFieldLineCheck = () => {
+  let part: "name" | "value" = "name", nameBytes = 0, ok = true;
+  return {
+    byte(byte: number): boolean {
+      if (!ok) return false;
+      if (part === "value") ok = isFieldValueByte(byte);
+      else if (byte === 0x3a && nameBytes > 0) part = "value";
+      else if (TOKEN_CHAR.test(String.fromCharCode(byte))) nameBytes++;
+      else ok = false;
+      return ok;
+    },
+    get complete() { return ok && part === "value"; },
+  };
+};
 /** Whether a header line is well formed: a token name directly before the
- * colon, then only field-value characters. Framing and the refusal's
- * Connection rewrite both use this one rule. */
+ * colon, then only field-value characters. Framing, trailers and the
+ * refusal's Connection rewrite all use this one rule (createFieldLineCheck). */
 export const isWellFormedFieldLine = (line: string) => {
-  const colon = line.indexOf(":");
-  return colon > 0 && TOKEN.test(line.slice(0, colon)) && isFieldValueText(line.slice(colon + 1));
+  const check = createFieldLineCheck();
+  for (let i = 0; i < line.length; i++) if (!check.byte(line.charCodeAt(i))) return false;
+  return check.complete;
 };
 /** Whether a line is a well-formed continuation (obs-fold): SP or HTAB, then
  * field-value characters. */
@@ -158,7 +178,7 @@ function chunkedBodyEnd(): BodyFramingTracker {
   // extensions; within a trailer line: its name, then its value.
   let sizePart: "digits" | "space" | "before-name" | "name" | "after-name" | "before-value" | "token-value"
     | "quoted" | "quoted-escape" | "quoted-done" | "after-value" = "digits";
-  let trailerPart: "name" | "value" = "name";
+  let trailerLine = createFieldLineCheck();
   // The chunk size's hex digits after leading zeroes, and whether it had any.
   let significantHex = "", sawSizeDigit = false, lineHasBytes = false, remaining = 0, afterCr = false;
   const isToken = (char: string) => TOKEN_CHAR.test(char);
@@ -170,10 +190,10 @@ function chunkedBodyEnd(): BodyFramingTracker {
       const sizeLineComplete = sawSizeDigit && ["digits", "name", "token-value", "quoted-done"].includes(sizePart);
       if (!sizeLineComplete) state = "unframed";
       else state = (remaining = significantHex === "" ? 0 : Number.parseInt(significantHex, 16)) === 0 ? "trailer" : "data";
-    } else if (state === "data-end") state = lineHasBytes ? "unframed" : "size";
+    } else if (state === "data-end") state = "size";
     else if (!lineHasBytes) state = "done";
-    else if (trailerPart !== "value") state = "unframed";
-    sizePart = "digits"; trailerPart = "name"; significantHex = ""; sawSizeDigit = false; lineHasBytes = false;
+    else if (!trailerLine.complete) state = "unframed";
+    sizePart = "digits"; trailerLine = createFieldLineCheck(); significantHex = ""; sawSizeDigit = false; lineHasBytes = false;
   };
   // After the size's digits or an extension value: spaces or tabs (staying
   // in `whitespace`), then only a `;`.
@@ -212,12 +232,7 @@ function chunkedBodyEnd(): BodyFramingTracker {
     })();
     if (next === "unframed") state = "unframed"; else sizePart = next;
   };
-  const trailerByte = (byte: number) => {
-    const char = String.fromCharCode(byte);
-    if (trailerPart === "value") { if (!isFieldValueByte(byte)) state = "unframed"; return; }
-    if (char === ":" && lineHasBytes) trailerPart = "value";
-    else if (!isToken(char)) state = "unframed";
-  };
+  const trailerByte = (byte: number) => { if (!trailerLine.byte(byte)) state = "unframed"; };
   return { get done() { return state === "done"; }, get framed() { return state !== "unframed"; }, feed: data => {
     let i = 0;
     while (i < data.length && state !== "done") {
@@ -231,6 +246,9 @@ function chunkedBodyEnd(): BodyFramingTracker {
       if (afterCr) { afterCr = false; if (byte === 0x0a) lineEnd(); else state = "unframed"; continue; }
       if (byte === 0x0d) { afterCr = true; continue; }
       if (byte === 0x0a) { state = "unframed"; continue; }
+      // Chunk data must be followed by CRLF at once: any other byte there
+      // stops the framing now, not at the next line end.
+      if (state === "data-end") { state = "unframed"; continue; }
       if (state === "size") sizeByte(byte);
       else if (state === "trailer") trailerByte(byte);
       lineHasBytes = true;

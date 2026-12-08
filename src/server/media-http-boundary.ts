@@ -54,6 +54,10 @@ export type MediaHttpBoundaryOptions<S extends Server<any>> = {
   /** Opens an upgrade's private connection (default `net.connect`); tests
    * wrap it to observe or drive the boundary's private socket. */
   connectPrivate?: (options: { host: string; port: number }) => Socket;
+  /** Called with each upgrade request's public socket as the boundary
+   * receives it, before it reads or writes; tests instrument that very
+   * socket (its class differs across Bun versions). */
+  onUpgradeSocket?: (socket: Duplex) => void;
 };
 
 export type MediaHttpBoundary<S extends Server<any>> = {
@@ -409,6 +413,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     };
   }
   front.on("upgrade", (request, socket, head) => {
+    options.onUpgradeSocket?.(socket);
     try {
       // Browsers never send an upgrade with a body (a WebSocket handshake is
       // a bodyless GET; fetch forbids Upgrade). Bun's node:http delivers such

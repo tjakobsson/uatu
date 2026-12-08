@@ -4,7 +4,7 @@
 // fires itself.
 
 import { EventEmitter } from "node:events";
-import { Socket } from "node:net";
+import type { Duplex } from "node:stream";
 import { waitFor } from "./wait";
 import { createClientBackpressureWait, UPGRADE_LINGER_MS } from "../src/server/media-http-boundary";
 
@@ -39,25 +39,24 @@ export function recordTimers(addDisposal: (dispose: () => void) => void, { hold 
   return { timers, delays: () => timers.map(timer => timer.delay), stop };
 }
 
-/** Holds the callbacks that `end(callback)` registers on the sockets `match`
- * picks, until `release`: the callback runs when the socket's write side has
- * finished, so holding it keeps code that waits for that finish waiting,
- * however much the kernel buffers. The FIN is still sent. Patches
- * `net.Socket.prototype.end` until `addDisposal`'s dispose runs. */
-export function holdEndCallbacks(match: (socket: Socket) => boolean, addDisposal: (dispose: () => void) => void) {
-  const realEnd = Socket.prototype.end;
+/** Holds the callbacks that `end(callback)` registers on `socket` until
+ * `release`. Such a callback runs once the socket's write side has
+ * finished, so holding it holds whatever waits for that, such as the
+ * boundary's retirement moving from draining to lingering; the FIN itself
+ * is still sent. Patches only that socket instance. */
+export function holdEndCallbacks(socket: Duplex) {
+  const realEnd = socket.end.bind(socket) as (...args: unknown[]) => Duplex;
   const held: (() => void)[] = [];
   let released = false, gated = 0;
-  Socket.prototype.end = function (this: Socket, ...args: unknown[]) {
+  socket.end = ((...args: unknown[]) => {
     const index = args.findIndex(arg => typeof arg === "function");
-    if (index >= 0 && match(this)) {
+    if (index >= 0) {
       gated++;
       const callback = args[index] as (...callbackArgs: unknown[]) => void;
       args[index] = (...callbackArgs: unknown[]) => { if (released) callback(...callbackArgs); else held.push(() => callback(...callbackArgs)); };
     }
-    return (realEnd as (...endArgs: unknown[]) => Socket).apply(this, args);
-  } as typeof Socket.prototype.end;
-  addDisposal(() => { Socket.prototype.end = realEnd; });
+    return realEnd(...args);
+  }) as typeof socket.end;
   return {
     /** How many `end(callback)` calls were gated: their callbacks run only
      * after `release`, even once the write side has finished. */
@@ -71,7 +70,7 @@ export function holdEndCallbacks(match: (socket: Socket) => boolean, addDisposal
  * sent, and their callbacks are kept, so the socket's own buffer fills and
  * it needs a drain that never comes until `release()`. Uncorking or ending
  * the socket does not release them. */
-export function holdLowLevelWrites(socket: Socket) {
+export function holdLowLevelWrites(socket: Duplex) {
   type LowLevel = { _write?: (...args: unknown[]) => unknown; _writev?: (...args: unknown[]) => unknown };
   const writable = socket as unknown as LowLevel;
   const own = { _write: Object.hasOwn(writable, "_write"), _writev: Object.hasOwn(writable, "_writev") };
@@ -89,29 +88,6 @@ export function holdLowLevelWrites(socket: Socket) {
       for (const run of held.splice(0)) run();
     },
   };
-}
-
-/** Runs `then` once for each socket `match` picks, when the code under
- * test first registers a `data` listener on it: for a server's sockets,
- * before it answers. Patches `net.Socket.prototype.on` until
- * `addDisposal`'s dispose runs. */
-export function whenSocketListens(match: (socket: Socket) => boolean, addDisposal: (dispose: () => void) => void, then: (socket: Socket) => void): void {
-  const seen = new WeakSet<Socket>();
-  onDataListenerRegistered(addDisposal, (socket) => {
-    if (!seen.has(socket) && match(socket)) { seen.add(socket); then(socket); }
-  });
-}
-
-/** Patches `net.Socket.prototype.on` so `observe` sees each `data`
- * listener as it is registered, before the registration; restores it when
- * `addDisposal`'s dispose runs. */
-function onDataListenerRegistered(addDisposal: (dispose: () => void) => void, observe: (socket: Socket, listener: (data: Buffer) => void) => void): void {
-  const realOn = Socket.prototype.on;
-  Socket.prototype.on = function (this: Socket, event: string | symbol, listener: (...args: unknown[]) => void) {
-    if (event === "data") observe(this, listener as (data: Buffer) => void);
-    return realOn.call(this, event, listener);
-  } as typeof Socket.prototype.on;
-  addDisposal(() => { Socket.prototype.on = realOn; });
 }
 
 /** Waits until retirement has reached its linger: the client has seen the
@@ -134,20 +110,10 @@ export async function withDefaultLingerHeld<T>(run: (timers: ReturnType<typeof r
  * destroyed, so a test can deliver an event at a moment the wire cannot
  * force: before the destruction's own events, and before the other
  * socket's. Later destroy calls do not run it again. */
-export function afterDestroy(socket: Socket, then: () => void): void {
+export function afterDestroy(socket: Duplex, then: () => void): void {
   const destroy = socket.destroy.bind(socket);
   let ran = false;
   socket.destroy = (error?: Error) => { destroy(error); if (!ran) { ran = true; then(); } return socket; };
-}
-
-/** Records the `data` listeners registered on the sockets `match` picks,
- * in order, so a test can call one directly, as a read already dispatched
- * to it would. Patches `net.Socket.prototype.on` until `addDisposal`'s
- * dispose runs. */
-export function captureDataListeners(match: (socket: Socket) => boolean, addDisposal: (dispose: () => void) => void) {
-  const listeners: ((data: Buffer) => void)[] = [];
-  onDataListenerRegistered(addDisposal, (socket, listener) => { if (match(socket)) listeners.push(listener); });
-  return listeners;
 }
 
 /** A backpressure wait over fake sockets whose write callback and drain the

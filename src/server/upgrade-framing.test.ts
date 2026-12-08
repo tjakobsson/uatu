@@ -57,6 +57,16 @@ test("framing stays exact up to 15 significant decimal and 13 significant hex di
   expect(chunkSize("10000000000000")).toBe(false);
 });
 
+test("a chunk not followed by CRLF stops the framing at its first stray byte, not at the next line end", () => {
+  const tracker = createBodyFramingTracker("GET", "404", ["Transfer-Encoding: chunked"])!;
+  tracker.feed(Buffer.from("5\r\nhelloX"));
+  expect(tracker.framed).toBe(false);
+  // A CR right after the data is still the start of its CRLF.
+  const pending = createBodyFramingTracker("GET", "404", ["Transfer-Encoding: chunked"])!;
+  pending.feed(Buffer.from("5\r\nhello\r"));
+  expect(pending.framed).toBe(true);
+});
+
 test("the largest exact sizes are kept exactly: the body ends at exactly that many bytes", () => {
   // No body this long can be sent, so the trackers get stand-ins that have
   // only a length: within a body, both read just that. Reading a byte from
