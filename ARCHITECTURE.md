@@ -659,9 +659,11 @@ bytes sent with the handshake, closes the connection. The browser's EOF follows
 everything Bun receives: it is passed on once the request is written if nothing
 is held, after the held bytes on a 101, and at once after a refusal, so it
 still ends a refused answer that streams. A refused upgrade is relayed with its
-well-formed `Connection` field replaced by `Connection: close` (malformed lines
-pass through unchanged), and the boundary finds the answer's end from its
-framing: none for HEAD, 204 and 304, a single Content-Length of at most 15
+well-formed `Connection` field replaced by `Connection: close` (malformed
+lines, judged by the same rule as framing, pass through unchanged; a malformed
+status line, even one beginning like a 101, is relayed as a close-delimited
+refusal and never opens a tunnel), and the boundary finds the answer's end from
+its framing: none for HEAD, 204 and 304, a single Content-Length of at most 15
 significant digits, the last chunk and trailers of a chunked body (CRLF line
 ends, chunk sizes of at most 13 significant hex digits, `;`-introduced
 extensions), or else, and whenever that framing is broken, Bun closing. An

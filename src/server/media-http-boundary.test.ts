@@ -7,7 +7,7 @@ import path from "node:path";
 import os from "node:os";
 import type { Server } from "bun";
 import { startMediaHttpBoundary, type MediaHttpBoundary } from "./media-http-boundary";
-import { bodyAfterHead, expectRefusedConnectionNotReused, maskedTextFrame, openRawHttpConnection, openRawHttpConnectionWithTeardown, websocketUpgradeRequest } from "../../tests/raw-http-connection";
+import { bodyAfterHead, expectRefusedConnectionNotReused, maskedTextFrame, openRawHttpConnection, websocketUpgradeRequest } from "../../tests/raw-http-connection";
 import { MetricsRegistry } from "../debug/metrics";
 import { capturePrivateConnections, PeakMetrics, startPrivateListenerBoundary, upgradeGauges, type PrivateAnswer } from "../../tests/private-listener-boundary";
 
@@ -273,8 +273,11 @@ async function stopGracefully(server: { stop: (force?: boolean) => Promise<void>
   const stopping = server.stop(false).then(() => { stopped = true; });
   await until(() => stopped); await stopping;
 }
-const openConnectionWithTeardown = (app: { server: { port?: number } }, options?: { allowHalfOpen?: boolean }) =>
-  openRawHttpConnectionWithTeardown(app.server.port!, dispose => disposals.push(dispose), options);
+function openConnectionWithTeardown(app: { server: { port?: number } }, options?: { allowHalfOpen?: boolean }) {
+  const connection = openRawHttpConnection(app.server.port!, options);
+  disposals.push(() => connection.socket.destroy());
+  return connection;
+}
 const afterHandshakeRequest = (host: string) => `GET /status HTTP/1.1\r\nHost: ${host}\r\nX-After-Handshake: 1\r\n\r\n`;
 /** An h2c upgrade request; `framing` holds any body-framing header lines. */
 const h2cUpgradeRequest = (method: string, target: string, host: string, framing = "", body = "") =>
@@ -462,6 +465,9 @@ test("a chunked refused answer, split across writes, ends the connection after i
   expect(bodyAfterHead(connection.received())).toBe(body.join(""));
 });
 
+/** A complete 404 refusal with a Content-Length `body`. */
+const refusalWithBody = (body: string) => `HTTP/1.1 404 Not Found\r\nContent-Length: ${body.length}\r\n\r\n${body}`;
+
 /** A client that keeps its side open, reads nothing yet, and asks `app` for
  * an upgrade the application will refuse. */
 function pausedClientOfRefusedUpgrade(app: { server: { port?: number }; host: string }) {
@@ -474,7 +480,7 @@ function pausedClientOfRefusedUpgrade(app: { server: { port?: number }; host: st
 /** A refusal with a `body` of Content-Length framing, sent whole by the
  * application, to a client that keeps its side open and reads nothing yet. */
 async function refusalToPausedClient(body: string) {
-  const app = await privateListenerBoundary(socket => socket.write(`HTTP/1.1 404 Not Found\r\nContent-Length: ${body.length}\r\n\r\n${body}`));
+  const app = await privateListenerBoundary(socket => socket.write(refusalWithBody(body)));
   app.wire.answer();
   const connection = pausedClientOfRefusedUpgrade(app);
   return { app, connection };
@@ -630,6 +636,40 @@ test("a complete answer head over the limit closes both connections", async () =
   expect(app.peakAnswerHead()).toBeLessThanOrEqual(64 * 1024);
 });
 
+test("a Connection line with a bare CR in its value is passed through untouched by the refusal rewrite", async () => {
+  let privateSide!: NetSocket;
+  const app = await privateListenerBoundary(socket => {
+    privateSide = socket; socket.write("HTTP/1.1 404 Not Found\r\nConnection: keep\ralive\r\n\r\nbody");
+  });
+  app.wire.answer();
+  const connection = openConnectionWithTeardown(app);
+  connection.socket.write(websocketUpgradeRequest("/refused", app.host));
+  await until(() => connection.received().endsWith("body"));
+  // The line is malformed, so the answer is close-delimited, and it is kept.
+  expect(connection.closed()).toBe(false);
+  privateSide.end();
+  await until(() => connection.closed());
+  expect(connection.received()).toBe("HTTP/1.1 404 Not Found\r\nConnection: keep\ralive\r\nConnection: close\r\n\r\nbody");
+});
+
+test("a malformed 101 status line is relayed as a close-delimited refusal and never opens a tunnel", async () => {
+  let privateSide!: NetSocket;
+  const app = await privateListenerBoundary(socket => {
+    privateSide = socket;
+    socket.write("HTTP/1.1 101 Switching\rProtocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\nafter");
+  });
+  app.wire.answer();
+  const connection = openConnectionWithTeardown(app);
+  connection.socket.write(websocketUpgradeRequest("/socket", app.host));
+  await until(() => connection.received().endsWith("after"));
+  connection.socket.write("not tunnelled");
+  expect(connection.closed()).toBe(false);
+  privateSide.end();
+  await until(() => connection.closed());
+  expect(connection.received()).toBe("HTTP/1.1 101 Switching\rProtocols\r\nUpgrade: websocket\r\nConnection: close\r\n\r\nafter");
+  expect(app.afterRequest()).toBe("");
+});
+
 test("a malformed Connection line is passed through untouched by the refusal rewrite", async () => {
   let privateSide!: NetSocket;
   const app = await privateListenerBoundary(socket => {
@@ -662,7 +702,7 @@ test("a folded Connection field is removed whole when the refusal is rewritten",
 
 test("a client that keeps sending gets the whole refusal, the boundary lingering instead of resetting", async () => {
   const body = "x".repeat(8 * 1024 * 1024);
-  const app = await privateListenerBoundary(socket => socket.write(`HTTP/1.1 404 Not Found\r\nContent-Length: ${body.length}\r\n\r\n${body}`));
+  const app = await privateListenerBoundary(socket => socket.write(refusalWithBody(body)));
   app.wire.answer();
   const connection = openConnectionWithTeardown(app);
   const errors: string[] = [];

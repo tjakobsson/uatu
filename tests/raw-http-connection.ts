@@ -66,14 +66,6 @@ export function maskedTextFrame(text: string): Buffer {
   return Buffer.concat([Buffer.from([0x81, 0x80 | payload.length]), mask, payload.map((byte, i) => byte ^ mask[i % 4]!)]);
 }
 
-/** Opens a raw connection and registers its teardown with the caller. */
-export function openRawHttpConnectionWithTeardown(port: number, addDisposal: (dispose: () => unknown) => void,
-  options?: { allowHalfOpen?: boolean }): RawHttpConnection {
-  const connection = openRawHttpConnection(port, options);
-  addDisposal(() => connection.socket.destroy());
-  return connection;
-}
-
 /** After a refused upgrade's answer: it says `Connection: close`, and a
  * request sent next on the connection is accepted by the connection (its
  * write succeeds) but gets nothing before the server ends its side. The

@@ -35,8 +35,15 @@ export type BodyFramingTracker = { feed: (data: Buffer) => number; readonly done
 
 /** One HTTP token (RFC 9110 5.6.2): field names and transfer codings. */
 const TOKEN = "[!#$%&'*+.^_`|~0-9A-Za-z-]+";
-/** A header line with a well-formed name: a token directly before the colon. */
-export const WELL_FORMED_FIELD_LINE = new RegExp(`^${TOKEN}:`);
+/** Whether a header line is well formed: a token name directly before the
+ * colon, and no bare CR or LF anywhere in it. Framing and the refusal's
+ * Connection rewrite both use this one rule. */
+const FIELD_LINE = new RegExp(`^${TOKEN}:[^\\r\\n]*$`);
+export const isWellFormedFieldLine = (line: string) => FIELD_LINE.test(line);
+
+/** The status code of a well-formed status line (`HTTP/1.x SP 3DIGIT`, then
+ * optionally SP and a reason phrase, with no bare CR or LF), or undefined. */
+export const statusOf = (line: string) => /^HTTP\/1\.[01] (\d{3})(?: [^\r\n]*)?$/.exec(line)?.[1];
 
 /** Strips HTTP optional whitespace (SP and HTAB) only, unlike `trim()`. */
 const trimOws = (text: string) => text.replace(/^[ \t]+|[ \t]+$/g, "");
@@ -54,8 +61,7 @@ export function createBodyFramingTracker(method: string | undefined, status: str
   // line that is not a token name directly followed by a colon, since
   // whitespace there could hide a framing field; and invalid
   // Transfer-Encoding or Content-Length values (below).
-  if (headerLines.some(line => line.startsWith(" ") || line.startsWith("\t") || /[\r\n]/.test(line))) return undefined;
-  if (!headerLines.every(line => WELL_FORMED_FIELD_LINE.test(line))) return undefined;
+  if (!headerLines.every(isWellFormedFieldLine)) return undefined;
   const values = (name: string) => headerLines.flatMap(line => {
     const colon = line.indexOf(":");
     return line.slice(0, colon).toLowerCase() === name ? [trimOws(line.slice(colon + 1))] : [];

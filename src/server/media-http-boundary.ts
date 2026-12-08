@@ -4,7 +4,7 @@ import { connect, type AddressInfo, type Socket } from "node:net";
 import type { Duplex } from "node:stream";
 import type { Server, SocketAddress } from "bun";
 import type { MetricsRegistry } from "../debug/metrics";
-import { createAnswerHeadScanner, createBodyFramingTracker, WELL_FORMED_FIELD_LINE, type BodyFramingTracker } from "./upgrade-framing";
+import { createAnswerHeadScanner, createBodyFramingTracker, isWellFormedFieldLine, statusOf, type BodyFramingTracker } from "./upgrade-framing";
 
 /** The existing Bun listener must be private HTTP on a loopback ephemeral port.
  * Keep its literal HTMLBundle routes and WebSocket handlers at their callsite.
@@ -386,7 +386,9 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
         if (scanned === "overflow") { closeBoth(); return; }
         const { block, rest } = scanned;
         const lines = block.toString("latin1", 0, block.length - 4).split("\r\n");
-        const status = /^HTTP\/1\.[01] (\d{3})( |$)/.exec(lines[0]!)?.[1];
+        // A malformed status line is never acted on: it is relayed as a
+        // refusal whose framing is broken, so it never opens a tunnel.
+        const status = statusOf(lines[0]!);
         if (status?.startsWith("1") && status !== "101") { writeClient(block); data = rest; continue; }
         upstream.pause(); upstream.off("data", onUpgradeResponseData); socket.off("data", hold);
         drainMayResumeUpstream = false;
@@ -417,15 +419,13 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
         // close-delimited.
         let inConnection = false;
         const kept = lines.filter(line => {
-          inConnection = /^[ \t]/.test(line) ? inConnection : WELL_FORMED_FIELD_LINE.test(line) && /^connection:/i.test(line);
+          inConnection = /^[ \t]/.test(line) ? inConnection : isWellFormedFieldLine(line) && /^connection:/i.test(line);
           return !inConnection;
         });
         writeClient(Buffer.from(`${kept.join("\r\n")}\r\nConnection: close\r\n\r\n`, "latin1"));
         socket.resume(); // discard what the browser sends next
         dropHeld(); forwardEnd();
-        // A bare CR or LF in the status line breaks the framing as it would in
-        // a header line.
-        relayRefusedBody(/[\r\n]/.test(lines[0]!) ? undefined : createBodyFramingTracker(request.method, status, lines.slice(1)), rest);
+        relayRefusedBody(status === undefined ? undefined : createBodyFramingTracker(request.method, status, lines.slice(1)), rest);
         return;
       }
     };

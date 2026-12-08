@@ -1,5 +1,17 @@
 import { expect, test } from "bun:test";
-import { createAnswerHeadScanner, createBodyFramingTracker } from "./upgrade-framing";
+import { createAnswerHeadScanner, createBodyFramingTracker, isWellFormedFieldLine, statusOf } from "./upgrade-framing";
+
+test("one line rule and one status-line rule serve framing and the boundary's decisions", () => {
+  expect(isWellFormedFieldLine("Connection: close")).toBe(true);
+  expect(isWellFormedFieldLine("Connection: keep\ralive")).toBe(false);
+  expect(isWellFormedFieldLine("Connection : close")).toBe(false);
+  expect(isWellFormedFieldLine(" close")).toBe(false);
+  expect(statusOf("HTTP/1.1 101 Switching Protocols")).toBe("101");
+  expect(statusOf("HTTP/1.1 204")).toBe("204");
+  expect(statusOf("HTTP/1.1 101 Switching\rProtocols")).toBeUndefined();
+  expect(statusOf("HTTP/1.1 1011")).toBeUndefined();
+  expect(statusOf("HTTP/2 101")).toBeUndefined();
+});
 
 /** Whether an answer with these header lines would be framed. */
 const framed = (...lines: string[]) => framedAnswer("GET", "404", ...lines);

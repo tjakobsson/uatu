@@ -26,7 +26,7 @@ Media GET/HEAD SHALL use revision-bound routes under the workspace base path, en
 
 #### Scenario: A refused upgrade ends its connection
 - **WHEN** the application gives an upgrade request through the boundary, for WebSocket or any other protocol, a final answer other than `101 Switching Protocols`
-- **THEN** the client receives any informational (1xx) answers before it unchanged, then that complete final answer with its well-formed `Connection` field, continuation lines included, replaced by `Connection: close`; malformed lines, such as one with whitespace before its colon, are passed through unchanged
+- **THEN** the client receives any informational (1xx) answers before it unchanged, then that complete final answer with its well-formed `Connection` field, continuation lines included, replaced by `Connection: close`; malformed lines, such as one with whitespace before its colon or a bare CR or LF in its value, are passed through unchanged (the same line rule decides framing)
 - **AND** a request the client sends next on that connection SHALL NOT be answered as, or correlated with, the refused upgrade
 - **AND** once that answer is complete, the boundary closes the application connection at once, since the application has nothing more to send on it, and ends the client connection after the answer has drained to the client, even if either keeps its side open
 - **AND** the ended client connection lingers, reading and discarding what the client still sends, until the client ends or closes it or for at most 2 seconds, so input the client sent after the upgrade does not reset the connection before the answer arrives; graceful shutdown destroys lingering connections instead of waiting for them, and a connection still draining when shutdown starts is destroyed once drained instead of lingering
@@ -49,6 +49,10 @@ Media GET/HEAD SHALL use revision-bound routes under the workspace base path, en
 - **WHEN** a client reads a refused upgrade's answer slowly while keeping its side open
 - **THEN** the boundary stops reading the application's answer while the client is not taking it, instead of buffering it
 - **AND** the client receives the complete answer before its connection closes
+
+#### Scenario: A malformed status line never opens a tunnel
+- **WHEN** the application's answer to an upgrade request has a status line that is not `HTTP/1.x`, a space and a three-digit status, optionally followed by a space and a reason phrase without a bare CR or LF
+- **THEN** the boundary relays it as a refusal whose framing is broken, complete when the application closes, and never opens a tunnel, even if it begins like a `101`
 
 #### Scenario: An oversized answer header block closes both connections
 - **WHEN** a header block of the application's answer to an upgrade request, counted with its terminating blank line, exceeds 64 KiB, whether it arrives over several reads or completes within one
@@ -77,7 +81,7 @@ Media GET/HEAD SHALL use revision-bound routes under the workspace base path, en
 - **AND** no connection to the application is opened
 
 #### Scenario: The client's end of input follows what the application receives
-- **WHEN** the client ends its side of an upgrade's connection, at any point
+- **WHEN** the client ends its side, at any point, of an upgrade's connection that the boundary forwards to the application (not one it rejects itself, such as an upgrade request with a body)
 - **THEN** the application sees that end of input after the complete upgrade request and after every byte of the client's that it receives
 - **AND** while the answer is pending and nothing is held, or once the upgrade is refused, the end of input is passed on without waiting, so a refused answer that streams is ended
 - **AND** if bytes are held for a possible 101, the end of input waits for the final answer and, on a 101, follows those bytes
