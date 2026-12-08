@@ -8,6 +8,7 @@ import { connect, createServer, type AddressInfo, type Socket } from "node:net";
 import { MetricsRegistry } from "../src/debug/metrics";
 import { startMediaHttpBoundary, UPGRADE_METRICS, type MediaHttpBoundaryOptions } from "../src/server/media-http-boundary";
 import { bodyAfterHead, loopbackEndpoint, openRawHttpConnection, websocketUpgradeRequest, type HttpEndpoint, type RawHttpConnection } from "./raw-http";
+import { holdLowLevelWrites, recordTimers } from "./media-boundary-doubles";
 import { waitFor } from "./wait";
 
 /** A registry that also records the highest value each gauge reached. */
@@ -213,12 +214,85 @@ export async function refusalRelayedUntilApplicationCloses(answer: string, tail:
 
 /** An upgrade the application answers with `start`, from a client that
  * reads; resolves with the application's socket, to write more of the
- * answer. `bothEnded` waits until the client's connection has closed and
+ * answer. `clientClosedAndApplicationSawEof` waits until the client's connection has closed and
  * the application has seen the boundary end its connection (its EOF: the
  * listener keeps its own side open, so it does not close). */
 export async function answerHeadToClient(start: string, addDisposal: AddDisposal) {
   const { app, connection, getApplicationSocket } = await upgradeAnsweredWith(start, addDisposal);
   await waitFor(() => getApplicationSocket() !== undefined, "the application to answer");
-  const bothEnded = () => waitFor(() => connection.closed() && app.wire.ended, "the client connection to close and the application to see its EOF");
-  return { app, connection, applicationSocket: getApplicationSocket()!, bothEnded };
+  const clientClosedAndApplicationSawEof = () => waitFor(() => connection.closed() && app.wire.ended, "the client connection to close and the application to see its EOF");
+  return { app, connection, applicationSocket: getApplicationSocket()!, clientClosedAndApplicationSawEof };
+}
+
+/** A small complete refusal, "refused" with Content-Length framing. */
+export const SMALL_REFUSAL = refusalWithBody("refused");
+
+/** A refusal with a `body` of Content-Length framing, sent whole by the
+ * application, to a client that keeps its side open and reads nothing yet. */
+export const refusalToPausedClient = (body: string, addDisposal: AddDisposal) =>
+  answerToPausedClient(socket => socket.write(refusalWithBody(body)), addDisposal);
+
+/** A refusal the application starts with 8 MiB of a longer body, queued
+ * for a client that reads nothing yet. */
+export function refusalQueuedForPausedClient(addDisposal: AddDisposal, boundaryOptions?: BoundaryOptions) {
+  const sent = 8 * 1024 * 1024;
+  return answerQueuedForPausedClient(socket => socket.write(`HTTP/1.1 404 Not Found\r\nContent-Length: ${sent * 2}\r\n\r\n${"x".repeat(sent)}`), addDisposal, boundaryOptions);
+}
+
+/** Informational answers (128 large 103s) and no final answer yet, queued
+ * for a client that reads nothing yet. */
+export function informationalFloodToPausedClient(addDisposal: AddDisposal, boundaryOptions?: BoundaryOptions) {
+  const hint = `HTTP/1.1 103 Early Hints\r\nLink: <${"l".repeat(60 * 1024)}>\r\n\r\n`;
+  return answerQueuedForPausedClient(socket => { for (let i = 0; i < 128; i++) socket.write(hint); }, addDisposal, boundaryOptions);
+}
+
+/** A chunked refusal with `body`, sent whole by an application that keeps
+ * its connection open, to a client that reads; resolves once the client's
+ * connection has closed and the application has seen its EOF. */
+export async function chunkedRefusalToClient(body: string, addDisposal: AddDisposal) {
+  const app = await startPrivateListenerBoundary(socket => socket.write(`HTTP/1.1 404 Not Found\r\nTransfer-Encoding: chunked\r\n\r\n${body}`), addDisposal);
+  app.wire.answer();
+  const connection = openClientConnection(app, addDisposal);
+  connection.socket.write(websocketUpgradeRequest("/refused", app.host));
+  await waitFor(() => connection.closed() && app.wire.ended, "the client connection to close and the application to see its EOF");
+  return { app, connection };
+}
+
+/** A refused upgrade of SMALL_REFUSAL from a client that keeps its side
+ * open, under the given injected linger; resolves once the client has seen
+ * the boundary's end and the boundary has armed its linger timer, which
+ * records the retirement transition itself. The linger timer is held: it
+ * fires only when the test calls `linger.fire()`. Timers are still being
+ * recorded; the caller stops the recording. */
+export async function lingeringRefusal(upgradeLingerMs: number, expectedDelay: number, addDisposal: AddDisposal) {
+  const app = await startPrivateListenerBoundary(socket => socket.write(SMALL_REFUSAL), addDisposal, { upgradeLingerMs });
+  app.wire.answer();
+  const timers = recordTimers(addDisposal, { hold: [expectedDelay] });
+  const connection = openClientConnection(app, addDisposal, { allowHalfOpen: true });
+  connection.socket.write(websocketUpgradeRequest("/refused", app.host));
+  await waitFor(() => connection.ended() && timers.delays().includes(expectedDelay), "the refusal and the armed linger timer");
+  return { app, connection, timers, linger: timers.timers.find(timer => timer.delay === expectedDelay)! };
+}
+
+/** Keeps writing as a client would until the boundary's side is gone and a
+ * write is reset: while the connection lingers, writes are discarded. */
+export const waitForClosureWhileWriting = (connection: RawHttpConnection) =>
+  waitFor(() => { if (!connection.socket.destroyed) connection.socket.write("x"); return connection.closed(); }, "the connection to close while the client writes");
+
+/** An upgrade of `/refused` whose application has accepted the connection
+ * but has not answered, while the boundary's writes toward it never
+ * complete (the request itself stays queued), so the boundary's private
+ * socket cannot finish its own side and close after the application's FIN.
+ * The test answers through `applicationSocket`. */
+export async function upgradeWithWritesTowardApplicationHeld(addDisposal: AddDisposal) {
+  const privateConnections = capturePrivateConnections();
+  const app = await startPrivateListenerBoundary(() => {}, addDisposal, { connectPrivate: options => {
+    const socket = privateConnections.connectPrivate(options);
+    holdLowLevelWrites(socket);
+    return socket;
+  } });
+  const connection = openClientConnection(app, addDisposal, { allowHalfOpen: true });
+  connection.socket.write(websocketUpgradeRequest("/refused", app.host));
+  await waitFor(() => app.applicationSockets().length === 1, "the application connection");
+  return { app, connection, applicationSocket: app.applicationSockets()[0]!, boundaryUpstream: privateConnections.opened[0]! };
 }

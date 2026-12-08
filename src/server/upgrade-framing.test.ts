@@ -57,6 +57,31 @@ test("framing stays exact up to 15 significant decimal and 13 significant hex di
   expect(chunkSize("10000000000000")).toBe(false);
 });
 
+test("the largest exact sizes are kept exactly: the body ends at exactly that many bytes", () => {
+  // No body this long can be sent, so the trackers get stand-ins that have
+  // only a length: within a body, both read just that. Reading a byte from
+  // one means the tracker took it for framing, so it throws.
+  const bytes = (length: number) => new Proxy({ length }, { get(target, property) {
+    if (property === "length") return target.length;
+    throw new Error(`the tracker read ${String(property)} of body bytes it should only have counted`);
+  } }) as unknown as Buffer;
+  const largestLength = 999_999_999_999_999; // 15 significant decimal digits
+  const byLength = createBodyFramingTracker("GET", "404", [`Content-Length: 000${largestLength}`])!;
+  expect(byLength.feed(bytes(largestLength - 1))).toBe(largestLength - 1);
+  expect(byLength.done).toBe(false);
+  // One byte more than the rest: exactly the last byte is taken, then done.
+  expect(byLength.feed(bytes(2))).toBe(1);
+  expect(byLength.done).toBe(true);
+  const largestChunk = 0xf_ffff_ffff_ffff; // 13 significant hex digits
+  const chunked = createBodyFramingTracker("GET", "404", ["Transfer-Encoding: chunked"])!;
+  expect(chunked.feed(Buffer.from("000fffffffffffff\r\n"))).toBe(18);
+  expect(chunked.feed(bytes(largestChunk - 1))).toBe(largestChunk - 1);
+  expect(chunked.feed(bytes(1))).toBe(1);
+  // The chunk is complete: its CRLF and the last chunk end the body.
+  expect(chunked.feed(Buffer.from("\r\n0\r\n\r\ntail"))).toBe(7);
+  expect(chunked.done).toBe(true);
+});
+
 
 test("a folded header line anywhere in the answer head breaks the framing, even for a bodyless answer", () => {
   expect(framed("Content-Length: 5")).toBe(true);
@@ -80,6 +105,13 @@ test("a bare CR or LF inside an answer header line breaks the framing", () => {
 test("Content-Length is validated even beside a valid Transfer-Encoding", () => {
   // Valid together: Transfer-Encoding delimits.
   expect(framed("Transfer-Encoding: chunked", "Content-Length: 5")).toBe(true);
+  // The body ends where the chunked framing ends, not at the declared length.
+  const both = createBodyFramingTracker("GET", "404", ["Transfer-Encoding: chunked", "Content-Length: 5"])!;
+  const chunkedBody = "a\r\n0123456789\r\n0\r\n\r\n";
+  expect(both.feed(Buffer.from(chunkedBody.slice(0, 5)))).toBe(5);
+  expect(both.done).toBe(false);
+  expect(both.feed(Buffer.from(`${chunkedBody.slice(5)}tail`))).toBe(chunkedBody.length - 5);
+  expect(both.done).toBe(true);
   // An invalid or duplicated length breaks the framing, bodyless or not.
   expect(framed("Transfer-Encoding: chunked", "Content-Length: abc")).toBe(false);
   expect(framed("Transfer-Encoding: chunked", "Content-Length: 5", "Content-Length: 5")).toBe(false);

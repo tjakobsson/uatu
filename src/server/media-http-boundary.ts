@@ -344,7 +344,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
   //
   //   state      event                                     next
   //   open       private close or error, the private EOF   draining: stop the
-  //              on a tunnel, refused answer complete,     relay's input, read and
+  //              in every phase, refused answer complete,  relay's input, read and
   //              the boundary's 400 ("drain")              discard input, end the
   //                                                        write side
   //   any        client error ("abort"), from open,        destroyed at once: no

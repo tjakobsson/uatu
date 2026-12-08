@@ -108,3 +108,16 @@ export function maskedTextFrame(text: string): Buffer {
   const payload = Buffer.from(text), mask = Buffer.from([1, 2, 3, 4]);
   return Buffer.concat([Buffer.from([0x81, 0x80 | payload.length]), mask, payload.map((byte, i) => byte ^ mask[i % 4]!)]);
 }
+
+/** A request carrying `X-After-Handshake`, which only bytes sent after a
+ * handshake carry, so a server can tell it was answered. */
+export const afterHandshakeRequest = (host: string) => `GET /status HTTP/1.1\r\nHost: ${host}\r\nX-After-Handshake: 1\r\n\r\n`;
+
+/** An h2c upgrade request; `framing` holds any body-framing header lines. */
+export const h2cUpgradeRequest = (method: string, target: string, host: string, framing = "", body = "") =>
+  `${method} ${target} HTTP/1.1\r\nHost: ${host}\r\nConnection: Upgrade, HTTP2-Settings\r\nUpgrade: h2c\r\n`
+  + `HTTP2-Settings: AAMAAABkAAQAAP__\r\n${framing}\r\n${body}`;
+
+/** A `/socket` handshake with one masked text frame behind it, for one write. */
+export const handshakeWithFrame = (host: string, text: string) =>
+  Buffer.concat([Buffer.from(websocketUpgradeRequest("/socket", host)), maskedTextFrame(text)]);

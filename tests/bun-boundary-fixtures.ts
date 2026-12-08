@@ -3,10 +3,12 @@
 // private wire use tests/private-listener-boundary.ts instead).
 
 import type { Server } from "bun";
+import { request as httpRequest } from "node:http";
 import type { MetricsRegistry } from "../src/debug/metrics";
 import { startMediaHttpBoundary, type MediaHttpBoundary } from "../src/server/media-http-boundary";
-import { PeakMetrics, upgradeMetricReaders } from "./private-listener-boundary";
-import { loopbackEndpoint } from "./raw-http";
+import { openClientConnection, PeakMetrics, upgradeMetricReaders } from "./private-listener-boundary";
+import { loopbackEndpoint, websocketUpgradeRequest } from "./raw-http";
+import { waitFor } from "./wait";
 
 export type BoundaryDispatch = (request: Request, server: Server<{ context: string }>) => Response | undefined | Promise<Response | undefined>;
 
@@ -66,4 +68,45 @@ export function recordStops(inner: { stop: (force?: boolean) => Promise<void> })
   const stop = inner.stop.bind(inner);
   inner.stop = force => { forces.push(force); return stop(force); };
   return forces;
+}
+
+/** Starts a graceful stop of `server`; the returned wait requires it to
+ * finish within the usual wait. */
+export function startGracefulStop(server: { stop: (force?: boolean) => Promise<void> }) {
+  let stopped = false;
+  const stopping = server.stop(false).then(() => { stopped = true; });
+  return async () => { await waitFor(() => stopped, "the graceful stop to finish"); await stopping; };
+}
+
+/** A graceful stop of `server` that must finish within the usual wait. */
+export const stopGracefully = (server: { stop: (force?: boolean) => Promise<void> }) => startGracefulStop(server)();
+
+/** A refused `/stream` upgrade from a client that keeps reading after its
+ * EOF; `waitForCancellationAndClose` waits until the application's stream
+ * is cancelled and the connection has closed. */
+export function refusedStream(app: ReturnType<typeof startUpgradeFixture>, addDisposal: (dispose: () => unknown) => void) {
+  const connection = openClientConnection(app, addDisposal, { allowHalfOpen: true });
+  connection.socket.write(websocketUpgradeRequest("/stream", app.host));
+  return { connection, waitForCancellationAndClose: () => waitFor(() => app.seen.streamCancelled && connection.closed(), "the stream to be cancelled and the connection to close") };
+}
+
+/** A node:http request to the boundary on `port` for `pathname`, with a
+ * public Host and Origin, a cookie, and forged forwarding headers
+ * (X-Forwarded-For, Forwarded, X-Uatu-Client-IP); a POST sends its body in
+ * two writes. Resolves with the JSON the application answered, plus the
+ * client's own port. */
+export function requestWithForgedForwarding(port: number, pathname: string, method = "GET") {
+  return new Promise<any>((resolve, reject) => {
+    let clientPort = 0;
+    const request = httpRequest({ hostname: "127.0.0.1", port, method, path: pathname,
+      headers: { host: `example.test:${port}`, origin: `http://example.test:${port}`, cookie: "session=actual",
+        "x-forwarded-for": "203.0.113.55", forwarded: "for=203.0.113.56", "x-uatu-client-ip": "203.0.113.57" } }, response => {
+      const parts: Buffer[] = []; response.on("data", data => parts.push(data)); response.on("end", () => resolve({ ...JSON.parse(Buffer.concat(parts).toString()), clientPort }));
+    });
+    request.on("socket", socket => {
+      const capture = () => { clientPort = socket.localPort!; };
+      if (socket.connecting) socket.once("connect", capture); else capture();
+    });
+    request.on("error", reject); if (method === "POST") { request.write("first "); request.write("second"); } request.end();
+  });
 }

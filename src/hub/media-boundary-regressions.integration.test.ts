@@ -32,6 +32,10 @@ const credential = "synthetic-boundary-child-credential";
 const hubMetrics = new PeakMetrics();
 const encoder = new TextEncoder();
 
+/** A terminal WebSocket handshake with a forged token and no session
+ * cookie, from the Hub's own origin: the Hub refuses it with a 401. */
+const signedOutTerminalHandshake = (host: string) => websocketUpgradeRequest("/s/project/api/terminal?t=forged", host, { Origin: origin });
+
 beforeAll(async () => {
   directory = await mkdtemp(path.join(os.tmpdir(), "uatu-boundary-regressions-"));
   child = Bun.serve<{ takeover: boolean }>({ hostname: "127.0.0.1", port: 0, idleTimeout: 0,
@@ -171,7 +175,7 @@ describe("media boundary preserves the other Hub protocols", () => {
     // Never forwarded: the browser retries on a fresh connection.
     const host = `127.0.0.1:${hub.port}`;
     await expectRefusedUpgradeNotReused({ port: hub.port!, status: 401, wait: check => waitFor(check, "refused upgrade"),
-      upgrade: websocketUpgradeRequest("/s/project/api/terminal?t=forged", host, { Origin: origin }),
+      upgrade: signedOutTerminalHandshake(host),
       nextRequest: `GET /s/project/api/state HTTP/1.1\r\nHost: ${host}\r\nCookie: ${cookie}\r\n\r\n` });
   });
 
@@ -188,7 +192,7 @@ describe("media boundary preserves the other Hub protocols", () => {
     await withDefaultLingerHeld(async timers => {
       const connection = openRawHttpConnection(hub.port!, { allowHalfOpen: true });
       try {
-        connection.socket.write(websocketUpgradeRequest("/s/project/api/terminal?t=forged", `127.0.0.1:${hub.port}`, { Origin: origin }));
+        connection.socket.write(signedOutTerminalHandshake(`127.0.0.1:${hub.port}`));
         // The refusal drains and the connection lingers: its timer is armed.
         await waitFor(() => connection.ended() && timers.delays().includes(UPGRADE_LINGER_MS), "the refusal and the armed linger timer");
         expect(connection.contentLengthResponse()?.status).toBe(401);
