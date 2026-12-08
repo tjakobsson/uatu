@@ -156,7 +156,7 @@ describe("groupCheckouts", () => {
     const docsA = { ...summary("docs-a", true, "docs", "/home/a/docs"), createWorktree: true, branch: "main" };
     const docsB = { ...summary("docs-b", true, "docs", ""), createWorktree: true, branch: "main" };
     const { groups } = groupCheckouts([main, docsA, docsB], new Map(), "uatu");
-    expect(groups.map(group => [group.name, group.detail])).toEqual([["docs", "/home/a/docs"], ["docs", "docs-b"]]);
+    expect(groups.map(group => [group.name, group.detail, group.shortDetail])).toEqual([["docs", "/home/a/docs", "…/docs"], ["docs", "docs-b", "docs-b"]]);
     expect(groupCheckouts([main, docsA, child], new Map(), "uatu").groups.map(group => group.detail)).toEqual([null, null]);
   });
 

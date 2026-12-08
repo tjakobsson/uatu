@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { matchesSearch, middleTruncate, nextListSelection, switcherSpokenName } from "./switcher-model";
+import { distinguishingTails, matchesSearch, middleTruncate, nextListSelection, switcherSpokenName } from "./switcher-model";
 
 describe("nextListSelection", () => {
   const rows = ["alpha", "beta", "gamma"];
@@ -37,5 +37,17 @@ describe("the switcher's words", () => {
     expect(matchesSearch(["issue-42"], "#42")).toBe(true);
     expect(matchesSearch(["feature/alpha", null, undefined], "beacon")).toBe(false);
     expect(matchesSearch([], "")).toBe(true);
+  });
+});
+
+describe("distinguishingTails", () => {
+  test("the shortest tail of each path that no other one shares", () => {
+    expect(distinguishingTails(["/home/me/work/atlas", "/home/me/play/atlas"])).toEqual(["…/work/atlas", "…/play/atlas"]);
+    expect(distinguishingTails(["/tmp/e2e-1/atlas", "/tmp/e2e-1/beacon"])).toEqual(["…/atlas", "…/beacon"]);
+  });
+
+  test("the whole path when nothing shorter tells it apart, and an id without slashes as it is", () => {
+    expect(distinguishingTails(["/src/atlas", "/other/src/atlas"])).toEqual(["/src/atlas", "/other/src/atlas"]);
+    expect(distinguishingTails(["/home/a/docs", "docs-b"])).toEqual(["…/docs", "docs-b"]);
   });
 });

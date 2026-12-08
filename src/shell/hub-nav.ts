@@ -39,7 +39,7 @@ import { awaitConfirmedLive, holdManualReload, liveChannel } from "./live";
 import { setCurrentSessionRunning } from "./session-running";
 import { openWorktreeFork, workspaceIsCheckout } from "./worktree-dialog";
 import { closeSwitcher, refreshSwitcher, registerSwitcherHub, type SwitcherHub, type SwitcherHubFacts } from "./switcher";
-import { matchesSearch } from "./switcher-model";
+import { distinguishingTails, matchesSearch } from "./switcher-model";
 import { watchWorktreeInventory, WORKTREES_CHANGED_EVENT } from "./worktree-live";
 
 export type HubWorkspaceSummary = {
@@ -546,8 +546,9 @@ export function repositoryName(workspaces: readonly HubWorkspaceSummary[], key: 
 export const OTHER_FOLDERS_HEADING = "Other folders";
 
 // `detail` tells apart repositories that share a name: their main
-// checkout's path, or its stable id when no path is known.
-export type CheckoutGroup = { key: string | null; name: string; detail: string | null; workspaces: HubWorkspaceSummary[] };
+// checkout's path, or its stable id when no path is known. `shortDetail` is
+// the shortest tail of it that still tells them apart, for the heading.
+export type CheckoutGroup = { key: string | null; name: string; detail: string | null; shortDetail: string | null; workspaces: HubWorkspaceSummary[] };
 
 // The Checkouts list in groups, one per repository (design: "Checkouts by
 // repository"). Headings show only when more than one group is present,
@@ -581,7 +582,14 @@ export function groupCheckouts(
   // Other folders always last, also when the current workspace is one of
   // them; then the current repository first.
   const rank = (key: string | null) => key === null ? 2 : key === currentKey ? 0 : 1;
-  const groups = [...byKey].map(([key, members]) => ({ key, name: name(key), detail: detail(key), workspaces: members }))
+  const details = new Map([...keys].map(key => [key, detail(key)]));
+  const shortDetail = (key: string | null): string | null => {
+    const own = details.get(key);
+    if (own == null) return null;
+    const sharing = [...keys].filter(other => details.get(other) != null && name(other) === name(key));
+    return distinguishingTails(sharing.map(other => details.get(other)!))[sharing.indexOf(key)]!;
+  };
+  const groups = [...byKey].map(([key, members]) => ({ key, name: name(key), detail: details.get(key) ?? null, shortDetail: shortDetail(key), workspaces: members }))
     .sort((a, b) => rank(a.key) - rank(b.key) || a.name.localeCompare(b.name) || (a.key ?? "").localeCompare(b.key ?? ""));
   return { headings: keys.size > 1, groups };
 }
@@ -809,20 +817,24 @@ export function initHubNav(): void {
         menuEntrySignatures.set(element, `repository:${key}`);
       }
       // Repositories sharing a name carry their path (or id) as a muted
-      // second part, in the heading and in the group's accessible name.
+      // second part: in the heading, the shortest tail that tells them apart
+      // (the whole path in its tooltip); in the group's accessible name, all
+      // of it.
       const heading = element.querySelector<HTMLElement>(".switcher-repo-heading")!;
-      const headingText = group.detail === null ? group.name : `${group.name} · ${group.detail}`;
+      const headingText = group.shortDetail === null ? group.name : `${group.name} · ${group.shortDetail}`;
       if (heading.textContent !== headingText) {
         const name = document.createElement("span");
         name.textContent = group.name;
         heading.replaceChildren(name);
-        if (group.detail !== null) {
+        if (group.shortDetail !== null) {
           const detail = document.createElement("span");
           detail.className = "switcher-repo-detail";
-          detail.textContent = ` · ${group.detail}`;
+          detail.textContent = ` · ${group.shortDetail}`;
           heading.append(detail);
         }
       }
+      if (group.detail === null) heading.removeAttribute("title");
+      else if (heading.title !== group.detail) heading.title = group.detail;
       const groupLabel = group.detail === null ? group.name : `${group.name}, ${group.detail}`;
       if (element.getAttribute("aria-label") !== groupLabel) element.setAttribute("aria-label", groupLabel);
       reconcileMenuEntries(element.querySelector(".switcher-repo-rows")!, rows, menuEntrySignatures);

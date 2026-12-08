@@ -32,6 +32,25 @@ export function switcherSpokenName(input: {
   return parts.join(" ");
 }
 
+// --- Repository headings -------------------------------------------------------
+
+// Repositories that share a name are told apart by their paths. A phone's
+// heading has room for little, so each shows only the shortest tail of its
+// path that no other one shares (`…/work/atlas` against `…/play/atlas`), and
+// the whole path when nothing shorter tells it apart.
+export function distinguishingTails(paths: readonly string[]): string[] {
+  const segments = paths.map(path => path.split("/").filter(Boolean));
+  return paths.map((path, index) => {
+    const own = segments[index]!;
+    for (let length = 1; length < own.length; length += 1) {
+      const tail = own.slice(-length).join("/");
+      const shared = segments.some((other, otherIndex) => otherIndex !== index && other.slice(-length).join("/") === tail);
+      if (!shared) return `…/${tail}`;
+    }
+    return path;
+  });
+}
+
 // --- Search -------------------------------------------------------------------
 
 export function searchNeedle(query: string): string {

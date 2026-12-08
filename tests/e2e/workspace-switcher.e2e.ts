@@ -246,7 +246,9 @@ test.describe("desktop", () => {
     try {
       await openSwitcher(page);
       const groups = page.locator("#switcher-checkouts > .switcher-repo-group");
-      await expect(groups.locator(".switcher-repo-heading")).toHaveText([/^atlas · \/.*atlas$/, /^atlas · \/.*beacon$/]);
+      // The heading shows the shortest tail of the path that tells them
+      // apart; the group's accessible name, the whole path.
+      await expect(groups.locator(".switcher-repo-heading")).toHaveText(["atlas · …/atlas", "atlas · …/beacon"]);
       await expect(groups.nth(0)).toHaveAccessibleName(/^atlas, \/.*atlas$/);
       await expect(groups.nth(1)).toHaveAccessibleName(/^atlas, \/.*beacon$/);
     } finally {
@@ -367,6 +369,33 @@ test.describe("touch", () => {
     }
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await captureScreenshot(page, testInfo, "switcher-touch-open");
+  });
+
+  test("repositories that share a name have headings that differ on a phone, not clipped", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    const rename = (name: string) => page.evaluate(async name => (await fetch("/api/hub/workspaces/beacon/display-name", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ displayName: name }),
+    })).ok, name);
+    expect(await rename("atlas")).toBe(true);
+    try {
+      await openSwitcher(page, { tap: true });
+      const headings = page.locator("#switcher-checkouts > .switcher-repo-group > .switcher-repo-heading");
+      await expect(headings).toHaveText(["atlas · …/atlas", "atlas · …/beacon"]);
+      const shown = await headings.evaluateAll(elements => elements.map(element => ({
+        clipped: element.scrollWidth > element.clientWidth + 1,
+        title: element.getAttribute("title") ?? "",
+      })));
+      for (const heading of shown) {
+        expect(heading.clipped).toBe(false);
+        // The whole path, for a pointer's tooltip.
+        expect(heading.title).toMatch(/^\/.+/);
+      }
+    } finally {
+      expect(await rename("beacon")).toBe(true);
+    }
   });
 
   test("repository headings stay pinned at the top of the scrolling list", async ({ hub, hubContext }) => {

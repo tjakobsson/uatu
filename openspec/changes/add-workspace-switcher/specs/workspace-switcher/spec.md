@@ -69,6 +69,11 @@ Activating the switcher SHALL open one labelled modal dialog titled `Switch`: a 
 - **AND** the current checkout's repository counts even without another row of its own, so a list of only `beacon`'s checkouts still has its heading
 - **AND** typing `beacon` in the search lists that repository's checkouts under their heading
 
+#### Scenario: Repositories that share a name
+- **WHEN** two repositories in the list share the name `atlas`, at `/home/me/work/atlas` and `/home/me/play/atlas`
+- **THEN** each heading adds the shortest tail of its path that the other does not share (`atlas · …/work/atlas`, `atlas · …/play/atlas`), so the two differ even on a 390px phone
+- **AND** each group's accessible name and the heading's tooltip carry the whole path
+
 #### Scenario: States on line 2
 - **WHEN** other checkouts await the user, work, finished, are stopped, are missing, or conflict
 - **THEN** line 2's state reads `Awaiting you` (amber), `Working` (with a spinner in place of the status dot), `Finished`, `Stopped` (with a hollow dot), `Missing checkout` / `Missing folder`, or `Identity conflict`, and an idle running checkout carries no state word
