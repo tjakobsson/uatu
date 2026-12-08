@@ -482,6 +482,13 @@ over the toolbar or the caption zooms the media too and never reaches the
 page. `retarget` also abandons a replacement the previous copy asked for,
 so a superseded candidate can never be swapped in.
 
+The visible area a compact toolbar must fit is the viewport cut to every
+ancestor that clips its overflow, not only the scroller: an AsciiDoc
+admonition clips, and a toolbar placed above an image at its top would
+vanish behind its edge. A press on the viewer's caption, which takes no
+input, is classified as aimed at the media, so clicking the attachment's
+name does not dismiss the viewer.
+
 Narrow media taller than the view, with no room above or below in view,
 gets its toolbar beside it, touching it, at the top of the part in view (a
 hit test steps down past a sticky header), on the right or else the left;
@@ -490,10 +497,16 @@ with no room on either side, over that top, the only place left in view.
 The activator takes its natural place in the tab order, and nothing inside
 it (an image or a `<picture>` in a link, an image in a `<picture>`) keeps a
 tab stop: an author's `tabindex` survives sanitizing, and a positive one on
-the link would carry Tab away from its toolbar. An image inside another
-interactive element (a disclosure's `<summary>`, a button, a label) is left
-plain, as one sharing its link with other content is. A Mermaid syntax
-error, which Mermaid draws as a diagram, gets no zoom. The viewer's focus
+the link would carry Tab away from its toolbar. An image inside a disclosure's
+`<summary>` is left plain, as one sharing its link with other content is:
+that is the one interactive element besides a link that sanitizing keeps
+around an image (it strips `<button>`, `<label>`, `role` and
+`contenteditable`, leaving their images plain images). A Mermaid syntax
+error, which Mermaid draws as a diagram, gets no viewer trigger and no zoom,
+so it offers no control that opens nothing; for an open viewer it counts as
+its diagram gone, so the viewer keeps the last valid drawing at fit. When
+both an image and the link around it link a description, the link gets both
+id lists, its own first, each id once. The viewer's focus
 ring follows the activation itself (`viaKeyboard`), which each surface
 passes from the triggering event, since the focus left behind can belong to
 an earlier keyboard use. A double-tap or double-click pairs by the second
@@ -573,6 +586,10 @@ call `closeMermaidViewer()`:
   that file is selected again before the next one mounts: a mount makes the
   shown media current again, as does the image preview keeping its element
   in place for a file selected again.
+- **Detached is not owned.** The gate also asks whether the frame is still
+  in the document; a frame that is not (a cleared chat timeline, which gives
+  no `active` predicate) is released there, whatever reached it, a queued
+  commit included.
 - **The controller's own gate.** The inline controller keeps the rule
   itself: every entry point it runs on its own goes through one gate
   (`owned`, reading `InlineZoomOptions.active`) as its first step: each

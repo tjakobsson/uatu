@@ -369,6 +369,24 @@ E2E fixtures go through `/__e2e/reset` extras, as in
 - [x] 13.6 Shared `markZoomLimits`; `disposeIfDetached`; no `<img srcset>`
   branch.
 
+## 14. Seventh review fixes
+
+- [x] 14.1 Mermaid error drawings get no viewer trigger; an edit that
+  breaks the diagram an open viewer shows orphans it at fit. Verified with
+  `src/render/preview.test.ts` and `src/preview/media-zoom.test.ts`.
+- [x] 14.2 Compact toolbars fit inside every clipping ancestor. Verified
+  with `inline.test.ts`.
+- [x] 14.3 The interactive-ancestor rule is `<summary>`, what sanitizing
+  keeps. Verified through the Markdown renderer.
+- [x] 14.4 A press on the viewer's caption does not dismiss it. Verified
+  with `viewer.test.ts`.
+- [x] 14.5 A link's and its image's linked descriptions are merged.
+  Verified through the Markdown renderer.
+- [x] 14.6 The gate releases detached frames, so a queued commit writes
+  nothing. Verified with `inline.test.ts`.
+- [x] 14.7 The toolbar-flash e2e times its sampling from the real hover;
+  shared frame scheduling; one stage-content record in the viewer.
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with

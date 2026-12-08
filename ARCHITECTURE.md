@@ -2168,8 +2168,9 @@ box once zoomed), and the toolbar beside the clip is never clipped: on media
 narrower than 200 CSS px (`COMPACT_MEDIA_PX`) it sits outside the frame,
 above it or, where that space is out of view (a sticky header, the top of the
 scroller), below it, moved left as far as it would otherwise run past the
-visible area (a right-aligned image), and placed again on each scroll while
-it shows; media running past both edges of the view gets it beside it at the
+visible area (a right-aligned image), the visible area being the viewport
+cut to every ancestor that clips its overflow (an AsciiDoc admonition), and
+placed again on each scroll while it shows; media running past both edges of the view gets it beside it at the
 top of the part in view, or over that top as a last resort. It
 registers no `wheel` listener, so it never holds up a scroll. Touch gets a
 pinch through `touch-action: pan-x pan-y` at fit plus a non-passive listener
@@ -2198,10 +2199,12 @@ inline controls, only the viewer; a frame counts as small until its
 controller has measured it. Chat attachment thumbnails are
 viewer-only at any size (they preview a larger image) and get no frame. An image that shares its link
 with other content stays a plain link, unframed. `imageKind` (`media.ts`)
-decides raster against vector (an image inside another interactive
-element, such as a `<summary>`, a button or a label, is left plain like one
-in a link with other content, and a Mermaid syntax-error drawing gets no
-zoom): only an image whose URL names a raster
+decides raster against vector (an image inside a disclosure's
+`<summary>`, the one interactive element besides a link that sanitizing
+keeps, is left plain like one in a link with other content; a Mermaid
+syntax-error drawing gets no viewer trigger and no zoom, and an edit that
+turns the diagram an open viewer shows into one leaves the viewer on the
+last valid drawing, at fit): only an image whose URL names a raster
 extension (or a raster `data:` URL) is raster; any other, of whatever origin,
 is treated as vector, so it gets no "1:1 actual pixels" or pixelation. Chat
 is the documented exception: its URLs (`blob:` previews, extensionless
@@ -2213,8 +2216,9 @@ loads an SVG again. The inline controller has one gate
 (`owned`, reading `InlineZoomOptions.active`): every entry point of its own,
 each event listener (Enter and Space included), both ResizeObservers, every
 deferred frame, the scroll listener's placement, the bitmap probe's load and
-the commit timer, runs through it, and while the surface does not present
-the media writes nothing to the frame and calls nothing on the surface; only
+the commit timer, runs through it, and while the frame is out of the
+document (it is released then) or the surface does not present the media,
+writes nothing to the frame and calls nothing on the surface; only
 the surface's own commands (`fit`, `restore`, `dispose`) are not gated. A frame taken out of the
 document (a cleared timeline, a replaced body) releases its observers and
 listeners at their next call, so a chat conversation switch leaves nothing
@@ -2311,7 +2315,8 @@ before `showModal()` moves it. The zoom
 level holds its place in the toolbar before the first fit writes it, and
 fitted media fits again whenever the toolbar or the caption changes size (a
 toolbar wrapping into a second row), so outside that exception the toolbar
-never covers it. Any further press in the viewer, a toolbar control's too,
+never covers it. A press on the caption's text is aimed at what is shown,
+not the empty backdrop, so it does not dismiss. Any further press in the viewer, a toolbar control's too,
 keeps a backdrop tap from closing it, and a Safari trackpad pinch (WebKit
 `gesture*` events), like the wheel anywhere in the dialog, zooms the media
 rather than the page. A step
