@@ -1343,6 +1343,35 @@ describe("inline controls for narrow media", () => {
     });
   }
 
+  test("page chrome painted behind the page's content (a lower z-index) covers nothing: only chrome painted above a place counts", () => {
+    // A fixed panel over the place above the media, drawn but behind the
+    // content: the hit test meets the content there, and lists the panel after it.
+    const { window, document } = dom('<aside id="panel"></aside><p id="p"><img id="i" alt="Narrow" src="a.png"></p>');
+    window.innerWidth = 400;
+    window.innerHeight = 600;
+    const panel = document.getElementById("panel")!;
+    const paragraph = document.getElementById("p")!;
+    placeAt(panel, 100, 90, 300, 70);
+    const inPanel = (x: number, y: number) => x >= 100 && x <= 400 && y >= 90 && y <= 160;
+    const outside = (x: number, y: number) => x < 0 || y < 0 || x > 400 || y > 600;
+    (document as any).elementFromPoint = (x: number, y: number) => (outside(x, y) ? null : paragraph);
+    (document as any).elementsFromPoint = (x: number, y: number) =>
+      outside(x, y) ? [] : [paragraph, document.body, ...(inPanel(x, y) ? [panel] : []), document.documentElement];
+    const style = (element: Element): Record<string, string> =>
+      element === panel ? { position: "fixed", visibility: "visible", opacity: "1" } : { position: "static", visibility: "visible", opacity: "1" };
+    window.getComputedStyle = (element: Element) => ({ ...style(element), getPropertyValue: (name: string) => style(element)[name] ?? "" });
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    placeAt(frame, 150, 150, 100, 100);
+    placeAt(image, 150, 150, 100, 100);
+    wrappingToolbar(frame, 150, 102);
+    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    frame.dispatchEvent(event(window, "focusin"));
+    // Above, where the panel lies behind it.
+    expect(frame.classList.contains("has-toolbar-below")).toBe(false);
+    expect(frame.classList.contains("has-toolbar-beside")).toBe(false);
+  });
+
   test("in a pane that scrolls on its own, a transparent fixed sibling over a place is looked through: what lies beneath decides", () => {
     // The media scrolls in its own pane; a fixed panel beside the pane, not
     // shown, lies over the place above the media and is still hit-tested.

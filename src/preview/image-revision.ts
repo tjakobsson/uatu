@@ -13,22 +13,9 @@
 // exactly as authored.
 
 import { stripBasePath } from "../shared/base-path";
-import { REVISION_PARAM } from "../shared/revision-url";
+import { withRevisionParam } from "../shared/revision-url";
 import type { RootGroup } from "../shared/types";
 import { previewImageSource, setPreviewImageSource } from "./svg-images";
-
-// `src` (absolute or relative) with its revision parameter set to
-// `revision`, replacing any earlier one.
-export function withImageRevision(src: string, revision: string): string {
-  const hashIndex = src.indexOf("#");
-  const hash = hashIndex === -1 ? "" : src.slice(hashIndex);
-  const beforeHash = hashIndex === -1 ? src : src.slice(0, hashIndex);
-  const queryIndex = beforeHash.indexOf("?");
-  const path = queryIndex === -1 ? beforeHash : beforeHash.slice(0, queryIndex);
-  const params = new URLSearchParams(queryIndex === -1 ? "" : beforeHash.slice(queryIndex + 1));
-  params.set(REVISION_PARAM, revision);
-  return `${path}?${params}${hash}`;
-}
 
 // The watched file an image `src` resolved against `baseUrl` points at, with
 // its resolved URL, or null when it is not a watched file this session serves.
@@ -84,8 +71,8 @@ export function revisionedImageUrl(
 ): string | null {
   const resolved = resolveWatchedImage(src, baseUrl, basePath, roots);
   if (!resolved) return null;
-  resolved.url.searchParams.set(REVISION_PARAM, revisionOf(resolved.id));
-  return resolved.url.href;
+  // Set as text: the query stays as authored, for the media identity too.
+  return withRevisionParam(resolved.url.href, revisionOf(resolved.id));
 }
 
 // The `src` of every image under `root`, as authored.

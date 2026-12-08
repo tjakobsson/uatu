@@ -3,6 +3,7 @@
 // from `app.ts` so the preview/ feature folder owns this thin renderer.
 
 import { escapeHtmlAttribute } from "../shared/html";
+import { withRevisionParam } from "../shared/revision-url";
 import type { DocumentMeta } from "../shared/types";
 import {
   clearPreviewType,
@@ -12,7 +13,6 @@ import {
 } from "./header";
 import { hideViewToggle } from "./view-mode";
 import { documentRevisionKey } from "../shell/document-state";
-import { withImageRevision } from "./image-revision";
 import { preparePreviewHtml, setPreviewImageSource } from "./svg-images";
 import { adoptPreviewMedia, beginPreviewZoom, mountPreviewMedia, syncPreviewViewer } from "./media-zoom";
 
@@ -43,7 +43,7 @@ export function renderImagePreview(doc: DocumentMeta): void {
   // Carries the file's change revision, the parameter every watched image in
   // the preview carries (see image-revision.ts), so a changed image gets a URL
   // the browser has not loaded before.
-  const src = withImageRevision(`./${encodeURIComponent(doc.name)}`, documentRevisionKey(doc.id));
+  const src = withRevisionParam(`./${encodeURIComponent(doc.name)}`, documentRevisionKey(doc.id));
   // The image already on screen is kept, not rebuilt: its source moves to the
   // new revision in place, so the old bitmap stays up until the new one has
   // loaded and the pane neither blanks nor loses its scroll position. Its

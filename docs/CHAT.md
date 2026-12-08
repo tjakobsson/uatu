@@ -1080,8 +1080,10 @@ conversation following a live reply.
 On an image narrower than 200 CSS pixels the controls sit just outside it,
 inside the visible area, so they do not hide it; only where no place beside
 it is in view either (an image taller than the view, in a column with no
-room on either side) do they sit over the top of its visible part. The wheel always scrolls the conversation;
-it never zooms an inline image. On touch, pinch the image to zoom it rather
+room on either side) do they sit over the top of its visible part. The wheel
+keeps its browser default over an inline image: it scrolls the conversation,
+and a trackpad pinch (Ctrl+wheel) does what it does elsewhere on the page;
+neither zooms the image. On touch, pinch the image to zoom it rather
 than the page, and drag one finger to pan it once zoomed; a drag that reaches
 the image's top or bottom edge goes on scrolling the conversation. That
 scroll is your own, as any other is: scrolling up that way pauses following
@@ -1089,7 +1091,8 @@ a live reply, and scrolling back down near the end resumes it. At fit, one finge
 still scrolls the conversation. A zoomed image shows **Fit** and **Open
 fullscreen viewer**, also on a touchscreen laptop. Streamed text arriving in
 the same reply keeps an image's zoom, and so does a change in the
-conversation's width, such as a rotation.
+conversation's width, such as a rotation, unless the image's shape changes
+or it becomes smaller than 96 CSS pixels: then it returns to fit.
 
 Selecting an image at fit opens the fullscreen viewer, and so does **Open
 fullscreen viewer**. While an image is zoomed inline, dragging it pans, and

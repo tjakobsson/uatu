@@ -654,7 +654,11 @@ lies, plus what the hit-test samples meet as a fallback: a sampled cover
 passes the same drawn check (a transparent element is still hit-tested but
 covers nothing, and is looked through, down the browser's stack of hits,
 `elementsFromPoint`, to what lies beneath) and counts by its own rect where
-that holds the point, else by the share of samples clear. Overlapping covers count once. Only a real
+that holds the point, else by the share of samples clear. Listed chrome
+counts only where it paints above the place (`paintsAbove`: at the middle
+of where they meet, the stack of hits meets the chrome before the media's
+frame or the page's content), so chrome behind the content covers nothing.
+One predicate (`isChrome`, sticky or fixed) decides what is chrome. Overlapping covers count once. Only a real
 difference in pixels ranks (1e-6 is a tie); a tie goes to the larger share
 of the toolbar shown, then to the controls less squeezed
 (`controlWidthFraction`).
@@ -802,7 +806,9 @@ Identity:
 - **Image:** the resolved URL with the `revision` parameter removed, the
   same normalization as `dimensionsKey` in `svg-images.ts` (removed as
   text, the rest of the URL kept byte for byte: reserializing the query
-  would make `a%20b` and `a+b` one identity), together with
+  would make `a%20b` and `a+b` one identity; the preview's revision refresh
+  adds or replaces it as text too, `withRevisionParam`, and the query and
+  fragment are split where their delimiters stand, an empty `#` kept), together with
   the resolved `href` of the link it opens. Copies sharing both (the same
   image behind the same link) are told apart by their order among those
   copies alone (`occurrenceIdentities` in `media.ts`), so an edit that
@@ -899,7 +905,12 @@ observer, as linkedom drops the root's attribute records when one observer
 takes both). A settled pick (`settledPick`) belongs to the selection it
 settled (`PickSelection`: the matched <source> element itself with its
 `srcset`, `sizes`, `type` and `media`, and the <img>'s `srcset`, `sizes` and
-source); once the picture selects again, the new pick is waited for. It is
+source); once the picture selects again, the new pick is waited for. A
+`currentSrc` names a pick only when it belongs to the current selection
+(`namedPick`: one of the URLs it may pick from, `selectionCandidates`, or
+the loader's placeholder where it may be the fallback), since after a
+resize the browser can still report the previous pick while the new one
+loads. It is
 written whether or not the body is presented: it is that image's own fact,
 and an error does not fire again when the body is presented again. The
 viewer's carry compares the content's known shape only (`ShownContent.shape`:

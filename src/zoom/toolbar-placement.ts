@@ -87,12 +87,17 @@ function pageChrome(document: Document, ownSelector: string): Element[] {
   if (entry.elements && entry.watched) return entry.elements;
   const view = document.defaultView;
   entry.elements = view
-    ? Array.from(document.body?.querySelectorAll("*") ?? []).filter(element => {
-      const position = view.getComputedStyle?.(element)?.position;
-      return position === "sticky" || position === "fixed";
-    })
+    ? Array.from(document.body?.querySelectorAll("*") ?? []).filter(element => isChrome(element))
     : [];
   return entry.elements;
+}
+
+// Whether an element is page chrome: sticky or fixed, so it stays where it is
+// as the page scrolls beneath it. The one test for both the listed chrome
+// and the chrome a hit lies in.
+function isChrome(element: Element): boolean {
+  const position = element.ownerDocument.defaultView?.getComputedStyle?.(element)?.position;
+  return position === "sticky" || position === "fixed";
 }
 
 // Whether page chrome is drawn at all: rendered, and neither hidden nor
@@ -110,13 +115,30 @@ function isDrawn(element: Element): boolean {
 // any: one that does not hold the frame. Whether it is drawn is the caller's
 // to judge (see probe).
 function chromeHolding(frame: HTMLElement, hit: Element): Element | null {
-  const view = frame.ownerDocument.defaultView;
-  if (!view) return null;
   for (let node: Element | null = hit; node && !node.contains(frame); node = node.parentElement) {
-    const position = view.getComputedStyle(node).position;
-    if (position === "sticky" || position === "fixed") return node;
+    if (isChrome(node)) return node;
   }
   return null;
+}
+
+// Whether `chrome` paints above a place it meets (`over`: where its rect and
+// the place's box meet, within the visible area): at the middle of that,
+// the browser's stack of hits (`elementsFromPoint`) meets the chrome before
+// the media's own frame (and its toolbar) or anything else of the page;
+// chrome that is not drawn is looked through. Chrome painted behind the
+// page's content (a lower z-index) covers nothing. Without a stack to read,
+// or with none at that point, it is taken to paint above.
+function paintsAbove(host: HTMLElement, chrome: Element, over: Box): boolean {
+  const stack = host.ownerDocument.elementsFromPoint?.((over.left + over.right) / 2, (over.top + over.bottom) / 2) ?? [];
+  if (stack.length === 0) return true;
+  for (const hit of stack) {
+    if (chrome.contains(hit)) return true;
+    if (host.contains(hit)) return false;
+    const holding = chromeHolding(host, hit);
+    if (holding && !isDrawn(holding)) continue;
+    return false;
+  }
+  return true;
 }
 
 // The top of the part of `frame` (laid out at `rect`) the page shows, in
@@ -277,7 +299,8 @@ export function placeCompactToolbar(host: HTMLElement, toolbar: HTMLElement | nu
     const covers = new Map<Element, Box>();
     for (const element of chrome) {
       const rect = element.getBoundingClientRect();
-      if (intersection(box, rect)) covers.set(element, rect);
+      const over = intersection(intersection(box, visible) ?? box, rect);
+      if (over && paintsAbove(host, element, over)) covers.set(element, rect);
     }
     let unboxedCover = false;
     for (let column = 0; column < columns; column += 1) {

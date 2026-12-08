@@ -79,14 +79,15 @@ function readyUrl(child: ChildProcess): Promise<string> {
 }
 
 // Stop a spawned server: SIGTERM, then SIGKILL if it has not exited after
-// 2 s. Shared by the real-CLI runs and the e2e server fixture.
-export function stopChild(child: ChildProcess): Promise<void> {
+// `graceMs` (2 s by default). The one teardown for the real-CLI runs, the e2e
+// server fixture and the hub fixture.
+export function stopChild(child: ChildProcess, graceMs = 2_000): Promise<void> {
   if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
   return new Promise<void>(resolve => {
     const timeout = setTimeout(() => {
       child.kill("SIGKILL");
       resolve();
-    }, 2_000);
+    }, graceMs);
     child.once("exit", () => {
       clearTimeout(timeout);
       resolve();

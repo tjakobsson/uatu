@@ -369,7 +369,7 @@ export function syncPreviewViewer(): void {
   // The copy is the one on the page now: its link and its activator are what
   // "Open link" and the focus return must reach, even while its content waits
   // for the browser to pick a responsive image's source.
-  if (pictureOf(image) && !image.currentSrc) {
+  if (pictureOf(image) && !namedPick(image)) {
     viewer.session.retarget({ link: enclosingLink(pictureOf(image)!), returnFocusTo: activator, alt: image.alt });
     // Its content follows once the copy names its pick (awaitPick); a pick
     // that fails with none named leaves it to the copy's error (attachImage).
@@ -378,7 +378,7 @@ export function syncPreviewViewer(): void {
     awaitPick(image, waiting.signal, () => {
       if (replacementWait !== waiting) return;
       replacementWait = null;
-      if (image.currentSrc) syncPreviewViewer();
+      if (namedPick(image)) syncPreviewViewer();
     });
     return;
   }
@@ -602,6 +602,51 @@ function samePickSelection(a: PickSelection, b: PickSelection): boolean {
   return a.source === b.source && a.inputs === b.inputs;
 }
 
+// The pick the browser names for a responsive image's current selection:
+// `currentSrc` only when it is one of the URLs that selection may pick from
+// (selectionCandidates), or the visibility loader's placeholder where that
+// selection may be the fallback, which the loader holds there (its own swap
+// of the fallback's source, not another selection). After the picture
+// selects again (a resize), the browser can still report the previous pick
+// while the new one loads: that names nothing yet. Empty for none; any other
+// image's `currentSrc` as is.
+function namedPick(image: HTMLImageElement): string {
+  const current = image.currentSrc;
+  if (!current || !pictureOf(image)) return current;
+  const { urls, fallback } = selectionCandidates(image);
+  return urls.has(current) || (fallback && showsPreviewPlaceholder(image)) ? current : "";
+}
+
+// The URLs a responsive image's current selection may pick from, resolved.
+// The browser takes the first <source> whose `media` matches and whose
+// `type` it supports; which types it supports the page cannot tell, so every
+// matching <source> up to the first with no `type` (supported whatever the
+// browser) may be the one, and the <img>'s own `srcset` candidates and its
+// source (the one it holds, a placeholder included, and its real one) only
+// when no such <source> stops the search before it.
+function selectionCandidates(image: HTMLImageElement): { urls: Set<string>; fallback: boolean } {
+  const urls: string[] = [];
+  let reachesFallback = true;
+  for (const source of sourcesBefore(image)) {
+    if (!source.hasAttribute("srcset") || !mediaMatches(source.getAttribute("media"))) continue;
+    urls.push(...srcsetCandidateUrls(source.getAttribute("srcset") ?? ""));
+    if (!source.hasAttribute("type")) {
+      reachesFallback = false;
+      break;
+    }
+  }
+  if (reachesFallback) urls.push(...srcsetCandidateUrls(image.getAttribute("srcset") ?? ""), image.getAttribute("src") ?? "", previewImageSource(image));
+  const resolved = new Set<string>();
+  for (const url of urls) {
+    try {
+      if (url.trim()) resolved.add(new URL(url.trim(), image.baseURI).href);
+    } catch {
+      // Not a URL: nothing the browser could pick.
+    }
+  }
+  return { urls: resolved, fallback: reachesFallback };
+}
+
 // The interactive element, besides a link, that document sanitizing keeps
 // around an image: a disclosure's <summary>. (It strips <button>, <label>,
 // `role` and `contenteditable`, leaving their images plain images.) A link is
@@ -619,7 +664,8 @@ function pictureOf(image: HTMLImageElement): HTMLElement | null {
 // showing it shows its fallback, whose real source the viewer loads itself,
 // even while the inline copy, just in view, is still loading it.
 function shownSource(image: HTMLImageElement): string {
-  if (pictureOf(image) && image.currentSrc && image.currentSrc !== image.src && !showsPreviewPlaceholder(image)) return image.currentSrc;
+  const named = namedPick(image);
+  if (pictureOf(image) && named && named !== image.src && !showsPreviewPlaceholder(image)) return named;
   const own = previewImageSource(image);
   return usableUrl(own, image.baseURI) ? own : pictureCandidate(image) ?? own;
 }
@@ -734,7 +780,7 @@ function attachImage({ image, activator, verticalAlign, float }: ImageCandidate)
 // stand in for it.
 function openOnceSourcePicked(image: HTMLImageElement, frame: HTMLElement, open: () => void): void {
   cancelPendingOpen();
-  if (!pictureOf(image) || image.currentSrc) {
+  if (!pictureOf(image) || namedPick(image)) {
     open();
     return;
   }
@@ -754,7 +800,7 @@ function openOnceSourcePicked(image: HTMLImageElement, frame: HTMLElement, open:
     if (pendingOpen !== pending) return;
     pendingOpen = null;
     const owned = frame.isConnected && image.closest(`.${FRAME_CLASS}`) === frame && presents(frame);
-    if (owned && previewIsFrontSurface() && image.currentSrc && viewerLifecycleGeneration() === generationAtActivation) open();
+    if (owned && previewIsFrontSurface() && namedPick(image) && viewerLifecycleGeneration() === generationAtActivation) open();
   });
 }
 
@@ -778,7 +824,7 @@ function awaitPick(image: HTMLImageElement, signal: AbortSignal, picked: () => v
     picked();
   };
   const settled = framedImageRecords.get(image)?.settledPick;
-  if (image.currentSrc || (settled && samePickSelection(settled, pickSelection(image)))) {
+  if (namedPick(image) || (settled && samePickSelection(settled, pickSelection(image)))) {
     once();
     return;
   }
@@ -786,7 +832,7 @@ function awaitPick(image: HTMLImageElement, signal: AbortSignal, picked: () => v
   image.addEventListener("error", once, { signal });
   const checkForPickedSource = () => {
     if (done || signal.aborted) return;
-    if (image.currentSrc) once();
+    if (namedPick(image)) once();
     else requestAnimationFrame(checkForPickedSource);
   };
   requestAnimationFrame(checkForPickedSource);

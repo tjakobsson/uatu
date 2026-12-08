@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { withoutRevision } from "./revision-url";
+import { withoutRevision, withRevisionParam } from "./revision-url";
 
 const BASE = "http://localhost:4711/docs/guide.md";
 
@@ -42,7 +42,30 @@ describe("a watched file URL without its revision", () => {
     expect(withoutRevision("./a.png?revisions=1", BASE)).toBe("http://localhost:4711/docs/a.png?revisions=1");
   });
 
+  test("splits the query from the fragment where the URL does: an empty fragment, or a fragment with no query", () => {
+    expect(withoutRevision("./fig.svg?revision=7&x=1#", BASE)).toBe("http://localhost:4711/docs/fig.svg?x=1#");
+    expect(withoutRevision("./fig.svg?revision=7#", BASE)).toBe("http://localhost:4711/docs/fig.svg#");
+    expect(withoutRevision("./fig.svg#part", BASE)).toBe("http://localhost:4711/docs/fig.svg#part");
+    expect(withoutRevision("./fig.svg#a?revision=1", BASE)).toBe("http://localhost:4711/docs/fig.svg#a?revision=1");
+  });
+
   test("two revisions of one file share an identity", () => {
     expect(withoutRevision("./a.png?revision=1", BASE)).toBe(withoutRevision("./a.png?revision=2", BASE));
+  });
+});
+
+describe("a URL with its revision set", () => {
+  test("adds the revision after the query as written, and replaces an earlier one where it stands", () => {
+    expect(withRevisionParam("./a.png", "e1:7")).toBe("./a.png?revision=e1%3A7");
+    expect(withRevisionParam("./shot%20%232.png", "e1:42")).toBe("./shot%20%232.png?revision=e1%3A42");
+    expect(withRevisionParam("./a.png?q=a%20b", "e1:7")).toBe("./a.png?q=a%20b&revision=e1%3A7");
+    expect(withRevisionParam("./a.png?q=a+b", "e1:7")).toBe("./a.png?q=a+b&revision=e1%3A7");
+    expect(withRevisionParam("./a.png?revision=1&q=a%20b#top", "e1:7")).toBe("./a.png?revision=e1%3A7&q=a%20b#top");
+    expect(withRevisionParam("./a.png?revision=1&q=1&revision=2", "e1:7")).toBe("./a.png?revision=e1%3A7&q=1");
+  });
+
+  test("keeps an empty fragment and a fragment that holds a ?", () => {
+    expect(withRevisionParam("./a.png#", "e1:7")).toBe("./a.png?revision=e1%3A7#");
+    expect(withRevisionParam("./a.png#x?y", "e1:7")).toBe("./a.png?revision=e1%3A7#x?y");
   });
 });

@@ -24,6 +24,7 @@ import {
   releasePreviewZoom,
   type PreviewZoomSession,
 } from "./media-zoom";
+import { refreshImageRevisions } from "./image-revision";
 import { preparePreviewHtml, previewImageSource } from "./svg-images";
 
 const BASE = "http://127.0.0.1:4711/docs/";
@@ -205,6 +206,34 @@ describe("matching media across a re-render", () => {
     layOutAll();
     load("linked");
     expect(scaleOf(frameOf("linked"))).toBeCloseTo(1.25 ** 2, 9);
+  });
+
+  test("a query written two ways (a space as %20, as +) is two images, through a revision refresh too", () => {
+    const key = newSession();
+    const roots = [{ id: "/w", label: "w", path: "/w", hiddenCount: 0, docs: [{ id: "/w/docs/a.png", name: "a.png", relativePath: "docs/a.png", mtimeMs: 1, rootId: "/w", kind: "binary" as const }] }];
+    // Mounted as mount.ts does: the body in, its images on the file's revision.
+    const mountRevised = (html: string, revision: string) => {
+      beginPreviewZoom(key);
+      mountPreviewMedia(() => {
+        preview.replaceChildren(preparePreviewHtml(html));
+        refreshImageRevisions(preview, "/", roots, () => revision);
+        return preview;
+      });
+    };
+    const spaced = '<p><img src="./a.png?q=a%20b" alt="spaced"></p>';
+    const plus = '<p><img src="./a.png?q=a+b" alt="plus"></p>';
+    mountRevised(spaced + plus, "e1:1");
+    expect(frameOf("plus").querySelector("img")!.getAttribute("src")).toBe(`${BASE}a.png?q=a+b&revision=e1%3A1`);
+    layOutAll();
+    load("spaced");
+    load("plus");
+    zoomIn("spaced", 2);
+    // The edit removes the spaced copy and the file changes: the other image
+    // is not that one, and takes no zoom from it.
+    mountRevised(plus, "e1:2");
+    layOutAll();
+    load("plus");
+    expect(scaleOf(frameOf("plus"))).toBe(1);
   });
 
   test("a responsive image is another image once a <source> that picks what it shows changes", () => {
@@ -712,11 +741,23 @@ function finishViewerLoad(image: HTMLImageElement): void {
   image.dispatchEvent(new window.Event("load"));
 }
 
+// Media queries as a viewport answers them, for `run`: those named in
+// `matches`, which `run` may change (a resize), and no other. A picture's
+// selection reads them, as the browser's does.
+function withViewportMedia<T>(matches: Record<string, boolean>, run: (matches: Record<string, boolean>) => T): T {
+  (window as any).matchMedia = (query: string) => ({ matches: matches[query] ?? false });
+  try {
+    return run(matches);
+  } finally {
+    delete (window as any).matchMedia;
+  }
+}
+
 // A <picture> whose fallback is an SVG the visibility loader suspends.
 const SVG_FALLBACK = `<p><picture><source srcset="./photo.png" media="(max-width: 1000px)"><img src="./wide.svg" alt="fallback"></picture></p>`;
 
 describe("a responsive image with an SVG fallback", () => {
-  test("scrolled into view while its real SVG loads, it opens the viewer on that SVG, never the placeholder", () => {
+  test("scrolled into view while its real SVG loads, it opens the viewer on that SVG, never the placeholder", () => withViewportMedia({ "(max-width: 1000px)": false }, () => {
     (globalThis as any).IntersectionObserver = InertObserver;
     mount(newSession(), SVG_FALLBACK);
     layOutAll();
@@ -732,9 +773,9 @@ describe("a responsive image with an SVG fallback", () => {
     expect(viewerOpen()).toBe(true);
     expect(document.querySelector(".media-viewer-stage img")!.getAttribute("src")).toBe(`${BASE}wide.svg`);
     expect(viewerLabels()).not.toContain("1:1 actual pixels");
-  });
+  }));
 
-  test("an open viewer follows it from the raster candidate to its suspended SVG fallback", () => {
+  test("an open viewer follows it from the raster candidate to its suspended SVG fallback", () => withViewportMedia({ "(max-width: 1000px)": true }, media => {
     (globalThis as any).IntersectionObserver = InertObserver;
     recordingImages(created => {
       mount(newSession(), SVG_FALLBACK);
@@ -744,6 +785,7 @@ describe("a responsive image with an SVG fallback", () => {
       pressEnter("fallback");
       expect(viewerLabels()).toContain("1:1 actual pixels");
       // Wider: it picks the fallback, which, off-screen, holds its placeholder.
+      media["(max-width: 1000px)"] = false;
       const image = frameOf("fallback").querySelector("img")!;
       load("fallback", image.getAttribute("src")!);
       const real = created.find(candidate => candidate.getAttribute("src") === `${BASE}wide.svg`);
@@ -752,7 +794,7 @@ describe("a responsive image with an SVG fallback", () => {
       expect(document.querySelector(".media-viewer-stage img")).toBe(real!);
       expect(viewerLabels()).not.toContain("1:1 actual pixels");
     });
-  });
+  }));
 });
 
 describe("an open viewer across a re-render", () => {
@@ -937,6 +979,22 @@ describe("an open viewer across a re-render", () => {
     expect(viewerOpen()).toBe(false);
   });
 
+  test("a pick the browser still names from the previous selection is no pick: after a resize to a slow source, an activation waits for it", () => {
+    mount(newSession(), '<p><picture><source srcset="./wide.png" media="(min-width: 1px)"><img src="./a.png" alt="resized" width="400" height="300"></picture></p>');
+    layOutAll();
+    const image = load("resized", `${BASE}wide.png`);
+    // The picture selects again (another source matches after a resize):
+    // the browser still reports the old pick while the new one loads.
+    frameOf("resized").querySelector("source")!.setAttribute("srcset", "./tall.png 1x, ./tall-2x.png 2x");
+    pressEnter("resized");
+    nextFrame();
+    expect(viewerOpen()).toBe(false);
+    Object.defineProperty(image, "currentSrc", { configurable: true, value: `${BASE}tall.png` });
+    nextFrame();
+    expect(viewerOpen()).toBe(true);
+    expect(document.querySelector(".media-viewer-stage img")!.getAttribute("src")).toBe(`${BASE}tall.png`);
+  });
+
   test("a responsive image whose pick fails opens on the candidate that failed, and nothing when the browser names none", () => {
     recordingImages(created => {
       mount(newSession(), [
@@ -1024,7 +1082,7 @@ describe("an open viewer across a re-render", () => {
     expect(followed).toEqual([preview.querySelector("a")!]);
   });
 
-  test("an alt-only edit of a responsive image whose replacement is still loading renames it, and the source picked later starts no second load", () => {
+  test("an alt-only edit of a responsive image whose replacement is still loading renames it, and the source picked later starts no second load", () => withViewportMedia({ "(max-width: 1px)": false }, () => {
     recordingImages(created => {
       const key = newSession();
       // A picture showing its fallback, whose file the watcher gives a new
@@ -1058,9 +1116,9 @@ describe("an open viewer across a re-render", () => {
       expect(shown).toBe(pending);
       expect(shown.alt).toBe("sales chart");
     });
-  });
+  }));
 
-  test("a replacement still loading is confirmed as soon as the new copy names its pick, before that copy loads", () => {
+  test("a replacement still loading is confirmed as soon as the new copy names its pick, before that copy loads", () => withViewportMedia({ "(max-width: 1px)": false }, () => {
     recordingImages(created => {
       const key = newSession();
       const body = (revision: number) =>
@@ -1084,7 +1142,7 @@ describe("an open viewer across a re-render", () => {
       pending.dispatchEvent(new window.Event("load"));
       expect(document.querySelector<HTMLImageElement>(".media-viewer-stage img")).toBe(pending);
     });
-  });
+  }));
 
   // The viewer's carry decision reads the media's own box: margin-free, a
   // real source's only, as laid out now, the same way in every state.

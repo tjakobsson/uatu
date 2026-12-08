@@ -882,6 +882,25 @@ E2E fixtures go through `/__e2e/reset` extras, as in
   (`diagramOutcome` removed); `tapDiagramOpen` shared by the iPad and
   mobile suites.
 
+## 46. Thirty-ninth review fixes
+
+- [x] 46.1 The revision refresh sets the parameter as text
+  (`withRevisionParam`, replacing `withImageRevision` and
+  `searchParams.set`): `a%20b` and `a+b` keep distinct identities through a
+  refresh (end-to-end unit test).
+- [x] 46.2 `revision-url.ts` splits query and fragment by delimiter
+  position: an empty `#`, and a fragment with no query, are kept.
+- [x] 46.3 A `currentSrc` names a pick only when it belongs to the current
+  selection (`namedPick`, `selectionCandidates`); tests that model a
+  non-matching `media` now give the viewport's answer (`withViewportMedia`).
+- [x] 46.4 Listed chrome counts only where it paints above the place
+  (`paintsAbove`).
+- [x] 46.5 `docs/CHAT.md`: the wheel keeps its browser default (a trackpad
+  pinch included); a width change resets a changed shape or now-small image.
+- [x] 46.6 One `stopChild` (SIGTERM, then SIGKILL after a grace) for the
+  real-CLI, server and hub fixtures; one `isChrome` predicate. Typed identity
+  stays skipped (round 22).
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with
