@@ -12,6 +12,7 @@ import { parseHTML } from "linkedom";
 
 import { installDialogFake, type DialogFake } from "../../tests/dialog-fake";
 import { renderMarkdownToHtml } from "../render/markdown";
+import { flushFrontSurfaceChanges } from "../shell/front-surface";
 import { __resetMermaidStateForTests, renderMermaidDiagrams, rerenderMermaidDiagrams } from "../render/preview";
 import { inlineZoomOf } from "../zoom/inline";
 import {
@@ -264,15 +265,20 @@ describe("matching media across a re-render", () => {
 
   // The whole decision a copy's first load makes, as one table: whether a
   // zoom was carried to it, what the reader did on it before that load
-  // (zoom in, Fit: any of it is their choice, superseding the carried zoom,
-  // Fit included), whether another edit came before the load, and whether
-  // the loaded shape matches the carried one.
-  const rows: { name: string; carried: boolean; actions: ("zoom" | "fit")[]; editAgain?: boolean; shape?: [number, number]; scale: number }[] = [
+  // (a zoom in, a zoom out, Fit: any of it that changed the zoom is their
+  // choice, superseding the carried zoom, Fit away from fit included; one
+  // that changed nothing, zoom out or Fit at fit, is none), whether another
+  // edit came before the load, and whether the loaded shape matches the
+  // carried one.
+  const rows: { name: string; carried: boolean; actions: ("zoom" | "zoom-out" | "fit")[]; editAgain?: boolean; shape?: [number, number]; scale: number }[] = [
     { name: "a carried zoom, untouched, same shape: restored", carried: true, actions: [], scale: 1.25 },
     { name: "a carried zoom, untouched, another shape: fit", carried: true, actions: [], shape: [600, 600], scale: 1 },
     { name: "a carried zoom, the reader zooms further: theirs", carried: true, actions: ["zoom", "zoom"], scale: 1.25 ** 2 },
     { name: "a carried zoom, the reader zooms then fits: fit", carried: true, actions: ["zoom", "fit"], scale: 1 },
-    { name: "a carried zoom, the reader fits at fit: fit", carried: true, actions: ["fit"], scale: 1 },
+    { name: "a carried zoom, the reader presses Fit at fit, which changes nothing: restored", carried: true, actions: ["fit"], scale: 1.25 },
+    { name: "a carried zoom, the reader presses the unavailable zoom out at fit: restored", carried: true, actions: ["zoom-out"], scale: 1.25 },
+    { name: "a carried zoom, the reader zooms in and back out to fit: fit", carried: true, actions: ["zoom", "zoom-out"], scale: 1 },
+    { name: "a carried zoom, no-ops only, edited again: still carried", carried: true, actions: ["zoom-out", "fit"], editAgain: true, scale: 1.25 },
     { name: "a carried zoom, untouched, edited again: still carried", carried: true, actions: [], editAgain: true, scale: 1.25 },
     { name: "a carried zoom, the reader zooms then fits, edited again: fit", carried: true, actions: ["zoom", "fit"], editAgain: true, scale: 1 },
     { name: "a carried zoom, the reader zooms further, edited again: theirs", carried: true, actions: ["zoom", "zoom"], editAgain: true, scale: 1.25 ** 2 },
@@ -291,7 +297,7 @@ describe("matching media across a re-render", () => {
       editStillLoading(key, `<p>Edit one.</p>${body}`);
       for (const action of row.actions) {
         if (action === "zoom") zoomIn("copy");
-        else frameOf("copy").querySelector<HTMLElement>('[data-zoom-action="fit"]')!.click();
+        else frameOf("copy").querySelector<HTMLElement>(`[data-zoom-action="${action}"]`)!.click();
       }
       if (row.editAgain) editStillLoading(key, `<p>Edit two.</p>${body}`);
       load("copy", undefined, row.shape);
@@ -771,7 +777,7 @@ describe("an open viewer across a re-render", () => {
     { name: "the notification chat on desktop", mode: "desktop", cover: () => document.documentElement.setAttribute("data-notification-chat", ""), uncover: () => document.documentElement.removeAttribute("data-notification-chat") },
   ];
   for (const { name, mode, cover, uncover } of coverings) {
-    test(`a pending open is cancelled when ${name} comes in front of the Preview, and inline zoom is left alone`, async () => {
+    test(`a pending open is cancelled when ${name} comes in front of the Preview, and inline zoom is left alone`, () => {
       const html = document.documentElement;
       html.setAttribute("data-ui-mode", mode);
       html.setAttribute("data-active-tab", "preview");
@@ -785,15 +791,15 @@ describe("an open viewer across a re-render", () => {
         zoomIn("zoomed");
         pressEnter("tapped");
         cover();
-        // The shell's change is announced once the stamps have changed.
-        await new Promise(resolve => setTimeout(resolve, 0));
+        // The shell announces the change (taken in at once here).
+        flushFrontSurfaceChanges(document);
         // The pick arrives with the Preview covered: no modal over it.
         load("tapped", `${BASE}wide.png`);
         nextFrame();
         expect(viewerOpen()).toBe(false);
         // Uncovered again, the cancelled open stays cancelled; the zoom stays.
         uncover();
-        await new Promise(resolve => setTimeout(resolve, 0));
+        flushFrontSurfaceChanges(document);
         nextFrame();
         expect(viewerOpen()).toBe(false);
         expect(scaleOf(frameOf("zoomed"))).toBeCloseTo(1.25, 9);

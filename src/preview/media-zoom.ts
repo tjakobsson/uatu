@@ -454,12 +454,12 @@ function openPreviewViewer(descriptor: ViewerDescriptor, identity: string, opene
   const session = openMediaViewer(descriptor, {
     viaKeyboard,
     returnFocusTo: focus.returnFocusTo,
-    afterClose: () => {
+    afterClose: focusReturned => {
       // The preview's own close (closePreviewViewer) has let it go already.
       if (viewer?.session !== session) return;
       viewer = null;
       endReplacementWait();
-      focus.afterReturn();
+      if (focusReturned) focus.afterReturn();
     },
   });
   viewer = { session, identity };

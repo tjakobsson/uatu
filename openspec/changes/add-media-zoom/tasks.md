@@ -747,6 +747,23 @@ E2E fixtures go through `/__e2e/reset` extras, as in
 - [x] 37.5 One `abandonReplacement`, tabindex remembered as it is removed,
   one drawing lookup per render (`settleDrawing`), `checkAlreadyLoaded`.
 
+## 38. Thirty-first review fixes
+
+- [x] 38.1 `visibleTop` finds the first uncovered row exactly (a sticky
+  header's edge, else the bisected hit-test boundary), whether or not the
+  toolbar fits; the 51–55 stretch and the 140px pane under a 100px header
+  are tested.
+- [x] 38.2 Open link returns no focus to the media it leaves
+  (`afterClose(focusReturned)`).
+- [x] 38.3 Only a reader action that changes the zoom is their choice
+  (`byReader`); the first-load table gains no-op rows.
+- [x] 38.4 Front-surface tests await the change event or flush the observer
+  (`flushFrontSurfaceChanges`); the terminal viewer e2e composes
+  `standardBeforeEach` with `authorizeTerminal`; design wording on clicks on
+  zoomed media.
+- [x] 38.5 One scroll-and-measure probe in the viewer helpers; one attachment
+  view contract (`chat/attachment-view.ts`); `handleKey` returns void.
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with

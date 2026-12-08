@@ -179,6 +179,22 @@ describe("media viewer toolbar", () => {
   });
 });
 
+describe("Open link and focus", () => {
+  test("closing to follow the link leaves focus to the navigation, not to the media it leaves", () => {
+    const link = h.document.getElementById("link") as unknown as HTMLAnchorElement;
+    const thumb = h.document.getElementById("thumb") as unknown as HTMLElement;
+    const events: string[] = [];
+    (thumb as any).focus = () => events.push("focus:media");
+    link.addEventListener("click", event => {
+      event.preventDefault();
+      events.push("click:link");
+    });
+    h.viewer.openMediaViewer({ kind: "raster", src: "http://localhost/shot.png", link }, { returnFocusTo: thumb });
+    h.document.querySelector<HTMLButtonElement>('.media-viewer-toolbar [aria-label="Open link"]')!.click();
+    expect(events).toEqual(["click:link"]);
+  });
+});
+
 describe("media viewer stage", () => {
   test("an image opens from the supplied real source, never a placeholder, and stays an <img>", () => {
     const thumb = h.document.getElementById("thumb") as unknown as HTMLImageElement;
@@ -694,6 +710,12 @@ describe("a viewer session across re-renders", () => {
     session.retarget({ link: second as unknown as HTMLAnchorElement, returnFocusTo: second as unknown as HTMLElement });
     // The content shown is unchanged.
     expect(h.document.querySelector(".media-viewer-stage img")).toBe(images[0]!);
+    // Closed, focus returns to the new copy.
+    h.document.querySelector<HTMLButtonElement>(".media-viewer-close")!.click();
+    expect(focused).toEqual(["second"]);
+    // Open link follows the new copy's link (and, a navigation, returns no focus).
+    const again = h.viewer.openMediaViewer({ kind: "raster", src: "http://localhost/a.png", link: first as unknown as HTMLAnchorElement }, { returnFocusTo: first as unknown as HTMLElement });
+    again.retarget({ link: second as unknown as HTMLAnchorElement, returnFocusTo: second as unknown as HTMLElement });
     h.document.querySelector<HTMLButtonElement>('.media-viewer-toolbar [aria-label="Open link"]')!.click();
     expect(clicks).toEqual(["second"]);
     expect(focused).toEqual(["second"]);

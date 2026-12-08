@@ -11,6 +11,7 @@ import { isHubPage } from "../shared/app-url";
 import { onWorkspaceCredentialRefresh } from "../terminal/client";
 import { AGENT_LOGIN_REQUIRED_CODE, ChatApiClient, ChatConnectionInterruptedError, ChatTransportError, type ChatEventStream } from "./client";
 import { TimelineAnchorController, type AnchorGeometry, type TimelineAnchor, type TimelinePosition } from "./anchor";
+import { ATTACHMENT_VIEW_SELECTOR, readAttachmentView, setAttachmentView } from "./attachment-view";
 import { CoordinatedScrollOwner, type RevealOptions } from "./coordinated-scroll";
 import { reducedMotion, scrollFollowMotion } from "./scroll-motion";
 import { timelineGeometry } from "./scroll-geometry";
@@ -2208,9 +2209,7 @@ export function initChat(api = new ChatApiClient()): void {
       const view = document.createElement("button");
       view.type = "button";
       view.className = "chat-attachment-view";
-      view.setAttribute("data-attachment-view", entry.previewUrl);
-      view.setAttribute("data-attachment-view-name", entry.name);
-      view.setAttribute("data-attachment-view-type", entry.mimeType);
+      setAttachmentView(view, { source: entry.previewUrl, name: entry.name, type: entry.mimeType });
       view.setAttribute("aria-label", `View ${entry.name} full size`);
       const thumb = document.createElement("img");
       thumb.className = "chat-attachment-thumb";
@@ -2296,14 +2295,13 @@ export function initChat(api = new ChatApiClient()): void {
   // timeline, queue dock, drill-down, and the composer strip — and opens the
   // shared media viewer at fit. Thumbnails are small media: no inline zoom.
   surface.addEventListener("click", event => {
-    const view = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-attachment-view]") : null;
-    if (!view) return;
-    const source = view.getAttribute("data-attachment-view");
-    if (!source) return;
+    const view = event.target instanceof Element ? event.target.closest<HTMLElement>(ATTACHMENT_VIEW_SELECTOR) : null;
+    const attachment = view && readAttachmentView(view);
+    if (!view || !attachment) return;
     // The type chat recorded when it took the image in (see chatMediaKind).
-    const kind = chatMediaKind(view.getAttribute("data-attachment-view-type"));
+    const kind = chatMediaKind(attachment.type);
     // A click with no pointer detail is Enter or Space on the thumbnail button.
-    openChatMedia({ source, name: view.getAttribute("data-attachment-view-name") ?? "attachment", kind, opener: view, viaKeyboard: event.detail === 0 });
+    openChatMedia({ source: attachment.source, name: attachment.name, kind, opener: view, viaKeyboard: event.detail === 0 });
   });
 
   attachButton?.addEventListener("click", () => {

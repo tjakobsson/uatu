@@ -66,8 +66,10 @@ export type ViewerDescriptor = ViewerMedia & {
 export type ViewerOpenOptions = {
   // Where the reader's dismissal returns focus (see MediaViewerSession.close).
   returnFocusTo?: HTMLElement | null;
-  // Runs after the viewer has closed and any focus has been returned.
-  afterClose?: () => void;
+  // Runs after the viewer has closed and any focus has been returned;
+  // `focusReturned` says whether it was (a close to follow a link returns
+  // none: focus is the navigation's).
+  afterClose?: (focusReturned: boolean) => void;
   // How the reader opened it, from the activation itself (see
   // InlineZoomOptions.open): whether the close control shows its focus ring.
   // Omitted, it is judged from the focus the viewer was opened from.
@@ -168,7 +170,7 @@ type ViewerInternals = {
   pending: PendingImage | null;
   link: HTMLAnchorElement | null;
   returnFocusTo: HTMLElement | null;
-  afterClose: (() => void) | null;
+  afterClose: ((focusReturned: boolean) => void) | null;
   // Bumped on every open: identifies the open a MediaViewerSession belongs to.
   session: number;
   // The last open whose close has been finished (see finishClose).
@@ -455,8 +457,11 @@ function createViewer(): ViewerInternals {
   buttons.zoomOut.addEventListener("click", settled(zoomOut));
   buttons.fit.addEventListener("click", settled(fit));
   buttons.actualPixels.addEventListener("click", settled(announced(() => showActualPixels(internals))));
+  // A close to follow the link is a navigation: focus is the navigation's
+  // to place, never returned to the media it leaves.
   buttons.openLink.addEventListener("click", settled(() => {
     const link = internals.link;
+    internals.returnFocusTo = null;
     closeViewer(internals);
     link?.click();
   }));
@@ -474,21 +479,21 @@ function createViewer(): ViewerInternals {
     if (!dialog.open) finishClose(internals);
   });
 
-  // A key the viewer consumes: Escape (the dialog's `cancel` closes it), a
-  // caption scroll key, a pan, zoom or fit key. True when it was one.
-  const consumeKey = (event: KeyboardEvent): boolean => {
-    if (event.key === "Escape") return true;
-    // An overflowing caption with focus scrolls itself (see syncOverflow).
-    if (event.target === caption && CAPTION_SCROLL_KEYS.has(event.key)) return true;
+  // Act on a key the viewer handles: a pan, zoom or fit key. Escape is the
+  // dialog's `cancel` (it closes the viewer), and an overflowing caption
+  // with focus scrolls itself on its scroll keys (see syncOverflow); the
+  // browser's own shortcuts (Ctrl/Cmd+0 resets its zoom) stay its own.
+  // Shift stays: on many layouts it is what makes `+`.
+  const handleKey = (event: KeyboardEvent): void => {
+    if (event.key === "Escape") return;
+    if (event.target === caption && CAPTION_SCROLL_KEYS.has(event.key)) return;
     const pan = keyPan(event);
     if (pan) {
       event.preventDefault();
       endGesture(internals);
       apply(internals, panBy(internals.transform, pan), "now");
     } else if (event.ctrlKey || event.metaKey || event.altKey) {
-      // The browser's own shortcuts (Ctrl/Cmd+0 resets its zoom). Shift
-      // stays: on many layouts it is what makes `+`.
-      return false;
+      return;
     } else if (event.key === "+" || event.key === "=") {
       event.preventDefault();
       zoomIn();
@@ -498,10 +503,7 @@ function createViewer(): ViewerInternals {
     } else if (event.key === "0" || event.key.toLowerCase() === "f") {
       event.preventDefault();
       fit();
-    } else {
-      return false;
     }
-    return true;
   };
   // While open, the viewer owns the keyboard before any page-level shortcut:
   // a capture listener on the window runs ahead of every one, the
@@ -514,7 +516,7 @@ function createViewer(): ViewerInternals {
     if (!dialog.open) return;
     // The keyboard is in use: focus rings show from here on (see openViewer).
     dialog.removeAttribute("data-pointer-opened");
-    consumeKey(event);
+    handleKey(event);
     event.stopPropagation();
   }, true);
 
@@ -811,10 +813,9 @@ function finishClose(internals: ViewerInternals): void {
   internals.returnFocusTo = null;
   internals.afterClose = null;
   internals.link = null;
-  if (target && document.body.contains(target)) {
-    target.focus();
-  }
-  afterClose?.();
+  const returned = target !== null && document.body.contains(target);
+  if (returned) target.focus();
+  afterClose?.(returned);
 }
 
 // A tap on the empty backdrop closes the viewer only once it has settled: a

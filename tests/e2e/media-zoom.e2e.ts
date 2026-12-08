@@ -26,6 +26,7 @@ import {
   type StageTransform,
 } from "./transform-helpers";
 import { afterAnimationFrames } from "./sync-helpers";
+import { authorizeTerminal } from "./terminal-helpers";
 import { DOUBLE_TAP_MAX_GAP_MS } from "../../src/zoom/gestures";
 import {
   backdropPoint,
@@ -343,6 +344,38 @@ test.afterEach(async ({ request }) => {
 });
 
 // --- The viewer ----------------------------------------------------------------
+
+test.describe("the media viewer over a hidden fullscreen terminal", () => {
+  // The shared setup, then the terminal's authorization (the reset in the
+  // shared setup ends any earlier one), which loads the page again.
+  test.beforeEach(async ({ page, request }) => {
+    await standardBeforeEach(page, request);
+    if (!(await authorizeTerminal(page, request))) test.skip(true, "terminal backend unavailable on this platform");
+    await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
+  });
+
+  // The open viewer owns the keyboard before any page-level shortcut: the
+  // terminal's Escape, which leaves fullscreen even while the panel is
+  // hidden, must not take the first Escape from it.
+  test("with the viewer open, Escape closes it and leaves the hidden terminal's fullscreen as it was", async ({ page }) => {
+    await page.locator("#terminal-toggle").click();
+    await expect(page.locator(".terminal-pane-host .xterm").first()).toBeVisible();
+    await page.locator("#terminal-fullscreen").click();
+    await expect(page.locator("#terminal-panel")).toHaveAttribute("data-display", "fullscreen");
+    await page.locator("#terminal-toggle").click();
+    await expect(page.locator("#terminal-panel")).toBeHidden();
+
+    await openTreeFile(page, "diagram.md");
+    await page.locator("#preview .mermaid-trigger").click();
+    await expectViewerOpen(page);
+    await page.keyboard.press("Escape");
+    await expectViewerClosed(page);
+
+    // Shown again, the terminal is still fullscreen.
+    await page.locator("#terminal-toggle").click();
+    await expect(page.locator("#terminal-panel")).toHaveAttribute("data-display", "fullscreen");
+  });
+});
 
 test.describe("media viewer dismissal", () => {
   test.beforeEach(async ({ page, request }) => {

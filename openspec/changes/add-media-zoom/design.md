@@ -378,7 +378,11 @@ capture listeners (the terminal's Escape, Find's keys), acts on what the
 viewer consumes and stops every key there; defaults stay the browser's. A
 level is announced only when a control or key changed it
 (`announceZoomChange`, both surfaces). A toolbar place is hit-tested at its
-edges (half a pixel in), so a header over one pixel rules it out. The stage has an edge and a shadow in
+edges (half a pixel in), so a header over one pixel rules it out. The top of
+the part in view (`visibleTop`) is found exactly, whether or not a toolbar
+fits below it: a covering sticky header's own bottom edge, else the hit
+test's boundary, bisected to a quarter pixel. A close to follow Open link
+returns no focus (`afterClose` is told so), leaving it to the navigation. The stage has an edge and a shadow in
 both themes. Content comes from the descriptor:
 
 - **Mermaid:** cloned SVG with remapped ids, as today.
@@ -828,8 +832,8 @@ a controller at fit may be so only because the restore has not happened, so
 a further re-render keeps what was saved for it rather than saving that fit.
 What the reader chose is theirs, loaded or not: the controller tracks it
 apart from being zoomed (`readerChoseZoom`: a toolbar zoom or Fit, a key
-pan, a gesture that moves zoomed media or zooms it; never a restore, a
-refit or a carried zoom). It is what an edit carries, and on a copy whose
+pan or a gesture, each only where it changed the zoom, `byReader`; never a
+restore, a refit or a carried zoom, nor a no-op such as zoom out at fit). It is what an edit carries, and on a copy whose
 carried zoom still waits for the load it wins over that one, which is let
 go, Fit included. The decision a copy's first load makes is tested as one
 table (carried zoom × reader choice × another edit first × shape). An
@@ -927,7 +931,8 @@ unit test asserts that `src/zoom/` imports none of `shell/state`,
   the viewer keeps its last content at fit. It never switches to different
   media on its own.
 - **Keyboard on zoomed media.** While media is zoomed inline a click or tap
-  only pans, but Enter or Space on its activator still opens the viewer:
+  on it does nothing and a drag pans it, but Enter or Space on its activator
+  still opens the viewer:
   keys have no pan to protect, and every zoomable media opens on Enter or
   Space.
 - **Linked images and modifier clicks.** Modifier clicks (⌘, Ctrl, Shift,

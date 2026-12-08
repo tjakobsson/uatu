@@ -1145,6 +1145,55 @@ describe("inline controls for narrow media", () => {
     expect(frame.style.getPropertyValue("--media-zoom-toolbar-top")).toBe("504px");
   });
 
+  // Narrow media taller than the view, beside which its toolbar goes, under
+  // a sticky header `header` px tall in a window `height` px tall.
+  function besideUnderHeader(header: number, height: number, frameBottom: number, headerHasBox = true) {
+    const { window, document } = dom('<header id="bar"></header><p><img id="i" alt="Tall" src="a.png"></p>');
+    window.innerWidth = 700;
+    window.innerHeight = height;
+    const bar = document.getElementById("bar")!;
+    if (headerHasBox) placeAt(bar, 0, 0, 700, header);
+    (document as any).elementFromPoint = (x: number, y: number) =>
+      x < 0 || y < 0 || x > 700 || y > height ? null : y < header ? bar : document.body;
+    window.getComputedStyle = (element: Element) => ({
+      position: element === bar ? "sticky" : "static",
+      getPropertyValue: (name: string) => (name === "position" && element === bar ? "sticky" : ""),
+    });
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    placeAt(frame, 150, -500, 100, frameBottom + 500);
+    placeAt(image, 150, -500, 100, frameBottom + 500);
+    wrappingToolbar(frame, 150, -548);
+    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    frame.dispatchEvent(event(window, "focusin"));
+    return frame;
+  }
+
+  test("beside media, the toolbar finds the one stretch it fits in under a sticky header, however narrow", () => {
+    // The header covers 0–51 and the media ends at 103, the window's foot:
+    // a 48px toolbar fits only from 51 to 55.
+    const frame = besideUnderHeader(51, 103, 103);
+    expect(frame.classList.contains("has-toolbar-beside")).toBe(true);
+    // From 51, with the 4px gap that stretch has room for: 555px down the frame.
+    expect(frame.style.getPropertyValue("--media-zoom-toolbar-top")).toBe("555px");
+  });
+
+  test("under a cover with no box of its own, the first clear row is found by the hit test alone, never under the cover", () => {
+    const frame = besideUnderHeader(51, 103, 103, false);
+    expect(frame.classList.contains("has-toolbar-beside")).toBe(true);
+    const top = Number.parseFloat(frame.style.getPropertyValue("--media-zoom-toolbar-top"));
+    // 51 down, within a quarter pixel, and its gap: 555 down the frame.
+    expect(top).toBeGreaterThanOrEqual(555);
+    expect(top).toBeLessThanOrEqual(555.25);
+  });
+
+  test("where the toolbar fits nowhere whole, it goes below the sticky header, showing what it can, not under it", () => {
+    // 140px window, 100px header: 40px of the 48px toolbar can show, from 100.
+    const frame = besideUnderHeader(100, 140, 2000);
+    expect(frame.classList.contains("has-toolbar-beside")).toBe(true);
+    expect(frame.style.getPropertyValue("--media-zoom-toolbar-top")).toBe("600px");
+  });
+
   test("a sticky header over a single pixel of the place above is enough to send the toolbar below", () => {
     const { window, document } = dom('<header id="bar"></header><p><img id="i" alt="Narrow" src="a.png"></p>');
     window.innerWidth = 400;

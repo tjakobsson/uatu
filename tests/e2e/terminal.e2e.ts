@@ -1,7 +1,5 @@
 import { expect, test } from "./fixtures";
-import { expectViewerClosed, expectViewerOpen } from "./media-viewer-helpers";
-import { openTerminal, typeInTerminal } from "./terminal-helpers";
-import { openTreeFile } from "./tree-helpers";
+import { authorizeTerminal, openTerminal, typeInTerminal } from "./terminal-helpers";
 
 // Real-browser sanity for the terminal panel: toggle visibility from the
 // sidebar entry, exercise the close-confirmation modal, minimize/fullscreen,
@@ -17,16 +15,9 @@ const SHARED_BEFORE = async ({
   request: import("@playwright/test").APIRequestContext;
 }) => {
   await request.post("/__e2e/reset");
-  // The `request` fixture uses an isolated cookie context that doesn't
-  // reach the `page` browser. Use the real user flow: hit /?t=<token> so
-  // the page-side captureTerminalToken() runs and POSTs /api/auth from the
-  // page context — that's what mints the cookie in the browser context.
-  const tokenResp = await request.get("/__e2e/terminal-token");
-  const tokenBody = await tokenResp.json();
-  if (!tokenBody.enabled) {
+  if (!(await authorizeTerminal(page, request))) {
     test.skip(true, "terminal backend unavailable on this platform");
   }
-  await page.goto(`/?t=${encodeURIComponent(tokenBody.token)}`);
   // Clear any persisted UI state from a previous test so the panel starts
   // hidden and pristine.
   await page.evaluate(() => {
@@ -37,18 +28,6 @@ const SHARED_BEFORE = async ({
       // best-effort
     }
   });
-  // Wait for /api/auth to settle (cookie set) before any test work runs.
-  await page
-    .waitForFunction(
-      () =>
-        document.cookie.includes("uatu_term=") ||
-        window.sessionStorage.getItem("uatu:terminal-token") !== null,
-      undefined,
-      { timeout: 5000 },
-    )
-    .catch(() => {
-      // Cookie is HttpOnly so document.cookie won't see it — fall back.
-    });
   await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
 };
 
@@ -426,30 +405,6 @@ test.describe("terminal display modes", () => {
     await page.locator(".terminal-pane-host").first().click();
     await page.keyboard.press("Escape");
     await expect(page.locator("#terminal-panel")).toHaveAttribute("data-display", "normal");
-  });
-});
-
-test.describe("terminal and the media viewer", () => {
-  // The open viewer owns the keyboard before any page-level shortcut: the
-  // terminal's Escape, which leaves fullscreen even while the panel is
-  // hidden, must not take the first Escape from it.
-  test("with the viewer open, Escape closes it and leaves the hidden terminal's fullscreen as it was", async ({ page }) => {
-    await page.locator("#terminal-toggle").click();
-    await expect(page.locator(".terminal-pane-host .xterm").first()).toBeVisible();
-    await page.locator("#terminal-fullscreen").click();
-    await expect(page.locator("#terminal-panel")).toHaveAttribute("data-display", "fullscreen");
-    await page.locator("#terminal-toggle").click();
-    await expect(page.locator("#terminal-panel")).toBeHidden();
-
-    await openTreeFile(page, "diagram.md");
-    await page.locator("#preview .mermaid-trigger").click();
-    await expectViewerOpen(page);
-    await page.keyboard.press("Escape");
-    await expectViewerClosed(page);
-
-    // Shown again, the terminal is still fullscreen.
-    await page.locator("#terminal-toggle").click();
-    await expect(page.locator("#terminal-panel")).toHaveAttribute("data-display", "fullscreen");
   });
 });
 

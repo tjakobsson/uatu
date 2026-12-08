@@ -151,9 +151,9 @@ export type InlineZoom = {
   // The zoom to carry to a re-rendered copy of this media; null at fit.
   snapshot(): InlineZoomState | null;
   // Whether the reader has set this media's zoom: zoomed, panned or pinched
-  // it, or fitted it (also at fit), with a control, a key or a gesture. Not
-  // whether it is zoomed: a carried zoom, a restore or a refit is no reader
-  // choice, and Fit is one. A surface lets it supersede a zoom it carried.
+  // it, or fitted it from a zoom, with a control, a key or a gesture, each
+  // only where it changed the zoom. Not whether it is zoomed: a carried zoom,
+  // a restore or a refit is no reader choice, and Fit away from fit is one. A surface lets it supersede a zoom it carried.
   readerChoseZoom(): boolean;
   // Apply a carried zoom against this media's fit box, scaling the pan to
   // it. False, leaving the media at fit, when its shape changed (the box's
@@ -400,25 +400,53 @@ function inView(frame: HTMLElement, x: number, y: number): boolean {
   if (!hit) return false;
   const scroller = verticalScroller(frame);
   if (scroller && scroller !== document.scrollingElement && !scroller.contains(hit)) return false;
-  // Chrome is what covers the point without holding the frame.
+  return !chromeAt(frame, x, y, hit);
+}
+
+// The page chrome (a sticky or fixed element) covering the point near
+// `frame`, if any: what covers it without holding the frame.
+function chromeAt(frame: HTMLElement, x: number, y: number, hit = frame.ownerDocument.elementFromPoint?.(x, y) ?? null): Element | null {
+  const view = frame.ownerDocument.defaultView;
+  if (!view) return null;
   for (let node: Element | null = hit; node && !node.contains(frame); node = node.parentElement) {
     const position = view.getComputedStyle(node).position;
-    if (position === "sticky" || position === "fixed") return false;
+    if (position === "sticky" || position === "fixed") return node;
   }
-  return true;
+  return null;
 }
 
 // The top of the part of `frame` (laid out at `rect`) the page shows, in
-// client coordinates: the first row from the top of the visible box or the
-// frame, whichever is lower, that no sticky header covers and that leaves
-// room for a toolbar `height` tall.
-function visibleTop(frame: HTMLElement, rect: DOMRect, height: number, visible: Box): number {
+// client coordinates: the first row, from the top of the visible box or the
+// frame, whichever is lower, that nothing covers, whether or not a toolbar
+// fits below it (where none fits whole, the placement ranks by what shows).
+// Exact where the cover is page chrome with a box (a sticky header): its own
+// bottom edge. Otherwise found by bisecting the boundary of the hit test, to
+// within VISIBLE_TOP_PRECISION: a cover is a band across the top, so every
+// row below the first clear one is clear too. With every row covered, the
+// top of the part.
+function visibleTop(frame: HTMLElement, rect: DOMRect, visible: Box): number {
   const start = Math.max(rect.top, visible.top);
-  const end = Math.min(rect.top + rect.height, visible.bottom) - height;
+  const end = Math.min(rect.top + rect.height, visible.bottom);
   const x = rect.left + rect.width / 2;
-  for (let y = start; y <= end; y += 8) if (inView(frame, x, y + EDGE_PROBE)) return y;
-  return start;
+  const clear = (y: number) => inView(frame, x, y + EDGE_PROBE);
+  if (end - start <= 2 * EDGE_PROBE || clear(start)) return start;
+  const edge = chromeAt(frame, x, start + EDGE_PROBE)?.getBoundingClientRect().bottom;
+  if (edge !== undefined && edge > start && edge < end && clear(edge)) return edge;
+  // Bisected on the points themselves, so the row returned starts at or
+  // below the cover's edge: `covered` is a covered point, `uncovered` a clear one.
+  const clearAt = (y: number) => inView(frame, x, y);
+  let covered = start + EDGE_PROBE;
+  let uncovered = end - EDGE_PROBE;
+  if (!clearAt(uncovered)) return start;
+  while (uncovered - covered > VISIBLE_TOP_PRECISION) {
+    const middle = (covered + uncovered) / 2;
+    if (clearAt(middle)) uncovered = middle;
+    else covered = middle;
+  }
+  return uncovered;
 }
+
+const VISIBLE_TOP_PRECISION = 0.25;
 
 type Box = { left: number; top: number; right: number; bottom: number };
 
@@ -505,13 +533,9 @@ class InlineController implements InlineZoom {
       transform: () => this.current,
       toBox: point => this.toMediaBox(point),
       limits: () => INLINE_LIMITS,
-      // A pan or pinch that moves zoomed media, or zooms it, is the
-      // reader's choice; one finger scrolling the page at fit is not.
-      move: next => {
-        const zoomed = this.zoomed;
-        this.apply(next, "settle");
-        if (zoomed || this.zoomed) this.chosenByReader = true;
-      },
+      // A pan or pinch that moves or zooms the media is the reader's
+      // choice; one finger scrolling the page at fit is not.
+      move: next => this.byReader(() => this.apply(next, "settle")),
       // Zoomed, one finger pans the media. A touch sequence the controller
       // owns pans too at fit, where the media cannot move, so the whole of
       // its movement goes to the page (see handOffScroll).
@@ -881,7 +905,7 @@ class InlineController implements InlineZoom {
     // A 4px gap below the top of the part in view, where there is room for
     // it: what is left there gives it up rather than the place.
     const topFor = (layout: ToolbarLayout) => {
-      const top = visibleTop(this.frame, frame, layout.height, visible);
+      const top = visibleTop(this.frame, frame, visible);
       const end = Math.min(frame.top + frame.height, visible.bottom) - layout.height;
       return top + clamp(end - top, 0, 4);
     };
@@ -1027,17 +1051,15 @@ class InlineController implements InlineZoom {
 
   private onToolbarClick(event: Event): void {
     const button = (event.target as Element | null)?.closest<HTMLElement>("[data-zoom-action]");
-    const action = button?.dataset.zoomAction;
-    if (action === "zoom-in" || action === "zoom-out" || action === "fit") this.chosenByReader = true;
-    switch (action) {
+    switch (button?.dataset.zoomAction) {
       case "zoom-in":
-        this.announceAfter(() => this.zoomBy(ZOOM_STEP));
+        this.announceAfter(() => this.byReader(() => this.zoomBy(ZOOM_STEP)));
         return;
       case "zoom-out":
-        this.announceAfter(() => this.zoomBy(1 / ZOOM_STEP));
+        this.announceAfter(() => this.byReader(() => this.zoomBy(1 / ZOOM_STEP)));
         return;
       case "fit":
-        this.announceAfter(() => this.fit());
+        this.announceAfter(() => this.byReader(() => this.fit()));
         return;
       case "expand":
         this.options.open(button!, (event as MouseEvent).detail === 0);
@@ -1063,8 +1085,7 @@ class InlineController implements InlineZoom {
     const pan = this.zoomed ? keyPan(event) : null;
     if (pan) {
       event.preventDefault();
-      this.chosenByReader = true;
-      this.apply(panBy(this.current, pan), "now");
+      this.byReader(() => this.apply(panBy(this.current, pan), "now"));
       return;
     }
     if (event.key !== "Enter" && event.key !== " ") return;
@@ -1131,6 +1152,15 @@ class InlineController implements InlineZoom {
     if (this.options.scrollForReader) this.options.scrollForReader(scroller as HTMLElement, -step);
     else scroller.scrollBy({ top: -step, behavior: "instant" });
     this.scrolledOverflow += before - scroller.scrollTop;
+  }
+
+  // Run what the reader did: it is their choice (readerChoseZoom) only if it
+  // changed the zoom. One that changed nothing (zoom out at fit, Fit at fit,
+  // a pan against an edge) is no choice at all.
+  private byReader(action: () => void): void {
+    const before = this.current;
+    action();
+    if (!sameZoom(before, this.current)) this.chosenByReader = true;
   }
 
   // Run a control's action and say the level it left, if it changed.
@@ -1518,4 +1548,8 @@ export function createZoomCarry(): ZoomCarry {
       return zoom.restore(state);
     },
   };
+}
+
+function sameZoom(a: ZoomTransform, b: ZoomTransform): boolean {
+  return a.scale === b.scale && a.tx === b.tx && a.ty === b.ty;
 }

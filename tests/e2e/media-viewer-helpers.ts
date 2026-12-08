@@ -79,7 +79,7 @@ export async function expectShortViewerInvariants(
   });
   await page.setViewportSize({ width: 320, height });
   await afterAnimationFrames(page);
-  const report = await page.evaluate(({ inset, height, pointer }) => {
+  const { problems: report, floor } = await page.evaluate(({ inset, height, pointer }) => {
     const problems: string[] = [];
     const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
     // A control's floor: 44px on a coarse pointer, else 2rem, never above
@@ -90,16 +90,6 @@ export async function expectShortViewerInvariants(
     const caption = document.querySelector<HTMLElement>(".media-viewer-caption")!;
     const bar = toolbar.getBoundingClientRect();
     if (bar.top < -0.5 || bar.bottom > height - inset + 0.5) problems.push(`toolbar ${bar.top}–${bar.bottom} outside 0–${height - inset}`);
-    for (const button of Array.from(toolbar.querySelectorAll<HTMLElement>("button"))) {
-      toolbar.scrollTop = button.offsetTop;
-      const box = button.getBoundingClientRect();
-      const name = button.getAttribute("aria-label");
-      if (box.width < floor - 0.01 || box.height < floor - 0.01) problems.push(`${name} ${box.width}×${box.height}, under ${floor}`);
-      if (box.top < -0.5 || box.bottom > height - inset + 0.5) problems.push(`${name} ${box.top}–${box.bottom} outside 0–${height - inset}`);
-      const inBar = box.top >= bar.top + toolbar.clientTop - 0.5 && box.bottom <= bar.top + toolbar.clientTop + toolbar.clientHeight + 0.5;
-      if (!inBar) problems.push(`${name} not whole in the toolbar`);
-    }
-    toolbar.scrollTop = 0;
     if (!caption.hidden) {
       const style = getComputedStyle(caption);
       const lineHeight = Number.parseFloat(style.lineHeight);
@@ -113,8 +103,14 @@ export async function expectShortViewerInvariants(
       const band = 0.75 * rem + line + 0.25 * rem;
       if (height - inset - band >= row && box.bottom > bar.top + 0.5) problems.push(`caption ${box.top}–${box.bottom} overlaps the toolbar from ${bar.top}`);
     }
-    return problems;
+    return { problems, floor };
   }, { inset, height, pointer });
+  const above = { left: -Infinity, top: 0, right: Infinity, bottom: height - inset };
+  for (const { name, box, scrollport } of await controlsScrolledIntoView(page)) {
+    if (box.width < floor - 0.01 || box.height < floor - 0.01) report.push(`${name} ${box.width}×${box.height}, under ${floor}`);
+    if (!within(box, above)) report.push(`${name} ${box.top}–${box.bottom} outside 0–${height - inset}`);
+    if (!within(box, scrollport)) report.push(`${name} not whole in the toolbar`);
+  }
   expect(report).toEqual([]);
 }
 
@@ -207,6 +203,29 @@ function visibleViewport(page: Page): Promise<Box> {
   });
 }
 
+// Each viewer control as it shows once scrolled into the toolbar's view: its
+// box, and the toolbar's scrollport (its box inside the border) then. The
+// toolbar is scrolled back to its top afterwards.
+async function controlsScrolledIntoView(page: Page): Promise<{ name: string | null; box: Box & { width: number; height: number }; scrollport: Box }[]> {
+  return page.evaluate(() => {
+    const toolbar = document.querySelector<HTMLElement>(".media-viewer-toolbar")!;
+    const controls = Array.from(toolbar.querySelectorAll<HTMLElement>("button")).map(button => {
+      toolbar.scrollTop = button.offsetTop;
+      const rect = button.getBoundingClientRect();
+      const bar = toolbar.getBoundingClientRect();
+      const top = bar.top + toolbar.clientTop;
+      const left = bar.left + toolbar.clientLeft;
+      return {
+        name: button.getAttribute("aria-label"),
+        box: { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height },
+        scrollport: { left, top, right: left + toolbar.clientWidth, bottom: top + toolbar.clientHeight },
+      };
+    });
+    toolbar.scrollTop = 0;
+    return controls;
+  });
+}
+
 // Every viewer control lies inside the visible viewport and inside the
 // toolbar, whose box is what keeps the controls clear of the device's safe
 // areas.
@@ -235,7 +254,7 @@ export async function expectViewerControlsVisible(page: Page): Promise<void> {
 // and a caption longer than its share scrolls to its last line.
 export async function expectViewerChromeReachable(page: Page): Promise<void> {
   const visible = await visibleViewport(page);
-  const { problems, toolbar, caption, controls } = await page.evaluate(visible => {
+  const { problems, toolbar, caption } = await page.evaluate(visible => {
     const box = (rect: DOMRect) => ({ left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, height: rect.height });
     const toolbar = document.querySelector<HTMLElement>(".media-viewer-toolbar")!;
     const caption = document.querySelector<HTMLElement>(".media-viewer-caption")!;
@@ -264,13 +283,6 @@ export async function expectViewerChromeReachable(page: Page): Promise<void> {
       const shown = caption.clientHeight - Number.parseFloat(captionStyle.paddingTop) - Number.parseFloat(captionStyle.paddingBottom);
       if (shown < lineHeight - 0.5) problems.push(`caption shows ${shown}px, under one ${lineHeight}px line`);
     }
-    // Each control as it shows once scrolled into the toolbar's view, with
-    // the toolbar's box then.
-    const controls = Array.from(toolbar.querySelectorAll<HTMLElement>("button")).map(button => {
-      toolbar.scrollTop = button.offsetTop;
-      return { name: button.getAttribute("aria-label"), box: box(button.getBoundingClientRect()), toolbar: box(toolbar.getBoundingClientRect()) };
-    });
-    toolbar.scrollTop = 0;
     if (!caption.hidden && caption.scrollHeight > caption.clientHeight) {
       const style = getComputedStyle(caption);
       if (style.overflowY !== "auto" || style.pointerEvents === "none") problems.push(`a caption longer than its box cannot scroll (${style.overflowY}, ${style.pointerEvents})`);
@@ -278,11 +290,11 @@ export async function expectViewerChromeReachable(page: Page): Promise<void> {
       if (Math.abs(caption.scrollTop + caption.clientHeight - caption.scrollHeight) > 1) problems.push("the caption's last line is out of reach");
       caption.scrollTop = 0;
     }
-    return { problems, toolbar: box(toolbarBox), caption: caption.hidden ? null : box(caption.getBoundingClientRect()), controls };
+    return { problems, toolbar: box(toolbarBox), caption: caption.hidden ? null : box(caption.getBoundingClientRect()) };
   }, visible);
   if (!within(toolbar, visible)) problems.push(`toolbar ${JSON.stringify(toolbar)} outside ${JSON.stringify(visible)}`);
-  for (const control of controls) {
-    if (!within(control.box, control.toolbar) || !within(control.box, visible)) problems.push(`${control.name} unreachable at ${JSON.stringify(control.box)}`);
+  for (const control of await controlsScrolledIntoView(page)) {
+    if (!within(control.box, control.scrollport) || !within(control.box, visible)) problems.push(`${control.name} unreachable at ${JSON.stringify(control.box)}`);
   }
   if (caption) {
     if (!within(caption, visible)) problems.push(`caption ${JSON.stringify(caption)} outside ${JSON.stringify(visible)}`);

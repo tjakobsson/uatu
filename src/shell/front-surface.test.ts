@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { parseHTML } from "linkedom";
 
-import { FRONT_SURFACE_CHANGE_EVENT, onFrontSurfaceChange, previewIsFrontSurface } from "./front-surface";
+import { FRONT_SURFACE_CHANGE_EVENT, flushFrontSurfaceChanges, onFrontSurfaceChange, previewIsFrontSurface } from "./front-surface";
 
 function page(mode: "desktop" | "touch") {
   const { document, window } = parseHTML(
@@ -19,8 +19,6 @@ function page(mode: "desktop" | "touch") {
   };
   return { doc, html, terminal, hide, window };
 }
-
-const settle = () => new Promise(resolve => setTimeout(resolve, 0));
 
 describe("the Preview as the surface in front", () => {
   test("on desktop it is in front unless the fullscreen terminal or the notification chat covers it, or the page is hidden", () => {
@@ -61,30 +59,39 @@ describe("the Preview as the surface in front", () => {
     const { doc, html, terminal, hide } = page("desktop");
     const seen: boolean[] = [];
     const stop = onFrontSurfaceChange(() => seen.push(previewIsFrontSurface(doc)), doc);
-    let events = 0;
-    doc.addEventListener(FRONT_SURFACE_CHANGE_EVENT, () => { events += 1; });
+    // The next announcement, for a transition expected to make one.
+    const announced = () => new Promise<void>(resolve => doc.addEventListener(FRONT_SURFACE_CHANGE_EVENT, () => resolve(), { once: true }));
+    let change = announced();
     terminal.removeAttribute("hidden");
     terminal.setAttribute("data-display", "fullscreen");
-    await settle();
+    await change;
+    expect(seen).toEqual([false]);
+    change = announced();
     terminal.setAttribute("data-display", "docked");
-    await settle();
+    await change;
+    change = announced();
     html.setAttribute("data-notification-chat", "");
-    await settle();
+    await change;
+    change = announced();
     html.removeAttribute("data-notification-chat");
-    await settle();
-    // Not a change of what is in front.
+    await change;
+    expect(seen).toEqual([false, true, false, true]);
+    // Not a change of what is in front: settled at once, nothing announced.
     html.setAttribute("data-chat-panel", "open");
-    await settle();
+    flushFrontSurfaceChanges(doc);
+    expect(seen).toHaveLength(4);
+    // Visibility is announced as it changes.
     hide(true);
     hide(false);
+    expect(seen).toEqual([false, true, false, true, false, true]);
+    change = announced();
     html.setAttribute("data-ui-mode", "touch");
     html.setAttribute("data-active-tab", "files");
-    await settle();
+    await change;
     expect(seen).toEqual([false, true, false, true, false, true, false]);
-    expect(events).toBe(7);
     stop();
     html.setAttribute("data-active-tab", "preview");
-    await settle();
+    flushFrontSurfaceChanges(doc);
     expect(seen).toHaveLength(7);
   });
 });

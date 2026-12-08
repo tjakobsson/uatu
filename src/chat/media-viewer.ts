@@ -55,8 +55,8 @@ export function openChatMedia(media: ChatMedia): void {
     {
       viaKeyboard: media.viaKeyboard,
       returnFocusTo: focus.returnFocusTo,
-      afterClose: () => {
-        focus.afterReturn();
+      afterClose: focusReturned => {
+        if (focusReturned) focus.afterReturn();
         blurRestoredTimeline();
       },
     },

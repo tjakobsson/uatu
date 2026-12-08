@@ -161,6 +161,7 @@ Zoomable media narrower than 200 CSS pixels SHALL show its inline toolbar outsid
 - **WHEN** narrow media runs past both the top and the bottom of the visible area and the pointer hovers its middle
 - **THEN** its toolbar is shown beside the media at the top of the visible area, inside it
 - **AND** no control covers the media
+- **AND** under a sticky header that top is the header's own edge, found exactly, so a stretch only just tall enough for the toolbar is found; where no stretch is tall enough, the toolbar starts there and shows what it can, never under the header
 
 #### Scenario: In a short pane, the toolbar goes where it fits whole
 - **WHEN** narrow media runs past both edges of a short visible area, and one side has room for its toolbar's rows in width but not in height while the other fits them in both
@@ -290,6 +291,7 @@ An image that is the only content of a link, apart from whitespace, SHALL open t
 #### Scenario: Open link follows an in-app document link
 - **WHEN** the viewer shows a linked image whose link targets another watched document and the user activates "Open link"
 - **THEN** the viewer closes and the preview shows the linked document
+- **AND** focus is not returned to the media the viewer was opened from: following the link places it, as any navigation does
 
 #### Scenario: Open link follows the copy an edit put on the page
 - **WHEN** the viewer shows a linked responsive image, an edit re-renders it, and before the new copy has picked its source the user activates "Open link"
@@ -720,7 +722,8 @@ When the shown file changes on disk and the preview re-renders, inline zoom and 
 
 #### Scenario: A zoom set before the image loaded is the reader's
 - **WHEN** the reader zooms an image laid out from its `width` and `height` before it has loaded, and the document is then edited, or zooms, pans or fits a re-rendered copy whose carried zoom is still waiting for its load
-- **THEN** the edit carries what they set, and what they set on the copy, Fit included, wins over the carried zoom when the copy loads, also through a further edit before that load
+- **THEN** the edit carries what they set, and what they set on the copy, Fit away from fit included, wins over the carried zoom when the copy loads, also through a further edit before that load
+- **AND** an action that changes nothing (the unavailable zoom out at fit, Fit at fit, a pan against an edge) is no choice: the carried zoom still applies
 - **AND** an untouched copy takes the carried zoom when it loads if its shape matches, and is shown at fit if not
 
 #### Scenario: A placeholder's size is no shape

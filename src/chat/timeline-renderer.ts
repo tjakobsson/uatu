@@ -4,6 +4,7 @@ import { activeInteractionRequests } from "./interaction-order";
 import { workerExecutionClockRuns, workerState, workerStateLabel } from "./worker-state";
 import type { BackgroundTaskItem } from "./types";
 import { escapeHtml, escapeHtmlAttribute } from "../shared/html";
+import { ATTACHMENT_VIEW_SELECTOR, attachmentViewAttributes, clearAttachmentView } from "./attachment-view";
 import { loginActionMarkup, type LoginAction } from "./login-action";
 import { renderTerminalText, tailStart, terminalLinesToHtml, terminalTextToHtml } from "./ansi";
 import { appState } from "../shell/state";
@@ -1082,9 +1083,10 @@ function renderMessageAttachments(attachments: readonly MessageAttachment[] | un
     if (!attachment.id) {
       return `<span class="chat-message-attachment is-missing" role="listitem"><span class="chat-attachment-missing" aria-hidden="true">?</span><span class="chat-attachment-name">${name}</span></span>`;
     }
-    const src = escapeHtmlAttribute(appUrl(`/api/chat/attachments/${encodeURIComponent(attachment.id)}`));
+    const source = appUrl(`/api/chat/attachments/${encodeURIComponent(attachment.id)}`);
+    const src = escapeHtmlAttribute(source);
     const label = escapeHtmlAttribute(`View ${attachment.name} full size`);
-    return `<span class="chat-message-attachment" role="listitem"><button type="button" class="chat-attachment-view" data-attachment-view="${src}" data-attachment-view-name="${escapeHtmlAttribute(attachment.name)}" data-attachment-view-type="${escapeHtmlAttribute(attachment.mimeType)}" aria-label="${label}"><img class="chat-message-attachment-thumb" src="${src}" alt="${escapeHtmlAttribute(attachment.name)}" loading="lazy"></button><span class="chat-attachment-name">${name}</span></span>`;
+    return `<span class="chat-message-attachment" role="listitem"><button type="button" class="chat-attachment-view" ${attachmentViewAttributes({ source, name: attachment.name, type: attachment.mimeType })} aria-label="${label}"><img class="chat-message-attachment-thumb" src="${src}" alt="${escapeHtmlAttribute(attachment.name)}" loading="lazy"></button><span class="chat-attachment-name">${name}</span></span>`;
   });
   return `<div class="chat-message-attachments" role="list" aria-label="Attached images">${entries.join("")}</div>`;
 }
@@ -1101,10 +1103,10 @@ export function decorateAttachmentImages(root: HTMLElement): void {
       placeholder.textContent = "?";
       image.closest(".chat-message-attachment")?.classList.add("is-missing");
       // Bytes are gone; a viewer opening on this reference has nothing to show.
-      const view = image.closest<HTMLButtonElement>("[data-attachment-view]");
+      const view = image.closest<HTMLButtonElement>(ATTACHMENT_VIEW_SELECTOR);
       if (view) {
         view.disabled = true;
-        view.removeAttribute("data-attachment-view");
+        clearAttachmentView(view);
       }
       image.replaceWith(placeholder);
     }, { once: true });
