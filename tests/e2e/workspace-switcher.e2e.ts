@@ -451,6 +451,42 @@ test.describe("touch", () => {
     await captureScreenshot(page, testInfo, "switcher-touch-open");
   });
 
+  test("the open sheet fits the visible viewport, so the software keyboard never covers its last rows", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    // Chromium shows no software keyboard: the visual viewport stands in.
+    await page.addInitScript(() => Object.defineProperty(window, "visualViewport", { configurable: true, value: Object.assign(new EventTarget(), { height: 844, width: 390, offsetTop: 0, offsetLeft: 0, scale: 1 }) }));
+    await openAtlas(hub, page);
+    await openSwitcher(page, { tap: true });
+    await search(page).tap();
+    const setVisual = (visual: { height: number; offsetTop: number }) => page.evaluate(visual => {
+      Object.assign(window.visualViewport!, visual);
+      window.visualViewport!.dispatchEvent(new Event("resize"));
+    }, visual);
+    // The last row, scrolled into the list's view, and the sheet's box.
+    const shown = () => page.evaluate(() => {
+      const rows = document.querySelectorAll<HTMLElement>("#switcher-checkouts [role=option]");
+      const last = rows[rows.length - 1]!;
+      last.scrollIntoView({ block: "end" });
+      const sheet = document.querySelector<HTMLElement>("#hub-menu")!.getBoundingClientRect();
+      const row = last.getBoundingClientRect();
+      return { top: Math.round(sheet.top), bottom: Math.round(sheet.bottom), rowBottom: Math.round(row.bottom) };
+    });
+
+    // The keyboard opens: the sheet ends above it, its last row in view.
+    await setVisual({ height: 480, offsetTop: 0 });
+    await expect.poll(async () => (await shown()).bottom).toBeLessThanOrEqual(480);
+    expect((await shown()).rowBottom).toBeLessThanOrEqual(480);
+    // The visible region pans down while the keyboard is up.
+    await setVisual({ height: 400, offsetTop: 60 });
+    await expect.poll(async () => (await shown()).top).toBeGreaterThanOrEqual(60);
+    const panned = await shown();
+    expect(panned.bottom).toBeLessThanOrEqual(460);
+    expect(panned.rowBottom).toBeLessThanOrEqual(460);
+    // The keyboard closes: the sheet reaches the bottom again.
+    await setVisual({ height: 844, offsetTop: 0 });
+    await expect.poll(async () => (await shown()).bottom).toBe(844);
+  });
+
   test("the arrow keys rove the four tabs and skip the switcher, which is one Tab stop after them", async ({ hub, hubContext }) => {
     const page = await hubContext.newPage();
     await openAtlas(hub, page);

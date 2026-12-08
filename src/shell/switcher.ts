@@ -21,6 +21,7 @@
 // Escape closes it, returning focus to the control that opened it.
 
 import { escapeHtml, escapeHtmlAttribute } from "../shared/html";
+import { createVisualViewportSizer, type VisualViewportSizer } from "../shared/visual-viewport";
 import { START_WORDS, middleTruncate, nextListSelection, switcherSpokenName } from "./switcher-model";
 
 // What the Hub's part (hub-nav.ts) contributes.
@@ -91,6 +92,7 @@ export function initSwitcher(): void {
   // A new document (tests mount one each): nothing carries over.
   root = document;
   hub = null;
+  visualSizer = null;
   Object.assign(state, { open: false, opener: null, query: "", active: null });
   const toggle = $<HTMLButtonElement>("#hub-toggle");
   const button = $<HTMLButtonElement>("#switcher-button");
@@ -213,6 +215,33 @@ function paintBadge(badge: HTMLElement | null, value: SwitcherHubFacts["badge"])
 
 // --- Opening and closing --------------------------------------------------------
 
+// Touch's sheet fits the visible viewport while it is open: iOS lays the
+// software keyboard over the layout viewport, so a sheet sized to it keeps
+// its last rows (the search's results) behind the keyboard. The sheet is
+// placed at the visible region's top and ends at its bottom.
+let visualSizer: VisualViewportSizer | null = null;
+
+function fitSheetToVisualViewport(panel: HTMLElement, fit: boolean): void {
+  if (!fit) {
+    visualSizer?.detach();
+    return;
+  }
+  visualSizer ??= createVisualViewportSizer({
+    viewport: window.visualViewport ?? null,
+    onMetrics(metrics) {
+      if (metrics === null) {
+        panel.style.removeProperty("--switcher-visual-top");
+        panel.style.removeProperty("--switcher-visual-bottom");
+        return;
+      }
+      const below = Math.max(0, window.innerHeight - metrics.offsetTop - metrics.height);
+      panel.style.setProperty("--switcher-visual-top", `${Math.round(metrics.offsetTop)}px`);
+      panel.style.setProperty("--switcher-visual-bottom", `${Math.round(below)}px`);
+    },
+  });
+  visualSizer.attach();
+}
+
 export function openSwitcher(options: { opener?: HTMLElement } = {}): void {
   initSwitcher();
   const panel = $<HTMLElement>("#hub-menu");
@@ -228,6 +257,7 @@ export function openSwitcher(options: { opener?: HTMLElement } = {}): void {
   const backdrop = $<HTMLElement>("#switcher-backdrop");
   if (backdrop) backdrop.hidden = false;
   for (const control of document.querySelectorAll(OPENERS)) control.setAttribute("aria-expanded", "true");
+  fitSheetToVisualViewport(panel, touchMode());
   positionPanel();
   renderPanel();
   const scroller = panel.querySelector<HTMLElement>(".switcher-scroll");
@@ -245,6 +275,7 @@ export function closeSwitcher(options: { restoreFocus?: boolean } = {}): void {
   if (!panel || !state.open) return;
   state.open = false;
   panel.hidden = true;
+  fitSheetToVisualViewport(panel, false);
   const backdrop = $<HTMLElement>("#switcher-backdrop");
   if (backdrop) backdrop.hidden = true;
   for (const control of document.querySelectorAll(OPENERS)) control.setAttribute("aria-expanded", "false");

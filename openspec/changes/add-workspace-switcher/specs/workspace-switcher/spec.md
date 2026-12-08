@@ -40,6 +40,7 @@ Activating the switcher SHALL open one labelled modal dialog titled `Switch`: a 
 - **THEN** the status card folds away and Checkouts shows only rows whose name, branch, state or repository match, under their repository headings
 - **AND** when nothing matches the section folds away, and clearing the field brings the status card and every row back
 - **AND** on touch the field is not focused on open, so the keyboard does not cover the list; on desktop focus starts in it
+- **AND** on touch the open sheet fits the visible viewport, so once the field is focused the software keyboard covers none of its rows
 
 #### Scenario: Keyboard and screen readers
 - **WHEN** focus is in the search field

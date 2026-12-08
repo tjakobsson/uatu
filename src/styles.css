@@ -1264,17 +1264,20 @@ html[data-ui-mode="touch"] .switcher-start {
 }
 
 /* Touch: a full-height sheet over every tab. */
+/* --switcher-visual-top/-bottom: the visible viewport's edges while the
+   sheet is open (shell/switcher.ts), so the software keyboard never covers
+   it. A keyboard over the bottom edge also covers its safe area. */
 html[data-ui-mode="touch"] .switcher {
-  top: calc(env(safe-area-inset-top) + 0.75rem);
+  top: calc(var(--switcher-visual-top, 0px) + env(safe-area-inset-top) + 0.75rem);
   left: 0;
   right: 0;
-  bottom: 0;
+  bottom: var(--switcher-visual-bottom, 0px);
   width: auto;
   max-height: none;
   border-radius: 1rem 1rem 0 0;
   border-bottom: 0;
   font-size: 1rem;
-  padding-bottom: env(safe-area-inset-bottom);
+  padding-bottom: max(0px, calc(env(safe-area-inset-bottom) - var(--switcher-visual-bottom, 0px)));
 }
 
 html[data-ui-mode="touch"] .switcher-grab {
@@ -1295,7 +1298,7 @@ html[data-ui-mode="touch"] .switcher-search input {
    the left and the lists on the right. */
 @media (max-height: 500px) {
   html[data-ui-mode="touch"] .switcher {
-    top: env(safe-area-inset-top);
+    top: calc(var(--switcher-visual-top, 0px) + env(safe-area-inset-top));
     border-radius: 0;
     padding-left: env(safe-area-inset-left);
     padding-right: env(safe-area-inset-right);
