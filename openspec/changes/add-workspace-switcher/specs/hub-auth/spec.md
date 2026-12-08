@@ -5,7 +5,7 @@
 Sign-out SHALL revoke only the presented server-side session immediately across cookie and bearer transports, clear its cookie, and remain available on the Hub's own pages (the dashboard, Settings and its device sessions) through a protected POST. The in-session workspace switcher does not offer it; from a workspace it is one step away through the switcher's Hub dashboard or Settings link.
 
 #### Scenario: A user signs out from the dashboard or in-session workspace switcher
-- **WHEN** a user signs out from the dashboard or Settings
+- **WHEN** a user signs out from the dashboard or Settings, reached from a workspace through the in-session workspace switcher's Hub dashboard or Settings link
 - **THEN** The hub SHALL provide a logout action — a POST endpoint guarded by the same-origin check for cookie-authenticated requests — that marks the presented session revoked in the session store and clears the cookie.
 - **AND** Revocation SHALL be server-side and immediate: any subsequent request presenting that session id, by cookie or bearer, SHALL be treated as unauthenticated.
 - **AND** The dashboard and Settings SHALL surface sign-out as a control; the in-session workspace switcher SHALL link to them instead of offering its own entry.
