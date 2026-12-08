@@ -36,38 +36,38 @@ export type BodyFramingTracker = { feed: (data: Buffer) => number; readonly done
 /** Strips HTTP optional whitespace (SP and HTAB) only, unlike `trim()`. */
 const trimOws = (text: string) => text.replace(/^[ \t]+|[ \t]+$/g, "");
 
-/** The end of a final answer's body (RFC 9112 6.3): none for a HEAD request
- * or a 204/304, the chunked framing when it is the last of a well-formed
- * transfer-coding list, or
- * a single Content-Length of at most 15 significant digits (an exact number).
- * Anything else is delimited by the connection's close, which `undefined`
- * stands for. */
+/** The end of a final answer's body (RFC 9112 6.3). Malformed framing comes
+ * first and always means the connection's close, which `undefined` stands
+ * for. Otherwise: no body for a HEAD request or a 204/304; the chunked
+ * framing when it is the last of a well-formed transfer-coding list; or a
+ * single Content-Length of at most 15 significant digits (an exact number).
+ * Anything else is delimited by the connection's close. */
 export function createBodyFramingTracker(method: string | undefined, status: string | undefined, headerLines: string[]): BodyFramingTracker | undefined {
-  // A folded (obs-fold) line anywhere continues some field whose value this
-  // line-by-line reading would get wrong, so it breaks the framing, even of
-  // an answer that would otherwise have no body.
-  if (headerLines.some(line => line.startsWith(" ") || line.startsWith("\t"))) return undefined;
-  // So does any line that is not `name: value` with a token name directly
-  // before the colon: whitespace there could hide a framing field.
+  // Malformed framing breaks the framing, even of an answer that would have
+  // no body: a folded (obs-fold) line, which continues some field this
+  // line-by-line reading would get wrong; a bare CR or LF inside a line; a
+  // line that is not a token name directly followed by a colon, since
+  // whitespace there could hide a framing field; and invalid
+  // Transfer-Encoding or Content-Length values (below).
+  if (headerLines.some(line => line.startsWith(" ") || line.startsWith("\t") || /[\r\n]/.test(line))) return undefined;
   if (!headerLines.every(line => /^[!#$%&'*+.^_`|~0-9A-Za-z-]+:/.test(line))) return undefined;
-  if (method === "HEAD" || status === "204" || status === "304") return fixedBodyEnd(0);
   const values = (name: string) => headerLines.flatMap(line => {
     const colon = line.indexOf(":");
-    return colon > 0 && line.slice(0, colon).toLowerCase() === name ? [trimOws(line.slice(colon + 1))] : [];
+    return line.slice(0, colon).toLowerCase() === name ? [trimOws(line.slice(colon + 1))] : [];
   });
   // Every listed coding must be a plain token (no parameters, no empty
-  // element), with chunked only last; otherwise the framing is broken. Any Transfer-Encoding, even an
-  // empty one, rules out Content-Length.
+  // element), with chunked only last. Any Transfer-Encoding, even an empty
+  // one, rules out Content-Length.
   const transferEncodings = values("transfer-encoding");
-  if (transferEncodings.length) {
-    const codings = transferEncodings.join(",").split(",").map(coding => trimOws(coding).toLowerCase());
-    if (!codings.every(coding => /^[!#$%&'*+.^_`|~0-9a-z-]+$/.test(coding))) return undefined;
-    if (codings.slice(0, -1).includes("chunked")) return undefined;
-    return codings.at(-1) === "chunked" ? chunkedBodyEnd() : undefined;
-  }
-  const lengths = values("content-length");
+  const codings = transferEncodings.join(",").split(",").map(coding => trimOws(coding).toLowerCase());
+  if (transferEncodings.length && (!codings.every(coding => /^[!#$%&'*+.^_`|~0-9a-z-]+$/.test(coding))
+    || codings.slice(0, -1).includes("chunked"))) return undefined;
+  const lengths = transferEncodings.length ? [] : values("content-length");
   const length = lengths.length === 1 ? /^0*(\d{0,15})$/.exec(lengths[0]!) : null;
-  return length && lengths[0] !== "" ? fixedBodyEnd(Number(length[1] || "0")) : undefined;
+  if (lengths.length && !(length && lengths[0] !== "")) return undefined;
+  if (method === "HEAD" || status === "204" || status === "304") return fixedBodyEnd(0);
+  if (transferEncodings.length) return codings.at(-1) === "chunked" ? chunkedBodyEnd() : undefined;
+  return length ? fixedBodyEnd(Number(length[1] || "0")) : undefined;
 }
 function fixedBodyEnd(length: number): BodyFramingTracker {
   let remaining = length;
@@ -87,14 +87,14 @@ function chunkedBodyEnd(): BodyFramingTracker {
   // Within a size line: reading digits, then spaces or tabs, then an extension.
   let sizePart: "digits" | "space" | "extension" = "digits";
   // The chunk size's hex digits after leading zeroes, and whether it had any.
-  let significantHex = "", sawSizeDigit = false, lineLength = 0, remaining = 0, afterCr = false;
+  let significantHex = "", sawSizeDigit = false, lineHasBytes = false, remaining = 0, afterCr = false;
   const lineEnd = () => {
     if (state === "size") {
       if (!sawSizeDigit || sizePart === "space") state = "unframed";
       else state = (remaining = significantHex === "" ? 0 : Number.parseInt(significantHex, 16)) === 0 ? "trailer" : "data";
-    } else if (state === "data-end") state = lineLength === 0 ? "size" : "unframed";
-    else if (lineLength === 0) state = "done";
-    sizePart = "digits"; significantHex = ""; sawSizeDigit = false; lineLength = 0;
+    } else if (state === "data-end") state = lineHasBytes ? "unframed" : "size";
+    else if (!lineHasBytes) state = "done";
+    sizePart = "digits"; significantHex = ""; sawSizeDigit = false; lineHasBytes = false;
   };
   const sizeByte = (byte: number) => {
     const char = String.fromCharCode(byte);
@@ -118,7 +118,7 @@ function chunkedBodyEnd(): BodyFramingTracker {
       if (afterCr) { afterCr = false; if (byte === 0x0a) lineEnd(); else state = "unframed"; continue; }
       if (byte === 0x0d) { afterCr = true; continue; }
       if (byte === 0x0a) { state = "unframed"; continue; }
-      lineLength++;
+      lineHasBytes = true;
       if (state === "size") sizeByte(byte);
     }
     return i;

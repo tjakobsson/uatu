@@ -172,7 +172,7 @@ describe("media boundary preserves the other Hub protocols", () => {
   test("a refused WebSocket upgrade does not answer the browser's next request on that connection", async () => {
     // WebKit reuses the connection a refused upgrade arrived on for its next
     // fetch; that fetch must not be handled as the refused upgrade's URL.
-    const connection = openRawHttpConnection(hub.port!);
+    const connection = openRawHttpConnection(hub.port!, { allowHalfOpen: true });
     try {
       const host = `127.0.0.1:${hub.port}`;
       connection.socket.write(websocketUpgradeRequest("/s/project/api/terminal?t=forged", host, { Origin: origin }));

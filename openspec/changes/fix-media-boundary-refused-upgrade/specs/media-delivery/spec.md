@@ -42,8 +42,7 @@ Media GET/HEAD SHALL use revision-bound routes under the workspace base path, en
 - **AND** a chunked body counts as framed only if every line ends with CRLF, every chunk size has at most 13 significant hex digits, and anything after a size is an extension introduced by `;` (optionally after spaces or tabs); extension and trailer lines may be of any length
 - **AND** framing header values are trimmed of HTTP whitespace (spaces and tabs) only; other whitespace, such as a no-break space, is not trimmed, and the remaining value must match its field's grammar or the framing is broken
 - **AND** a `Transfer-Encoding` frames the body as chunked only if every listed coding is a plain token, without parameters or empty elements, and `chunked` appears only as the last; any `Transfer-Encoding`, even an empty or broken one, rules out `Content-Length` framing
-- **AND** a folded (obs-fold) header line anywhere in the answer's header block breaks the framing, even for a HEAD request or a 204 or 304 status
-- **AND** so does any header line that is not a field name directly followed by a colon, such as a name with whitespace before its colon
+- **AND** malformed framing breaks the framing even for a HEAD request or a 204 or 304 status: a folded (obs-fold) header line anywhere in the answer's header block, a bare CR or LF anywhere in it, a header line that is not a field name directly followed by a colon (such as a name with whitespace before its colon), or an invalid `Transfer-Encoding` or `Content-Length` value; only well-formed framing on those answers means no body
 - **AND** an answer without any of these framings, or whose framing breaks those rules, is complete when the application closes its connection
 
 #### Scenario: A client that reads slowly gets the whole refused answer
@@ -87,7 +86,7 @@ Media GET/HEAD SHALL use revision-bound routes under the workspace base path, en
 - **WHEN** the application accepts an upgrade request with `101 Switching Protocols`, after any informational answers
 - **THEN** the connection carries the upgraded protocol in both directions, including bytes the client sent after its handshake, in order, with the same handlers and public context, and the WebSocket protocol and the application's close semantics are unchanged
 - **AND** the TCP retirement of the client connection follows the same drain-and-linger rule as a refused upgrade's
-- **AND** the `101` and what followed it are flushed to the client before the application's side is read further, and when the application closes, what is already queued for the client still reaches it, after which the client connection is retired like a refused one (lingering at most 2 seconds), even if the client keeps its side open
+- **AND** on the `101`, the client bytes held so far (at most 64 KiB) and then any held end of input are forwarded to the application, the `101` and what followed it are written to the client with backpressure, and the tunnel starts only once that write has been flushed to the client, the application's side not being read further before then; and when the application closes, what is already queued for the client still reaches it, after which the client connection is retired like a refused one (lingering at most 2 seconds), even if the client keeps its side open
 
 #### Scenario: An ignored audio file is requested
 - **WHEN** an authenticated client requests an indexed, permitted ignored audio file

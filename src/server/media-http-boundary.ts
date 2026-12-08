@@ -357,7 +357,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     // A private error retires the client side through the draining path at
     // once, rather than discarding queued bytes, and without waiting for the
     // close Bun defers past the error.
-    upstream.on("error", () => clientRetirement.retire("drain")); socket.on("error", () => { clientRetirement.retire("abort"); upstream.destroy(); });
+    upstream.on("error", () => clientRetirement.retire("drain")); socket.on("error", closeBoth);
     socket.on("close", () => { upstream.destroy(); resetUpgradeBookkeeping(); });
     upstream.on("close", () => { resetUpgradeBookkeeping(); clientRetirement.retire("drain"); });
     if (head.length) hold(head);
@@ -420,7 +420,9 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
         writeClient(Buffer.from(`${kept.join("\r\n")}\r\nConnection: close\r\n\r\n`, "latin1"));
         socket.resume(); // discard what the browser sends next
         dropHeld(); forwardEnd();
-        relayRefusedBody(createBodyFramingTracker(request.method, status, lines.slice(1)), rest);
+        // A bare CR or LF in the status line breaks the framing as it would in
+        // a header line.
+        relayRefusedBody(/[\r\n]/.test(lines[0]!) ? undefined : createBodyFramingTracker(request.method, status, lines.slice(1)), rest);
         return;
       }
     };

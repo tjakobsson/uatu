@@ -4,7 +4,7 @@
 // that leaves the connection open, or arrives in chosen pieces).
 
 import type { Server } from "bun";
-import { createServer, type AddressInfo, type Socket } from "node:net";
+import { connect, createServer, type AddressInfo, type Socket } from "node:net";
 import { MetricsRegistry } from "../src/debug/metrics";
 import { startMediaHttpBoundary, type MediaHttpBoundaryOptions } from "../src/server/media-http-boundary";
 import { bodyAfterHead } from "./raw-http-connection";
@@ -32,6 +32,19 @@ export function upgradeGauges(metrics: PeakMetrics) {
     answerBytes: () => metrics.get("media.upgrade_answer_bytes_total"),
     retiring: () => metrics.get("media.upgrade_retiring"),
   };
+}
+
+/** Private connections a boundary opens (pass `connectPrivate` to it), so a
+ * test can watch or drive them. `onPipe` runs whenever the boundary pipes
+ * one of them, before it does. */
+export function capturePrivateConnections(onPipe: (socket: Socket) => void = () => {}) {
+  const opened: Socket[] = [];
+  return { opened, connectPrivate: (options: { host: string; port: number }) => {
+    const socket = connect(options);
+    const pipe = socket.pipe.bind(socket);
+    socket.pipe = (destination, pipeOptions) => { onPipe(socket); return pipe(destination, pipeOptions); };
+    opened.push(socket); return socket;
+  } };
 }
 
 /** How the private listener answers the upgrade request: `refuseAndClose`

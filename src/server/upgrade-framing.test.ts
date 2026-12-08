@@ -35,6 +35,23 @@ test("a folded header line anywhere in the answer head breaks the framing, even 
   expect(framed("X-Note: first", " second", "Content-Length: 5")).toBe(false);
 });
 
+test("a bare CR or LF inside an answer header line breaks the framing", () => {
+  expect(framed("X-Note: a\rb", "Content-Length: 5")).toBe(false);
+  expect(framed("X-Note: a\nb", "Content-Length: 5")).toBe(false);
+  expect(framed("Content-Length: 5\r")).toBe(false);
+});
+
+test("malformed framing breaks even a bodyless answer's framing", () => {
+  // Well-formed framing on HEAD, 204 and 304 still means no body.
+  expect(framedAnswer("HEAD", "404", "Content-Length: 5")).toBe(true);
+  expect(framedAnswer("GET", "304", "Transfer-Encoding: chunked")).toBe(true);
+  // Malformed values, as malformed names and folds already do, break it.
+  expect(framedAnswer("HEAD", "404", "Content-Length: abc")).toBe(false);
+  expect(framedAnswer("GET", "204", "Content-Length: 5", "Content-Length: 5")).toBe(false);
+  expect(framedAnswer("GET", "304", "Transfer-Encoding: chunked, chunked")).toBe(false);
+  expect(framedAnswer("HEAD", "404", "Transfer-Encoding: gzip\u00a0, chunked")).toBe(false);
+});
+
 test("a malformed header line in the answer head breaks the framing", () => {
   // Whitespace before the colon would otherwise hide a framing field.
   expect(framed("Transfer-Encoding : chunked", "Content-Length: 5")).toBe(false);

@@ -2,14 +2,14 @@ import { afterEach, expect, test } from "bun:test";
 import { request as httpRequest } from "node:http";
 import { execFileSync } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { connect, type Socket as NetSocket } from "node:net";
+import type { Socket as NetSocket } from "node:net";
 import path from "node:path";
 import os from "node:os";
 import type { Server } from "bun";
 import { startMediaHttpBoundary, type MediaHttpBoundary } from "./media-http-boundary";
-import { bodyAfterHead, expectRefusedConnectionNotReused, maskedTextFrame, openRawHttpConnection, websocketUpgradeRequest } from "../../tests/raw-http-connection";
+import { bodyAfterHead, expectRefusedConnectionNotReused, maskedTextFrame, openRawHttpConnection, openRawHttpConnectionWithTeardown, websocketUpgradeRequest } from "../../tests/raw-http-connection";
 import { MetricsRegistry } from "../debug/metrics";
-import { PeakMetrics, startPrivateListenerBoundary, upgradeGauges, type PrivateAnswer } from "../../tests/private-listener-boundary";
+import { capturePrivateConnections, PeakMetrics, startPrivateListenerBoundary, upgradeGauges, type PrivateAnswer } from "../../tests/private-listener-boundary";
 
 const disposals: (() => unknown | Promise<unknown>)[] = [];
 /** Every message a fixture's WebSocket handler received. */
@@ -267,28 +267,14 @@ function upgradeFixture() {
 const privateListenerBoundary = (answerWith: PrivateAnswer = "refuseAndClose",
   boundaryOptions?: Parameters<typeof startPrivateListenerBoundary>[2]) =>
   startPrivateListenerBoundary(answerWith, dispose => disposals.push(dispose), boundaryOptions);
-/** Private connections the boundary opens, so a test can watch or drive them.
- * `onPipe` runs whenever the boundary pipes one of them, before it does. */
-function capturePrivateConnections(onPipe: (socket: NetSocket) => void = () => {}) {
-  const opened: NetSocket[] = [];
-  return { opened, connectPrivate: (options: { host: string; port: number }) => {
-    const socket = connect(options);
-    const pipe = socket.pipe.bind(socket);
-    socket.pipe = (destination, pipeOptions) => { onPipe(socket); return pipe(destination, pipeOptions); };
-    opened.push(socket); return socket;
-  } };
-}
 /** Graceful stop must finish within the usual wait. */
 async function stopGracefully(server: { stop: (force?: boolean) => Promise<void> }) {
   let stopped = false;
   const stopping = server.stop(false).then(() => { stopped = true; });
   await until(() => stopped); await stopping;
 }
-function openConnectionWithTeardown(app: { server: { port?: number } }, options?: { allowHalfOpen?: boolean }) {
-  const connection = openRawHttpConnection(app.server.port!, options);
-  disposals.push(() => connection.socket.destroy());
-  return connection;
-}
+const openConnectionWithTeardown = (app: { server: { port?: number } }, options?: { allowHalfOpen?: boolean }) =>
+  openRawHttpConnectionWithTeardown(app.server.port!, dispose => disposals.push(dispose), options);
 const afterHandshakeRequest = (host: string) => `GET /status HTTP/1.1\r\nHost: ${host}\r\nX-After-Handshake: 1\r\n\r\n`;
 /** An h2c upgrade request; `framing` holds any body-framing header lines. */
 const h2cUpgradeRequest = (method: string, target: string, host: string, framing = "", body = "") =>
@@ -309,7 +295,7 @@ const handshakeWithFrame = (host: string, text: string) => Buffer.concat([Buffer
 
 test("a refused upgrade closes the browser's connection instead of capturing its next request", async () => {
   const app = upgradeFixture(); await app.ready;
-  const connection = openConnectionWithTeardown(app);
+  const connection = openConnectionWithTeardown(app, { allowHalfOpen: true });
   connection.socket.write(websocketUpgradeRequest("/refused", app.host));
   await until(() => connection.contentLengthResponse() !== undefined);
   expect(connection.contentLengthResponse()?.status).toBe(404);
@@ -695,10 +681,10 @@ test("lingering: the linger timer destroys a connection whose client never ends 
   expect(Date.now() - ended).toBeLessThan(1500);
 });
 
-/** A refusal the application starts and then resets while what it sent is
- * queued for a client that reads nothing yet. Resolves once the boundary has
- * started retiring the client side (the `media.upgrade_retiring` gauge). */
-async function failedRefusalToPausedClient() {
+/** A refusal the application starts with 8 MiB of a longer body, to a
+ * client that reads nothing yet; resolves once the boundary has paused for
+ * that client, with the application's socket for the test to reset. */
+async function refusalQueuedForPausedClient() {
   const sent = 8 * 1024 * 1024;
   let privateSide!: NetSocket;
   const app = await privateListenerBoundary(socket => {
@@ -709,13 +695,13 @@ async function failedRefusalToPausedClient() {
   connection.socket.pause();
   connection.socket.write(websocketUpgradeRequest("/refused", app.host));
   await until(() => app.backpressure() === 1);
-  privateSide.resetAndDestroy();
-  await until(() => app.retiring() === 1);
-  return { app, connection };
+  return { app, connection, privateSide };
 }
 
 test("draining: a connection still draining when stop starts is destroyed once flushed, without lingering", async () => {
-  const { app, connection } = await failedRefusalToPausedClient();
+  const { app, connection, privateSide } = await refusalQueuedForPausedClient();
+  privateSide.resetAndDestroy();
+  await until(() => app.retiring() === 1);
   let stopped = false;
   const stopping = app.server.stop(false).then(() => { stopped = true; });
   connection.socket.resume();
@@ -797,16 +783,7 @@ test("the boundary's 400 for an upgrade with a body reaches a client that keeps 
 });
 
 test("a reset of the private side still lets the client drain what was queued for it", async () => {
-  const sent = 8 * 1024 * 1024;
-  let privateSide!: NetSocket;
-  const app = await privateListenerBoundary(socket => {
-    privateSide = socket; socket.write(`HTTP/1.1 404 Not Found\r\nContent-Length: ${sent * 2}\r\n\r\n${"x".repeat(sent)}`);
-  });
-  app.wire.answer();
-  const connection = openConnectionWithTeardown(app, { allowHalfOpen: true });
-  connection.socket.pause();
-  connection.socket.write(websocketUpgradeRequest("/refused", app.host));
-  await until(() => app.backpressure() === 1);
+  const { app, connection, privateSide } = await refusalQueuedForPausedClient();
   privateSide.resetAndDestroy();
   await until(() => app.wire.closed);
   connection.socket.resume();
