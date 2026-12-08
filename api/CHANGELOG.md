@@ -8,7 +8,7 @@ Compatibility: additive
 
 ### Changes
 
-- `TokenUsage.costUsd` on an OpenCode 2.x message for an `openai` model a subscription covers, which OpenCode reports as zero, is now the workspace's figure for that message at OpenCode's catalog list prices. It is reported like any other cost, as Claude Code's own estimate on a Pro/Max plan is. A message OpenCode prices itself keeps OpenCode's figure. The schema is unchanged.
+- `TokenUsage.costUsd` on an OpenCode 2.x `openai` message that OpenCode reports at zero, has tokens, and whose model has an exact entry in OpenCode's catalog is now the workspace's figure for that message at the catalog's list prices (models a ChatGPT subscription covers are the usual case). A message OpenCode prices itself keeps OpenCode's figure. The schema is unchanged.
 
 ### Migration
 
