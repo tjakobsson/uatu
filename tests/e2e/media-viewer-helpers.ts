@@ -30,10 +30,16 @@ export async function backdropPoint(page: Page): Promise<{ x: number; y: number 
   const point = await page.evaluate(() => {
     const viewport = document.querySelector(".media-viewer-viewport")!.getBoundingClientRect();
     const stage = document.querySelector(".media-viewer-stage")!.getBoundingClientRect();
+    // The chrome is not backdrop: the gap above the media starts below the
+    // caption, and the one below it ends above the toolbar.
+    const caption = document.querySelector<HTMLElement>(".media-viewer-caption")!;
+    const above = caption.hidden ? viewport.top : Math.max(viewport.top, caption.getBoundingClientRect().bottom);
+    const below = Math.min(viewport.bottom, document.querySelector(".media-viewer-toolbar")!.getBoundingClientRect().top);
     const gaps = [
       { size: stage.left - viewport.left, x: (viewport.left + stage.left) / 2, y: stage.top + stage.height / 2 },
       { size: viewport.right - stage.right, x: (stage.right + viewport.right) / 2, y: stage.top + stage.height / 2 },
-      { size: stage.top - viewport.top, x: stage.left + stage.width / 2, y: (viewport.top + stage.top) / 2 },
+      { size: stage.top - above, x: stage.left + stage.width / 2, y: (above + stage.top) / 2 },
+      { size: below - stage.bottom, x: stage.left + stage.width / 2, y: (stage.bottom + below) / 2 },
     ];
     return gaps.sort((a, b) => b.size - a.size)[0]!;
   });
