@@ -2198,7 +2198,10 @@ inline controls, only the viewer; a frame counts as small until its
 controller has measured it. Chat attachment thumbnails are
 viewer-only at any size (they preview a larger image) and get no frame. An image that shares its link
 with other content stays a plain link, unframed. `imageKind` (`media.ts`)
-decides raster against vector: only an image whose URL names a raster
+decides raster against vector (an image inside another interactive
+element, such as a `<summary>`, a button or a label, is left plain like one
+in a link with other content, and a Mermaid syntax-error drawing gets no
+zoom): only an image whose URL names a raster
 extension (or a raster `data:` URL) is raster; any other, of whatever origin,
 is treated as vector, so it gets no "1:1 actual pixels" or pixelation. Chat
 is the documented exception: its URLs (`blob:` previews, extensionless
@@ -2207,10 +2210,12 @@ recorded for the attachment or the captured visual (`chatMediaKind`,
 `src/chat/media-viewer.ts`), unknown being vector. A responsive image's own
 bitmap is measured only for raster media zoomed past fit, so zooming never
 loads an SVG again. The inline controller has one gate
-(`InlineZoomOptions.active`): every listener, observer, scroll placement,
-deferred frame and bitmap probe of its own acts, and writes to the frame,
-only while the surface presents the media; only the surface's own commands
-(`fit`, `restore`, `dispose`) are not gated. A frame taken out of the
+(`owned`, reading `InlineZoomOptions.active`): every entry point of its own,
+each event listener (Enter and Space included), both ResizeObservers, every
+deferred frame, the scroll listener's placement, the bitmap probe's load and
+the commit timer, runs through it, and while the surface does not present
+the media writes nothing to the frame and calls nothing on the surface; only
+the surface's own commands (`fit`, `restore`, `dispose`) are not gated. A frame taken out of the
 document (a cleared timeline, a replaced body) releases its observers and
 listeners at their next call, so a chat conversation switch leaves nothing
 watching its visuals.
@@ -2292,15 +2297,17 @@ the first controller, since some screen readers miss a change to a region
 inserted with it), never a gesture. A
 backdrop tap closes only once it has settled (no second press within
 `DOUBLE_TAP_MAX_GAP_MS`, the window mouse clicks also pair in, rather than
-the native `dblclick`), so a double-click or double-tap on the media or
+the native `dblclick`, measured from the first release to the second press), so a double-click or double-tap on the media or
 the backdrop fits; the toolbar's controls are controls, so pressing one twice
 runs it twice. The
 viewport cancels every `touchend`, so the click a closing tap would end in
 never reaches the page. Closing tears the open down at once rather than on
 the dialog's queued `close` event, which would otherwise clear a viewer
 opened again in between. Opened by a click or a tap, focus on close shows no
-ring until a key is pressed (`data-pointer-opened`), judged by the focus the
-viewer was activated from, read before `showModal()` moves it. The zoom
+ring until a key is pressed (`data-pointer-opened`), judged by the activation
+itself (`viaKeyboard`: a key, or a click with no pointer detail), passed by
+the surface, and otherwise by the focus the viewer was opened from, read
+before `showModal()` moves it. The zoom
 level holds its place in the toolbar before the first fit writes it, and
 fitted media fits again whenever the toolbar or the caption changes size (a
 toolbar wrapping into a second row), so outside that exception the toolbar

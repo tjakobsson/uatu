@@ -351,6 +351,24 @@ E2E fixtures go through `/__e2e/reset` extras, as in
   `markdown.test.ts` and `timeline-renderer.test.ts`.
 - [x] 12.6 One preview mount helper (`mountPreviewMedia`); smaller cleanups.
 
+## 13. Sixth review fixes
+
+- [x] 13.1 Every inline-controller entry point runs through one gate
+  (`owned`); the inactive-frame test covers load, resize, scroll, a settle
+  commit, a bitmap probe, Enter, Space, clicks and gestures, with no DOM
+  write and no open or announcement. Verified with `inline.test.ts`.
+- [x] 13.2 Double-taps pair by the second press. Verified with
+  `gestures.test.ts` and `viewer.test.ts`.
+- [x] 13.3 The touch fixture waits for the first preview before opening
+  Files (`tests/e2e/fixtures.ts`).
+- [x] 13.4 Tab order normalized on the activator; images inside interactive
+  elements and Mermaid error drawings stay plain. Verified through the
+  Markdown renderer in `src/preview/media-zoom.test.ts`.
+- [x] 13.5 The viewer's focus ring follows the activation's modality
+  (`viaKeyboard`). Verified with `inline.test.ts` and `viewer.test.ts`.
+- [x] 13.6 Shared `markZoomLimits`; `disposeIfDetached`; no `<img srcset>`
+  branch.
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with

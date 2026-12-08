@@ -487,9 +487,18 @@ gets its toolbar beside it, touching it, at the top of the part in view (a
 hit test steps down past a sticky header), on the right or else the left;
 with no room on either side, over that top, the only place left in view.
 
-An image inside the link or `<picture>` that activates for it keeps no tab
-stop of its own (an author's `tabindex` on it survives sanitizing), so the
-media has one. An image stays settled once it has loaded its real source: a
+The activator takes its natural place in the tab order, and nothing inside
+it (an image or a `<picture>` in a link, an image in a `<picture>`) keeps a
+tab stop: an author's `tabindex` survives sanitizing, and a positive one on
+the link would carry Tab away from its toolbar. An image inside another
+interactive element (a disclosure's `<summary>`, a button, a label) is left
+plain, as one sharing its link with other content is. A Mermaid syntax
+error, which Mermaid draws as a diagram, gets no zoom. The viewer's focus
+ring follows the activation itself (`viaKeyboard`), which each surface
+passes from the triggering event, since the focus left behind can belong to
+an earlier keyboard use. A double-tap or double-click pairs by the second
+press, within the window after the first release, the same moment a
+settling backdrop tap is cancelled. An image stays settled once it has loaded its real source: a
 placeholder swapped back in off-screen does not stop its zoom from being
 saved.
 
@@ -528,7 +537,7 @@ pixelation threshold counts device pixels the same way, through one rule
 zoom (inline zoom never goes below fit); in the viewer it is a scale above
 the current fit scale, so 1:1 counts only where it zooms in. "Natural" is
 the bitmap's width (measured only for raster media zoomed past fit, and for
-any image in a `<picture>` or with a `srcset`, whose density descriptor can
+any image in a `<picture>` (sanitizing strips an `<img>`'s own `srcset`), whose density descriptor can
 apply even when its URL is the fallback's own): a `srcset` candidate reports its width over its density
 descriptor, so inline measures that source from a copy loaded without one,
 as the viewer shows it (smooth until known). A 200px PNG laid
@@ -565,13 +574,15 @@ call `closeMermaidViewer()`:
   shown media current again, as does the image preview keeping its element
   in place for a file selected again.
 - **The controller's own gate.** The inline controller keeps the rule
-  itself: every listener, observer, scroll placement, deferred frame and
-  bitmap probe it runs on its own goes through one gate (`owned`, reading
-  `InlineZoomOptions.active`) before it writes anything; a click or a key
-  still has its default prevented, but writes nothing, until the surface
-  accepts it. The surface's commands (`fit`, `restore`, `dispose`) are not
-  gated. A settle commit still pending when the surface lets go is the one
-  write left outside it, and the surface's `fit()` cancels it.
+  itself: every entry point it runs on its own goes through one gate
+  (`owned`, reading `InlineZoomOptions.active`) as its first step: each
+  event listener (Enter and Space included), both ResizeObservers and the
+  frames they defer, the scroll listener's placement, the bitmap probe's
+  load and the commit timer. Unowned, a claimed click still has its default
+  prevented, so a linked image does not follow its link, and a gesture
+  under way ends; nothing writes to the frame and nothing is called on the
+  surface (no open, no announcement). The surface's commands (`fit`,
+  `restore`, `refit`, `snapshot`, `dispose`) are not gated.
 - **One owner, every write.** No zoom markup, zoom state or cache entry is
   written for a body the preview does not present. A rendered diagram is
   framed for zoom by the preview adapter, in its render hook, only when its
