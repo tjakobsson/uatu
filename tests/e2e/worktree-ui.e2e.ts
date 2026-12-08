@@ -173,18 +173,20 @@ for (const touch of [false, true]) test.describe(touch ? "worktree dialog on tou
 
     // Back through the switcher, then through browser history. The face
     // names this checkout's branch, the status card its repository and
-    // branch, and the Checkouts rows are one flat list.
+    // branch, and the Checkouts rows are grouped by repository (this Hub has
+    // two), this repository's group first.
     await picker(page);
     const touchMode = (await page.locator("html").getAttribute("data-ui-mode")) === "touch";
     if (touchMode) await expect(page.locator("#switcher-button .touch-switcher-name")).toHaveText("feature/dialog");
     else await expect(page.locator("#hub-current .hub-toggle-branch")).toHaveText("feature/dialog");
     await expect(page.locator("#switcher-status")).toContainText(parentId);
     await expect(page.locator("#switcher-status")).toContainText("feature/dialog");
-    // No repository headings: + New in the Checkouts heading is this
-    // repository's.
-    await expect(page.locator("#switcher-checkouts")).not.toHaveClass(/\bis-grouped\b/);
-    await expect(page.locator("#switcher-checkouts .switcher-repo-group")).toHaveCount(0);
-    await expect(page.locator("#switcher-checkouts [role=option]").first()).toBeVisible();
+    await expect(page.locator("#switcher-checkouts")).toHaveClass(/\bis-grouped\b/);
+    const firstGroup = page.locator("#switcher-checkouts > .switcher-repo-group").first();
+    await expect(firstGroup).toHaveAttribute("role", "group");
+    await expect(firstGroup).toHaveAttribute("aria-label", parentId);
+    await expect(firstGroup.locator(".switcher-repo-heading")).toHaveText(parentId);
+    // + New in the Checkouts heading is this repository's.
     const forkControl = page.locator("#switcher-new-slot").getByRole("button", { name: `New worktree in ${parentId}`, exact: true });
     await expect(forkControl).toBeVisible();
     await expect(forkControl).toHaveText(/New/);
