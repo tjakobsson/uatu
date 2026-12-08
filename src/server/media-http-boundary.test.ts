@@ -6,7 +6,7 @@ import type { Socket as NetSocket } from "node:net";
 import path from "node:path";
 import os from "node:os";
 import type { Server } from "bun";
-import { createBodyFramingTracker, startMediaHttpBoundary, type MediaHttpBoundary } from "./media-http-boundary";
+import { startMediaHttpBoundary, type MediaHttpBoundary } from "./media-http-boundary";
 import { bodyAfterHead, expectRefusedConnectionNotReused, maskedTextFrame, openRawHttpConnection, websocketUpgradeRequest } from "../../tests/raw-http-connection";
 import { MetricsRegistry } from "../debug/metrics";
 import { PeakMetrics, startPrivateListenerBoundary, upgradeGauges, type PrivateAnswer } from "../../tests/private-listener-boundary";
@@ -550,10 +550,10 @@ test("a refused answer without framing is relayed whole and ends when the applic
 
 /** A refused answer the private listener sends whole while keeping its
  * connection open, which a test closes later through `privateSide`. */
-async function refusedAnswerThatStaysOpen(answer: string) {
+async function refusedAnswerThatStaysOpen(answer: string, options?: { allowHalfOpen?: boolean }) {
   let privateSide: NetSocket | undefined;
   const app = await privateListenerBoundary(socket => { privateSide = socket; socket.write(answer, "latin1"); }); app.wire.answer();
-  const connection = openConnectionWithTeardown(app);
+  const connection = openConnectionWithTeardown(app, options);
   connection.socket.write(websocketUpgradeRequest("/refused", app.host));
   await until(() => privateSide !== undefined && connection.received().length > 0);
   return { app, connection, privateSide: privateSide! };
@@ -586,52 +586,6 @@ test("chunk sizes and Content-Length up to their exact bounds still frame the an
     const { app, connection } = await refusedAnswerThatStaysOpen(`HTTP/1.1 404 Not Found\r\n${rest}`);
     await until(() => connection.closed() && app.wire.ended);
   }
-});
-
-test("framing stays exact up to 15 significant decimal and 13 significant hex digits, and falls back beyond", () => {
-  // Bodies this long cannot be sent, so the trackers are asked directly.
-  const contentLength = (value: string) => framed(`Content-Length: ${value}`);
-  expect(contentLength("999999999999999")).toBe(true);
-  expect(contentLength("000999999999999999")).toBe(true);
-  expect(contentLength("1000000000000000")).toBe(false);
-  const chunkSize = (size: string) => {
-    const body = createBodyFramingTracker("GET", "404", ["Transfer-Encoding: chunked"])!;
-    body.feed(Buffer.from(`${size}\r\n`));
-    return body.framed;
-  };
-  expect(chunkSize("fffffffffffff")).toBe(true);
-  expect(chunkSize("000fffffffffffff")).toBe(true);
-  expect(chunkSize("10000000000000")).toBe(false);
-});
-
-/** Whether an answer with these header lines would be framed by the boundary. */
-const framed = (...lines: string[]) => framedAnswer("GET", "404", ...lines);
-const framedAnswer = (method: string, status: string, ...lines: string[]) => createBodyFramingTracker(method, status, lines)?.framed ?? false;
-
-test("a folded header line anywhere in the answer head breaks the framing, even for a bodyless answer", () => {
-  expect(framed("Content-Length: 5")).toBe(true);
-  expect(framedAnswer("HEAD", "404", "Content-Length: 5")).toBe(true);
-  expect(framedAnswer("GET", "204")).toBe(true);
-  // The fold wins over a bodyless method or status.
-  expect(framedAnswer("HEAD", "404", "Content-Length: 5", " 0")).toBe(false);
-  expect(framedAnswer("GET", "204", "X-Note: first", " second")).toBe(false);
-  // A continuation of the framing field itself, and of an unrelated one.
-  expect(framed("Content-Length: 5", " 0")).toBe(false);
-  expect(framed("Transfer-Encoding: chunked", "\tgzip")).toBe(false);
-  expect(framed("X-Note: first", " second", "Content-Length: 5")).toBe(false);
-});
-
-test("a transfer-coding list with any malformed or empty element breaks the framing", () => {
-  expect(framed("Transfer-Encoding: gzip , chunked")).toBe(true);
-  expect(framed("Transfer-Encoding: gzip", "Transfer-Encoding: chunked")).toBe(true);
-  // A no-break space inside an earlier coding, and an empty element.
-  expect(framed("Transfer-Encoding: gzip\u00a0, chunked")).toBe(false);
-  expect(framed("Transfer-Encoding: gzip,, chunked")).toBe(false);
-  // An empty Transfer-Encoding still governs: no fallback to Content-Length.
-  expect(framed("Transfer-Encoding: ", "Content-Length: 5")).toBe(false);
-  expect(framed("Transfer-Encoding: chunked;foo=bar")).toBe(false);
-  // chunked may only be the last coding (RFC 9112 6.1).
-  expect(framed("Transfer-Encoding: chunked, chunked")).toBe(false);
 });
 
 test("an answer head that grows past the limit without ending closes both connections", async () => {
@@ -703,12 +657,11 @@ test("a client that keeps sending gets the whole refusal, the boundary lingering
 
 // Retiring the client side: open -> draining -> lingering -> destroyed.
 
+const smallRefusal = "HTTP/1.1 404 Not Found\r\nContent-Length: 7\r\n\r\nrefused";
+
 test("lingering: graceful stop ends it at once, well before the linger timer", async () => {
   // The application and the client both keep their sides open.
-  const app = await privateListenerBoundary(socket => socket.write("HTTP/1.1 404 Not Found\r\nContent-Length: 7\r\n\r\nrefused"));
-  app.wire.answer();
-  const connection = openConnectionWithTeardown(app, { allowHalfOpen: true });
-  connection.socket.write(websocketUpgradeRequest("/refused", app.host));
+  const { app, connection } = await refusedAnswerThatStaysOpen(smallRefusal, { allowHalfOpen: true });
   await until(() => connection.ended());
   expect(connection.contentLengthResponse()?.body).toBe("refused");
   const started = Date.now();
@@ -717,10 +670,7 @@ test("lingering: graceful stop ends it at once, well before the linger timer", a
 });
 
 test("lingering: the linger timer destroys a connection whose client never ends it", async () => {
-  const app = await privateListenerBoundary(socket => socket.write("HTTP/1.1 404 Not Found\r\nContent-Length: 7\r\n\r\nrefused"));
-  app.wire.answer();
-  const connection = openConnectionWithTeardown(app, { allowHalfOpen: true });
-  connection.socket.write(websocketUpgradeRequest("/refused", app.host));
+  const { connection } = await refusedAnswerThatStaysOpen(smallRefusal, { allowHalfOpen: true });
   await until(() => connection.ended());
   const ended = Date.now();
   // Writes are discarded while it lingers, and reset once it is destroyed.
@@ -728,18 +678,36 @@ test("lingering: the linger timer destroys a connection whose client never ends 
   expect(Date.now() - ended).toBeGreaterThanOrEqual(1900);
 });
 
-test("draining: a refusal still draining when stop starts is destroyed once flushed, without lingering", async () => {
-  const body = "x".repeat(8 * 1024 * 1024);
-  const { app, connection } = await refusalToPausedClient(body);
+/** A refusal the application starts and then resets while what it sent is
+ * queued for a client that reads nothing yet. Resolves once the boundary has
+ * started retiring the client side (the `media.upgrade_retiring` gauge). */
+async function failedRefusalToPausedClient() {
+  const sent = 8 * 1024 * 1024;
+  let privateSide!: NetSocket;
+  const app = await privateListenerBoundary(socket => {
+    privateSide = socket; socket.write(`HTTP/1.1 404 Not Found\r\nContent-Length: ${sent * 2}\r\n\r\n${"x".repeat(sent)}`);
+  });
+  app.wire.answer();
+  const connection = openConnectionWithTeardown(app, { allowHalfOpen: true });
+  connection.socket.pause();
+  connection.socket.write(websocketUpgradeRequest("/refused", app.host));
   await until(() => app.backpressure() === 1);
+  privateSide.resetAndDestroy();
+  await until(() => app.retiring() === 1);
+  return { app, connection };
+}
+
+test("draining: a connection still draining when stop starts is destroyed once flushed, without lingering", async () => {
+  const { app, connection } = await failedRefusalToPausedClient();
   let stopped = false;
   const stopping = app.server.stop(false).then(() => { stopped = true; });
   connection.socket.resume();
   await until(() => connection.ended());
   const ended = Date.now();
-  expect(connection.contentLengthResponse()?.body.length).toBe(body.length);
+  expect(connection.received().length).toBe(app.answerBytes());
   await until(() => stopped); await stopping;
   expect(Date.now() - ended).toBeLessThan(1000);
+  expect(app.retiring()).toBe(0);
 });
 
 test("accepted: an application that closes its tunnel retires a client that keeps its side open", async () => {
@@ -764,12 +732,48 @@ test("pending: a failure with informational output queued drains it, discarding 
   connection.socket.write(websocketUpgradeRequest("/refused", app.host));
   await until(() => app.backpressure() === 1);
   privateSide.resetAndDestroy();
-  await until(() => app.wire.closed);
-  // More than the hold limit, sent after the application is gone.
+  await until(() => app.retiring() === 1);
+  // More than the hold limit, sent once the boundary is retiring the client.
   connection.socket.write(Buffer.alloc(128 * 1024));
   connection.socket.resume();
   await until(() => connection.ended());
   expect(connection.received().length).toBe(app.answerBytes());
+});
+
+test("pending: client input arriving with the application's reset is discarded, not held", async () => {
+  const hint = `HTTP/1.1 103 Early Hints\r\nLink: <${"l".repeat(60 * 1024)}>\r\n\r\n`;
+  let privateSide!: NetSocket;
+  const app = await privateListenerBoundary(socket => { privateSide = socket; for (let i = 0; i < 128; i++) socket.write(hint); });
+  app.wire.answer();
+  const connection = openConnectionWithTeardown(app, { allowHalfOpen: true });
+  connection.socket.pause();
+  connection.socket.write(websocketUpgradeRequest("/refused", app.host));
+  await until(() => app.backpressure() === 1);
+  // Some input is already held, so one more read of about 64 KiB would pass
+  // the hold limit.
+  connection.socket.write(Buffer.alloc(4 * 1024));
+  await until(() => app.held() === 4 * 1024);
+  // The reset goes out first, so the boundary sees the private error before
+  // this input, which it reads before the close Bun defers past the error.
+  privateSide.resetAndDestroy();
+  connection.socket.write(Buffer.alloc(128 * 1024));
+  connection.socket.resume();
+  await until(() => connection.ended());
+  expect(connection.received().length).toBe(app.answerBytes());
+});
+
+test("the boundary's 400 for an upgrade with a body reaches a client that keeps sending its body", async () => {
+  const app = await privateListenerBoundary();
+  const connection = openConnectionWithTeardown(app);
+  const errors: string[] = [];
+  connection.socket.on("error", error => errors.push((error as NodeJS.ErrnoException).code ?? String(error)));
+  const body = Buffer.alloc(8 * 1024 * 1024);
+  connection.socket.write(h2cUpgradeRequest("POST", "/state", app.host, `Content-Length: ${body.length}\r\n`));
+  connection.socket.write(body, () => connection.socket.end());
+  await until(() => connection.closed());
+  expect(errors).toEqual([]);
+  expect(connection.contentLengthResponse()?.status).toBe(400);
+  expect(app.wire.connections).toBe(0);
 });
 
 test("a reset of the private side still lets the client drain what was queued for it", async () => {

@@ -13,7 +13,8 @@ The media HTTP boundary (added after the latest stable release) turned every Web
 - The Hub and session pass their process metrics registries to the boundary, so its gauges (`media.http_backpressure_active` and the upgrade gauges) are recorded in production; before, neither passed one.
 - One function retires the client side in every phase (open, draining, lingering, destroyed). After the answer, an ended connection lingers for up to 2 seconds, reading and discarding client input, so later client bytes cannot reset it before the answer arrives; graceful stop does not wait for it, and a connection still draining when stop starts skips lingering. An application that closes an accepted tunnel retires the client side the same way. Once retiring starts, client input is discarded rather than held. A failing application connection ends the client side through the same draining path. A refusal's `Connection` field is replaced whole, continuation lines included, and a folded header line breaks the framing even for a bodyless answer.
 - On a `101`, the answer and what followed it are flushed to the client (its write callback) before the application's side is read further, and an application that closes its side does not cut what is still queued for the client.
-- Successful upgrades, media framing and cancellation, SSE, TLS and graceful/forced shutdown keep their behavior.
+- The boundary's own 400 is retired the same way, so a body the client is still sending cannot reset it. A private error starts retiring at once, without waiting for its deferred close.
+- Successful upgrades keep their protocol behavior and the application's close semantics; only the TCP retirement of their client connection follows the shared drain-and-linger rule. Media framing and cancellation, SSE, TLS and graceful/forced shutdown keep their behavior.
 
 ## Capabilities
 
@@ -23,11 +24,11 @@ None.
 
 ### Modified Capabilities
 
-- `media-delivery`: the media transport adaptation requirement now states how the boundary ends a refused upgrade, beside the unchanged accepted-upgrade behavior.
+- `media-delivery`: the media transport adaptation requirement now states how the boundary ends a refused upgrade, beside the accepted-upgrade behavior, whose protocol and close semantics are unchanged.
 
 ## Impact
 
-- Code: `src/server/media-http-boundary.ts` (the upgrade path every Hub and session listener uses).
+- Code: `src/server/media-http-boundary.ts` (the upgrade path every Hub and session listener uses) and `src/server/upgrade-framing.ts` (its HTTP framing parsers).
 - Tests: `src/server/media-http-boundary.test.ts`, `src/hub/media-boundary-regressions.integration.test.ts`, `tests/e2e/hub-refused-upgrade-webkit.e2e.ts`, the shared raw-connection helper `tests/raw-http-connection.ts`, and the raw private-listener harness `tests/private-listener-boundary.ts`.
 - Docs: `ARCHITECTURE.md` (media-boundary section and the e2e setup guidance for Hub specs).
 - Clients: a refused upgrade now ends its connection, so a client retries on a fresh one. No API or dependency change.

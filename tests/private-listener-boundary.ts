@@ -30,6 +30,7 @@ export function upgradeGauges(metrics: PeakMetrics) {
     answerHead: () => metrics.get("media.upgrade_answer_head_bytes"),
     peakAnswerHead: () => metrics.peaks.get("media.upgrade_answer_head_bytes") ?? 0,
     answerBytes: () => metrics.get("media.upgrade_answer_bytes_total"),
+    retiring: () => metrics.get("media.upgrade_retiring"),
   };
 }
 

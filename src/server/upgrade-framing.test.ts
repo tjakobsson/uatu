@@ -1,0 +1,61 @@
+import { expect, test } from "bun:test";
+import { createAnswerHeadScanner, createBodyFramingTracker } from "./upgrade-framing";
+
+/** Whether an answer with these header lines would be framed. */
+const framed = (...lines: string[]) => framedAnswer("GET", "404", ...lines);
+const framedAnswer = (method: string, status: string, ...lines: string[]) => createBodyFramingTracker(method, status, lines)?.framed ?? false;
+
+test("framing stays exact up to 15 significant decimal and 13 significant hex digits, and falls back beyond", () => {
+  // Bodies this long cannot be sent, so the trackers are asked directly.
+  const contentLength = (value: string) => framed(`Content-Length: ${value}`);
+  expect(contentLength("999999999999999")).toBe(true);
+  expect(contentLength("000999999999999999")).toBe(true);
+  expect(contentLength("1000000000000000")).toBe(false);
+  const chunkSize = (size: string) => {
+    const body = createBodyFramingTracker("GET", "404", ["Transfer-Encoding: chunked"])!;
+    body.feed(Buffer.from(`${size}\r\n`));
+    return body.framed;
+  };
+  expect(chunkSize("fffffffffffff")).toBe(true);
+  expect(chunkSize("000fffffffffffff")).toBe(true);
+  expect(chunkSize("10000000000000")).toBe(false);
+});
+
+
+test("a folded header line anywhere in the answer head breaks the framing, even for a bodyless answer", () => {
+  expect(framed("Content-Length: 5")).toBe(true);
+  expect(framedAnswer("HEAD", "404", "Content-Length: 5")).toBe(true);
+  expect(framedAnswer("GET", "204")).toBe(true);
+  // The fold wins over a bodyless method or status.
+  expect(framedAnswer("HEAD", "404", "Content-Length: 5", " 0")).toBe(false);
+  expect(framedAnswer("GET", "204", "X-Note: first", " second")).toBe(false);
+  // A continuation of the framing field itself, and of an unrelated one.
+  expect(framed("Content-Length: 5", " 0")).toBe(false);
+  expect(framed("Transfer-Encoding: chunked", "\tgzip")).toBe(false);
+  expect(framed("X-Note: first", " second", "Content-Length: 5")).toBe(false);
+});
+
+test("a transfer-coding list with any malformed or empty element breaks the framing", () => {
+  expect(framed("Transfer-Encoding: gzip , chunked")).toBe(true);
+  expect(framed("Transfer-Encoding: gzip", "Transfer-Encoding: chunked")).toBe(true);
+  // A no-break space inside an earlier coding, and an empty element.
+  expect(framed("Transfer-Encoding: gzip\u00a0, chunked")).toBe(false);
+  expect(framed("Transfer-Encoding: gzip,, chunked")).toBe(false);
+  // An empty Transfer-Encoding still governs: no fallback to Content-Length.
+  expect(framed("Transfer-Encoding: ", "Content-Length: 5")).toBe(false);
+  expect(framed("Transfer-Encoding: chunked;foo=bar")).toBe(false);
+  // chunked may only be the last coding (RFC 9112 6.1).
+  expect(framed("Transfer-Encoding: chunked, chunked")).toBe(false);
+});
+
+test("the answer-head scanner finds a block across reads and refuses one past its limit", () => {
+  const lengths: number[] = [];
+  const scanner = createAnswerHeadScanner(32, length => lengths.push(length));
+  expect(scanner.feed(Buffer.from("HTTP/1.1 404 No\r"))).toBe("pending");
+  const found = scanner.feed(Buffer.from("\n\r\nbody"));
+  if (typeof found === "string") throw new Error(`expected a block, got ${found}`);
+  expect(found.block.toString()).toBe("HTTP/1.1 404 No\r\n\r\n");
+  expect(found.rest.toString()).toBe("body");
+  expect(scanner.feed(Buffer.from("x".repeat(33)))).toBe("overflow");
+  expect(lengths.at(-1)).toBe(0);
+});

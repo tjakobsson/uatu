@@ -32,7 +32,7 @@ Media GET/HEAD SHALL use revision-bound routes under the workspace base path, en
 - **AND** the ended client connection lingers, reading and discarding what the client still sends, until the client ends or closes it or for at most 2 seconds, so input the client sent after the upgrade does not reset the connection before the answer arrives; graceful shutdown destroys lingering connections instead of waiting for them, and a connection still draining when shutdown starts is destroyed once drained instead of lingering
 
 #### Scenario: A failing application connection still lets the client drain
-- **WHEN** the application connection fails, for example with a reset, while bytes are queued for the client
+- **WHEN** the application connection fails, for example with a reset, while bytes are queued for the client, whether or not its close has followed yet
 - **THEN** the boundary ends the client connection the same way as when the application closes it: what is already queued reaches the client before its connection ends
 - **AND** from then on, client input is read and discarded instead of held, so it cannot trigger the hold limit and cut what is queued, including informational answers sent before any final answer
 
@@ -68,7 +68,7 @@ Media GET/HEAD SHALL use revision-bound routes under the workspace base path, en
 
 #### Scenario: An upgrade request with a body is refused at the boundary
 - **WHEN** an upgrade request that reaches the boundary carries a `Transfer-Encoding`, more than one `Content-Length` (even if all are zero), or a `Content-Length` that is not a run of decimal digits worth zero (`0` and `00` are both zero)
-- **THEN** the boundary answers `400 Bad Request` with `Connection: close` and closes the connection
+- **THEN** the boundary answers `400 Bad Request` with `Connection: close` and retires the connection like a refused upgrade's: the body the client is still sending is read and discarded, and the connection closes when the client ends it or after at most 2 seconds
 - **AND** nothing reaches the application
 
 #### Scenario: The public HTTP parser rejects an upgrade request's framing first
@@ -82,9 +82,10 @@ Media GET/HEAD SHALL use revision-bound routes under the workspace base path, en
 - **AND** while the answer is pending and nothing is held, or once the upgrade is refused, the end of input is passed on without waiting, so a refused answer that streams is ended
 - **AND** if bytes are held for a possible 101, the end of input waits for the final answer and, on a 101, follows those bytes
 
-#### Scenario: An accepted upgrade is unchanged
+#### Scenario: An accepted upgrade keeps its protocol behavior
 - **WHEN** the application accepts an upgrade request with `101 Switching Protocols`, after any informational answers
-- **THEN** the connection carries the upgraded protocol in both directions, including bytes the client sent after its handshake, in order, with the same handlers, public context and close behavior as before
+- **THEN** the connection carries the upgraded protocol in both directions, including bytes the client sent after its handshake, in order, with the same handlers and public context, and the WebSocket protocol and the application's close semantics are unchanged
+- **AND** the TCP retirement of the client connection follows the same drain-and-linger rule as a refused upgrade's
 - **AND** the `101` and what followed it are flushed to the client before the application's side is read further, and when the application closes, what is already queued for the client still reaches it, after which the client connection is retired like a refused one (lingering at most 2 seconds), even if the client keeps its side open
 
 #### Scenario: An ignored audio file is requested
