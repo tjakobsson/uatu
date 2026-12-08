@@ -840,6 +840,27 @@ E2E fixtures go through `/__e2e/reset` extras, as in
   `transformsEqual` / `transformsClose` in `transform.ts`;
   `setMermaidSkipViewportDeferral`.
 
+## 44. Thirty-seventh review fixes
+
+- [x] 44.1 Inline zoom keeps the last real shape (`InlineZoomState.realBox`
+  and `intrinsic`, replacing `boxMeasuredFromRealSource`): a refit while a
+  stand-in shows never overwrites it, and restore compares against it.
+- [x] 44.2 A sampled cover passes the same drawn check as listed chrome
+  (`chromeAt`); the hidden-chrome test's hit test now returns the
+  transparent panel.
+- [x] 44.3 A settled pick belongs to its selection (`settledPick` keyed by
+  `pickSelection`, replacing `pickOutcome`): a new selection waits again.
+- [x] 44.4 `noteOwnBox` reports any change that crosses the small-media
+  limit, however slight; the half-pixel tolerance covers only jitter.
+- [x] 44.5 Placement ranks any real pixel difference (1e-6 tie).
+- [x] 44.6 `front-surface.ts` also watches elements added and removed, so
+  an open modal taken out of the page is announced (unit test; linkedom
+  reports the removal).
+- [x] 44.7 Design: drawn chrome intersecting the box, sampled hits as the
+  fallback.
+- [x] 44.8 `toLocalPoint` in `transform.ts` for both surfaces; `kept`
+  renamed `controlWidthFraction`.
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with

@@ -396,6 +396,22 @@ describe("inline controller", () => {
     expect(told).toBe(first + 1);
   });
 
+  test("a change of the media's own box that crosses the small-media limit tells the surface, however slight", () => {
+    let told = 0;
+    const { frame, resize } = setup({ width: 96.2, height: 96.2 }, { onOwnBoxChange: () => { told += 1; } });
+    for (const [key, value] of Object.entries({ naturalWidth: 400, naturalHeight: 400, complete: true })) Object.defineProperty(frame.querySelector("img")!, key, { configurable: true, value });
+    resize(frame);
+    const first = told;
+    // A fraction of a pixel, within the jitter ignored otherwise.
+    layOut(frame, { width: 96.1, height: 96.1 });
+    resize(frame);
+    expect(told).toBe(first);
+    // A fraction of a pixel that makes it small: the surface must judge again.
+    layOut(frame, { width: 95.9, height: 95.9 });
+    resize(frame);
+    expect(told).toBe(first + 1);
+  });
+
   test("small media is marked once measured, before any interaction, and keeps the browser's touch handling", () => {
     const { frame, resize } = setup({ width: 80, height: 20 });
     expect(frame.classList.contains("is-small")).toBe(true);
@@ -496,7 +512,7 @@ describe("inline controller", () => {
       "fit (the preview's discard)": zoom => zoom.fit(),
       "Fit control": (_, frame) => control(frame, "Fit").click(),
       "Zoom in control": (_, frame) => control(frame, "Zoom in").click(),
-      restore: zoom => zoom.restore({ transform: { tx: -100, ty: -75, scale: 1.5 }, box: { width: 400, height: 300 }, intrinsic: null, touch: false, boxMeasuredFromRealSource: true }),
+      restore: zoom => zoom.restore({ transform: { tx: -100, ty: -75, scale: 1.5 }, box: { width: 400, height: 300 }, realBox: { width: 400, height: 300 }, intrinsic: null, touch: false }),
       refit: zoom => zoom.refit(),
     };
     for (const [name, command] of Object.entries(commands)) {
@@ -814,6 +830,27 @@ describe("inline controller", () => {
     expect(asked[1]![1]).toBeCloseTo(20, 6);
     expect(scrollTop).toBeCloseTo(460, 6);
     finger("touchend", 100 - top + 40);
+  });
+
+  test("a refit while the stand-in shows keeps the last real shape: a later source of another shape resets the zoom", () => {
+    let real = true;
+    const { image, frame, zoom } = setup(undefined, { showsRealSource: () => real });
+    const natural = (width: number, height: number) => {
+      for (const [key, value] of Object.entries({ naturalWidth: width, naturalHeight: height, complete: true, clientWidth: 400, getClientRects: () => [{}] })) Object.defineProperty(image, key, { configurable: true, value });
+    };
+    // Zoomed on the real 4:3 source.
+    natural(800, 600);
+    control(frame, "Zoom in").click();
+    // Scrolled away: the stand-in (2:1) shows, and something refits it.
+    real = false;
+    natural(300, 150);
+    zoom.refit();
+    expect(zoom.transform().scale).toBeCloseTo(1.25, 9);
+    // The file is rewritten square and loads: not the shape the zoom was taken on.
+    real = true;
+    natural(600, 600);
+    zoom.refit();
+    expect(zoom.transform().scale).toBe(1);
   });
 
   test("a size seen while the surface shows a stand-in for the media is no shape: the zoom holds once the real source loads", () => {
@@ -1254,15 +1291,18 @@ describe("inline controls for narrow media", () => {
     expect(frame.style.getPropertyValue("--media-zoom-toolbar-top")).toBe("600px");
   });
 
-  for (const hidden of [{ visibility: "hidden" }, { opacity: "0" }]) {
-    test(`page chrome that is not visible (${Object.entries(hidden)[0]!.join(": ")}) covers nothing`, () => {
+  // A hidden element is not hit-tested; a transparent one still is, so the
+  // samples find it as well as the list of the page's chrome.
+  for (const { hidden, hitTested } of [{ hidden: { visibility: "hidden" }, hitTested: false }, { hidden: { opacity: "0" }, hitTested: true }]) {
+    test(`page chrome that is not visible (${Object.entries(hidden)[0]!.join(": ")}) covers nothing, sampled or listed`, () => {
       // A fixed panel over the place above the media, not shown.
       const { window, document } = dom('<aside id="panel"></aside><p><img id="i" alt="Narrow" src="a.png"></p>');
       window.innerWidth = 400;
       window.innerHeight = 600;
       const panel = document.getElementById("panel")!;
       placeAt(panel, 100, 90, 300, 70);
-      (document as any).elementFromPoint = (x: number, y: number) => (x < 0 || y < 0 || x > 400 || y > 600 ? null : document.body);
+      (document as any).elementFromPoint = (x: number, y: number) =>
+        x < 0 || y < 0 || x > 400 || y > 600 ? null : hitTested && x >= 100 && x <= 400 && y >= 90 && y <= 160 ? panel : document.body;
       const style = (element: Element) => (element === panel ? { position: "fixed", visibility: "visible", opacity: "1", ...hidden } : { position: "static", visibility: "visible", opacity: "1" });
       window.getComputedStyle = (element: Element) => ({ ...style(element), getPropertyValue: (name: string) => (style(element) as Record<string, string>)[name] ?? "" });
       const image = document.getElementById("i") as HTMLImageElement;

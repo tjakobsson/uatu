@@ -882,6 +882,23 @@ describe("an open viewer across a re-render", () => {
     expect(viewerOpen()).toBe(false);
   });
 
+  test("a failed pick is that selection's only: once the picture selects again, an activation waits for the new pick and opens on it", () => {
+    mount(newSession(), '<p><picture><source srcset="./wide.png" media="(min-width: 1px)"><img src="./a.png" alt="again" width="400" height="300"></picture></p>');
+    layOutAll();
+    const image = frameOf("again").querySelector("img")!;
+    for (const [name, value] of Object.entries({ complete: true, naturalWidth: 0, currentSrc: "" })) Object.defineProperty(image, name, { configurable: true, value });
+    image.dispatchEvent(new window.Event("error"));
+    // The picture's source changes: the browser selects again, nothing named yet.
+    frameOf("again").querySelector("source")!.setAttribute("srcset", "./tall.png");
+    pressEnter("again");
+    nextFrame();
+    expect(viewerOpen()).toBe(false);
+    Object.defineProperty(image, "currentSrc", { configurable: true, value: `${BASE}tall.png` });
+    nextFrame();
+    expect(viewerOpen()).toBe(true);
+    expect(document.querySelector(".media-viewer-stage img")!.getAttribute("src")).toBe(`${BASE}tall.png`);
+  });
+
   test("a responsive image whose pick fails opens on the candidate that failed, and nothing when the browser names none", () => {
     recordingImages(created => {
       mount(newSession(), [

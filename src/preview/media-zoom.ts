@@ -75,12 +75,14 @@ const diagramZoom = new WeakMap<HTMLElement, InlineZoom>();
 //   overwrite what is saved for it; what the reader chose on it (a zoom, a
 //   pan, Fit: `readerChoseZoom`) is theirs, loaded or not, and is what is
 //   carried (see previewMedia);
-// - `pickOutcome`, what the image's current pick came to as far as the page
-//   has seen: a load or an error (see awaitPick), unset before either;
+// - `settledPick`, the selection (pickSelection) whose pick the page has
+//   seen end in a load or an error (see awaitPick), unset before either. It
+//   is that selection's only: once the browser selects again (a <source>
+//   changed, another one matching), the new pick is still to come;
 // - `checkLoaded`, its check for a load it has already finished;
 // - `detach`, which undoes what attachImage did (its listeners, its float)
 //   for an image unframed again, the record going with it.
-type FramedImageRecord = { identity?: string; hasLoadedRealSource: boolean; pickOutcome?: "load" | "error"; checkLoaded?: () => void; detach?: () => void };
+type FramedImageRecord = { identity?: string; hasLoadedRealSource: boolean; settledPick?: string; checkLoaded?: () => void; detach?: () => void };
 const framedImageRecords = new WeakMap<HTMLImageElement, FramedImageRecord>();
 
 function recordOf(image: HTMLImageElement): FramedImageRecord {
@@ -572,6 +574,14 @@ function mediaMatches(media: string | null): boolean {
   return match ? match.matches : true;
 }
 
+// What a responsive image's pick is made from, as far as the page can tell
+// without the browser naming it: the candidate its <source> elements offer
+// now (pictureCandidate) and its own source. A pick settled for one
+// selection says nothing about the next.
+function pickSelection(image: HTMLImageElement): string {
+  return JSON.stringify([pictureCandidate(image), previewImageSource(image)]);
+}
+
 // The interactive element, besides a link, that document sanitizing keeps
 // around an image: a disclosure's <summary>. (It strips <button>, <label>,
 // `role` and `contenteditable`, leaving their images plain images.) A link is
@@ -642,7 +652,7 @@ function attachImage({ image, activator, verticalAlign, float }: ImageCandidate)
   // `syncPreviewViewer`, which waits for a load only for a responsive image.)
   const loaded = () => {
     if (!image.isConnected || image.naturalWidth === 0) return;
-    record.pickOutcome = "load";
+    record.settledPick = pickSelection(image);
     // The browser picked the fallback, and that holds the placeholder. A
     // <source> it picked is real even while the fallback holds one.
     // A load in a body no longer presented (an earlier revision's, another
@@ -670,7 +680,7 @@ function attachImage({ image, activator, verticalAlign, float }: ImageCandidate)
   // syncPreviewViewer); a source that fails instead ends that wait: the
   // viewer keeps what it shows, at fit, as for any replacement that fails.
   image.addEventListener("error", () => {
-    record.pickOutcome = "error";
+    record.settledPick = pickSelection(image);
     if (pictureOf(image) && presents(image) && viewer?.identity === identity()) viewer.session.cancelReplacementAndFit();
   }, { signal: listening.signal });
   const ifLoaded = () => {
@@ -728,7 +738,7 @@ function openOnceSourcePicked(image: HTMLImageElement, frame: HTMLElement, open:
 // animation frame while the wait lasts; or on the load or error that ends
 // the wait in any case. A pick already settled before the wait began (a
 // source named, or a load or an error the page has seen for it, recorded as
-// `pickOutcome`) has nothing left to wait for: `picked` runs at once, and
+// `settledPick` for the selection it still has) has nothing left to wait for: `picked` runs at once, and
 // never polls past it. `complete` alone says nothing: an <img> with no
 // source of its own reads complete in Firefox while its <picture> is still
 // picking. Aborting `signal` ends the wait. Both waits for a
@@ -741,7 +751,8 @@ function awaitPick(image: HTMLImageElement, signal: AbortSignal, picked: () => v
     done = true;
     picked();
   };
-  if (image.currentSrc || framedImageRecords.get(image)?.pickOutcome) {
+  const settled = framedImageRecords.get(image)?.settledPick;
+  if (image.currentSrc || (settled !== undefined && settled === pickSelection(image))) {
     once();
     return;
   }

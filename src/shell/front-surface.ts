@@ -55,7 +55,9 @@ function matchesModal(dialog: Element): boolean {
 // The stamps the answer is read from: any change to one may change it. The
 // terminal panel is part of the page from the start (index.html); a dialog
 // opening or closing (`open`) and anything made inert anywhere in the page
-// are watched across the whole document.
+// are watched across the whole document, and so are elements added and
+// removed: an open modal dialog taken out of the page closes with no
+// attribute changing and no `close` event.
 const PAGE_STAMPS = ["data-ui-mode", "data-active-tab", "data-notification-chat", "open", "inert"];
 const TERMINAL_STAMPS = ["hidden", "data-display"];
 
@@ -79,6 +81,7 @@ function watch(doc: Document): void {
   if (Observer) {
     const observer = new Observer(recheck);
     observer.observe(doc.documentElement, { attributes: true, subtree: true, attributeFilter: PAGE_STAMPS });
+    new Observer(recheck).observe(doc.documentElement, { childList: true, subtree: true });
     const terminal = doc.getElementById("terminal-panel");
     if (terminal) observer.observe(terminal, { attributes: true, attributeFilter: TERMINAL_STAMPS });
   }

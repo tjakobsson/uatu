@@ -97,13 +97,15 @@ function isDrawn(element: Element): boolean {
 }
 
 // The page chrome (a sticky or fixed element) covering the point near
-// `frame`, if any: what covers it without holding the frame.
+// `frame`, if any: what covers it without holding the frame. Chrome found by
+// the hit test passes the same drawn check as the listed chrome (isDrawn): a
+// transparent element is still hit-tested, but covers nothing.
 function chromeAt(frame: HTMLElement, x: number, y: number, hit = frame.ownerDocument.elementFromPoint?.(x, y) ?? null): Element | null {
   const view = frame.ownerDocument.defaultView;
   if (!view) return null;
   for (let node: Element | null = hit; node && !node.contains(frame); node = node.parentElement) {
     const position = view.getComputedStyle(node).position;
-    if (position === "sticky" || position === "fixed") return node;
+    if (position === "sticky" || position === "fixed") return isDrawn(node) ? node : null;
   }
   return null;
 }
@@ -292,11 +294,11 @@ export function placeCompactToolbar(host: HTMLElement, toolbar: HTMLElement | nu
     const whole =
       x >= visible.left - 0.5 && x + layout.width <= visible.right + 0.5 && y >= visible.top - 0.5 && y + layout.height <= visible.bottom + 0.5;
     // A place fits the toolbar only with its controls at their real size
-    // (as in one row): where its rows would squeeze them, `kept` says how
-    // much of them is left.
-    const kept = oneRow.narrowest > 0 ? Math.min(1, layout.narrowest / oneRow.narrowest) : 1;
+    // (as in one row): where its rows would squeeze them,
+    // `controlWidthFraction` says how much of their width is left.
+    const controlWidthFraction = oneRow.narrowest > 0 ? Math.min(1, layout.narrowest / oneRow.narrowest) : 1;
     const share = total > 0 ? pixels / total : 0;
-    return { pixels, share, kept, whole: whole && showing === columns * rows && share > 0.999 && kept > 0.99 };
+    return { pixels, share, controlWidthFraction, whole: whole && showing === columns * rows && share > 0.999 && controlWidthFraction > 0.99 };
   };
   let chosen = candidates[candidates.length - 1]!;
   let best: PlacementScore | null = null;
@@ -325,18 +327,19 @@ export function placeCompactToolbar(host: HTMLElement, toolbar: HTMLElement | nu
 
 // How much of a toolbar placed somewhere the reader sees: its visible square
 // pixels, the share of its area that is, and how much of its controls'
-// width its rows leave them (`kept`, 1 at full size); `whole` for a place
-// that shows all of it, the page's own and at full size.
-export type PlacementScore = { pixels: number; share: number; kept: number; whole: boolean };
+// width its rows leave them (`controlWidthFraction`, 1 at full size);
+// `whole` for a place that shows all of it, the page's own and at full size.
+export type PlacementScore = { pixels: number; share: number; controlWidthFraction: number; whole: boolean };
 
 // Whether `a` is the better place: one that shows the toolbar whole first;
-// then the one showing more square pixels of it; within half a pixel of
-// each other, the larger share of it; then the controls less squeezed.
+// then the one showing more square pixels of it, any real difference
+// counting (only floating-point noise, 1e-6, is a tie); then the larger share
+// of it; then the controls less squeezed.
 export function betterPlacement(a: PlacementScore, b: PlacementScore): boolean {
   if (a.whole !== b.whole) return a.whole;
-  if (Math.abs(a.pixels - b.pixels) > 0.5) return a.pixels > b.pixels;
+  if (Math.abs(a.pixels - b.pixels) > 1e-6) return a.pixels > b.pixels;
   if (Math.abs(a.share - b.share) > 1e-9) return a.share > b.share;
-  return a.kept > b.kept + 1e-9;
+  return a.controlWidthFraction > b.controlWidthFraction + 1e-9;
 }
 
 // The square pixels of `box` the reader sees: the box within the visible

@@ -37,7 +37,7 @@ import { capturePointer, GestureTracker, pointerPoint, touchPoint } from "./gest
 import { COMPACT_MEDIA_PX, devicePixelScale, isMermaidIdentity, isSmallMedia, naturalSize, rasterEnlarged, zoomCarriesTo, type MediaKind } from "./media";
 import { type CommitMode, gestureZoom, keyPan, markZoomLimits, panBy, RestCommit, writeZoomState } from "./motion";
 import { placeCompactToolbar, ToolbarScrollWatch, verticalScroller } from "./toolbar-placement";
-import { boundCover, clamp, MAX_SCALE, transformsEqual, ZOOM_STEP, zoomAt, type ClientBox, type Size, type ZoomTransform } from "./transform";
+import { boundCover, clamp, MAX_SCALE, toLocalPoint, transformsEqual, ZOOM_STEP, zoomAt, type ClientBox, type Size, type ZoomTransform } from "./transform";
 
 export const FRAME_CLASS = "media-zoom-frame";
 export const CLIP_CLASS = "media-zoom-clip";
@@ -127,16 +127,17 @@ export type InlineZoomOptions = {
 };
 
 // A zoom away from fit, with the fit box it was taken against and the media's
-// own intrinsic size then (null for media without one: a diagram, an SVG with
-// only a viewBox). The box scales the pan; the intrinsic size is the media's
-// shape, which the box alone does not show when the page fixes the box (an
-// image with explicit width and height).
+// last real shape. The box scales the pan. The real shape is the box and
+// intrinsic size last seen while the real source showed (see showsRealSource;
+// intrinsic is null for media without one: a diagram, an SVG with only a
+// viewBox): a box laid out around a stand-in (an SVG sized by one authored
+// dimension takes the other from the placeholder) and a stand-in's own size
+// are no shape, so a zoom carried while a stand-in shows keeps the shape it
+// had. The intrinsic size shows the shape the box alone does not when the
+// page fixes the box (an image with explicit width and height).
 // `touch` says a touch zoomed it, which shows its fit and expand controls
-// where the primary pointer hovers (see TOUCH_ZOOMED_CLASS). `boxMeasuredFromRealSource` says
-// the box was laid out from the real source (see showsRealSource): one laid
-// out around a stand-in (an SVG sized by one authored dimension takes the
-// other from the placeholder) is no shape to compare.
-export type InlineZoomState = { transform: ZoomTransform; box: Size; intrinsic: Size | null; touch: boolean; boxMeasuredFromRealSource: boolean };
+// where the primary pointer hovers (see TOUCH_ZOOMED_CLASS).
+export type InlineZoomState = { transform: ZoomTransform; box: Size; realBox: Size | null; intrinsic: Size | null; touch: boolean };
 
 export type InlineZoom = {
   readonly frame: HTMLElement;
@@ -441,12 +442,12 @@ class InlineController implements InlineZoom {
   private current: ZoomTransform = FIT;
   // See readerChoseZoom.
   private chosenByReader = false;
-  // The at-fit box and the media's intrinsic size, taken when zooming starts
-  // and held while zoomed (see InlineZoomState).
+  // The at-fit box, taken when zooming starts and held while zoomed, and the
+  // media's last real shape (see InlineZoomState), which a stand-in never
+  // overwrites.
   private box: Size | null = null;
+  private realBox: Size | null = null;
   private intrinsic: Size | null = null;
-  // Whether the box was laid out from the real source (InlineZoomState).
-  private boxMeasuredFromRealSource = true;
   // The stage's border and padding, taken with the box: zoomed, the stage is
   // laid out at the scaled box with them unscaled (see updatePixelation).
   private edges: Size = { width: 0, height: 0 };
@@ -651,12 +652,17 @@ class InlineController implements InlineZoom {
     return width > 0 && height > 0 ? { width, height } : null;
   }
 
-  // Tell the surface when the media's own box became known or changed.
+  // Tell the surface when the media's own box became known or changed. Below
+  // half a pixel a change is layout jitter, unless it makes the media small
+  // or no longer small: that is the one rule's own threshold (zoomCarriesTo),
+  // however slight the change.
   private lastOwnBox: Size | null = null;
   private noteOwnBox(): void {
     const now = this.ownBox();
     const last = this.lastOwnBox;
-    if (now === last || (now && last && Math.abs(now.width - last.width) < 0.5 && Math.abs(now.height - last.height) < 0.5)) return;
+    const jitter = now && last && isSmallMedia(now) === isSmallMedia(last)
+      && Math.abs(now.width - last.width) < 0.5 && Math.abs(now.height - last.height) < 0.5;
+    if (now === last || jitter) return;
     this.lastOwnBox = now;
     this.options.onOwnBoxChange?.();
   }
@@ -666,9 +672,9 @@ class InlineController implements InlineZoom {
     return {
       transform: { ...this.current },
       box: { ...this.box },
+      realBox: this.realBox && { ...this.realBox },
       intrinsic: this.intrinsic && { ...this.intrinsic },
       touch: this.frame.classList.contains(TOUCH_ZOOMED_CLASS),
-      boxMeasuredFromRealSource: this.boxMeasuredFromRealSource,
     };
   }
 
@@ -684,12 +690,15 @@ class InlineController implements InlineZoom {
       return true;
     }
     // The one rule (zoomCarriesTo). Shapes are compared only as far as both
-    // are known: a box laid out around a stand-in, now or when the zoom was
-    // taken, says nothing; nor does a stand-in's intrinsic size, which is
-    // never recorded. Small media is refused by `apply` as well.
-    const before = { box: state.boxMeasuredFromRealSource ? state.box : null, laidOut: state.box, intrinsic: state.intrinsic };
+    // are known: the zoom's last real shape against the real one now. A box
+    // laid out around a stand-in says nothing, nor does a stand-in's own
+    // size. Small media is refused by `apply` as well.
+    const before = { box: state.realBox, laidOut: state.box, intrinsic: state.intrinsic };
     const after = { box: this.showsRealSource() ? box : null, laidOut: box, intrinsic: this.intrinsicSize() };
     if (!zoomCarriesTo(before, after)) return false;
+    // The real shape carries until the real source shows one (see lock).
+    this.realBox = state.realBox && { ...state.realBox };
+    this.intrinsic = state.intrinsic && { ...state.intrinsic };
     const ratio = box.width / state.box.width;
     const { tx, ty, scale } = state.transform;
     // `apply` refuses small media, like any other way of zooming it.
@@ -975,8 +984,7 @@ class InlineController implements InlineZoom {
   }
 
   private toMediaBox(point: { x: number; y: number }) {
-    const box = this.mediaBox();
-    return { x: point.x - box.left, y: point.y - box.top };
+    return toLocalPoint(point, this.mediaBox());
   }
 
   // The box the media zooms in, in client coordinates: at fit the media's
@@ -1042,8 +1050,11 @@ class InlineController implements InlineZoom {
   // covers, from its origin, and its margin box is the one it had at fit.
   private lock(box: Size): void {
     this.box = box;
-    this.intrinsic = this.intrinsicSize();
-    this.boxMeasuredFromRealSource = this.showsRealSource();
+    // Only the real source has a shape: a stand-in keeps the last real one.
+    if (this.showsRealSource()) {
+      this.realBox = box;
+      this.intrinsic = this.intrinsicSize() ?? this.intrinsic;
+    }
     this.edges = boxEdges(this.stage);
     this.noteOwnBox();
     // The frame moves onto the media's box, and its margins take up the
@@ -1100,6 +1111,7 @@ class InlineController implements InlineZoom {
     this.unwatchContainer();
     this.current = FIT;
     this.box = null;
+    this.realBox = null;
     this.intrinsic = null;
     this.pending = null;
     this.frame.classList.remove("is-zoomed", "is-panning", "is-pixelated", TOUCH_ZOOMED_CLASS);

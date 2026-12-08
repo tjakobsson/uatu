@@ -34,6 +34,13 @@ export type Size = { width: number; height: number };
 export type ClientBox = { left: number; top: number } & Size;
 export type Point = { x: number; y: number };
 export type ScaleLimits = { min: number; max: number };
+
+// A client point (a pointer's, a gesture centre's) in the coordinates of a
+// box laid out at `origin`: the one conversion every zoom surface makes
+// before zooming at a point.
+export function toLocalPoint(point: Point, origin: { left: number; top: number }): Point {
+  return { x: point.x - origin.left, y: point.y - origin.top };
+}
 // Bands at the top and bottom of a box that fitted content keeps clear of
 // (the viewer's caption and toolbar).
 export type Bands = { top: number; bottom: number };

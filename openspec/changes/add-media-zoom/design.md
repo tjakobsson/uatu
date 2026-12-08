@@ -648,9 +648,15 @@ room and measured: a place counts only if the toolbar's whole box, width and
 height, is inside the visible area and the page's own there. The first that
 is wins; where none is, the one showing the most visible square pixels of
 the toolbar: the box within the visible area, less the union of what covers
-it (each cover the hit tests meet, by its own rect; overlapping covers count
-once), so a place under a sticky header counts for nothing. A tie goes to
-the larger share of the toolbar shown, then to the controls less squeezed.
+it, so a place under a sticky header counts for nothing. The covers are the
+page's drawn sticky and fixed chrome whose rect meets the box, wherever it
+lies, plus what the hit-test samples meet as a fallback: a sampled cover
+passes the same drawn check (a transparent element is still hit-tested but
+covers nothing) and counts by its own rect where that holds the point, else
+by the share of samples clear. Overlapping covers count once. Only a real
+difference in pixels ranks (1e-6 is a tie); a tie goes to the larger share
+of the toolbar shown, then to the controls less squeezed
+(`controlWidthFraction`).
 In a short pane the side whose wrapped rows fit in height is taken over one
 that only fits them in width.
 
@@ -883,9 +889,20 @@ replacement waiting for a new copy is confirmed the same way (one
 surface in front: the shell's one answer, `previewIsFrontSurface` in
 `shell/front-surface.ts` (another touch tab, the terminal shown fullscreen or
 the notification chat on desktop, the page hidden), with its change event,
-which one observer of the shell's stamps fires on every transition. While the placeholder shows, the box it lays the
-image out in is no shape either (`InlineZoomState.boxMeasuredFromRealSource`): an SVG sized by
-one authored dimension takes the other from the placeholder. A percentage
+which the observers of the shell's stamps fire on every transition, an open
+modal removed from the page included (elements added or removed are
+watched too: that closes it with no attribute changing). A settled pick
+(`settledPick`) belongs to the selection it settled (`pickSelection`: the
+candidate the <source> elements offer and the fallback's own source); once
+the picture selects again, the new pick is waited for. While the
+placeholder shows, the box it lays the image out in is no shape either: an
+SVG sized by one authored dimension takes the other from the placeholder.
+The zoom keeps the last real shape (`InlineZoomState.realBox` and
+`intrinsic`, taken only while the real source shows), so a refit while the
+placeholder shows never loses it, and a later rewrite of another shape still
+resets. The media's own box is reported to the surface on any change past
+half a pixel, and on any change, however slight, that crosses the
+small-media limit. A percentage
 image is classified once (`is-fluid-percentage`, from the trimmed width),
 and the stylesheet keys on that class rather than the raw attribute.
 The controllers of a body about to be replaced are disposed once their zoom

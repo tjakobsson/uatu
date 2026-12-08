@@ -9,6 +9,7 @@ import {
   MIN_SCALE,
   PAN_KEEP_VISIBLE,
   pinchTransform,
+  toLocalPoint,
   viewerScaleLimits,
   zoomAt,
   type ZoomTransform,
@@ -20,6 +21,12 @@ const VIEWPORT = { width: 1000, height: 800 };
 function contentPointAt(t: ZoomTransform, x: number, y: number): { u: number; v: number } {
   return { u: (x - t.tx) / t.scale, v: (y - t.ty) / t.scale };
 }
+
+describe("toLocalPoint", () => {
+  test("a client point is read from the box's own top-left corner", () => {
+    expect(toLocalPoint({ x: 130, y: 45 }, { left: 100, top: 50 })).toEqual({ x: 30, y: -5 });
+  });
+});
 
 describe("clamp", () => {
   test("keeps values inside the range and pins them at either end", () => {

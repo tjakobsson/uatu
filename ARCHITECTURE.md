@@ -2271,7 +2271,8 @@ image's intrinsic one, which a fixed `width` and `height` hide from the box)
 resets to fit, and so does a copy now under the small-media size. An
 intrinsic size is known only from a real source (`showsRealSource`: the
 preview's off-screen SVG placeholder is none), nor is a box laid out around
-a stand-in a shape (`InlineZoomState.boxMeasuredFromRealSource`), and none known compares
+a stand-in a shape: the zoom keeps the last real one (`InlineZoomState.realBox`
+and `intrinsic`), which a stand-in never overwrites, and none known compares
 nothing. What the reader chose on a copy before its first load (a zoom, a
 pan, Fit: `readerChoseZoom`, tracked apart from being zoomed) supersedes
 the zoom carried to it and is what the next edit carries. A body
@@ -2412,11 +2413,13 @@ browser has picked its source opens the viewer once it has, on what it
 picked (`openOnceSourcePicked`), as soon as `currentSrc` names it
 (`awaitPick`, which also confirms an open viewer's replacement); a pick that
 fails opens on the candidate the browser names, failed as it is, and nothing
-when it names none; the open is cancelled once the Preview is no longer the surface in front
+when it names none (a pick settled for one selection, `settledPick`, says
+nothing once the picture selects again); the open is cancelled once the Preview is no longer the surface in front
 (`previewIsFrontSurface` in `shell/front-surface.ts`, the shell's one answer
 with its change event: another touch tab, the terminal fullscreen or the
 notification chat on desktop, another modal dialog open, the Preview inert,
-the page hidden); at most one such open waits, and it acts
+the page hidden; an open modal removed from the page uncovers it, which is
+announced too); at most one such open waits, and it acts
 only if the viewer has neither opened nor closed since (`viewerLifecycleGeneration`)
 and the picture is still in the frame it was activated from (releasing that
 frame cancels it). A replacement the viewer keeps across a

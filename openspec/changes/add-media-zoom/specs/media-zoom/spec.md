@@ -175,8 +175,8 @@ Zoomable media narrower than 200 CSS pixels SHALL show its inline toolbar outsid
 
 #### Scenario: Where no place fits the toolbar whole, it goes where most of it shows
 - **WHEN** narrow media's toolbar fits whole in none of its places (above, below, beside on either side, over the top of the part in view), such as under a sticky header in a view shorter than the toolbar
-- **THEN** it goes to the place showing the most of it in square pixels: its box within the visible area, less the union of all page chrome over it that is drawn (a sticky or fixed element, wherever it lies, even between the points the page is sampled at; one hidden or fully transparent covers nothing)
-- **AND** a tie goes to the place showing the larger share of the toolbar, then to the one whose rows squeeze its controls less
+- **THEN** it goes to the place showing the most of it in square pixels: its box within the visible area, less the union of all page chrome over it that is drawn (a sticky or fixed element, wherever it lies, even between the points the page is sampled at; one hidden or fully transparent covers nothing, whether listed as the page's chrome or met by a sampled hit test)
+- **AND** any real difference in square pixels ranks, however small; only an exact tie goes to the place showing the larger share of the toolbar, then to the one whose rows squeeze its controls less
 
 #### Scenario: Beside tall media, a toolbar wraps to fit one side
 - **WHEN** narrow media runs past both edges of the visible area and neither side has room for its toolbar in one row, but one side has room for it in rows
@@ -668,9 +668,11 @@ For raster media, the viewer SHALL offer a "1:1 actual pixels" action that shows
 - **THEN** the viewer opens once the browser has picked it, showing that source, never the fallback or another candidate guessed in its place
 - **AND** it opens as soon as the browser names what it picked (`currentSrc`), before that source has loaded
 - **AND** where the source it picked fails to load, the viewer opens on that source, failed as it is, if the browser names it, and does not open if the browser names none, also where that failure came before the activation: nothing then waits for a pick, so none named later (a resize) opens it
+- **AND** a pick seen to load or fail counts only for the selection it was made for: once the picture selects again (a `<source>` changed, another one matching), an activation waits for the new pick
 - **AND** a pick counts as made only when the browser names it or the page has seen it load or fail, never because the image reports itself complete (Firefox does so for an `<img>` with no source of its own while its `<picture>` is still picking)
 - **AND** if anything happens to the viewer before then (another image opens it, or it is opened and closed), or the picture is no longer presented, that activation does nothing: only the latest one ever acts
 - **AND** if the Preview stops being the surface in front before then (another tab on touch, the terminal shown fullscreen or the notification chat on desktop, another modal dialog open over the page, the Preview made inert, or the page hidden), the activation is cancelled, and inline zoom is left as it is
+- **AND** an open modal dialog taken out of the page uncovers the Preview, as closing it does
 - **AND** the activation belongs to the frame it came from: when that frame goes (the picture's only source stops matching), it goes too, and the picture framed again later opens nothing until it is activated again
 
 #### Scenario: A responsive image's SVG fallback opens with its real content
@@ -736,6 +738,7 @@ When the shown file changes on disk and the preview re-renders, inline zoom and 
 #### Scenario: A placeholder's size is no shape
 - **WHEN** an SVG with an authored width and height, or only one of them, is zoomed while its off-screen placeholder shows, and its real source, of another shape than the placeholder, then loads
 - **THEN** it keeps its zoom: neither the placeholder's intrinsic size nor the box it lays the image out in counts as a shape; only sizes from a real source are compared, and with none known nothing is
+- **AND** the zoom keeps the last shape its real source had while the placeholder shows, through any refit then, so a real source of another shape loading later resets it to fit
 
 #### Scenario: Media no longer zoomable forgets its carried zoom
 - **WHEN** a re-rendered `<picture>` with no fallback source is still waiting to take its carried zoom when its only `<source>` stops matching, and it later matches again
@@ -780,6 +783,7 @@ When the shown file changes on disk and the preview re-renders, inline zoom and 
 - **WHEN** the viewer is zoomed on media and an edit brings a new copy of it, or the shown file is rewritten in place
 - **THEN** whether its zoom carries is decided from the media's own box on the page, measured one way in every state: its content box (without margins such as an image's `hspace`, border or padding, the same box that decides whether it is small media inline), as laid out now, whether the inline copy is zoomed or at fit, and only once its real source has rendered (a box laid out around the off-screen placeholder, or before an image has loaded, is no shape)
 - **AND** it is decided again whenever the copy's real box becomes known or changes, whatever the media's kind, a resize alone included, so a standalone image rewritten at a small size, or a window narrowed until the media is small, puts the viewer at fit
+- **AND** a change of the box that makes the media small, or no longer small, counts however slight; only smaller changes that cross no such limit are ignored as layout jitter
 
 #### Scenario: Removing one copy of an image keeps the other's zoom
 - **WHEN** a document shows an image unlinked and then linked, the linked copy is zoomed inline and open in the viewer, and an edit removes the unlinked copy

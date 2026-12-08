@@ -82,6 +82,22 @@ describe("the Preview as the surface in front", () => {
     expect(previewIsFrontSurface(doc)).toBe(true);
   });
 
+  test("a modal dialog taken out of the page while open uncovers it, and that is announced", async () => {
+    const { doc } = page("desktop");
+    // Open over the page from the start.
+    const dialog = doc.getElementById("worktrees")!;
+    dialog.setAttribute("open", "");
+    const seen: boolean[] = [];
+    const stop = onFrontSurfaceChange(() => seen.push(previewIsFrontSurface(doc)), doc);
+    expect(previewIsFrontSurface(doc)).toBe(false);
+    // Removed with no `close` and no attribute change: only the page changed.
+    const change = new Promise<void>(resolve => doc.addEventListener(FRONT_SURFACE_CHANGE_EVENT, () => resolve(), { once: true }));
+    dialog.remove();
+    await change;
+    expect(seen).toEqual([true]);
+    stop();
+  });
+
   test("every transition that covers or uncovers it is announced once, and nothing else is", async () => {
     const { doc, html, terminal, hide, flush } = page("desktop");
     const seen: boolean[] = [];

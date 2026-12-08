@@ -19,16 +19,19 @@ describe("how much of a placed toolbar the reader sees", () => {
 
   test("more visible pixels win over a larger share, a tie going to the share, then to the less squeezed controls", () => {
     // A larger toolbar showing more of itself in pixels, though less of its share.
-    const large = { pixels: 6000, share: 0.6, kept: 1, whole: false };
-    const small = { pixels: 5000, share: 0.9, kept: 1, whole: false };
+    const large = { pixels: 6000, share: 0.6, controlWidthFraction: 1, whole: false };
+    const small = { pixels: 5000, share: 0.9, controlWidthFraction: 1, whole: false };
     expect(betterPlacement(large, small)).toBe(true);
     expect(betterPlacement(small, large)).toBe(false);
     // As many pixels: the larger share.
     expect(betterPlacement({ ...small, pixels: 6000 }, large)).toBe(true);
     // Pixels and share alike: the controls less squeezed.
-    expect(betterPlacement({ ...large, kept: 0.8 }, large)).toBe(false);
-    expect(betterPlacement(large, { ...large, kept: 0.8 })).toBe(true);
+    expect(betterPlacement({ ...large, controlWidthFraction: 0.8 }, large)).toBe(false);
+    expect(betterPlacement(large, { ...large, controlWidthFraction: 0.8 })).toBe(true);
+    // A fraction of a square pixel more is more, whatever the share says.
+    expect(betterPlacement({ ...small, pixels: 6000.4 }, { ...large, share: 0.95 })).toBe(true);
+    expect(betterPlacement({ ...large, share: 0.95 }, { ...small, pixels: 6000.4 })).toBe(false);
     // A place showing it whole, at full size, beats any other.
-    expect(betterPlacement({ pixels: 1, share: 1, kept: 1, whole: true }, large)).toBe(true);
+    expect(betterPlacement({ pixels: 1, share: 1, controlWidthFraction: 1, whole: true }, large)).toBe(true);
   });
 });

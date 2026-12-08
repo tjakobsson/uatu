@@ -29,6 +29,7 @@ import {
   clamp,
   fitTransform,
   pinchTransform,
+  toLocalPoint,
   transformsClose,
   viewerScaleLimits,
   WHEEL_ZOOM_RATE,
@@ -587,7 +588,7 @@ function createViewer(): ViewerInternals {
       event.preventDefault();
       const geometry = measure(internals);
       const factor = Math.exp(-wheelPixels(event, geometry.viewport.height) * WHEEL_ZOOM_RATE);
-      const at = { x: event.clientX - geometry.left, y: event.clientY - geometry.top };
+      const at = toLocalPoint({ x: event.clientX, y: event.clientY }, geometry);
       zoomStepAt(internals, factor, at, "settle", geometry);
     },
     { passive: false },
@@ -1139,8 +1140,7 @@ function fitScale(internals: ViewerInternals, geometry: Geometry): number {
 }
 
 function toViewport(internals: ViewerInternals, point: Point): Point {
-  const rect = internals.viewport.getBoundingClientRect();
-  return { x: point.x - rect.left, y: point.y - rect.top };
+  return toLocalPoint(point, internals.viewport.getBoundingClientRect());
 }
 
 // Whether a client point is on the caption shown across the top.
