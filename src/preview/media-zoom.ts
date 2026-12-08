@@ -331,9 +331,19 @@ function attachPreviewMediaZoom(container: ParentNode): void {
 // mount, a revision refreshed in place). Off-screen images hold a placeholder
 // and never load, so the viewer cannot wait for the inline copy to. A
 // responsive image is the exception: until the browser has picked its source
-// the only one known is the fallback it may never show, so its load syncs the
-// viewer instead (see attachImage).
+// the only one known is the fallback it may never show, so the viewer follows
+// its link at once and its content once the copy names its pick (awaitPick).
+// The wait of an open viewer's replacement for its new copy's pick: at most
+// one, the latest sync's.
+let replacementWait: AbortController | null = null;
+
+function endReplacementWait(): void {
+  replacementWait?.abort();
+  replacementWait = null;
+}
+
 export function syncPreviewViewer(): void {
+  endReplacementWait();
   const root = previewRoot();
   const identity = viewer?.identity;
   if (!root || !identity || !viewer?.session.isOpen()) return;
@@ -346,6 +356,15 @@ export function syncPreviewViewer(): void {
   // for the browser to pick a responsive image's source.
   if (pictureOf(image) && !image.currentSrc) {
     viewer.session.retarget({ link: enclosingLink(pictureOf(image)!), returnFocusTo: activator, alt: image.alt });
+    // Its content follows once the copy names its pick (awaitPick); a pick
+    // that fails with none named leaves it to the copy's error (attachImage).
+    const waiting = new AbortController();
+    replacementWait = waiting;
+    awaitPick(image, waiting.signal, () => {
+      if (replacementWait !== waiting) return;
+      replacementWait = null;
+      if (image.currentSrc) syncPreviewViewer();
+    });
     return;
   }
   viewer.session.replace(imageDescriptor(image, frame), { returnFocusTo: activator });
@@ -438,6 +457,7 @@ function openPreviewViewer(descriptor: ViewerDescriptor, identity: string, opene
       // The preview's own close (closePreviewViewer) has let it go already.
       if (viewer?.session !== session) return;
       viewer = null;
+      endReplacementWait();
       focus.afterReturn();
     },
   });
@@ -455,6 +475,7 @@ function openPreviewViewer(descriptor: ViewerDescriptor, identity: string, opene
 function closePreviewViewer(): void {
   const session = viewer?.session;
   viewer = null;
+  endReplacementWait();
   if (!session?.isOpen()) return;
   const root = previewRoot();
   const addedInert = root !== null && !root.hasAttribute("inert");
@@ -667,21 +688,55 @@ function openOnceSourcePicked(image: HTMLImageElement, frame: HTMLElement, open:
   const generationAtActivation = viewerLifecycleGeneration();
   const pending = { waiting, frame };
   pendingOpen = pending;
-  const picked = () => {
+  // It goes when the Preview stops being the surface in view (another tab
+  // in front, the page hidden), after the shell has made the change; inline
+  // zoom is not touched.
+  const cancelOutOfView = () => queueMicrotask(() => {
+    if (pendingOpen === pending && !previewInView()) cancelPendingOpen();
+  });
+  document.addEventListener("uatu:before-surface-change", cancelOutOfView, { signal: waiting.signal });
+  document.addEventListener("visibilitychange", cancelOutOfView, { signal: waiting.signal });
+  awaitPick(image, waiting.signal, () => {
     waiting.abort();
     if (pendingOpen !== pending) return;
     pendingOpen = null;
     const owned = frame.isConnected && image.closest(`.${FRAME_CLASS}`) === frame && presents(frame);
     if (owned && image.currentSrc && viewerLifecycleGeneration() === generationAtActivation) open();
+  });
+}
+
+// Wait for the browser to pick a responsive image's source: `picked` runs
+// once, as soon as `currentSrc` names the pick, which no event announces (on
+// a slow connection long before the load), so it is looked for each
+// animation frame while the wait lasts; or on the load or error that ends
+// the wait in any case. Aborting `signal` ends the wait. Both waits for a
+// pick use it: an open activated before the pick (openOnceSourcePicked) and
+// an open viewer's replacement waiting for the new copy (syncPreviewViewer).
+function awaitPick(image: HTMLImageElement, signal: AbortSignal, picked: () => void): void {
+  let done = false;
+  const once = () => {
+    if (done || signal.aborted) return;
+    done = true;
+    picked();
   };
-  image.addEventListener("load", picked, { signal: waiting.signal });
-  image.addEventListener("error", picked, { signal: waiting.signal });
+  image.addEventListener("load", once, { signal });
+  image.addEventListener("error", once, { signal });
   const checkForPickedSource = () => {
-    if (waiting.signal.aborted) return;
-    if (image.currentSrc) picked();
+    if (done || signal.aborted) return;
+    if (image.currentSrc) once();
     else requestAnimationFrame(checkForPickedSource);
   };
   requestAnimationFrame(checkForPickedSource);
+}
+
+// Whether the Preview is the surface in view: the page is visible and, in
+// touch mode, which shows one surface at a time, its tab is in front. Read
+// from the stamps the shell's surface CSS keys on (`data-ui-mode`,
+// `data-active-tab`), which it updates after `uatu:before-surface-change`.
+function previewInView(): boolean {
+  if (document.visibilityState === "hidden") return false;
+  const html = document.documentElement;
+  return html.getAttribute("data-ui-mode") !== "touch" || html.getAttribute("data-active-tab") === "preview";
 }
 
 // The one open waiting for a picture's source, with the frame it was

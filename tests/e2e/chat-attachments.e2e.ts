@@ -11,7 +11,7 @@ import {
   expectViewerChromeReachable,
   expectViewerClosed,
   expectViewerOpen,
-  mediaShownBetween,
+  expectPanKeepsStripShown,
   pinViewerChrome,
   pinch,
   recordWheels,
@@ -20,7 +20,6 @@ import {
 } from "./media-viewer-helpers";
 import { afterAnimationFrames } from "./sync-helpers";
 import { DOUBLE_TAP_MAX_GAP_MS, DOUBLE_TAP_SLOP } from "../../src/zoom/gestures";
-import { PAN_KEEP_VISIBLE } from "../../src/zoom/transform";
 import { readStageScale } from "./transform-helpers";
 
 // 1x1 red PNG — small enough to inline, real enough to sniff.
@@ -580,12 +579,7 @@ test.describe("attachment viewer", () => {
     // goes either way, exactly the kept margin shows there: 96px, or all of
     // the image, or all 30px, whichever is least.
     await pinViewerChrome(page, { caption: 30, toolbar: 40 });
-    for (const key of ["Shift+ArrowUp", "Shift+ArrowDown"]) {
-      for (let step = 0; step < 12; step += 1) await page.keyboard.press(key);
-      await expect(page.locator(".media-viewer-stage")).not.toHaveAttribute("data-zoom-pending");
-      const { shown, mediaHeight } = await mediaShownBetween(page, 30, 60);
-      expect(Math.abs(shown - Math.min(PAN_KEEP_VISIBLE, mediaHeight, 30)), `${key}: ${shown}px shown`).toBeLessThanOrEqual(1);
-    }
+    await expectPanKeepsStripShown(page, 30, 60);
   });
 
   for (const rootFont of [16, 16.25, 20, 24]) {

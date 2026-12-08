@@ -323,22 +323,36 @@ describe("matching media across a re-render", () => {
     expect(scaleOf(frameOf("waiting"))).toBeCloseTo(chosen, 9);
   });
 
-  test("a sized SVG zoomed while its placeholder shows keeps its zoom once its real source, of another shape, loads", () => {
-    (globalThis as any).IntersectionObserver = InertObserver;
-    mount(newSession(), '<p><img src="./square.svg?revision=1" alt="square" width="200" height="200"></p>');
-    layOutAll();
-    const image = frameOf("square").querySelector("img")!;
-    const placeholder = image.getAttribute("src")!;
-    // The placeholder shows first, at the 300×150 the loader assumes for an
-    // SVG it has not sized yet; the reader zooms the 200×200 box.
-    load("square", placeholder, [300, 150]);
-    zoomIn("square");
-    // The real, square SVG loads: the placeholder's size said nothing about
-    // its shape, so the zoom stays.
-    image.setAttribute("src", previewImageSource(image));
-    load("square", undefined, [200, 200]);
-    expect(scaleOf(frameOf("square"))).toBeCloseTo(1.25, 9);
-  });
+  // While the placeholder shows, neither its intrinsic size nor the box it
+  // lays the image out in is the image's shape: an SVG sized by one authored
+  // dimension takes the other from the placeholder's 2:1.
+  for (const { authored, placeholderBox, realBox } of [
+    { authored: 'width="200" height="200"', placeholderBox: [200, 200], realBox: [200, 200] },
+    { authored: 'width="200"', placeholderBox: [200, 100], realBox: [200, 200] },
+    { authored: 'height="200"', placeholderBox: [400, 200], realBox: [200, 200] },
+  ] as const) {
+    test(`an SVG sized ${authored}, zoomed while its placeholder shows, keeps its zoom once its square real source loads`, () => {
+      (globalThis as any).IntersectionObserver = InertObserver;
+      mount(newSession(), `<p><img src="./square.svg?revision=1" alt="square" ${authored}></p>`);
+      const frame = frameOf("square");
+      const image = frame.querySelector("img")!;
+      const layOut = ([width, height]: readonly [number, number]) => {
+        setRect(frame, width, height);
+        setRect(image, width, height);
+      };
+      // The placeholder shows first, at the 300×150 the loader assumes for
+      // an SVG it has not sized yet; the reader zooms the box it lays out.
+      layOut(placeholderBox);
+      load("square", image.getAttribute("src")!, [300, 150]);
+      zoomIn("square");
+      expect(scaleOf(frame)).toBeCloseTo(1.25, 9);
+      // The real, square SVG loads, and the box takes its shape.
+      image.setAttribute("src", previewImageSource(image));
+      layOut(realBox);
+      load("square", undefined, [200, 200]);
+      expect(scaleOf(frameOf("square"))).toBeCloseTo(1.25, 9);
+    });
+  }
 
   test("a zoomed image scrolled off-screen onto its placeholder still carries its zoom to the next render", () => {
     (globalThis as any).IntersectionObserver = InertObserver;
@@ -746,6 +760,55 @@ describe("an open viewer across a re-render", () => {
     });
   });
 
+  test("a pending open is cancelled when the Preview stops being the surface in view, and inline zoom is left alone", async () => {
+    const html = document.documentElement;
+    html.setAttribute("data-ui-mode", "touch");
+    html.setAttribute("data-active-tab", "preview");
+    try {
+      mount(newSession(), [
+        '<p><picture><source srcset="./wide.png" media="(min-width: 1px)"><img src="./a.png" alt="tapped" width="400" height="300"></picture></p>',
+        '<p><img src="./b.png" alt="zoomed" width="400" height="300"></p>',
+      ].join(""));
+      layOutAll();
+      load("zoomed");
+      zoomIn("zoomed");
+      pressEnter("tapped");
+      // The reader goes to the Files tab before the pick: the tab bar tells
+      // the surfaces, then stamps the new tab.
+      document.dispatchEvent(new window.Event("uatu:before-surface-change"));
+      html.setAttribute("data-active-tab", "files");
+      await Promise.resolve();
+      // The pick arrives with Files in front: no modal over it.
+      load("tapped", `${BASE}wide.png`);
+      nextFrame();
+      expect(viewerOpen()).toBe(false);
+      // Back on Preview, the cancelled open stays cancelled; the zoom stays.
+      html.setAttribute("data-active-tab", "preview");
+      nextFrame();
+      expect(viewerOpen()).toBe(false);
+      expect(scaleOf(frameOf("zoomed"))).toBeCloseTo(1.25, 9);
+    } finally {
+      html.removeAttribute("data-ui-mode");
+      html.removeAttribute("data-active-tab");
+    }
+  });
+
+  test("a pending open is cancelled when the page is hidden", async () => {
+    mount(newSession(), '<p><picture><source srcset="./wide.png" media="(min-width: 1px)"><img src="./a.png" alt="hidden" width="400" height="300"></picture></p>');
+    layOutAll();
+    pressEnter("hidden");
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    try {
+      document.dispatchEvent(new window.Event("visibilitychange"));
+      await Promise.resolve();
+      Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+      load("hidden", `${BASE}wide.png`);
+      expect(viewerOpen()).toBe(false);
+    } finally {
+      delete (document as any).visibilityState;
+    }
+  });
+
   test("a responsive image activated before its pick opens as soon as the browser names what it picked, before that has loaded", () => {
     mount(newSession(), '<p><picture><source srcset="./wide.png" media="(min-width: 1px)"><img src="./a.png" alt="slow pick" width="400" height="300"></picture></p>');
     layOutAll();
@@ -883,6 +946,32 @@ describe("an open viewer across a re-render", () => {
       const shown = document.querySelector<HTMLImageElement>(".media-viewer-stage img")!;
       expect(shown).toBe(pending);
       expect(shown.alt).toBe("sales chart");
+    });
+  });
+
+  test("a replacement still loading is confirmed as soon as the new copy names its pick, before that copy loads", () => {
+    recordingImages(created => {
+      const key = newSession();
+      const body = (revision: number) =>
+        `<p><picture><source srcset="./wide.png" media="(max-width: 1px)"><img src="./a.png?revision=${revision}" alt="chart"></picture></p>`;
+      mount(key, body(1));
+      layOutAll();
+      load("chart", `${BASE}a.png?revision=1`);
+      pressEnter("chart");
+      // The file changes: the viewer loads its new revision.
+      mount(key, body(2));
+      load("chart", `${BASE}a.png?revision=2`);
+      const pending = created.find(image => !preview.contains(image) && image.getAttribute("src") === `${BASE}a.png?revision=2`)!;
+      expect(pending).toBeDefined();
+      // An edit re-renders it before the new copy has picked its source.
+      mount(key, `<p>Edited.</p>${body(2)}`);
+      // The copy names its pick, the same source, long before it loads.
+      Object.defineProperty(frameOf("chart").querySelector("img")!, "currentSrc", { configurable: true, value: `${BASE}a.png?revision=2` });
+      nextFrame();
+      // The replacement loads: confirmed, it is shown.
+      for (const [field, value] of Object.entries({ naturalWidth: 800, naturalHeight: 600 })) Object.defineProperty(pending, field, { configurable: true, value });
+      pending.dispatchEvent(new window.Event("load"));
+      expect(document.querySelector<HTMLImageElement>(".media-viewer-stage img")).toBe(pending);
     });
   });
 

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { parseHTML } from "linkedom";
 
-import { KEY_PAN_STEP } from "./transform";
+import { KEY_PAN_STEP, KEY_PAN_STEP_LARGE } from "./transform";
 
 import {
   ACTIVATOR_CLASS,
@@ -74,11 +74,19 @@ function dom(body: string) {
 }
 
 // linkedom does no layout; give an element the box a browser would.
+// A client rect at (left, top), `width` × `height`, as getBoundingClientRect
+// returns one.
+function clientRect(left: number, top: number, width: number, height: number) {
+  return { left, top, x: left, y: top, right: left + width, bottom: top + height, width, height };
+}
+
+// Lay `element` out at that rect.
+function placeAt(element: Element, left: number, top: number, width: number, height: number): void {
+  Object.defineProperty(element, "getBoundingClientRect", { configurable: true, value: () => clientRect(left, top, width, height) });
+}
+
 function setRect(element: Element, rect: Rect): void {
-  Object.defineProperty(element, "getBoundingClientRect", {
-    configurable: true,
-    value: () => ({ left: 0, top: 0, x: 0, y: 0, right: rect.width, bottom: rect.height, ...rect }),
-  });
+  placeAt(element, 0, 0, rect.width, rect.height);
 }
 
 // Lay out a frame at fit: the frame and the media on its stage share a box.
@@ -119,7 +127,7 @@ function wrappingToolbar(frame: HTMLElement, left: number, top: number): void {
       const perRow = Math.max(1, Math.min(4, Math.floor((given - 14) / 44)));
       const width = perRow * 44 + 14;
       const height = Math.ceil(4 / perRow) * 48;
-      return { left, top, x: left, y: top, right: left + width, bottom: top + height, width, height };
+      return clientRect(left, top, width, height);
     },
   });
 }
@@ -454,7 +462,7 @@ describe("inline controller", () => {
       "fit (the preview's discard)": zoom => zoom.fit(),
       "Fit control": (_, frame) => control(frame, "Fit").click(),
       "Zoom in control": (_, frame) => control(frame, "Zoom in").click(),
-      restore: zoom => zoom.restore({ transform: { tx: -100, ty: -75, scale: 1.5 }, box: { width: 400, height: 300 }, intrinsic: null, touch: false }),
+      restore: zoom => zoom.restore({ transform: { tx: -100, ty: -75, scale: 1.5 }, box: { width: 400, height: 300 }, intrinsic: null, touch: false, shaped: true }),
       refit: zoom => zoom.refit(),
     };
     for (const [name, command] of Object.entries(commands)) {
@@ -965,18 +973,13 @@ describe("inline controls for narrow media", () => {
       getPropertyValue: (name: string) => (element === note && name.startsWith("overflow") ? "hidden" : ""),
     });
     Object.defineProperties(note, { clientLeft: { value: 0 }, clientTop: { value: 0 }, clientWidth: { value: 400 }, clientHeight: { value: 300 } });
-    const at = (element: Element, x: number, y: number, width: number, height: number) =>
-      Object.defineProperty(element, "getBoundingClientRect", {
-        configurable: true,
-        value: () => ({ left: x, top: y, x, y, right: x + width, bottom: y + height, width, height }),
-      });
-    at(note, 0, 200, 400, 300);
+    placeAt(note, 0, 200, 400, 300);
     const image = document.getElementById("i") as HTMLImageElement;
     const frame = createInlineFrame(image, image);
     // 10px below the admonition's top edge: no room above inside it.
-    at(frame, 40, 210, 100, 100);
-    at(image, 40, 210, 100, 100);
-    at(frame.querySelector(".media-zoom-toolbar")!, 40, 162, 190, 48);
+    placeAt(frame, 40, 210, 100, 100);
+    placeAt(image, 40, 210, 100, 100);
+    placeAt(frame.querySelector(".media-zoom-toolbar")!, 40, 162, 190, 48);
     attachInlineZoom(frame, { kind: "raster", open: () => {} });
     frame.dispatchEvent(event(window, "focusin"));
     expect(frame.classList.contains("has-toolbar-below")).toBe(true);
@@ -989,12 +992,7 @@ describe("inline controls for narrow media", () => {
     window.innerWidth = width;
     window.innerHeight = 600;
     (document as any).elementFromPoint = (x: number, y: number) => (x >= 0 && y >= 0 && x <= width && y <= 600 ? document.body : null);
-    const at = (element: Element, x: number, y: number, w: number, h: number) =>
-      Object.defineProperty(element, "getBoundingClientRect", {
-        configurable: true,
-        value: () => ({ left: x, top: y, x, y, right: x + w, bottom: y + h, width: w, height: h }),
-      });
-    return { window, document, at, nextFrame, resize };
+    return { window, document, at: placeAt, nextFrame, resize };
   }
 
   test("a focused image that becomes compact at fit keeps its toolbar placed as the page scrolls", () => {
@@ -1112,15 +1110,10 @@ describe("inline controls for narrow media", () => {
     (document as any).elementFromPoint = (x: number, y: number) => (x >= 0 && y >= 0 && x <= 400 && y <= 600 ? document.body : null);
     const image = document.getElementById("i") as HTMLImageElement;
     const frame = createInlineFrame(image, image);
-    const at = (element: Element, x: number, y: number, width: number, height: number) =>
-      Object.defineProperty(element, "getBoundingClientRect", {
-        configurable: true,
-        value: () => ({ left: x, top: y, x, y, right: x + width, bottom: y + height, width, height }),
-      });
     // 100px wide, from 500px above the view to 900px below it.
-    at(frame, 40, -500, 100, 2000);
-    at(image, 40, -500, 100, 2000);
-    at(frame.querySelector(".media-zoom-toolbar")!, 40, -548, 190, 48);
+    placeAt(frame, 40, -500, 100, 2000);
+    placeAt(image, 40, -500, 100, 2000);
+    placeAt(frame.querySelector(".media-zoom-toolbar")!, 40, -548, 190, 48);
     attachInlineZoom(frame, { kind: "raster", open: () => {} });
     frame.dispatchEvent(event(window, "focusin"));
     expect(frame.classList.contains("has-toolbar-beside")).toBe(true);
@@ -1136,15 +1129,10 @@ describe("inline controls for narrow media", () => {
     (document as any).elementFromPoint = (x: number, y: number) => (x >= 0 && y >= 0 && x <= 400 && y <= 600 ? document.body : null);
     const image = document.getElementById("i") as HTMLImageElement;
     const frame = createInlineFrame(image, image);
-    const at = (element: Element, x: number, y: number, width: number, height: number) =>
-      Object.defineProperty(element, "getBoundingClientRect", {
-        configurable: true,
-        value: () => ({ left: x, top: y, x, y, right: x + width, bottom: y + height, width, height }),
-      });
     // 100px wide at x 160–260, from 500px above the view to 900px below it:
     // 140px of room on the right, 160px on the left, for a 190px toolbar.
-    at(frame, 160, -500, 100, 2000);
-    at(image, 160, -500, 100, 2000);
+    placeAt(frame, 160, -500, 100, 2000);
+    placeAt(image, 160, -500, 100, 2000);
     // Four 44px controls and 14px of padding, in rows as wide as it is given.
     wrappingToolbar(frame, 160, -548);
     attachInlineZoom(frame, { kind: "raster", open: () => {} });
@@ -1170,16 +1158,11 @@ describe("inline controls for narrow media", () => {
       position: element === header ? "sticky" : "static",
       getPropertyValue: (name: string) => (name === "position" && element === header ? "sticky" : ""),
     });
-    const at = (element: Element, x: number, y: number, width: number, height: number) =>
-      Object.defineProperty(element, "getBoundingClientRect", {
-        configurable: true,
-        value: () => ({ left: x, top: y, x, y, right: x + width, bottom: y + height, width, height }),
-      });
     const image = document.getElementById("i") as HTMLImageElement;
     const frame = createInlineFrame(image, image);
     // 100px wide at x 150–250, from just under the header past the bottom.
-    at(frame, 150, 100, 100, 600);
-    at(image, 150, 100, 100, 600);
+    placeAt(frame, 150, 100, 100, 600);
+    placeAt(image, 150, 100, 100, 600);
     wrappingToolbar(frame, 150, 52);
     attachInlineZoom(frame, { kind: "raster", open: () => {} });
     frame.dispatchEvent(event(window, "focusin"));
@@ -1201,19 +1184,14 @@ describe("inline controls for narrow media", () => {
       getPropertyValue: (name: string) => (element === pane && name.startsWith("overflow") ? "hidden" : ""),
     });
     Object.defineProperties(pane, { clientLeft: { value: 0 }, clientTop: { value: 0 }, clientWidth: { value: 330 }, clientHeight: { value: 150 } });
-    const at = (element: Element, x: number, y: number, width: number, height: number) =>
-      Object.defineProperty(element, "getBoundingClientRect", {
-        configurable: true,
-        value: () => ({ left: x, top: y, x, y, right: x + width, bottom: y + height, width, height }),
-      });
-    at(pane, 0, 0, 330, 150);
+    placeAt(pane, 0, 0, 330, 150);
     const image = document.getElementById("i") as HTMLImageElement;
     const frame = createInlineFrame(image, image);
     // 160px wide at x 110–270, running past the pane's top and bottom: 60px of
     // room on the right (one control a row, four rows: too tall), 110px on
     // the left (two a row, two rows: fits).
-    at(frame, 110, -500, 160, 2000);
-    at(image, 110, -500, 160, 2000);
+    placeAt(frame, 110, -500, 160, 2000);
+    placeAt(image, 110, -500, 160, 2000);
     wrappingToolbar(frame, 110, -548);
     attachInlineZoom(frame, { kind: "raster", open: () => {} });
     frame.dispatchEvent(event(window, "focusin"));
@@ -1235,19 +1213,14 @@ describe("inline controls for narrow media", () => {
       getPropertyValue: (name: string) => (element === pane && name.startsWith("overflow") ? "hidden" : ""),
     });
     Object.defineProperties(pane, { clientLeft: { value: 0 }, clientTop: { value: 0 }, clientWidth: { value: 330 }, clientHeight: { value: 98 } });
-    const at = (element: Element, x: number, y: number, width: number, height: number) =>
-      Object.defineProperty(element, "getBoundingClientRect", {
-        configurable: true,
-        value: () => ({ left: x, top: y, x, y, right: x + width, bottom: y + height, width, height }),
-      });
-    at(pane, 0, 0, 330, 98);
+    placeAt(pane, 0, 0, 330, 98);
     const image = document.getElementById("i") as HTMLImageElement;
     const frame = createInlineFrame(image, image);
     // 160px wide at x 110–270, running past the pane's top and bottom: 60px of
     // room on the right (one control a row, four rows: too tall), 110px on
     // the left (two a row, two rows: fits).
-    at(frame, 110, -500, 160, 2000);
-    at(image, 110, -500, 160, 2000);
+    placeAt(frame, 110, -500, 160, 2000);
+    placeAt(image, 110, -500, 160, 2000);
     wrappingToolbar(frame, 110, -548);
     attachInlineZoom(frame, { kind: "raster", open: () => {} });
     frame.dispatchEvent(event(window, "focusin"));
@@ -1266,15 +1239,10 @@ describe("inline controls for narrow media", () => {
     (document as any).elementFromPoint = (x: number, y: number) => (x >= 0 && y >= 0 && x <= 400 && y <= 600 ? document.body : null);
     const image = document.getElementById("i") as HTMLImageElement;
     const frame = createInlineFrame(image, image);
-    const at = (element: Element, x: number, y: number, width: number, height: number) =>
-      Object.defineProperty(element, "getBoundingClientRect", {
-        configurable: true,
-        value: () => ({ left: x, top: y, x, y, right: x + width, bottom: y + height, width, height }),
-      });
     // 120px wide at x 250–370: 30px of room on the right, 250 on the left,
     // which takes the 190px toolbar in one row.
-    at(frame, 250, -500, 120, 2000);
-    at(image, 250, -500, 120, 2000);
+    placeAt(frame, 250, -500, 120, 2000);
+    placeAt(image, 250, -500, 120, 2000);
     // Four 44px controls and 14px of padding, in rows as wide as given; a row
     // narrower than one control squeezes it, as a flex item with no minimum.
     const toolbar = frame.querySelector<HTMLElement>(".media-zoom-toolbar")!;
@@ -1314,13 +1282,8 @@ describe("inline controls for narrow media", () => {
     (document as any).elementFromPoint = (x: number, y: number) => (x >= 0 && y >= 0 && x <= 400 && y <= 600 ? document.body : null);
     const image = document.getElementById("i") as HTMLImageElement;
     const frame = createInlineFrame(image, image);
-    const at = (element: Element, x: number, y: number, width: number, height: number) =>
-      Object.defineProperty(element, "getBoundingClientRect", {
-        configurable: true,
-        value: () => ({ left: x, top: y, x, y, right: x + width, bottom: y + height, width, height }),
-      });
-    at(frame, 300, 300, 100, 100);
-    at(image, 300, 300, 100, 100);
+    placeAt(frame, 300, 300, 100, 100);
+    placeAt(image, 300, 300, 100, 100);
     // Hovered, every control shows (190px); touch-zoomed and not hovered,
     // fit and expand only (102px).
     let hovered = false;
@@ -1358,14 +1321,9 @@ describe("inline controls for narrow media", () => {
     (document as any).elementFromPoint = (x: number, y: number) => (x >= 0 && y >= 0 && x <= 400 && y <= 600 ? document.body : null);
     const image = document.getElementById("i") as HTMLImageElement;
     const frame = createInlineFrame(image, image);
-    const at = (element: Element, x: number, y: number, width: number, height: number) =>
-      Object.defineProperty(element, "getBoundingClientRect", {
-        configurable: true,
-        value: () => ({ left: x, top: y, x, y, right: x + width, bottom: y + height, width, height }),
-      });
     // 100px wide at the right edge of a 400px view.
-    at(frame, 300, 300, 100, 100);
-    at(image, 300, 300, 100, 100);
+    placeAt(frame, 300, 300, 100, 100);
+    placeAt(image, 300, 300, 100, 100);
     // Every control: 190px; a touch zoom shows fit and expand only: 102px.
     const toolbar = frame.querySelector<HTMLElement>(".media-zoom-toolbar")!;
     Object.defineProperty(toolbar, "getBoundingClientRect", {
@@ -1402,21 +1360,16 @@ describe("inline controls for narrow media", () => {
     window.innerHeight = 600;
     const image = document.getElementById("i") as HTMLImageElement;
     const frame = createInlineFrame(image, image);
-    const at = (element: Element, x: number, y: number, width: number, height: number) =>
-      Object.defineProperty(element, "getBoundingClientRect", {
-        configurable: true,
-        value: () => ({ left: x, top: y, x, y, right: x + width, bottom: y + height, width, height }),
-      });
-    at(frame, 40, 200, 100, 100);
-    at(image, 40, 200, 100, 100);
-    at(frame.querySelector(".media-zoom-toolbar")!, 40, 150, 190, 48);
+    placeAt(frame, 40, 200, 100, 100);
+    placeAt(image, 40, 200, 100, 100);
+    placeAt(frame.querySelector(".media-zoom-toolbar")!, 40, 150, 190, 48);
     attachInlineZoom(frame, { kind: "raster", open: () => {} });
     // Zoomed, the toolbar shows on touch.
     control(frame, "Zoom in").click();
     expect(frame.style.getPropertyValue("--media-zoom-toolbar-shift")).toBe("");
     // The page scrolls the media sideways to the right edge (as it would a
     // sticky header over the toolbar): placed again, once a frame.
-    at(frame, 300, 200, 100, 100);
+    placeAt(frame, 300, 200, 100, 100);
     document.dispatchEvent(new window.Event("scroll"));
     document.dispatchEvent(new window.Event("scroll"));
     expect(frame.style.getPropertyValue("--media-zoom-toolbar-shift")).toBe("");
@@ -1427,7 +1380,7 @@ describe("inline controls for narrow media", () => {
     control(frame, "Fit").click();
     document.dispatchEvent(new window.Event("scroll"));
     nextFrame();
-    at(frame, 40, 200, 100, 100);
+    placeAt(frame, 40, 200, 100, 100);
     document.dispatchEvent(new window.Event("scroll"));
     nextFrame();
     expect(frame.style.getPropertyValue("--media-zoom-toolbar-shift")).toBe("-90px");
@@ -1441,14 +1394,9 @@ describe("inline controls for narrow media", () => {
       const image = document.getElementById("i") as HTMLImageElement;
       const frame = createInlineFrame(image, image);
       // A 100px image, right-aligned in a 400px window, under a 190px toolbar.
-      const at = (element: Element, x: number, y: number, width: number, height: number) =>
-        Object.defineProperty(element, "getBoundingClientRect", {
-          configurable: true,
-          value: () => ({ left: x, top: y, x, y, right: x + width, bottom: y + height, width, height }),
-        });
-      at(frame, left, 200, 100, 100);
-      at(image, left, 200, 100, 100);
-      at(frame.querySelector(".media-zoom-toolbar")!, left, 150, 190, 48);
+      placeAt(frame, left, 200, 100, 100);
+      placeAt(image, left, 200, 100, 100);
+      placeAt(frame.querySelector(".media-zoom-toolbar")!, left, 150, 190, 48);
       attachInlineZoom(frame, { kind: "raster", open: () => {} });
       image.dispatchEvent(event(window, "focusin"));
       expect(frame.style.getPropertyValue("--media-zoom-toolbar-shift")).toBe(shift);
@@ -1482,6 +1430,14 @@ describe("inline zoom by keyboard and its level", () => {
     key("ArrowUp", true);
     // Up shows what is above: the media moves down, until its top edge.
     expect(zoom.transform()).toEqual({ ...start, tx: start.tx - KEY_PAN_STEP, ty: 0 });
+  });
+
+  test("Shift with an arrow key pans zoomed media further, as in the viewer", () => {
+    const { frame, zoom, key } = setup();
+    for (let i = 0; i < 6; i += 1) control(frame, "Zoom in").click();
+    const start = zoom.transform();
+    expect(key("ArrowRight", true).defaultPrevented).toBe(true);
+    expect(zoom.transform()).toEqual({ ...start, tx: start.tx - KEY_PAN_STEP_LARGE });
   });
 
   test("zoom out is unavailable at fit and zoom in at the maximum, and both stay focusable", () => {

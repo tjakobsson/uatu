@@ -2263,7 +2263,8 @@ count resets them all. A changed shape (beyond 1%: the fit box's aspect ratio, o
 image's intrinsic one, which a fixed `width` and `height` hide from the box)
 resets to fit, and so does a copy now under the small-media size. An
 intrinsic size is known only from a real source (`showsRealSource`: the
-preview's off-screen SVG placeholder is none), and none known compares
+preview's off-screen SVG placeholder is none), nor is a box laid out around
+a stand-in a shape (`InlineZoomState.shaped`), and none known compares
 nothing. What the reader chose on a copy before its first load (a zoom, a
 pan, Fit: `readerChoseZoom`, tracked apart from being zoomed) supersedes
 the zoom carried to it and is what the next edit carries. A body
@@ -2393,9 +2394,11 @@ it; Ctrl+wheel still zooms), zooms the media rather than the page. A wheel's
 distance is read in pixels whatever unit it scrolls in (`wheelPixels`: 16px
 a line, the viewport's height a page). A `<picture>` activated before the
 browser has picked its source opens the viewer once it has, on what it
-picked (`openOnceSourcePicked`); a pick that fails opens on the candidate
-the browser names (`currentSrc`), failed as it is, and nothing when it names
-none; at most one such open waits, and it acts
+picked (`openOnceSourcePicked`), as soon as `currentSrc` names it
+(`awaitPick`, which also confirms an open viewer's replacement); a pick that
+fails opens on the candidate the browser names, failed as it is, and nothing
+when it names none; the open is cancelled once the Preview is no longer the
+surface in view (another touch tab, the page hidden); at most one such open waits, and it acts
 only if the viewer has neither opened nor closed since (`viewerLifecycleGeneration`)
 and the picture is still in the frame it was activated from (releasing that
 frame cancels it). A replacement the viewer keeps across a

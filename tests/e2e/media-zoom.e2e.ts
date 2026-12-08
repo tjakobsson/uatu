@@ -27,7 +27,6 @@ import {
 } from "./transform-helpers";
 import { afterAnimationFrames } from "./sync-helpers";
 import { DOUBLE_TAP_MAX_GAP_MS } from "../../src/zoom/gestures";
-import { PAN_KEEP_VISIBLE } from "../../src/zoom/transform";
 import {
   backdropPoint,
   centreOf,
@@ -37,7 +36,7 @@ import {
   expectShortViewerInvariants,
   expectViewerChromeReachable,
   expectViewerOpen,
-  mediaShownBetween,
+  expectPanKeepsStripShown,
   pinViewerChrome,
   mouseDrag,
   pinch,
@@ -113,6 +112,9 @@ const PERCENT_DOC = [
   "After the centred photo.",
   '<a href="./target.md"><img src="./photo.png" width="40%" alt="linked photo"></a>',
   "After the linked photo.",
+  // A percentage written with a space after it, which HTML still reads.
+  '<img src="./photo.png" width="30% " alt="spaced width photo">',
+  "After the spaced width photo.",
   // Two halves whose side margins make them too wide for one line together.
   '<img src="./photo.png" width="50%" hspace="20" vspace="10" alt="spaced half one"><img src="./photo.png" width="50%" hspace="20" vspace="10" alt="spaced half two">',
   "After the spaced halves.",
@@ -693,12 +695,7 @@ test.describe("the media viewer in a very short view", () => {
     // image shows there: 96px of it, or all of it, or all 20px, whichever is
     // least, and never only behind the toolbar.
     await pinViewerChrome(page, { toolbar: 40 });
-    for (const key of ["Shift+ArrowUp", "Shift+ArrowDown"]) {
-      for (let step = 0; step < 12; step += 1) await page.keyboard.press(key);
-      await expect(page.locator(".media-viewer-stage")).not.toHaveAttribute("data-zoom-pending");
-      const { shown, mediaHeight } = await mediaShownBetween(page, 0, 20);
-      expect(Math.abs(shown - Math.min(PAN_KEEP_VISIBLE, mediaHeight, 20)), `${key}: ${shown}px shown`).toBeLessThanOrEqual(1);
-    }
+    await expectPanKeepsStripShown(page, 0, 20);
   });
 
   test("however short the view, the toolbar's margin gives way but never the device's bottom safe area", async ({ page, request }) => {
@@ -1928,6 +1925,7 @@ const PERCENT_IMAGES = [
   { alt: "half photo", next: "After the half photo." },
   { alt: "centred photo", next: "After the centred photo." },
   { alt: "linked photo", next: "After the linked photo." },
+  { alt: "spaced width photo", next: "After the spaced width photo." },
 ];
 
 async function expectPercentImagesUnchanged(page: Page): Promise<void> {

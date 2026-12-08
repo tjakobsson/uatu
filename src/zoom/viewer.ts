@@ -643,10 +643,12 @@ function fitDialogToVisible(dialog: HTMLDialogElement, visible: VisualViewportMe
   dialog.style.setProperty("--media-viewer-page-zoom", String(scale > 0 ? scale : 1));
 }
 
-function releasePointer(viewport: HTMLElement, pointerId: number): void {
+// Release `pointerId` from the element that captured it (the viewport, the
+// toolbar or the caption a press began on).
+function releasePointer(captureOwner: HTMLElement, pointerId: number): void {
   try {
-    if (viewport.hasPointerCapture(pointerId)) {
-      viewport.releasePointerCapture(pointerId);
+    if (captureOwner.hasPointerCapture(pointerId)) {
+      captureOwner.releasePointerCapture(pointerId);
     }
   } catch {
     // Already gone; nothing to release.

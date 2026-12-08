@@ -15,24 +15,23 @@
 // Kept as a factory over a `VisualViewportLike` so the attach/detach
 // lifecycle and metric propagation are unit-testable without a browser.
 
-export type VisualViewportLike = {
-  readonly height: number;
-  readonly offsetTop: number;
-  // A real `VisualViewport` has these too; a consumer that places itself on
-  // the whole visible rectangle (the media viewer) reads them.
-  readonly width?: number;
-  readonly offsetLeft?: number;
-  readonly scale?: number;
-  addEventListener(type: "resize" | "scroll", listener: () => void): void;
-  removeEventListener(type: "resize" | "scroll", listener: () => void): void;
-};
-
+// What the sizer reports, in CSS pixels: the visible height and its offset
+// from the top, which every consumer needs; a real `VisualViewport` also has
+// the width, left offset and scale, which a consumer placing itself on the
+// whole visible rectangle (the media viewer) reads.
 export type VisualViewportMetrics = {
   height: number;
   offsetTop: number;
   width?: number;
   offsetLeft?: number;
   scale?: number;
+};
+
+const METRIC_KEYS = ["height", "offsetTop", "width", "offsetLeft", "scale"] as const satisfies readonly (keyof VisualViewportMetrics)[];
+
+export type VisualViewportLike = Readonly<VisualViewportMetrics> & {
+  addEventListener(type: "resize" | "scroll", listener: () => void): void;
+  removeEventListener(type: "resize" | "scroll", listener: () => void): void;
 };
 
 export type VisualViewportSizer = {
@@ -55,8 +54,10 @@ export function createVisualViewportSizer(options: {
 
   const emit = () => {
     if (!viewport) return;
-    const { height, offsetTop, width, offsetLeft, scale } = viewport;
-    onMetrics({ height, offsetTop, width, offsetLeft, scale });
+    // The metrics the viewport has, each once (METRIC_KEYS).
+    const metrics = {} as VisualViewportMetrics;
+    for (const key of METRIC_KEYS) if (viewport[key] !== undefined) metrics[key] = viewport[key];
+    onMetrics(metrics);
   };
 
   return {

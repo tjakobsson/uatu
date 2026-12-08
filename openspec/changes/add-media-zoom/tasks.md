@@ -716,6 +716,23 @@ E2E fixtures go through `/__e2e/reset` extras, as in
   and tolerance, `generationAtActivation` / `checkForPickedSource`, no `send`
   alias.
 
+## 36. Twenty-ninth review fixes
+
+- [x] 36.1 A pending picture open is cancelled when the Preview stops being
+  the surface in view (tab change, hidden page); inline zoom is untouched.
+- [x] 36.2 Percentage frames are classified once (`is-fluid-percentage`),
+  and CSS keys on that, so `width="30% "` fills its frame (e2e).
+- [x] 36.3 One `awaitPick` for the deferred open and a viewer replacement's
+  confirmation: a pick counts as soon as `currentSrc` names it.
+- [x] 36.4 A box laid out around the placeholder is no shape
+  (`InlineZoomState.shaped`); the table covers width-only and height-only
+  authored sizes.
+- [x] 36.5 Shift-accelerated inline panning is specified and tested.
+- [x] 36.6 The visual viewport observer's tests live beside it in
+  `src/shared/`, asserting the new metrics; the metric shape is defined once.
+- [x] 36.7 Shared strip assertion (`expectPanKeepsStripShown`), a rect
+  factory in the inline tests, `captureOwner`.
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with

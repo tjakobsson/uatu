@@ -837,7 +837,16 @@ is laid out at, less its unscaled border and padding. A picture unframed because
 stopped matching forgets its carried zoom, as removed media does. A picture
 activated before its pick opens as soon as `currentSrc` names the pick,
 looked for each animation frame while the open waits (no event announces
-it), as well as on the load or error that ends the wait.
+it), as well as on the load or error that ends the wait; an open viewer's
+replacement waiting for a new copy is confirmed the same way (one
+`awaitPick`). A pending open is cancelled when the Preview stops being the
+surface in view (`previewInView`, read from the `data-ui-mode` and
+`data-active-tab` stamps after the shell's `uatu:before-surface-change`, and
+the page's visibility). While the placeholder shows, the box it lays the
+image out in is no shape either (`InlineZoomState.shaped`): an SVG sized by
+one authored dimension takes the other from the placeholder. A percentage
+image is classified once (`is-fluid-percentage`, from the trimmed width),
+and the stylesheet keys on that class rather than the raw attribute.
 The controllers of a body about to be replaced are disposed once their zoom
 is saved, so their observers (a frame watches itself and its container) do
 not keep the old copy alive. That holds for every replacement, including a

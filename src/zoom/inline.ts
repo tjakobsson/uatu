@@ -96,6 +96,10 @@ function toolbarHtml(mediaName: string): string {
   );
 }
 
+// A fluid frame that takes its image's percentage width, which the image
+// then fills (see syncFluid).
+const FLUID_PERCENT_CLASS = "is-fluid-percentage";
+
 export type InlineZoomOptions = {
   // Read each time it matters, so a getter can follow media whose format is
   // known only once it loads (a <picture> picks its source then).
@@ -134,8 +138,11 @@ export type InlineZoomOptions = {
 // shape, which the box alone does not show when the page fixes the box (an
 // image with explicit width and height).
 // `touch` says a touch zoomed it, which shows its fit and expand controls
-// where the primary pointer hovers (see TOUCH_ZOOMED_CLASS).
-export type InlineZoomState = { transform: ZoomTransform; box: Size; intrinsic: Size | null; touch: boolean };
+// where the primary pointer hovers (see TOUCH_ZOOMED_CLASS). `shaped` says
+// the box was laid out from the real source (see showsRealSource): one laid
+// out around a stand-in (an SVG sized by one authored dimension takes the
+// other from the placeholder) is no shape to compare.
+export type InlineZoomState = { transform: ZoomTransform; box: Size; intrinsic: Size | null; touch: boolean; shaped: boolean };
 
 export type InlineZoom = {
   readonly frame: HTMLElement;
@@ -518,6 +525,8 @@ class InlineController implements InlineZoom {
   // and held while zoomed (see InlineZoomState).
   private box: Size | null = null;
   private intrinsic: Size | null = null;
+  // Whether the box was laid out from the real source (InlineZoomState).
+  private shaped = true;
   // The stage's border and padding, taken with the box: zoomed, the stage is
   // laid out at the scaled box with them unscaled (see updatePixelation).
   private edges: Size = { width: 0, height: 0 };
@@ -715,6 +724,7 @@ class InlineController implements InlineZoom {
       box: { ...this.box },
       intrinsic: this.intrinsic && { ...this.intrinsic },
       touch: this.frame.classList.contains(TOUCH_ZOOMED_CLASS),
+      shaped: this.shaped,
     };
   }
 
@@ -729,7 +739,10 @@ class InlineController implements InlineZoom {
       this.pending = state;
       return true;
     }
-    if (!sameAspectRatio(box, state.box)) return false;
+    // Shapes are compared only as far as both are known: a box laid out
+    // around a stand-in, now or when the zoom was taken, says nothing; nor
+    // does a stand-in's intrinsic size, which is never recorded.
+    if (this.showsRealSource() && state.shaped && !sameAspectRatio(box, state.box)) return false;
     const intrinsic = this.intrinsicSize();
     if (intrinsic && state.intrinsic && !sameAspectRatio(intrinsic, state.intrinsic)) return false;
     const ratio = box.width / state.box.width;
@@ -940,11 +953,16 @@ class InlineController implements InlineZoom {
     return { width: wrap === null ? width : Math.min(width, wrap), height, wrap, narrowest };
   }
 
+  // See InlineZoomOptions.showsRealSource.
+  private showsRealSource(): boolean {
+    return this.options.showsRealSource?.() !== false;
+  }
+
   // The media's intrinsic size: an image's natural size once its real source
   // has loaded, else null, unknown (a stand-in shows, see showsRealSource; a
   // diagram's box is its shape). The shape check compares only known sizes.
   private intrinsicSize(): Size | null {
-    if (this.stage.tagName !== "IMG" || this.options.showsRealSource?.() === false) return null;
+    if (this.stage.tagName !== "IMG" || !this.showsRealSource()) return null;
     return naturalSize(this.stage as HTMLImageElement);
   }
 
@@ -964,7 +982,7 @@ class InlineController implements InlineZoom {
   private syncFluid(): void {
     if (this.zoomed || this.stage.tagName !== "IMG") return;
     const image = this.stage as HTMLImageElement;
-    this.frame.classList.remove("is-fluid");
+    this.frame.classList.remove("is-fluid", FLUID_PERCENT_CLASS);
     this.frame.style.removeProperty("--media-zoom-ratio");
     this.frame.style.removeProperty("--media-zoom-fluid-width");
     this.frame.style.removeProperty("margin-left");
@@ -973,7 +991,9 @@ class InlineController implements InlineZoom {
     if (declared.endsWith("%")) {
       // Read before the frame is fluid, when the image still has them.
       const { left, right } = margins(image);
-      this.frame.classList.add("is-fluid");
+      // One reading of the attribute, as HTML trims it (`50% `): the
+      // stylesheet keys on this class, never on the raw attribute.
+      this.frame.classList.add("is-fluid", FLUID_PERCENT_CLASS);
       this.frame.style.setProperty("--media-zoom-fluid-width", declared);
       this.frame.style.marginLeft = `${left}px`;
       this.frame.style.marginRight = `${right}px`;
@@ -1180,6 +1200,7 @@ class InlineController implements InlineZoom {
   private lock(box: Size): void {
     this.box = box;
     this.intrinsic = this.intrinsicSize();
+    this.shaped = this.showsRealSource();
     this.edges = boxEdges(this.stage);
     // The frame moves onto the media's box, and its margins take up the
     // difference, so its margin box, and the layout around it, stay the ones

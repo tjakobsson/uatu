@@ -329,7 +329,7 @@
     "src/shell/preview-scroll-root.test.ts": 2,
     "src/hub/credential-types.test.ts": 2,
     "src/shell/pwa.test.ts": 2,
-    "src/terminal/visual-viewport.test.ts": 2,
+    "src/shared/visual-viewport.test.ts": 2,
     "src/terminal/process-label.test.ts": 2,
     "src/shell/attention-notice.test.ts": 2,
     "src/chat/notification-navigation.test.ts": 2,

@@ -5,6 +5,7 @@
 import { crc32, deflateSync } from "node:zlib";
 import { expect, type CDPSession, type Locator, type Page } from "@playwright/test";
 
+import { PAN_KEEP_VISIBLE } from "../../src/zoom/transform";
 import { afterAnimationFrames } from "./sync-helpers";
 import { readStageTransform, type StageTransform } from "./transform-helpers";
 
@@ -126,9 +127,22 @@ export async function pinViewerChrome(page: Page, { caption, toolbar }: { captio
   await page.addStyleTag({ content: [pin(".media-viewer-toolbar", "bottom", toolbar), caption === undefined ? "" : pin(".media-viewer-caption", "top", caption)].join("\n") });
 }
 
+// Panned by keys as far as it goes up, then down, the viewer's media keeps
+// exactly the kept margin in the clear stretch `top`–`bottom` (client px)
+// the chrome leaves: PAN_KEEP_VISIBLE, or all of the media, or all of the
+// stretch, whichever is least.
+export async function expectPanKeepsStripShown(page: Page, top: number, bottom: number): Promise<void> {
+  for (const key of ["Shift+ArrowUp", "Shift+ArrowDown"]) {
+    for (let step = 0; step < 12; step += 1) await page.keyboard.press(key);
+    await expect(page.locator(".media-viewer-stage")).not.toHaveAttribute("data-zoom-pending");
+    const { shown, mediaHeight } = await mediaShownBetween(page, top, bottom);
+    expect(Math.abs(shown - Math.min(PAN_KEEP_VISIBLE, mediaHeight, bottom - top)), `${key}: ${shown}px shown`).toBeLessThanOrEqual(1);
+  }
+}
+
 // How much of the viewer's media shows between `top` and `bottom` (client
 // px), and how tall the media is.
-export async function mediaShownBetween(page: Page, top: number, bottom: number): Promise<{ shown: number; mediaHeight: number }> {
+async function mediaShownBetween(page: Page, top: number, bottom: number): Promise<{ shown: number; mediaHeight: number }> {
   const media = (await page.locator(".media-viewer-stage").boundingBox())!;
   return { shown: Math.max(0, Math.min(media.y + media.height, bottom) - Math.max(media.y, top)), mediaHeight: media.height };
 }

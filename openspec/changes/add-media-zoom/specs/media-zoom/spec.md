@@ -79,6 +79,7 @@ Inline zoom SHALL scale and pan the media inside the box it occupies at fit, cli
 #### Scenario: Percentage-width images keep the room their margins take
 - **WHEN** a document has two adjacent images, each `width="50%"` with `hspace` and `vspace`, too wide together for one line
 - **THEN** framed they wrap onto two lines as they do unframed, each in its unframed box, at fit and while one is zoomed
+- **AND** a percentage written with a space after it (`width="30% "`) is read as HTML reads it, and the image fills its frame as any other percentage image does
 
 #### Scenario: An image's margins stay outside its box
 - **WHEN** a document image with space around it (`hspace`) is zoomed inline and panned to one of its edges
@@ -322,7 +323,7 @@ An image inside a link that also holds other content, such as text other than wh
 - **AND** the image shows no inline zoom controls and the viewer does not open
 
 ### Requirement: Zoomable media is keyboard operable
-Each zoomable media SHALL be reachable by keyboard as one interactive element with an accessible name, and Enter or Space on it SHALL open the fullscreen viewer. Its inline zoom controls SHALL be separate focusable controls, not nested inside another interactive element. A rendered Mermaid diagram SHALL keep the accessible name "Open diagram in fullscreen viewer". Arrow keys on focused media zoomed inline SHALL pan it without scrolling the page; at fit they keep their default.
+Each zoomable media SHALL be reachable by keyboard as one interactive element with an accessible name, and Enter or Space on it SHALL open the fullscreen viewer. Its inline zoom controls SHALL be separate focusable controls, never nested in another interactive element. A rendered Mermaid diagram SHALL keep the accessible name "Open diagram in fullscreen viewer". Arrow keys on focused media zoomed inline SHALL pan it, further with Shift, without scrolling the page; at fit they keep their default.
 
 #### Scenario: A rendered diagram is focusable and opens with Enter or Space
 - **WHEN** a user tabs through the preview to a rendered Mermaid diagram
@@ -342,6 +343,7 @@ Each zoomable media SHALL be reachable by keyboard as one interactive element wi
 #### Scenario: Arrow keys pan zoomed inline media
 - **WHEN** keyboard focus is on inline media zoomed past fit and the user presses an arrow key
 - **THEN** the media pans to show more of it in that direction
+- **AND** with Shift it pans further, by the viewer's larger step
 - **AND** the page does not scroll
 - **AND** at fit the same key scrolls the page as usual
 
@@ -647,6 +649,7 @@ For raster media, the viewer SHALL offer a "1:1 actual pixels" action that shows
 - **AND** it opens as soon as the browser names what it picked (`currentSrc`), before that source has loaded
 - **AND** where the source it picked fails to load, the viewer opens on that source, failed as it is, if the browser names it, and does not open if the browser names none
 - **AND** if anything happens to the viewer before then (another image opens it, or it is opened and closed), or the picture is no longer presented, that activation does nothing: only the latest one ever acts
+- **AND** if the Preview stops being the surface in view before then (another tab in front on touch, or the page hidden), the activation is cancelled, and inline zoom is left as it is
 - **AND** the activation belongs to the frame it came from: when that frame goes (the picture's only source stops matching), it goes too, and the picture framed again later opens nothing until it is activated again
 
 #### Scenario: A responsive image's SVG fallback opens with its real content
@@ -709,8 +712,8 @@ When the shown file changes on disk and the preview re-renders, inline zoom and 
 - **AND** an untouched copy takes the carried zoom when it loads if its shape matches, and is shown at fit if not
 
 #### Scenario: A placeholder's size is no shape
-- **WHEN** a sized SVG is zoomed while its off-screen placeholder shows, and its real source, of another shape than the placeholder, then loads
-- **THEN** it keeps its zoom: only a real source's intrinsic size is compared, and with none known nothing is
+- **WHEN** an SVG with an authored width and height, or only one of them, is zoomed while its off-screen placeholder shows, and its real source, of another shape than the placeholder, then loads
+- **THEN** it keeps its zoom: neither the placeholder's intrinsic size nor the box it lays the image out in counts as a shape; only sizes from a real source are compared, and with none known nothing is
 
 #### Scenario: Media no longer zoomable forgets its carried zoom
 - **WHEN** a re-rendered `<picture>` with no fallback source is still waiting to take its carried zoom when its only `<source>` stops matching, and it later matches again
@@ -718,7 +721,7 @@ When the shown file changes on disk and the preview re-renders, inline zoom and 
 
 #### Scenario: A replacement still loading waits for the new copy to confirm it
 - **WHEN** the viewer is loading a new copy of a responsive image's source, and an edit re-renders the image before that copy has picked its source
-- **THEN** the replacement goes on loading but is not shown until the new copy picks the same source; if the new copy picks the source already on show, the viewer stays as it is, zoom included
+- **THEN** the replacement goes on loading but is not shown until the new copy picks the same source, which counts as soon as the browser names the pick, before the copy loads; if the new copy picks the source already on show, the viewer stays as it is, zoom included
 
 #### Scenario: An edit to an image's alt text renames it in the viewer
 - **WHEN** the viewer is open and zoomed on an image and an edit changes only its alt text, also while a new copy of that image is still loading, and also for a responsive image whose new copy has not picked its source yet
