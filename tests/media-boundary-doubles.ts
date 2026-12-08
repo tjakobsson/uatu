@@ -7,19 +7,27 @@ import { EventEmitter } from "node:events";
 import { createClientBackpressureWait } from "../src/server/media-http-boundary";
 
 /** Records the timers set until `stop`: the delay each asked for, and
- * whether it fired or was cleared. The real timers still run. `addDisposal`
- * receives `stop`, so a failing test cannot leave the globals replaced. */
-export function recordTimers(addDisposal: (dispose: () => void) => void) {
-  const timers: { delay: number; fired: boolean; cleared: boolean; handle: unknown }[] = [];
+ * whether it fired or was cleared. Timers whose delay is in `hold` are never
+ * scheduled: the test fires one itself, with `fire()`, or not at all, so a
+ * stalled test worker cannot make a timer fire early. The others still run.
+ * `addDisposal` receives `stop`, so a failing test cannot leave the globals
+ * replaced. */
+export function recordTimers(addDisposal: (dispose: () => void) => void, { hold = [] }: { hold?: number[] } = {}) {
+  type RecordedTimer = { delay: number; fired: boolean; cleared: boolean; handle: unknown; fire: () => void };
+  const timers: RecordedTimer[] = [];
   const realSetTimeout = globalThis.setTimeout, realClearTimeout = globalThis.clearTimeout;
   globalThis.setTimeout = ((handler: (...args: unknown[]) => void, delay?: number, ...rest: unknown[]) => {
-    const timer = { delay: delay ?? 0, fired: false, cleared: false, handle: undefined as unknown };
-    timer.handle = realSetTimeout((...args: unknown[]) => { timer.fired = true; handler(...args); }, delay, ...rest);
+    const timer: RecordedTimer = { delay: delay ?? 0, fired: false, cleared: false, handle: undefined, fire: () => {
+      if (timer.fired || timer.cleared) return;
+      timer.fired = true; handler(...rest);
+    } };
+    // A held timer's handle is a token only clearTimeout below knows.
+    timer.handle = hold.includes(timer.delay) ? Symbol("held timer") : realSetTimeout(timer.fire, delay);
     timers.push(timer); return timer.handle;
-  }) as typeof setTimeout;
-  globalThis.clearTimeout = ((handle: Parameters<typeof clearTimeout>[0]) => {
+  }) as unknown as typeof setTimeout;
+  globalThis.clearTimeout = ((handle: unknown) => {
     for (const timer of timers) if (timer.handle === handle) timer.cleared = true;
-    realClearTimeout(handle);
+    if (typeof handle !== "symbol") realClearTimeout(handle as Parameters<typeof clearTimeout>[0]);
   }) as typeof clearTimeout;
   const stop = () => { globalThis.setTimeout = realSetTimeout; globalThis.clearTimeout = realClearTimeout; };
   addDisposal(stop);

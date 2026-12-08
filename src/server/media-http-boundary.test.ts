@@ -687,6 +687,8 @@ test("a folded Connection field is removed whole when the refusal is rewritten",
 });
 
 test("a client that keeps sending gets the whole refusal, the boundary lingering instead of resetting", async () => {
+  // The default 2 s linger is held, so a stalled worker cannot end it early.
+  recordTimers(dispose => disposals.push(dispose), { hold: [2000] });
   const body = "x".repeat(8 * 1024 * 1024);
   const app = await privateListenerBoundary(socket => socket.write(refusalWithBody(body)));
   app.wire.answer();
@@ -714,12 +716,13 @@ const smallRefusal = refusalWithBody("refused");
 /** A refused upgrade from a client that keeps its side open, under the given
  * injected linger; resolves once the client has the whole refusal and the
  * boundary has armed its linger timer, which records the retirement
- * transition itself rather than a gauge the timer may already have reset.
- * Timers are still being recorded; the caller stops the recording. */
+ * transition itself. The linger timer is held: it fires only when the test
+ * calls `linger.fire()`. Timers are still being recorded; the caller stops
+ * the recording. */
 async function lingeringRefusal(upgradeLingerMs: number, expectedDelay: number) {
   const app = await privateListenerBoundary(socket => socket.write(smallRefusal), { upgradeLingerMs });
   app.wire.answer();
-  const timers = recordTimers(dispose => disposals.push(dispose));
+  const timers = recordTimers(dispose => disposals.push(dispose), { hold: [expectedDelay] });
   const connection = openConnectionWithTeardown(app, { allowHalfOpen: true });
   connection.socket.write(websocketUpgradeRequest("/refused", app.host));
   await until(() => connection.ended() && timers.delays().includes(expectedDelay));
@@ -745,12 +748,16 @@ test("lingering: graceful stop ends it at once, before the linger timer fires", 
 });
 
 test("lingering: the linger timer destroys a connection whose client never ends it, within its bound", async () => {
-  // A short injected linger keeps the bounds meaningful under load. The
-  // linger asked for exactly the configured delay...
-  const { connection, timers } = await lingeringRefusal(300, 300);
+  // The linger asked for exactly the configured delay...
+  const { app, connection, timers, linger } = await lingeringRefusal(300, 300);
   timers.stop();
-  // ...and the connection closes: writes are discarded while it lingers,
-  // and reset once it is destroyed.
+  // ...and, while it is held, writes are read and discarded: the connection
+  // lingers.
+  connection.socket.write("x");
+  await until(() => app.discardedBytes() >= 1);
+  expect(connection.closed()).toBe(false);
+  // When it fires, the connection is destroyed, and a write is reset.
+  linger.fire();
   await waitForClosureWhileWriting(connection);
 });
 
@@ -850,6 +857,9 @@ test("pending: a private error starts retirement at once, before its close, so l
 });
 
 test("the boundary's 400 for an upgrade with a body reaches a client that keeps sending its body", async () => {
+  // The default 2 s linger is held, so a stalled worker cannot end it while
+  // the client is still sending.
+  recordTimers(dispose => disposals.push(dispose), { hold: [2000] });
   const app = await privateListenerBoundary();
   const connection = openConnectionWithTeardown(app);
   const errors: string[] = [];
