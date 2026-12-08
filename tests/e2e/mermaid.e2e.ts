@@ -7,6 +7,7 @@ import { openTreeFile, treeRow } from "./tree-helpers";
 import { expectStageTransform, readStageScale, readStageTransform } from "./transform-helpers";
 import { standardBeforeEach } from "./fixtures";
 import { afterAnimationFrames } from "./sync-helpers";
+import { expectViewerOpen } from "./media-viewer-helpers";
 
 
 test.afterEach(async ({ request }) => {
@@ -666,9 +667,7 @@ test.describe("desktop layout", () => {
     const triggers = page.locator("#preview .mermaid-trigger");
     for (let i = 0; i < 5; i += 1) {
       await triggers.nth(i).click();
-      await expect(page.locator("dialog.media-viewer")).toHaveAttribute("open", "");
-      // The viewer fits on the frame after it opens; let that frame run.
-      await afterAnimationFrames(page);
+      await expectViewerOpen(page);
 
       const offset = await page.evaluate(() => {
         const stage = document.querySelector<HTMLElement>(".media-viewer-stage");
@@ -711,9 +710,7 @@ test.describe("desktop layout", () => {
     // every keyboard shortcut in one place.
     await openTreeFile(page, "diagram.md");
     await page.locator("#preview .mermaid-trigger").click();
-    await expect(page.locator("dialog.media-viewer")).toHaveAttribute("open", "");
-    // The viewer fits on the frame after it opens; let that frame run.
-    await afterAnimationFrames(page);
+    await expectViewerOpen(page);
 
     const fitted = (await readStageTransform(page))!;
     const fittedScale = await readStageScale(page);
@@ -799,10 +796,7 @@ test.describe("desktop layout", () => {
     await expectAllDiagramsRendered(page, 5);
 
     await page.locator("#preview .mermaid-trigger").first().click();
-    await expect(page.locator("dialog.media-viewer")).toHaveAttribute("open", "");
-
-    // The viewer fits on the frame after it opens; let that frame run.
-    await afterAnimationFrames(page);
+    await expectViewerOpen(page);
 
     const ratios = await page.evaluate(() => {
       const stage = document.querySelector<HTMLElement>(".media-viewer-stage");

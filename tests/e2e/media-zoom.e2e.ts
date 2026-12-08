@@ -27,6 +27,7 @@ import {
 } from "./transform-helpers";
 import { afterAnimationFrames } from "./sync-helpers";
 import { DOUBLE_TAP_MAX_GAP_MS } from "../../src/zoom/gestures";
+import { PAN_KEEP_VISIBLE } from "../../src/zoom/transform";
 import {
   backdropPoint,
   centreOf,
@@ -570,6 +571,27 @@ test.describe("the media viewer in a very short view", () => {
     await page.setViewportSize({ width: 320, height: 100 });
     await afterAnimationFrames(page);
     await expectViewerChromeReachable(page);
+  });
+
+  test("at 320×60, shorter than a row of controls with its margins, the toolbar stays in view and the media never pans out of it", async ({ page, request }) => {
+    await seed(page, request);
+    await openTouchFile(page, "media.md");
+    const linked = page.locator('#preview .media-zoom-frame:has(> .media-zoom-clip > a > img[alt="linked photo"])');
+    await expectLaidOut(linked);
+    await tapOnceStill(page, linked);
+    await expectViewerOpen(page);
+    await page.setViewportSize({ width: 320, height: 60 });
+    await afterAnimationFrames(page);
+    await expectViewerChromeReachable(page);
+    // Panned as far as it goes either way, some of the image shows: as much
+    // as the 96px margin, or all of it, or the whole view, whichever is least.
+    for (const key of ["Shift+ArrowUp", "Shift+ArrowDown"]) {
+      for (let step = 0; step < 12; step += 1) await page.keyboard.press(key);
+      await expect(page.locator(".media-viewer-stage")).not.toHaveAttribute("data-zoom-pending");
+      const image = (await page.locator(".media-viewer-stage img").boundingBox())!;
+      const shown = Math.min(image.y + image.height, 60) - Math.max(image.y, 0);
+      expect(shown, key).toBeGreaterThanOrEqual(Math.min(PAN_KEEP_VISIBLE, image.height, 60) - 1);
+    }
   });
 
   test("on a toolbar that overflows, a vertical touch drag scrolls it and a sideways one pans the media", async ({ page, request }) => {

@@ -135,6 +135,10 @@ type ViewerInternals = {
     close: HTMLButtonElement;
   };
   tracker: GestureTracker;
+  // Touch presses on an overflowing toolbar or caption still waiting to show
+  // whether they scroll it or pan (see trackPointers), by pointer id: part
+  // of the gesture state, so ending a gesture drops them too.
+  deferredPresses: Map<number, { start: PointerEvent; captor: HTMLElement }>;
   // Pins the open dialog to the visible viewport (see fitDialogToVisible).
   visible: VisualViewportSizer;
   transform: ZoomTransform;
@@ -258,6 +262,7 @@ function createViewer(): ViewerInternals {
     level,
     status,
     buttons,
+    deferredPresses: new Map(),
     tracker: new GestureTracker(intent => handleIntent(intent), {
       // Before an image has a size nothing is on show, so the whole
       // viewport is empty backdrop.
@@ -343,7 +348,7 @@ function createViewer(): ViewerInternals {
     // for its first movement: mostly vertical, it is the browser's scroll of
     // that element (`touch-action: pan-y`) and never reaches the tracker;
     // otherwise the tracker takes it from where it began, and it pans.
-    const deciding = new Map<number, { start: PointerEvent; captor: HTMLElement }>();
+    const deciding = internals.deferredPresses;
     const begin = (event: PointerEvent, target: HTMLElement) => {
       if (internals.tracker.down(pointerPoint(event))) capturePointer(target, event.pointerId);
     };
@@ -640,8 +645,7 @@ function openViewer(internals: ViewerInternals, descriptor: ViewerDescriptor, op
   if (descriptor.kind === "mermaid") {
     const diagram = stageDiagram(descriptor.svg);
     stage.replaceChildren(diagram.element);
-    internals.content.base = diagram.base;
-    internals.content.src = diagram.src;
+    internals.content = diagram.content;
   } else {
     internals.content.src = descriptor.src;
     const image = stageImage(descriptor.alt);
@@ -716,6 +720,7 @@ function closeViewer(internals: ViewerInternals): void {
 // baseline.
 function endGesture(internals: ViewerInternals): void {
   internals.tracker.reset();
+  internals.deferredPresses.clear();
   internals.trackpadPinch = null;
 }
 
@@ -855,6 +860,10 @@ function replaceContent(
   }
   if (descriptor.src === internals.content.src) {
     internals.pending = null;
+    // The same image: nothing to load, and the zoom stays; its name follows
+    // the edit.
+    const shown = internals.stage.querySelector<HTMLImageElement>(":scope > img");
+    if (shown) shown.alt = descriptor.alt ?? "";
     return;
   }
   if (internals.pending?.src === descriptor.src) return;
@@ -865,7 +874,7 @@ function replaceContent(
     if (internals.pending !== pending) return;
     const natural = naturalSize(image);
     internals.pending = null;
-    swapContent(internals, { kind: descriptor.kind, element: image, base: imageBase(natural, descriptor), natural, src: descriptor.src });
+    swapContent(internals, { element: image, content: { kind: descriptor.kind, base: imageBase(natural, descriptor), natural, src: descriptor.src } });
   }, { once: true });
   // A source that fails to load leaves the content shown, at fit.
   image.addEventListener("error", () => {
@@ -894,21 +903,23 @@ function stageImage(alt: string | undefined): HTMLImageElement {
 
 // The new content can be another format (a <picture> picking an SVG where it
 // showed a PNG): its actions come with it (see syncToolbar).
-// What the stage shows: its element, its kind, its unscaled size, a raster's
-// intrinsic pixel size, and an image's source (null for a diagram).
-type StageContent = { kind: MediaKind; element: Element; base: Size; natural: Size | null; src: string | null };
+// What the stage is to show: its element, and the content it stands for
+// (its kind, unscaled size, a raster's intrinsic pixel size and an image's
+// source, null for a diagram), known now.
+type StageContent = { element: Element; content: ShownContent & { kind: MediaKind; base: Size } };
 
-function swapContent(internals: ViewerInternals, { kind, element, base, natural, src }: StageContent): void {
+function swapContent(internals: ViewerInternals, { element, content }: StageContent): void {
   endGesture(internals);
   const previous = internals.content.base;
+  const { base } = content;
   const keep = previous !== null && !internals.fitted && sameAspectRatio(previous, base);
   const { tx, ty, scale } = internals.transform;
   internals.rest.reset();
   // What was on the stage, still loading or not, is replaced.
   internals.contentGeneration += 1;
   internals.stage.replaceChildren(element);
-  internals.content = { kind, base, natural, src };
-  setKind(internals, kind);
+  internals.content = content;
+  setKind(internals, content.kind);
   syncToolbar(internals);
   if (keep) {
     // Same displayed size: the scale is relative to the new content's size,
@@ -925,7 +936,7 @@ function swapContent(internals: ViewerInternals, { kind, element, base, natural,
 // at the size its viewBox gives it.
 function stageDiagram(svg: SVGElement): StageContent {
   const { clone, size } = cloneDiagram(svg);
-  return { kind: "mermaid", element: clone, base: size, natural: null, src: null };
+  return { element: clone, content: { kind: "mermaid", base: size, natural: null, src: null } };
 }
 
 // Clone a rendered diagram for the stage. Ids are re-namespaced so internal

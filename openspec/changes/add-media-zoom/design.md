@@ -464,8 +464,13 @@ inside the safe box and wraps into rows when its controls do not fit one
 (six 44px controls on a 320px phone). One rule keeps the chrome inside a
 very short view (320×100): the toolbar takes at most three fifths of the
 height between its and the caption's margins, never less than one row, and
-the caption at most a third, never more than the toolbar leaves; each
-scrolls inside itself past its share. An overflowing caption takes input so
+the caption at most a third, never more than the toolbar leaves but never
+less than one full line; each scrolls inside itself past its share. Where
+that minimum chrome does not fit between the margins (320×60 on a touch
+screen), the toolbar's bottom margin gives way first, down to nothing, and
+past that the toolbar comes first: it stays wholly in view, over the
+caption. The pan bound then has under 16 CSS px clear of the chrome, and
+bounds against the whole view instead, so some media always shows. An overflowing caption takes input so
 it can scroll (it otherwise passes presses through), and a plain wheel over
 either scrolls it, a trackpad pinch still zooming the media. Simpler
 alternatives fall short: a single scrolling row hides controls off its
@@ -532,7 +537,10 @@ chrome's real bands (`chromeBands`), also where fit ignores them
 usable source: its own, or for a `<picture>` whose fallback has none, a
 candidate one of its `<source>` elements offers, read by the HTML srcset
 parsing algorithm (`src/preview/srcset.ts`: a URL may hold commas, and a
-candidate is eligible with no descriptor or one positive `w` or `x`). A Mermaid error drawing is
+candidate is eligible with no descriptor or one finite positive `w` or
+`x`), from a `<source>` whose `media` matches, as the browser picks. An
+edit that changes only an image's alt text renames the viewer's copy in
+place, with no reload and no change of zoom. A Mermaid error drawing is
 told by what Mermaid's error renderer emits (its role, or an error icon in
 the SVG's own group), never by a class an author can give a node. Every function that sets the
 transform from outside a gesture ends it first, before any early return

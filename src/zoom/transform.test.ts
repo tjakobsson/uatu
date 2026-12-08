@@ -7,6 +7,7 @@ import {
   fitTransform,
   MAX_SCALE,
   MIN_SCALE,
+  MIN_PAN_ROOM,
   PAN_KEEP_VISIBLE,
   pinchTransform,
   viewerScaleLimits,
@@ -237,6 +238,16 @@ describe("boundKeepVisible", () => {
 });
 
 describe("boundKeepVisible between bands", () => {
+  test("bands that leave less than the least room between them bound against the whole box, so some media always shows", () => {
+    const content = { width: 400, height: 300 };
+    const box = { width: 320, height: 60 };
+    const bands = { top: 30, bottom: 30 - MIN_PAN_ROOM + 1 };
+    const down = boundKeepVisible({ tx: 0, ty: 5000, scale: 1 }, content, box, bands);
+    expect(box.height - down.ty).toBe(Math.min(PAN_KEEP_VISIBLE, box.height));
+    const up = boundKeepVisible({ tx: 0, ty: -5000, scale: 1 }, content, box, bands);
+    expect(up.ty + content.height).toBe(Math.min(PAN_KEEP_VISIBLE, box.height));
+  });
+
   test("the margin stays in view between the caption and toolbar bands, not behind them", () => {
     const tiny = { width: 10, height: 10 };
     const bands = { top: 40, bottom: 80 };

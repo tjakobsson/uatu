@@ -11,6 +11,7 @@ import fs from "node:fs/promises";
 import { expect, test } from "./fixtures";
 import { waitForPreviewToSettle } from "./fixtures";
 import { treeRow } from "./tree-helpers";
+import { expectViewerOpen } from "./media-viewer-helpers";
 import { workspacePath } from "./config";
 import { removeTerminalGates, terminalGate, waitForTerminalReady } from "./terminal-helpers";
 import {
@@ -35,12 +36,6 @@ function readStoredValue(page: import("@playwright/test").Page, suffix: string):
     }
     return null;
   }, suffix);
-}
-
-// Resolves once the page has rendered a frame after everything already
-// scheduled with requestAnimationFrame.
-async function nextAnimationFrame(page: import("@playwright/test").Page): Promise<void> {
-  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
 }
 
 // Touch-mode variant of the standard boot: the sidebar (tree, follow chip)
@@ -614,10 +609,7 @@ test.describe("touch mermaid viewer", () => {
     const trigger = page.locator("#preview .mermaid-trigger");
     await expect(trigger).toBeVisible();
     await trigger.tap();
-    await expect(page.locator("dialog.media-viewer")).toHaveAttribute("open", "");
-    // Let the deferred fit-to-viewport RAF (scheduled with the open) run
-    // before measuring.
-    await nextAnimationFrame(page);
+    await expectViewerOpen(page);
   }
 
   // Playwright has no pinch primitive; drive the pointer events the viewer

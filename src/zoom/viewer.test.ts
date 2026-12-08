@@ -551,6 +551,14 @@ describe("a viewer session across re-renders", () => {
     expect(toolbarLabels(h.document)).toEqual(["Zoom out", "Zoom in", "Fit to screen", "1:1 actual pixels", "Open link", "Close image viewer"]);
   });
 
+  test("an edit that changes only the alt text renames the image shown, in place", () => {
+    const session = h.viewer.openMediaViewer({ kind: "raster", src: "http://localhost/shot.png?revision=1", alt: "Old name" }, {});
+    const image = h.document.querySelector<HTMLImageElement>(".media-viewer-stage img")!;
+    session.replace({ kind: "raster", src: "http://localhost/shot.png?revision=1", alt: "New name" });
+    expect(h.document.querySelector(".media-viewer-stage img")).toBe(image);
+    expect(image.alt).toBe("New name");
+  });
+
   test("an unchanged image source keeps its image, and the link and focus target follow the new copy", () => {
     const link = h.document.getElementById("link") as unknown as HTMLAnchorElement;
     const session = h.viewer.openMediaViewer({ kind: "raster", src: "http://localhost/shot.png?revision=1" }, {});
@@ -1092,6 +1100,31 @@ describe("a viewer session across re-renders", () => {
       settle();
       expect(state().ty).toBeGreaterThan(before.ty + 50);
       expect(dialogOpen()).toBe(true);
+    });
+
+    test("a touch press still deciding on an overflowing toolbar ends with the gesture, and never comes back as a pan", () => {
+      fitted();
+      press("Zoom in");
+      settle();
+      const toolbar = h.document.querySelector<HTMLElement>(".media-viewer-toolbar")!;
+      toolbar.classList.add("is-overflowing");
+      const onToolbar = (type: string, x: number, y: number, time: number) => {
+        const event = new h.window.Event(type, { bubbles: true });
+        for (const [key, value] of Object.entries({ pointerId: 1, clientX: x, clientY: y, timeStamp: time, pointerType: "touch", button: 0 })) {
+          Object.defineProperty(event, key, { value });
+        }
+        toolbar.dispatchEvent(event);
+      };
+      // Pressed, not yet moved: the press waits to see whether it scrolls.
+      onToolbar("pointerdown", 400, 565, 0);
+      // A command ends any gesture under way, this press included.
+      press("Fit to screen");
+      const fit = state();
+      onToolbar("pointermove", 340, 565, 16);
+      onToolbar("pointermove", 280, 565, 32);
+      onToolbar("pointerup", 280, 565, 48);
+      settle();
+      expect(state()).toEqual(fit);
     });
 
     test("a drag that starts on Zoom in pans the media and does not zoom; a press that holds still zooms", () => {

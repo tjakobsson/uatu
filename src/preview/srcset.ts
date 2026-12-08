@@ -60,9 +60,15 @@ function eligible(descriptors: string[]): boolean {
   if (descriptors.length > 1) return false;
   const descriptor = descriptors[0]!;
   const value = descriptor.slice(0, -1);
-  if (/^\d+w$/.test(descriptor)) return Number(value) > 0;
-  if (/x$/.test(descriptor) && VALID_FLOAT.test(value)) return Number(value) > 0;
+  if (/^\d+w$/.test(descriptor)) return positive(Number(value));
+  if (/x$/.test(descriptor) && VALID_FLOAT.test(value)) return positive(Number(value));
   return false;
+}
+
+// A finite number above zero: `1e999x` overflows to Infinity, `1e-999x`
+// underflows to zero, and neither is a density the browser uses.
+function positive(value: number): boolean {
+  return Number.isFinite(value) && value > 0;
 }
 
 // The standard's valid floating-point number.

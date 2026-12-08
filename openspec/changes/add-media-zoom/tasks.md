@@ -542,6 +542,21 @@ E2E fixtures go through `/__e2e/reset` extras, as in
 - [x] 24.5 One `stopChild` for the e2e servers, a `shiftArrow` test helper,
   `pressObserver`.
 
+## 25. Eighteenth review fixes
+
+- [x] 25.1 The caption never shows less than one full line; where the
+  minimum chrome does not fit, the toolbar's bottom margin gives way and the
+  toolbar stays in view over the caption (320×100 and 320×60 e2e).
+- [x] 25.2 With under 16 CSS px clear of the chrome the pan bound is the
+  whole view.
+- [x] 25.3 A picture's candidate respects `<source media>`; srcset values
+  must be finite.
+- [x] 25.4 An alt-only edit renames the viewer's image in place; ending a
+  gesture drops a deferred touch press.
+- [x] 25.5 Scenario WHEN clauses carry their exceptions; `overlay`
+  placement, `expectViewerOpen` in the ipad, mobile and mermaid e2e, one
+  content record into `swapContent`.
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with

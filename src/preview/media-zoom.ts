@@ -418,17 +418,28 @@ function usableUrl(source: string, base: string): boolean {
 
 // The first usable candidate URL a <picture>'s <source> elements offer, in
 // order: what the image shows until the browser reports its pick, when its
-// fallback has no source of its own. Candidates are read as the browser
-// reads them (srcsetCandidateUrls).
+// fallback has no source of its own. As the browser picks, a <source> whose
+// `media` does not match is passed over, and candidates are read as the
+// browser reads them (srcsetCandidateUrls).
 function pictureCandidate(image: HTMLImageElement): string | null {
   const picture = pictureOf(image);
   if (!picture) return null;
   for (const source of Array.from(picture.querySelectorAll(":scope > source[srcset]"))) {
+    if (!mediaMatches(source.getAttribute("media"))) continue;
     for (const url of srcsetCandidateUrls(source.getAttribute("srcset") ?? "")) {
       if (usableUrl(url, image.baseURI)) return url;
     }
   }
   return null;
+}
+
+// Whether a <source>'s `media` condition holds now: no condition always
+// does, and without matchMedia (no layout) every condition is taken to.
+function mediaMatches(media: string | null): boolean {
+  const query = media?.trim();
+  if (!query) return true;
+  const match = typeof window.matchMedia === "function" ? window.matchMedia(query) : null;
+  return match ? match.matches : true;
 }
 
 // The interactive element, besides a link, that document sanitizing keeps

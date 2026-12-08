@@ -417,7 +417,7 @@ function childWithClass(parent: Element, className: string): HTMLElement | null 
 type ToolbarLayout = { width: number; height: number; wrap: number | null };
 // Where a compact toolbar can go: above or below the frame, or at a point
 // (beside the media, or over the top of its part in view).
-type ToolbarCandidate = { place: "above" | "below" | "beside"; layout: ToolbarLayout; x: number; y: number };
+type ToolbarCandidate = { place: "above" | "below" | "beside" | "overlay"; layout: ToolbarLayout; x: number; y: number };
 
 class InlineController implements InlineZoom {
   private readonly activator: HTMLElement;
@@ -792,7 +792,7 @@ class InlineController implements InlineZoom {
       { place: "beside", layout: right, x: besideRight, y: topFor(right) },
       { place: "beside", layout: left, x: media.left - left.width, y: topFor(left) },
       // Over the top of the part in view: the one place left in view.
-      { place: "beside", layout: across, x: acrossLeft, y: topFor(across) },
+      { place: "overlay", layout: across, x: acrossLeft, y: topFor(across) },
     ];
     // A place is taken only if the toolbar's whole box, width and height,
     // shows there: inside the visible area, and the page's own (no sticky
@@ -834,7 +834,7 @@ class InlineController implements InlineZoom {
       }
     }
     this.layOutToolbar(toolbar, chosen.layout.wrap);
-    if (chosen.place !== "beside") {
+    if (chosen.place === "above" || chosen.place === "below") {
       if (shift !== 0) this.frame.style.setProperty(TOOLBAR_SHIFT, `${shift}px`);
       this.frame.classList.toggle(TOOLBAR_BELOW_CLASS, chosen.place === "below");
       return;

@@ -354,6 +354,20 @@ describe("what a framed image's control says", () => {
     expect(preview.querySelector('.media-zoom-frame img[alt="comma"]')).toBeNull();
   });
 
+  test("a <picture> with no fallback source takes only a candidate whose <source media> matches; with none, it stays plain", () => {
+    (window as any).matchMedia = (query: string) => ({ matches: query === "(min-width: 1px)" });
+    try {
+      mount(newSession(), [
+        '<p><a href="./t.md"><picture><source media="(max-width: 1px)" srcset="./tiny.png"><img alt="unmatched"></picture></a></p>',
+        '<p><picture><source media="(max-width: 1px)" srcset="./tiny.png"><source media="(min-width: 1px)" srcset="./wide.png"><img alt="matched"></picture></p>',
+      ].join(""));
+      expect(preview.querySelector('.media-zoom-frame img[alt="unmatched"]')).toBeNull();
+      expect(frameOf("matched")).not.toBeNull();
+    } finally {
+      delete (window as any).matchMedia;
+    }
+  });
+
   test("a description the author linked to the image stays its description, on the link or picture that takes focus", () => {
     mount(newSession(), renderMarkdownToHtml([
       '<a href="./t.md"><img src="./a.png" alt="linked" aria-describedby="note"></a>',

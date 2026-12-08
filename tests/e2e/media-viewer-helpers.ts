@@ -105,9 +105,15 @@ export async function expectViewerChromeReachable(page: Page): Promise<void> {
     if (toolbarBox.height > Math.max(row, room * 0.6) + 1) problems.push(`toolbar ${toolbarBox.height}px over its share of ${room}px`);
     if (toolbarBox.height < Math.min(row, toolbar.scrollHeight) - 1) problems.push(`toolbar ${toolbarBox.height}px under one row (${row}px)`);
     if (!caption.hidden) {
-      const share = Math.max(0, Math.min(room / 3, room - row - 0.25 * rem));
+      // Never less than one full line, whatever the share.
+      const captionStyle = getComputedStyle(caption);
+      const lineHeight = Number.parseFloat(captionStyle.lineHeight);
+      const line = lineHeight + edges.reduce((sum, edge) => sum + Number.parseFloat(captionStyle[edge]), 0);
+      const share = Math.max(line, Math.min(room / 3, room - row - 0.25 * rem));
       const height = caption.getBoundingClientRect().height;
       if (height > share + 1) problems.push(`caption ${height}px over its share (${share}px of ${room}px)`);
+      const shown = caption.clientHeight - Number.parseFloat(captionStyle.paddingTop) - Number.parseFloat(captionStyle.paddingBottom);
+      if (shown < lineHeight - 0.5) problems.push(`caption shows ${shown}px, under one ${lineHeight}px line`);
     }
     for (const button of Array.from(toolbar.querySelectorAll<HTMLElement>("button"))) {
       toolbar.scrollTop = button.offsetTop - toolbar.clientTop;

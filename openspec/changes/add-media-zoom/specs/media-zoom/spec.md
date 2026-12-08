@@ -286,7 +286,7 @@ An image inside a link that also holds other content, such as text other than wh
 #### Scenario: An image with no usable source stays plain
 - **WHEN** a document has an image whose source is malformed or was removed by sanitizing, alone or as the only content of a link
 - **THEN** it offers no inline zoom and no viewer, and activating its link follows the link
-- **AND** a `<picture>` whose fallback has no source but whose `<source>` offers a usable candidate is media like any other; a candidate is usable only as the HTML srcset parsing has it: a URL, which may hold commas, followed by no descriptor or one positive width (`480w`) or positive density (`2x`)
+- **AND** a `<picture>` whose fallback has no source but whose `<source>` offers a usable candidate is media like any other; a candidate is usable only as the HTML srcset parsing has it: a URL, which may hold commas, followed by no descriptor or one finite positive width (`480w`) or density (`2x`), from a `<source>` whose `media` matches
 
 #### Scenario: An image inside a disclosure's summary stays plain
 - **WHEN** a document puts an image inside a `<details>` element's `<summary>`
@@ -355,10 +355,14 @@ A single fullscreen viewer SHALL present media from every zoomable surface. It S
 
 #### Scenario: A very short view keeps every control and the whole caption reachable
 - **WHEN** the viewer shows a linked raster image with all six controls, or an attachment with a long name, in a visible viewport 320 CSS pixels wide and 100 tall
-- **THEN** the toolbar and the caption stay inside it without overlapping: the toolbar takes at most three fifths of the height left between their margins, never less than one row of controls, and the caption at most a third, never more than the toolbar leaves
+- **THEN** the toolbar and the caption stay inside it without overlapping: the toolbar takes at most three fifths of the height left between their margins, never less than one row of controls, and the caption at most a third, never more than the toolbar leaves, but never less than one full line, the toolbar's bottom margin giving way for it
 - **AND** each scrolls inside itself past that share, so every control and every line of the caption can be reached
 - **AND** an overflowing caption is a tab stop whose arrow, page, Home and End keys scroll it rather than pan the media, and a mouse drag that starts on it pans the media
-- **AND** a mostly vertical touch drag on an overflowing toolbar or caption scrolls it and does not pan the media; a sideways touch drag from it, a mouse drag, and any drag elsewhere pan
+
+#### Scenario: A view shorter than its chrome keeps the toolbar and some media in view
+- **WHEN** the viewer shows a linked raster image in a visible viewport 320 CSS pixels wide and 60 tall, shorter than a row of controls with its margins
+- **THEN** the toolbar's bottom margin gives way and the toolbar stays wholly inside the view, one row of controls showing and the rest reached by scrolling it; a caption, where there is one, may sit under it
+- **AND** with less than 16 CSS pixels left clear of the chrome, panning keeps 96 CSS pixels of the media, or all of it, in the whole view, so it never pans out of sight
 
 #### Scenario: The viewer fills the visible viewport
 - **WHEN** the viewer opens
@@ -395,10 +399,13 @@ The viewer SHALL support single-pointer drag-to-pan, cursor-anchored wheel and t
 - **AND** the page behind the viewer is not zoomed
 
 #### Scenario: The wheel over the toolbar zooms the media, not the page
-- **WHEN** the viewer is open and the user scrolls the wheel, or pinches on a trackpad, over its toolbar
+- **WHEN** the viewer is open and the user pinches on a trackpad over its toolbar, or scrolls the wheel over a toolbar that fits its share of the view
 - **THEN** the media zooms
 - **AND** the page behind the viewer is not zoomed
-- **AND** where the toolbar or the caption overflows its share of a very short view, a plain wheel over it scrolls it instead, and a trackpad pinch still zooms the media
+
+#### Scenario: A plain wheel over overflowing chrome scrolls it
+- **WHEN** the toolbar or the caption overflows its share of a very short view and the user scrolls a plain wheel over it
+- **THEN** it scrolls, and the media does not zoom
 
 #### Scenario: Wheel zoom centers on the cursor
 - **WHEN** the viewer is open and the user scrolls the wheel over the media
@@ -495,8 +502,13 @@ The viewer SHALL close on Escape, on its close control, or on a single click or 
 - **AND** a double-tap there does not fit the media, nor does a tap on the caption followed at once by a tap on the media beside it, either way round
 
 #### Scenario: A pan gesture never dismisses the viewer
-- **WHEN** the user drags across the viewer, downward with one finger or with the mouse, at any speed and starting anywhere, including the empty backdrop and the toolbar between its controls
+- **WHEN** the user drags across the viewer, downward with one finger or with the mouse, at any speed and starting anywhere, including the empty backdrop and the toolbar between its controls, except a mostly vertical touch drag on a toolbar or caption that overflows its share
 - **THEN** the media pans with the drag and the viewer remains open
+
+#### Scenario: A vertical touch drag on overflowing chrome scrolls it
+- **WHEN** the toolbar or the caption overflows its share of a very short view and the user drags mostly vertically on it with one finger
+- **THEN** it scrolls, and the media does not pan
+- **AND** a sideways touch drag from it, or a mouse drag, pans the media
 
 #### Scenario: A click on the media does not close the viewer
 - **WHEN** the user clicks or taps the media inside the viewer
@@ -635,6 +647,10 @@ When the shown file changes on disk and the preview re-renders, inline zoom and 
 #### Scenario: A zoomed image scrolled off-screen keeps its zoom through an edit
 - **WHEN** a zoomed document SVG is scrolled off-screen, so its placeholder loads, and the document is edited without changing the image
 - **THEN** the re-rendered image is shown with the zoom it had
+
+#### Scenario: An edit to an image's alt text renames it in the viewer
+- **WHEN** the viewer is open and zoomed on an image and an edit changes only its alt text
+- **THEN** the viewer's image takes the new alt text, with no reload and the same zoom
 
 #### Scenario: An edited image keeps its zoom
 - **WHEN** a raster image file is zoomed inline to 3× and is rewritten on disk with the same aspect ratio

@@ -18,6 +18,9 @@ describe("srcset candidates", () => {
     ["./a.png 0w", []],
     ["./a.png 0x", []],
     ["./a.png -2x", []],
+    // A density too large for a number is no density.
+    ["./a.png 1e999x", []],
+    ["./a.png 1e-999x", []],
     ["./a.png -480w", []],
     ["./a.png 1.5w", []],
     ["./a.png nonsense", []],

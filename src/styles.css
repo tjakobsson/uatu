@@ -4145,9 +4145,13 @@ html[data-ui-mode="touch"] #files-pane-filter button { min-height: 36px; }
      share it scrolls inside itself, every control and every line of the
      caption still reachable. The toolbar gets three fifths, never less than
      one row of its controls; the caption a third, never more than what the
-     toolbar leaves. The room is the dialog's height less the margins,
-     scaled back by the page zoom as the element is. */
+     toolbar leaves, but never less than one full line. Where that minimum
+     chrome does not fit between the margins, the toolbar's bottom margin
+     gives way first, down to nothing; past that the toolbar comes first:
+     it stays in view, over the caption. The room is the dialog's height
+     less the margins, scaled back by the page zoom as the element is. */
   --media-viewer-toolbar-row: calc(2.6rem + 2px);
+  --media-viewer-caption-line: calc(0.85rem * 1.2 + 0.5rem + 2px);
   --media-viewer-chrome-room: calc(
     (100% - (1.75rem + env(safe-area-inset-top) + env(safe-area-inset-bottom)) / var(--page-zoom)) * var(--page-zoom)
   );
@@ -4162,6 +4166,11 @@ html[data-ui-mode="touch"] #files-pane-filter button { min-height: 36px; }
   touch-action: pan-y;
 }
 
+/* A caption on show reserves its one line and the gap below it. */
+.media-viewer-caption:not([hidden]) ~ .media-viewer-toolbar {
+  --media-viewer-caption-reserve: calc(var(--media-viewer-caption-line) + 0.25rem);
+}
+
 .media-viewer-caption.is-overflowing {
   pointer-events: auto;
   touch-action: pan-y;
@@ -4169,8 +4178,17 @@ html[data-ui-mode="touch"] #files-pane-filter button { min-height: 36px; }
 
 .media-viewer-toolbar {
   /* Clear of the home indicator in portrait. The inset is zero everywhere it
-     does not apply, so this is not a touch-only rule. */
-  bottom: calc((1rem + env(safe-area-inset-bottom)) / var(--page-zoom));
+     does not apply, so this is not a touch-only rule. It shrinks by what
+     the minimum chrome (one row, and a caption's one line) lacks of the
+     room, down to nothing (see the shares above). */
+  --media-viewer-caption-reserve: 0px;
+  bottom: calc(
+    max(
+      0px,
+      1rem + env(safe-area-inset-bottom) -
+        max(0px, var(--media-viewer-toolbar-row) + var(--media-viewer-caption-reserve) - var(--media-viewer-chrome-room))
+    ) / var(--page-zoom)
+  );
   transform-origin: 50% 100%;
   /* A centered bar can still reach under the safe area once it grows to 44px
      targets, so the controls wrap into rows rather than spill past the safe
@@ -4206,7 +4224,7 @@ html[data-ui-mode="touch"] #files-pane-filter button { min-height: 36px; }
   transform-origin: 50% 0;
   width: max-content;
   max-height: max(
-    0px,
+    var(--media-viewer-caption-line),
     min(calc(var(--media-viewer-chrome-room) / 3), calc(var(--media-viewer-chrome-room) - var(--media-viewer-toolbar-row) - 0.25rem))
   );
   margin-block: 0;
@@ -4215,6 +4233,7 @@ html[data-ui-mode="touch"] #files-pane-filter button { min-height: 36px; }
   overflow-wrap: anywhere;
   text-align: center;
   font-size: 0.85rem;
+  line-height: 1.2;
   color: var(--text-strong);
   /* A pill in one line, a rounded box once wrapped. */
   border-radius: 1rem;
