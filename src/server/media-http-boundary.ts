@@ -34,6 +34,9 @@ type Context = { url: string; peer: SocketAddress | null };
 /** Bytes an upgrading browser may send before Bun's final answer; they are
  * held for a 101. A client that sends more is closed. */
 const HELD_UPGRADE_INPUT_LIMIT = 64 * 1024;
+/** The most an upgrade answer's header block may take before the boundary
+ * gives up on it and closes both connections. */
+const UPGRADE_ANSWER_HEAD_LIMIT = 64 * 1024;
 
 /** Tracks where an HTTP/1.1 answer's body ends as its bytes pass through.
  * `feed` returns how many leading bytes of `data` belong to the body; `done`
@@ -42,8 +45,9 @@ type BodyEnd = { feed: (data: Buffer) => number; readonly done: boolean };
 
 /** The end of a final answer's body (RFC 9112 6.3): none for a HEAD request
  * or a 204/304, the chunked framing when it is the last transfer coding, or
- * a single Content-Length. Anything else is delimited by the connection's
- * close, which `undefined` stands for. */
+ * a single Content-Length of at most 15 significant digits (an exact number).
+ * Anything else is delimited by the connection's close, which `undefined`
+ * stands for. */
 function bodyEnd(method: string | undefined, status: string | undefined, headerLines: string[]): BodyEnd | undefined {
   if (method === "HEAD" || status === "204" || status === "304") return fixedBodyEnd(0);
   const values = (name: string) => headerLines.flatMap(line => {
@@ -53,7 +57,8 @@ function bodyEnd(method: string | undefined, status: string | undefined, headerL
   const codings = values("transfer-encoding").join(",").split(",").map(coding => coding.trim().toLowerCase()).filter(Boolean);
   if (codings.length) return codings.at(-1) === "chunked" ? chunkedBodyEnd() : undefined;
   const lengths = values("content-length");
-  return lengths.length === 1 && /^\d+$/.test(lengths[0]!) ? fixedBodyEnd(Number(lengths[0])) : undefined;
+  const length = lengths.length === 1 ? /^0*(\d{0,15})$/.exec(lengths[0]!) : null;
+  return length && lengths[0] !== "" ? fixedBodyEnd(Number(length[1] || "0")) : undefined;
 }
 function fixedBodyEnd(length: number): BodyEnd {
   let remaining = length;
@@ -61,15 +66,35 @@ function fixedBodyEnd(length: number): BodyEnd {
     feed: data => { const taken = Math.min(remaining, data.length); remaining -= taken; return taken; } };
 }
 /** Chunk-size lines, chunk data with its CRLF, then trailer lines up to an
- * empty one. Only line ends matter, so a line is never stored: the chunk
- * size's hex digits are read, leading zeroes skipped and at most 13
- * significant ones kept (an exact number), and the rest of the line, such as
- * an extension or a trailer's value, is skipped whatever its length. A
- * malformed size or chunk end stops the tracking, leaving the answer to end
- * with the connection. */
+ * empty one, every line ended by CRLF. Only line ends matter, so a line is
+ * never stored: the chunk size's hex digits are read, leading zeroes skipped
+ * and at most 13 significant ones kept (an exact number); an extension must
+ * start with `;`, after optional spaces or tabs, and the rest of its line,
+ * like a trailer's, is skipped whatever its length. Anything else (a bare LF,
+ * a CR not before LF, other text after the size, a chunk not followed by
+ * CRLF) stops the tracking, leaving the answer to end with the connection. */
 function chunkedBodyEnd(): BodyEnd {
   let state: "size" | "data" | "data-end" | "trailer" | "done" | "unframed" = "size";
-  let size = "", sizeDigits = 0, sizeRead = false, lineLength = 0, remaining = 0;
+  // Within a size line: reading digits, then spaces or tabs, then an extension.
+  let sizePart: "digits" | "space" | "extension" = "digits";
+  let size = "", sizeDigits = 0, lineLength = 0, remaining = 0, afterCr = false;
+  const lineEnd = () => {
+    if (state === "size") {
+      if (sizeDigits === 0 || sizePart === "space") state = "unframed";
+      else state = (remaining = size === "" ? 0 : Number.parseInt(size, 16)) === 0 ? "trailer" : "data";
+    } else if (state === "data-end") state = lineLength === 0 ? "size" : "unframed";
+    else if (lineLength === 0) state = "done";
+    sizePart = "digits"; size = ""; sizeDigits = 0; lineLength = 0;
+  };
+  const sizeByte = (byte: number) => {
+    const char = String.fromCharCode(byte);
+    if (sizePart === "extension") return;
+    if (char === ";") { sizePart = "extension"; return; }
+    if (char === " " || char === "\t") { if (sizeDigits > 0) sizePart = "space"; else state = "unframed"; return; }
+    if (sizePart !== "digits" || !/[0-9a-fA-F]/.test(char)) { state = "unframed"; return; }
+    sizeDigits++;
+    if (size !== "" || char !== "0") { size += char; if (size.length > 13) state = "unframed"; }
+  };
   return { get done() { return state === "done"; }, feed: data => {
     let i = 0;
     while (i < data.length && state !== "done") {
@@ -80,21 +105,11 @@ function chunkedBodyEnd(): BodyEnd {
         continue;
       }
       const byte = data[i++]!;
-      if (byte === 0x0a) {
-        if (state === "size") {
-          if (sizeDigits === 0) state = "unframed";
-          else state = (remaining = size === "" ? 0 : Number.parseInt(size, 16)) === 0 ? "trailer" : "data";
-        } else if (state === "data-end") state = lineLength === 0 ? "size" : "unframed";
-        else if (lineLength === 0) state = "done";
-        size = ""; sizeDigits = 0; sizeRead = false; lineLength = 0;
-        continue;
-      }
-      if (byte !== 0x0d) lineLength++;
-      if (state !== "size" || sizeRead) continue;
-      const digit = String.fromCharCode(byte);
-      if (!/[0-9a-fA-F]/.test(digit)) { sizeRead = true; continue; }
-      sizeDigits++;
-      if (size !== "" || digit !== "0") { size += digit; if (size.length > 13) state = "unframed"; }
+      if (afterCr) { afterCr = false; if (byte === 0x0a) lineEnd(); else state = "unframed"; continue; }
+      if (byte === 0x0d) { afterCr = true; continue; }
+      if (byte === 0x0a) { state = "unframed"; continue; }
+      lineLength++;
+      if (state === "size") sizeByte(byte);
     }
     return i;
   } };
@@ -348,22 +363,35 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
       upstream.write(hasConnectionHeader ? "\r\n" : "Connection: close\r\n\r\n");
       phase = "pending"; forwardEnd();
     });
-    let responseBuffer = Buffer.alloc(0);
+    // The answer's header blocks are found by scanning each new chunk once
+    // for CRLF CRLF; the chunks of an unfinished block are kept and joined
+    // only when it ends, and a block past the limit closes both sides.
+    let headChunks: Buffer[] = [], headLength = 0, terminatorMatched = 0;
     const onUpgradeResponseData = (data: Buffer) => {
-      responseBuffer = Buffer.concat([responseBuffer, data]);
       for (;;) {
-        const end = responseBuffer.indexOf("\r\n\r\n");
-        if (end < 0) return;
-        const lines = responseBuffer.toString("latin1", 0, end).split("\r\n");
-        const status = /^HTTP\/1\.[01] (\d{3})( |$)/.exec(lines[0]!)?.[1];
-        if (status?.startsWith("1") && status !== "101") {
-          writeClient(responseBuffer.subarray(0, end + 4)); responseBuffer = responseBuffer.subarray(end + 4); continue;
+        let end = -1;
+        for (let k = 0; k < data.length; k++) {
+          const byte = data[k]!;
+          terminatorMatched = byte === (terminatorMatched % 2 === 0 ? 0x0d : 0x0a) ? terminatorMatched + 1 : byte === 0x0d ? 1 : 0;
+          if (terminatorMatched === 4) { end = k + 1; terminatorMatched = 0; break; }
         }
+        if (end < 0) {
+          headChunks.push(data); headLength += data.length;
+          if (headLength > UPGRADE_ANSWER_HEAD_LIMIT) { socket.destroy(); upstream.destroy(); }
+          return;
+        }
+        const block = Buffer.concat([...headChunks, data.subarray(0, end)]);
+        const rest = data.subarray(end);
+        headChunks = []; headLength = 0;
+        if (block.length > UPGRADE_ANSWER_HEAD_LIMIT) { socket.destroy(); upstream.destroy(); return; }
+        const lines = block.toString("latin1", 0, block.length - 4).split("\r\n");
+        const status = /^HTTP\/1\.[01] (\d{3})( |$)/.exec(lines[0]!)?.[1];
+        if (status?.startsWith("1") && status !== "101") { writeClient(block); data = rest; continue; }
         upstream.pause(); upstream.off("data", onUpgradeResponseData); socket.off("data", hold);
         readingUpstream = false;
         if (status === "101") {
           // The pipes below take over flow control from here.
-          phase = "accepted"; stopDraining(); socket.write(responseBuffer);
+          phase = "accepted"; stopDraining(); socket.write(block); socket.write(rest);
           for (const chunk of held) upstream.write(chunk);
           socket.pipe(upstream, { end: false });
           dropHeld(); forwardEnd();
@@ -374,7 +402,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
         writeClient(Buffer.from(`${lines.filter(line => !/^connection\s*:/i.test(line)).join("\r\n")}\r\nConnection: close\r\n\r\n`, "latin1"));
         socket.resume(); // discard what the browser sends next
         dropHeld(); forwardEnd();
-        relayRefusedBody(bodyEnd(request.method, status, lines.slice(1)), responseBuffer.subarray(end + 4));
+        relayRefusedBody(bodyEnd(request.method, status, lines.slice(1)), rest);
         return;
       }
     };

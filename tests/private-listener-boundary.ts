@@ -27,14 +27,18 @@ export function upgradeGauges(metrics: PeakMetrics) {
   };
 }
 
+/** How the private listener answers the upgrade request: `refuseAndClose`
+ * sends a complete 404 and closes its socket, `accept` sends a 101 and keeps
+ * the socket open, and a function gets the socket to answer as it likes
+ * (it may keep the connection open). */
+export type PrivateAnswer = "refuseAndClose" | "accept" | ((socket: Socket) => unknown);
+
 /** Starts the boundary over a raw private listener that records its wire,
- * including the boundary's EOF. The listener answers the upgrade request once
- * `wire.answer()` is called: with a 404 that it then closes, a 101, or a
- * function given its socket (which may keep the connection open), so a test
- * can send bytes while the answer is pending. `addDisposal` receives the
+ * including the boundary's EOF. The listener answers once `wire.answer()` is
+ * called, so a test can send bytes while the answer is pending. `addDisposal` receives the
  * teardown, which destroys accepted sockets so a test that fails before its
  * answer cannot leave half-open connections holding the listener. */
-export async function startPrivateListenerBoundary(answerWith: "404" | "101" | ((socket: Socket) => unknown),
+export async function startPrivateListenerBoundary(answerWith: PrivateAnswer,
   addDisposal: (dispose: () => Promise<unknown>) => void) {
   const answer = Promise.withResolvers<void>();
   const wire = { received: "", connections: 0, requested: false, ended: false, closed: false, answer: answer.resolve };
@@ -47,7 +51,7 @@ export async function startPrivateListenerBoundary(answerWith: "404" | "101" | (
       wire.requested = true;
       void answer.promise.then(() => {
         if (typeof answerWith === "function") answerWith(socket);
-        else if (answerWith === "404") socket.end("HTTP/1.1 404 Not Found\r\nContent-Length: 7\r\nConnection: close\r\n\r\nrefused");
+        else if (answerWith === "refuseAndClose") socket.end("HTTP/1.1 404 Not Found\r\nContent-Length: 7\r\nConnection: close\r\n\r\nrefused");
         else socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n");
       });
     });

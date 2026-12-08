@@ -654,8 +654,11 @@ browser's EOF follows everything Bun receives: it is passed on once the request
 is written if nothing is held, after the held bytes on a 101, and at once after
 a refusal, so it still ends a refused answer that streams. A refused upgrade is
 relayed with `Connection: close`, and the boundary finds the answer's end from
-its framing: none for HEAD, 204 and 304, a single Content-Length, the last
-chunk and trailers of a chunked body, or else Bun closing. It then destroys the
+its framing: none for HEAD, 204 and 304, a single Content-Length of at most 15
+significant digits, the last chunk and trailers of a chunked body (CRLF line
+ends, chunk sizes of at most 13 significant hex digits, `;`-introduced
+extensions), or else, and whenever that framing is broken, Bun closing. An
+answer header block past 64 KiB closes both connections. It then destroys the
 private connection at once and ends the public one, destroying it once the
 answer has drained, even if the client keeps its side open. Chunk extensions
 and trailer lines of any length are skipped without being stored. Writes to the
@@ -675,7 +678,8 @@ bodyless GET, and `fetch` forbids the `Upgrade` header), and Bun's node:http
 hands that body over on a stream the relay does not carry. An upgrade whose
 Host forms no URL is closed before any private connection opens. The
 `media.upgrade_held_bytes` and `media.upgrade_held_ends` gauges show what
-upgrades awaiting their answer hold. Public
+upgrades awaiting their answer hold; the Hub and the session pass their metrics
+registries, so these and the boundary's other gauges are recorded. Public
 URL/TLS and peer context are restored using private connection correlation;
 untrusted forwarding headers grant no authority. The listener facade retains
 readiness, request-IP, upgrade, and graceful/forced shutdown semantics. Production,

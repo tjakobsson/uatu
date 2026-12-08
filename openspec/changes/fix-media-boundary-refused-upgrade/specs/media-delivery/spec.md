@@ -32,12 +32,14 @@ Media GET/HEAD SHALL use revision-bound routes under the workspace base path, en
 
 #### Scenario: The boundary finds the end of a refused answer
 - **WHEN** a refused upgrade's final answer is complete, whether or not the application closes its connection afterwards
-- **THEN** the boundary takes the answer as complete after its headers for a HEAD request or a 204 or 304 status, after a single `Content-Length` worth of body bytes, or after the terminating zero-size chunk and trailers of a chunked body, with chunk extensions and trailer lines of any length, however the bytes are split
-- **AND** an answer without any of these framings is complete when the application closes its connection
+- **THEN** the boundary takes the answer as complete after its headers for a HEAD request or a 204 or 304 status, after a single `Content-Length` of at most 15 significant digits worth of body bytes, or after the terminating zero-size chunk and trailers of a chunked body, however the bytes are split
+- **AND** a chunked body counts as framed only if every line ends with CRLF, every chunk size has at most 13 significant hex digits, and anything after a size is an extension introduced by `;` (optionally after spaces or tabs); extension and trailer lines may be of any length
+- **AND** an answer without any of these framings, or whose framing breaks those rules, is complete when the application closes its connection
 
 #### Scenario: A client that reads slowly gets the whole refused answer
 - **WHEN** a client reads a refused upgrade's answer slowly while keeping its side open
 - **THEN** the boundary stops reading the application's answer while the client is not taking it, instead of buffering it
+- **AND** an answer whose header block grows past 64 KiB without ending closes both connections instead of being buffered further
 - **AND** the client receives the complete answer before its connection closes
 
 #### Scenario: Bytes after a refused handshake are not forwarded

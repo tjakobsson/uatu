@@ -260,7 +260,10 @@ export function createHubFetchHandler(deps: HubDeps) {
     credentials: deps.cloneCredentials,
     reservations: deps.reservations,
   });
-  const { live, liveBroker } = assembleLive(deps);
+  // One registry for the Hub process: the live broker's and the media
+  // boundary's gauges.
+  const metrics = deps.metrics ?? new MetricsRegistry();
+  const { live, liveBroker } = assembleLive({ ...deps, metrics });
   const worktreeReconciler = assembleWorktreeReconciler(deps, liveBroker);
   const limiter = new LoginRateLimiter();
   const credentialLimiter = new CredentialOperationRateLimiter();
@@ -2243,7 +2246,10 @@ export function startHubServer(deps: HubDeps) {
     credentials: deps.cloneCredentials,
     reservations: deps.reservations,
   });
-  const { live, liveBroker } = assembleLive(deps);
+  // One registry for the Hub process: the live broker's and the media
+  // boundary's gauges.
+  const metrics = deps.metrics ?? new MetricsRegistry();
+  const { live, liveBroker } = assembleLive({ ...deps, metrics });
   // Pushes wait while the user has a visible session page (src/hub/presence.ts).
   deps.notifications?.usePresence(liveBroker);
   const worktreeReconciler = assembleWorktreeReconciler(deps, liveBroker);
@@ -2268,7 +2274,7 @@ export function startHubServer(deps: HubDeps) {
       },
     },
   });
-  boundary = startMediaHttpBoundary({ server: inner, hostname: deps.config.host, port: deps.config.port, tls,
+  boundary = startMediaHttpBoundary({ server: inner, hostname: deps.config.host, port: deps.config.port, tls, metrics,
     isMediaRequest: isHubMediaRequest,
     fetch: (request, server) => handler(request, server),
   });
