@@ -140,8 +140,9 @@ src/
 │                   inline controller (inline: a frame holding the clip,
 │                   which holds the activator, and the toolbar beside the
 │                   clip, never inside it; no wheel listener, touch-action by zoom
-│                   state; the zoom carry that matches re-rendered media),
-│                   and the one shared fullscreen viewer (viewer:
+│                   state; the zoom carry that matches re-rendered media;
+│                   toolbar-placement puts its compact toolbar where it
+│                   shows), and the one shared fullscreen viewer (viewer:
 │                   `dialog.media-viewer`, layout committed at rest and
 │                   exposed as `data-zoom-state`). Surfaces pass in what they
 │                   know; zoom/ imports nothing from preview/, chat/ or
@@ -230,7 +231,9 @@ src/
                     document-updates (versioned snapshots/patches and the
                     keyed reducer used by Hub and browser), revision-url
                     (a watched file's URL without its revision, shared by
-                    the preview's SVG loader and zoom's media identity)
+                    the preview's SVG loader and zoom's media identity),
+                    while-inert (runs a step with an element inert, then
+                    restores its original state)
 ```
 
 Outside `src/`: `desktop/macos/` is **UatuCode Desktop**, the SwiftUI macOS
