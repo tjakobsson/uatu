@@ -557,6 +557,21 @@ E2E fixtures go through `/__e2e/reset` extras, as in
   placement, `expectViewerOpen` in the ipad, mobile and mermaid e2e, one
   content record into `swapContent`.
 
+## 26. Nineteenth review fixes
+
+- [x] 26.1 A fallback-less `<picture>` is framed or unframed as its
+  `<source media>` starts or stops matching (`watchPicture`,
+  `releaseInlineFrame`).
+- [x] 26.2 The pan bound keeps media in the largest stretch the caption
+  and toolbar leave uncovered (`panArea`); the 16 px whole-view fallback is
+  gone; the requirement states it.
+- [x] 26.3 The toolbar's bottom margin gives way in a short view, never the
+  safe-area inset (e2e with a simulated inset).
+- [x] 26.4 An alt-only edit renames a replacement still loading.
+- [x] 26.5 Shared chat follow-test setup, `backdropPoint` filters every
+  candidate against the chrome and the viewport, no unused srcset
+  parameter.
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with

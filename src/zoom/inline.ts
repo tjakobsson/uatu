@@ -164,6 +164,13 @@ export function createInlineFrame(activator: HTMLElement, stage: Element, mediaN
     return existing.parentElement;
   }
   const document = activator.ownerDocument;
+  // What framing changes, so releaseInlineFrame can put it back.
+  const attributes: [Element, string, string | null][] = [];
+  const remember = (element: Element, ...names: string[]) => {
+    for (const name of names) attributes.push([element, name, element.getAttribute(name)]);
+  };
+  remember(activator, "tabindex", "role", "aria-describedby", "aria-label", "aria-description");
+  for (const inner of Array.from(activator.querySelectorAll("[tabindex]"))) remember(inner, "tabindex");
   activator.classList.add(ACTIVATOR_CLASS);
   stage.classList.add(STAGE_CLASS);
   // The media's one tab stop is its activator, in the natural tab order:
@@ -209,7 +216,37 @@ export function createInlineFrame(activator: HTMLElement, stage: Element, mediaN
   clip.append(activator);
   frame.append(clip);
   frame.insertAdjacentHTML("beforeend", toolbarHtml(mediaName ?? (stage.tagName === "IMG" ? stage.getAttribute("alt") ?? "" : "")));
+  framings.set(frame, { activator, stage, attributes });
   return frame;
+}
+
+// What createInlineFrame changed for a frame: the elements it marked, and
+// the attributes it set, each with the value it had.
+const framings = new WeakMap<HTMLElement, { activator: HTMLElement; stage: Element; attributes: [Element, string, string | null][] }>();
+
+// Undo createInlineFrame, for media that is no longer zoomable where it is (a
+// <picture> whose only source stopped matching): its controller lets go, the
+// frame gives its place back to the activator, and the activator and the
+// media are as they were. Returns the activator; null for a frame that
+// createInlineFrame did not make here.
+export function releaseInlineFrame(frame: HTMLElement): HTMLElement | null {
+  const framing = framings.get(frame);
+  if (!framing) return null;
+  framings.delete(frame);
+  const zoom = controllers.get(frame);
+  if (zoom) {
+    zoom.fit();
+    zoom.dispose();
+    controllers.delete(frame);
+  }
+  frame.replaceWith(framing.activator);
+  for (const [element, name, value] of framing.attributes) {
+    if (value === null) element.removeAttribute(name);
+    else element.setAttribute(name, value);
+  }
+  framing.activator.classList.remove(ACTIVATOR_CLASS);
+  framing.stage.classList.remove(STAGE_CLASS);
+  return framing.activator;
 }
 
 // The same frame as HTML, for surfaces that render markup as strings (chat).

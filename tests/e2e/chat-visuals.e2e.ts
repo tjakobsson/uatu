@@ -1,6 +1,6 @@
 import { promises as fs } from "node:fs";
 import { randomUUID } from "node:crypto";
-import type { APIRequestContext, Page } from "@playwright/test";
+import type { APIRequestContext, Locator, Page } from "@playwright/test";
 
 import { openChatPanel } from "./chat-helpers";
 import { frames, position, settleScroll } from "./chat-shell-helpers";
@@ -430,6 +430,35 @@ async function publishZoomableVisual(page: Page, request: APIRequestContext, con
   return frame;
 }
 
+// A conversation with six earlier messages and then a live reply holding a
+// zoomable wide SVG, followed to its end: the setup of the follow tests.
+async function liveZoomableReply(page: Page, request: APIRequestContext, id: string) {
+  const conversationId = await boot(page, request);
+  const timeline = page.locator("#chat-timeline");
+  for (let i = 0; i < 6; i++) await publish(request, conversationId, `before-${id}-${i}`,
+    `Earlier message ${i}\n\n${"A deterministic line of transcript context. ".repeat(12)}`);
+  const markdown = `\`\`\`svg\n${WIDE_SVG}\n\`\`\`\n`;
+  const frame = await publishZoomableVisual(page, request, conversationId, id, markdown);
+  await expect.poll(async () => (await position(timeline)).bottom).toBeLessThan(2);
+  return { conversationId, timeline, markdown, frame };
+}
+
+// The live reply streams on: the transcript is still following it.
+async function expectStillFollowing(
+  page: Page,
+  request: APIRequestContext,
+  { conversationId, timeline, markdown }: { conversationId: string; timeline: Locator; markdown: string },
+  id: string,
+): Promise<void> {
+  await frames(page);
+  const extent = await timeline.evaluate(element => element.scrollHeight);
+  const more = Array.from({ length: 6 }, (_, i) => `Streamed paragraph ${i}. ${"More of the live reply. ".repeat(10)}`).join("\n\n");
+  await publish(request, conversationId, id, `${markdown}\n${more}`);
+  await expect(page.locator(`[data-chat-item-id="${id}"]`)).toContainText("Streamed paragraph 5.");
+  await expect.poll(() => timeline.evaluate(element => element.scrollHeight)).toBeGreaterThan(extent + 100);
+  await expect.poll(async () => (await position(timeline)).bottom).toBeLessThan(50);
+}
+
 test.describe("visual inline zoom on desktop", () => {
   test.use({ viewport: { width: 1280, height: 900 } });
 
@@ -507,13 +536,8 @@ test.describe("visual inline zoom on desktop", () => {
   });
 
   test("an arrow key panning a focused zoomed visual in a live reply keeps the transcript following it", async ({ page, request }) => {
-    const conversationId = await boot(page, request);
-    const timeline = page.locator("#chat-timeline");
-    for (let i = 0; i < 6; i++) await publish(request, conversationId, `before-key-visual-${i}`,
-      `Earlier message ${i}\n\n${"A deterministic line of transcript context. ".repeat(12)}`);
-    const markdown = `\`\`\`svg\n${WIDE_SVG}\n\`\`\`\n`;
-    const frame = await publishZoomableVisual(page, request, conversationId, "zoom-key-follow", markdown);
-    await expect.poll(async () => (await position(timeline)).bottom).toBeLessThan(2);
+    const reply = await liveZoomableReply(page, request, "zoom-key-follow");
+    const { frame } = reply;
 
     await frame.hover();
     for (let i = 0; i < 3; i += 1) await frame.locator(".media-zoom-toolbar").getByRole("button", { name: "Zoom in", exact: true }).click();
@@ -523,14 +547,7 @@ test.describe("visual inline zoom on desktop", () => {
     // transcript up and stop following.
     await page.keyboard.press("ArrowUp");
     expect((await readInlineTransform(frame))!.ty).toBeGreaterThan(zoomed.ty);
-    await frames(page);
-
-    const extent = await timeline.evaluate(element => element.scrollHeight);
-    const more = Array.from({ length: 6 }, (_, i) => `Streamed paragraph ${i}. ${"More of the live reply. ".repeat(10)}`).join("\n\n");
-    await publish(request, conversationId, "zoom-key-follow", `${markdown}\n${more}`);
-    await expect(page.locator('[data-chat-item-id="zoom-key-follow"]')).toContainText("Streamed paragraph 5.");
-    await expect.poll(() => timeline.evaluate(element => element.scrollHeight)).toBeGreaterThan(extent + 100);
-    await expect.poll(async () => (await position(timeline)).bottom).toBeLessThan(50);
+    await expectStillFollowing(page, request, reply, "zoom-key-follow");
   });
 });
 
@@ -643,13 +660,8 @@ test.describe("visual inline zoom on touch", () => {
   });
 
   test("a one-finger pan on a zoomed visual in a live reply keeps the transcript following it", async ({ page, request }) => {
-    const conversationId = await boot(page, request);
-    const timeline = page.locator("#chat-timeline");
-    for (let i = 0; i < 6; i++) await publish(request, conversationId, `before-visual-${i}`,
-      `Earlier message ${i}\n\n${"A deterministic line of transcript context. ".repeat(12)}`);
-    const markdown = `\`\`\`svg\n${WIDE_SVG}\n\`\`\`\n`;
-    const frame = await publishZoomableVisual(page, request, conversationId, "zoom-follow", markdown);
-    await expect.poll(async () => (await position(timeline)).bottom).toBeLessThan(2);
+    const reply = await liveZoomableReply(page, request, "zoom-follow");
+    const { frame } = reply;
 
     const cdp = await page.context().newCDPSession(page);
     await pinch(cdp, await centreOf(frame), 40, 120);
@@ -660,14 +672,7 @@ test.describe("visual inline zoom on touch", () => {
     await touchDrag(cdp, await centreOf(frame), 0, 40);
     const panned = (await readInlineTransform(frame))!;
     expect(panned.ty).toBeGreaterThan(zoomed.ty);
-    await frames(page);
-
-    const extent = await timeline.evaluate(element => element.scrollHeight);
-    const more = Array.from({ length: 6 }, (_, i) => `Streamed paragraph ${i}. ${"More of the live reply. ".repeat(10)}`).join("\n\n");
-    await publish(request, conversationId, "zoom-follow", `${markdown}\n${more}`);
-    await expect(page.locator('[data-chat-item-id="zoom-follow"]')).toContainText("Streamed paragraph 5.");
-    await expect.poll(() => timeline.evaluate(element => element.scrollHeight)).toBeGreaterThan(extent + 100);
-    await expect.poll(async () => (await position(timeline)).bottom).toBeLessThan(50);
+    await expectStillFollowing(page, request, reply, "zoom-follow");
   });
 });
 

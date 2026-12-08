@@ -131,26 +131,22 @@ export function viewerScaleLimits(content: Size, box: Size, actualPixels: number
   return { min: Math.min(MIN_SCALE, fitTransform(content, box, bands).scale, ...offered), max: MAX_SCALE };
 }
 
-// The least room between the viewer's bands that the pan bound keeps the
-// media in; with less, it keeps it in the whole box (boundKeepVisible).
-export const MIN_PAN_ROOM = 16;
-
 // The viewer's pan bound: keep at least `PAN_KEEP_VISIBLE` of the scaled
 // content in view on each axis, vertically between the bands (the caption
 // above, the toolbar below), which cover what is behind them. Content, or a
 // visible area, smaller than the margin can only ever keep its whole self in
-// view, so the margin shrinks to it rather than producing an empty range;
-// with no area between the bands at all, the whole box is the area.
+// view, so the margin shrinks to it rather than producing an empty range:
+// however little room the bands leave, all of it shows media. With no area
+// between the bands at all, the whole box is the area.
 export function boundKeepVisible(t: ZoomTransform, content: Size, box: Size, bands: Bands = NO_BANDS): ZoomTransform {
   if (box.width <= 0 || box.height <= 0 || content.width <= 0 || content.height <= 0) {
     return t;
   }
   const scaledWidth = content.width * t.scale;
   const scaledHeight = content.height * t.scale;
-  // Bands that leave hardly any room between them (a view about as short as
-  // its chrome) would let the media go all but wholly behind it: under
-  // MIN_PAN_ROOM the bound is the whole box, so some media always shows.
-  const clear = box.height - bands.top - bands.bottom >= MIN_PAN_ROOM;
+  // Bands that leave no room between them would let the media go wholly
+  // behind them: the bound is then the whole box, so some media shows.
+  const clear = box.height - bands.top - bands.bottom > 0;
   const top = clear ? bands.top : 0;
   const bottom = clear ? box.height - bands.bottom : box.height;
   const marginX = Math.min(PAN_KEEP_VISIBLE, scaledWidth, box.width);

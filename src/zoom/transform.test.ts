@@ -7,7 +7,6 @@ import {
   fitTransform,
   MAX_SCALE,
   MIN_SCALE,
-  MIN_PAN_ROOM,
   PAN_KEEP_VISIBLE,
   pinchTransform,
   viewerScaleLimits,
@@ -238,14 +237,17 @@ describe("boundKeepVisible", () => {
 });
 
 describe("boundKeepVisible between bands", () => {
-  test("bands that leave less than the least room between them bound against the whole box, so some media always shows", () => {
+  test("bands that leave little room keep all of that room shown; bands that cover the box bound against the whole of it", () => {
     const content = { width: 400, height: 300 };
     const box = { width: 320, height: 60 };
-    const bands = { top: 30, bottom: 30 - MIN_PAN_ROOM + 1 };
-    const down = boundKeepVisible({ tx: 0, ty: 5000, scale: 1 }, content, box, bands);
-    expect(box.height - down.ty).toBe(Math.min(PAN_KEEP_VISIBLE, box.height));
-    const up = boundKeepVisible({ tx: 0, ty: -5000, scale: 1 }, content, box, bands);
-    expect(up.ty + content.height).toBe(Math.min(PAN_KEEP_VISIBLE, box.height));
+    // 15px between the bands, at 30–45.
+    const down = boundKeepVisible({ tx: 0, ty: 5000, scale: 1 }, content, box, { top: 30, bottom: 15 });
+    expect(down.ty).toBe(30);
+    const up = boundKeepVisible({ tx: 0, ty: -5000, scale: 1 }, content, box, { top: 30, bottom: 15 });
+    expect(up.ty + content.height).toBe(45);
+    // Nothing between them: some media still shows, in the whole box.
+    const covered = boundKeepVisible({ tx: 0, ty: 5000, scale: 1 }, content, box, { top: 30, bottom: 30 });
+    expect(box.height - covered.ty).toBe(Math.min(PAN_KEEP_VISIBLE, box.height));
   });
 
   test("the margin stays in view between the caption and toolbar bands, not behind them", () => {

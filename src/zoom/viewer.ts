@@ -109,7 +109,7 @@ const DEFAULT_SIZE: Size = { width: 300, height: 150 };
 
 // A replacement image loading before it is swapped in. The one in
 // `ViewerInternals.pending` is the latest request; any other is stale.
-type PendingImage = { src: string };
+type PendingImage = { src: string; image: HTMLImageElement };
 
 // What the stage shows: its kind, its unscaled size (null until known: an
 // image still loading), a raster's intrinsic pixel size, and an image's
@@ -866,10 +866,15 @@ function replaceContent(
     if (shown) shown.alt = descriptor.alt ?? "";
     return;
   }
-  if (internals.pending?.src === descriptor.src) return;
-  const pending: PendingImage = { src: descriptor.src };
-  internals.pending = pending;
+  if (internals.pending?.src === descriptor.src) {
+    // The same replacement, still loading: its load goes on, and its name
+    // follows the edit.
+    internals.pending.image.alt = descriptor.alt ?? "";
+    return;
+  }
   const image = stageImage(descriptor.alt);
+  const pending: PendingImage = { src: descriptor.src, image };
+  internals.pending = pending;
   image.addEventListener("load", () => {
     if (internals.pending !== pending) return;
     const natural = naturalSize(image);
@@ -974,14 +979,20 @@ function cloneDiagram(svg: SVGElement): { clone: SVGElement; size: Size } {
 // The viewport (its client position and size) and the bands fit keeps clear
 // of, as laid out now: read once per step (a toolbar control, a key, a wheel
 // notch, a fit), and shared by everything the step derives from them.
-// `bands` are what fit keeps clear of (see fitBands); `chrome` is what the
-// caption and the toolbar actually cover, which the pan bound keeps clear of.
+// `bands` are what fit keeps clear of (see fitBands); `chrome` the area the
+// pan bound keeps the media in, as bands: the largest part of the viewport
+// the caption and the toolbar leave uncovered (see panArea).
 type Geometry = { left: number; top: number; viewport: Size; bands: Bands; chrome: Bands };
 
 function measure(internals: ViewerInternals): Geometry {
   const rect = internals.viewport.getBoundingClientRect();
-  const chrome = chromeBands(internals, rect);
-  return { left: rect.left, top: rect.top, viewport: { width: rect.width, height: rect.height }, bands: fitBands(chrome, rect), chrome };
+  return {
+    left: rect.left,
+    top: rect.top,
+    viewport: { width: rect.width, height: rect.height },
+    bands: fitBands(chromeBands(internals, rect), rect),
+    chrome: panArea(internals, rect),
+  };
 }
 
 function fitScale(internals: ViewerInternals, geometry: Geometry): number {
@@ -1084,6 +1095,27 @@ function chromeBands(internals: ViewerInternals, viewport: DOMRect): Bands {
     top: caption && caption.height > 0 ? clamp(caption.bottom - viewport.top, 0, viewport.height) : 0,
     bottom: toolbar.height > 0 ? clamp(viewport.bottom - toolbar.top, 0, viewport.height) : 0,
   };
+}
+
+// The largest stretch of the viewport's height that neither the caption nor
+// the toolbar covers, as bands above and below it: between them, or, in a
+// view they nearly fill, above the caption or below the toolbar (where its
+// margin is). The pan bound keeps media there, so some always shows outside
+// the chrome; with no stretch uncovered at all, the whole viewport.
+function panArea(internals: ViewerInternals, viewport: DOMRect): Bands {
+  const covered = [internals.toolbar, internals.caption]
+    .filter(element => !element.hidden)
+    .map(element => element.getBoundingClientRect())
+    .filter(rect => rect.height > 0)
+    .map(rect => ({ top: clamp(rect.top - viewport.top, 0, viewport.height), bottom: clamp(rect.bottom - viewport.top, 0, viewport.height) }))
+    .sort((a, b) => a.top - b.top);
+  let best = { top: 0, bottom: 0 };
+  let from = 0;
+  for (const span of [...covered, { top: viewport.height, bottom: viewport.height }]) {
+    if (span.top - from > best.bottom - best.top) best = { top: from, bottom: span.top };
+    from = Math.max(from, span.bottom);
+  }
+  return best.bottom > best.top ? { top: best.top, bottom: viewport.height - best.bottom } : { top: 0, bottom: 0 };
 }
 
 // What fit keeps the media clear of: the chrome, unless together it would

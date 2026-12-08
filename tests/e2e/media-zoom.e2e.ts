@@ -36,6 +36,7 @@ import {
   expectViewerControlsVisible,
   expectViewerChromeReachable,
   expectViewerOpen,
+  mediaShownOutsideChrome,
   mouseDrag,
   pinch,
   recordWheels,
@@ -583,15 +584,34 @@ test.describe("the media viewer in a very short view", () => {
     await page.setViewportSize({ width: 320, height: 60 });
     await afterAnimationFrames(page);
     await expectViewerChromeReachable(page);
-    // Panned as far as it goes either way, some of the image shows: as much
-    // as the 96px margin, or all of it, or the whole view, whichever is least.
+    // Panned as far as it goes either way, some of the image shows outside
+    // the toolbar, in the larger stretch of the view it leaves uncovered: as
+    // much as the 96px margin, all of the image, or all of that stretch,
+    // whichever is least.
     for (const key of ["Shift+ArrowUp", "Shift+ArrowDown"]) {
       for (let step = 0; step < 12; step += 1) await page.keyboard.press(key);
       await expect(page.locator(".media-viewer-stage")).not.toHaveAttribute("data-zoom-pending");
-      const image = (await page.locator(".media-viewer-stage img").boundingBox())!;
-      const shown = Math.min(image.y + image.height, 60) - Math.max(image.y, 0);
-      expect(shown, key).toBeGreaterThanOrEqual(Math.min(PAN_KEEP_VISIBLE, image.height, 60) - 1);
+      const { shown, room, mediaHeight } = await mediaShownOutsideChrome(page);
+      expect(room, "some of the view is uncovered").toBeGreaterThan(0);
+      expect(shown, key).toBeGreaterThanOrEqual(Math.min(PAN_KEEP_VISIBLE, mediaHeight, room) - 0.5);
     }
+  });
+
+  test("however short the view, the toolbar's margin gives way but never the device's bottom safe area", async ({ page, request }) => {
+    await seed(page, request);
+    await openTouchFile(page, "media.md");
+    const linked = page.locator('#preview .media-zoom-frame:has(> .media-zoom-clip > a > img[alt="linked photo"])');
+    await expectLaidOut(linked);
+    await tapOnceStill(page, linked);
+    await expectViewerOpen(page);
+    // A device with a 20px home indicator, as `env(safe-area-inset-bottom)`
+    // would report it (the viewer reads its insets through these properties).
+    await page.addStyleTag({ content: ".media-viewer-toolbar, .media-viewer-caption { --media-viewer-safe-bottom: 20px !important; }" });
+    // Short enough that the toolbar's 16px margin has to give way entirely.
+    await page.setViewportSize({ width: 320, height: 80 });
+    await afterAnimationFrames(page);
+    const toolbar = (await page.locator(".media-viewer-toolbar").boundingBox())!;
+    expect(80 - (toolbar.y + toolbar.height)).toBeGreaterThanOrEqual(20 - 0.5);
   });
 
   test("on a toolbar that overflows, a vertical touch drag scrolls it and a sideways one pans the media", async ({ page, request }) => {

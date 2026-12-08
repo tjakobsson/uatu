@@ -31,7 +31,12 @@ export async function backdropPoint(page: Page): Promise<{ x: number; y: number 
     const viewport = document.querySelector(".media-viewer-viewport")!.getBoundingClientRect();
     const stage = document.querySelector(".media-viewer-stage")!.getBoundingClientRect();
     // The chrome is not backdrop: the gap above the media starts below the
-    // caption, and the one below it ends above the toolbar.
+    // caption, the one below it ends above the toolbar, and every candidate
+    // point must lie in the viewport and off the caption and the toolbar.
+    const chrome = Array.from(document.querySelectorAll<HTMLElement>(".media-viewer-caption, .media-viewer-toolbar"))
+      .filter(element => !element.hidden)
+      .map(element => element.getBoundingClientRect())
+      .filter(rect => rect.width > 0 && rect.height > 0);
     const caption = document.querySelector<HTMLElement>(".media-viewer-caption")!;
     const above = caption.hidden ? viewport.top : Math.max(viewport.top, caption.getBoundingClientRect().bottom);
     const below = Math.min(viewport.bottom, document.querySelector(".media-viewer-toolbar")!.getBoundingClientRect().top);
@@ -41,10 +46,37 @@ export async function backdropPoint(page: Page): Promise<{ x: number; y: number 
       { size: stage.top - above, x: stage.left + stage.width / 2, y: (above + stage.top) / 2 },
       { size: below - stage.bottom, x: stage.left + stage.width / 2, y: (stage.bottom + below) / 2 },
     ];
-    return gaps.sort((a, b) => b.size - a.size)[0]!;
+    const clear = ({ x, y }: { x: number; y: number }) =>
+      x > viewport.left && x < viewport.right && y > viewport.top && y < viewport.bottom &&
+      chrome.every(rect => x < rect.left || x > rect.right || y < rect.top || y > rect.bottom);
+    return gaps.filter(clear).sort((a, b) => b.size - a.size)[0] ?? { size: 0, x: 0, y: 0 };
   });
   expect(point.size).toBeGreaterThan(12);
   return { x: point.x, y: point.y };
+}
+
+// How much of the viewer's media shows in the largest stretch of the view's
+// height that neither the caption nor the toolbar covers (the area the pan
+// bound keeps media in), and how tall that stretch is.
+export async function mediaShownOutsideChrome(page: Page): Promise<{ shown: number; room: number; mediaHeight: number }> {
+  return page.evaluate(() => {
+    const viewport = document.querySelector(".media-viewer-viewport")!.getBoundingClientRect();
+    const media = document.querySelector(".media-viewer-stage")!.getBoundingClientRect();
+    const covered = Array.from(document.querySelectorAll<HTMLElement>(".media-viewer-caption, .media-viewer-toolbar"))
+      .filter(element => !element.hidden)
+      .map(element => element.getBoundingClientRect())
+      .filter(rect => rect.height > 0)
+      .map(rect => ({ top: Math.max(rect.top, viewport.top), bottom: Math.min(rect.bottom, viewport.bottom) }))
+      .sort((a, b) => a.top - b.top);
+    let best = { top: viewport.top, bottom: viewport.top };
+    let from = viewport.top;
+    for (const span of [...covered, { top: viewport.bottom, bottom: viewport.bottom }]) {
+      if (span.top - from > best.bottom - best.top) best = { top: from, bottom: span.top };
+      from = Math.max(from, span.bottom);
+    }
+    const shown = Math.max(0, Math.min(media.bottom, best.bottom) - Math.max(media.top, best.top));
+    return { shown, room: best.bottom - best.top, mediaHeight: media.height };
+  });
 }
 
 // The centre of the media in the viewer.

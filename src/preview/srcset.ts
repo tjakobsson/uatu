@@ -10,7 +10,7 @@
 export function srcsetCandidateUrls(srcset: string): string[] {
   const urls: string[] = [];
   let position = 0;
-  const at = (offset = 0) => srcset[position + offset];
+  const at = () => srcset[position];
   const isSpace = (char: string | undefined) => char !== undefined && /[\t\n\f\r ]/.test(char);
   while (position < srcset.length) {
     while (isSpace(at()) || at() === ",") position += 1;

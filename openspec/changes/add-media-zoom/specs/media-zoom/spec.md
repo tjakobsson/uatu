@@ -288,6 +288,10 @@ An image inside a link that also holds other content, such as text other than wh
 - **THEN** it offers no inline zoom and no viewer, and activating its link follows the link
 - **AND** a `<picture>` whose fallback has no source but whose `<source>` offers a usable candidate is media like any other; a candidate is usable only as the HTML srcset parsing has it: a URL, which may hold commas, followed by no descriptor or one finite positive width (`480w`) or density (`2x`), from a `<source>` whose `media` matches
 
+#### Scenario: A picture whose only source starts or stops matching gains or loses zoom
+- **WHEN** a `<picture>` whose fallback has no source has a single `<source>` whose `media` does not match, and a resize makes it match, or the reverse
+- **THEN** it gains inline zoom and the viewer once the source matches, and once it stops matching it is a plain link again, with no zoom control left to intercept a click
+
 #### Scenario: An image inside a disclosure's summary stays plain
 - **WHEN** a document puts an image inside a `<details>` element's `<summary>`
 - **THEN** the image shows no inline zoom controls and the viewer does not open from it
@@ -362,7 +366,8 @@ A single fullscreen viewer SHALL present media from every zoomable surface. It S
 #### Scenario: A view shorter than its chrome keeps the toolbar and some media in view
 - **WHEN** the viewer shows a linked raster image in a visible viewport 320 CSS pixels wide and 60 tall, shorter than a row of controls with its margins
 - **THEN** the toolbar's bottom margin gives way and the toolbar stays wholly inside the view, one row of controls showing and the rest reached by scrolling it; a caption, where there is one, may sit under it
-- **AND** with less than 16 CSS pixels left clear of the chrome, panning keeps 96 CSS pixels of the media, or all of it, in the whole view, so it never pans out of sight
+- **AND** on a device with a bottom safe-area inset, only the margin above the inset gives way: the controls never enter the safe area
+- **AND** panning keeps media in the largest stretch the toolbar and caption leave uncovered, here above or below the toolbar, so some of it always shows outside them; only where they cover the whole view does it keep media anywhere in the view
 
 #### Scenario: The viewer fills the visible viewport
 - **WHEN** the viewer opens
@@ -391,7 +396,7 @@ A single fullscreen viewer SHALL present media from every zoomable surface. It S
 - **AND** each control is at least 44px on a coarse pointer
 
 ### Requirement: The viewer supports pointer, touch, toolbar and keyboard navigation
-The viewer SHALL support single-pointer drag-to-pan, cursor-anchored wheel and trackpad-pinch zoom, midpoint-anchored two-finger pinch, double-click and double-tap on the media or the empty backdrop to fit, a toolbar with zoom in, zoom out, fit and close, the `+`, `-`, `0` and `f` keys, and arrow keys to pan, by more with Shift. Panning SHALL keep 96 CSS pixels of the media (all of it, if less) in view on each axis, clear of the caption and toolbar; zoom SHALL be clamped to a bounded range.
+The viewer SHALL support drag-to-pan, cursor-anchored wheel and trackpad-pinch zoom, midpoint-anchored two-finger pinch, double-click or double-tap on the media or backdrop to fit, a toolbar with zoom in, zoom out, fit and close, the `+`, `-`, `0` and `f` keys, and arrow keys to pan (further with Shift). Panning SHALL keep 96 CSS pixels of the media in the view's largest stretch clear of caption and toolbar, or all of the media or stretch if less; zoom SHALL be clamped to a bounded range.
 
 #### Scenario: A Safari trackpad pinch zooms the viewer, not the page
 - **WHEN** the viewer is open in Safari on a Mac and the user pinches on the trackpad
@@ -436,7 +441,7 @@ The viewer SHALL support single-pointer drag-to-pan, cursor-anchored wheel and t
 #### Scenario: Panning cannot hide the media behind the toolbar
 - **WHEN** the user pans small, zoomed-out media down toward the toolbar, or up toward the caption, also in a view so short that fit ignores them, such as 320×100
 - **THEN** the media's kept margin stays in view clear of them, not behind them
-- **AND** where the room between them is less than 96 CSS pixels, the kept margin is that room, or all of the media where it is less still
+- **AND** where the room they leave is less than 96 CSS pixels, the kept margin is that room, or all of the media where it is less still, in the largest such stretch: between them, or above the caption or below the toolbar where those are larger
 
 #### Scenario: A fit in a very short view stays centred
 - **WHEN** the viewer opens, or the user fits the media with the toolbar or a double-tap, in a view so short that fit ignores the caption and the toolbar
@@ -649,8 +654,8 @@ When the shown file changes on disk and the preview re-renders, inline zoom and 
 - **THEN** the re-rendered image is shown with the zoom it had
 
 #### Scenario: An edit to an image's alt text renames it in the viewer
-- **WHEN** the viewer is open and zoomed on an image and an edit changes only its alt text
-- **THEN** the viewer's image takes the new alt text, with no reload and the same zoom
+- **WHEN** the viewer is open and zoomed on an image and an edit changes only its alt text, also while a new copy of that image is still loading
+- **THEN** the viewer's image takes the new alt text, with no reload (the loading copy keeps loading) and the same zoom
 
 #### Scenario: An edited image keeps its zoom
 - **WHEN** a raster image file is zoomed inline to 3× and is rewritten on disk with the same aspect ratio

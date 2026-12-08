@@ -368,6 +368,54 @@ describe("what a framed image's control says", () => {
     }
   });
 
+  // A matchMedia whose queries the test flips, telling their listeners as a
+  // browser tells a `change`.
+  function flippableMedia(initial: Record<string, boolean>) {
+    const state = { ...initial };
+    const listeners = new Map<string, Set<() => void>>();
+    (window as any).matchMedia = (query: string) => ({
+      get matches() {
+        return state[query] ?? false;
+      },
+      addEventListener: (_: string, listener: () => void) => {
+        if (!listeners.has(query)) listeners.set(query, new Set());
+        listeners.get(query)!.add(listener);
+      },
+      removeEventListener: (_: string, listener: () => void) => listeners.get(query)?.delete(listener),
+    });
+    return {
+      set(query: string, matches: boolean) {
+        state[query] = matches;
+        for (const listener of Array.from(listeners.get(query) ?? [])) listener();
+      },
+    };
+  }
+
+  test("a <picture> with no fallback source gains zoom when its <source media> comes to match, and loses it, its link plain again, when it stops", () => {
+    const media = flippableMedia({ "(min-width: 600px)": false });
+    try {
+      const body = (alt: string) => `<p><a href="./t.md"><picture><source media="(min-width: 600px)" srcset="./wide.png"><img alt="${alt}"></picture></a></p>`;
+      mount(newSession(), body("late"));
+      expect(preview.querySelector(".media-zoom-frame")).toBeNull();
+      media.set("(min-width: 600px)", true);
+      expect(frameOf("late")).not.toBeNull();
+      // And back: the frame goes, and the link is the plain link it was.
+      media.set("(min-width: 600px)", false);
+      expect(preview.querySelector(".media-zoom-frame")).toBeNull();
+      const link = preview.querySelector("a")!;
+      expect(link.querySelector(":scope > picture > img")).not.toBeNull();
+      expect(link.hasAttribute("aria-description")).toBe(false);
+      expect(link.classList.contains("media-zoom-activator")).toBe(false);
+      const click = new window.Event("click", { bubbles: true, cancelable: true });
+      for (const [key, value] of Object.entries({ isTrusted: true, detail: 1 })) Object.defineProperty(click, key, { value });
+      link.querySelector("img")!.dispatchEvent(click);
+      expect(click.defaultPrevented).toBe(false);
+      expect(viewerOpen()).toBe(false);
+    } finally {
+      delete (window as any).matchMedia;
+    }
+  });
+
   test("a description the author linked to the image stays its description, on the link or picture that takes focus", () => {
     mount(newSession(), renderMarkdownToHtml([
       '<a href="./t.md"><img src="./a.png" alt="linked" aria-describedby="note"></a>',

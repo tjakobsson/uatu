@@ -4150,10 +4150,13 @@ html[data-ui-mode="touch"] #files-pane-filter button { min-height: 36px; }
      gives way first, down to nothing; past that the toolbar comes first:
      it stays in view, over the caption. The room is the dialog's height
      less the margins, scaled back by the page zoom as the element is. */
+  /* The device's safe-area insets, through properties of their own. */
+  --media-viewer-safe-top: env(safe-area-inset-top);
+  --media-viewer-safe-bottom: env(safe-area-inset-bottom);
   --media-viewer-toolbar-row: calc(2.6rem + 2px);
   --media-viewer-caption-line: calc(0.85rem * 1.2 + 0.5rem + 2px);
   --media-viewer-chrome-room: calc(
-    (100% - (1.75rem + env(safe-area-inset-top) + env(safe-area-inset-bottom)) / var(--page-zoom)) * var(--page-zoom)
+    (100% - (1.75rem + var(--media-viewer-safe-top) + var(--media-viewer-safe-bottom)) / var(--page-zoom)) * var(--page-zoom)
   );
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -4177,17 +4180,18 @@ html[data-ui-mode="touch"] #files-pane-filter button { min-height: 36px; }
 }
 
 .media-viewer-toolbar {
-  /* Clear of the home indicator in portrait. The inset is zero everywhere it
-     does not apply, so this is not a touch-only rule. It shrinks by what
-     the minimum chrome (one row, and a caption's one line) lacks of the
-     room, down to nothing (see the shares above). */
+  /* Clear of the home indicator in portrait: the safe-area inset is zero
+     everywhere it does not apply, so this is not a touch-only rule, and it
+     never gives way. The 1rem margin above it does: it shrinks by what the
+     minimum chrome (one row, and a caption's one line) lacks of the room,
+     down to nothing (see the shares above); past that the toolbar sits
+     over the caption. */
   --media-viewer-caption-reserve: 0px;
   bottom: calc(
-    max(
-      0px,
-      1rem + env(safe-area-inset-bottom) -
-        max(0px, var(--media-viewer-toolbar-row) + var(--media-viewer-caption-reserve) - var(--media-viewer-chrome-room))
-    ) / var(--page-zoom)
+    (
+        var(--media-viewer-safe-bottom) +
+          max(0px, 1rem - max(0px, var(--media-viewer-toolbar-row) + var(--media-viewer-caption-reserve) - var(--media-viewer-chrome-room)))
+      ) / var(--page-zoom)
   );
   transform-origin: 50% 100%;
   /* A centered bar can still reach under the safe area once it grows to 44px
@@ -4220,7 +4224,7 @@ html[data-ui-mode="touch"] #files-pane-filter button { min-height: 36px; }
    cut short. A file name is bounded, and fit keeps the media clear of
    however many lines it takes (fitBands). */
 .media-viewer-caption {
-  top: calc((0.75rem + env(safe-area-inset-top)) / var(--page-zoom));
+  top: calc((0.75rem + var(--media-viewer-safe-top)) / var(--page-zoom));
   transform-origin: 50% 0;
   width: max-content;
   max-height: max(

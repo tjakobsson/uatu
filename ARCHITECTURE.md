@@ -2283,7 +2283,9 @@ once it has loaded rather than requesting its fallback, and never a
 placeholder: a picture showing its SVG fallback's placeholder gets the
 fallback's real source (`showsPreviewPlaceholder`, which knows the
 placeholder by a marker of its own, never by the shape any SVG `data:` URL
-shares); a new source the
+shares); a `<picture>` with no fallback source is media only while a
+`<source>` matching its `media` offers a usable candidate, and is framed or
+unframed (`releaseInlineFrame`) as resizes change that (`watchPicture`); a new source the
 viewer swaps in brings its own format's actions (a picked SVG drops "1:1
 actual pixels"). A changed file only a `<source>` names is not refreshed
 live (see the `?revision=` paragraph above).
@@ -2327,9 +2329,12 @@ on an overflowing toolbar or caption a touch press waits 8 px for its
 direction: mostly vertical, it is that element's scroll and never reaches
 the tracker, otherwise it pans from where it began; such a press is part of
 the gesture state, which `endGesture` clears);
-the kept margin is capped by the room the chrome leaves, and with under
-`MIN_PAN_ROOM` (16 CSS px) left clear the bound is the whole view, so some
-media always shows, and a fit is bounded by the
+the area the margin is kept in is the largest stretch of the view's height
+the caption and toolbar leave uncovered (`panArea`: between them, or above
+the caption or below the toolbar where those are larger), capped to that
+stretch, so some media always shows outside the chrome (the whole view only
+where the chrome covers all of it); the toolbar's bottom margin gives way in
+a very short view, never the safe-area inset below it, and a fit is bounded by the
 bands it fitted between, so a short view's centred fit is never pushed; the media has an edge and a shadow so it never melts
 into the backdrop. Zoom levels are relative to fit, inline and in the
 viewer: the viewer's toolbar shows the level, zoom in and out are

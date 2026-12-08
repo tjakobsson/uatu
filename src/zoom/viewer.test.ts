@@ -551,6 +551,19 @@ describe("a viewer session across re-renders", () => {
     expect(toolbarLabels(h.document)).toEqual(["Zoom out", "Zoom in", "Fit to screen", "1:1 actual pixels", "Open link", "Close image viewer"]);
   });
 
+  test("an edit that changes only the alt text of a replacement still loading renames it, without restarting its load", () => {
+    const images = recordImages();
+    const session = h.viewer.openMediaViewer({ kind: "raster", src: "http://localhost/shot.png?revision=1", alt: "Old name" }, {});
+    session.replace({ kind: "raster", src: "http://localhost/shot.png?revision=2", alt: "Old name" });
+    const pending = images.at(-1)!;
+    session.replace({ kind: "raster", src: "http://localhost/shot.png?revision=2", alt: "New name" });
+    // No second copy is loaded.
+    expect(images.at(-1)).toBe(pending);
+    finishLoading(pending, 400, 300);
+    expect(h.document.querySelector(".media-viewer-stage img")).toBe(pending);
+    expect(pending.alt).toBe("New name");
+  });
+
   test("an edit that changes only the alt text renames the image shown, in place", () => {
     const session = h.viewer.openMediaViewer({ kind: "raster", src: "http://localhost/shot.png?revision=1", alt: "Old name" }, {});
     const image = h.document.querySelector<HTMLImageElement>(".media-viewer-stage img")!;
@@ -1634,6 +1647,24 @@ describe("a viewer session across re-renders", () => {
       const { scale, ty } = state();
       expect(scale).toBeGreaterThan(fitted.scale);
       expect(ty).toBeCloseTo((140 - 1000 * scale) / 2, 6);
+    });
+
+    test("in a view the chrome nearly covers, panning keeps the media in the largest part the chrome leaves uncovered", () => {
+      // 320×60, the toolbar from 3 to 47: 3px uncovered above it, 13px below.
+      h.viewer.openMediaViewer({ kind: "mermaid", svg: diagram("0 0 800 100", "Wide") }, {});
+      sizeViewport(320, 60);
+      placeBands(null, 3);
+      press("Fit to screen");
+      shiftArrow("ArrowUp");
+      let { ty, scale } = state();
+      const height = 100 * scale;
+      const kept = Math.min(13, height);
+      // Pushed down: its top stays within the 13px below the toolbar.
+      expect(ty).toBeLessThanOrEqual(60 - kept + 1e-6);
+      shiftArrow("ArrowDown");
+      ({ ty } = state());
+      // Pushed up: its bottom still reaches into them.
+      expect(ty + height).toBeGreaterThanOrEqual(47 + kept - 1e-6);
     });
 
     test("tall media fits between the caption and the toolbar", () => {

@@ -33,6 +33,7 @@ import {
   createInlineFrame,
   createZoomCarry,
   FRAME_CLASS,
+  releaseInlineFrame,
   inlineZoomOf,
   STAGE_CLASS,
   viewerFocusReturn,
@@ -70,6 +71,11 @@ const imageIdentities = new WeakMap<HTMLImageElement, string>();
 const settledImages = new WeakSet<HTMLImageElement>();
 // Each framed image's check for a load it has already finished (see attachImage).
 const loadedChecks = new WeakMap<HTMLImageElement, () => void>();
+// Undoes what attachImage did to an image (its listeners, its float), for
+// one that is unframed again.
+const attachments = new WeakMap<HTMLImageElement, () => void>();
+// Stops watching the mounted body's fallback-less pictures (watchPicture).
+let pictureWatches: (() => void)[] = [];
 // The body the preview presents: what its last mount attached, while that
 // mount's session is the one presented. It is the one owner of media state:
 // zoom, a carried zoom, the viewer and late callbacks act only on media
@@ -183,9 +189,60 @@ function savePreviewZoom(): void {
   disposeShownZoom(root);
 }
 
-// Every controller of the body about to go.
+// Every controller of the body about to go, and its pictures' watches.
 function disposeShownZoom(root: HTMLElement): void {
   for (const zoom of shownControllers(root)) zoom.dispose();
+  for (const stop of pictureWatches) stop();
+  pictureWatches = [];
+}
+
+// A <picture> whose fallback has no source of its own is media only while a
+// <source> offers a usable candidate (hasUsableSource), and that changes
+// after the mount: a resize makes a `media` condition match or stop
+// matching, and the browser then loads (or fails) another source. Such a
+// picture is watched for as long as its body is mounted, and framed or
+// unframed as it gains or loses a usable source (reconcilePicture).
+function watchPicture(image: HTMLImageElement): void {
+  const picture = pictureOf(image);
+  if (!picture || usableUrl(previewImageSource(image), image.baseURI)) return;
+  const listening = new AbortController();
+  const reconcile = () => reconcilePicture(image);
+  image.addEventListener("load", reconcile, { signal: listening.signal });
+  image.addEventListener("error", reconcile, { signal: listening.signal });
+  const queries: MediaQueryList[] = [];
+  if (typeof window.matchMedia === "function") {
+    for (const source of Array.from(picture.querySelectorAll(":scope > source[media]"))) {
+      const query = window.matchMedia(source.getAttribute("media") ?? "");
+      query.addEventListener?.("change", reconcile);
+      queries.push(query);
+    }
+  }
+  pictureWatches.push(() => {
+    listening.abort();
+    for (const query of queries) query.removeEventListener?.("change", reconcile);
+  });
+}
+
+function reconcilePicture(image: HTMLImageElement): void {
+  if (!image.isConnected || !presents(image)) return;
+  const frame = image.closest<HTMLElement>(`.${FRAME_CLASS}`);
+  const usable = hasUsableSource(image);
+  if (usable && !frame) {
+    const activator = activatorFor(image);
+    if (!activator) return;
+    const { verticalAlign, float } = getComputedStyle(image);
+    const onLoad = attachImage({ image, activator, verticalAlign, float });
+    const root = previewRoot();
+    if (root) assignImageIdentities(root);
+    onLoad();
+  } else if (!usable && frame) {
+    // It is no media now: a viewer on it keeps what it shows, at fit, and
+    // the link (or the picture) is plain again.
+    if (viewer?.identity && viewer.identity === identityOf(image)) orphanViewer();
+    attachments.get(image)?.();
+    attachments.delete(image);
+    releaseInlineFrame(frame);
+  }
 }
 
 // Every controller of the body on screen: each frame's, and the last one a
@@ -225,6 +282,7 @@ function attachPreviewMediaZoom(container: ParentNode): void {
   mountedBody = container;
   const candidates: ImageCandidate[] = [];
   for (const image of Array.from(container.querySelectorAll<HTMLImageElement>("img"))) {
+    watchPicture(image);
     const activator = activatorFor(image);
     if (!activator) continue;
     // Computed styles are live: read the values now, before any wrapping.
@@ -470,6 +528,14 @@ type ImageCandidate = { image: HTMLImageElement; activator: HTMLElement; vertica
 // Frame one image and wire its zoom; returns its load handler.
 function attachImage({ image, activator, verticalAlign, float }: ImageCandidate): () => void {
   const frame = createInlineFrame(activator, image);
+  // What attaching changes on the image, undone if it is unframed again.
+  const listening = new AbortController();
+  const ownFloat = image.style.float;
+  attachments.set(image, () => {
+    listening.abort();
+    loadedChecks.delete(image);
+    image.style.float = ownFloat;
+  });
   // The frame takes the image's place in the line, so it takes its alignment.
   frame.style.verticalAlign = verticalAlign;
   if (float !== "none") {
@@ -512,13 +578,13 @@ function attachImage({ image, activator, verticalAlign, float }: ImageCandidate)
     // fallback's real source itself.
     if (pictureOf(image) && viewer?.identity === identity()) syncPreviewViewer();
   };
-  image.addEventListener("load", loaded);
+  image.addEventListener("load", loaded, { signal: listening.signal });
   // A responsive image's viewer waits for its copy's load (see
   // syncPreviewViewer); a source that fails instead ends that wait: the
   // viewer keeps what it shows, at fit, as for any replacement that fails.
   image.addEventListener("error", () => {
     if (pictureOf(image) && presents(image) && viewer?.identity === identity()) viewer.session.keepShown();
-  });
+  }, { signal: listening.signal });
   const ifLoaded = () => {
     if (image.complete) loaded();
   };

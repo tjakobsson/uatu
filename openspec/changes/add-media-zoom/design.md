@@ -467,10 +467,14 @@ height between its and the caption's margins, never less than one row, and
 the caption at most a third, never more than the toolbar leaves but never
 less than one full line; each scrolls inside itself past its share. Where
 that minimum chrome does not fit between the margins (320×60 on a touch
-screen), the toolbar's bottom margin gives way first, down to nothing, and
-past that the toolbar comes first: it stays wholly in view, over the
-caption. The pan bound then has under 16 CSS px clear of the chrome, and
-bounds against the whole view instead, so some media always shows. An overflowing caption takes input so
+screen), the toolbar's bottom margin gives way first, down to nothing (the
+safe-area inset below it never does), and past that the toolbar comes
+first: it stays in view, over the caption. The pan bound keeps media in
+the largest stretch of the view's height the caption and toolbar leave
+uncovered (`panArea`): between them, or above the caption or below the
+toolbar where those are larger, so some media always shows outside the
+chrome; only where they cover the whole height is the bound the whole
+view. An overflowing caption takes input so
 it can scroll (it otherwise passes presses through), and a plain wheel over
 either scrolls it, a trackpad pinch still zooming the media. Simpler
 alternatives fall short: a single scrolling row hides controls off its
@@ -540,7 +544,12 @@ parsing algorithm (`src/preview/srcset.ts`: a URL may hold commas, and a
 candidate is eligible with no descriptor or one finite positive `w` or
 `x`), from a `<source>` whose `media` matches, as the browser picks. An
 edit that changes only an image's alt text renames the viewer's copy in
-place, with no reload and no change of zoom. A Mermaid error drawing is
+place, with no reload and no change of zoom, and so it does a copy still
+loading. A `<picture>` whose fallback has no source is watched while its
+body is mounted (its image's load and error, and each `<source media>`
+query's `change`): it is framed once a source matches and unframed when
+none does, `releaseInlineFrame` putting the link and the image back as
+they were. A Mermaid error drawing is
 told by what Mermaid's error renderer emits (its role, or an error icon in
 the SVG's own group), never by a class an author can give a node. Every function that sets the
 transform from outside a gesture ends it first, before any early return

@@ -10,6 +10,7 @@ import {
   expectViewerChromeReachable,
   expectViewerClosed,
   expectViewerOpen,
+  mediaShownOutsideChrome,
   pinch,
   recordWheels,
   viewerDialog,
@@ -572,21 +573,14 @@ test.describe("attachment viewer", () => {
     await page.setViewportSize({ width: 320, height: 100 });
     await afterAnimationFrames(page);
     await expectViewerChromeReachable(page);
-    // Panned as far as it goes either way, exactly the kept margin shows
-    // between the caption and the toolbar: 96px, or all of the image, or all
-    // of the room between them, whichever is least (boundKeepVisible).
-    const clear = async () => {
-      const [caption, toolbar, image] = await Promise.all(
-        [".media-viewer-caption", ".media-viewer-toolbar", ".media-viewer-stage img"].map(async selector => (await page.locator(selector).boundingBox())!),
-      );
-      return { top: caption!.y + caption!.height, bottom: toolbar!.y, image: image! };
-    };
+    // Panned as far as it goes either way, exactly the kept margin shows in
+    // the largest stretch the caption and the toolbar leave uncovered: 96px,
+    // or all of the image, or all of that stretch, whichever is least.
     for (const key of ["Shift+ArrowUp", "Shift+ArrowDown"]) {
       for (let step = 0; step < 12; step += 1) await page.keyboard.press(key);
       await expect(page.locator(".media-viewer-stage")).not.toHaveAttribute("data-zoom-pending");
-      const { top, bottom, image } = await clear();
-      const shown = Math.min(image.y + image.height, bottom) - Math.max(image.y, top);
-      expect(Math.abs(shown - Math.min(PAN_KEEP_VISIBLE, image.height, bottom - top)), `${key}: ${shown}px shown`).toBeLessThanOrEqual(1);
+      const { shown, room, mediaHeight } = await mediaShownOutsideChrome(page);
+      expect(Math.abs(shown - Math.min(PAN_KEEP_VISIBLE, mediaHeight, room)), `${key}: ${shown}px shown of ${room}px`).toBeLessThanOrEqual(1);
     }
   });
 
