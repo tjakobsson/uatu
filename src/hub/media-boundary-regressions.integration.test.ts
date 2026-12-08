@@ -176,6 +176,10 @@ describe("media boundary preserves the other Hub protocols", () => {
   test("the Hub's media boundary records its upgrade gauges in the Hub's metrics registry", async () => {
     // The relayed answer bytes are counted whatever the read boundaries: the
     // Hub's registry counts exactly what the client received, the refusal.
+    // The retiring gauge's peak starts again here, with no connection
+    // retiring, so it shows this request's retirement, not an earlier one.
+    await waitFor(() => hubMetrics.get(UPGRADE_METRICS.retiring) === 0, "earlier upgrades to finish retiring");
+    hubMetrics.resetPeak(UPGRADE_METRICS.retiring);
     const before = hubMetrics.get(UPGRADE_METRICS.answerBytes);
     const connection = openRawHttpConnection(hub.port!);
     try {
@@ -183,7 +187,7 @@ describe("media boundary preserves the other Hub protocols", () => {
       await waitFor(() => connection.closed(), "refused upgrade close");
       expect(connection.contentLengthResponse()?.status).toBe(401);
       expect(hubMetrics.get(UPGRADE_METRICS.answerBytes) - before).toBe(connection.received().length);
-      expect(hubMetrics.peak(UPGRADE_METRICS.retiring)).toBeGreaterThanOrEqual(1);
+      expect(hubMetrics.peak(UPGRADE_METRICS.retiring)).toBe(1);
     } finally { connection.socket.destroy(); }
   });
 

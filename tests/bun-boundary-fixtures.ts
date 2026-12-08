@@ -6,6 +6,7 @@ import type { Server } from "bun";
 import type { MetricsRegistry } from "../src/debug/metrics";
 import { startMediaHttpBoundary, type MediaHttpBoundary } from "../src/server/media-http-boundary";
 import { PeakMetrics, upgradeGauges } from "./private-listener-boundary";
+import { loopbackEndpoint } from "./raw-http";
 
 export type BoundaryDispatch = (request: Request, server: Server<{ context: string }>) => Response | undefined | Promise<Response | undefined>;
 
@@ -28,7 +29,8 @@ export function startBunBoundary(dispatch: BoundaryDispatch, addDisposal: (dispo
     isMediaRequest: request => new URL(request.url).pathname === "/api/media", fetch: dispatch,
   });
   addDisposal(() => boundary!.server.stop(true));
-  return { ...boundary, inner, webSocketEvents };
+  // The public listener has its port as soon as the boundary starts.
+  return { ...boundary, ...loopbackEndpoint(boundary.server.port), inner, webSocketEvents };
 }
 
 /** A boundary whose application refuses `/refused` and `/stream` upgrades
@@ -54,7 +56,7 @@ export function startUpgradeFixture(addDisposal: (dispose: () => unknown) => voi
     }
     return pathname === "/refused" ? new Response(`refused ${pathname}`, { status: 404 }) : new Response(`served ${pathname}`);
   }, addDisposal, { metrics });
-  return { ...app, seen, releaseStreamResponse: release.resolve, ...upgradeGauges(metrics), host: `127.0.0.1:${app.server.port}` };
+  return { ...app, seen, releaseStreamResponse: release.resolve, ...upgradeGauges(metrics) };
 }
 
 /** Records how `inner.stop` is called. A released listener is checked this

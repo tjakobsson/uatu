@@ -17,11 +17,23 @@ export type RawHttpConnection = {
   /** The server has ended its side (FIN). */
   ended: () => boolean;
   closed: () => boolean;
+  /** The socket errors seen so far, by code (a reset is `ECONNRESET`). */
+  errors: () => string[];
   /** The first complete final response in `received()`, skipping any
    * informational (1xx other than 101) blocks before it. It understands
    * Content-Length framing only: without that header the body is empty. */
   contentLengthResponse: () => RawHttpResponse | undefined;
 };
+
+/** Where a test's raw connections go: a loopback port and the matching
+ * `Host` value. */
+export type HttpEndpoint = { port: number; host: string };
+
+/** The endpoint of a loopback listener that has its port (listening). */
+export function loopbackEndpoint(port: number | undefined): HttpEndpoint {
+  if (port === undefined) throw new Error("the listener has no port: it is not listening");
+  return { port, host: `127.0.0.1:${port}` };
+}
 
 /** `allowHalfOpen` keeps the client's write side open after the server's FIN,
  * as a client that never closes would. `tls` speaks TLS to the port,
@@ -35,13 +47,15 @@ export function openRawHttpConnection(port: number, options: { allowHalfOpen?: b
   socket.on("data", data => { received += data.toString("latin1"); });
   socket.on("end", () => { ended = true; });
   socket.on("close", () => { closed = true; });
-  socket.on("error", () => {});
+  const errors: string[] = [];
+  socket.on("error", error => { errors.push((error as NodeJS.ErrnoException).code ?? String(error)); });
   return {
     socket,
     received: () => received,
     clear: () => { received = ""; },
     ended: () => ended,
     closed: () => closed,
+    errors: () => [...errors],
     contentLengthResponse: () => {
       const final = finalAnswerHead(received);
       if (!final) return undefined;

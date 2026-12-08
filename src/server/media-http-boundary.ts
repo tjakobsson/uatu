@@ -336,7 +336,10 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
   //              on a tunnel, refused answer complete,     relay's input, read and
   //              the boundary's 400 ("drain")              discard input, end the
   //                                                        write side
-  //   open       overflow, client error ("abort")          destroyed
+  //   any        client error ("abort"), from open,        destroyed at once: no
+  //              draining or lingering; held input or an   drain, no linger
+  //              answer head past its limit (only while
+  //              open)
   //   draining   write side flushed, and shutdown started  destroyed
   //              or the client already ended its side
   //   draining   write side flushed, otherwise             lingering
@@ -448,7 +451,10 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     // Answer bytes written toward the client are counted (tunnel bytes are
     // not), so tests can compare what was queued with what arrived.
     const recordAnswerBytes = (data: Buffer) => { options.metrics?.inc(UPGRADE_METRICS.answerBytes, data.length); return data; };
+    // Nothing is relayed, or counted, once retiring has started (an abort
+    // included) or the public socket is destroyed.
     const writeClient = (data: Buffer) => {
+      if (clientRetirement.started || socket.destroyed) return;
       if (socket.write(recordAnswerBytes(data)) || clientWait.active) return;
       clientWait.pausePrivateUntilDrain();
     };

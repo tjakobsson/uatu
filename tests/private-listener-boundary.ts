@@ -7,7 +7,7 @@ import type { Server } from "bun";
 import { connect, createServer, type AddressInfo, type Socket } from "node:net";
 import { MetricsRegistry } from "../src/debug/metrics";
 import { startMediaHttpBoundary, UPGRADE_METRICS, type MediaHttpBoundaryOptions } from "../src/server/media-http-boundary";
-import { bodyAfterHead } from "./raw-http-assertions";
+import { bodyAfterHead, loopbackEndpoint } from "./raw-http";
 
 /** A registry that also records the highest value each gauge reached. */
 export class PeakMetrics extends MetricsRegistry {
@@ -17,6 +17,9 @@ export class PeakMetrics extends MetricsRegistry {
   }
   /** The highest value `name` has reached (0 if never set). */
   peak(name: string): number { return this.peaks.get(name) ?? 0; }
+  /** Starts `name`'s peak again from its current value, so a test can see
+   * what one request raises it to. */
+  resetPeak(name: string): void { this.peaks.set(name, this.get(name)); }
 }
 
 /** The boundary's upgrade gauges: bytes and client EOFs held for upgrades
@@ -108,5 +111,5 @@ export async function startPrivateListenerBoundary(answerWith: PrivateAnswer,
   const afterRequest = () => bodyAfterHead(wire.received);
   // The application's sockets that are still open.
   const applicationSockets = () => [...accepted];
-  return { ...boundary, wire, ...upgradeGauges(metrics), afterRequest, applicationSockets, host: `127.0.0.1:${boundary.server.port}` };
+  return { ...boundary, wire, ...upgradeGauges(metrics), afterRequest, applicationSockets, ...loopbackEndpoint(boundary.server.port) };
 }

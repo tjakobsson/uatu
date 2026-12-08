@@ -698,12 +698,14 @@ destroying the public connection at once with no drain or linger (and the
 private one with it): held input or an answer head past 64 KiB, a public socket
 error, and a Host that forms no URL (a request that also declares a body gets
 the 400 instead); an abort takes precedence over a refused answer still being
-relayed, drained or lingering. Retiring connections count the client input they
-read and discard in `media.upgrade_discarded_bytes_total`. Graceful stop
-destroys lingering connections rather than waiting, and one still draining when
-stop starts is destroyed once drained. A failing private connection (from its
-error, not its later close), an application closing an accepted tunnel, and the
-boundary's own 400 retire the public one through the same path (one function,
+relayed, drained or lingering, and once retiring has started or the public
+socket is destroyed, the relay writes (and counts) nothing more toward the
+client. Retiring connections count the client input they read and discard in
+`media.upgrade_discarded_bytes_total`. Graceful stop destroys lingering
+connections rather than waiting, and one still draining when stop starts is
+destroyed once drained. A failing private connection (from its error, not its
+later close), an application closing an accepted tunnel, and the boundary's own
+400 retire the public one through the same path (one function,
 `createUpgradeClientRetirement`, with the states open, draining, lingering and
 destroyed, and the `media.upgrade_retiring` gauge), while accepted tunnels keep
 their protocol and application close semantics; so what is queued still drains,
