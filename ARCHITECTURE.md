@@ -676,25 +676,26 @@ as it came before the client side is retired; framing values are trimmed of
 spaces and tabs only, and a transfer-coding list frames the body only if every
 element is a plain token and only the last is `chunked`, and a `Content-Length`
 beside it is still validated; malformed framing (a folded or malformed header
-line, a bare CR or LF, an invalid framing value, a field value or reason phrase
-with a byte other than visible characters, obs-text, spaces and tabs) breaks
-the framing, even of a HEAD, 204 or 304 answer. It then destroys the private
-connection at once and ends the public one; once the answer has drained, the
-public one lingers, reading and discarding client input until the client ends
-it or for at most 2 s (RFC 9112 9.6), and is then destroyed, even if the client
-keeps its side open. Graceful stop destroys lingering connections rather than
-waiting, and one still draining when stop starts is destroyed once drained. A
-failing private connection (from its error, not its later close), an
-application closing an accepted tunnel, and the boundary's own 400 retire the
-public one through the same path (one function,
-`createUpgradeClientRetirement`, with the states open, draining, lingering and
-destroyed, and the `media.upgrade_retiring` gauge), while accepted tunnels keep
-their protocol and application close semantics; so what is queued still drains,
-and from then on client input is discarded rather than held. Chunk extensions
-(`;` and a token name, optionally `=` and a token or quoted value) and trailer
-lines (well-formed field lines) are checked byte by byte without being stored,
-so they may be of any length. Once retiring starts, a client EOF is neither
-held nor forwarded. Writes to the client honour backpressure. The
+line, a bare CR or LF, an invalid framing value, a field value, continuation
+line or reason phrase with a byte other than visible characters, obs-text,
+spaces and tabs, judged by one byte rule everywhere) breaks the framing, even
+of a HEAD, 204 or 304 answer. It then destroys the private connection at once
+and ends the public one; once the answer has drained, the public one lingers,
+reading and discarding client input until the client ends it or for at most 2 s
+(RFC 9112 9.6), and is then destroyed, even if the client keeps its side open.
+Graceful stop destroys lingering connections rather than waiting, and one still
+draining when stop starts is destroyed once drained. A failing private
+connection (from its error, not its later close), an application closing an
+accepted tunnel, and the boundary's own 400 retire the public one through the
+same path (one function, `createUpgradeClientRetirement`, with the states open,
+draining, lingering and destroyed, and the `media.upgrade_retiring` gauge),
+while accepted tunnels keep their protocol and application close semantics; so
+what is queued still drains, and from then on client input is discarded rather
+than held. Chunk extensions (`;` and a token name, optionally `=` and a token
+or quoted value, with spaces or tabs only before `;` and around `=`) and
+trailer lines (well-formed field lines) are checked byte by byte without being
+stored, so they may be of any length. Once retiring starts, a client EOF is
+neither held nor forwarded. Writes to the client honour backpressure. The
 `media.upgrade_backpressure_active` gauge counts upgrades whose private side
 the boundary itself has paused for a write toward the client: an informational
 or refused answer until the client drains, and every 101 handoff until it is

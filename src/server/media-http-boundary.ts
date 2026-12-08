@@ -341,26 +341,39 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     const holdEnd = (holding: boolean) => {
       if (holding !== endHeld) { endHeld = holding; options.metrics?.inc(UPGRADE_METRICS.heldEnds, holding ? 1 : -1); }
     };
-    // Writes to the client honour backpressure: the private side pauses
-    // until the client drains, and resumes only if it is still being read.
-    let waitingForClientDrain = false, drainMayResumeUpstream = true;
-    const markClientBackpressure = () => { if (!waitingForClientDrain) { waitingForClientDrain = true; options.metrics?.inc(UPGRADE_METRICS.backpressure, 1); } };
-    const clearClientBackpressure = () => { if (waitingForClientDrain) { waitingForClientDrain = false; options.metrics?.inc(UPGRADE_METRICS.backpressure, -1); } };
+    // The one backpressure wait on the client socket: while active, the
+    // boundary has paused the private side for a write toward the client
+    // (the backpressure gauge). An answer write waits for `drain`, then
+    // resumes the private side if it is still being read; the 101 handoff
+    // takes the wait over until its write callback.
+    const clientWait = (() => {
+      let active = false, onDrain: (() => void) | undefined;
+      const begin = () => { if (!active) { active = true; options.metrics?.inc(UPGRADE_METRICS.backpressure, 1); } };
+      const stopListening = () => { if (onDrain) { socket.off("drain", onDrain); onDrain = undefined; } };
+      return {
+        /** Whether the private side may resume when the client drains. */
+        resumeOnDrain: true,
+        get active() { return active; },
+        untilDrain() {
+          begin(); upstream.pause();
+          onDrain = () => { onDrain = undefined; this.end(); if (this.resumeOnDrain) upstream.resume(); };
+          socket.once("drain", onDrain);
+        },
+        takeOver() { stopListening(); begin(); },
+        end() { if (active) { active = false; options.metrics?.inc(UPGRADE_METRICS.backpressure, -1); } },
+      };
+    })();
     // Every answer byte written toward the client is counted, so tests can
     // compare what was queued with what arrived.
     const countAnswer = (data: Buffer) => { options.metrics?.inc(UPGRADE_METRICS.answerBytes, data.length); return data; };
-    // The drain wait an answer write left pending; the 101 handoff takes the
-    // gauge over from it, so the gauge has one owner at a time.
-    let pendingDrain: (() => void) | undefined;
     const writeClient = (data: Buffer) => {
-      if (socket.write(countAnswer(data)) || waitingForClientDrain) return;
-      markClientBackpressure(); upstream.pause();
-      pendingDrain = () => { pendingDrain = undefined; clearClientBackpressure(); if (drainMayResumeUpstream) upstream.resume(); };
-      socket.once("drain", pendingDrain);
+      if (socket.write(countAnswer(data)) || clientWait.active) return;
+      clientWait.untilDrain();
     };
     /** Releases what was held for a final answer: client bytes and EOF. */
     const releaseHeldInput = () => { dropHeld(); holdEnd(false); };
-    const resetUpgradeBookkeeping = () => { releaseHeldInput(); clearClientBackpressure(); answerHead.reset(); };
+    /** Cleanup when either socket closes: held input, the wait, a head. */
+    const cleanUpOnSocketClose = () => { releaseHeldInput(); clientWait.end(); answerHead.reset(); };
     // Once retiring starts, a client EOF is only observed by the retirement
     // itself: it is neither held nor forwarded.
     let retiring = false;
@@ -384,7 +397,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     // forwarded anymore.
     const clientRetirement = createUpgradeClientRetirement(socket, () => {
       socket.off("data", hold); socket.unpipe(upstream); upstream.unpipe(socket);
-      drainMayResumeUpstream = false; upstream.pause();
+      clientWait.resumeOnDrain = false; upstream.pause();
       retiring = true; releaseHeldInput();
     });
     // A private error retires the client side through the draining path at
@@ -401,8 +414,8 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
     };
     upstream.on("error", () => { relayUnfinishedHead(); clientRetirement.retire("drain"); });
     socket.on("error", closeBoth);
-    socket.on("close", () => { upstream.destroy(); resetUpgradeBookkeeping(); });
-    upstream.on("close", () => { relayUnfinishedHead(); resetUpgradeBookkeeping(); clientRetirement.retire("drain"); });
+    socket.on("close", () => { upstream.destroy(); cleanUpOnSocketClose(); });
+    upstream.on("close", () => { relayUnfinishedHead(); cleanUpOnSocketClose(); clientRetirement.retire("drain"); });
     // On a tunnel, the application's end of its side reaches the client as
     // soon as it arrives (after what was piped before it); retirement still
     // owns destroying the connection once the private side closes.
@@ -438,7 +451,7 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
         const status = statusOf(lines[0]!);
         if (status?.startsWith("1") && status !== "101") { writeClient(block); data = rest; continue; }
         upstream.pause(); upstream.off("data", onUpgradeResponseData); socket.off("data", hold);
-        drainMayResumeUpstream = false;
+        clientWait.resumeOnDrain = false;
         if (status === "101") {
           // The 101 and what followed it reach the client first; the private
           // side stays paused until they have been flushed, then the pipes
@@ -450,10 +463,9 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
           // the handoff has been flushed; write() returning true only means
           // it is below the high-water mark.
           socket.pause();
-          if (pendingDrain) { socket.off("drain", pendingDrain); pendingDrain = undefined; }
-          markClientBackpressure();
+          clientWait.takeOver();
           socket.write(countAnswer(Buffer.concat([block, rest])), error => {
-            clearClientBackpressure();
+            clientWait.end();
             // Neither pipe ends the other side: the private side's close retires
             // the client side, the client's EOF is forwarded by forwardOrHoldClientEof.
             if (!error && !socket.writableEnded) { socket.pipe(upstream, { end: false }); upstream.pipe(socket, { end: false }); }
@@ -482,12 +494,12 @@ export function startMediaHttpBoundary<S extends Server<any>>(options: MediaHttp
       const relay = (data: Buffer) => {
         const taken = body ? body.feed(data) : data.length;
         if (taken > 0) writeClient(data.subarray(0, taken));
-        if (body?.done) { drainMayResumeUpstream = false; upstream.off("data", relay); clientRetirement.retire("drain"); upstream.destroy(); }
+        if (body?.done) { clientWait.resumeOnDrain = false; upstream.off("data", relay); clientRetirement.retire("drain"); upstream.destroy(); }
       };
       upstream.on("data", relay);
-      drainMayResumeUpstream = true;
+      clientWait.resumeOnDrain = true;
       relay(first);
-      if (drainMayResumeUpstream && !waitingForClientDrain) upstream.resume();
+      if (clientWait.resumeOnDrain && !clientWait.active) upstream.resume();
     };
   }
   const readiness = Promise.withResolvers<void>();

@@ -41,25 +41,37 @@ export type BodyFramingTracker = { feed: (data: Buffer) => number; readonly done
 const TOKEN_CLASS = "[!#$%&'*+.^_`|~0-9A-Za-z-]";
 const TOKEN = new RegExp(`^${TOKEN_CLASS}+$`);
 const TOKEN_CHAR = new RegExp(`^${TOKEN_CLASS}$`);
-/** Field-value and reason-phrase characters (RFC 9110 5.5, RFC 9112 4):
- * HTAB, SP, VCHAR and obs-text, so no CR, LF, NUL or other control. */
-const FIELD_VALUE_CLASS = "[\\t\\x20-\\x7e\\x80-\\xff]";
+/** The one field-value byte rule (RFC 9110 5.5, RFC 9112 4): HTAB, SP, VCHAR
+ * and obs-text, so no CR, LF, NUL or other control. Header values, their
+ * continuation lines, trailer values, quoted chunk-extension values and the
+ * status line's reason phrase are all judged by it. */
 const isFieldValueByte = (byte: number) => byte === 0x09 || (byte >= 0x20 && byte !== 0x7f && byte <= 0xff);
+const isFieldValueText = (text: string) => {
+  for (let i = 0; i < text.length; i++) if (!isFieldValueByte(text.charCodeAt(i))) return false;
+  return true;
+};
 /** Whether a header line is well formed: a token name directly before the
  * colon, then only field-value characters. Framing and the refusal's
  * Connection rewrite both use this one rule. */
-const FIELD_LINE = new RegExp(`^${TOKEN_CLASS}+:${FIELD_VALUE_CLASS}*$`);
-export const isWellFormedFieldLine = (line: string) => FIELD_LINE.test(line);
+export const isWellFormedFieldLine = (line: string) => {
+  const colon = line.indexOf(":");
+  return colon > 0 && TOKEN.test(line.slice(0, colon)) && isFieldValueText(line.slice(colon + 1));
+};
+/** Whether a line is a well-formed continuation (obs-fold): SP or HTAB, then
+ * field-value characters. */
+const isWellFormedContinuation = (line: string) => (line[0] === " " || line[0] === "\t") && isFieldValueText(line);
 
 /** The status code of a well-formed status line (`HTTP/1.x SP 3DIGIT`, x
  * one digit, then optionally SP and a reason phrase of field-value
  * characters), or undefined. */
-const STATUS_LINE = new RegExp(`^HTTP\\/1\\.\\d (\\d{3})(?: ${FIELD_VALUE_CLASS}*)?$`);
-export const statusOf = (line: string) => STATUS_LINE.exec(line)?.[1];
+export const statusOf = (line: string) => {
+  const match = /^HTTP\/1\.\d (\d{3})(?: (.*))?$/s.exec(line);
+  return match && isFieldValueText(match[2] ?? "") ? match[1] : undefined;
+};
 
 /** Header lines without their well-formed Connection fields. A field is the
- * line and its continuation lines; it is removed only if the line is well
- * formed and every continuation is free of bare CR and LF. Anything else,
+ * line and its continuation lines; it is removed only if the line and every
+ * continuation are well formed by the field-value byte rule. Anything else,
  * malformed Connection fields included, is kept as it came. */
 export function withoutConnectionFields(headerLines: string[]): string[] {
   const kept: string[] = [];
@@ -68,7 +80,7 @@ export function withoutConnectionFields(headerLines: string[]): string[] {
     while (end < headerLines.length && /^[ \t]/.test(headerLines[end]!)) end++;
     const field = headerLines.slice(start, end);
     const removable = isWellFormedFieldLine(field[0]!) && /^connection:/i.test(field[0]!)
-      && field.slice(1).every(line => !/[\r\n]/.test(line));
+      && field.slice(1).every(isWellFormedContinuation);
     if (!removable) kept.push(...field);
     start = end;
   }
@@ -77,9 +89,9 @@ export function withoutConnectionFields(headerLines: string[]): string[] {
 
 /** Strips HTTP optional whitespace (SP and HTAB) only, unlike `trim()`, by
  * scanning inward from both ends: linear, whatever runs of spaces the value
- * holds inside. */
-function trimOws(text: string): string {
-  const isOws = (index: number) => text[index] === " " || text[index] === "\t";
+ * holds inside. `onStep`, for tests, counts the characters it inspects. */
+export function trimOws(text: string, onStep?: () => void): string {
+  const isOws = (index: number) => { onStep?.(); return text[index] === " " || text[index] === "\t"; };
   let start = 0, end = text.length;
   while (start < end && isOws(start)) start++;
   while (end > start && isOws(end - 1)) end--;
@@ -130,7 +142,8 @@ function fixedBodyEnd(length: number): BodyFramingTracker {
  * length. A chunk size's hex digits are read, leading zeroes skipped and at
  * most 13 significant ones kept (an exact number). Extensions follow RFC 9112
  * 7.1.1: `;` then a token name, optionally `=` and a token or quoted-string
- * value, with spaces or tabs around those. Trailer lines must be well-formed
+ * value; spaces or tabs are allowed only before a `;` and around `=`, so a
+ * size line may not end in them. Trailer lines must be well-formed
  * field lines. Anything else (a bare LF, a CR not before LF, an empty or
  * nameless extension, a trailer that is no field line, a chunk not followed
  * by CRLF) stops the tracking, leaving the answer to end with the connection. */
@@ -139,7 +152,7 @@ function chunkedBodyEnd(): BodyFramingTracker {
   // Within a size line: the digits, spaces or tabs after them, then
   // extensions; within a trailer line: its name, then its value.
   let sizePart: "digits" | "space" | "before-name" | "name" | "after-name" | "before-value" | "token-value"
-    | "quoted" | "quoted-escape" | "after-value" = "digits";
+    | "quoted" | "quoted-escape" | "quoted-done" | "after-value" = "digits";
   let trailerPart: "name" | "value" = "name";
   // The chunk size's hex digits after leading zeroes, and whether it had any.
   let significantHex = "", sawSizeDigit = false, lineHasBytes = false, remaining = 0, afterCr = false;
@@ -147,7 +160,9 @@ function chunkedBodyEnd(): BodyFramingTracker {
   const isBws = (char: string) => char === " " || char === "\t";
   const lineEnd = () => {
     if (state === "size") {
-      const sizeLineComplete = sawSizeDigit && ["digits", "name", "after-name", "token-value", "after-value"].includes(sizePart);
+      // BWS is allowed only before a `;` or around `=` (RFC 9112 7.1.1), so a
+      // line may not end in it.
+      const sizeLineComplete = sawSizeDigit && ["digits", "name", "token-value", "quoted-done"].includes(sizePart);
       if (!sizeLineComplete) state = "unframed";
       else state = (remaining = significantHex === "" ? 0 : Number.parseInt(significantHex, 16)) === 0 ? "trailer" : "data";
     } else if (state === "data-end") state = lineHasBytes ? "unframed" : "size";
@@ -174,10 +189,11 @@ function chunkedBodyEnd(): BodyFramingTracker {
         case "before-value": return isBws(char) ? "before-value" : char === "\"" ? "quoted" : isToken(char) ? "token-value" : "unframed";
         case "token-value": return isToken(char) ? "token-value" : isBws(char) ? "after-value" : char === ";" ? "before-name" : "unframed";
         case "quoted":
-          if (char === "\"") return "after-value";
+          if (char === "\"") return "quoted-done";
           if (char === "\\") return "quoted-escape";
-          return byte === 0x09 || byte >= 0x20 && byte !== 0x7f ? "quoted" : "unframed";
-        case "quoted-escape": return byte === 0x09 || byte >= 0x20 && byte !== 0x7f ? "quoted" : "unframed";
+          return isFieldValueByte(byte) ? "quoted" : "unframed";
+        case "quoted-escape": return isFieldValueByte(byte) ? "quoted" : "unframed";
+        case "quoted-done": return isBws(char) ? "after-value" : char === ";" ? "before-name" : "unframed";
         case "after-value": return isBws(char) ? "after-value" : char === ";" ? "before-name" : "unframed";
       }
     })();

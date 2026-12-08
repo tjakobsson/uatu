@@ -1,5 +1,11 @@
 import { expect, test } from "bun:test";
-import { createAnswerHeadScanner, createBodyFramingTracker, isWellFormedFieldLine, statusOf, withoutConnectionFields } from "./upgrade-framing";
+import { createAnswerHeadScanner, createBodyFramingTracker, isWellFormedFieldLine, statusOf, trimOws, withoutConnectionFields } from "./upgrade-framing";
+
+test("a Connection continuation with a control byte keeps the whole field", () => {
+  expect(withoutConnectionFields(["Connection: keep-alive", "  , up\u0000grade", "X-A: 1"])).toEqual(["Connection: keep-alive", "  , up\u0000grade", "X-A: 1"]);
+  expect(withoutConnectionFields(["Connection: keep-alive", "\t, up\u007fgrade"])).toEqual(["Connection: keep-alive", "\t, up\u007fgrade"]);
+  expect(withoutConnectionFields(["Connection: keep-alive", "  , upgrade \u00e9"])).toEqual([]);
+});
 
 test("only well-formed Connection fields are removed, with continuations that are themselves well formed", () => {
   expect(withoutConnectionFields(["Connection: keep-alive", "  , upgrade", "X-A: 1"])).toEqual(["X-A: 1"]);
@@ -86,6 +92,22 @@ test("malformed framing breaks even a bodyless answer's framing", () => {
   expect(framedAnswer("HEAD", "404", "Transfer-Encoding: gzip\u00a0, chunked")).toBe(false);
 });
 
+test("whitespace in a chunk-size line is allowed only around ';' and '='", () => {
+  const chunkedFramed = (sizeLine: string) => {
+    const tracker = createBodyFramingTracker("GET", "404", ["Transfer-Encoding: chunked"])!;
+    tracker.feed(Buffer.from(`${sizeLine}\r\nhello\r\n0\r\n\r\n`, "latin1"));
+    return tracker.framed && tracker.done;
+  };
+  // BWS before the first ';', after ';', and around '='.
+  expect(chunkedFramed("5 ;a")).toBe(true);
+  expect(chunkedFramed("5\t; a = b ;c")).toBe(true);
+  // BWS before CRLF, after a size, a name or a value, is not allowed.
+  expect(chunkedFramed("5 ")).toBe(false);
+  expect(chunkedFramed("5;a ")).toBe(false);
+  expect(chunkedFramed("5;a=b\t")).toBe(false);
+  expect(chunkedFramed("5;a=\"b\" ")).toBe(false);
+});
+
 test("chunk extensions need a token name, and trailers must be field lines", () => {
   const chunkedFramed = (body: string) => {
     const tracker = createBodyFramingTracker("GET", "404", ["Transfer-Encoding: chunked"])!;
@@ -107,11 +129,19 @@ test("chunk extensions need a token name, and trailers must be field lines", () 
 test("a framing value with a long run of interior spaces is judged in linear time", () => {
   // Within the 64 KiB head limit; a backtracking trim took seconds here.
   const spaces = " ".repeat(60_000);
+  // The pass criterion: the trim inspects each character at most once.
+  for (const value of [`1${spaces}2`, `${spaces}5${spaces}`, spaces]) {
+    let steps = 0;
+    trimOws(value, () => { steps++; });
+    expect(steps).toBeLessThanOrEqual(value.length + 2);
+  }
+  expect(trimOws(` \t5 ${spaces}6\t `)).toBe(`5 ${spaces}6`);
+  // Through the tracker, with wall time only as a loose guard.
   const started = performance.now();
   expect(framed(`Content-Length: 1${spaces}2`)).toBe(false);
   expect(framed(`Transfer-Encoding: gzip${spaces}x, chunked`)).toBe(false);
   expect(framed(`Content-Length: ${spaces}5${spaces}`)).toBe(true);
-  expect(performance.now() - started).toBeLessThan(500);
+  expect(performance.now() - started).toBeLessThan(2000);
 });
 
 test("field values allow only visible characters, obs-text, spaces and tabs, in head and trailers", () => {

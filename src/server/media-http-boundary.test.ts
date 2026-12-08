@@ -12,8 +12,6 @@ import { MetricsRegistry } from "../debug/metrics";
 import { ACCEPTED_101, capturePrivateConnections, PeakMetrics, startPrivateListenerBoundary, upgradeGauges, type PrivateAnswer } from "../../tests/private-listener-boundary";
 
 const disposals: (() => unknown | Promise<unknown>)[] = [];
-/** Every message a fixture's WebSocket handler received. */
-const webSocketMessages: string[] = [];
 /** What fixture WebSockets saw, in order: `message:<text>` and `close`. */
 const webSocketEvents: string[] = [];
 afterEach(async () => { for (const dispose of disposals.splice(0).reverse()) await dispose(); });
@@ -23,7 +21,7 @@ function fixture(dispatch: Dispatch, tls?: { cert: Buffer; key: Buffer }, metric
   const inner = Bun.serve<{ context: string }>({ hostname: "127.0.0.1", port: 0, idleTimeout: 0,
     fetch: (request, server) => dispatch(boundary?.normalizeRequest(request) ?? request, boundary?.server ?? server),
     websocket: { open(socket) { socket.send(socket.data.context); },
-      message(socket, value) { webSocketMessages.push(String(value)); webSocketEvents.push(`message:${String(value)}`); socket.send(value); },
+      message(socket, value) { webSocketEvents.push(`message:${String(value)}`); socket.send(value); },
       close() { webSocketEvents.push("close"); } },
   });
   boundary = startMediaHttpBoundary({ server: inner, hostname: "127.0.0.1", port: 0, tls, metrics,
