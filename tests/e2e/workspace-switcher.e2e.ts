@@ -250,6 +250,7 @@ test.describe("desktop", () => {
     const held: Route[] = [];
     await page.route(url => url.pathname === "/api/hub/sessions/atlas/start", route => { held.push(route); });
     await openSwitcher(page);
+    await expect(page.locator("#switcher-status")).toHaveText(/Working in\s*atlas\s*·\s*main\s*·\s*Stopped/);
     const start = page.locator("#switcher-status").getByRole("button");
     await expect(start).toHaveText("Start");
     await start.focus();

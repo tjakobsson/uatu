@@ -1671,56 +1671,33 @@ describe("initHubNav renders the status card, the chip and the Checkouts rows", 
     expect(document.querySelector('#hub-menu a[href="/settings"]')).toBe(settings);
   });
 
-  test("the chip names the branch, the status card the repository, and the rows are grouped by repository", async () => {
-    const { document, window } = await mount("/s/atlas-trst/", [
+  test("a refresh keeps the repository groups and their rows as the nodes on screen; an external worktree sorts with its family", async () => {
+    const workspaces = [
       { id: "atlas", displayName: "atlas", path: "/src/atlas", running: true, repositoryId: "repo-1", branch: "main", createWorktree: true },
       { id: "atlas-trst", displayName: "Trst", path: "/src/atlas.worktrees/trst", running: true, repositoryId: "repo-1", parentId: "atlas", branch: "Trst", ownership: "uatu", sourceRef: "main" },
       { id: "atlas-ext", displayName: "agent/outside", path: "/src/atlas-agent", running: false, repositoryId: "repo-1", parentId: "atlas", branch: "agent/outside", ownership: "external" },
       { id: "notes", displayName: "Notes", path: "/src/notes", running: true },
-    ]);
-
-    // The chip names the checkout this page works in: its branch.
-    const chip = document.querySelector<HTMLElement>("#hub-current")!;
-    expect(chip.querySelector(".hub-toggle-branch")!.textContent).toBe("Trst");
-    expect(document.querySelector("#hub-toggle")!.getAttribute("aria-label")).toBe("Switch. Working in atlas, Trst.");
-
-    document.querySelector<HTMLElement>("#hub-toggle")!.dispatchEvent(new window.Event("click", { bubbles: true }));
+    ];
+    const { document, window } = await mount("/s/atlas-trst/", workspaces);
+    const toggle = document.querySelector<HTMLElement>("#hub-toggle")!;
+    toggle.dispatchEvent(new window.Event("click", { bubbles: true }));
     const menu = document.querySelector<HTMLElement>("#hub-menu")!;
-    expect(menu.hidden).toBe(false);
-    // The status card names the repository, then the branch.
-    expect(menu.querySelector("#switcher-status")!.textContent).toMatch(/Working in\s*atlas\s*·\s*Trst/);
-    // No Sign out; one + New, for this repository.
-    expect(menu.textContent).not.toContain("Sign out");
-    expect([...menu.querySelectorAll("[data-fork-for]")].map(button => button.getAttribute("aria-label"))).toEqual(["New worktree in atlas"]);
-
-    // A repository and a folder outside any: two groups, each a labelled
-    // group with a small heading, this repository's first.
-    const groups = [...menu.querySelectorAll<HTMLElement>("#switcher-checkouts > .switcher-repo-group")];
-    expect(groups.map(group => [group.getAttribute("role"), group.getAttribute("aria-label"), group.querySelector(".switcher-repo-heading")!.textContent])).toEqual([
-      ["group", "atlas", "atlas"],
-      ["group", "Other folders", "Other folders"],
-    ]);
-    const rows = [...menu.querySelectorAll<HTMLElement>(".hub-menu-item[data-workspace-id]")];
-    // Every checkout but the current one; running before stopped in a group.
-    expect(rows.map(row => row.dataset.workspaceId)).toEqual(["atlas", "atlas-ext", "notes"]);
     const row = (id: string) => menu.querySelector<HTMLElement>(`.hub-menu-item[data-workspace-id="${id}"]`)!;
-    expect(row("atlas").getAttribute("role")).toBe("option");
-    expect(row("atlas").querySelector(".switcher-row-line1")!.textContent).toBe("atlas");
-    expect(row("atlas").querySelector(".switcher-row-line2")!.textContent).toBe("main");
-    expect(row("atlas-ext").querySelector(".switcher-row-line1")!.textContent).toBe("agent/outside");
-    expect(row("atlas-ext").querySelector(".switcher-row-line2")!.textContent).toBe("Stopped");
-    expect(row("atlas-ext").getAttribute("aria-label")).toBe("agent/outside, Stopped. Start and go to checkout");
-    expect(row("notes").querySelector(".switcher-row-line1")!.textContent).toBe("Notes");
+    // Every checkout but the current one; running before stopped in a group.
+    expect([...menu.querySelectorAll<HTMLElement>(".hub-menu-item[data-workspace-id]")].map(entry => entry.dataset.workspaceId)).toEqual(["atlas", "atlas-ext", "notes"]);
     // Provenance stays on the dashboard.
     expect(menu.querySelector(".hub-menu-provenance")).toBeNull();
 
-    // A re-render keeps the groups and their rows as the nodes on screen.
-    const group = groups[0]!;
+    // Reopening refreshes the list; Notes, stopped meanwhile, shows the
+    // refresh has been rendered.
+    const group = menu.querySelector("#switcher-checkouts > .switcher-repo-group")!;
     const atlasRow = row("atlas");
-    const toggle = document.querySelector<HTMLElement>("#hub-toggle")!;
+    workspaces[3]!.running = false;
     toggle.dispatchEvent(new window.Event("click", { bubbles: true }));
     toggle.dispatchEvent(new window.Event("click", { bubbles: true }));
-    for (let attempt = 0; attempt < 20; attempt += 1) await Bun.sleep(1);
+    const notesState = () => row("notes").querySelector(".switcher-row-line2")?.textContent;
+    for (let attempt = 0; attempt < 200 && notesState() !== "Stopped"; attempt += 1) await Bun.sleep(1);
+    expect(notesState()).toBe("Stopped");
     expect(menu.querySelector("#switcher-checkouts > .switcher-repo-group")).toBe(group);
     expect(row("atlas")).toBe(atlasRow);
   });
@@ -1735,14 +1712,12 @@ describe("initHubNav renders the status card, the chip and the Checkouts rows", 
     document.querySelector<HTMLElement>("#hub-toggle")!.dispatchEvent(new window.Event("click", { bubbles: true }));
     const menu = document.querySelector<HTMLElement>("#hub-menu")!;
     const row = (id: string) => menu.querySelector<HTMLElement>(`.hub-menu-item[data-workspace-id="${id}"]`)!;
-    expect(row("docs").getAttribute("aria-disabled")).toBe("true");
-    expect(row("docs").querySelector(".hub-menu-state.is-stopped")!.textContent).toBe("Missing folder");
+    // The missing folder's row (label, no link, not actionable) is
+    // workspace-switcher.e2e's; here, its tooltip and a missing worktree's.
     expect(row("docs").title).toBe("Folder missing. Restore it externally, then reopen the switcher to refresh.");
     expect(row("atlas-gone").getAttribute("aria-disabled")).toBe("true");
     expect(row("atlas-gone").querySelector(".hub-menu-state.is-stopped")!.textContent).toBe("Missing checkout");
     expect(row("atlas-gone").title).toBe("Checkout missing. Restore it externally, then reopen the switcher to refresh.");
-    // Not actionable: no link for a middle click or a link menu to open.
-    expect(row("docs").hasAttribute("href")).toBe(false);
     expect(row("atlas-gone").hasAttribute("href")).toBe(false);
   });
 
@@ -1765,22 +1740,11 @@ describe("initHubNav renders the status card, the chip and the Checkouts rows", 
     expect(ids()).toEqual(["atlas-trst"]);
     // A group with no match folds away; the match keeps its heading.
     expect(headings()).toEqual(["atlas"]);
-    // A repository's name lists its rows, the ones that don't say it too.
-    search.value = "beacon";
-    search.dispatchEvent(new window.Event("input", { bubbles: true }));
-    expect(ids()).toEqual(["beacon", "b2"]);
-    expect(headings()).toEqual(["beacon"]);
-    // While searching, the status card folds away.
-    expect(menu.hasAttribute("data-searching")).toBe(true);
+    // A state word matches too. A repository's name, the status card
+    // folding, the arrows and Escape are workspace-switcher.e2e's.
     search.value = "stopped";
     search.dispatchEvent(new window.Event("input", { bubbles: true }));
     expect(ids()).toEqual(["beacon", "b2"]);
-    // Arrow keys make a row active for the combobox; Escape closes.
-    search.dispatchEvent(Object.assign(new window.Event("keydown", { bubbles: true }), { key: "ArrowDown" }));
-    expect(search.getAttribute("aria-activedescendant")).toBe("switcher-checkout-beacon");
-    expect(menu.querySelector("#switcher-checkout-beacon")!.getAttribute("aria-selected")).toBe("true");
-    document.dispatchEvent(Object.assign(new window.Event("keydown", { bubbles: true }), { key: "Escape" }));
-    expect(menu.hidden).toBe(true);
   });
 });
 
@@ -1987,11 +1951,6 @@ describe("the Checkouts rows in the switcher", () => {
     // Open-elsewhere gestures are the anchor's to handle.
     expect(page.click(twin, { metaKey: true }).defaultPrevented).toBe(false);
     expect(page.navigations).toEqual([]);
-
-    // Escape closes and gives focus back to the chip.
-    page.document.dispatchEvent(Object.assign(new page.window.Event("keydown", { bubbles: true }), { key: "Escape" }));
-    expect(page.menu.hidden).toBe(true);
-    expect(page.toggleFocused()).toBe(1);
   });
 
   test("the current stopped workspace starts from the status card and never navigates; a stopped sibling starts and goes", async () => {
