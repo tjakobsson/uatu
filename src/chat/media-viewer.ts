@@ -2,9 +2,9 @@
 // attachment thumbnails and assistant visuals alike.
 //
 // A source arrives through the DOM (an attribute or an image's `src`), so it
-// is re-validated against the only two shapes chat ever writes there: a staged
-// `blob:` preview and the workspace's own serve routes. Anything else never
-// reaches the viewer.
+// is re-validated against the two shapes it accepts: a `blob:` URL (a staged
+// preview) or a URL of the page's own origin (same-origin, where chat's serve
+// routes are). Anything else never reaches the viewer.
 
 import { viewerFocusReturn } from "../zoom/inline";
 import type { Size } from "../zoom/transform";

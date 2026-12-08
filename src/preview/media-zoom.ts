@@ -62,19 +62,24 @@ let viewer: { session: MediaViewerSession; identity: string | null } | null = nu
 // The last controller each diagram node had: a theme re-render replaces a
 // diagram's frame inside the same node.
 const diagramZoom = new WeakMap<HTMLElement, InlineZoom>();
-// Each framed image's identity, assigned when its render mounts: what it is
-// (see imageKey), and its occurrence among the images that share that.
-const imageIdentities = new WeakMap<HTMLImageElement, string>();
-// Images that have loaded their real source, and so hold the zoom carried to
-// them. Until then (an off-screen SVG on its placeholder, a source still
-// loading) an image's controller is at fit only because the carried zoom has
-// not been applied, so it must not overwrite what is saved for it.
-const settledImages = new WeakSet<HTMLImageElement>();
-// Each framed image's check for a load it has already finished (see attachImage).
-const loadedChecks = new WeakMap<HTMLImageElement, () => void>();
-// Undoes what attachImage did to an image (its listeners, its float), for
-// one that is unframed again.
-const attachments = new WeakMap<HTMLImageElement, () => void>();
+// What the preview knows about each image it framed, in one record:
+// - `identity`, assigned when its render mounts: what it is (see imageKey),
+//   and its occurrence among the images that share that;
+// - `settled`, once it has loaded its real source, and so holds the zoom
+//   carried to it. Until then (an off-screen SVG on its placeholder, a source
+//   still loading) its controller is at fit only because the carried zoom
+//   has not been applied, so it must not overwrite what is saved for it;
+// - `checkLoaded`, its check for a load it has already finished;
+// - `detach`, which undoes what attachImage did (its listeners, its float)
+//   for an image unframed again, the record going with it.
+type FramedImageRecord = { identity?: string; settled: boolean; checkLoaded?: () => void; detach?: () => void };
+const framedImageRecords = new WeakMap<HTMLImageElement, FramedImageRecord>();
+
+function recordOf(image: HTMLImageElement): FramedImageRecord {
+  let record = framedImageRecords.get(image);
+  if (!record) framedImageRecords.set(image, (record = { settled: false }));
+  return record;
+}
 // Stops watching the mounted body's fallback-less pictures (watchPicture).
 let pictureWatches: (() => void)[] = [];
 // The body the preview presents: what its last mount attached, while that
@@ -164,7 +169,7 @@ export function adoptPreviewMedia(): void {
   // not presented, which their controllers did not take in: they measure
   // again at fit (small media, fluid sizing) before any load is caught up.
   for (const zoom of shownControllers(root)) zoom.relayout();
-  for (const image of framedImages(root)) if (presents(image)) loadedChecks.get(image)?.();
+  for (const image of framedImages(root)) if (presents(image)) framedImageRecords.get(image)?.checkLoaded?.();
 }
 
 // Every controller on screen goes back to fit, including an image's that has
@@ -244,8 +249,8 @@ function reconcilePicture(image: HTMLImageElement): void {
     // the link (or the picture) is plain again.
     if (viewer?.identity && viewer.identity === identityOf(image)) orphanViewer();
     cancelPendingOpen(frame);
-    attachments.get(image)?.();
-    attachments.delete(image);
+    framedImageRecords.get(image)?.detach?.();
+    framedImageRecords.delete(image);
     releaseInlineFrame(frame);
   }
 }
@@ -376,11 +381,11 @@ function imageKey(image: HTMLImageElement): string {
 // with another link, shifts nothing.
 function assignImageIdentities(root: HTMLElement): void {
   const images = framedImages(root);
-  occurrenceIdentities(images.map(imageKey)).forEach((identity, index) => imageIdentities.set(images[index]!, identity));
+  occurrenceIdentities(images.map(imageKey)).forEach((identity, index) => (recordOf(images[index]!).identity = identity));
 }
 
 function identityOf(image: HTMLImageElement): string {
-  return imageIdentities.get(image) ?? occurrenceIdentities([imageKey(image)])[0]!;
+  return framedImageRecords.get(image)?.identity ?? occurrenceIdentities([imageKey(image)])[0]!;
 }
 
 // Every zoomable media in the preview, by identity, with its controller:
@@ -396,7 +401,7 @@ function previewMedia(root: HTMLElement): [string, InlineZoom | null][] {
   });
   for (const image of framedImages(root)) {
     const frame = image.closest<HTMLElement>(`.${FRAME_CLASS}`);
-    media.push([identityOf(image), frame && settledImages.has(image) ? inlineZoomOf(frame) : null]);
+    media.push([identityOf(image), frame && framedImageRecords.get(image)?.settled ? inlineZoomOf(frame) : null]);
   }
   return media;
 }
@@ -546,11 +551,12 @@ function attachImage({ image, activator, verticalAlign, float }: ImageCandidate)
   // What attaching changes on the image, undone if it is unframed again.
   const listening = new AbortController();
   const ownFloat = image.style.float;
-  attachments.set(image, () => {
+  const record = recordOf(image);
+  record.detach = () => {
     listening.abort();
-    loadedChecks.delete(image);
+    record.checkLoaded = undefined;
     image.style.float = ownFloat;
-  });
+  };
   // The frame takes the image's place in the line, so it takes its alignment.
   frame.style.verticalAlign = verticalAlign;
   if (float !== "none") {
@@ -586,7 +592,7 @@ function attachImage({ image, activator, verticalAlign, float }: ImageCandidate)
     // Settled once its real source has loaded, for good: a placeholder swapped
     // back in off-screen changes nothing about the zoom it holds.
     const placeholder = showsPreviewPlaceholder(image);
-    if (!placeholder) settledImages.add(image);
+    if (!placeholder) record.settled = true;
     if (!placeholder && !carry.restore(identity(), zoom)) zoom.refit();
     // A responsive image's source is known now (see syncPreviewViewer), also
     // when it is a fallback still on its placeholder: the viewer loads the
@@ -603,7 +609,7 @@ function attachImage({ image, activator, verticalAlign, float }: ImageCandidate)
   const ifLoaded = () => {
     if (image.complete) loaded();
   };
-  loadedChecks.set(image, ifLoaded);
+  record.checkLoaded = ifLoaded;
   return ifLoaded;
 }
 

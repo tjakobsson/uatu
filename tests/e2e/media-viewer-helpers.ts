@@ -55,6 +55,60 @@ export async function backdropPoint(page: Page): Promise<{ x: number; y: number 
   return { x: point.x, y: point.y };
 }
 
+// A very short view's layout, as the spec promises it, for a viewer shown
+// in a view `height` CSS px tall above a bottom safe-area inset `inset` px
+// tall (the helper sets both, and the root font size `rootFont`):
+// - every control is whole, at least `floor` px square, inside the view and
+//   above the inset when scrolled into the toolbar's view;
+// - the toolbar lies inside the view and above the inset;
+// - a caption shows at least one whole line, inside the view;
+// - and where the height above the inset has room for the caption's band
+//   and a row of `floor` px controls, the caption and the toolbar do not
+//   overlap (with less, the toolbar comes first and may sit over it).
+export async function expectShortViewerInvariants(
+  page: Page,
+  { rootFont, inset, height, floor = 44 }: { rootFont: number; inset: number; height: number; floor?: number },
+): Promise<void> {
+  await page.addStyleTag({
+    content: `html { font-size: ${rootFont}px !important; } .media-viewer-toolbar, .media-viewer-caption { --media-viewer-safe-bottom: ${inset}px !important; }`,
+  });
+  await page.setViewportSize({ width: 320, height });
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const report = await page.evaluate(({ inset, height, floor }) => {
+    const problems: string[] = [];
+    const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
+    const toolbar = document.querySelector<HTMLElement>(".media-viewer-toolbar")!;
+    const caption = document.querySelector<HTMLElement>(".media-viewer-caption")!;
+    const bar = toolbar.getBoundingClientRect();
+    if (bar.top < -0.5 || bar.bottom > height - inset + 0.5) problems.push(`toolbar ${bar.top}–${bar.bottom} outside 0–${height - inset}`);
+    for (const button of Array.from(toolbar.querySelectorAll<HTMLElement>("button"))) {
+      toolbar.scrollTop = button.offsetTop;
+      const box = button.getBoundingClientRect();
+      const name = button.getAttribute("aria-label");
+      if (box.width < floor - 0.5 || box.height < floor - 0.5) problems.push(`${name} ${box.width}×${box.height}, under ${floor}`);
+      if (box.top < -0.5 || box.bottom > height - inset + 0.5) problems.push(`${name} ${box.top}–${box.bottom} outside 0–${height - inset}`);
+      const inBar = box.top >= bar.top + toolbar.clientTop - 0.5 && box.bottom <= bar.top + toolbar.clientTop + toolbar.clientHeight + 0.5;
+      if (!inBar) problems.push(`${name} not whole in the toolbar`);
+    }
+    toolbar.scrollTop = 0;
+    if (!caption.hidden) {
+      const style = getComputedStyle(caption);
+      const lineHeight = Number.parseFloat(style.lineHeight);
+      const edges = ["paddingTop", "paddingBottom", "borderTopWidth", "borderBottomWidth"] as const;
+      const line = lineHeight + edges.reduce((sum, edge) => sum + Number.parseFloat(style[edge]), 0);
+      const box = caption.getBoundingClientRect();
+      const shown = caption.clientHeight - Number.parseFloat(style.paddingTop) - Number.parseFloat(style.paddingBottom);
+      if (shown < lineHeight - 0.5) problems.push(`caption shows ${shown}px, under one ${lineHeight}px line`);
+      if (box.top < -0.5 || box.bottom > height + 0.5) problems.push(`caption ${box.top}–${box.bottom} outside the view`);
+      // The caption's band: its top margin, one line, and the gap below it.
+      const band = 0.75 * rem + line + 0.25 * rem;
+      if (height - inset - band >= floor && box.bottom > bar.top + 0.5) problems.push(`caption ${box.top}–${box.bottom} overlaps the toolbar from ${bar.top}`);
+    }
+    return problems;
+  }, { inset, height, floor });
+  expect(report).toEqual([]);
+}
+
 // Pin the viewer's chrome to known boxes, so a test knows the stretch of
 // the view it leaves clear: the caption across the top `caption` px tall
 // (omitted: as it is), the toolbar across the bottom `toolbar` px tall.

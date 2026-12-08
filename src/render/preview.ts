@@ -88,7 +88,10 @@ export function onMermaidDiagramRendered(listener: ((node: HTMLElement, outcome:
 export type DiagramOutcome = "drawing" | "error" | "none";
 
 function diagramOutcome(node: HTMLElement): DiagramOutcome {
-  const svg = node.querySelector<SVGElement>("svg");
+  return svgOutcome(node.querySelector<SVGElement>("svg"));
+}
+
+function svgOutcome(svg: SVGElement | null): DiagramOutcome {
   if (!svg) return "none";
   return isErrorDiagramSvg(svg) ? "error" : "drawing";
 }
@@ -341,9 +344,10 @@ async function renderSingleDiagram(
   }
   node.classList.remove(PENDING_CLASS);
 
+  // The drawing, found once: sized, classified, and cached if valid.
   const svg = node.querySelector<SVGElement>("svg");
-  normalizeRenderedDiagram(node);
-  const outcome = diagramOutcome(node);
+  if (svg) normalizeMermaidSvg(svg);
+  const outcome = svgOutcome(svg);
   if (svg && outcome === "drawing") {
     // Still cached even when superseded below — the SVG is valid for its
     // own theme inputs, so flipping back becomes a cache hit.

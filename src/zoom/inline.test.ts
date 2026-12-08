@@ -1276,6 +1276,40 @@ describe("inline controls for narrow media", () => {
     expect(frame.style.getPropertyValue("--media-zoom-toolbar-left")).toBe("-190px");
   });
 
+  test("a touch pinch that leaves only fit and expand shown places the toolbar for those, not for every control", () => {
+    const { window, document } = dom('<p><img id="i" alt="Narrow" src="a.png"></p>');
+    window.innerWidth = 400;
+    window.innerHeight = 600;
+    (document as any).elementFromPoint = (x: number, y: number) => (x >= 0 && y >= 0 && x <= 400 && y <= 600 ? document.body : null);
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    const at = (element: Element, x: number, y: number, width: number, height: number) =>
+      Object.defineProperty(element, "getBoundingClientRect", {
+        configurable: true,
+        value: () => ({ left: x, top: y, x, y, right: x + width, bottom: y + height, width, height }),
+      });
+    // 100px wide at the right edge of a 400px view.
+    at(frame, 300, 300, 100, 100);
+    at(image, 300, 300, 100, 100);
+    // Every control: 190px; a touch zoom shows fit and expand only: 102px.
+    const toolbar = frame.querySelector<HTMLElement>(".media-zoom-toolbar")!;
+    Object.defineProperty(toolbar, "getBoundingClientRect", {
+      configurable: true,
+      value: () => {
+        const width = frame.classList.contains("is-touch-zoomed") ? 102 : 190;
+        return { left: 300, top: 252, x: 300, y: 252, right: 300 + width, bottom: 300, width, height: 48 };
+      },
+    });
+    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    const touch = (identifier: number, clientX: number, clientY: number) => ({ identifier, clientX, clientY, target: image });
+    const fingers = (type: string, touches: object[]) => image.dispatchEvent(event(window, type, { touches, changedTouches: touches, timeStamp: 0 }));
+    fingers("touchstart", [touch(1, 330, 350), touch(2, 370, 350)]);
+    fingers("touchmove", [touch(1, 310, 350), touch(2, 390, 350)]);
+    expect(frame.classList.contains("is-touch-zoomed")).toBe(true);
+    // Moved left only as far as the shown controls need: 400 - 102 - 300.
+    expect(frame.style.getPropertyValue("--media-zoom-toolbar-shift")).toBe("-2px");
+  });
+
   test("media narrower than the compact width gets its toolbar outside its box, wider media inside", () => {
     for (const [width, compact] of [[134, true], [199, true], [200, false], [400, false]] as const) {
       const { document } = dom('<p><img id="i" alt="Shot" src="a.png"></p>');

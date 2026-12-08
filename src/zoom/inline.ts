@@ -515,7 +515,7 @@ class InlineController implements InlineZoom {
     }
     this.activator = activator;
     this.stage = stage;
-    // Its commit timer is an entry point like any other (see owned).
+    // Its commit timer is an entry point like any other (see guardCallback).
     this.rest = new RestCommit({
       element: frame,
       setTransform: css => frame.style.setProperty("--media-zoom-transform", css),
@@ -523,7 +523,7 @@ class InlineController implements InlineZoom {
         if (this.box) this.setStageSize(this.box, scale);
       },
     }, {
-      set: (callback, ms) => setTimeout(this.owned(callback), ms),
+      set: (callback, ms) => setTimeout(this.guardCallback(callback), ms),
       clear: handle => clearTimeout(handle as ReturnType<typeof setTimeout>),
     });
     this.writeState();
@@ -533,10 +533,10 @@ class InlineController implements InlineZoom {
     // The status region is in the page before it first speaks: some screen
     // readers miss a change made to a region as it is inserted.
     inlineStatus(frame.ownerDocument);
-    // Every listener goes through `owned`, the one gate (see there).
+    // Every listener goes through `guardCallback`, the one gate (see there).
     // Each is removed again on dispose (listening's signal).
     const on = <E extends Event>(target: EventTarget, type: string, handler: (event: E) => void, whenNotOwned?: (event: E) => void, options?: AddEventListenerOptions) =>
-      target.addEventListener(type, this.owned(event => handler(event as E), event => whenNotOwned?.(event as E)), { ...options, signal: this.listening.signal });
+      target.addEventListener(type, this.guardCallback(event => handler(event as E), event => whenNotOwned?.(event as E)), { ...options, signal: this.listening.signal });
     // A compact toolbar is placed as it is about to show, and again as the
     // page scrolls while it shows.
     const showing = () => {
@@ -608,7 +608,7 @@ class InlineController implements InlineZoom {
   // `whenNotOwned` does, which writes nothing to the frame and calls nothing
   // on the surface; and a frame no longer in the document is released first
   // (disposeIfDetached), whatever reached it, a queued commit included.
-  private owned<A extends unknown[]>(handler: (...args: A) => void, whenNotOwned?: (...args: A) => void): (...args: A) => void {
+  private guardCallback<A extends unknown[]>(handler: (...args: A) => void, whenNotOwned?: (...args: A) => void): (...args: A) => void {
     return (...args: A) => {
       // Disposal is terminal: nothing runs for a disposed controller, even
       // if its frame is put back in the page.
@@ -639,10 +639,10 @@ class InlineController implements InlineZoom {
   // body replaced) needs nothing more: its controller lets go of its
   // observers and listeners at their next call, which would otherwise keep
   // the frame alive. Its snapshot still answers.
-  // Run `callback` on the next animation frame, through the gate (owned), or
+  // Run `callback` on the next animation frame, through the gate (guardCallback), or
   // at once where there are no frames (a DOM without layout).
   private nextFrame(callback: () => void, whenNotOwned?: () => void): void {
-    const gated = this.owned(callback, whenNotOwned);
+    const gated = this.guardCallback(callback, whenNotOwned);
     const view = this.frame.ownerDocument.defaultView;
     if (view?.requestAnimationFrame) view.requestAnimationFrame(gated);
     else gated();
@@ -695,7 +695,7 @@ class InlineController implements InlineZoom {
     const { tx, ty, scale } = state.transform;
     // `apply` refuses small media, like any other way of zooming it.
     this.apply({ tx: tx * ratio, ty: ty * ratio, scale }, "now");
-    if (this.zoomed && state.touch) this.frame.classList.add(TOUCH_ZOOMED_CLASS);
+    if (this.zoomed && state.touch) this.setTouchZoomed(true);
     return this.zoomed;
   }
 
@@ -746,7 +746,7 @@ class InlineController implements InlineZoom {
     // Fluid sizing resizes the frame, so it waits for the next frame: resizing
     // an observed element inside its own notification makes the browser
     // report a ResizeObserver loop.
-    this.sizeWatch = new Observer(this.owned(() => {
+    this.sizeWatch = new Observer(this.guardCallback(() => {
       // Any change of the frame's or its container's size, a height-only one
       // too, moves what a shown compact toolbar has room for.
       this.requestPlacement();
@@ -1101,8 +1101,9 @@ class InlineController implements InlineZoom {
       if (this.zoomed) this.reset();
       return;
     }
+    // Which controls show is set before lock() places the toolbar for them.
+    if (this.touchOwned) this.setTouchZoomed(true);
     if (!this.zoomed) this.lock(box);
-    if (this.touchOwned) this.frame.classList.add(TOUCH_ZOOMED_CLASS);
     this.current = bounded;
     this.updatePixelation();
     this.syncControls();
@@ -1156,6 +1157,15 @@ class InlineController implements InlineZoom {
     this.frame.style.setProperty("--media-zoom-height", `${box.height * scale}px`);
   }
 
+  // Mark the media as zoomed by touch, which changes the controls shown (fit
+  // and expand only, while nothing hovers it): the toolbar is placed again
+  // for the controls now shown, as for any change of them.
+  private setTouchZoomed(on: boolean): void {
+    if (this.frame.classList.contains(TOUCH_ZOOMED_CLASS) === on) return;
+    this.frame.classList.toggle(TOUCH_ZOOMED_CLASS, on);
+    this.placeToolbar();
+  }
+
   private reset(): void {
     this.rest.reset();
     this.unwatchContainer();
@@ -1199,7 +1209,7 @@ class InlineController implements InlineZoom {
       const bitmap = { source, width: 0, height: 0 };
       this.bitmap = bitmap;
       const probe = image.ownerDocument.createElement("img");
-      probe.addEventListener("load", this.owned(() => {
+      probe.addEventListener("load", this.guardCallback(() => {
         if (this.bitmap !== bitmap) return;
         bitmap.width = probe.naturalWidth;
         bitmap.height = probe.naturalHeight;
@@ -1238,7 +1248,7 @@ class InlineController implements InlineZoom {
     const Observer = view?.ResizeObserver;
     if (!container || !Observer || this.containerWatch) return;
     // The first notification, delivered on observe, records the width.
-    const observer = new Observer(this.owned((entries: ResizeObserverEntry[]) => {
+    const observer = new Observer(this.guardCallback((entries: ResizeObserverEntry[]) => {
       const width = entries[0]?.contentRect.width;
       const watch = this.containerWatch;
       // A frame taken out of the page (a re-render) keeps its zoom for the

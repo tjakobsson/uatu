@@ -23,6 +23,25 @@ function recorder() {
 }
 
 describe("GestureTracker", () => {
+  test("a drag's release carries its last stretch: a drag reported only by its release still pans, and a drag ends where it is released", () => {
+    // Pressed and released 60px apart, with no move between.
+    const fast = recorder();
+    fast.tracker.down(mouse(1, 100, 100, 0));
+    fast.tracker.up(mouse(1, 160, 100, 16));
+    expect(fast.intents.filter(intent => intent.type === "pan").at(-1)).toMatchObject({ type: "pan", dx: 60, dy: 0 });
+    // A drag whose last move was at 130: released at 170, it pans to 170.
+    const drag = recorder();
+    drag.tracker.down(mouse(1, 100, 100, 0));
+    drag.tracker.move(mouse(1, 130, 100, 16));
+    drag.tracker.up(mouse(1, 170, 100, 32));
+    expect(drag.intents.filter(intent => intent.type === "pan").at(-1)).toMatchObject({ type: "pan", dx: 70, dy: 0 });
+    // A tap stays a tap: no pan.
+    const tap = recorder();
+    tap.tracker.down(touch(1, 100, 100, 0));
+    tap.tracker.up(touch(1, 104, 100, 16));
+    expect(tap.types()).not.toContain("pan");
+  });
+
   test("one pointer pans by its offset from where the pan started", () => {
     const { tracker, intents } = recorder();
     expect(tracker.down(touch(1, 100, 100, 0))).toBe(true);

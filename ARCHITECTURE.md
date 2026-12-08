@@ -2225,7 +2225,7 @@ included, also gives
 the raster extensions), unknown being vector. A responsive image's own
 bitmap is measured only for raster media zoomed past fit, so zooming never
 loads an SVG again. The inline controller has one gate
-(`owned`, reading `InlineZoomOptions.active`): every entry point of its own,
+(`guardCallback`, reading `InlineZoomOptions.active`): every entry point of its own,
 each event listener (Enter and Space included), both ResizeObservers, every
 deferred frame, the scroll listener's placement, the bitmap probe's load and
 the commit timer, runs through it, and while the frame is out of the
@@ -2384,7 +2384,9 @@ frame cancels it). A replacement the viewer keeps across a
 Chat lets go of the zoom of every visual it discards (`releaseChatVisuals`:
 a re-render's unused visual, a removed or rebuilt entry, a reset timeline),
 since a controller otherwise lets go only at its next event. Coarse-pointer controls are never under
-44px: one size rule, `clamp(floor, room above the safe areas, ideal)`, with
+44px: one size rule, `clamp(floor, row room, ideal)`, the row room being the
+dialog's height less the safe areas and, while a caption shows, the
+caption's band (its margin, one line, the gap below), with
 the toolbar's padding, gaps and border giving way to what is left, so root
 font, insets and view height are one calculation; and media a touch zoomed shows fit and expand,
 not the zoom steps, while nothing hovers it, on any device. A compact
@@ -2404,7 +2406,11 @@ its direction (`zoomAt`, `pinchTransform`). A tap's slop is 12 px for a
 finger and 4 px for a mouse (`movedPastSlop`, shared by the tracker and
 every toolbar control: each acts on a settled click only, and a drag that
 starts on one pans), so a slow, short mouse drag never
-dismisses. Every function that sets the transform from outside a gesture
+dismisses. A release counts as the press's last move (the
+tracker's `up`), so a drag ends where it is released and a flick reported
+only by its release still pans. Whatever changes the inline controls shown
+(a touch zoom marking `is-touch-zoomed`, through `setTouchZoomed`) places a
+compact toolbar again for them. Every function that sets the transform from outside a gesture
 ends the active gesture first, before any early return for media with no
 size (`fitToViewport`, `showActualPixels`, and `apply` in "now" mode: a
 step, a key, a swap, a resize, a load's fit); the inline controller does

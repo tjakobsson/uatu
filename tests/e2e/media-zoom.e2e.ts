@@ -34,6 +34,7 @@ import {
   checkerboardPng as png,
   expectViewerClosed,
   expectViewerControlsVisible,
+  expectShortViewerInvariants,
   expectViewerChromeReachable,
   expectViewerOpen,
   mediaShownBetween,
@@ -611,6 +612,26 @@ test.describe("responsive images whose source changes after the mount", () => {
     await expect(page.locator(".media-viewer-stage img")).toHaveAttribute("src", /\/slow\.png/);
     expect(fallbackRequests).toEqual([]);
   });
+});
+
+test.describe("the media viewer's chrome across short views, without a caption", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+
+  for (const rootFont of [16, 20]) {
+    for (const inset of [0, 14]) {
+      for (const height of [60, 100]) {
+        test(`320×${height}, ${inset}px inset, ${rootFont}px root font`, async ({ page, request }) => {
+          await seed(page, request);
+          await openTouchFile(page, "media.md");
+          const linked = page.locator('#preview .media-zoom-frame:has(> .media-zoom-clip > a > img[alt="linked photo"])');
+          await expectLaidOut(linked);
+          await tapOnceStill(page, linked);
+          await expectViewerOpen(page);
+          await expectShortViewerInvariants(page, { rootFont, inset, height });
+        });
+      }
+    }
+  }
 });
 
 test.describe("the media viewer in a very short view", () => {

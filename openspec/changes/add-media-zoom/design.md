@@ -469,7 +469,11 @@ less than one full line; each scrolls inside itself past its share. Where
 that minimum chrome does not fit between the margins (320×60 on a touch
 screen), the toolbar's bottom margin gives way first, down to nothing (the
 safe-area inset below it never does), and past that the toolbar comes
-first: it stays in view, over the caption. The pan bound keeps media in
+first: it stays in view, over the caption. One height budget holds every band: the safe areas, which never
+give way; a shown caption's band (its margin, one line at least, the gap
+below it); and the toolbar's row, which gets what is left, its control
+shrinking toward its floor and its padding, border and bottom margin giving
+way, all in whole pixels (a row a scroll lands on is shown whole). The pan bound keeps media in
 the largest stretch of the view's height the caption and toolbar leave
 uncovered (`panArea`): between them, or above the caption or below the
 toolbar where those are larger, so some media always shows outside the
@@ -528,8 +532,12 @@ fits.
 
 The wheel is handled on the whole dialog, so a wheel or a trackpad pinch
 over the toolbar or the caption zooms the media too and never reaches the
-page. `retarget` also abandons a replacement the previous copy asked for,
-so a superseded candidate can never be swapped in.
+page, except that a plain wheel over a caption or toolbar scrolling its own
+overflow scrolls it (a trackpad pinch there still zooms). `retarget` keeps a
+replacement the previous copy asked for loading, renamed, but unconfirmed:
+it is shown only once a copy confirms its source, superseded by one that
+picks another, and dropped by one that picks what is on show, so a
+superseded candidate can never be swapped in.
 
 Beside tall media the toolbar touches the media's own box, which can run
 past the frame's. In a visible area narrower than the toolbar in one row (a
@@ -719,7 +727,7 @@ call `closeMermaidViewer()`:
   commit included.
 - **The controller's own gate.** The inline controller keeps the rule
   itself: every entry point it runs on its own goes through one gate
-  (`owned`, reading `InlineZoomOptions.active`) as its first step: each
+  (`guardCallback`, reading `InlineZoomOptions.active`) as its first step: each
   event listener (Enter and Space included), both ResizeObservers and the
   frames they defer, the scroll listener's placement, the bitmap probe's
   load and the commit timer. Unowned, a claimed click still has its default

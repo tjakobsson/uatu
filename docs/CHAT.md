@@ -1110,8 +1110,8 @@ the image, a double-click or a drag leaves it open. Closing it returns
 focus to the image or thumbnail that opened it, or to **Open fullscreen
 viewer** when that opened it, and leaves any inline zoom as it was. Zoom is never saved, so leaving the conversation or reloading
 shows every image at fit. The viewer opens only in-browser object (`blob:`)
-images, such as attachments staged in this browser, or images served by this
-workspace.
+images, such as attachments staged in this browser, or images from the
+page's own origin (same-origin).
 Selecting Source while an SVG is generating keeps that tab and its focused
 control across text updates, while the displayed source continues to grow.
 

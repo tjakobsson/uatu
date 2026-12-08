@@ -4167,26 +4167,39 @@ html[data-ui-mode="touch"] #files-pane-filter button { min-height: 36px; }
   /* The device's safe-area insets, through properties of their own. */
   --media-viewer-safe-top: env(safe-area-inset-top);
   --media-viewer-safe-bottom: env(safe-area-inset-bottom);
-  /* One size rule for a row of controls, whatever sets the room for it (the
-     view's height, the safe areas) or the size it would like (the root font):
-     the room is the dialog's height above the safe areas; a control is its
-     ideal size, or as much less as that room needs, but never under its
-     floor (44px on a coarse pointer); and the toolbar's padding and gaps,
-     then its border, give way to what is left, down to nothing. So a row of
-     controls is whole wherever the view has the floor's height. */
+  /* One budget for the dialog's height, shared by every band in it: the
+     safe areas, which never give way; a caption's band, while one shows (its
+     top margin, its one line at least, and the gap below it); and a row of
+     controls, which gets what is left (`--media-viewer-row-room`). In that
+     row a control is its ideal size, or as much less as the room needs, but
+     never under its floor (44px on a coarse pointer); the toolbar's padding
+     and gaps, then its border, then its bottom margin give way to what is
+     left, down to nothing. So the caption and a row of controls never
+     overlap while the view has the room for both at their minimum, whatever
+     the root font, the insets or the view's height; with less, the toolbar
+     comes first, over the caption. */
   --media-viewer-control-floor: 2rem;
   --media-viewer-control-ideal: 2rem;
   --media-viewer-toolbar-pad: 0.3rem;
   --media-viewer-toolbar-gap: 0.25rem;
-  --media-viewer-row-room: calc(100cqh * var(--page-zoom) - var(--media-viewer-safe-top) - var(--media-viewer-safe-bottom));
-  --media-viewer-control: clamp(
-    var(--media-viewer-control-floor),
-    var(--media-viewer-row-room),
-    max(var(--media-viewer-control-floor), var(--media-viewer-control-ideal))
+  --media-viewer-caption-band: 0px;
+  --media-viewer-row-room: calc(
+    100cqh * var(--page-zoom) - var(--media-viewer-safe-top) - var(--media-viewer-safe-bottom) - var(--media-viewer-caption-band)
+  );
+  /* Whole pixels: a row a scroll lands on (scroll offsets are whole) is
+     then shown whole. */
+  --media-viewer-control: round(
+    down,
+    clamp(
+      var(--media-viewer-control-floor),
+      var(--media-viewer-row-room),
+      max(var(--media-viewer-control-floor), var(--media-viewer-control-ideal))
+    ),
+    1px
   );
   --media-viewer-slack: calc(var(--media-viewer-row-room) - var(--media-viewer-control));
-  --media-viewer-toolbar-border: clamp(0px, calc(var(--media-viewer-slack) / 2), 1px);
-  --media-viewer-toolbar-inset: clamp(0px, calc(var(--media-viewer-slack) / 2 - 1px), var(--media-viewer-toolbar-pad));
+  --media-viewer-toolbar-border: round(down, clamp(0px, calc(var(--media-viewer-slack) / 2), 1px), 1px);
+  --media-viewer-toolbar-inset: round(down, clamp(0px, calc(var(--media-viewer-slack) / 2 - 1px), var(--media-viewer-toolbar-pad)), 1px);
   --media-viewer-toolbar-row: calc(
     var(--media-viewer-control) + 2 * var(--media-viewer-toolbar-inset) + 2 * var(--media-viewer-toolbar-border)
   );
@@ -4205,9 +4218,11 @@ html[data-ui-mode="touch"] #files-pane-filter button { min-height: 36px; }
   touch-action: pan-y;
 }
 
-/* A caption on show reserves its one line and the gap below it. */
+/* A caption on show takes its band out of the row's budget, on the toolbar
+   and on the caption alike, so both reckon with the same row. */
+.media-viewer-caption:not([hidden]),
 .media-viewer-caption:not([hidden]) ~ .media-viewer-toolbar {
-  --media-viewer-caption-reserve: calc(var(--media-viewer-caption-line) + 0.25rem);
+  --media-viewer-caption-band: calc(0.75rem + var(--media-viewer-caption-line) + 0.25rem);
 }
 
 .media-viewer-caption.is-overflowing {
@@ -4218,15 +4233,13 @@ html[data-ui-mode="touch"] #files-pane-filter button { min-height: 36px; }
 .media-viewer-toolbar {
   /* Clear of the home indicator in portrait: the safe-area inset is zero
      everywhere it does not apply, so this is not a touch-only rule, and it
-     never gives way. The 1rem margin above it does: it shrinks by what the
-     minimum chrome (one row, and a caption's one line) lacks of the room,
-     down to nothing (see the shares above); past that the toolbar sits
-     over the caption. */
-  --media-viewer-caption-reserve: 0px;
+     never gives way. The 1rem margin above it does: it is what the row's
+     budget has left over its row, up to 1rem, down to nothing (see the
+     budget above); past that the toolbar sits over the caption. */
   bottom: calc(
     (
         var(--media-viewer-safe-bottom) +
-          max(0px, 1rem - max(0px, var(--media-viewer-toolbar-row) + var(--media-viewer-caption-reserve) - var(--media-viewer-chrome-room)))
+          clamp(0px, var(--media-viewer-row-room) - var(--media-viewer-toolbar-row), 1rem)
       ) / var(--page-zoom)
   );
   transform-origin: 50% 100%;
@@ -4243,7 +4256,7 @@ html[data-ui-mode="touch"] #files-pane-filter button { min-height: 36px; }
   display: inline-flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: clamp(0px, calc(var(--media-viewer-slack) / 2 - 1px), var(--media-viewer-toolbar-gap));
+  gap: round(down, clamp(0px, calc(var(--media-viewer-slack) / 2 - 1px), var(--media-viewer-toolbar-gap)), 1px);
   padding: var(--media-viewer-toolbar-inset);
   border-width: var(--media-viewer-toolbar-border);
   /* A pill in one row (the radius exceeds half its height), a rounded box

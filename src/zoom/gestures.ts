@@ -165,7 +165,13 @@ export class GestureTracker {
     }
   }
 
+  // The release is the press's last position too: as a move first, so a drag
+  // (or a pinch) ends where it is released, and a drag reported only by its
+  // release (a fast flick, no move between) still pans. A tap within the slop
+  // emits nothing from it.
   up(point: GesturePoint): void {
+    const pointer = this.pointers.get(point.id);
+    if (pointer && (pointer.x !== point.x || pointer.y !== point.y)) this.move(point);
     this.end(point, false);
   }
 

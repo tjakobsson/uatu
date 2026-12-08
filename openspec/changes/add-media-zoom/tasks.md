@@ -194,7 +194,10 @@ E2E fixtures go through `/__e2e/reset` extras, as in
 - [ ] 6.5 Check pinch at fit, one-finger scrolling, and the viewer close
   control by hand on a real iPhone and iPad in Safari, in a tab and as an
   installed PWA. Record the device, OS and result in the PR, because
-  emulation does not reproduce Safari's gesture handling.
+  emulation does not reproduce Safari's gesture handling. Check the viewer's
+  trackpad pinch (WebKit `gesture*` events) in Safari on a Mac here too:
+  Playwright's WebKit build constructs a `GestureEvent`, but not one
+  `dispatchEvent` accepts, so no e2e can drive that path.
 
 ## 7. UX review fixes
 
@@ -629,6 +632,20 @@ E2E fixtures go through `/__e2e/reset` extras, as in
   `standardBeforeEach`; the unwrapped-diagram comment.
 - [x] 30.5 One frame skeleton, one touch-event helper for the mobile and
   iPad e2e, `viewerLifecycleGeneration`.
+
+## 31. Twenty-fourth review fixes
+
+- [x] 31.1 One height budget for the viewer's chrome: the safe areas, a
+  shown caption's band and the toolbar's row, in whole pixels; a sweep of
+  root font 16/20 × inset 0/14 × height 60/100, with and without a caption,
+  holds the reachability and no-overlap invariants.
+- [x] 31.2 A drag's release carries its last stretch.
+- [x] 31.3 A change of the controls shown (a touch zoom) places the toolbar
+  again.
+- [x] 31.4 Design on retarget and the wheel; same-origin wording in
+  docs/CHAT.md and chat's media viewer.
+- [x] 31.5 One per-image record in the preview adapter, the SVG found once,
+  `guardCallback`; the WebKit gesture path left to task 6.5 (see there).
 
 ## Workflow follow-up
 

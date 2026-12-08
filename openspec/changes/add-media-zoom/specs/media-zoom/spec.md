@@ -243,6 +243,7 @@ On touch, a two-finger pinch on zoomable inline media SHALL zoom that media, anc
 #### Scenario: A pinch on a touchscreen laptop shows fit and expand
 - **WHEN** on a device whose primary pointer hovers, the user pinches inline media past fit with two fingers and nothing hovers it
 - **THEN** its fit and expand controls are shown, and not zoom in or zoom out, as on a touch screen
+- **AND** its toolbar is placed for the controls shown, from that first pinch
 
 ### Requirement: Activating media at fit opens the viewer
 A click or tap on zoomable media at fit SHALL open the fullscreen viewer. While media is zoomed inline, a drag on it SHALL pan it, a click or tap on it SHALL do nothing, and pointer input SHALL open the viewer only through the expand control; Enter or Space on the media still opens it. Media at fit SHALL show `cursor: zoom-in`.
@@ -364,6 +365,7 @@ A single fullscreen viewer SHALL present media from every zoomable surface. It S
 #### Scenario: A very short view keeps every control and the whole caption reachable
 - **WHEN** the viewer shows a linked raster image with all six controls, or an attachment with a long name, in a visible viewport 320 CSS pixels wide and 100 tall
 - **THEN** the toolbar and the caption stay inside it without overlapping: the toolbar takes at most three fifths of the height left between their margins, never less than one row of controls, and the caption at most a third, never more than the toolbar leaves, but never less than one full line, the toolbar's bottom margin giving way for it
+- **AND** that holds whatever the root font or the insets wherever the height above the insets has room for the caption's band (its margin, one line, the gap below) and a row of controls at their floor: the controls shrink toward 44 CSS pixels before the caption and the toolbar may overlap
 - **AND** each scrolls inside itself past that share, so every control and every line of the caption can be reached
 - **AND** an overflowing caption is a tab stop whose arrow, page, Home and End keys scroll it rather than pan the media, and a mouse drag that starts on it pans the media
 
@@ -435,7 +437,7 @@ The viewer SHALL support drag-to-pan, cursor-anchored wheel and trackpad-pinch z
 #### Scenario: Drag pans the media
 - **WHEN** the viewer is open and the user presses on the media and drags
 - **THEN** the media moves with the pointer
-- **AND** releasing the pointer ends the pan
+- **AND** releasing the pointer ends the pan where it is released, so a drag's last stretch counts, and a drag reported only by its release (a fast flick) still pans
 
 #### Scenario: A second finger does not disturb an in-progress pan
 - **WHEN** the user is panning with one finger and a second finger touches the surface, or lifts again afterwards
