@@ -5199,7 +5199,9 @@ export class ChatAdapter {
       this.stampArrival(key, assistantModel.messageId);
       this.removedChildAttribution.get(key)?.delete(assistantModel.messageId);
     }
-    if (reported !== undefined && !(repriced && !this.childUsage.get(key)?.has(reported.messageId))) {
+    // A repriced step only replaces a counted step's zero (or earlier list price), never a real cost.
+    const counted = repriced ? this.childUsage.get(key)?.get(reported?.messageId ?? "") : undefined;
+    if (reported !== undefined && !(repriced && !(counted && (counted.costUsd === 0 || counted.listPriced)))) {
       // Keyed by the provider's message id, not by the part the usage
       // decorated: a message can produce several text parts, and its tokens
       // are cumulative for the message. Banking them per part would count one
@@ -6100,11 +6102,21 @@ export class ChatAdapter {
           continue;
         }
         if (normalized.repriced) {
-          // A repriced publication reprices only what is already shown: a
-          // carrier the conversation holds, and a step its launcher counts.
-          // Usage read but never shown (an off-page or accounting read) stays out.
+          // A repriced publication only replaces a zero that is already shown:
+          // never usage read but not shown (an off-page or accounting read),
+          // and never a real cost that has since replaced the zero. Buffered
+          // updates land first, so the check sees every earlier publication.
+          coalescer.flushAll();
+          await coalescer.settled();
           const shown = this.projections.get(normalized.conversationId);
-          normalized.updates = normalized.updates.filter(update => update.kind !== "upsert" || shown?.has(update.item.id) === true);
+          normalized.updates = normalized.updates.filter(update => {
+            if (update.kind !== "upsert") return true;
+            const current = shown?.get(update.item.id);
+            if (current) return current.type === "assistant_message" && current.usage?.costUsd === 0;
+            // Not shown yet, but a history read in flight may publish it: that read takes the price.
+            shown?.stashRepriced(update.item);
+            return false;
+          });
           if (normalized.updates.length === 0 && !normalized.assistantUsage) continue;
         }
         await this.observeNotifications(normalized);
@@ -7413,14 +7425,21 @@ export class ConversationProjection {
   private text = new ProviderTextReconciler();
   // Only concurrent covered reads retain change fences. No permanent removal
   // tombstones: each owner releases its set on completion, abort or deadline.
-  private readonly historyReads = new Set<{ changed: Set<string>; workerAliases: Set<string>; conversation?: ConversationSummary }>();
+  private readonly historyReads = new Set<{ changed: Set<string>; workerAliases: Set<string>; repriced: Map<string, ConversationItem>; conversation?: ConversationSummary }>();
   private replacementRevision = 0;
   private mutationRevision = 0;
+
+  /** Holds a repriced carrier not yet shown for any history read in flight; false when none is. */
+  stashRepriced(item: ConversationItem): boolean {
+    for (const read of this.historyReads) read.repriced.set(item.id, item);
+    return this.historyReads.size > 0;
+  }
 
   beginHistoryRead() {
     const changed = new Set<string>();
     const workerAliases = new Set<string>();
-    const read: { changed: Set<string>; workerAliases: Set<string>; conversation?: ConversationSummary } = { changed, workerAliases };
+    const repriced = new Map<string, ConversationItem>();
+    const read: { changed: Set<string>; workerAliases: Set<string>; repriced: Map<string, ConversationItem>; conversation?: ConversationSummary } = { changed, workerAliases, repriced };
     const revision = this.replacementRevision;
     this.historyReads.add(read);
     return {
@@ -7433,6 +7452,11 @@ export class ConversationProjection {
         for (const id of changed) {
           const current = this.timeline.get(id);
           if (current) merged.set(id, current); else merged.delete(id);
+        }
+        // A list price republished during the read reaches only a zero the read publishes.
+        for (const [id, item] of repriced) {
+          const published = merged.get(id);
+          if (!changed.has(id) && published?.type === "assistant_message" && published.usage?.costUsd === 0) merged.set(id, item);
         }
         return [...merged.values()].sort((left, right) => left.createdAt - right.createdAt);
       },

@@ -58,6 +58,22 @@ import { WORKER_DISMISSAL_ALIAS_LIMIT } from "./worker-dismissal-identity";
 import { compactWorkers } from "./compact-work";
 import { visibleWorkers, workerDismissible } from "./worker-dismissal-client";
 
+test("a repriced carrier that lands during a history read reaches that read's result only if the read publishes it (#591)", () => {
+  const projection = new ConversationProjection(new ConversationReplay("g", "c", 100_000));
+  const carrier = (id: string, usage: import("./types").TokenUsage) => ({ id: `usage:${id}`, type: "assistant_message" as const, createdAt: 1, markdown: "", usage, model: { providerId: "openai", modelId: "listed" } });
+  const fence = projection.beginHistoryRead();
+  // Neither carrier is shown yet: the read is what will publish them.
+  expect(projection.stashRepriced(carrier("page", { input: 10, costUsd: 0.01, listPriced: true }))).toBe(true);
+  expect(projection.stashRepriced(carrier("off-page", { input: 10, costUsd: 0.02, listPriced: true }))).toBe(true);
+  expect(projection.stashRepriced(carrier("paid", { input: 10, costUsd: 0.03, listPriced: true }))).toBe(true);
+  const merged = fence.merge([carrier("page", { input: 10, costUsd: 0 }), carrier("paid", { input: 10, costUsd: 0.5 })]);
+  // The page's zero takes the price; the off-page carrier stays out; a real cost is never replaced.
+  expect(merged.map(item => [item.id, (item as import("./types").AssistantMessageItem).usage?.costUsd])).toEqual([["usage:page", 0.01], ["usage:paid", 0.5]]);
+  fence.release();
+  // With no read in flight there is nothing to hold it for.
+  expect(projection.stashRepriced(carrier("later", { input: 10, costUsd: 0.01, listPriced: true }))).toBe(false);
+});
+
 test("weak native text-start evidence preserves only the established timestamp, not stale message/model/usage fields", () => {
   const projection = new ConversationProjection(new ConversationReplay("g", "c", 100_000));
   projection.seed([{ id: "part:reply:text:0", type: "assistant_message", createdAt: 10, markdown: "Before", model: { providerId: "fixture", modelId: "old" }, usage: { input: 100 } }]);
@@ -3781,6 +3797,56 @@ test("a list-price republish reprices only usage already shown, never usage the 
       // The shown carrier is repriced; the unseen one is not published into a receipt.
       expect(held(unseen.id)?.items().some(item => item.id.startsWith("usage:")) ?? false).toBe(false);
     } finally { await adapter.stopEventPump(); await pump; }
+  } finally { await adapter.dispose(); await fake.stop(); }
+});
+
+test("a repriced publication replaces only a zero, including one still buffered, never a real cost (#591)", async () => {
+  const directory = process.cwd();
+  const fake = startOpenCodeV2Fake({ directory });
+  const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory });
+  // A coalescing window, so a native zero is still buffered when its reprice lands right behind it.
+  const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 50, historyReadTimeoutMs: 10_000 });
+  const usage = { input: 1200, output: 100, reasoning: 20, cacheRead: 0, cacheWrite: 0, costUsd: 0.0036, listPriced: true as const };
+  const model = { providerId: "openai", modelId: "Subscription Fixture" };
+  // Reprices as the provider republishes them, injected right after the next step's end.
+  let reprice: ((ended: { conversationId: string; messageId: string }) => string) | undefined;
+  const events = provider.events.bind(provider);
+  provider.events = async function* (signal) {
+    for await (const event of events(signal)) {
+      yield event;
+      if (event.eventType === "session.step.ended" && event.conversationId && event.assistantUsage && reprice) {
+        const messageId = reprice({ conversationId: event.conversationId, messageId: event.assistantUsage.messageId });
+        reprice = undefined;
+        yield { conversationId: event.conversationId, eventType: "uatu.list-prices", outcome: "handled", repriced: true,
+          updates: [{ kind: "upsert", item: { id: `usage:${messageId}`, type: "assistant_message", createdAt: 1, markdown: "", usage, model } }], assistantUsage: { messageId, usage } };
+      }
+    }
+  };
+  try {
+    const session = await provider.createSession("Reprice guards");
+    await adapter.prompt(session.id, "initial", "Initial work");
+    await adapter.history(session.id);
+    const carrier = (messageId: string) => adapter.projectionForTests(session.id).get(`usage:${messageId}`) as import("./types").AssistantMessageItem | undefined;
+    // A zero repriced while still buffered: the price lands.
+    let zero = "";
+    reprice = ended => (zero = ended.messageId);
+    fake.workerReport(session.id, "Subscription Fixture", "high", 0, "openai");
+    await waitUntil(() => zero !== "" && carrier(zero)?.usage?.listPriced === true, 5_000);
+    expect(carrier(zero)?.usage?.costUsd).toBe(0.0036);
+    // A real cost, shown, then a stale reprice for that step (carried behind a later step): the real cost stands.
+    let paid = "";
+    reprice = ended => (paid = ended.messageId);
+    reprice = undefined;
+    fake.workerReport(session.id, "Subscription Fixture", "high", 0.5, "openai");
+    await waitUntil(() => [...adapter.projectionForTests(session.id).items()].some(item => item.type === "assistant_message" && item.usage?.costUsd === 0.5), 5_000);
+    paid = adapter.projectionForTests(session.id).items().find(item => item.type === "assistant_message" && item.usage?.costUsd === 0.5)!.id.slice("usage:".length);
+    let carried = false;
+    reprice = () => { carried = true; return paid; };
+    fake.workerReport(session.id, "Other", "high", undefined, "openai");
+    await waitUntil(() => carried, 5_000);
+    await adapter.history(session.id);
+    expect(carrier(paid)?.usage).toMatchObject({ costUsd: 0.5 });
+    expect(carrier(paid)?.usage?.listPriced).toBeUndefined();
   } finally { await adapter.dispose(); await fake.stop(); }
 });
 
