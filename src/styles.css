@@ -4025,6 +4025,17 @@ html[data-ui-mode="touch"] #files-pane-filter button { min-height: 36px; }
   }
 }
 
+/* The same for media a touch zoomed where the primary pointer hovers (a
+   touchscreen laptop), while nothing hovers it: a pinch zooms, and the
+   toolbar a touch shows is fit and expand, on any device. */
+.media-zoom-frame.is-touch-zoomed:not(:hover):not(:has(:focus-visible)) .media-zoom-zoom-in,
+.media-zoom-frame.is-touch-zoomed:not(:hover):not(:has(:focus-visible)) .media-zoom-zoom-out {
+  position: absolute;
+  opacity: 0;
+  visibility: hidden;
+  transition: visibility 0s linear 120ms;
+}
+
 @media (pointer: coarse) {
   .media-zoom-button {
     width: 2.75rem;
@@ -4270,8 +4281,9 @@ html[data-ui-mode="touch"] #files-pane-filter button { min-height: 36px; }
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 2rem;
-  height: 2rem;
+  /* The one control size, which the toolbar's row height counts on too. */
+  min-width: var(--media-viewer-control);
+  height: var(--media-viewer-control);
   padding: 0 0.6rem;
   font-size: 1.1rem;
   line-height: 1;
@@ -4324,14 +4336,13 @@ html[data-ui-mode="touch"] #files-pane-filter button { min-height: 36px; }
    follow. An iPad in desktop mode still has fingers. */
 @media (pointer: coarse) {
   .media-viewer-button {
-    min-width: 2.75rem;
-    height: 2.75rem;
     padding: 0 0.75rem;
   }
 
+  /* Never under 44px, whatever the root font size. */
   .media-viewer-toolbar,
   .media-viewer-caption {
-    --media-viewer-control: 2.75rem;
+    --media-viewer-control: max(44px, 2.75rem);
     --media-viewer-toolbar-pad: 0.35rem;
     --media-viewer-toolbar-gap: 0.35rem;
   }

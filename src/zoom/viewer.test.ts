@@ -1154,6 +1154,24 @@ describe("a viewer session across re-renders", () => {
       expect(state()).toEqual(fit);
     });
 
+    test("a wheel that scrolls by lines or pages zooms as far as the same distance in pixels", () => {
+      const wheelScale = (deltaY: number, deltaMode: number) => {
+        h.viewer.openMediaViewer({ kind: "mermaid", svg: diagram("0 0 400 200", "One") }, {});
+        sizeViewport();
+        press("Fit to screen");
+        const fitted = state().scale;
+        const wheel = new h.window.Event("wheel", { bubbles: true, cancelable: true });
+        for (const [key, value] of Object.entries({ deltaY, deltaMode, clientX: 400, clientY: 300, ctrlKey: false })) Object.defineProperty(wheel, key, { value });
+        h.document.querySelector(".media-viewer-viewport")!.dispatchEvent(wheel);
+        settle();
+        return state().scale / fitted;
+      };
+      // One notch of a line-scrolling wheel: 3 lines, as far as 48 pixels.
+      expect(wheelScale(-3, 1)).toBeCloseTo(wheelScale(-48, 0), 9);
+      // A page: as far as the viewport's height (600).
+      expect(wheelScale(-0.25, 2)).toBeCloseTo(wheelScale(-150, 0), 9);
+    });
+
     test("a drag that starts on Zoom in pans the media and does not zoom; a press that holds still zooms", () => {
       fitted();
       // The toolbar across the bottom, 250–550 by 540–590, below the media.

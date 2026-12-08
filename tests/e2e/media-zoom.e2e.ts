@@ -615,6 +615,24 @@ test.describe("the media viewer in a very short view", () => {
     expect(80 - (toolbar.y + toolbar.height)).toBeGreaterThanOrEqual(20 - 0.5);
   });
 
+  test("with a 14px root font on a touch screen, every viewer control is still at least 44px square", async ({ page, request }) => {
+    await seed(page, request);
+    await openTouchFile(page, "media.md");
+    const linked = page.locator('#preview .media-zoom-frame:has(> .media-zoom-clip > a > img[alt="linked photo"])');
+    await expectLaidOut(linked);
+    await tapOnceStill(page, linked);
+    await expectViewerOpen(page);
+    await page.addStyleTag({ content: "html { font-size: 14px !important; }" });
+    await afterAnimationFrames(page);
+    const sizes = await page.locator(".media-viewer-toolbar button").evaluateAll(buttons =>
+      buttons.map(button => ({ name: button.getAttribute("aria-label"), ...button.getBoundingClientRect().toJSON() })));
+    expect(sizes).toHaveLength(6);
+    for (const size of sizes) {
+      expect(size.width, size.name!).toBeGreaterThanOrEqual(44 - 0.5);
+      expect(size.height, size.name!).toBeGreaterThanOrEqual(44 - 0.5);
+    }
+  });
+
   test("at 320×60 above a 14px safe area, the toolbar's padding gives way so a whole row of 44px controls fits", async ({ page, request }) => {
     await seed(page, request);
     await openTouchFile(page, "media.md");
@@ -1269,6 +1287,9 @@ test.describe("inline zoom on desktop", () => {
     expect((await readInlineTransform(frame))!.scale).toBeGreaterThan(1.5);
     await page.mouse.move(1, 1);
     for (const name of ["Fit", "Open fullscreen viewer"]) await expect(toolbar.getByRole("button", { name, exact: true })).toBeVisible();
+    // As on a touch screen: a pinch zooms, so the toolbar is only the way
+    // back; the zoom steps are not shown with nothing hovering it.
+    for (const name of ["Zoom in", "Zoom out"]) await expect(toolbar.getByRole("button", { name, exact: true })).toBeHidden();
     await toolbar.getByRole("button", { name: "Fit", exact: true }).click();
     expectClose(await readInlineTransform(frame), FIT);
     // Back at fit, with neither the pointer nor focus on it, it hides again.

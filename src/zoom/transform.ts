@@ -29,6 +29,9 @@ export const COMMIT_DELAY_MS = 120;
 
 export type ZoomTransform = { tx: number; ty: number; scale: number };
 export type Size = { width: number; height: number };
+// A box in client coordinates: where an element is laid out on screen.
+// (Not the DOM's own `ClientRect`, which is a DOMRect.)
+export type ClientBox = { left: number; top: number } & Size;
 export type Point = { x: number; y: number };
 export type ScaleLimits = { min: number; max: number };
 // Bands at the top and bottom of a box that fitted content keeps clear of

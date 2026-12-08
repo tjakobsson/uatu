@@ -531,6 +531,20 @@ describe("a responsive image with an SVG fallback", () => {
 });
 
 describe("an open viewer across a re-render", () => {
+  test("a responsive image activated before the browser has picked its source opens the viewer on the source it picks, not a guess", () => {
+    recordingImages(created => {
+      mount(newSession(), '<p><picture><source srcset="./wide.png" media="(min-width: 1px)"><img src="./a.png" alt="unpicked" width="400" height="300"></picture></p>');
+      layOutAll();
+      pressEnter("unpicked");
+      // Nothing is guessed: the fallback is not loaded for the viewer.
+      expect(created.some(image => !preview.contains(image) && image.getAttribute("src") === `${BASE}a.png`)).toBe(false);
+      // The browser picks the <source>, and the viewer opens on it.
+      load("unpicked", `${BASE}wide.png`);
+      expect(viewerOpen()).toBe(true);
+      expect(document.querySelector(".media-viewer-stage img")!.getAttribute("src")).toBe(`${BASE}wide.png`);
+    });
+  });
+
   test("follows a linked responsive image's new copy to its link at once, before the browser picks its source", () => {
     const key = newSession();
     const body = '<p><a href="./t.md"><picture><source srcset="./wide.png" media="(min-width: 1px)"><img src="./a.png" alt="linked responsive"></picture></a></p>';

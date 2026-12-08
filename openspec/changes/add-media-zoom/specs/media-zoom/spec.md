@@ -155,7 +155,8 @@ Zoomable media narrower than 200 CSS pixels SHALL show its inline toolbar outsid
 
 #### Scenario: In a short pane, the toolbar goes where it fits whole
 - **WHEN** narrow media runs past both edges of a short visible area, and one side has room for its toolbar's rows in width but not in height while the other fits them in both
-- **THEN** the toolbar sits beside the media on the side where it fits whole
+- **THEN** the toolbar sits beside the media on the side where it fits whole, its controls at their full size
+- **AND** a side that takes the toolbar only by squeezing its controls narrower does not count as fitting it
 
 #### Scenario: Where no place fits the toolbar whole, it goes where most of it shows
 - **WHEN** narrow media's toolbar fits whole in none of its places (above, below, beside on either side, over the top of the part in view), such as under a sticky header in a view shorter than the toolbar
@@ -241,7 +242,7 @@ On touch, a two-finger pinch on zoomable inline media SHALL zoom that media, anc
 
 #### Scenario: A pinch on a touchscreen laptop shows fit and expand
 - **WHEN** on a device whose primary pointer hovers, the user pinches inline media past fit with two fingers and nothing hovers it
-- **THEN** its fit and expand controls are shown
+- **THEN** its fit and expand controls are shown, and not zoom in or zoom out, as on a touch screen
 
 ### Requirement: Activating media at fit opens the viewer
 A click or tap on zoomable media at fit SHALL open the fullscreen viewer. While media is zoomed inline, a drag on it SHALL pan it, a click or tap on it SHALL do nothing, and pointer input SHALL open the viewer only through the expand control; Enter or Space on the media still opens it. Media at fit SHALL show `cursor: zoom-in`.
@@ -397,7 +398,7 @@ A single fullscreen viewer SHALL present media from every zoomable surface. It S
 #### Scenario: Controls are reachable on touch devices
 - **WHEN** the viewer is open on a touch device, in either orientation, in a browser tab or an installed PWA
 - **THEN** every viewer control, including close, is within the visible viewport and clear of browser chrome and safe areas
-- **AND** each control is at least 44px on a coarse pointer
+- **AND** each control is at least 44px on a coarse pointer, whatever the root font size
 
 ### Requirement: The viewer supports pointer, touch, toolbar and keyboard navigation
 The viewer SHALL support drag-to-pan, cursor-anchored wheel and trackpad-pinch zoom, midpoint-anchored two-finger pinch, double-click or double-tap on the media or backdrop to fit, a toolbar with zoom in, zoom out, fit and close, the `+`, `-`, `0` and `f` keys, and arrow keys to pan (further with Shift). Panning SHALL keep 96 CSS pixels of the media in the view's largest stretch clear of caption and toolbar, or all of the media or stretch if less; zoom SHALL be clamped to a bounded range.
@@ -406,6 +407,10 @@ The viewer SHALL support drag-to-pan, cursor-anchored wheel and trackpad-pinch z
 - **WHEN** the viewer is open in Safari on a Mac and the user pinches on the trackpad
 - **THEN** the media zooms about the point under the pinch
 - **AND** the page behind the viewer is not zoomed
+
+#### Scenario: A wheel that scrolls by lines or pages zooms as far as by pixels
+- **WHEN** the user turns a wheel that scrolls by lines, or by pages, over the viewer
+- **THEN** the media zooms as far as the same distance in pixels would zoom it
 
 #### Scenario: The wheel over the toolbar zooms the media, not the page
 - **WHEN** the viewer is open and the user pinches on a trackpad over its toolbar, or scrolls the wheel over a toolbar that fits its share of the view
@@ -602,6 +607,10 @@ For raster media, the viewer SHALL offer a "1:1 actual pixels" action that shows
 #### Scenario: A responsive image showing an SVG data URL opens that source
 - **WHEN** a `<picture>` whose browser-picked source is a percent-encoded SVG `data:` URL is opened in the viewer
 - **THEN** the viewer shows that source, not the fallback
+
+#### Scenario: A responsive image activated before its source is picked opens on what is picked
+- **WHEN** the user activates a sized `<picture>` before the browser has picked its source
+- **THEN** the viewer opens once the browser has picked it, showing that source, never the fallback or another candidate guessed in its place
 
 #### Scenario: A responsive image's SVG fallback opens with its real content
 - **WHEN** a `<picture>` whose fallback is an SVG has just scrolled into view and its SVG is still loading, and the user opens the viewer on it

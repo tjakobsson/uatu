@@ -740,16 +740,24 @@ describe("inline controller", () => {
 });
 
 describe("a controller whose surface no longer presents its media", () => {
+  // Timers the tests run themselves: a settle commit can be pending when the
+  // surface lets go.
+  let timers: (() => void)[] = [];
+  const savedTimeout = Object.getOwnPropertyDescriptor(globalThis, "setTimeout");
+  beforeEach(() => {
+    timers = [];
+    Object.defineProperty(globalThis, "setTimeout", { configurable: true, writable: true, value: (callback: () => void) => timers.push(callback) });
+  });
+  afterEach(() => {
+    if (savedTimeout) Object.defineProperty(globalThis, "setTimeout", savedTimeout);
+  });
+
   test("writes nothing and calls nothing, whatever loads, resizes, scrolls, settles, resolves or is pressed", () => {
     const { window, document, resize, nextFrame } = dom('<p><picture id="pic"><source srcset="dense.png 2x"><img id="i" alt="Shot" src="a.png"></picture></p>');
     window.innerWidth = 400;
     window.innerHeight = 600;
     window.devicePixelRatio = 1;
     window.visualViewport = null;
-    // Timers the test runs: a settle commit can be pending when the surface lets go.
-    const timers: (() => void)[] = [];
-    const savedTimeout = Object.getOwnPropertyDescriptor(globalThis, "setTimeout");
-    Object.defineProperty(globalThis, "setTimeout", { configurable: true, writable: true, value: (callback: () => void) => timers.push(callback) });
     const probes: HTMLImageElement[] = [];
     const create = document.createElement.bind(document);
     (document as any).createElement = (tag: string) => {
@@ -757,92 +765,81 @@ describe("a controller whose surface no longer presents its media", () => {
       if (tag === "img") probes.push(element as HTMLImageElement);
       return element;
     };
-    try {
-      const image = document.getElementById("i") as HTMLImageElement;
-      Object.defineProperties(image, {
-        currentSrc: { configurable: true, value: "http://127.0.0.1/dense.png" },
-        naturalWidth: { configurable: true, value: 400 },
-        naturalHeight: { configurable: true, value: 300 },
-      });
-      const picture = document.getElementById("pic") as HTMLElement;
-      const frame = createInlineFrame(picture, image);
-      layOut(frame, { width: 120, height: 300 });
-      setRect(frame.parentElement!, { width: 400, height: 300 });
-      let active = true;
-      const calls: string[] = [];
-      const zoom = attachInlineZoom(frame, { kind: "raster", open: () => calls.push("open"), active: () => active });
-      control(frame, "Zoom in").click();
-      expect(zoom.transform().scale).toBeCloseTo(1.25, 9);
-      // A pinch still settling, and a bitmap probe still loading.
-      const touch = (identifier: number, clientX: number) => ({ identifier, clientX, clientY: 150, target: image });
-      const fingers = (type: string, touches: object[], changed = touches) => image.dispatchEvent(event(window, type, { touches, changedTouches: changed, timeStamp: 0 }));
-      fingers("touchstart", [touch(1, 40), touch(2, 80)]);
-      fingers("touchmove", [touch(1, 30), touch(2, 90)]);
-      fingers("touchend", [], [touch(1, 30), touch(2, 90)]);
-      expect(frame.hasAttribute("data-zoom-pending")).toBe(true);
-      expect(probes).toHaveLength(1);
-      const status = () => document.querySelector("body > .media-zoom-status")?.textContent;
-      const said = status();
+    const image = document.getElementById("i") as HTMLImageElement;
+    Object.defineProperties(image, {
+      currentSrc: { configurable: true, value: "http://127.0.0.1/dense.png" },
+      naturalWidth: { configurable: true, value: 400 },
+      naturalHeight: { configurable: true, value: 300 },
+    });
+    const picture = document.getElementById("pic") as HTMLElement;
+    const frame = createInlineFrame(picture, image);
+    layOut(frame, { width: 120, height: 300 });
+    setRect(frame.parentElement!, { width: 400, height: 300 });
+    let active = true;
+    const calls: string[] = [];
+    const zoom = attachInlineZoom(frame, { kind: "raster", open: () => calls.push("open"), active: () => active });
+    control(frame, "Zoom in").click();
+    expect(zoom.transform().scale).toBeCloseTo(1.25, 9);
+    // A pinch still settling, and a bitmap probe still loading.
+    const touch = (identifier: number, clientX: number) => ({ identifier, clientX, clientY: 150, target: image });
+    const fingers = (type: string, touches: object[], changed = touches) => image.dispatchEvent(event(window, type, { touches, changedTouches: changed, timeStamp: 0 }));
+    fingers("touchstart", [touch(1, 40), touch(2, 80)]);
+    fingers("touchmove", [touch(1, 30), touch(2, 90)]);
+    fingers("touchend", [], [touch(1, 30), touch(2, 90)]);
+    expect(frame.hasAttribute("data-zoom-pending")).toBe(true);
+    expect(probes).toHaveLength(1);
+    const status = () => document.querySelector("body > .media-zoom-status")?.textContent;
+    const said = status();
 
-      // Another file is selected; this body stays on screen while it loads.
-      active = false;
-      const before = frame.outerHTML;
-      Object.defineProperty(image, "complete", { configurable: true, value: true });
-      image.dispatchEvent(new window.Event("load"));
-      Object.defineProperty(probes[0]!, "naturalWidth", { configurable: true, value: 800 });
-      probes[0]!.dispatchEvent(new window.Event("load"));
-      for (const run of timers.splice(0)) run();
-      layOut(frame, { width: 60, height: 150 });
-      setRect(frame.parentElement!, { width: 200, height: 150 });
-      resize(frame);
-      resize(frame.parentElement!);
-      document.dispatchEvent(new window.Event("scroll"));
-      for (const type of ["pointerenter", "focusin"]) frame.dispatchEvent(event(window, type));
-      fingers("touchstart", [touch(1, 10), touch(2, 50)]);
-      fingers("touchmove", [touch(1, 5), touch(2, 60)]);
-      image.dispatchEvent(event(window, "pointerdown", { pointerType: "mouse", button: 0, pointerId: 1, clientX: 30, clientY: 30, timeStamp: 0 }));
-      for (const key of ["ArrowLeft", "Enter", " "]) picture.dispatchEvent(event(window, "keydown", { key }));
-      const click = event(window, "click", { detail: 0 });
-      picture.dispatchEvent(click);
-      for (const label of ["Zoom in", "Fit", "Open fullscreen viewer"]) control(frame, label).click();
-      nextFrame();
-      nextFrame();
-      for (const run of timers.splice(0)) run();
-      expect(frame.outerHTML).toBe(before);
-      expect(calls).toEqual([]);
-      expect(status()).toBe(said);
-    } finally {
-      if (savedTimeout) Object.defineProperty(globalThis, "setTimeout", savedTimeout);
-    }
+    // Another file is selected; this body stays on screen while it loads.
+    active = false;
+    const before = frame.outerHTML;
+    Object.defineProperty(image, "complete", { configurable: true, value: true });
+    image.dispatchEvent(new window.Event("load"));
+    Object.defineProperty(probes[0]!, "naturalWidth", { configurable: true, value: 800 });
+    probes[0]!.dispatchEvent(new window.Event("load"));
+    for (const run of timers.splice(0)) run();
+    layOut(frame, { width: 60, height: 150 });
+    setRect(frame.parentElement!, { width: 200, height: 150 });
+    resize(frame);
+    resize(frame.parentElement!);
+    document.dispatchEvent(new window.Event("scroll"));
+    for (const type of ["pointerenter", "focusin"]) frame.dispatchEvent(event(window, type));
+    fingers("touchstart", [touch(1, 10), touch(2, 50)]);
+    fingers("touchmove", [touch(1, 5), touch(2, 60)]);
+    image.dispatchEvent(event(window, "pointerdown", { pointerType: "mouse", button: 0, pointerId: 1, clientX: 30, clientY: 30, timeStamp: 0 }));
+    for (const key of ["ArrowLeft", "Enter", " "]) picture.dispatchEvent(event(window, "keydown", { key }));
+    const click = event(window, "click", { detail: 0 });
+    picture.dispatchEvent(click);
+    for (const label of ["Zoom in", "Fit", "Open fullscreen viewer"]) control(frame, label).click();
+    nextFrame();
+    nextFrame();
+    for (const run of timers.splice(0)) run();
+    expect(frame.outerHTML).toBe(before);
+    expect(calls).toEqual([]);
+    expect(status()).toBe(said);
   });
 
   test("a frame taken out of the document, with no surface predicate (chat), writes nothing when a pending commit comes due", () => {
     const { window, document, observing } = dom('<p id="p"><img id="i" alt="Shot" src="a.png"></p>');
-    const timers: (() => void)[] = [];
-    const savedTimeout = Object.getOwnPropertyDescriptor(globalThis, "setTimeout");
-    Object.defineProperty(globalThis, "setTimeout", { configurable: true, writable: true, value: (callback: () => void) => timers.push(callback) });
-    try {
-      const image = document.getElementById("i") as HTMLImageElement;
-      const frame = createInlineFrame(image, image);
-      layOut(frame, { width: 400, height: 300 });
-      setRect(frame.parentElement!, { width: 400, height: 300 });
-      // As chat attaches a visual: no `active` predicate.
-      attachInlineZoom(frame, { kind: "raster", open: () => {} });
-      const touch = (identifier: number, clientX: number) => ({ identifier, clientX, clientY: 150, target: image });
-      const fingers = (type: string, touches: object[], changed = touches) => image.dispatchEvent(event(window, type, { touches, changedTouches: changed, timeStamp: 0 }));
-      fingers("touchstart", [touch(1, 150), touch(2, 250)]);
-      fingers("touchmove", [touch(1, 100), touch(2, 300)]);
-      fingers("touchend", [], [touch(1, 100), touch(2, 300)]);
-      expect(frame.hasAttribute("data-zoom-pending")).toBe(true);
-      // The conversation is switched before the commit comes due.
-      document.getElementById("p")!.remove();
-      const before = frame.outerHTML;
-      for (const run of timers.splice(0)) run();
-      expect(frame.outerHTML).toBe(before);
-      expect(observing()).toBe(0);
-    } finally {
-      if (savedTimeout) Object.defineProperty(globalThis, "setTimeout", savedTimeout);
-    }
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    layOut(frame, { width: 400, height: 300 });
+    setRect(frame.parentElement!, { width: 400, height: 300 });
+    // As chat attaches a visual: no `active` predicate.
+    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    const touch = (identifier: number, clientX: number) => ({ identifier, clientX, clientY: 150, target: image });
+    const fingers = (type: string, touches: object[], changed = touches) => image.dispatchEvent(event(window, type, { touches, changedTouches: changed, timeStamp: 0 }));
+    fingers("touchstart", [touch(1, 150), touch(2, 250)]);
+    fingers("touchmove", [touch(1, 100), touch(2, 300)]);
+    fingers("touchend", [], [touch(1, 100), touch(2, 300)]);
+    expect(frame.hasAttribute("data-zoom-pending")).toBe(true);
+    // The conversation is switched before the commit comes due.
+    document.getElementById("p")!.remove();
+    const before = frame.outerHTML;
+    for (const run of timers.splice(0)) run();
+    expect(frame.outerHTML).toBe(before);
+    expect(observing()).toBe(0);
   });
 
   test("a disposed controller is gone for good: a frame put back in the page takes no input", () => {
@@ -1229,6 +1226,54 @@ describe("inline controls for narrow media", () => {
     expect(frame.style.getPropertyValue("--media-zoom-toolbar-left")).toBe("-102px");
     // At the top of the visible part with 2px to spare, not 4px down.
     expect(frame.style.getPropertyValue("--media-zoom-toolbar-top")).toBe("502px");
+  });
+
+  test("beside tall media, a side that only fits the toolbar by squeezing its controls does not count as fitting it", () => {
+    const { window, document } = dom('<p><img id="i" alt="Tall" src="a.png"></p>');
+    window.innerWidth = 400;
+    window.innerHeight = 600;
+    (document as any).elementFromPoint = (x: number, y: number) => (x >= 0 && y >= 0 && x <= 400 && y <= 600 ? document.body : null);
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    const at = (element: Element, x: number, y: number, width: number, height: number) =>
+      Object.defineProperty(element, "getBoundingClientRect", {
+        configurable: true,
+        value: () => ({ left: x, top: y, x, y, right: x + width, bottom: y + height, width, height }),
+      });
+    // 120px wide at x 250–370: 30px of room on the right, 250 on the left,
+    // which takes the 190px toolbar in one row.
+    at(frame, 250, -500, 120, 2000);
+    at(image, 250, -500, 120, 2000);
+    // Four 44px controls and 14px of padding, in rows as wide as given; a row
+    // narrower than one control squeezes it, as a flex item with no minimum.
+    const toolbar = frame.querySelector<HTMLElement>(".media-zoom-toolbar")!;
+    const given = () => Number.parseFloat(frame.style.getPropertyValue("--media-zoom-toolbar-width")) || Infinity;
+    Object.defineProperty(toolbar, "getBoundingClientRect", {
+      configurable: true,
+      value: () => {
+        const perRow = Math.max(1, Math.min(4, Math.floor((given() - 14) / 44)));
+        const width = Math.min(given(), perRow * 44 + 14);
+        const height = Math.ceil(4 / perRow) * 48;
+        return { left: 0, top: 0, x: 0, y: 0, right: width, bottom: height, width, height };
+      },
+    });
+    for (const button of Array.from(toolbar.querySelectorAll("button"))) {
+      Object.defineProperty(button, "getClientRects", { configurable: true, value: () => [{}] });
+      Object.defineProperty(button, "getBoundingClientRect", {
+        configurable: true,
+        value: () => {
+          const width = Math.min(44, given() - 14);
+          return { left: 0, top: 0, x: 0, y: 0, right: width, bottom: 44, width, height: 44 };
+        },
+      });
+    }
+    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    frame.dispatchEvent(event(window, "focusin"));
+    expect(frame.classList.contains("has-toolbar-beside")).toBe(true);
+    // Not the 30px sliver on the right, where the controls would be 16px
+    // wide (the right is tried first): the left side, at full size.
+    expect(frame.classList.contains("has-toolbar-wrapped")).toBe(false);
+    expect(frame.style.getPropertyValue("--media-zoom-toolbar-left")).toBe("-190px");
   });
 
   test("media narrower than the compact width gets its toolbar outside its box, wider media inside", () => {

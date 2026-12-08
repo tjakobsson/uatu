@@ -558,7 +558,7 @@ function attachImage({ image, activator, verticalAlign, float }: ImageCandidate)
     get kind() {
       return imageKind(shownSource(image), image.baseURI);
     },
-    open: (opener, viaKeyboard) => openPreviewViewer(imageDescriptor(image, frame), identity(), opener, viaKeyboard),
+    open: (opener, viaKeyboard) => openOnceSourcePicked(image, () => openPreviewViewer(imageDescriptor(image, frame), identity(), opener, viaKeyboard)),
     active: () => presents(frame),
     // The image file preview caps the image at a share of the view's height.
     fitFollowsViewHeight: frame.closest(".image-preview") !== null,
@@ -601,6 +601,31 @@ function attachImage({ image, activator, verticalAlign, float }: ImageCandidate)
   loadedChecks.set(image, ifLoaded);
   return ifLoaded;
 }
+
+// A responsive image activated before the browser has picked its source
+// (no `currentSrc` yet) opens the viewer once it has (its load, or its
+// error), on what it picked: the viewer shows the real content, never a
+// guess at it. Any other image opens at once. A second activation while one
+// waits replaces it.
+function openOnceSourcePicked(image: HTMLImageElement, open: () => void): void {
+  waitingOpens.get(image)?.abort();
+  waitingOpens.delete(image);
+  if (!pictureOf(image) || image.currentSrc) {
+    open();
+    return;
+  }
+  const waiting = new AbortController();
+  waitingOpens.set(image, waiting);
+  const picked = () => {
+    waiting.abort();
+    waitingOpens.delete(image);
+    if (presents(image)) open();
+  };
+  image.addEventListener("load", picked, { signal: waiting.signal });
+  image.addEventListener("error", picked, { signal: waiting.signal });
+}
+
+const waitingOpens = new WeakMap<HTMLImageElement, AbortController>();
 
 function imageDescriptor(image: HTMLImageElement, frame: HTMLElement): ViewerDescriptor {
   const rect = frame.getBoundingClientRect();

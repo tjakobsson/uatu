@@ -587,6 +587,20 @@ E2E fixtures go through `/__e2e/reset` extras, as in
 - [x] 27.5 A pinned-chrome e2e fixture with known numbers, `fitBands` and
   `panBands` geometry fields, a shared `PanDelta`.
 
+## 28. Twenty-first review fixes
+
+- [x] 28.1 Wheel distances are read in pixels whatever unit they scroll in.
+- [x] 28.2 A `<picture>` activated before its source is picked opens the
+  viewer once it is, on what is picked.
+- [x] 28.3 Coarse-pointer viewer controls are never under 44px, the row
+  height counting on the same size.
+- [x] 28.4 A compact toolbar's place fits it only with its controls at full
+  size.
+- [x] 28.5 A touch zoom shows fit and expand, not the zoom steps, on any
+  device while nothing hovers the media.
+- [x] 28.6 ARCHITECTURE qualifies the wheel; the chrome's boxes are read
+  once per measure; a local timer fixture; a shared `ClientBox`.
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with

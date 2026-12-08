@@ -514,8 +514,8 @@ function createViewer(): ViewerInternals {
       // takes a plain wheel; a trackpad pinch (Ctrl+wheel) still zooms.
       if (!event.ctrlKey && (event.target as Element | null)?.closest?.(".is-overflowing")) return;
       event.preventDefault();
-      const factor = Math.exp(-event.deltaY * WHEEL_ZOOM_RATE);
       const geometry = measure(internals);
+      const factor = Math.exp(-wheelPixels(event, geometry.viewport.height) * WHEEL_ZOOM_RATE);
       const at = { x: event.clientX - geometry.left, y: event.clientY - geometry.top };
       zoomStepAt(internals, factor, at, "settle", geometry);
     },
@@ -996,12 +996,24 @@ type Geometry = { left: number; top: number; viewport: Size; fitBands: Bands; pa
 
 function measure(internals: ViewerInternals): Geometry {
   const rect = internals.viewport.getBoundingClientRect();
+  // The chrome's boxes, read once for both bands.
+  const chrome = chromeBoxes(internals);
   return {
     left: rect.left,
     top: rect.top,
     viewport: { width: rect.width, height: rect.height },
-    fitBands: fitBandsOf(chromeBands(internals, rect), rect),
-    panBands: panArea(internals, rect),
+    fitBands: fitBandsOf(chromeBands(chrome, rect), rect),
+    panBands: panArea(chrome, rect),
+  };
+}
+
+// The caption's box (null while it is hidden) and the toolbar's.
+type ChromeBoxes = { caption: DOMRect | null; toolbar: DOMRect };
+
+function chromeBoxes(internals: ViewerInternals): ChromeBoxes {
+  return {
+    caption: internals.caption.hidden ? null : internals.caption.getBoundingClientRect(),
+    toolbar: internals.toolbar.getBoundingClientRect(),
   };
 }
 
@@ -1098,9 +1110,7 @@ function announceLevel(internals: ViewerInternals): void {
 // better fitted larger, under them.
 // What the caption (across the top) and the toolbar (across the bottom)
 // cover of the viewport, each within it.
-function chromeBands(internals: ViewerInternals, viewport: DOMRect): Bands {
-  const toolbar = internals.toolbar.getBoundingClientRect();
-  const caption = internals.caption.hidden ? null : internals.caption.getBoundingClientRect();
+function chromeBands({ caption, toolbar }: ChromeBoxes, viewport: DOMRect): Bands {
   return {
     top: caption && caption.height > 0 ? clamp(caption.bottom - viewport.top, 0, viewport.height) : 0,
     bottom: toolbar.height > 0 ? clamp(viewport.bottom - toolbar.top, 0, viewport.height) : 0,
@@ -1112,11 +1122,9 @@ function chromeBands(internals: ViewerInternals, viewport: DOMRect): Bands {
 // view they nearly fill, above the caption or below the toolbar (where its
 // margin is). The pan bound keeps media there, so some always shows outside
 // the chrome; with no stretch uncovered at all, the whole viewport.
-function panArea(internals: ViewerInternals, viewport: DOMRect): Bands {
-  const covered = [internals.toolbar, internals.caption]
-    .filter(element => !element.hidden)
-    .map(element => element.getBoundingClientRect())
-    .filter(rect => rect.height > 0)
+function panArea({ caption, toolbar }: ChromeBoxes, viewport: DOMRect): Bands {
+  const covered = [toolbar, caption]
+    .filter((rect): rect is DOMRect => rect !== null && rect.height > 0)
     .map(rect => ({ top: clamp(rect.top - viewport.top, 0, viewport.height), bottom: clamp(rect.bottom - viewport.top, 0, viewport.height) }))
     .sort((a, b) => a.top - b.top);
   let best = { top: 0, bottom: 0 };
@@ -1166,6 +1174,19 @@ function actualPixels(internals: ViewerInternals): number | null {
 function centreOf({ viewport }: Geometry) {
   return { x: viewport.width / 2, y: viewport.height / 2 };
 }
+
+// A wheel's vertical distance in CSS pixels, whatever unit it scrolls in: a
+// line-scrolling wheel (DOM_DELTA_LINE) at 16px a line, a page-scrolling
+// one (DOM_DELTA_PAGE) at the viewport's height a page.
+function wheelPixels(event: WheelEvent, pageHeight: number): number {
+  if (event.deltaMode === WHEEL_DELTA_LINE) return event.deltaY * WHEEL_LINE_PX;
+  if (event.deltaMode === WHEEL_DELTA_PAGE) return event.deltaY * pageHeight;
+  return event.deltaY;
+}
+
+const WHEEL_DELTA_LINE = 1;
+const WHEEL_DELTA_PAGE = 2;
+const WHEEL_LINE_PX = 16;
 
 // A step from the toolbar or a key, about the centre. Like every command, it
 // ends a gesture under way first.

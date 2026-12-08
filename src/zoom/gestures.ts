@@ -14,6 +14,8 @@
 // transitions invisible. `sync` is deliberately the only place that seeds
 // anything, so there is no path that changes the count without re-seeding.
 
+import type { ClientBox } from "./transform";
+
 // Tap classification. A press that moves further than the slop, or (for
 // touch and pen) lasts longer than the timeout, is a pan, not a tap. The same
 // test gates panning: a press pans only once it can no longer be a tap, so a
@@ -327,7 +329,7 @@ export function touchPoint(touch: Pick<Touch, "identifier" | "clientX" | "client
 // included) or on the empty backdrop around it.
 export function classifyTap(
   point: { x: number; y: number },
-  media: { left: number; top: number; width: number; height: number },
+  media: ClientBox,
 ): TapTarget {
   const inside =
     point.x >= media.left &&
@@ -340,7 +342,7 @@ export function classifyTap(
 // Where a press was: on the backdrop only when it both started and ended on
 // it. A press that began on the media and slid off it, or the reverse, was
 // aimed at the media, and dismissing on it would close the viewer mid-use.
-export function classifyPress(press: Press, media: { left: number; top: number; width: number; height: number }): TapTarget {
+export function classifyPress(press: Press, media: ClientBox): TapTarget {
   return classifyTap(press.start, media) === "backdrop" && classifyTap(press.end, media) === "backdrop" ? "backdrop" : "media";
 }
 

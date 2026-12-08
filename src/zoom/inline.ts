@@ -36,7 +36,7 @@ import { announceZoom, createZoomStatus } from "./announce";
 import { capturePointer, GestureTracker, pointerPoint, touchPoint } from "./gestures";
 import { COMPACT_MEDIA_PX, devicePixelScale, isMermaidIdentity, isSmallMedia, naturalSize, rasterEnlarged, sameAspectRatio, type MediaKind } from "./media";
 import { type CommitMode, gestureZoom, keyPan, markZoomLimits, panBy, RestCommit, writeZoomState } from "./motion";
-import { boundCover, clamp, MAX_SCALE, ZOOM_STEP, zoomAt, type Size, type ZoomTransform } from "./transform";
+import { boundCover, clamp, MAX_SCALE, ZOOM_STEP, zoomAt, type ClientBox, type Size, type ZoomTransform } from "./transform";
 
 export const FRAME_CLASS = "media-zoom-frame";
 export const CLIP_CLASS = "media-zoom-clip";
@@ -451,7 +451,9 @@ function childWithClass(parent: Element, className: string): HTMLElement | null 
 }
 
 // A compact toolbar's size laid out in rows `wrap` wide (null: one row).
-type ToolbarLayout = { width: number; height: number; wrap: number | null };
+// `narrowest` is its narrowest shown control's width, which a row narrower
+// than a control squeezes.
+type ToolbarLayout = { width: number; height: number; wrap: number | null; narrowest: number };
 // Where a compact toolbar can go: above or below the frame, or at a point
 // (beside the media, or over the top of its part in view).
 type ToolbarCandidate = { place: "above" | "below" | "beside" | "overlay"; layout: ToolbarLayout; x: number; y: number };
@@ -853,9 +855,13 @@ class InlineController implements InlineZoom {
       const share = showing / (columns * rows);
       const whole =
         x >= visible.left - 0.5 && x + layout.width <= visible.right + 0.5 && y >= visible.top - 0.5 && y + layout.height <= visible.bottom + 0.5;
-      // Whole and wholly the page's: taken. Otherwise ranked by what shows,
-      // never as high as a place that shows it all.
-      return whole && share === 1 ? 1 : Math.min(share, 0.999);
+      // A place fits the toolbar only with its controls at their real size
+      // (as in one row): where its rows would squeeze them, it counts for as
+      // much of them as is left.
+      const kept = oneRow.narrowest > 0 ? Math.min(1, layout.narrowest / oneRow.narrowest) : 1;
+      // Whole, wholly the page's and full size: taken. Otherwise ranked by
+      // what shows, never as high as a place that shows it all.
+      return whole && share === 1 && kept > 0.99 ? 1 : Math.min(share * kept, 0.999);
     };
     let chosen = candidates[candidates.length - 1]!;
     let best = -1;
@@ -888,7 +894,10 @@ class InlineController implements InlineZoom {
     if (wrap === null) this.frame.style.removeProperty(TOOLBAR_WIDTH);
     else this.frame.style.setProperty(TOOLBAR_WIDTH, `${wrap}px`);
     const { width, height } = toolbar.getBoundingClientRect();
-    return { width: wrap === null ? width : Math.min(width, wrap), height, wrap };
+    // Shown controls: a hidden one (fit at fit) has no box.
+    const shown = Array.from(toolbar.querySelectorAll<HTMLElement>("button")).filter(button => typeof button.getClientRects !== "function" || button.getClientRects().length > 0);
+    const narrowest = shown.length > 0 ? Math.min(...shown.map(button => button.getBoundingClientRect().width)) : 0;
+    return { width: wrap === null ? width : Math.min(width, wrap), height, wrap, narrowest };
   }
 
   // The media's intrinsic size: an image's natural size once it has loaded,
@@ -1057,7 +1066,7 @@ class InlineController implements InlineZoom {
   // own laid-out box, wherever its margins (an image's `hspace`) put it in the
   // frame, even past it (a percentage-width image fills its fluid frame before
   // its margins). Zoomed, the frame is that box (see lock).
-  private mediaBox(): { left: number; top: number; width: number; height: number } {
+  private mediaBox(): ClientBox {
     const rect = (this.zoomed ? this.frame : this.stage).getBoundingClientRect();
     return { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
   }

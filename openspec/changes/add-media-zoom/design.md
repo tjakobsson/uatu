@@ -530,7 +530,9 @@ so a superseded candidate can never be swapped in.
 Beside tall media the toolbar touches the media's own box, which can run
 past the frame's. In a visible area narrower than the toolbar in one row (a
 narrow clipping pane), the toolbar takes rows as wide as that area, so every
-control stays inside it. In a view too short for a row of controls with the
+control stays inside it. A compact toolbar's place fits it only with its
+controls at their full size (as in one row): rows narrower than a control
+squeeze it, and such a place ranks by what is left of the controls. In a view too short for a row of controls with the
 toolbar's padding above the safe areas, the padding and gaps, then the
 border, give way down to nothing (measured against the dialog's height,
 which is a size container: `cqh`), so a row of controls is whole whenever

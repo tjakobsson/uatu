@@ -2365,8 +2365,16 @@ the gesture tracker (`chrome`, as is the toolbar between its controls): it never
 tap, so it never fits. Any further press in the viewer, a toolbar control's too,
 keeps a backdrop tap from closing it and from pairing with the next one
 (`forgetTap` for a press the tracker does not see), and a Safari trackpad pinch (WebKit
-`gesture*` events), like the wheel anywhere in the dialog, zooms the media
-rather than the page. A step
+`gesture*` events), like the wheel anywhere in the dialog except over a
+caption or toolbar scrolling its own overflow (where a plain wheel scrolls
+it; Ctrl+wheel still zooms), zooms the media rather than the page. A wheel's
+distance is read in pixels whatever unit it scrolls in (`wheelPixels`: 16px
+a line, the viewport's height a page). A `<picture>` activated before the
+browser has picked its source opens the viewer once it has, on what it
+picked (`openOnceSourcePicked`). Coarse-pointer controls are never under
+44px (`max(44px, 2.75rem)`), and media a touch zoomed shows fit and expand,
+not the zoom steps, while nothing hovers it, on any device. A compact
+toolbar's place counts as fitting it only with its controls at full size. A step
 that cannot change the scale (zoom out at the minimum), from a control, a
 key or the wheel, changes nothing (`zoomStepAt`): it does not apply the pan
 bound again, so the media does not move, and it leaves fitted media
