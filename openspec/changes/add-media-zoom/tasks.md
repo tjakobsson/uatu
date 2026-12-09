@@ -956,6 +956,21 @@ E2E fixtures go through `/__e2e/reset` extras, as in
   `media-zoom.test.ts`); the viewer keeps its carry shape as one `ZoomShape`;
   one `touchFixture` in `inline.test.ts`.
 
+## 50. Forty-third review fixes
+
+- [x] 50.1 The pick selection includes the viewport's width and the device
+  pixel ratio; `awaitPick` takes the image shown as the pick after
+  `PICK_SETTLE_MS` (500 ms) with nothing new named or loaded.
+- [x] 50.2 A `::before` or `::after` that generates a drawn box makes its
+  element paint its own box (`generatesPseudoBox`).
+- [x] 50.3 The chrome observer takes every attribute, skips placement hosts,
+  and re-places shown toolbars once a frame; none shown, no frame.
+- [x] 50.4 ARCHITECTURE and design: the shape is the content box, the pan
+  scales with the border box; the caption comment in `styles.css` matches
+  the viewer's press classification.
+- [x] 50.5 `contentBox` uses `withoutEdges`; `zoomStepFactor` in
+  `actions.ts` for both surfaces.
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with

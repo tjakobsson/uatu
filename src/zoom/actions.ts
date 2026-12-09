@@ -1,3 +1,5 @@
+import { ZOOM_STEP } from "./transform";
+
 // The zoom actions both toolbars offer, inline and in the viewer: each is one
 // `data-zoom-action`, which also picks its icon (styles.css), and one name.
 // Where a surface names an action its own way, it says so here (`viewer`).
@@ -14,6 +16,13 @@ export const ZOOM_ACTIONS = {
 } as const;
 
 export type ZoomAction = keyof typeof ZOOM_ACTIONS;
+
+// The zoom factor a step action applies, on both surfaces: one ZOOM_STEP
+// in, its inverse out.
+export type ZoomStepAction = "zoom-in" | "zoom-out";
+export function zoomStepFactor(action: ZoomStepAction): number {
+  return action === "zoom-in" ? ZOOM_STEP : 1 / ZOOM_STEP;
+}
 
 // An action's name as the viewer shows it.
 export function viewerActionLabel(action: ZoomAction): string {

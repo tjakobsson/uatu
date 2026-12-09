@@ -4289,9 +4289,11 @@ html[data-ui-mode="touch"] #files-pane-filter button { min-height: 36px; }
 }
 
 /* The optional caption (chat shows the attachment's name), across the top
-   clear of the safe area. Fitting its share, it takes no input, so a tap
-   through it reaches the backdrop or the media; overflowing it, it takes
-   input so it can scroll (.is-overflowing, above). The name is shown as
+   clear of the safe area. Fitting its share, it takes no input (pointer
+   events pass through it), yet a press on it is classified by where it
+   lands as the viewer's chrome (viewer.ts, onChrome): it never closes the
+   viewer as the backdrop does, nor pairs into a double-tap. Overflowing
+   its share, it takes input so it can scroll (.is-overflowing, above). The name is shown as
    given, in full: its spaces
    kept, a long one wrapped (anywhere, for a name without spaces) rather than
    cut short. A file name is bounded, and fit keeps the media clear of

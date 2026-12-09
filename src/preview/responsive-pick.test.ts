@@ -7,9 +7,17 @@ const BASE = "http://127.0.0.1:4711/docs/";
 
 // The module reads `window` (matchMedia, through the image's document) and
 // asks for animation frames: both are this test's, and put back after.
-const GLOBALS = ["window", "requestAnimationFrame"] as const;
+const GLOBALS = ["window", "requestAnimationFrame", "setTimeout", "clearTimeout"] as const;
 let saved: (readonly [string, PropertyDescriptor | undefined])[] = [];
 let frames: (() => void)[] = [];
+// Timers run only when a test says their time has come.
+let timers = new Map<number, () => void>();
+let nextTimer = 1;
+const elapse = () => {
+  const due = Array.from(timers.values());
+  timers.clear();
+  for (const callback of due) callback();
+};
 let matches: Record<string, boolean> = {};
 
 function page(html: string) {
@@ -31,6 +39,9 @@ beforeEach(() => {
   saved = GLOBALS.map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
   frames = [];
   matches = {};
+  timers = new Map();
+  Object.defineProperty(globalThis, "setTimeout", { configurable: true, writable: true, value: (callback: () => void) => { const id = nextTimer++; timers.set(id, callback); return id; } });
+  Object.defineProperty(globalThis, "clearTimeout", { configurable: true, writable: true, value: (id: number) => timers.delete(id) });
   Object.defineProperty(globalThis, "requestAnimationFrame", { configurable: true, writable: true, value: (callback: () => void) => frames.push(callback) });
 });
 
@@ -72,6 +83,51 @@ describe("the pick a responsive image's browser names", () => {
     set("currentSrc", `${BASE}small.png`);
     notePickSettled(image);
     image.parentElement!.querySelector("source")!.setAttribute("srcset", "./small.png 400w, ./large.png 800w");
+    expect(namedPick(image)).toBe("");
+  });
+});
+
+describe("a selection by width", () => {
+  // A <picture> picking by width, settled on small.png in a 400px viewport.
+  function widthPicture() {
+    const page_ = page('<picture><source srcset="./small.png 400w, ./large.png 800w" sizes="100vw"><img src="./a.png" alt=""></picture>');
+    Object.assign(page_.window, { innerWidth: 400, devicePixelRatio: 1 });
+    page_.set("currentSrc", `${BASE}small.png`);
+    notePickSettled(page_.image);
+    return page_;
+  }
+
+  test("a wider viewport is a new selection: the old pick waits, and the new one is taken when it comes", () => {
+    const { window, image, set } = widthPicture();
+    window.innerWidth = 800;
+    expect(namedPick(image)).toBe("");
+    let picked = 0;
+    awaitPick(image, new AbortController().signal, () => true, () => { picked += 1; });
+    set("currentSrc", `${BASE}large.png`);
+    nextFrame();
+    expect(picked).toBe(1);
+    expect(namedPick(image)).toBe(`${BASE}large.png`);
+  });
+
+  test("a new selection the browser answers with the same URL, no load following, is taken once the bound has passed", () => {
+    const { window, image } = widthPicture();
+    // A little wider: the browser keeps small.png and loads nothing.
+    window.innerWidth = 410;
+    let picked = 0;
+    awaitPick(image, new AbortController().signal, () => true, () => { picked += 1; });
+    nextFrame();
+    expect(picked).toBe(0);
+    elapse();
+    expect(picked).toBe(1);
+    expect(namedPick(image)).toBe(`${BASE}small.png`);
+    // The frame already asked for finds the wait over and asks for no more.
+    nextFrame();
+    expect(frames).toHaveLength(0);
+  });
+
+  test("a device pixel ratio change is a new selection too", () => {
+    const { window, image } = widthPicture();
+    window.devicePixelRatio = 2;
     expect(namedPick(image)).toBe("");
   });
 });

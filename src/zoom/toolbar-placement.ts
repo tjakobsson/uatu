@@ -100,14 +100,28 @@ function pageChrome(document: Document): Element[] {
     if (Observer) {
       const stale = entry;
       const pageChanged = (records: MutationRecord[]) => records.some(record => !withinPlacementHost(record.target));
+      // Chrome can appear over a toolbar already placed with nothing
+      // scrolling: every toolbar that shows is placed again, once a frame
+      // however many changes land in it. A toolbar that no longer shows is
+      // let go at once, so a page changing while none shows asks for no
+      // frame at all.
+      let recheckQueued = false;
       new Observer(records => {
         if (!pageChanged(records)) return;
         stale.elements = null;
-        // Chrome can appear over a toolbar already placed with nothing
-        // scrolling: every toolbar shown is placed again, once a frame.
-        for (const watch of Array.from(shownWatches.get(document) ?? [])) watch.requestIfShown();
+        if (recheckQueued) return;
+        const watches = shownWatches.get(document);
+        for (const watch of Array.from(watches ?? [])) if (!watch.shows()) watch.unwatch();
+        if (!watches?.size) return;
+        recheckQueued = true;
+        requestAnimationFrame(() => {
+          recheckQueued = false;
+          for (const watch of Array.from(watches)) watch.placeIfShown();
+        });
       })
-        .observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ["class", "style", "hidden"] });
+        // Every attribute: the page's CSS can show chrome on any of them (a
+        // `data-*` state), not only on a class, a style or `hidden`.
+        .observe(document.documentElement, { subtree: true, childList: true, attributes: true });
       entry.watched = true;
     }
   }
@@ -175,7 +189,19 @@ function paintsOwnBox(element: Element): boolean {
   if (style.boxShadow && style.boxShadow !== "none") return true;
   if (style.outlineStyle && style.outlineStyle !== "none" && Number.parseFloat(style.outlineWidth || "0") > 0) return true;
   if (REPLACED_ELEMENTS.has(element.tagName.toUpperCase())) return true;
+  if (generatesPseudoBox(element, "::before") || generatesPseudoBox(element, "::after")) return true;
   return Array.from(element.childNodes).some(node => node.nodeType === 3 && (node.textContent ?? "").trim() !== "");
+}
+
+// Whether an element's ::before or ::after generates a box that is drawn: a
+// computed `content` other than `none` (or `normal`, which generates none for
+// these), shown and visible. What it paints is not measured on its own, so
+// it counts as painting the element's own box, conservatively.
+function generatesPseudoBox(element: Element, pseudo: "::before" | "::after"): boolean {
+  const style = element.ownerDocument.defaultView?.getComputedStyle?.(element, pseudo) as CSSStyleDeclaration | undefined;
+  const content = style?.content;
+  if (typeof content !== "string" || content === "none" || content === "normal") return false;
+  return style!.display !== "none" && style!.visibility !== "hidden" && Number.parseFloat(style!.opacity || "1") !== 0;
 }
 
 // A computed color with no alpha at all: `transparent`, or an alpha of 0,
@@ -705,11 +731,16 @@ export class ToolbarScrollWatch {
     this.onScroll?.();
   }
 
-  // As request, for a change outside this toolbar's own events (the page's
-  // chrome): a toolbar that no longer shows (its media gone, its hover
-  // over) is let go now, rather than asked for a frame.
-  requestIfShown(): void {
-    if (this.hooks.shows()) this.request();
+  // Whether the toolbar watched shows now.
+  shows(): boolean {
+    return this.hooks.shows();
+  }
+
+  // For a change outside this toolbar's own events (the page's chrome), in
+  // a frame already: placed now if it shows, else let go.
+  placeIfShown(): void {
+    if (!this.stop) return;
+    if (this.hooks.shows()) this.hooks.place();
     else this.unwatch();
   }
 

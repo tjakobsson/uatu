@@ -683,8 +683,13 @@ above only where that cannot tell. Chrome that changes while a toolbar
 shows places every shown toolbar again, once a frame (the watches of
 `ToolbarScrollWatch`). The visible area's clipping edges are read to the
 fraction (`paddingBox`: the border box less borders and any scrollbar), not
-from whole-pixel `clientWidth` and `clientHeight`. One predicate
-(`isChromePosition`, sticky or fixed) decides what is chrome. Whole means whole within floating-point noise
+from whole-pixel `clientWidth` and `clientHeight`. A chrome element whose `::before` or `::after` generates a drawn box counts
+as painting its own box (`generatesPseudoBox`), conservatively. The chrome
+cache's observer takes every attribute (a `data-*` state the page's CSS
+shows chrome by), skips changes inside placement hosts, lets go at once of
+watches whose toolbar no longer shows, and places the shown ones again once
+a frame (`placeIfShown`); with none shown it asks for no frame. One
+predicate (`isChromePosition`, sticky or fixed) decides what is chrome. Whole means whole within floating-point noise
 (`WHOLE_EPSILON`, 1e-6): no clipped fraction of a pixel, controls at
 exactly full size. Overlapping covers count once. Only a real
 difference in pixels ranks (1e-6 is a tie); a tie goes to the larger share
@@ -871,9 +876,13 @@ Identity:
 Restore is deferred until the new media knows its size: image `load`, or
 the diagram rendering out of the lazy queue. It applies the saved
 fit-relative scale and pan only if the media's shape is within 1% of the
-saved one; otherwise the media resets to fit. Shape is checked twice: the fit
-box's aspect ratio, which scales the pan, and the image's intrinsic aspect
-ratio, recorded when zooming began, because a page that fixes the box
+saved one; otherwise the media resets to fit. Shape is checked twice: the
+aspect ratio of the media's content box at fit (its border and padding left
+out, as `ownBox` and the small-media test measure it), and the image's
+intrinsic aspect ratio, recorded when zooming began. The pan, by contrast,
+scales with the border box the media is laid out at (`InlineZoomState.box`,
+which the transform applies to), so the two boxes are kept apart; the
+intrinsic ratio is checked because a page that fixes the box
 (explicit `width` and `height`) hides a square image turning wide. Restore
 goes through the same choke point as every other zoom, which refuses media
 now under the small-media size: such a copy stays at fit with no inline
@@ -946,7 +955,14 @@ the loader's placeholder where it may be the fallback), since after a
 resize the browser can still report the previous pick while the new one
 loads, unless it is the only URL the new selection could pick at the
 display's density (`onlyPickAtDensity`: two `<source>`s picking one URL
-alike load nothing again). A wait for a pick is bounded by its caller
+alike load nothing again). The selection includes what turns widths and
+densities into a pick: the viewport's width and the device pixel ratio.
+Where the browser answers a new selection with the image already shown,
+nothing loads and nothing new is named, so `awaitPick` takes the image shown
+as the pick after `PICK_SETTLE_MS` (500 ms): a browser that picks another
+URL fetches it at once, and on a local session names it well within that,
+while a selection it answers with the same image would otherwise never
+open. A wait for a pick is bounded by its caller
 (`awaitPick`'s `wanted`: the viewer's lifecycle, the activation's frame).
 The pick logic lives in `preview/responsive-pick.ts`. One enumeration
 (`matchingSources`) gives the sources the browser

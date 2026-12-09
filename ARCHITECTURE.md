@@ -2268,9 +2268,11 @@ text too, so the identity sees the query as authored)
 parameter and by the link they open, copies of one image by their order
 among those copies (`occurrenceIdentities`); a responsive image matches by
 every `<source>` before its `<img>`, the ones the browser considers. Diagrams match by position, and a changed diagram
-count resets them all. A changed shape (beyond 1%: the fit box's aspect ratio, or an
-image's intrinsic one, which a fixed `width` and `height` hide from the box)
-resets to fit, and so does a copy now under the small-media size. An
+count resets them all. A changed shape (beyond 1%: the aspect ratio of the
+media's content box at fit, its border and padding left out, or an image's
+intrinsic one, which a fixed `width` and `height` hide from the box)
+resets to fit, while the pan carried scales with the border box the media is
+laid out at (`InlineZoomState.box`; the shape is `content`), and so does a copy now under the small-media size. An
 intrinsic size is known only from a real source (`showsRealSource`: the
 preview's off-screen SVG placeholder is none), nor is a box laid out around
 a stand-in a shape: the zoom keeps the last real one (`InlineZoomState.realBox`

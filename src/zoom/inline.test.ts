@@ -70,7 +70,7 @@ function dom(body: string) {
     frames = [];
     for (const callback of due) callback();
   };
-  return { window: window as any, document: document as unknown as Document, resize, nextFrame, observing: () => observed.size };
+  return { window: window as any, document: document as unknown as Document, resize, nextFrame, frames: () => frames.length, observing: () => observed.size };
 }
 
 // linkedom does no layout; give an element the box a browser would.
@@ -1644,6 +1644,35 @@ describe("inline controls for narrow media", () => {
     expect(frame.classList.contains("has-toolbar-beside")).toBe(false);
   });
 
+  test("a fixed wrapper that paints only through its ::before covers where it lies, conservatively", () => {
+    // A transparent fixed wrapper over the place above the media, passed
+    // through by the pointer, whose ::before draws a bar: neither hit test
+    // sees it, and the wrapper itself paints nothing.
+    const { window, document } = dom('<div id="wrap"></div><p id="p"><img id="i" alt="Narrow" src="a.png"></p>');
+    window.innerWidth = 400;
+    window.innerHeight = 600;
+    const wrap = document.getElementById("wrap")!;
+    const paragraph = document.getElementById("p")!;
+    placeAt(wrap, 100, 90, 300, 70);
+    const outside = (x: number, y: number) => x < 0 || y < 0 || x > 400 || y > 600;
+    (document as any).elementFromPoint = (x: number, y: number) => (outside(x, y) ? null : paragraph);
+    (document as any).elementsFromPoint = (x: number, y: number) => (outside(x, y) ? [] : [paragraph, document.body, document.documentElement]);
+    const plain = { position: "static", visibility: "visible", opacity: "1", backgroundColor: "rgba(0, 0, 0, 0)", backgroundImage: "none", borderTopWidth: "0px", borderRightWidth: "0px", borderBottomWidth: "0px", borderLeftWidth: "0px", boxShadow: "none", outlineStyle: "none", pointerEvents: "auto", content: "normal" };
+    const style = (element: Element, pseudo?: string | null): Record<string, string> =>
+      element === wrap
+        ? pseudo === "::before" ? { ...plain, content: '""', display: "block" } : pseudo ? { ...plain, content: "none" } : { ...plain, position: "fixed", pointerEvents: "none", zIndex: "10" }
+        : pseudo ? { ...plain, content: "none" } : plain;
+    window.getComputedStyle = (element: Element, pseudo?: string | null) => ({ ...style(element, pseudo), getPropertyValue: (name: string) => style(element, pseudo)[name] ?? "" });
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    placeAt(frame, 150, 150, 100, 100);
+    placeAt(image, 150, 150, 100, 100);
+    wrappingToolbar(frame, 150, 102);
+    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    frame.dispatchEvent(event(window, "focusin"));
+    expect(frame.classList.contains("has-toolbar-below")).toBe(true);
+  });
+
   for (const { zIndex, covers } of [{ zIndex: "10", covers: true }, { zIndex: "-1", covers: false }]) test(`an opaque fixed overlay the pointer passes through covers by its stacking: above the toolbar it covers, behind it it does not (z-index ${zIndex})`, () => {
     // A fixed overlay over the place above the media, drawn, with
     // pointer-events: none: neither hit test lists it.
@@ -1700,6 +1729,55 @@ describe("inline controls for narrow media", () => {
     await Promise.resolve();
     nextFrame();
     expect(frame.classList.contains("has-toolbar-below")).toBe(true);
+  });
+
+  test("page chrome a data attribute shows (by the page's CSS) moves a shown toolbar on the next frame; with none shown, no frame is asked for", async () => {
+    const { window, document, nextFrame, frames } = dom('<aside id="bar"></aside><p><img id="i" alt="Narrow" src="a.png"></p>');
+    window.innerWidth = 400;
+    window.innerHeight = 600;
+    const bar = document.getElementById("bar")!;
+    placeAt(bar, 170, 120, 10, 10);
+    // The page's CSS shows the fixed bar only while <body data-bar="on">.
+    const shown = () => document.body.getAttribute("data-bar") === "on";
+    (document as any).elementFromPoint = (x: number, y: number) =>
+      x < 0 || y < 0 || x > 400 || y > 600 ? null : shown() && x >= 170 && x <= 180 && y >= 120 && y <= 130 ? bar : document.body;
+    window.getComputedStyle = (element: Element) => {
+      const style: Record<string, string> = element === bar ? { position: "fixed", display: shown() ? "block" : "none" } : { position: "static", display: "block" };
+      return { ...style, getPropertyValue: (name: string) => style[name] ?? "" };
+    };
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    placeAt(frame, 150, 150, 100, 100);
+    placeAt(image, 150, 150, 100, 100);
+    wrappingToolbar(frame, 150, 102);
+    for (const [key, value] of Object.entries({ naturalWidth: 400, naturalHeight: 400, complete: true, clientWidth: 100, getClientRects: () => [{}] })) Object.defineProperty(image, key, { configurable: true, value });
+    const zoom = attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    control(frame, "Zoom in").click();
+    // Everything the zoom itself changed is taken in first (its status line,
+    // its frame), so only the attribute below can move the toolbar.
+    const settle = async () => {
+      for (let i = 0; i < 3; i += 1) {
+        await Promise.resolve();
+        nextFrame();
+      }
+    };
+    await settle();
+    expect(frame.classList.contains("has-toolbar-below")).toBe(false);
+    expect(frames()).toBe(0);
+    document.body.setAttribute("data-bar", "on");
+    await Promise.resolve();
+    await Promise.resolve();
+    nextFrame();
+    expect(frame.classList.contains("has-toolbar-below")).toBe(true);
+    // Back at fit and not hovered, the toolbar no longer shows: the page
+    // changing asks for no frame at all.
+    zoom.fit();
+    nextFrame();
+    nextFrame();
+    document.body.setAttribute("data-bar", "off");
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(frames()).toBe(0);
   });
 
   test("a sticky header over a single pixel of the place above is enough to send the toolbar below", () => {

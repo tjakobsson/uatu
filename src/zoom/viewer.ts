@@ -19,7 +19,7 @@
 import { createVisualViewportSizer, type VisualViewportMetrics, type VisualViewportSizer } from "../shared/visual-viewport";
 import { whileInert } from "../shared/while-inert";
 import { wheelDeltaToPixels } from "../shared/wheel";
-import { viewerActionLabel, type ZoomAction } from "./actions";
+import { viewerActionLabel, zoomStepFactor, type ZoomAction } from "./actions";
 import { announceLevelChange, createZoomStatus, zoomLevelLabel } from "./announce";
 import { capturePointer, classifyPress, DOUBLE_TAP_MAX_GAP_MS, GestureTracker, pointerPoint, PressTravel } from "./gestures";
 import { devicePixelScale, naturalSize, rasterEnlarged, sameAspectRatio, zoomCarriesTo, type ImageKind, type MediaKind, type ZoomShape } from "./media";
@@ -34,7 +34,6 @@ import {
   transformsClose,
   viewerScaleLimits,
   WHEEL_ZOOM_RATE,
-  ZOOM_STEP,
   zoomAt,
   zoomTo,
   type Bands,
@@ -471,8 +470,8 @@ function createViewer(): ViewerInternals {
   // Controls and keys announce the level they set; gestures do not.
   const announced = (action: () => void) => () => announceLevelChange(internals.status, () => levelOverFit(internals), action);
   // Each action bound once, for its toolbar control and its key alike.
-  const zoomIn = announced(() => zoomByStep(internals, ZOOM_STEP));
-  const zoomOut = announced(() => zoomByStep(internals, 1 / ZOOM_STEP));
+  const zoomIn = announced(() => zoomByStep(internals, zoomStepFactor("zoom-in")));
+  const zoomOut = announced(() => zoomByStep(internals, zoomStepFactor("zoom-out")));
   const fit = announced(() => fitToViewport(internals));
   buttons.zoomIn.addEventListener("click", settled(zoomIn));
   buttons.zoomOut.addEventListener("click", settled(zoomOut));

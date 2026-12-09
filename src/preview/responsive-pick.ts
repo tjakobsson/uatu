@@ -98,9 +98,11 @@ function possibleSelections(image: HTMLImageElement): { selections: SrcsetCandid
 
 // What a responsive image's pick is made from, as far as the page can tell
 // without the browser naming it: the <source> it selects from (that very
-// element, matchedSource) with all of its selection inputs, and the <img>'s
-// own. Anything that makes them differ is another selection, and a pick
-// settled for one selection says nothing about the next.
+// element, matchedSource) with all of its selection inputs, the <img>'s
+// own, and what turns widths and densities into a pick: the viewport's
+// width (which `sizes` is read against) and the device pixel ratio.
+// Anything that makes them differ is another selection, and a pick settled
+// for one selection says nothing about the next.
 type PickSelection = { source: Element | null; inputs: string };
 function pickSelection(image: HTMLImageElement): PickSelection {
   const source = matchedSource(image);
@@ -111,6 +113,8 @@ function pickSelection(image: HTMLImageElement): PickSelection {
       read(source, ["srcset", "sizes", "type", "media"]),
       read(image, ["srcset", "sizes"]),
       previewImageSource(image),
+      image.ownerDocument.defaultView?.innerWidth ?? null,
+      image.ownerDocument.defaultView?.devicePixelRatio ?? null,
     ]),
   };
 }
@@ -201,6 +205,11 @@ function pickAtDensity(candidates: SrcsetCandidate[], ratio: number, base: strin
 // `signal` ends the wait, and so does `wanted` once it says no (the caller's
 // bound: the viewer opened or closed, the activation gone), so a pick that
 // never resolves is not looked for forever; `picked` then never runs.
+// A new selection the browser answers with the image it already shows
+// loads nothing and names nothing new: nothing would end the wait. So once
+// PICK_SETTLE_MS has passed with an image shown (`currentSrc`) and no new
+// pick named, the image shown is taken as the pick (notePickSettled):
+// showing the image the browser displays beats never opening.
 export function awaitPick(image: HTMLImageElement, signal: AbortSignal, wanted: () => boolean, picked: () => void): void {
   if (signal.aborted) return;
   if (namedPick(image) || settledForCurrentSelection(image)) {
@@ -216,6 +225,12 @@ export function awaitPick(image: HTMLImageElement, signal: AbortSignal, wanted: 
   };
   image.addEventListener("load", once, { signal: waiting.signal });
   image.addEventListener("error", once, { signal: waiting.signal });
+  const settle = setTimeout(() => {
+    if (waiting.signal.aborted || !wanted() || !image.currentSrc) return;
+    notePickSettled(image);
+    if (namedPick(image)) once();
+  }, PICK_SETTLE_MS);
+  waiting.signal.addEventListener("abort", () => clearTimeout(settle), { once: true });
   const checkForPickedSource = () => {
     if (waiting.signal.aborted) return;
     if (!wanted()) waiting.abort();
@@ -224,6 +239,15 @@ export function awaitPick(image: HTMLImageElement, signal: AbortSignal, wanted: 
   };
   requestAnimationFrame(checkForPickedSource);
 }
+
+// How long a wait for a new pick goes with nothing named before the image
+// shown is taken as the pick (see awaitPick). A browser that picks another
+// URL starts loading it at once, and names it as `currentSrc` when that
+// request completes (it keeps the old image shown meanwhile, so nothing
+// flickers): on a local Uatu session that is well under this. Half a second
+// is long enough not to take a slow new pick's predecessor, short enough
+// that an activation the browser will never answer still opens promptly.
+const PICK_SETTLE_MS = 500;
 
 // The image's own source, or, in a <picture>, any candidate its <source>
 // elements offer (the browser can show one even with no fallback source).

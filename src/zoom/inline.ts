@@ -31,13 +31,13 @@
 // `data-zoom-pending` marks a commit still to come.
 
 import { escapeHtmlAttribute } from "../shared/html";
-import { ZOOM_ACTIONS, type ZoomAction } from "./actions";
+import { ZOOM_ACTIONS, zoomStepFactor, type ZoomAction, type ZoomStepAction } from "./actions";
 import { announceLevelChange, createZoomStatus } from "./announce";
 import { capturePointer, consumeForZoom, GestureTracker, pointerPoint, touchPoint } from "./gestures";
 import { COMPACT_MEDIA_PX, devicePixelScale, isMermaidIdentity, isSmallMedia, naturalSize, rasterEnlarged, zoomCarriesTo, type MediaKind } from "./media";
 import { type CommitMode, gestureZoom, keyPan, markZoomLimits, panBy, RestCommit, writeZoomState } from "./motion";
 import { placeCompactToolbar, ToolbarScrollWatch, verticalScroller } from "./toolbar-placement";
-import { boundCover, clamp, MAX_SCALE, toLocalPoint, transformsEqual, ZOOM_STEP, zoomAt, type ClientBox, type Size, type ZoomTransform } from "./transform";
+import { boundCover, clamp, MAX_SCALE, toLocalPoint, transformsEqual, zoomAt, type ClientBox, type Size, type ZoomTransform } from "./transform";
 
 export const FRAME_CLASS = "media-zoom-frame";
 export const CLIP_CLASS = "media-zoom-clip";
@@ -355,11 +355,11 @@ function hasAuthoredName(element: HTMLElement): boolean {
   return Boolean(element.textContent?.trim()) || Array.from(element.querySelectorAll("img, svg")).some(named);
 }
 
-// An element's laid-out content box: its border box less borders and padding.
+// An element's laid-out content box: its border box less borders and padding
+// (withoutEdges, the one clamp at zero).
 function contentBox(element: Element): Size {
-  const rect = element.getBoundingClientRect();
-  const edges = boxEdges(element);
-  return { width: rect.width - edges.width, height: rect.height - edges.height };
+  const { width, height } = element.getBoundingClientRect();
+  return withoutEdges({ width, height }, boxEdges(element));
 }
 
 // What an element's border and padding take across and down, in px: the
@@ -879,11 +879,11 @@ class InlineController implements InlineZoom {
     const button = (event.target as Element | null)?.closest<HTMLElement>("[data-zoom-action]");
     switch (button?.dataset.zoomAction) {
       case "zoom-in":
-        this.announceAfter(() => this.byReader(() => this.zoomBy(ZOOM_STEP)));
+      case "zoom-out": {
+        const factor = zoomStepFactor(button!.dataset.zoomAction as ZoomStepAction);
+        this.announceAfter(() => this.byReader(() => this.zoomBy(factor)));
         return;
-      case "zoom-out":
-        this.announceAfter(() => this.byReader(() => this.zoomBy(1 / ZOOM_STEP)));
-        return;
+      }
       case "fit":
         this.announceAfter(() => this.byReader(() => this.fit()));
         return;
