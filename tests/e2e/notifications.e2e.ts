@@ -152,6 +152,60 @@ test("notification destination survives login and an unavailable target never fa
   } finally { await context.close(); }
 });
 
+// Pages without enrollment controls (the dashboard, a workspace) reconcile a
+// saved enrollment: they bring back its missing worker, and a permission
+// revoked since removes the enrollment.
+test("a saved enrollment's missing worker comes back on pages without enrollment controls; a revoked permission removes the enrollment", async ({ hub, hubContext }) => {
+  const key = createECDH("prime256v1"); key.generateKeys();
+  const subscription = { endpoint: "https://web.push.apple.com/reconcile-fixture", keys: { p256dh: key.getPublicKey().toString("base64url"), auth: randomBytes(16).toString("base64url") } };
+  // The permission is the page's Notification.permission, stood in for by a
+  // getter: Playwright can grant or reset a permission, but not deny one.
+  test.info().annotations.push({ type: "simulation", description: "PushManager and the permission state are simulated; no OS delivery claimed." });
+  await hubContext.addInitScript(value => {
+    Object.defineProperty(Notification, "permission", { configurable: true, get: () => localStorage.getItem("test:permission") || "default" });
+    Notification.requestPermission = async () => { localStorage.setItem("test:permission", "granted"); return "granted"; };
+    const existing = () => localStorage.getItem("test:subscription") ? {
+      toJSON: () => value,
+      unsubscribe: async () => { localStorage.removeItem("test:subscription"); return true; },
+    } as PushSubscription : null;
+    PushManager.prototype.getSubscription = async () => existing();
+    PushManager.prototype.subscribe = async () => { localStorage.setItem("test:subscription", "yes"); return existing()!; };
+  }, subscription);
+  const page = await hubContext.newPage();
+  await page.goto(`${hub.origin}/settings`);
+  const dialog = page.getByRole("dialog", { name: "Notifications", exact: true });
+  await page.getByRole("button", { name: "Notifications", exact: true }).first().click();
+  await expect(dialog.getByRole("button", { name: "Enable notifications", exact: true })).toBeEnabled();
+  await dialog.getByRole("checkbox", { name: "alpha", exact: true }).check();
+  await dialog.getByRole("button", { name: "Enable notifications", exact: true }).click();
+  await expect(dialog.getByRole("status")).toContainText("saved");
+
+  const workers = () => page.evaluate(async () => (await navigator.serviceWorker.getRegistrations())
+    .map(registration => registration.active ? new URL(registration.active.scriptURL).pathname : "not active yet"));
+  for (const location of [`${hub.origin}/`, hub.workspaces[0]!.sessionUrl]) {
+    // Another page's cleanup removed the worker; the enrollment is saved.
+    await page.evaluate(async () => {
+      for (const registration of await navigator.serviceWorker.getRegistrations()) await registration.unregister();
+    });
+    expect(await workers()).toEqual([]);
+    await page.goto(location);
+    await expect(page.getByRole("button", { name: "Notifications", exact: true })).toHaveCount(0);
+    await expect.poll(workers, { message: `the worker is restored on ${location}` }).toEqual(["/push-worker.js"]);
+  }
+
+  // Notifications blocked since: the next such page removes the enrollment.
+  const device = await page.evaluate(() => localStorage.getItem("uatu:push-device"));
+  expect(device).not.toBeNull();
+  const enrolled = () => page.evaluate(async device => {
+    const response = await fetch(`/api/hub/notifications?device=${encodeURIComponent(device!)}`);
+    return Boolean((await response.json() as { device?: unknown }).device);
+  }, device);
+  expect(await enrolled()).toBe(true);
+  await page.evaluate(() => localStorage.setItem("test:permission", "denied"));
+  await page.goto(`${hub.origin}/`);
+  await expect.poll(enrolled, { message: "the enrollment is removed" }).toBe(false);
+});
+
 // Last in the file: the workspace it registers stays in the worker's hub.
 test("all workspaces is a standing rule that outlives reload and a later-registered workspace", async ({ hub, hubContext }, testInfo) => {
   const key = createECDH("prime256v1"); key.generateKeys();

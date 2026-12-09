@@ -302,6 +302,33 @@ test.describe("touch tab navigation", () => {
     await expect(overviewPane).toBeHidden();
   });
 
+  test("a pane revealed in touch mode is the expanded one: Search by ⇧⌘F from another tab, a pane turned on in the panels menu", async ({ page }) => {
+    const expanded = page.locator("[data-pane-toggle][aria-expanded='true']");
+    const searchTitle = page.locator('[data-pane-toggle="search"]');
+    const gitLogTitle = page.locator('[data-pane-toggle="git-log"]');
+    await page.locator("#touch-tab-files").click();
+    await expect(page.locator('[data-pane-toggle="files"]')).toHaveAttribute("aria-expanded", "true");
+    await expect(page.locator('[data-pane-id="search"]')).toBeHidden();
+
+    // ⇧⌘F (an iPad's keyboard) from the Preview tab: the Files tab comes to
+    // the front with Search shown and expanded, every other pane folded.
+    await page.locator("#touch-tab-preview").click();
+    await page.keyboard.press("ControlOrMeta+Shift+f");
+    await expect(page.locator("html")).toHaveAttribute("data-active-tab", "files");
+    await expect(searchTitle).toHaveAttribute("aria-expanded", "true");
+    await expect(expanded).toHaveCount(1);
+    await expect(page.locator("#search-query")).toBeFocused();
+
+    // A pane turned on in the panels menu is expanded the same way.
+    await page.locator("#panels-toggle").tap();
+    await page.locator('#panels-menu label:has-text("Git Log") input').check();
+    await page.locator("#panels-toggle").tap();
+    await expect(page.locator('[data-pane-id="git-log"]')).toBeVisible();
+    await expect(gitLogTitle).toHaveAttribute("aria-expanded", "true");
+    await expect(searchTitle).toHaveAttribute("aria-expanded", "false");
+    await expect(expanded).toHaveCount(1);
+  });
+
   test("the Files header keeps its file count on touch", async ({ page }) => {
     await page.locator("#touch-tab-files").click();
     const count = page.locator('[data-pane-id="files"] .pane-header #document-count');
