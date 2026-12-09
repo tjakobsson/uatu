@@ -3607,7 +3607,13 @@ html[data-ui-mode="touch"] #files-pane-filter button { min-height: 36px; }
 /* Per-line gutter. Each source line is a `.uatu-cl` block; its number is drawn
    with a `::before` from `data-ln` (NOT a DOM node) so `code.textContent`
    stays equal to the source. `--uatu-ln-width` is set inline per <pre> from
-   the line-count's digit width. */
+   the line-count's digit width.
+
+   Nothing per line may be positioned (relative/absolute) or otherwise create
+   its own render layer: WebKit walks every layer on each style-changing
+   rendering update, so an 11k-line file made every keystroke anywhere on the
+   page cost ~300 ms in Safari and UatuCode Desktop. The number is a float
+   instead, pulled into the gutter by a negative margin. */
 .preview pre.has-line-numbers {
   padding: 1rem 1rem 1rem 0;
   line-height: 1.5;
@@ -3623,7 +3629,6 @@ html[data-ui-mode="touch"] #files-pane-filter button { min-height: 36px; }
 
 .preview pre.has-line-numbers .uatu-cl {
   display: block;
-  position: relative;
   white-space: pre;
   padding-left: var(--uatu-ln-width, 3.5rem);
   min-height: 1.5em;
@@ -3642,10 +3647,18 @@ html[data-ui-mode="touch"] #files-pane-filter button { min-height: 36px; }
 
 .preview pre.has-line-numbers .uatu-cl::before {
   content: attr(data-ln);
-  position: absolute;
-  left: 0;
-  top: 0;
+  /* A float, not an inline-block: an inline number would add a line-break
+     opportunity after itself, so in wrap mode a line opening with one long
+     unbroken token (minified JS, a URL, base64) broke there and started its
+     code a row below its number. A float takes no part in line breaking.
+     Its margin box is zero wide (-W + (W - 1.05rem) + 1.05rem), so the code
+     starts at the padding edge and every wrapped row starts at that edge too;
+     the number sits on the line's first row. */
+  float: left;
+  margin-left: calc(-1 * var(--uatu-ln-width, 3.5rem));
+  margin-right: 1.05rem;
   width: calc(var(--uatu-ln-width, 3.5rem) - 1.05rem);
+  white-space: nowrap;
   text-align: right;
   user-select: none;
   color: var(--text-subtle);
@@ -5617,6 +5630,11 @@ html[data-ui-mode="desktop"][data-notification-chat] .chat-expand-strip {
 }
 
 .chat-attachments[hidden] {
+  display: none;
+}
+
+/* Touch's compact composer alone shows the count (see the touch owner block). */
+.chat-attachment-count {
   display: none;
 }
 
@@ -8842,13 +8860,23 @@ html[data-ui-mode="touch"] .chat-command-menu {
 }
 
 html[data-ui-mode="touch"] .chat-composer textarea {
-  min-height: 2.35rem;
-  max-height: 8rem;
+  /* Two lines at any text size (2.7em is 2lh at the 1.35 line-height, for
+     engines without lh), capped by the viewport controller's one cap. */
+  min-height: calc(2.7em + 0.8rem);
+  min-height: calc(2lh + 0.8rem);
+  max-height: var(--chat-input-max, 12rem);
   padding: 0.4rem 0.3rem;
   border: 0;
   outline: 0;
   background: transparent;
   font-size: 16px;
+}
+
+/* Only where two lines cannot fit with the controls inside the band (the
+   viewport controller measures it), the input holds one line instead. */
+html[data-ui-mode="touch"] .chat-surface[data-chat-input-one-line] .chat-composer textarea {
+  min-height: calc(1.35em + 0.8rem);
+  min-height: calc(1lh + 0.8rem);
 }
 
 html[data-ui-mode="touch"] .chat-configuration-dialog input,
@@ -10897,24 +10925,6 @@ html[data-ui-mode="touch"][data-chat-short] .chat-conversation-controls :is(sele
   min-height: 2.75rem;
 }
 
-html[data-ui-mode="touch"]:is([data-chat-compact], [data-chat-wide-short]) .chat-composer {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  padding-block: 0.125rem;
-}
-html[data-ui-mode="touch"]:is([data-chat-compact], [data-chat-wide-short]) .chat-composer[hidden] { display: none; }
-html[data-ui-mode="touch"]:is([data-chat-compact], [data-chat-wide-short]) .chat-composer textarea {
-  flex: 1 1 0;
-  width: 0;
-  min-width: 0;
-  height: 2.75rem !important;
-  min-height: 2.75rem;
-  max-height: 2.75rem;
-}
-html[data-ui-mode="touch"]:is([data-chat-compact], [data-chat-wide-short]) .chat-composer-actions { display: contents; }
-html[data-ui-mode="touch"]:is([data-chat-compact], [data-chat-wide-short]) .chat-composer-actions > :not(.chat-send-group) { display: none; }
-html[data-ui-mode="touch"]:is([data-chat-compact], [data-chat-wide-short]) .chat-send-group { flex: 0 0 auto; }
 html[data-ui-mode="touch"][data-chat-wide-short] .chat-work-dock > :not(#chat-queue):not(#chat-compact-workers),
 html[data-ui-mode="touch"][data-chat-wide-short] .chat-queue-breakdown,
 html[data-ui-mode="touch"][data-chat-wide-short] .chat-queue-model-note,
@@ -10944,46 +10954,8 @@ html[data-ui-mode="touch"] .chat-conversation-controls select { font-size: 1rem;
 /* Touch keeps one deliberate worker disclosure and one pending disclosure.
    Their existing rows/handlers remain the inspection and mutation owners. */
 .chat-queue-items[hidden] { display: none; }
-html[data-ui-mode="touch"] .chat-composer-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .chat-composer-notices { max-height: 4.5rem; overflow: auto; overscroll-behavior: contain; overflow-wrap: anywhere; }
 .chat-composer-notices:not(:has(> :not([hidden]))) { display: none; }
-/* Feedback owns a bounded, keyboard-scrollable band, never the draft's flex
-   remainder. The leading unresolved notice stays visible as work settles. */
-html[data-ui-mode="touch"]:is([data-chat-compact], [data-chat-wide-short]) .chat-composer {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 2px 8px;
-}
-html[data-ui-mode="touch"]:is([data-chat-compact], [data-chat-wide-short]) .chat-composer textarea {
-  grid-column: 1;
-  grid-row: 1;
-  width: 100%;
-  box-sizing: border-box;
-}
-html[data-ui-mode="touch"]:is([data-chat-compact], [data-chat-wide-short]) .chat-send-group {
-  grid-column: 2;
-  grid-row: 1;
-}
-html[data-ui-mode="touch"]:is([data-chat-compact], [data-chat-wide-short]) #chat-send { width: 2.75rem; }
-html[data-ui-mode="touch"]:is([data-chat-compact], [data-chat-wide-short]) .chat-composer-notices {
-  grid-column: 1 / -1;
-  grid-row: 2;
-  min-width: 0;
-  max-height: 44px;
-  overflow: auto;
-  overscroll-behavior: contain;
-  overflow-wrap: anywhere;
-}
-html[data-ui-mode="touch"]:is([data-chat-compact], [data-chat-wide-short]) .chat-composer-notices > p { margin: 0; }
-@media (min-width: 600px) {
-  html[data-ui-mode="touch"][data-chat-wide-short] .chat-composer:has(.chat-composer-notices > :not([hidden])) {
-    grid-template-columns: minmax(140px, 1fr) minmax(140px, 25%) auto;
-  }
-  html[data-ui-mode="touch"][data-chat-wide-short] .chat-composer-notices { grid-column: 2; grid-row: 1; }
-  html[data-ui-mode="touch"][data-chat-wide-short] .chat-composer:has(.chat-composer-notices > :not([hidden])) .chat-send-group { grid-column: 3; }
-}
-html[data-ui-mode="touch"] .chat-send-group { margin-left: auto; max-width: 100%; height: auto; min-height: 44px; flex-wrap: wrap; justify-content: flex-end; }
-html[data-ui-mode="touch"] .chat-composer-status { align-self: flex-end; }
 html[data-ui-mode="touch"] #chat-configuration-trigger { display: none; }
 .chat-compact-workers[hidden] { display: none; }
 .chat-pending-toggle {
@@ -11146,7 +11118,24 @@ html[data-ui-mode="touch"] .chat-queued-message .chat-queued-action { min-width:
   html[data-ui-mode="touch"] .chat-queue-header:has([data-queue-send-now]) { position: static; }
 }
 #chat-send.is-holding { box-shadow: inset 0 2px 4px #0005; }
-html[data-ui-mode="touch"] .chat-composer-actions { flex-wrap: nowrap; width: 100%; gap: 8px; }
+/* Touch composer: the one owner block. One grid, top to bottom: staged
+   attachments (or their compact count), the input, the action row, then
+   notices. Compact and short-landscape states change what an area shows,
+   never the row order. No row-gap: an empty area must cost no space. */
+html[data-ui-mode="touch"] .chat-composer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: "attachments" "input" "actions" "notices";
+}
+html[data-ui-mode="touch"] .chat-composer[hidden] { display: none; }
+/* Staged images are one row that scrolls sideways: however many, and however
+   long their names, they cannot push the input and Send below the band. */
+html[data-ui-mode="touch"] .chat-attachments { grid-area: attachments; flex-wrap: nowrap; min-width: 0; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; }
+html[data-ui-mode="touch"] .chat-attachments > .chat-attachment { flex: 0 0 auto; max-width: min(14rem, 70%); }
+html[data-ui-mode="touch"] .chat-attachment-count { grid-area: attachments; }
+html[data-ui-mode="touch"] .chat-composer textarea { grid-area: input; width: 100%; }
+html[data-ui-mode="touch"] .chat-composer-notices { grid-area: notices; min-width: 0; }
+html[data-ui-mode="touch"] .chat-composer-actions { grid-area: actions; align-self: center; display: flex; flex-wrap: nowrap; align-items: center; width: 100%; min-width: 0; min-height: 44px; gap: 8px; margin-top: 0.25rem; }
 html[data-ui-mode="touch"] #chat-attach { display: inline-flex; flex: 0 0 44px; width: 44px; height: 44px; align-items: center; justify-content: center; }
 html[data-ui-mode="touch"] #chat-configuration-trigger { display: flex; flex: 1 1 0; width: 0; min-width: 44px; min-height: 44px; padding: 3px 6px; flex-direction: column; justify-content: center; gap: 2px; overflow: hidden; }
 html[data-ui-mode="touch"] #chat-configuration-done { min-width: 44px; min-height: 44px; }
@@ -11154,30 +11143,152 @@ html[data-ui-mode="touch"] #chat-configuration-trigger > :is(.chat-configuration
 html[data-ui-mode="touch"] :is(.chat-inline-configuration, .chat-inline-context) { display: block; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11px; line-height: 16px; text-align: left; }
 html[data-ui-mode="touch"] .chat-inline-context { color: var(--accent); }
 html[data-ui-mode="touch"] .chat-composer-status { display: none; }
-html[data-ui-mode="touch"] .chat-send-group { flex: 0 0 auto; display: flex; flex-wrap: nowrap; gap: 8px; margin: 0; min-height: 44px; height: 44px; }
+html[data-ui-mode="touch"] .chat-send-group { order: 1; flex: 0 0 auto; display: flex; flex-wrap: nowrap; gap: 8px; margin: 0; min-height: 44px; height: 44px; }
 html[data-ui-mode="touch"] :is(#chat-send, #chat-stop) { flex: 0 0 44px; width: 44px; height: 44px; min-width: 44px; min-height: 44px; padding-inline: 2px; box-sizing: border-box; font-size: 11px; }
 html[data-ui-mode="touch"] #chat-send { order: 0; }
 html[data-ui-mode="touch"] #chat-stop { order: 2; }
 /* Occupancy is already in the picker pill on touch; retain desktop breakdown. */
 html[data-ui-mode="touch"] #chat-context-usage { display: none; }
-/* Keep unique account usage controls on their own row, not squeezed inline. */
-html[data-ui-mode="touch"] .chat-composer-actions:has(> .chat-composer-chips:not([hidden])) { flex-wrap: wrap; }
-html[data-ui-mode="touch"] .chat-composer-chips { flex: 0 0 100%; }
-html[data-ui-mode="touch"]:is([data-chat-compact], [data-chat-wide-short]) .chat-composer { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; padding-block: 0; }
-html[data-ui-mode="touch"]:is([data-chat-compact], [data-chat-wide-short]) .chat-composer textarea { grid-row: 1; grid-column: 1; width: 100%; }
-html[data-ui-mode="touch"]:is([data-chat-compact], [data-chat-wide-short]) .chat-composer-actions { display: flex; grid-row: 2; grid-column: 1 / -1; margin-top: 0; }
-html[data-ui-mode="touch"]:is([data-chat-compact], [data-chat-wide-short]) .chat-composer-actions > .chat-send-group { display: flex; }
-html[data-ui-mode="touch"]:is([data-chat-compact], [data-chat-wide-short]) .chat-composer-notices { grid-row: 3; grid-column: 1; }
-html[data-ui-mode="touch"][data-chat-compact]:not([data-chat-wide-short]) .chat-composer:has(.chat-composer-notices > :not([hidden])) { grid-template-columns: minmax(140px, 1fr) minmax(140px, 1fr); column-gap: 8px; }
-html[data-ui-mode="touch"][data-chat-compact]:not([data-chat-wide-short]) .chat-composer-notices { grid-row: 1; grid-column: 2; }
-@media (min-width: 600px) {
-  html[data-ui-mode="touch"][data-chat-wide-short] .chat-composer { grid-template-columns: minmax(140px, 1fr) minmax(360px, 1fr); gap: 8px; }
-  html[data-ui-mode="touch"][data-chat-wide-short] .chat-composer-actions { grid-row: 1; grid-column: 2; }
-  html[data-ui-mode="touch"][data-chat-wide-short] .chat-composer-notices { grid-row: 2; grid-column: 1 / -1; }
-  html[data-ui-mode="touch"][data-chat-wide-short] .chat-composer:has(.chat-composer-notices > :not([hidden])) { grid-template-columns: minmax(140px, 1fr) minmax(140px, 25%) minmax(300px, auto); }
-  html[data-ui-mode="touch"][data-chat-wide-short] .chat-composer:has(.chat-composer-notices > :not([hidden])) .chat-composer-actions { grid-row: 1; grid-column: 3; }
-  html[data-ui-mode="touch"][data-chat-wide-short] .chat-composer:has(.chat-composer-notices > :not([hidden])) .chat-composer-notices { grid-row: 1; grid-column: 2; }
+/* Touch shows plan usage at the right end of the workspace line above the
+   conversation picker (decided on a real-device review), one line such as
+   "Week 77%" with a chevron; the workspace label truncates first. ui.ts
+   moves the chip there in touch mode and back to the composer on desktop,
+   and onto the composer's action row in a short band, which hides the
+   workspace line. The line is the summary's data attributes drawn
+   as pseudo-content; the summary keeps the chip's text and its aria-label
+   carries the full words. */
+html[data-ui-mode="touch"] .chat-header { position: relative; }
+html[data-ui-mode="touch"] .chat-header .chat-identity { display: flex; align-items: center; gap: 0.5rem; }
+html[data-ui-mode="touch"] .chat-header .chat-identity > .eyebrow { flex: 1 1 auto; min-width: 0; }
+html[data-ui-mode="touch"] .chat-identity > .chat-composer-chips { flex: 0 0 auto; display: flex; min-width: 0; }
+html[data-ui-mode="touch"] .chat-composer-chips > .chat-plan-usage { flex: 0 0 auto; }
+html[data-ui-mode="touch"] .chat-plan-usage > .chat-plan-usage-summary {
+  position: relative;
+  /* Block-level, so no line box of the details' own font adds height. */
+  display: flex;
+  align-items: center;
+  max-width: none;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--text-subtle);
+  font-size: 0;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: visible;
 }
+html[data-ui-mode="touch"] .chat-plan-usage-summary::before {
+  content: attr(data-pill-name) " " attr(data-pill-value) " \25BE";
+  font-size: 0.68rem;
+  line-height: 1.2;
+}
+/* The line is shorter than a 44px target: the hit area extends invisibly up
+   to the header's top padding and down into the row gap, never onto the
+   picker row's controls. */
+html[data-ui-mode="touch"] .chat-identity .chat-plan-usage-summary::after {
+  content: "";
+  position: absolute;
+  inset: -0.45rem -0.5rem -0.4rem;
+}
+html[data-ui-mode="touch"] .chat-plan-usage[data-band="warning"] > .chat-plan-usage-summary { color: var(--warning, #b7791f); }
+html[data-ui-mode="touch"] .chat-plan-usage[data-band="danger"] > .chat-plan-usage-summary { color: var(--danger, #cf4f57); }
+/* In a short band, where the workspace line is hidden, it is a one-line chip
+   on the action row like the model pill. */
+/* The model pill gives way first (it only grows into free room), then this
+   chip truncates, never below a 44px target; the name keeps the full words. */
+html[data-ui-mode="touch"] .chat-composer-actions > .chat-composer-chips { flex: 0 1 auto; min-width: 44px; overflow: hidden; }
+html[data-ui-mode="touch"] .chat-composer-actions .chat-plan-usage { min-width: 0; max-width: 100%; }
+html[data-ui-mode="touch"] .chat-composer-actions .chat-plan-usage > .chat-plan-usage-summary { max-width: 100%; }
+html[data-ui-mode="touch"] .chat-composer-actions .chat-plan-usage-summary::before { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+html[data-ui-mode="touch"] .chat-composer-actions .chat-plan-usage > .chat-plan-usage-summary {
+  box-sizing: border-box;
+  min-width: 44px;
+  height: 44px;
+  padding: 3px 8px;
+  border: 1px solid var(--border-medium);
+  border-radius: 0.4rem;
+  background: var(--surface);
+}
+html[data-ui-mode="touch"] .chat-composer-actions .chat-plan-usage-summary::before { font-size: 11px; }
+/* With the keyboard open it is hidden, except while a rate limit stands. */
+html[data-ui-mode="touch"][data-chat-keyboard] .chat-composer-chips:not(:has(> .chat-plan-usage[data-standing])) { display: none; }
+/* The readout hangs below the header line in the header (its containing
+   block), or above the composer from there; either way it may use only the
+   visible band, scrolling inside beyond that. */
+html[data-ui-mode="touch"] .chat-composer-actions .chat-plan-readout { bottom: 100%; max-height: min(60vh, 32rem, calc(var(--chat-visual-height, 100dvh) - 100% - 0.5rem)); }
+html[data-ui-mode="touch"] .chat-identity .chat-plan-readout { top: 100%; bottom: auto; right: 0.5rem; max-height: min(60vh, 32rem, calc(var(--chat-visual-height, 100dvh) - 100% - 0.5rem)); }
+/* Staged images collapse to a count while the software keyboard is open on a
+   phone, at any band height (an iPhone 13's 460px band sits just over the
+   compact line), and in the compact state on any device. A phone is a
+   viewport whose shorter side is under 600px: iPhones (390x844, 844x390)
+   are, iPads (768x1024 either way) are not, and it matches wide-short's
+   600px line. Tablets with the keyboard open above the compact line keep
+   the strip. Compact also keeps only errors and action feedback in the
+   notice band. */
+html[data-ui-mode="touch"][data-chat-compact] .chat-attachments { display: none; }
+html[data-ui-mode="touch"][data-chat-compact] .chat-attachment-count:not([hidden]) { display: inline-flex; }
+@media (max-width: 599px), (max-height: 599px) {
+  html[data-ui-mode="touch"][data-chat-keyboard] .chat-attachments { display: none; }
+  html[data-ui-mode="touch"][data-chat-keyboard] .chat-attachment-count:not([hidden]) { display: inline-flex; }
+}
+html[data-ui-mode="touch"] .chat-attachment-count:not([hidden]) {
+  justify-self: start;
+  align-items: center;
+  min-width: 44px;
+  min-height: 44px;
+  margin-bottom: 0.25rem;
+  padding: 0 0.85rem;
+  border: 1px solid var(--border-medium);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text-strong);
+  font: inherit;
+  font-size: 0.875rem;
+}
+html[data-ui-mode="touch"][data-chat-compact] :is(#chat-keyboard-hint, #chat-queue-discovery, #chat-configuration-scope, .chat-worker-dismissal-notice:not([data-feedback])) { display: none; }
+html[data-ui-mode="touch"][data-chat-compact] .chat-composer-notices:not(:has(> :is(#chat-action-feedback, #chat-composer-error, .chat-worker-dismissal-notice[data-feedback]):not([hidden]))) { display: none; }
+/* Short bands reclaim the composer's own chrome and bound the notice band. */
+html[data-ui-mode="touch"]:is([data-chat-compact], [data-chat-wide-short]) .chat-composer { --chat-composer-pad-block: 4px; padding-block: var(--chat-composer-pad-block); }
+/* Under the one-line fallback there is no room left: the padding yields
+   too. The controller decides the fallback as if the padding were present,
+   so dropping it cannot flip the decision back. */
+html[data-ui-mode="touch"]:is([data-chat-compact], [data-chat-wide-short]) .chat-surface[data-chat-input-one-line] .chat-composer { padding-block: 0; }
+html[data-ui-mode="touch"]:is([data-chat-compact], [data-chat-wide-short]) .chat-composer-actions { margin-top: 0; }
+html[data-ui-mode="touch"]:is([data-chat-compact], [data-chat-wide-short]) .chat-composer-notices { max-height: 44px; }
+html[data-ui-mode="touch"]:is([data-chat-compact], [data-chat-wide-short]) .chat-composer-notices > p { margin: 0; }
+/* Short landscape keeps Send beside the input; attachments still span the
+   row directly above it, and a shown notice takes a middle column. */
+html[data-ui-mode="touch"][data-chat-wide-short] .chat-composer {
+  grid-template-columns: minmax(140px, 1fr) minmax(360px, 1fr);
+  grid-template-areas: "attachments attachments" "input actions" "notices notices";
+  column-gap: 8px;
+}
+html[data-ui-mode="touch"][data-chat-wide-short]:not([data-chat-compact]) .chat-composer:has(.chat-composer-notices > :not([hidden])),
+html[data-ui-mode="touch"][data-chat-wide-short][data-chat-compact] .chat-composer:has(.chat-composer-notices > :is(#chat-action-feedback, #chat-composer-error, .chat-worker-dismissal-notice[data-feedback]):not([hidden])) {
+  grid-template-columns: minmax(140px, 1fr) minmax(140px, 25%) minmax(300px, auto);
+  grid-template-areas: "attachments attachments attachments" "input notices actions";
+}
+/* With the keyboard open in short landscape, the image count joins that row
+   just before Attach instead of taking a row of its own. */
+html[data-ui-mode="touch"][data-chat-wide-short][data-chat-compact] .chat-composer:has(.chat-attachment-count:not([hidden])) {
+  grid-template-columns: minmax(140px, 1fr) auto minmax(360px, 1fr);
+  grid-template-areas: "attachments attachments attachments" "input count actions" "notices notices notices";
+}
+/* Input, notice, count and actions side by side need about 720px; narrower
+   landscape phones (667x375) keep the count beside the input and stack the
+   notice below instead. */
+html[data-ui-mode="touch"][data-chat-wide-short][data-chat-compact] .chat-composer:has(.chat-attachment-count:not([hidden])):has(.chat-composer-notices > :is(#chat-action-feedback, #chat-composer-error, .chat-worker-dismissal-notice[data-feedback]):not([hidden])) {
+  grid-template-columns: minmax(140px, 1fr) auto minmax(360px, 1fr);
+  grid-template-areas: "attachments attachments attachments" "input count actions" "notices notices notices";
+}
+@media (min-width: 720px) {
+  html[data-ui-mode="touch"][data-chat-wide-short][data-chat-compact] .chat-composer:has(.chat-attachment-count:not([hidden])):has(.chat-composer-notices > :is(#chat-action-feedback, #chat-composer-error, .chat-worker-dismissal-notice[data-feedback]):not([hidden])) {
+    grid-template-columns: minmax(140px, 1fr) minmax(140px, 25%) auto minmax(300px, auto);
+    grid-template-areas: "attachments attachments attachments attachments" "input notices count actions";
+  }
+}
+html[data-ui-mode="touch"][data-chat-wide-short][data-chat-compact] .chat-attachment-count { grid-area: count; align-self: center; margin-bottom: 0; }
 /* A worker disclosure retains its bottom dock across keyboard and orientation
    changes. Resizing an already-open list is not a request for a top sheet. */
 /* At the smallest visual bands conversation space yields before fixed headers. */
@@ -11187,8 +11298,6 @@ html[data-ui-mode="touch"][data-chat-answering] #chat-compact-workers { display:
 /* Fixed physical target minima, not rem-scaled empty chrome, leave room for
    both headers and a whole selected action at enlarged landscape text. */
 html[data-ui-mode="touch"]:is([data-chat-wide-short], [data-chat-short]) .chat-conversation-controls :is(select, button):not([hidden]) { min-height: 44px; height: 44px; padding-block: 0; }
-html[data-ui-mode="touch"]:is([data-chat-wide-short], [data-chat-short]) .chat-composer textarea { height: 44px !important; min-height: 44px; max-height: 44px; }
-html[data-ui-mode="touch"][data-chat-wide-short] .chat-composer-actions { min-height: 44px; }
 html[data-ui-mode="touch"][data-chat-wide-short] :is(.chat-compact-workers > summary, .chat-workers-dismiss) { min-height: 28px; }
 html[data-ui-mode="touch"][data-chat-wide-short] .chat-worker-row .chat-task-stop { min-height: 44px; height: 44px; padding-block: 0; align-self: flex-start; }
 html[data-ui-mode="touch"] .chat-subagent-open { min-height: 2.75rem; }
