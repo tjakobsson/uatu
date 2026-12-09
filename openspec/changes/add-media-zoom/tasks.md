@@ -1184,6 +1184,28 @@ E2E fixtures go through `/__e2e/reset` extras, as in
 - [x] 61.6 One compact-image fixture in the inline tests. Typed identity
   stays as decided in round 22.
 
+## 62. Fifty-fifth review fixes
+
+- [x] 62.1 The hit test judges paint order only at points inside a part's
+  own box; a strip painted outside it (a shadow, an outline) is decided by
+  stacking alone.
+- [x] 62.2 One stacking-filtered list per cover (`paintedAboveWithin`), for
+  listed and sampled covers and for the hit test's edge alike.
+- [x] 62.3 A style sheet inside an added or removed subtree marks the chrome
+  cache stale; a `<link>` counts only with `rel=stylesheet`.
+- [x] 62.4 A window or visual viewport resize marks the chrome cache stale
+  while a toolbar shows.
+- [x] 62.5 A keyboard click acts first and touches no pointer press.
+- [x] 62.6 Chat keeps an authored `<picture>` only as an inert wrapper: its
+  one image is the captured visual inside a button, never the picture's own
+  `<img>`, so no `<source>` loads. Spec and design say so; a chat test pins
+  it; no code change.
+- [x] 62.7 design.md: stacking is checked first; the contradictory sentence
+  is gone.
+- [x] 62.8 `chromeParts` and `regionsOf` shared; `paintingParts` reads
+  `positionOf` itself; no `pageChrome` wrapper; a named
+  `DOCUMENT_POSITION_FOLLOWING`.
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with

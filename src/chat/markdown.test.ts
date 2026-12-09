@@ -166,6 +166,20 @@ describe("chat Markdown security", () => {
     expect(document.querySelectorAll("img")).toHaveLength(1);
   });
 
+  test("an authored <picture> around an image keeps no <source> able to load: the captured image is never the picture's own <img>", () => {
+    const markdown = '<picture><source srcset="https://example.com/wide.png" media="(min-width: 1px)"><source srcset="./local.png"><img src="./shot.png" alt="Shot"></picture>';
+    // Captured: the one image is the capture's, inside its button, so the
+    // browser never selects a source for it (only a <picture>'s own <img> does).
+    const ready = parseHTML(renderChatMarkdown(markdown, { visuals: [{ index: 0, status: "ready", id: VISUAL_ID, mimeType: "image/png" }] })).document;
+    expect(ready.querySelectorAll("img")).toHaveLength(1);
+    expect(ready.querySelector("img")!.parentElement!.tagName).toBe("BUTTON");
+    expect(ready.querySelector("picture > img")).toBeNull();
+    // Not captured: no image at all.
+    for (const options of [{}, { visuals: [] }]) {
+      expect(parseHTML(renderChatMarkdown(markdown, options)).document.querySelector("img")).toBeNull();
+    }
+  });
+
   test("incomplete SVG has a generating placeholder and copyable inert source", () => {
     const html = renderChatMarkdown('```svg\n<svg onload="bad()"><text>&amp;</text>', {
       streaming: true,

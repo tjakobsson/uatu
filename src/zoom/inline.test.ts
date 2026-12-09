@@ -1494,6 +1494,55 @@ describe("inline controls for narrow media", () => {
     expect(frame.style.getPropertyValue("--media-zoom-toolbar-top")).toBe("600px");
   });
 
+  test("a cover met by a sample is measured by the same parts as a listed one: a part painted beneath the page's content never counts", () => {
+    // As above (a 140px window under a sticky header to 100, tall media at
+    // 300–400): the header also holds a flap painted beneath the page's
+    // content over the place right of the media, and a small badge in each
+    // place in view (right, left, and over the media), which the samples meet.
+    const { window, document } = dom('<header id="bar"><i id="flap"></i><b id="right"></b><b id="left"></b><b id="over"></b></header><p><img id="i" alt="Tall" src="a.png"></p>');
+    window.innerWidth = 900;
+    window.innerHeight = 140;
+    const bar = document.getElementById("bar")!;
+    const flap = document.getElementById("flap")!;
+    const right = document.getElementById("right")!;
+    const left = document.getElementById("left")!;
+    const over = document.getElementById("over")!;
+    placeAt(bar, 0, 0, 900, 100);
+    placeAt(flap, 400, 112, 190, 28);
+    placeAt(right, 585, 120, 5, 5);
+    placeAt(left, 150, 120, 5, 5);
+    placeAt(over, 350, 120, 5, 5);
+    const within = (element: Element, x: number, y: number) => {
+      const rect = element.getBoundingClientRect();
+      return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+    };
+    const stackAt = (x: number, y: number): Element[] => {
+      if (x < 0 || y < 0 || x > 900 || y > 140) return [];
+      if (y < 100) return [bar, document.body];
+      for (const badge of [right, left, over]) if (within(badge, x, y)) return [badge, document.body];
+      // The flap is painted beneath the page's content.
+      return within(flap, x, y) ? [document.body, flap] : [document.body];
+    };
+    (document as any).elementFromPoint = (x: number, y: number) => stackAt(x, y)[0] ?? null;
+    (document as any).elementsFromPoint = stackAt;
+    const style = (element: Element): Record<string, string> =>
+      element === bar ? { position: "sticky", backgroundColor: "rgb(255, 255, 255)" }
+        : element === flap || element === right || element === left || element === over ? { position: "absolute", backgroundColor: "rgb(0, 0, 0)" }
+        : { position: "static" };
+    window.getComputedStyle = (element: Element) => ({ ...style(element), getPropertyValue: (name: string) => style(element)[name] ?? "" });
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    placeAt(frame, 300, -500, 100, 610);
+    placeAt(image, 300, -500, 100, 610);
+    wrappingToolbar(frame, 300, -548);
+    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    frame.dispatchEvent(event(window, "focusin"));
+    // Every place shows as much (each less its badge): the first, right of
+    // the media, is kept; the flap beneath the content takes nothing from it.
+    expect(frame.classList.contains("has-toolbar-beside")).toBe(true);
+    expect(frame.style.getPropertyValue("--media-zoom-toolbar-left")).toBe("100px");
+  });
+
   test("where the toolbar fits nowhere whole, it goes below the sticky header, showing what it can, not under it", () => {
     // 140px window, 100px header: 40px of the 48px toolbar can show, from 100.
     const frame = besideUnderHeader(100, 140, 2000);
@@ -1746,6 +1795,28 @@ describe("inline controls for narrow media", () => {
     window.getComputedStyle = (element: Element, pseudo?: string | null) => ({ ...style(element, pseudo), getPropertyValue: (name: string) => style(element, pseudo)[name] ?? "" });
     return compactImage(window, document);
   }
+
+  test("a shadow cast outside its element's box is judged by stacking, not the hit test: a header the pointer can hit, with only `0 8px 0`, covers the place", () => {
+    // The header's box is 60–100, where the hit test meets it; its shadow
+    // paints 100–108, over the place above the media (102–150), where the
+    // hit test meets only the page beneath (a shadow is never hit).
+    const { window, document } = dom('<header id="bar"></header><p id="p"><img id="i" alt="Narrow" src="a.png"></p>');
+    window.innerWidth = 400;
+    window.innerHeight = 600;
+    const bar = document.getElementById("bar")!;
+    const paragraph = document.getElementById("p")!;
+    placeAt(bar, 100, 60, 300, 40);
+    const outside = (x: number, y: number) => x < 0 || y < 0 || x > 400 || y > 600;
+    const inBar = (x: number, y: number) => x >= 100 && x <= 400 && y >= 60 && y <= 100;
+    (document as any).elementFromPoint = (x: number, y: number) => (outside(x, y) ? null : inBar(x, y) ? bar : paragraph);
+    (document as any).elementsFromPoint = (x: number, y: number) => (outside(x, y) ? [] : [...(inBar(x, y) ? [bar] : []), paragraph, document.body, document.documentElement]);
+    const plain = { position: "static", visibility: "visible", opacity: "1", backgroundColor: "rgba(0, 0, 0, 0)", backgroundImage: "none", borderTopWidth: "0px", borderRightWidth: "0px", borderBottomWidth: "0px", borderLeftWidth: "0px", boxShadow: "none", outlineStyle: "none", pointerEvents: "auto", content: "none" };
+    const style = (element: Element, pseudo?: string | null): Record<string, string> =>
+      element === bar && !pseudo ? { ...plain, position: "sticky", zIndex: "10", boxShadow: "rgb(0, 0, 0) 0px 8px 0px 0px" } : plain;
+    window.getComputedStyle = (element: Element, pseudo?: string | null) => ({ ...style(element, pseudo), getPropertyValue: (name: string) => style(element, pseudo)[name] ?? "" });
+    const frame = compactImage(window, document);
+    expect(frame.classList.contains("has-toolbar-below")).toBe(true);
+  });
 
   test("a border-only wrapper's own children still paint: a painted child over the place covers it", () => {
     // The aside paints only its bottom border (56–60); its child, in normal
@@ -2133,6 +2204,38 @@ describe("inline controls for narrow media", () => {
       collected = line.deref() === undefined;
     }
     expect(collected).toBe(true);
+  });
+
+  test("a resize past a media query's breakpoint finds the page's chrome again: a banner it makes fixed moves a shown toolbar", async () => {
+    const { window, document, nextFrame } = dom('<aside id="bar"></aside><p><img id="i" alt="Narrow" src="a.png"></p>');
+    window.innerWidth = 400;
+    window.innerHeight = 600;
+    const bar = document.getElementById("bar")!;
+    placeAt(bar, 150, 110, 190, 30);
+    // The page's CSS: `@media (max-height: 500px) { #bar { position: fixed } }`.
+    (document as any).elementFromPoint = (x: number, y: number) => (x < 0 || y < 0 || x > 400 || y > window.innerHeight ? null : document.body);
+    window.getComputedStyle = (element: Element) => {
+      const style: Record<string, string> = { position: element === bar && window.innerHeight <= 500 ? "fixed" : "static" };
+      return { ...style, getPropertyValue: (name: string) => style[name] ?? "" };
+    };
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    placeAt(frame, 150, 150, 100, 100);
+    placeAt(image, 150, 150, 100, 100);
+    wrappingToolbar(frame, 150, 102);
+    for (const [key, value] of Object.entries({ naturalWidth: 400, naturalHeight: 400, complete: true, clientWidth: 100, getClientRects: () => [{}] })) Object.defineProperty(image, key, { configurable: true, value });
+    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    control(frame, "Zoom in").click();
+    for (let i = 0; i < 3; i += 1) {
+      await Promise.resolve();
+      nextFrame();
+    }
+    expect(frame.classList.contains("has-toolbar-below")).toBe(false);
+    // The window gets shorter, with no change to the page's elements.
+    window.innerHeight = 480;
+    window.dispatchEvent(new window.Event("resize"));
+    nextFrame();
+    expect(frame.classList.contains("has-toolbar-below")).toBe(true);
   });
 
   test("a style sheet added or changed finds the page's chrome again everywhere: an element it makes fixed moves a shown toolbar", async () => {

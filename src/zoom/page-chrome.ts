@@ -75,8 +75,9 @@ export class PageChrome {
     return this.parts.get(chrome);
   }
 
-  // Drop everything kept: the next read scans the page.
-  private markStale(): void {
+  // Drop everything kept: the next read scans the page. Also for a change no
+  // mutation reports (a resize past a media query's breakpoint).
+  markStale(): void {
     this.elements = null;
     this.parts.clear();
     this.addedSubtrees.clear();
@@ -84,8 +85,8 @@ export class PageChrome {
   }
 
   private note(record: MutationRecord): void {
-    const nodes = [record.target, ...Array.from(record.addedNodes ?? []), ...Array.from(record.removedNodes ?? [])];
-    if (record.type === "attributes" || nodes.some(isStyleSheetNode)) {
+    const moved = [...Array.from(record.addedNodes ?? []), ...Array.from(record.removedNodes ?? [])];
+    if (record.type === "attributes" || isStyleSheetNode(record.target) || moved.some(holdsStyleSheet)) {
       this.markStale();
       return;
     }
@@ -130,13 +131,25 @@ export class PageChrome {
     for (const element of Array.from(this.parts.keys())) if (!chrome.has(element)) this.parts.delete(element);
     for (const element of reread) this.parts.set(element, this.rules.partsOf(element));
     // In document order, as a page-wide scan lists it.
-    return Array.from(chrome).sort((a, b) => (a.compareDocumentPosition(b) & 4 ? -1 : 1));
+    return Array.from(chrome).sort((a, b) => (a.compareDocumentPosition(b) & DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
   }
 }
 
-// A style sheet's element, or text inside one.
+// `Node.DOCUMENT_POSITION_FOLLOWING`: the other node follows this one.
+const DOCUMENT_POSITION_FOLLOWING = 4;
+
+// A style sheet's element (a `<style>`, or a `<link>` whose `rel` names a
+// style sheet), or text inside one.
 function isStyleSheetNode(node: Node): boolean {
   const element = node.nodeType === 1 ? (node as Element) : node.parentElement;
   const name = element?.tagName.toUpperCase();
-  return name === "STYLE" || name === "LINK";
+  if (name === "STYLE") return true;
+  return name === "LINK" && (element!.getAttribute("rel") ?? "").toLowerCase().split(/\s+/).includes("stylesheet");
+}
+
+// Whether a node added or removed is a style sheet or holds one anywhere
+// in its subtree.
+function holdsStyleSheet(node: Node): boolean {
+  if (isStyleSheetNode(node)) return true;
+  return node.nodeType === 1 && Array.from((node as Element).querySelectorAll("style, link")).some(isStyleSheetNode);
 }

@@ -2181,15 +2181,16 @@ box within the visible area, less the union of every piece of page chrome
 over it, each by its own rect: the page's sticky and fixed elements, kept
 per document by its own unit (`PageChrome`) and kept current from what the
 page changes while a toolbar shows (only an added subtree or the chrome
-around a change is looked at; an attribute or style sheet change looks again
-everywhere; with no toolbar shown nothing is kept, only marked stale),
+around a change is looked at; an attribute or style sheet change, or a
+resize, looks again everywhere; with no toolbar shown nothing is kept, only
+marked stale),
 so one between the hit-test samples counts too, each part covering only
 where it paints (a bottom border alone, just that strip) and cut by every
 overflow-clipping
 ancestor along its containing-block chain up to the viewport,
 `clippedWithin`; the samples still count a cover with no box),
 a tie going to the larger share of it, then to the controls less squeezed
-(`betterPlacement`, `visiblePixels`, `pageChrome`). It
+(`betterPlacement`, `visiblePixels`, `PageChrome`). It
 registers no `wheel` listener, so it never holds up a scroll. Touch gets a
 pinch through `touch-action: pan-x pan-y` at fit plus a non-passive listener
 that claims a second finger, and `touch-action: none` once zoomed; media a

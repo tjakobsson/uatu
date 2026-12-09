@@ -67,6 +67,28 @@ describe("the page's chrome, kept current", () => {
     expect(scans.count).toBe(3);
   });
 
+  test("a style sheet inside what is added or removed has the next read scan the page too", async () => {
+    const { document, cache, scans, delivered } = page('<header data-fixed></header><div id="log"></div>', () => true);
+    cache.chrome();
+    const holder = document.createElement("div");
+    holder.innerHTML = "<section><style>#log { position: fixed }</style></section>";
+    document.getElementById("log")!.append(holder);
+    await delivered();
+    cache.chrome();
+    expect(scans.count).toBe(2);
+    holder.remove();
+    await delivered();
+    cache.chrome();
+    expect(scans.count).toBe(3);
+    // A link that is no style sheet changes no style.
+    const icon = document.createElement("div");
+    icon.innerHTML = '<link rel="icon" href="a.png">';
+    document.getElementById("log")!.append(icon);
+    await delivered();
+    cache.chrome();
+    expect(scans.count).toBe(3);
+  });
+
   test("while no toolbar shows, a change is not noted: the cache is stale, and asks for nothing", async () => {
     let showing = true;
     const { document, cache, scans, delivered, changes } = page('<header data-fixed></header><div id="log"></div>', () => showing);

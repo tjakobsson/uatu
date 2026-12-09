@@ -506,15 +506,23 @@ function createViewer(): ViewerInternals {
   // A touch scroll of an overflowing caption stays the browser's (its
   // `touch-action`), which cancels the press here.
   trackPointers(caption, () => caption);
-  // A click acts unless the press it ends moved past the slop or took part in
-  // a multi-pointer gesture: the press of the pointer it comes from (a
-  // PointerEvent click names it; else the pointer last released).
+  // A keyboard's click (Enter or Space on a control: a `detail` of 0, or a
+  // pointer id of -1, Chromium's for a click no pointer made) always acts,
+  // first, and touches no press: a mouse press held meanwhile is still the
+  // one its own click is judged by. A pointer's click acts unless the press
+  // it ends moved past the slop or took part in a multi-pointer gesture: the
+  // press of the pointer it comes from (a PointerEvent click names it; else
+  // the pointer last released).
   const settled = (act: () => void) => (event: MouseEvent) => {
     const named = (event as Partial<PointerEvent>).pointerId;
+    if (event.detail === 0 || named === -1) {
+      act();
+      return;
+    }
     const id = typeof named === "number" && named >= 0 && toolbarPresses.has(named) ? named : lastReleased;
     const press = id === null ? undefined : toolbarPresses.get(id);
     if (id !== null) toolbarPresses.delete(id);
-    if (event.detail !== 0 && press && (press.multiPointer || press.travel.outgrewSlop())) return;
+    if (press && (press.multiPointer || press.travel.outgrewSlop())) return;
     act();
   };
 

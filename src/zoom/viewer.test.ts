@@ -499,6 +499,30 @@ describe("closing the media viewer", () => {
     expect(h.document.querySelector("dialog.media-viewer")!.hasAttribute("open")).toBe(true);
   });
 
+  test("a keyboard click while the mouse holds a press acts, and leaves that press as it is: the drag still keeps Close from acting", () => {
+    h.viewer.openMediaViewer({ kind: "raster", src: "http://localhost/shot.png" }, {});
+    const close = h.document.querySelector<HTMLButtonElement>('.media-viewer-toolbar [aria-label="Close image viewer"]')!;
+    const zoomOut = h.document.querySelector<HTMLButtonElement>('.media-viewer-toolbar [aria-label="Zoom out"]')!;
+    const zoomIn = h.document.querySelector<HTMLButtonElement>('.media-viewer-toolbar [aria-label="Zoom in"]')!;
+    const dialog = h.document.querySelector("dialog.media-viewer")!;
+    // An earlier mouse click, so the pointer last released is the mouse's.
+    sendPointer(zoomOut, "pointerdown", 1, "mouse", 300);
+    sendPointer(zoomOut, "pointerup", 1, "mouse", 300);
+    sendPointer(zoomOut, "click", 1, "mouse", 300);
+    // The mouse presses Close and holds it; Enter on Zoom in meanwhile.
+    sendPointer(close, "pointerdown", 1, "mouse", 10);
+    // A keyboard's click: no pointer, a `detail` of 0.
+    const enter = new h.window.Event("click", { bubbles: true, cancelable: true });
+    Object.defineProperty(enter, "detail", { value: 0 });
+    zoomIn.dispatchEvent(enter);
+    // The held press drags away and back: still a drag, so Close does nothing.
+    sendPointer(close, "pointermove", 1, "mouse", 80);
+    sendPointer(close, "pointermove", 1, "mouse", 11);
+    sendPointer(close, "pointerup", 1, "mouse", 11);
+    sendPointer(close, "click", 1, "mouse", 11);
+    expect(dialog.hasAttribute("open")).toBe(true);
+  });
+
   test("a toolbar press that took part in a pinch never activates its control, however little it moved", () => {
     h.viewer.openMediaViewer({ kind: "raster", src: "http://localhost/shot.png" }, {});
     const close = h.document.querySelector<HTMLButtonElement>('.media-viewer-toolbar [aria-label="Close image viewer"]')!;

@@ -416,9 +416,11 @@ both themes. Content comes from the descriptor:
   `previewImageSource`. The placeholder carries a marker of its own, never
   recognized by the shape an SVG `data:` URL has. No surface shows a
   `<picture>` with a `data:` candidate of a document's own (rendering drops
-  every `data:` candidate and `src`; chat and the image file preview render
-  no `<picture>`), so the placeholder is the only `data:` source a picture
-  shows. SVG stays an `<img>`.
+  every `data:` candidate and `src`; chat keeps an authored `<picture>`
+  only as an inert wrapper, its one image the captured visual inside a
+  button, never the picture's own `<img>`, so no `<source>` loads; the image
+  file preview renders no `<picture>`), so the placeholder is the only
+  `data:` source a picture shows. SVG stays an `<img>`.
 
 Backdrop dismissal: a press and release on the viewport that `gestures.ts`
 classifies as a tap closes the viewer when the whole press was on the empty
@@ -606,7 +608,9 @@ leaves the set only once a touchend or touchcancel reports no touch left
 pointercancel too. A
 second pointer of any type, a mouse as much as a finger, hands every touch
 still deciding whether it scrolls overflowing chrome to the tracker, so
-that touch is marked too. Presses are kept per pointer. The pan bound keeps the media clear of the
+that touch is marked too. Presses are kept per pointer. A keyboard's click
+(a `detail` of 0, or Chromium's pointer id -1) acts first and touches no
+press: a mouse press held meanwhile keeps its own travel. The pan bound keeps the media clear of the
 chrome's real bands (`chromeBands`), also where fit ignores them
 (`fitBandsOf`, more than half the height). An image is media only with a
 usable source: its own, or for a `<picture>` whose fallback has none, a
@@ -679,24 +683,30 @@ of where they meet, the stack of hits meets the chrome before the media's
 frame or the page's content, at the middle or near any corner of where they
 meet), so chrome behind the content covers nothing, and something over one
 point of a larger cover does not hide the rest of it. A cover is measured
-where it paints (`paintedBoxes`: its own box and those of its absolutely or
-fixed placed descendants, found with the page's chrome in one pass and
-cached with it), so a zero-height sticky slot's absolutely placed bar (the
-Find bar) covers. The parts are the outermost elements in the chrome that
-paint their own box (`paintsOwnBox`: a background, border, shadow,
+where it paints above the toolbar (`paintedAboveWithin`: the regions of its
+painting parts, its own and those of its absolutely or fixed placed
+descendants, found with the page's chrome and cached with it, that
+`paintsAbove` judges above), so a zero-height sticky slot's absolutely
+placed bar (the Find bar) covers; a cover a sample meets is measured by
+the same list. The parts are the outermost elements in the chrome that
+paint something of their own (`ownPaint`: a background, border, shadow,
 outline, text of their own or replaced content; what a style does not
 report counts as painting), so a transparent wrapper (the chat's date
-separator row) stands for nothing and only its date pill covers. A part
-the hit test cannot see (`pointer-events: none`) is taken to paint above.
+separator row) stands for nothing and only its date pill covers.
 The wrap decision uses the same exact rule as the whole fit. The page's
 chrome cache ignores changes inside any host it places a toolbar for
 (`placementHosts`), a fixed contract with no parameter. A hit test that
 meets chrome where it paints nothing (`paintsAtHit`) looks through it, as
-for undrawn chrome. A part the hit test cannot see (`pointer-events: none`)
-is judged by its computed stacking against the toolbar's (`stacksAbove`:
-the outermost stacking context on each one's way to their common ancestor,
-else the positioned layer, else the flow, then tree order), and painting
-above only where that cannot tell. Chrome that changes while a toolbar
+for undrawn chrome. Stacking is checked first: a part whose computed
+stacking puts it beneath the toolbar's (`stacksAbove`: the outermost
+stacking context on each one's way to their common ancestor, else the
+positioned layer, else the flow, then tree order) paints above nothing.
+Otherwise the hit test judges it only at points inside its own border box;
+a part the hit test cannot see (`pointer-events: none`), or a strip it
+paints outside that box (an outline's ring, a shadow cast by its offset),
+is decided by stacking alone, painting above since stacking did not put it
+beneath. A sampled cover and a listed one are measured by the same
+stacking-filtered parts. Chrome that changes while a toolbar
 shows places every shown toolbar again, once a frame (the watches of
 `ToolbarScrollWatch`). The visible area's clipping edges are read to the
 fraction (`paddingBox`: the border box less borders and any scrollbar), not
@@ -734,8 +744,9 @@ what paints it, which changes are the placement's own): one page-wide scan,
 then, while a toolbar shows, added subtrees and the chrome around a text or
 child change are looked at, so a streaming chat reply never has the page
 scanned whole again; an attribute change (any element can become chrome
-by the page's CSS) or a style sheet change marks it stale for a full scan
-on the next frame. While no toolbar shows, nothing is noted, only marked
+by the page's CSS), a style sheet change (one inside an added or removed
+subtree included) or a resize of the window or visual viewport (a media
+query's breakpoint) marks it stale for a full scan on the next frame. While no toolbar shows, nothing is noted, only marked
 stale, so no node the page lets go is held. One tolerance, `WHOLE_EPSILON`
 (1e-6), serves every comparison of the placement, the ranking's pixels,
 shares and control widths included. A whole fit is judged on the box: its
