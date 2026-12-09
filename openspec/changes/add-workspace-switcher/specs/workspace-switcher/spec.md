@@ -33,7 +33,7 @@ Activating the switcher SHALL open one labelled modal dialog titled `Switch`: a 
 #### Scenario: The status card
 - **WHEN** the switcher opens on `uatu · feat/switcher`
 - **THEN** the card reads `Working in uatu · feat/switcher`
-- **AND** while the current session is stopped the card reads `Working in … · Stopped` with Start, which starts the session in place without navigating
+- **AND** while the current session is stopped the card reads `Working in … · Stopped` with Start, which starts the session in place without navigating, reads `Starting…` until the session reports running, and starts nothing more when pressed again meanwhile
 - **AND** when the current checkout is missing or replaced, the card names that in place of `Stopped` (`Missing checkout`, `Missing folder` or `Identity conflict`) and offers no Start
 
 #### Scenario: One search
@@ -47,8 +47,13 @@ Activating the switcher SHALL open one labelled modal dialog titled `Switch`: a 
 - **WHEN** focus is in the search field
 - **THEN** it is a combobox over the Checkouts listbox: ArrowDown and ArrowUp move the active row and wrap at both ends, Enter activates it, and Escape closes the dialog, and nothing behind it such as the document Outline, with focus returned to the control that opened it
 - **AND** Tab and Shift+Tab stay inside the dialog while it is open
+- **AND** while it is open, the find shortcuts (⌘F, ⇧⌘F, ⌘G and their Ctrl forms) do not act on the surfaces behind it
 - **AND** each repository group is a labelled group, each row is named by both its lines and its state in words plus what Enter does, and no state relies on colour alone
 - **AND** every control in the dialog has a tap box at least 44px tall on touch
+
+#### Scenario: A narrow desktop window
+- **WHEN** the switcher opens in desktop mode in a window 390px wide, from the chip or from the collapsed sidebar's rail
+- **THEN** the panel stays whole inside the viewport, its left edge moved in from its anchor as far as it needs
 
 #### Scenario: Landscape phone
 - **WHEN** the switcher opens on an 844×390 touch phone
@@ -65,7 +70,7 @@ Activating the switcher SHALL open one labelled modal dialog titled `Switch`: a 
 - **WHEN** the switcher lists other checkouts
 - **THEN** line 1 is the checkout's name: the repository for a main checkout, the branch for a worktree, the display name otherwise
 - **AND** line 2, muted, is the branch unless line 1 already is the branch; then, when another workspace has the same name (for a worktree, another of its repository's), the workspace's path, or its stable id when no path is known; then one state
-- **AND** rows are ordered awaiting you, working, finished, idle, stopped, then unavailable
+- **AND** rows are ordered awaiting you, working, finished, idle, stopped, then unavailable; without headings, that order runs across the repository's checkouts and plain folders alike
 
 #### Scenario: Checkouts of two repositories
 - **WHEN** the switcher opens in `atlas · main` and the Hub also has `atlas`'s worktrees `feature/alpha` and `fix/pane-heights` and the repository `beacon` with its worktree `feat/search`
@@ -111,7 +116,7 @@ Beside each Checkouts row, a More actions button SHALL offer what the Hub's stat
 - **AND** ArrowDown and ArrowUp move and wrap, Home and End jump, and Escape or Tab closes the menu onto the button, with the switcher still open
 - **AND** the button is one Tab stop in the dialog, and on touch the button and each item are at least 44px square
 - **AND** Delete worktree and Remove from Uatu open the Hub's own confirmation dialogs over the switcher; Cancel changes nothing and gives focus back to the button, and a confirmed one removes the row and leaves focus where the dialog starts it
-- **AND** a live refresh, the checkout starting included, keeps the button and an open menu as they are
+- **AND** a live refresh, the checkout starting included, keeps the button and an open menu, whose items follow what the checkout now allows: a stopped worktree that starts while its menu is open keeps only `Delete worktree`, and an item no longer allowed when chosen opens nothing
 
 #### Scenario: Retrying a missing checkout
 - **WHEN** a worktree's folder is gone and the user chooses Retry refresh from its row's More actions
