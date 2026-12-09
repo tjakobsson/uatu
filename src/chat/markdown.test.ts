@@ -180,6 +180,21 @@ describe("chat Markdown security", () => {
     }
   });
 
+  test("a ready image inside a disclosure's summary stays plain: no zoom frame, no enlarge control, so activating it toggles the disclosure", () => {
+    const markdown = '<details><summary><img src="./shot.png" alt="Shot"> More</summary>Body</details>\n\n![Outside](./other.png)';
+    const { document } = parseHTML(renderChatMarkdown(markdown, { visuals: [
+      { index: 0, status: "ready", id: VISUAL_ID, mimeType: "image/png" },
+      { index: 1, status: "ready", id: VISUAL_ID, mimeType: "image/png" },
+    ] }));
+    const summary = document.querySelector("summary")!;
+    const image = summary.querySelector("img")!;
+    expect(image.getAttribute("alt")).toBe("Shot");
+    expect(summary.querySelector(".media-zoom-frame, button")).toBeNull();
+    // An image outside the summary is framed as ever.
+    expect(document.querySelectorAll(".media-zoom-frame")).toHaveLength(1);
+    expect(document.querySelector(".media-zoom-frame img")!.getAttribute("alt")).toBe("Outside");
+  });
+
   test("incomplete SVG has a generating placeholder and copyable inert source", () => {
     const html = renderChatMarkdown('```svg\n<svg onload="bad()"><text>&amp;</text>', {
       streaming: true,

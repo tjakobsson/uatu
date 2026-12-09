@@ -670,119 +670,66 @@ below, right, left, over the top), each with the toolbar laid out for its
 room and measured: a place counts only if the toolbar's whole box, width and
 height, is inside the visible area and the page's own there. The first that
 is wins; where none is, the one showing the most visible square pixels of
-the toolbar: the box within the visible area, less the union of what covers
-it, so a place under a sticky header counts for nothing. The covers are the
-page's drawn sticky and fixed chrome whose rect meets the box, wherever it
-lies, plus what the hit-test samples meet as a fallback: a sampled cover
-passes the same drawn check (a transparent element is still hit-tested but
-covers nothing, and is looked through, down the browser's stack of hits,
-`elementsFromPoint`, to what lies beneath) and counts by its own rect where
-that holds the point, else by the share of samples clear. Listed chrome
-counts only where it paints above the place (`paintsAbove`: at the middle
-of where they meet, the stack of hits meets the chrome before the media's
-frame or the page's content, at the middle or near any corner of where they
-meet), so chrome behind the content covers nothing, and something over one
-point of a larger cover does not hide the rest of it. A cover is measured
-where it paints above the toolbar (`paintedAboveWithin`: the regions of its
-painting parts, its own and those of its absolutely or fixed placed
-descendants, found with the page's chrome and cached with it, that
-`paintsAbove` judges above), so a zero-height sticky slot's absolutely
-placed bar (the Find bar) covers; a cover a sample meets is measured by
-the same list. The parts are the outermost elements in the chrome that
-paint something of their own (`ownPaint`: a background, border, shadow,
-outline, text of their own or replaced content; what a style does not
-report counts as painting), so a transparent wrapper (the chat's date
-separator row) stands for nothing and only its date pill covers.
-The wrap decision uses the same exact rule as the whole fit. The page's
-chrome cache ignores changes inside any host it places a toolbar for
-(`placementHosts`), a fixed contract with no parameter. A hit test that
-meets chrome where it paints nothing (`paintsAtHit`) looks through it, as
-for undrawn chrome. Stacking is checked first: a part whose computed
-stacking puts it beneath the toolbar's (`stacksAbove`: the outermost
-stacking context on each one's way to their common ancestor, else the
-positioned layer, else the flow, then tree order) paints above nothing.
-Otherwise the hit test judges it only at points inside its own border box;
-a part the hit test cannot see (`pointer-events: none`), or a strip it
-paints outside that box (an outline's ring, a shadow cast by its offset),
-is decided by stacking alone, painting above since stacking did not put it
-beneath. A sampled cover and a listed one are measured by the same
-stacking-filtered parts. Chrome that changes while a toolbar
-shows places every shown toolbar again, once a frame (the watches of
-`ToolbarScrollWatch`). The visible area's clipping edges are read to the
-fraction (`paddingBox`: the border box less borders and any scrollbar), not
-from whole-pixel `clientWidth` and `clientHeight`. A chrome element whose `::before` or `::after` generates a drawn box counts
-as painting its own box (`generatesPseudoBox`), conservatively. The chrome
-cache's observer takes every attribute (a `data-*` state the page's CSS
-shows chrome by), skips changes inside placement hosts, lets go at once of
-watches whose toolbar no longer shows, and places the shown ones again once
-a frame (`placeIfShown`); with none shown it asks for no frame. One
-predicate (`isChromePosition`, sticky or fixed) decides what is chrome.
-Every comparison in the placement (a clip, a squeeze, a pixel or share
-ranking, the wrap decision) is exact up to floating-point rounding
-(`WHOLE_EPSILON` and the pixel tie, 1e-6). The viewer rechecks whether its
-toolbar or caption overflows whenever their content changes (`syncToolbar`,
-the one place its actions change, and `syncCaption`), since a change that
-only grows their scroll height reaches no ResizeObserver.
-The first uncovered row of the media's visible part (`visibleTop`) takes the
-lower of two edges until both agree: where the page's chrome paints
-(`paintedCoverEdge`, a header the pointer passes through included, read
-from the painted boxes' bottom edges with no probe offset, so a strip of a
-quarter pixel counts) and the
-hit test (`hitTestEdge`), each place read across its own columns (each side
-beside the media, and the place over the top). A cover counts only where
-the toolbar does not stack above it (`beneathToolbar`, by `stacksAbove`):
-one rule for listed and sampled covers. A piece of chrome covers where it
-paints (`ownPaint`, `paintedRegions`): its whole box where it has a
-background, text, replaced content or a drawn pseudo-element, else only the
-strips it paints (each painted border edge, an outline's ring, and each
-outer shadow cast by its offset: the box moved and grown by blur and
-spread, less the box), and a hit on a part's own box counts only within
-those; what a strip-only part holds is looked through for parts of its own.
-The page's chrome is owned by its own unit (`PageChrome`,
-`zoom/page-chrome.ts`), which takes the placement's rules (what is chrome,
-what paints it, which changes are the placement's own): one page-wide scan,
-then, while a toolbar shows, added subtrees and the chrome around a text or
-child change are looked at, so a streaming chat reply never has the page
-scanned whole again; an attribute change (any element can become chrome
-by the page's CSS), a style sheet change (one inside an added or removed
-subtree included) or a resize of the window or visual viewport (a media
-query's breakpoint) marks it stale for a full scan on the next frame. While no toolbar shows, nothing is noted, only marked
-stale, so no node the page lets go is held. One tolerance, `WHOLE_EPSILON`
-(1e-6), serves every comparison of the placement, the ranking's pixels,
-shares and control widths included. A whole fit is judged on the box: its
-bounds within that tolerance, and no more than that many square px of what
-shows of it covered by chrome, an area rather than a share. A part of chrome
-is measured where it shows (`clippedWithin`): cut by every overflow-clipping
-ancestor along its containing-block chain up to the viewport, the chrome's
-own ancestors included, so a wrapper around a sticky header cuts it, while a
-static clipper around fixed chrome does not (fixed chrome passes every
-ancestor that is no containing block for it: no transform, filter,
-perspective or containment; absolute parts pass static ancestors). Overflow
-on the root, or on the body while the root's is visible, is the viewport's,
-which the visible area stands for. One placement context (`Placement`: the frame, its
-toolbar, the page's chrome) is what each step reads, and one stack
-traversal (`firstPaintingHit`) serves the hit test and the paint order,
-each deciding what the hit it finds means. Down a point's stack of hits, chrome that paints
-nothing where hit is looked through in the paint order too
-(`paintsAboveAt`). A toolbar counts as shown (`toolbarShows`) by the
-condition the stylesheet shows it on: hovered or holding focus where the
-primary pointer hovers, holding keyboard focus anywhere, zoomed by touch,
-or zoomed at all where the pointer does not hover; a mouse-zoomed toolbar
-hover and focus have left asks for no placement.
-The observer also takes character data, so a fixed banner whose text alone
-grows re-places a shown toolbar. `stacksAbove` treats every element that
-makes a stacking context by the CSS rules (`createsStackingContext`: a
-z-index on a positioned or flex/grid item, fixed or sticky, opacity below 1,
-transform, filter, perspective, clip-path, mask, blend mode, isolation,
-layout or paint containment, `will-change` naming any property that would
-make one, translate, rotate and scale included) as a layer at its
-z-index (auto as 0), and counts chrome as above where a style cannot be
-read. Whole means whole within floating-point noise
-(`WHOLE_EPSILON`, 1e-6): no clipped fraction of a pixel, controls at
-exactly full size. Overlapping covers count once. Only a real
-difference in pixels ranks (1e-6 is a tie); a tie goes to the larger share
-of the toolbar shown, then to the controls less squeezed
-(`controlWidthFraction`).
+the toolbar: the box within the visible area, less the union of the chrome
+boxes over it, so a place under a sticky header counts for nothing.
+
+Page chrome follows a bounded rule. It is every element whose computed
+position is sticky or fixed and that is rendered (`isDrawn`: not
+`display: none`, not hidden, opacity above 0), other than one around or
+inside the media, and each covers its border box cut to the visible area.
+Nothing else is read: no paint inside or beyond the box, no stacking order.
+The browser's hit test at the sample points is the cheap second check
+(`probe`): a sample inside a rendered sticky or fixed element that does not
+hold the media, outside the window, or outside the media's own scroller is
+covered; one on the media, its frame or its toolbar, or on the page's own
+content, is clear. A place fits whole when it lies inside the visible area
+and meets no chrome box and no covered sample; otherwise the places rank
+by visible square pixels less the chrome boxes (the samples' share standing
+in where a sample is covered by something no box holds), then by share,
+then by control width. The first uncovered row of the media's visible part
+(`visibleTop`) is the lower of the chrome boxes' bottom edges across the
+place's own columns (`chromeEdge`) and the hit test's first clear row
+(`hitTestEdge`), until both agree.
+
+The list of chrome is read with one pass over the page (`pageChrome`: one
+`querySelectorAll` and a computed position each) per placement. While a
+toolbar shows, every scroll, resize and change of the page (a
+MutationObserver taking every kind, changes inside the hosts the placement
+writes to, `placementHosts`, excepted) places every shown toolbar again,
+once a frame, and marks the list stale; a page that keeps changing (a reply
+streaming into the chat) is read at most every 250 ms
+(`RESCAN_INTERVAL_MS`), the last list standing in between, with one more
+placement when the interval is up so its last change is read. A list kept
+between placements is used only while observed and unchanged. While no
+toolbar shows, nothing is observed and no list is kept: the last watch let
+go disconnects the observer.
+
+Known limits, accepted with the rule: chrome whose paint reaches beyond its
+box (a shadow, an outline, a pseudo-element, overflowing content) covers
+only its box; a restyle with no change to the page's elements (a rule
+inserted into a style sheet, a sheet loading late) is seen at the next
+scroll, resize or change; and paint order is not read, so chrome painted
+beneath the page's content still counts, which errs toward moving the
+toolbar. Earlier rounds modelled paint strips, shadows, stacking contexts
+and an incremental cache; each case added machinery without converging,
+and the bounded rule replaced them.
+
+The visible area's clipping edges are read to the fraction (`paddingBox`:
+the border box less borders and any scrollbar), not from whole-pixel
+`clientWidth` and `clientHeight`. A toolbar counts as shown
+(`toolbarShows`) by the condition the stylesheet shows it on: hovered or
+holding focus where the primary pointer hovers, holding keyboard focus
+anywhere, zoomed by touch, or zoomed at all where the pointer does not
+hover; a mouse-zoomed toolbar hover and focus have left asks for no
+placement. The viewer rechecks whether its toolbar or caption overflows
+whenever their content changes (`syncToolbar`, the one place its actions
+change, and `syncCaption`), since a change that only grows their scroll
+height reaches no ResizeObserver. Every comparison in the placement (a
+clip, a squeeze, a pixel or share ranking, the wrap decision) is exact up to
+floating-point rounding (`WHOLE_EPSILON`, 1e-6): no clipped fraction of a
+pixel, controls at exactly full size. Overlapping covers count once. Only a
+real difference in pixels ranks; a tie goes to the larger share of the
+toolbar shown, then to the controls less squeezed (`controlWidthFraction`).
 In a short pane the side whose wrapped rows fit in height is taken over one
 that only fits them in width.
 

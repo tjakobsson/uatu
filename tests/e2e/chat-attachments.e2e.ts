@@ -8,6 +8,7 @@ import {
   centreOf,
   checkerboardPng,
   expectShortViewerInvariants,
+  SHORT_VIEWS,
   expectViewerChromeReachable,
   expectViewerClosed,
   expectViewerOpen,
@@ -582,18 +583,14 @@ test.describe("attachment viewer", () => {
     await expectPanKeepsStripShown(page, 30, 60);
   });
 
-  for (const rootFont of [16, 16.25, 20, 24]) {
-    for (const inset of [0, 14]) {
-      for (const height of [60, 100]) {
-        test(`with a caption on a fine pointer, 320×${height}, ${inset}px inset, ${rootFont}px root font: the chrome holds the short-view invariants`, async ({ page }) => {
-          await newConversation(page);
-          await attachViaPicker(page, "a long screenshot name.png", checkerboardPng(400, 300));
-          await page.locator("#chat-attachments .chat-attachment-view").click();
-          await expectViewerOpen(page);
-          await expectShortViewerInvariants(page, { rootFont, inset, height, pointer: "fine" });
-        });
-      }
-    }
+  for (const { rootFont, inset, height } of SHORT_VIEWS) {
+    test(`with a caption on a fine pointer, 320×${height}, ${inset}px inset, ${rootFont}px root font: the chrome holds the short-view invariants`, async ({ page }) => {
+      await newConversation(page);
+      await attachViaPicker(page, "a long screenshot name.png", checkerboardPng(400, 300));
+      await page.locator("#chat-attachments .chat-attachment-view").click();
+      await expectViewerOpen(page);
+      await expectShortViewerInvariants(page, { rootFont, inset, height, pointer: "fine" });
+    });
   }
 
   // Overflow is read as scrollHeight past clientHeight, with no tolerance:

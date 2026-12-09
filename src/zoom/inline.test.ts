@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { parseHTML } from "linkedom";
 
+import { collected } from "../../tests/collected";
+
 import { KEY_PAN_STEP, KEY_PAN_STEP_LARGE } from "./transform";
 
 import {
@@ -27,11 +29,16 @@ type ResizeCallback = (entries: { target: Element; contentRect: Rect }[]) => voi
 const LEAKED = ["requestAnimationFrame", "ResizeObserver", "getComputedStyle", "innerWidth", "innerHeight", "visualViewport", "devicePixelRatio"] as const;
 const originals = LEAKED.map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
 
+// The clock the placement's rescans are rate-limited by: still unless a
+// test moves it on (`later`), put back after every test.
+const realNow = Date.now;
+
 afterEach(() => {
   for (const [key, descriptor] of originals) {
     if (descriptor) Object.defineProperty(globalThis, key, descriptor);
     else Reflect.deleteProperty(globalThis, key);
   }
+  Date.now = realNow;
 });
 
 // linkedom has no ResizeObserver. This one reports a target's box as soon as
@@ -70,7 +77,13 @@ function dom(body: string) {
     frames = [];
     for (const callback of due) callback();
   };
-  return { window: window as any, document: document as unknown as Document, resize, nextFrame, frames: () => frames.length, observing: () => observed.size };
+  let now = 0;
+  Date.now = () => now;
+  // Time passing, as the placement's rescan limit reads it.
+  const later = (ms: number) => {
+    now += ms;
+  };
+  return { window: window as any, document: document as unknown as Document, resize, nextFrame, later, frames: () => frames.length, observing: () => observed.size };
 }
 
 // linkedom does no layout; give an element the box a browser would.
@@ -1494,54 +1507,6 @@ describe("inline controls for narrow media", () => {
     expect(frame.style.getPropertyValue("--media-zoom-toolbar-top")).toBe("600px");
   });
 
-  test("a cover met by a sample is measured by the same parts as a listed one: a part painted beneath the page's content never counts", () => {
-    // As above (a 140px window under a sticky header to 100, tall media at
-    // 300–400): the header also holds a flap painted beneath the page's
-    // content over the place right of the media, and a small badge in each
-    // place in view (right, left, and over the media), which the samples meet.
-    const { window, document } = dom('<header id="bar"><i id="flap"></i><b id="right"></b><b id="left"></b><b id="over"></b></header><p><img id="i" alt="Tall" src="a.png"></p>');
-    window.innerWidth = 900;
-    window.innerHeight = 140;
-    const bar = document.getElementById("bar")!;
-    const flap = document.getElementById("flap")!;
-    const right = document.getElementById("right")!;
-    const left = document.getElementById("left")!;
-    const over = document.getElementById("over")!;
-    placeAt(bar, 0, 0, 900, 100);
-    placeAt(flap, 400, 112, 190, 28);
-    placeAt(right, 585, 120, 5, 5);
-    placeAt(left, 150, 120, 5, 5);
-    placeAt(over, 350, 120, 5, 5);
-    const within = (element: Element, x: number, y: number) => {
-      const rect = element.getBoundingClientRect();
-      return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
-    };
-    const stackAt = (x: number, y: number): Element[] => {
-      if (x < 0 || y < 0 || x > 900 || y > 140) return [];
-      if (y < 100) return [bar, document.body];
-      for (const badge of [right, left, over]) if (within(badge, x, y)) return [badge, document.body];
-      // The flap is painted beneath the page's content.
-      return within(flap, x, y) ? [document.body, flap] : [document.body];
-    };
-    (document as any).elementFromPoint = (x: number, y: number) => stackAt(x, y)[0] ?? null;
-    (document as any).elementsFromPoint = stackAt;
-    const style = (element: Element): Record<string, string> =>
-      element === bar ? { position: "sticky", backgroundColor: "rgb(255, 255, 255)" }
-        : element === flap || element === right || element === left || element === over ? { position: "absolute", backgroundColor: "rgb(0, 0, 0)" }
-        : { position: "static" };
-    window.getComputedStyle = (element: Element) => ({ ...style(element), getPropertyValue: (name: string) => style(element)[name] ?? "" });
-    const image = document.getElementById("i") as HTMLImageElement;
-    const frame = createInlineFrame(image, image);
-    placeAt(frame, 300, -500, 100, 610);
-    placeAt(image, 300, -500, 100, 610);
-    wrappingToolbar(frame, 300, -548);
-    attachInlineZoom(frame, { kind: "raster", open: () => {} });
-    frame.dispatchEvent(event(window, "focusin"));
-    // Every place shows as much (each less its badge): the first, right of
-    // the media, is kept; the flap beneath the content takes nothing from it.
-    expect(frame.classList.contains("has-toolbar-beside")).toBe(true);
-    expect(frame.style.getPropertyValue("--media-zoom-toolbar-left")).toBe("100px");
-  });
 
   test("where the toolbar fits nowhere whole, it goes below the sticky header, showing what it can, not under it", () => {
     // 140px window, 100px header: 40px of the 48px toolbar can show, from 100.
@@ -1570,56 +1535,60 @@ describe("inline controls for narrow media", () => {
     });
   }
 
-  test("page chrome painted behind the page's content (a lower z-index) covers nothing: only chrome painted above a place counts", () => {
-    // A fixed panel over the place above the media, drawn but behind the
-    // content: the hit test meets the content there, and lists the panel after it.
-    const { window, document } = dom('<aside id="panel"></aside><p id="p"><img id="i" alt="Narrow" src="a.png"></p>');
+
+
+  // The bounded rule: a rendered sticky or fixed element covers its border
+  // box, whatever it paints there and wherever it stacks; nothing outside
+  // that box counts.
+  function chromeAside(bar: [number, number, number, number], own: Record<string, string>, hitTested = false): HTMLElement {
+    const { window, document } = dom('<aside id="bar"></aside><p id="p"><img id="i" alt="Narrow" src="a.png"></p>');
     window.innerWidth = 400;
     window.innerHeight = 600;
-    const panel = document.getElementById("panel")!;
+    const aside = document.getElementById("bar")!;
     const paragraph = document.getElementById("p")!;
-    placeAt(panel, 100, 90, 300, 70);
-    const inPanel = (x: number, y: number) => x >= 100 && x <= 400 && y >= 90 && y <= 160;
-    const outside = (x: number, y: number) => x < 0 || y < 0 || x > 400 || y > 600;
-    (document as any).elementFromPoint = (x: number, y: number) => (outside(x, y) ? null : paragraph);
-    (document as any).elementsFromPoint = (x: number, y: number) =>
-      outside(x, y) ? [] : [paragraph, document.body, ...(inPanel(x, y) ? [panel] : []), document.documentElement];
+    placeAt(aside, ...bar);
+    const [left, top, width, height] = bar;
+    const inAside = (x: number, y: number) => hitTested && x >= left && x <= left + width && y >= top && y <= top + height;
+    (document as any).elementFromPoint = (x: number, y: number) => (x < 0 || y < 0 || x > 400 || y > 600 ? null : inAside(x, y) ? aside : paragraph);
     const style = (element: Element): Record<string, string> =>
-      element === panel ? { position: "fixed", visibility: "visible", opacity: "1" } : { position: "static", visibility: "visible", opacity: "1" };
+      element === aside ? { position: "fixed", visibility: "visible", opacity: "1", ...own } : { position: "static", visibility: "visible", opacity: "1" };
     window.getComputedStyle = (element: Element) => ({ ...style(element), getPropertyValue: (name: string) => style(element)[name] ?? "" });
-    const frame = compactImage(window, document);
-    // Above, where the panel lies behind it.
-    expect(frame.classList.contains("has-toolbar-below")).toBe(false);
-    expect(frame.classList.contains("has-toolbar-beside")).toBe(false);
+    return compactImage(window, document);
+  }
+
+  test("a sticky or fixed element covers its whole border box, painted or not: a transparent one over the place sends the toolbar below", () => {
+    expect(chromeAside([100, 90, 300, 70], { backgroundColor: "rgba(0, 0, 0, 0)" }).classList.contains("has-toolbar-below")).toBe(true);
+    expect(chromeAside([100, 90, 300, 70], { position: "sticky" }).classList.contains("has-toolbar-below")).toBe(true);
   });
 
-  test("in a pane that scrolls on its own, a transparent fixed sibling over a place is looked through: what lies beneath decides", () => {
-    // The media scrolls in its own pane; a fixed panel beside the pane, not
-    // shown, lies over the place above the media and is still hit-tested.
-    const { window, document } = dom('<aside id="panel"></aside><div id="pane"><p id="p"><img id="i" alt="Narrow" src="a.png"></p></div>');
+  test("chrome painted beneath the page's content still covers (no paint order is read): conservative, the toolbar moves", () => {
+    expect(chromeAside([100, 90, 300, 70], { zIndex: "-1", pointerEvents: "none" }).classList.contains("has-toolbar-below")).toBe(true);
+  });
+
+  test("known limit: paint beyond the box (a shadow cast into the place) does not cover; the box alone does", () => {
+    // The box ends at 100, above the place (102–150); its shadow would
+    // reach 108.
+    expect(chromeAside([100, 60, 300, 40], { boxShadow: "rgb(0, 0, 0) 0px 8px 0px 0px" }).classList.contains("has-toolbar-below")).toBe(false);
+    expect(chromeAside([100, 60, 300, 43], { boxShadow: "rgb(0, 0, 0) 0px 8px 0px 0px" }).classList.contains("has-toolbar-below")).toBe(true);
+  });
+
+  test("the hit test is the second check: a sample on what a fixed element holds outside its own box counts as covered", () => {
+    // A zero-height fixed slot (no box to list) whose child, laid out
+    // outside it, lies over the place above the media: only the samples
+    // meet it.
+    const { window, document } = dom('<div id="slot"><span id="bar"></span></div><p id="p"><img id="i" alt="Narrow" src="a.png"></p>');
     window.innerWidth = 400;
     window.innerHeight = 600;
-    const panel = document.getElementById("panel")!;
-    const pane = document.getElementById("pane")!;
+    const slot = document.getElementById("slot")!;
+    const bar = document.getElementById("bar")!;
     const paragraph = document.getElementById("p")!;
-    placeAt(pane, 0, 0, 400, 600);
-    Object.defineProperty(pane, "scrollHeight", { configurable: true, value: 2000 });
-    for (const [key, value] of Object.entries({ clientHeight: 600, clientTop: 0, clientLeft: 0 })) Object.defineProperty(pane, key, { configurable: true, value });
-    placeAt(panel, 100, 90, 300, 70);
-    const inPanel = (x: number, y: number) => x >= 100 && x <= 400 && y >= 90 && y <= 160;
-    const outside = (x: number, y: number) => x < 0 || y < 0 || x > 400 || y > 600;
-    (document as any).elementFromPoint = (x: number, y: number) => (outside(x, y) ? null : inPanel(x, y) ? panel : paragraph);
-    (document as any).elementsFromPoint = (x: number, y: number) =>
-      outside(x, y) ? [] : [...(inPanel(x, y) ? [panel] : []), paragraph, pane, document.body, document.documentElement];
-    const style = (element: Element): Record<string, string> =>
-      element === panel ? { position: "fixed", visibility: "visible", opacity: "0" }
-        : element === pane ? { position: "static", visibility: "visible", opacity: "1", "overflow-y": "auto" }
-        : { position: "static", visibility: "visible", opacity: "1" };
+    placeAt(slot, 0, 90, 400, 0);
+    placeAt(bar, 100, 90, 300, 70);
+    (document as any).elementFromPoint = (x: number, y: number) =>
+      x < 0 || y < 0 || x > 400 || y > 600 ? null : x >= 100 && y >= 90 && y <= 160 ? bar : paragraph;
+    const style = (element: Element): Record<string, string> => ({ position: element === slot ? "fixed" : "static", visibility: "visible", opacity: "1" });
     window.getComputedStyle = (element: Element) => ({ ...style(element), getPropertyValue: (name: string) => style(element)[name] ?? "" });
-    const frame = compactImage(window, document);
-    // Above, where it fits whole beneath the panel that covers nothing.
-    expect(frame.classList.contains("has-toolbar-below")).toBe(false);
-    expect(frame.classList.contains("has-toolbar-beside")).toBe(false);
+    expect(compactImage(window, document).classList.contains("has-toolbar-below")).toBe(true);
   });
 
   test("page chrome between the hit-test samples still rules a place out: covers come from the page, not only from the samples", () => {
@@ -1640,27 +1609,6 @@ describe("inline controls for narrow media", () => {
     expect(frame.classList.contains("has-toolbar-below")).toBe(true);
   });
 
-  test("chrome covers where it paints: a zero-height sticky host's absolutely placed bar covers the place it lies over", () => {
-    // A sticky slot with no height of its own at y 120, holding an absolutely
-    // placed 10×10 bar at 170–180 × 120–130: inside the place above the media
-    // (150–340 × 102–150), between every sample point there.
-    const { window, document } = dom('<div id="slot"><div id="bar"></div></div><p><img id="i" alt="Narrow" src="a.png"></p>');
-    window.innerWidth = 400;
-    window.innerHeight = 600;
-    const slot = document.getElementById("slot")!;
-    const bar = document.getElementById("bar")!;
-    placeAt(slot, 0, 120, 400, 0);
-    placeAt(bar, 170, 120, 10, 10);
-    (document as any).elementFromPoint = (x: number, y: number) =>
-      x < 0 || y < 0 || x > 400 || y > 600 ? null : x >= 170 && x <= 180 && y >= 120 && y <= 130 ? bar : document.body;
-    const position = (element: Element) => (element === slot ? "sticky" : element === bar ? "absolute" : "static");
-    window.getComputedStyle = (element: Element) => ({
-      position: position(element),
-      getPropertyValue: (name: string) => (name === "position" ? position(element) : ""),
-    });
-    const frame = compactImage(window, document);
-    expect(frame.classList.contains("has-toolbar-below")).toBe(true);
-  });
 
   test("chrome still covers where something else lies over its middle: paint order is judged over the chrome, not at one point", () => {
     // A fixed panel over the whole place above the media (150–340 × 102–150),
@@ -1690,63 +1638,7 @@ describe("inline controls for narrow media", () => {
     expect(frame.classList.contains("has-toolbar-below")).toBe(true);
   });
 
-  test("a sticky row that paints nothing of its own (the chat's date separator) covers only where its date pill paints", () => {
-    // The separator row spans the window at 90–118, transparent and passed
-    // through by the pointer; its pill at 20–80 × 95–113 is all that paints.
-    // The place above the media (150–340 × 102–150) meets the row, not the pill.
-    const { window, document } = dom('<div class="chat-day-separator" id="sep"><time id="pill">Today</time></div><p id="p"><img id="i" alt="Narrow" src="a.png"></p>');
-    window.innerWidth = 400;
-    window.innerHeight = 600;
-    const separator = document.getElementById("sep")!;
-    const pill = document.getElementById("pill")!;
-    const paragraph = document.getElementById("p")!;
-    placeAt(separator, 0, 90, 400, 28);
-    placeAt(pill, 20, 95, 60, 18);
-    const inPill = (x: number, y: number) => x >= 20 && x <= 80 && y >= 95 && y <= 113;
-    const outside = (x: number, y: number) => x < 0 || y < 0 || x > 400 || y > 600;
-    // No stack of hits to read (an engine without elementsFromPoint): only
-    // what the row paints can decide.
-    (document as any).elementFromPoint = (x: number, y: number) => (outside(x, y) ? null : inPill(x, y) ? pill : paragraph);
-    const plain = { position: "static", visibility: "visible", opacity: "1", backgroundColor: "rgba(0, 0, 0, 0)", backgroundImage: "none", borderTopWidth: "0px", borderRightWidth: "0px", borderBottomWidth: "0px", borderLeftWidth: "0px", boxShadow: "none", outlineStyle: "none", pointerEvents: "auto" };
-    const style = (element: Element): Record<string, string> =>
-      element === separator ? { ...plain, position: "sticky", pointerEvents: "none" }
-        : element === pill ? { ...plain, backgroundColor: "rgb(250, 250, 250)", borderTopWidth: "1px", borderTopStyle: "solid", boxShadow: "rgba(0, 0, 0, 0.1) 0px 1px 4px 0px" }
-        : plain;
-    window.getComputedStyle = (element: Element) => ({ ...style(element), getPropertyValue: (name: string) => style(element)[name] ?? "" });
-    const frame = compactImage(window, document);
-    // Above: nothing paints there.
-    expect(frame.classList.contains("has-toolbar-below")).toBe(false);
-    expect(frame.classList.contains("has-toolbar-beside")).toBe(false);
-  });
 
-  test("a hit on a sticky wrapper where it paints nothing is looked through: only its painted pill could cover", () => {
-    // The separator row takes the pointer here, but paints only its pill at
-    // 20–80 × 95–113; the hit test meets the row itself across the place
-    // above the media (150–340 × 102–150).
-    const { window, document } = dom('<div class="chat-day-separator" id="sep"><time id="pill">Today</time></div><p id="p"><img id="i" alt="Narrow" src="a.png"></p>');
-    window.innerWidth = 400;
-    window.innerHeight = 600;
-    const separator = document.getElementById("sep")!;
-    const pill = document.getElementById("pill")!;
-    const paragraph = document.getElementById("p")!;
-    placeAt(separator, 0, 90, 400, 28);
-    placeAt(pill, 20, 95, 60, 18);
-    const inPill = (x: number, y: number) => x >= 20 && x <= 80 && y >= 95 && y <= 113;
-    const inRow = (x: number, y: number) => y >= 90 && y <= 118;
-    const outside = (x: number, y: number) => x < 0 || y < 0 || x > 400 || y > 600;
-    (document as any).elementFromPoint = (x: number, y: number) => (outside(x, y) ? null : inPill(x, y) ? pill : inRow(x, y) ? separator : paragraph);
-    (document as any).elementsFromPoint = (x: number, y: number) =>
-      outside(x, y) ? [] : [...(inPill(x, y) ? [pill] : []), ...(inRow(x, y) ? [separator] : []), paragraph, document.body, document.documentElement];
-    const plain = { position: "static", visibility: "visible", opacity: "1", backgroundColor: "rgba(0, 0, 0, 0)", backgroundImage: "none", borderTopWidth: "0px", borderRightWidth: "0px", borderBottomWidth: "0px", borderLeftWidth: "0px", boxShadow: "none", outlineStyle: "none", pointerEvents: "auto" };
-    const style = (element: Element): Record<string, string> =>
-      element === separator ? { ...plain, position: "sticky" }
-        : element === pill ? { ...plain, backgroundColor: "rgb(250, 250, 250)" }
-        : plain;
-    window.getComputedStyle = (element: Element) => ({ ...style(element), getPropertyValue: (name: string) => style(element)[name] ?? "" });
-    const frame = compactImage(window, document);
-    expect(frame.classList.contains("has-toolbar-below")).toBe(false);
-    expect(frame.classList.contains("has-toolbar-beside")).toBe(false);
-  });
 
   test("a fixed wrapper that paints only through its ::before covers where it lies, conservatively", () => {
     // A transparent fixed wrapper over the place above the media, passed
@@ -1771,212 +1663,8 @@ describe("inline controls for narrow media", () => {
     expect(frame.classList.contains("has-toolbar-below")).toBe(true);
   });
 
-  // A fixed aside at `bar` whose own styles are `own`, holding `#child`
-  // laid out at `child` with styles `childOwn`; the pointer passes through
-  // both, so where they paint decides.
-  function paintedAside(bar: [number, number, number, number], own: Record<string, string>, child?: { at: [number, number, number, number]; own: Record<string, string> }): HTMLElement {
-    const { window, document } = dom('<aside id="bar"><div id="child"></div></aside><p id="p"><img id="i" alt="Narrow" src="a.png"></p>');
-    const aside = document.getElementById("bar")!;
-    const inner = document.getElementById("child")!;
-    const paragraph = document.getElementById("p")!;
-    placeAt(aside, ...bar);
-    if (child) placeAt(inner, ...child.at);
-    window.innerWidth = 400;
-    window.innerHeight = 600;
-    const outside = (x: number, y: number) => x < 0 || y < 0 || x > 400 || y > 600;
-    (document as any).elementFromPoint = (x: number, y: number) => (outside(x, y) ? null : paragraph);
-    (document as any).elementsFromPoint = (x: number, y: number) => (outside(x, y) ? [] : [paragraph, document.body, document.documentElement]);
-    const plain = { position: "static", visibility: "visible", opacity: "1", backgroundColor: "rgba(0, 0, 0, 0)", backgroundImage: "none", borderTopWidth: "0px", borderRightWidth: "0px", borderBottomWidth: "0px", borderLeftWidth: "0px", boxShadow: "none", outlineStyle: "none", pointerEvents: "none", content: "none" };
-    const style = (element: Element, pseudo?: string | null): Record<string, string> =>
-      pseudo ? plain
-        : element === aside ? { ...plain, position: "fixed", zIndex: "10", ...own }
-        : element === inner && child ? { ...plain, ...child.own }
-        : { ...plain, pointerEvents: "auto" };
-    window.getComputedStyle = (element: Element, pseudo?: string | null) => ({ ...style(element, pseudo), getPropertyValue: (name: string) => style(element, pseudo)[name] ?? "" });
-    return compactImage(window, document);
-  }
-
-  test("a shadow cast outside its element's box is judged by stacking, not the hit test: a header the pointer can hit, with only `0 8px 0`, covers the place", () => {
-    // The header's box is 60–100, where the hit test meets it; its shadow
-    // paints 100–108, over the place above the media (102–150), where the
-    // hit test meets only the page beneath (a shadow is never hit).
-    const { window, document } = dom('<header id="bar"></header><p id="p"><img id="i" alt="Narrow" src="a.png"></p>');
-    window.innerWidth = 400;
-    window.innerHeight = 600;
-    const bar = document.getElementById("bar")!;
-    const paragraph = document.getElementById("p")!;
-    placeAt(bar, 100, 60, 300, 40);
-    const outside = (x: number, y: number) => x < 0 || y < 0 || x > 400 || y > 600;
-    const inBar = (x: number, y: number) => x >= 100 && x <= 400 && y >= 60 && y <= 100;
-    (document as any).elementFromPoint = (x: number, y: number) => (outside(x, y) ? null : inBar(x, y) ? bar : paragraph);
-    (document as any).elementsFromPoint = (x: number, y: number) => (outside(x, y) ? [] : [...(inBar(x, y) ? [bar] : []), paragraph, document.body, document.documentElement]);
-    const plain = { position: "static", visibility: "visible", opacity: "1", backgroundColor: "rgba(0, 0, 0, 0)", backgroundImage: "none", borderTopWidth: "0px", borderRightWidth: "0px", borderBottomWidth: "0px", borderLeftWidth: "0px", boxShadow: "none", outlineStyle: "none", pointerEvents: "auto", content: "none" };
-    const style = (element: Element, pseudo?: string | null): Record<string, string> =>
-      element === bar && !pseudo ? { ...plain, position: "sticky", zIndex: "10", boxShadow: "rgb(0, 0, 0) 0px 8px 0px 0px" } : plain;
-    window.getComputedStyle = (element: Element, pseudo?: string | null) => ({ ...style(element, pseudo), getPropertyValue: (name: string) => style(element, pseudo)[name] ?? "" });
-    const frame = compactImage(window, document);
-    expect(frame.classList.contains("has-toolbar-below")).toBe(true);
-  });
-
-  test("a border-only wrapper's own children still paint: a painted child over the place covers it", () => {
-    // The aside paints only its bottom border (56–60); its child, in normal
-    // flow, paints a background over the place above the media (102–150).
-    const border = { borderBottomWidth: "4px", borderBottomStyle: "solid", borderBottomColor: "rgb(0, 0, 0)" };
-    const frame = paintedAside([100, 20, 300, 40], border, { at: [100, 100, 300, 20], own: { backgroundColor: "rgb(200, 0, 0)" } });
-    expect(frame.classList.contains("has-toolbar-below")).toBe(true);
-    // A child that paints nothing covers nothing.
-    expect(paintedAside([100, 20, 300, 40], border, { at: [100, 100, 300, 20], own: {} }).classList.contains("has-toolbar-below")).toBe(false);
-  });
-
-  test("a shadow paints where its offset puts it: `0 8px 0 black` paints nothing above the box and 8px below it", () => {
-    const shadow = { boxShadow: "rgb(0, 0, 0) 0px 8px 0px 0px" };
-    // The aside's box ends at the media's top (150–200): its shadow is
-    // below it, so the place above (102–150) is clear.
-    expect(paintedAside([100, 150, 300, 50], shadow).classList.contains("has-toolbar-below")).toBe(false);
-    // Its box ends at 100: the shadow paints 100–108, over the place.
-    expect(paintedAside([100, 60, 300, 40], shadow).classList.contains("has-toolbar-below")).toBe(true);
-    // Its box starts at 150 with the shadow cast upward instead: 142–150.
-    expect(paintedAside([100, 150, 300, 50], { boxShadow: "rgb(0, 0, 0) 0px -8px 0px 0px" }).classList.contains("has-toolbar-below")).toBe(true);
-  });
-
-  for (const pointerEvents of ["none", "auto"]) {
-    test(`a fixed wrapper painting only a bottom border covers that strip only, not its whole box (pointer-events: ${pointerEvents})`, () => {
-      // The wrapper spans 90–160, over the place above the media (102–150),
-      // but paints only its 4px bottom border (156–160), over the media.
-      const { window, document } = dom('<aside id="bar"></aside><p id="p"><img id="i" alt="Narrow" src="a.png"></p>');
-      window.innerWidth = 400;
-      window.innerHeight = 600;
-      const bar = document.getElementById("bar")!;
-      const paragraph = document.getElementById("p")!;
-      placeAt(bar, 100, 90, 300, 70);
-      const outside = (x: number, y: number) => x < 0 || y < 0 || x > 400 || y > 600;
-      const inBar = (x: number, y: number) => pointerEvents === "auto" && x >= 100 && x <= 400 && y >= 90 && y <= 160;
-      (document as any).elementFromPoint = (x: number, y: number) => (outside(x, y) ? null : inBar(x, y) ? bar : paragraph);
-      (document as any).elementsFromPoint = (x: number, y: number) => (outside(x, y) ? [] : [...(inBar(x, y) ? [bar] : []), paragraph, document.body, document.documentElement]);
-      const plain = { position: "static", visibility: "visible", opacity: "1", backgroundColor: "rgba(0, 0, 0, 0)", backgroundImage: "none", borderTopWidth: "0px", borderRightWidth: "0px", borderBottomWidth: "0px", borderLeftWidth: "0px", boxShadow: "none", outlineStyle: "none", pointerEvents: "auto", content: "none" };
-      const style = (element: Element, pseudo?: string | null): Record<string, string> =>
-        element === bar && !pseudo ? { ...plain, position: "fixed", pointerEvents, zIndex: "10", borderBottomWidth: "4px", borderBottomStyle: "solid", borderBottomColor: "rgb(0, 0, 0)" } : plain;
-      window.getComputedStyle = (element: Element, pseudo?: string | null) => ({ ...style(element, pseudo), getPropertyValue: (name: string) => style(element, pseudo)[name] ?? "" });
-      const frame = compactImage(window, document);
-      expect(frame.classList.contains("has-toolbar-below")).toBe(false);
-      expect(frame.classList.contains("has-toolbar-beside")).toBe(false);
-    });
-  }
-
-  const edges: [string, Record<string, string>, boolean][] = [
-    ["a transparent border", { borderTopWidth: "4px", borderTopStyle: "solid", borderTopColor: "rgba(0, 0, 0, 0)" }, false],
-    ["a transparent outline", { outlineStyle: "solid", outlineWidth: "4px", outlineColor: "transparent" }, false],
-    ["a transparent shadow", { boxShadow: "rgba(0, 0, 0, 0) 0px 4px 8px 0px, rgb(0 0 0 / 0) 0px 0px 2px 0px" }, false],
-    ["a visible border", { borderTopWidth: "4px", borderTopStyle: "solid", borderTopColor: "rgb(0, 0, 0)" }, true],
-    ["a visible shadow layer among transparent ones", { boxShadow: "rgba(0, 0, 0, 0) 0px 4px 8px 0px, rgba(0, 0, 0, 0.2) 0px 1px 2px 0px" }, true],
-  ];
-  for (const [what, edge, paints] of edges) {
-    test(`fixed chrome whose only paint is ${what} ${paints ? "covers" : "covers nothing"}`, () => {
-      // From 140 down: its top border, and the top of a shadow cast down by
-      // 1px and blurred by 2 (139–140), lie in the place above the media
-      // (102–150).
-      expect(paintedAside([100, 140, 300, 70], edge).classList.contains("has-toolbar-below")).toBe(paints);
-    });
-  }
-
-  test("a z-index on a static element that is no flex or grid item is ignored: its opacity's stacking context sits at level 0, beneath a higher overlay", () => {
-    // The media's column: static, opacity below 1 (a stacking context), and a
-    // z-index the CSS rules ignore there. The overlay, earlier in the page,
-    // is fixed at z-index 2 and passed through by the pointer.
-    const { window, document } = dom('<aside id="overlay"></aside><div id="column"><p id="p"><img id="i" alt="Narrow" src="a.png"></p></div>');
-    window.innerWidth = 400;
-    window.innerHeight = 600;
-    const overlay = document.getElementById("overlay")!;
-    const column = document.getElementById("column")!;
-    const paragraph = document.getElementById("p")!;
-    placeAt(overlay, 100, 90, 300, 70);
-    const outside = (x: number, y: number) => x < 0 || y < 0 || x > 400 || y > 600;
-    (document as any).elementFromPoint = (x: number, y: number) => (outside(x, y) ? null : paragraph);
-    (document as any).elementsFromPoint = (x: number, y: number) => (outside(x, y) ? [] : [paragraph, document.body, document.documentElement]);
-    const style = (element: Element): Record<string, string> =>
-      element === overlay ? { position: "fixed", visibility: "visible", opacity: "1", pointerEvents: "none", zIndex: "2" }
-        : element === column ? { position: "static", visibility: "visible", opacity: "0.99", zIndex: "5" }
-        : element === document.body ? { position: "static", visibility: "visible", opacity: "1", display: "block" }
-        : { position: "static", visibility: "visible", opacity: "1" };
-    window.getComputedStyle = (element: Element) => ({ ...style(element), getPropertyValue: (name: string) => style(element)[name] ?? "" });
-    const frame = compactImage(window, document);
-    expect(frame.classList.contains("has-toolbar-below")).toBe(true);
-  });
-
-  for (const [property, value] of [["transform", "translateZ(0px)"], ["opacity", "0.99"], ["translate", "10px"], ["rotate", "1deg"], ["scale", "1.01"], ["willChange", "translate"], ["willChange", "scale"], ["willChange", "backdrop-filter"]] as const) {
-    test(`a stacking context the media sits in (${property}: ${value}) is a layer of its own: a fixed overlay the pointer passes through, earlier in the page and with no z-index, is beneath it`, () => {
-      // The overlay comes first in the page; the media's column comes after
-      // and makes a stacking context (z-index auto, so level 0), which paints
-      // above the earlier overlay at the same level.
-      const { window, document } = dom('<aside id="overlay"></aside><div id="column"><p id="p"><img id="i" alt="Narrow" src="a.png"></p></div>');
-      window.innerWidth = 400;
-      window.innerHeight = 600;
-      const overlay = document.getElementById("overlay")!;
-      const column = document.getElementById("column")!;
-      const paragraph = document.getElementById("p")!;
-      placeAt(overlay, 100, 90, 300, 70);
-      const outside = (x: number, y: number) => x < 0 || y < 0 || x > 400 || y > 600;
-      (document as any).elementFromPoint = (x: number, y: number) => (outside(x, y) ? null : paragraph);
-      (document as any).elementsFromPoint = (x: number, y: number) => (outside(x, y) ? [] : [paragraph, document.body, document.documentElement]);
-      const style = (element: Element): Record<string, string> =>
-        element === overlay ? { position: "fixed", visibility: "visible", opacity: "1", pointerEvents: "none" }
-          : element === column ? { position: "static", visibility: "visible", opacity: "1", [property]: value }
-          : { position: "static", visibility: "visible", opacity: "1" };
-      window.getComputedStyle = (element: Element) => ({ ...style(element), getPropertyValue: (name: string) => style(element)[name] ?? "" });
-      const frame = compactImage(window, document);
-      expect(frame.classList.contains("has-toolbar-below")).toBe(false);
-    });
-  }
-
-  test("a transparent sticky wrapper over a thin painted bar is looked through in the paint order too: the bar still covers", () => {
-    // A transparent sticky wrapper (it takes the pointer, paints nothing)
-    // over the place above the media (150–340 × 102–150), and beneath it a
-    // fixed 4px bar across that place at 110–114, between the sample rows.
-    const { window, document } = dom('<div id="wrap"></div><aside id="bar"></aside><p id="p"><img id="i" alt="Narrow" src="a.png"></p>');
-    window.innerWidth = 400;
-    window.innerHeight = 600;
-    const wrap = document.getElementById("wrap")!;
-    const bar = document.getElementById("bar")!;
-    const paragraph = document.getElementById("p")!;
-    placeAt(wrap, 100, 90, 300, 70);
-    placeAt(bar, 100, 110, 300, 4);
-    const inWrap = (x: number, y: number) => x >= 100 && x <= 400 && y >= 90 && y <= 160;
-    const inBar = (x: number, y: number) => x >= 100 && x <= 400 && y >= 110 && y <= 114;
-    const outside = (x: number, y: number) => x < 0 || y < 0 || x > 400 || y > 600;
-    (document as any).elementFromPoint = (x: number, y: number) => (outside(x, y) ? null : inWrap(x, y) ? wrap : inBar(x, y) ? bar : paragraph);
-    (document as any).elementsFromPoint = (x: number, y: number) =>
-      outside(x, y) ? [] : [...(inWrap(x, y) ? [wrap] : []), ...(inBar(x, y) ? [bar] : []), paragraph, document.body, document.documentElement];
-    const plain = { position: "static", visibility: "visible", opacity: "1", backgroundColor: "rgba(0, 0, 0, 0)", backgroundImage: "none", borderTopWidth: "0px", borderRightWidth: "0px", borderBottomWidth: "0px", borderLeftWidth: "0px", boxShadow: "none", outlineStyle: "none", pointerEvents: "auto", content: "none" };
-    const style = (element: Element): Record<string, string> =>
-      element === wrap ? { ...plain, position: "sticky" }
-        : element === bar ? { ...plain, position: "fixed", backgroundColor: "rgb(200, 0, 0)" }
-        : plain;
-    window.getComputedStyle = (element: Element) => ({ ...style(element), getPropertyValue: (name: string) => style(element)[name] ?? "" });
-    const frame = compactImage(window, document);
-    expect(frame.classList.contains("has-toolbar-below")).toBe(true);
-  });
-
-  for (const { zIndex, covers } of [{ zIndex: "10", covers: true }, { zIndex: "-1", covers: false }]) test(`an opaque fixed overlay the pointer passes through covers by its stacking: above the toolbar it covers, behind it it does not (z-index ${zIndex})`, () => {
-    // A fixed overlay over the place above the media, drawn, with
-    // pointer-events: none: neither hit test lists it.
-    const { window, document } = dom('<aside id="overlay"></aside><p id="p"><img id="i" alt="Narrow" src="a.png"></p>');
-    window.innerWidth = 400;
-    window.innerHeight = 600;
-    const overlay = document.getElementById("overlay")!;
-    const paragraph = document.getElementById("p")!;
-    placeAt(overlay, 100, 90, 300, 70);
-    const outside = (x: number, y: number) => x < 0 || y < 0 || x > 400 || y > 600;
-    (document as any).elementFromPoint = (x: number, y: number) => (outside(x, y) ? null : paragraph);
-    (document as any).elementsFromPoint = (x: number, y: number) => (outside(x, y) ? [] : [paragraph, document.body, document.documentElement]);
-    const style = (element: Element): Record<string, string> =>
-      element === overlay ? { position: "fixed", visibility: "visible", opacity: "1", pointerEvents: "none", zIndex } : { position: "static", visibility: "visible", opacity: "1" };
-    window.getComputedStyle = (element: Element) => ({ ...style(element), getPropertyValue: (name: string) => style(element)[name] ?? "" });
-    const frame = compactImage(window, document);
-    expect(frame.classList.contains("has-toolbar-below")).toBe(covers);
-  });
-
   test("page chrome that appears over a toolbar already placed moves it on the next frame", async () => {
-    const { window, document, nextFrame } = dom('<p><img id="i" alt="Narrow" src="a.png"></p>');
+    const { window, document, nextFrame, later } = dom('<p><img id="i" alt="Narrow" src="a.png"></p>');
     window.innerWidth = 400;
     window.innerHeight = 600;
     let fab: Element | null = null;
@@ -2004,6 +1692,8 @@ describe("inline controls for narrow media", () => {
     // linkedom delivers mutation records on a microtask.
     await Promise.resolve();
     await Promise.resolve();
+    // Past the rescan limit: the page's chrome is read again.
+    later(250);
     nextFrame();
     expect(frame.classList.contains("has-toolbar-below")).toBe(true);
   });
@@ -2057,8 +1747,8 @@ describe("inline controls for narrow media", () => {
     expect(frames()).toBe(0);
   });
 
-  test("streamed updates elsewhere on the page find chrome again only where they land: N updates, no page-wide scan", async () => {
-    const { window, document, nextFrame } = dom('<header id="bar"></header><div id="log"></div><p><img id="i" alt="Narrow" src="a.png"></p>');
+  test("a page that keeps changing (a reply streaming in) is read for chrome at most every 250 ms, and once more after its last change", async () => {
+    const { window, document, nextFrame, later } = dom('<header id="bar"></header><div id="log"></div><p><img id="i" alt="Narrow" src="a.png"></p>');
     window.innerWidth = 400;
     window.innerHeight = 600;
     const bar = document.getElementById("bar")!;
@@ -2066,15 +1756,13 @@ describe("inline controls for narrow media", () => {
     placeAt(bar, 0, 0, 400, 20);
     (document as any).elementFromPoint = (x: number, y: number) =>
       x < 0 || y < 0 || x > 400 || y > 600 ? null : y <= 20 ? bar : document.body;
-    // Style reads counted per element: a page-wide scan reads every element.
-    // The badge a reply brings later is fixed.
+    // The badge a reply brings is fixed.
     const badge = document.createElement("span");
-    const reads = new Map<Element, number>();
     window.getComputedStyle = (element: Element) => {
-      reads.set(element, (reads.get(element) ?? 0) + 1);
       const style: Record<string, string> = element === bar ? { position: "sticky" } : element === badge ? { position: "fixed" } : { position: "static" };
       return { ...style, getPropertyValue: (name: string) => style[name] ?? "" };
     };
+    // Page-wide reads, counted: the body's `querySelectorAll("*")`.
     const scans = { count: 0 };
     const all = document.body.querySelectorAll.bind(document.body);
     (document.body as any).querySelectorAll = (selector: string) => {
@@ -2089,40 +1777,119 @@ describe("inline controls for narrow media", () => {
     for (const [key, value] of Object.entries({ naturalWidth: 400, naturalHeight: 400, complete: true, clientWidth: 100, getClientRects: () => [{}] })) Object.defineProperty(image, key, { configurable: true, value });
     attachInlineZoom(frame, { kind: "raster", open: () => {} });
     control(frame, "Zoom in").click();
-    for (let i = 0; i < 3; i += 1) {
+    nextFrame();
+    const settled = async () => {
+      await Promise.resolve();
       await Promise.resolve();
       nextFrame();
-    }
-    const scansBefore = scans.count;
-    // A reply streams in: paragraphs added, text appended to them.
-    let first: Element | null = null;
-    let firstReads = 0;
+    };
+    expect(scans.count).toBe(1);
+    // A reply streams in for 200 ms, a paragraph every 10 ms, the fixed badge
+    // among the last: every change places the toolbar again, from the list
+    // already read.
     for (let update = 0; update < 20; update += 1) {
-      if (update === 1) firstReads = reads.get(first!) ?? 0;
       const line = document.createElement("p");
-      first ??= line;
       line.textContent = `token ${update}`;
       log.append(line);
-      line.append(document.createTextNode(" more"));
-      await Promise.resolve();
-      await Promise.resolve();
-      nextFrame();
+      if (update === 18) {
+        placeAt(badge, 150, 110, 190, 30);
+        log.append(badge);
+      }
+      later(10);
+      await settled();
     }
-    expect(scans.count).toBe(scansBefore);
-    // A line already in place is not read again as later ones arrive.
-    expect(reads.get(first!) ?? 0).toBe(firstReads);
-    // Chrome the stream adds is still found, where it lands.
+    expect(scans.count).toBe(1);
+    expect(frame.classList.contains("has-toolbar-below")).toBe(false);
+    // Past the limit, a change reads the page again: once, for 20 changes.
+    later(60);
+    log.append(document.createElement("p"));
+    await settled();
+    expect(scans.count).toBe(2);
+    expect(frame.classList.contains("has-toolbar-below")).toBe(true);
+  });
+
+  test("the last change of a burst is read once the limit is up, with no change after it", async () => {
+    const { window, document, nextFrame, later } = dom('<div id="log"></div><p><img id="i" alt="Narrow" src="a.png"></p>');
+    window.innerWidth = 400;
+    window.innerHeight = 600;
+    const log = document.getElementById("log")!;
+    const badge = document.createElement("span");
+    (document as any).elementFromPoint = (x: number, y: number) => (x < 0 || y < 0 || x > 400 || y > 600 ? null : document.body);
+    window.getComputedStyle = (element: Element) => {
+      const style: Record<string, string> = { position: element === badge ? "fixed" : "static" };
+      return { ...style, getPropertyValue: (name: string) => style[name] ?? "" };
+    };
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    placeAt(frame, 150, 150, 100, 100);
+    placeAt(image, 150, 150, 100, 100);
+    wrappingToolbar(frame, 150, 102);
+    for (const [key, value] of Object.entries({ naturalWidth: 400, naturalHeight: 400, complete: true, clientWidth: 100, getClientRects: () => [{}] })) Object.defineProperty(image, key, { configurable: true, value });
+    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    control(frame, "Zoom in").click();
+    nextFrame();
+    // The badge arrives straight after the toolbar was placed: within the
+    // limit, the list already read stands for now.
     placeAt(badge, 150, 110, 190, 30);
     log.append(badge);
     await Promise.resolve();
     await Promise.resolve();
     nextFrame();
+    expect(frame.classList.contains("has-toolbar-below")).toBe(false);
+    // Nothing else changes; once the limit is up, the page is read again.
+    later(250);
+    await new Promise(resolve => setTimeout(resolve, 300));
+    nextFrame();
     expect(frame.classList.contains("has-toolbar-below")).toBe(true);
-    expect(scans.count).toBe(scansBefore);
+  });
+
+  test("while no toolbar shows, the page is not observed at all", async () => {
+    const { window, document, nextFrame } = dom('<p><img id="i" alt="Narrow" src="a.png"></p>');
+    window.innerWidth = 400;
+    window.innerHeight = 600;
+    (document as any).elementFromPoint = (x: number, y: number) => (x < 0 || y < 0 || x > 400 || y > 600 ? null : document.body);
+    window.getComputedStyle = (element: Element) => ({ position: "static", getPropertyValue: () => "" });
+    const observing = { count: 0 };
+    const proto = window.MutationObserver.prototype;
+    const observe = proto.observe;
+    const disconnect = proto.disconnect;
+    proto.observe = function (this: MutationObserver, ...args: Parameters<MutationObserver["observe"]>) {
+      observing.count += 1;
+      return observe.apply(this, args);
+    };
+    proto.disconnect = function (this: MutationObserver) {
+      observing.count -= 1;
+      return disconnect.call(this);
+    };
+    try {
+      const image = document.getElementById("i") as HTMLImageElement;
+      const frame = createInlineFrame(image, image);
+      placeAt(frame, 150, 150, 100, 100);
+      placeAt(image, 150, 150, 100, 100);
+      wrappingToolbar(frame, 150, 102);
+      for (const [key, value] of Object.entries({ naturalWidth: 400, naturalHeight: 400, complete: true, clientWidth: 100, getClientRects: () => [{}] })) Object.defineProperty(image, key, { configurable: true, value });
+      const zoom = attachInlineZoom(frame, { kind: "raster", open: () => {} });
+      expect(observing.count).toBe(0);
+      // Shown (zoomed): observed.
+      control(frame, "Zoom in").click();
+      nextFrame();
+      expect(observing.count).toBe(1);
+      // Back at fit, not hovered or focused: let go at the next change.
+      zoom.fit();
+      nextFrame();
+      document.body.append(document.createElement("p"));
+      await Promise.resolve();
+      await Promise.resolve();
+      nextFrame();
+      expect(observing.count).toBe(0);
+    } finally {
+      proto.observe = observe;
+      proto.disconnect = disconnect;
+    }
   });
 
   test("an attribute change can make any element chrome (a sibling, by the page's CSS): a shown toolbar finds it on the next frame", async () => {
-    const { window, document, nextFrame } = dom('<nav id="menu"></nav><aside id="bar"></aside><p><img id="i" alt="Narrow" src="a.png"></p>');
+    const { window, document, nextFrame, later } = dom('<nav id="menu"></nav><aside id="bar"></aside><p><img id="i" alt="Narrow" src="a.png"></p>');
     window.innerWidth = 400;
     window.innerHeight = 600;
     const menu = document.getElementById("menu")!;
@@ -2150,6 +1917,8 @@ describe("inline controls for narrow media", () => {
     menu.setAttribute("open", "");
     await Promise.resolve();
     await Promise.resolve();
+    // Past the rescan limit: the page's chrome is read again.
+    later(250);
     nextFrame();
     expect(frame.classList.contains("has-toolbar-below")).toBe(true);
   });
@@ -2197,17 +1966,11 @@ describe("inline controls for narrow media", () => {
       return new WeakRef(line);
     };
     const line = await passing();
-    let collected = false;
-    for (let attempt = 0; attempt < 50 && !collected; attempt += 1) {
-      await new Promise(resolve => setTimeout(resolve, 0));
-      Bun.gc(true);
-      collected = line.deref() === undefined;
-    }
-    expect(collected).toBe(true);
+    expect(await collected(line)).toBe(true);
   });
 
   test("a resize past a media query's breakpoint finds the page's chrome again: a banner it makes fixed moves a shown toolbar", async () => {
-    const { window, document, nextFrame } = dom('<aside id="bar"></aside><p><img id="i" alt="Narrow" src="a.png"></p>');
+    const { window, document, nextFrame, later } = dom('<aside id="bar"></aside><p><img id="i" alt="Narrow" src="a.png"></p>');
     window.innerWidth = 400;
     window.innerHeight = 600;
     const bar = document.getElementById("bar")!;
@@ -2234,12 +1997,14 @@ describe("inline controls for narrow media", () => {
     // The window gets shorter, with no change to the page's elements.
     window.innerHeight = 480;
     window.dispatchEvent(new window.Event("resize"));
+    // Past the rescan limit: the page's chrome is read again.
+    later(250);
     nextFrame();
     expect(frame.classList.contains("has-toolbar-below")).toBe(true);
   });
 
   test("a style sheet added or changed finds the page's chrome again everywhere: an element it makes fixed moves a shown toolbar", async () => {
-    const { window, document, nextFrame } = dom('<aside id="bar"></aside><p><img id="i" alt="Narrow" src="a.png"></p>');
+    const { window, document, nextFrame, later } = dom('<aside id="bar"></aside><p><img id="i" alt="Narrow" src="a.png"></p>');
     window.innerWidth = 400;
     window.innerHeight = 600;
     const bar = document.getElementById("bar")!;
@@ -2270,6 +2035,8 @@ describe("inline controls for narrow media", () => {
     document.head.append(sheet);
     await Promise.resolve();
     await Promise.resolve();
+    // Past the rescan limit: the page's chrome is read again.
+    later(250);
     nextFrame();
     expect(frame.classList.contains("has-toolbar-below")).toBe(true);
   });
@@ -2402,109 +2169,9 @@ describe("inline controls for narrow media", () => {
     }
   });
 
-  test("a sticky element the toolbar stacks above (z-index 0 beneath its 1) covers nothing, met by a sample or listed", () => {
-    // A sticky bar with z-index 0 over the place above the media; the
-    // toolbar itself is absolutely placed at z-index 1, so it paints above.
-    const { window, document } = dom('<header id="bar"></header><p id="p"><img id="i" alt="Narrow" src="a.png"></p>');
-    window.innerWidth = 400;
-    window.innerHeight = 600;
-    const bar = document.getElementById("bar")!;
-    const paragraph = document.getElementById("p")!;
-    placeAt(bar, 0, 90, 400, 70);
-    const inBar = (x: number, y: number) => y >= 90 && y <= 160;
-    const outside = (x: number, y: number) => x < 0 || y < 0 || x > 400 || y > 600;
-    (document as any).elementFromPoint = (x: number, y: number) => (outside(x, y) ? null : inBar(x, y) ? bar : paragraph);
-    (document as any).elementsFromPoint = (x: number, y: number) => (outside(x, y) ? [] : [...(inBar(x, y) ? [bar] : []), paragraph, document.body, document.documentElement]);
-    const image = document.getElementById("i") as HTMLImageElement;
-    const frame = createInlineFrame(image, image);
-    const toolbar = frame.querySelector(".media-zoom-toolbar")!;
-    const style = (element: Element): Record<string, string> =>
-      element === bar ? { position: "sticky", zIndex: "0" }
-        : element === toolbar ? { position: "absolute", zIndex: "1" }
-        : element === frame ? { position: "relative" }
-        : { position: "static" };
-    window.getComputedStyle = (element: Element) => ({ ...style(element), getPropertyValue: (name: string) => style(element)[name] ?? "" });
-    placeAt(frame, 150, 150, 100, 100);
-    placeAt(image, 150, 150, 100, 100);
-    wrappingToolbar(frame, 150, 102);
-    attachInlineZoom(frame, { kind: "raster", open: () => {} });
-    frame.dispatchEvent(event(window, "focusin"));
-    expect(frame.classList.contains("has-toolbar-below")).toBe(false);
-    expect(frame.classList.contains("has-toolbar-beside")).toBe(false);
-  });
 
-  test("chrome is measured where it is clipped: a sticky wrapper's overflow cuts its absolutely placed bar short of the place", () => {
-    // A sticky wrapper at 60–80 that clips its overflow, holding an
-    // absolutely placed bar laid out at 60–130: only 60–80 of it shows, above
-    // the place over the media (102–150).
-    const { window, document } = dom('<div id="wrap"><div id="bar"></div></div><p><img id="i" alt="Narrow" src="a.png"></p>');
-    window.innerWidth = 400;
-    window.innerHeight = 600;
-    const wrap = document.getElementById("wrap")!;
-    const bar = document.getElementById("bar")!;
-    placeAt(wrap, 0, 60, 400, 20);
-    placeAt(bar, 100, 60, 300, 70);
-    Object.defineProperties(wrap, { clientLeft: { value: 0 }, clientTop: { value: 0 }, clientWidth: { value: 400 }, clientHeight: { value: 20 } });
-    (document as any).elementFromPoint = (x: number, y: number) =>
-      x < 0 || y < 0 || x > 400 || y > 600 ? null : x >= 100 && y >= 60 && y <= 80 ? bar : document.body;
-    window.getComputedStyle = (element: Element) => {
-      const style: Record<string, string> = element === wrap ? { position: "sticky", "overflow-x": "hidden", "overflow-y": "hidden" }
-        : element === bar ? { position: "absolute" }
-        : { position: "static" };
-      return { ...style, getPropertyValue: (name: string) => style[name] ?? "" };
-    };
-    const frame = compactImage(window, document);
-    expect(frame.classList.contains("has-toolbar-below")).toBe(false);
-    expect(frame.classList.contains("has-toolbar-beside")).toBe(false);
-  });
 
-  test("chrome is cut by an overflow container outside it: an outer clipper ends a sticky header short of the place", () => {
-    // A static wrapper at 0–80 that clips its overflow, holding a sticky
-    // header laid out at 60–130: only 60–80 of it shows, above the place over
-    // the media (102–150).
-    const { window, document } = dom('<div id="outer"><header id="bar"></header></div><p><img id="i" alt="Narrow" src="a.png"></p>');
-    window.innerWidth = 400;
-    window.innerHeight = 600;
-    const outer = document.getElementById("outer")!;
-    const bar = document.getElementById("bar")!;
-    placeAt(outer, 0, 0, 400, 80);
-    placeAt(bar, 0, 60, 400, 70);
-    Object.defineProperties(outer, { clientLeft: { value: 0 }, clientTop: { value: 0 }, clientWidth: { value: 400 }, clientHeight: { value: 80 } });
-    (document as any).elementFromPoint = (x: number, y: number) =>
-      x < 0 || y < 0 || x > 400 || y > 600 ? null : y >= 60 && y <= 80 ? bar : document.body;
-    window.getComputedStyle = (element: Element) => {
-      const style: Record<string, string> = element === outer ? { position: "static", "overflow-x": "hidden", "overflow-y": "hidden" }
-        : element === bar ? { position: "sticky" }
-        : { position: "static" };
-      return { ...style, getPropertyValue: (name: string) => style[name] ?? "" };
-    };
-    const frame = compactImage(window, document);
-    expect(frame.classList.contains("has-toolbar-below")).toBe(false);
-    expect(frame.classList.contains("has-toolbar-beside")).toBe(false);
-  });
 
-  test("an overflow container clips only what its box contains: a fixed header inside a static clipper is not cut by it", () => {
-    // The same clipper at 0–80 around a fixed header at 60–130: the header's
-    // containing block is the viewport, so it covers the place (102–150).
-    const { window, document } = dom('<div id="outer"><header id="bar"></header></div><p><img id="i" alt="Narrow" src="a.png"></p>');
-    window.innerWidth = 400;
-    window.innerHeight = 600;
-    const outer = document.getElementById("outer")!;
-    const bar = document.getElementById("bar")!;
-    placeAt(outer, 0, 0, 400, 80);
-    placeAt(bar, 0, 60, 400, 70);
-    Object.defineProperties(outer, { clientLeft: { value: 0 }, clientTop: { value: 0 }, clientWidth: { value: 400 }, clientHeight: { value: 80 } });
-    (document as any).elementFromPoint = (x: number, y: number) =>
-      x < 0 || y < 0 || x > 400 || y > 600 ? null : y >= 60 && y <= 130 ? bar : document.body;
-    window.getComputedStyle = (element: Element) => {
-      const style: Record<string, string> = element === outer ? { position: "static", "overflow-x": "hidden", "overflow-y": "hidden" }
-        : element === bar ? { position: "fixed" }
-        : { position: "static" };
-      return { ...style, getPropertyValue: (name: string) => style[name] ?? "" };
-    };
-    const frame = compactImage(window, document);
-    expect(frame.classList.contains("has-toolbar-below")).toBe(true);
-  });
 
   test("a whole fit is covered by no more than 1e-6 square px: a 0.001 square px cover rules the place out", () => {
     // A fixed speck of 0.1 × 0.01 px inside the place above the media

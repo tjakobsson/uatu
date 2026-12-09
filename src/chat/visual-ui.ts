@@ -134,16 +134,18 @@ export function decorateChatVisuals(root: HTMLElement): void {
       || copyButton?.getAttribute("aria-disabled") === "true") {
       void source().catch(error => { if (status) status.textContent = messageOf(error); });
     }
-    const image = visual.querySelector<HTMLImageElement>(".chat-visual-enlarge img");
+    // A framed image, or a plain one (inside a disclosure's summary, which
+    // offers no zoom).
+    const image = visual.querySelector<HTMLImageElement>(".chat-visual-enlarge img, .chat-visual-preview > img");
     if (image) {
-      bindVisualZoom(visual, image);
+      if (image.closest(".chat-visual-enlarge")) bindVisualZoom(visual, image);
       const failed = () => {
         const fallback = visual.querySelector<HTMLElement>(".chat-visual-fallback");
         if (fallback) fallback.hidden = false;
         // The zoom toolbar, and its controller, go with their media.
         const frame = image.closest<HTMLElement>(`.${FRAME_CLASS}`);
         if (frame) removeInlineFrame(frame);
-        else image.closest(".chat-visual-enlarge")?.remove();
+        else (image.closest(".chat-visual-enlarge") ?? image).remove();
       };
       image.addEventListener("error", failed, { once: true });
       // Cached failures can finish before this newly rendered node is bound.

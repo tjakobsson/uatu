@@ -1206,6 +1206,30 @@ E2E fixtures go through `/__e2e/reset` extras, as in
   `positionOf` itself; no `pageChrome` wrapper; a named
   `DOCUMENT_POSITION_FOLLOWING`.
 
+## 63. Bounded compact-toolbar placement and round-56 fixes
+
+- [x] 63.1 Page chrome is the rendered sticky and fixed elements' border
+  boxes, cut to the visible area, with the browser's hit test at the sample
+  points as a second check; no paint, shadow, outline, pseudo-element or
+  stacking is read. The known limits are stated in the spec and design.
+- [x] 63.2 A place fits whole inside the visible area meeting no chrome box
+  and no covered sample; otherwise the places rank by visible area less the
+  chrome boxes, then share, then control width.
+- [x] 63.3 The chrome list is read with one pass per placement; while a
+  toolbar shows, scrolls, resizes and any mutation re-place it once a frame,
+  and a changing page is read at most every 250 ms, with one more placement
+  after the last change. While none shows, nothing is observed.
+- [x] 63.4 Removed: the paint-region, stacking, look-through and
+  containing-block machinery, the painted cover edge, and the incremental
+  cache (`zoom/page-chrome.ts` and its test); their unit tests are replaced
+  by tests of the bounded rule, the rate limit and the idle observer.
+- [x] 63.5 A ready chat image inside a disclosure's `<summary>` stays plain.
+- [x] 63.6 Spec: the two exceptions to focus returning to the opener (Open
+  link, a file switch). ARCHITECTURE: the no-ring rule is about the close
+  control focused on opening.
+- [x] 63.7 `tests/collected.ts` (the collection wait); `SHORT_VIEWS` shared
+  by the short-view e2e matrices; `bestKnownSource`.
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with

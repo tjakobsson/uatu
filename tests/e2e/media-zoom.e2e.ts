@@ -36,6 +36,7 @@ import {
   expectViewerClosed,
   expectViewerControlsVisible,
   expectShortViewerInvariants,
+  SHORT_VIEWS,
   expectViewerChromeReachable,
   expectViewerOpen,
   expectPanKeepsStripShown,
@@ -789,15 +790,11 @@ for (const pointer of ["coarse", "fine"] as const) {
   test.describe(`the media viewer's chrome across short views, without a caption, on a ${pointer} pointer`, () => {
     if (pointer === "coarse") test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
 
-    for (const rootFont of [16, 16.25, 20, 24]) {
-      for (const inset of [0, 14]) {
-        for (const height of [60, 100]) {
-          test(`320×${height}, ${inset}px inset, ${rootFont}px root font`, async ({ page, request }) => {
-            await openLinkedPhotoViewer(page, request, pointer);
-            await expectShortViewerInvariants(page, { rootFont, inset, height, pointer });
-          });
-        }
-      }
+    for (const { rootFont, inset, height } of SHORT_VIEWS) {
+      test(`320×${height}, ${inset}px inset, ${rootFont}px root font`, async ({ page, request }) => {
+        await openLinkedPhotoViewer(page, request, pointer);
+        await expectShortViewerInvariants(page, { rootFont, inset, height, pointer });
+      });
     }
   });
 }

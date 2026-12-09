@@ -546,12 +546,12 @@ function activatorFor(image: HTMLImageElement): HTMLElement | null {
 // judged on its own, since it can be the image's activator.
 const INTERACTIVE_ANCESTOR = "summary";
 
-// The source an image shows: in a <picture>, the <source> the browser picked
-// once it differs from the image's own `src`; otherwise, and until then, the
-// image's real source. Never the off-screen SVG placeholder: a picture
+// The best known source of what an image shows: in a <picture>, the
+// <source> the browser picked once it differs from the image's own `src`;
+// otherwise, and until then, the image's real source. Never the off-screen SVG placeholder: a picture
 // showing it shows its fallback, whose real source the viewer loads itself,
 // even while the inline copy, just in view, is still loading it.
-function shownSource(image: HTMLImageElement): string {
+function bestKnownSource(image: HTMLImageElement): string {
   const named = namedPick(image);
   if (pictureOf(image) && named && named !== image.src && !showsPreviewPlaceholder(image)) return named;
   const own = previewImageSource(image);
@@ -583,7 +583,7 @@ function attachImage({ image, activator, verticalAlign, float }: ImageCandidate)
   const zoom = attachInlineZoom(frame, {
     // Read when needed: a <picture> picks its source only as it loads.
     get kind() {
-      return imageKind(shownSource(image), image.baseURI);
+      return imageKind(bestKnownSource(image), image.baseURI);
     },
     open: (opener, viaKeyboard) => openOnceSourcePicked(image, frame, () => openPreviewViewer(imageDescriptor(image, frame), identity(), opener, viaKeyboard)),
     active: () => presents(frame),
@@ -759,7 +759,7 @@ function diagramDescriptor(svg: SVGElement, frame: HTMLElement): ViewerDescripto
 
 function imageDescriptor(image: HTMLImageElement, frame: HTMLElement): ViewerDescriptor {
   const rect = frame.getBoundingClientRect();
-  const media = describeImage(image, shownSource(image), image.baseURI);
+  const media = describeImage(image, bestKnownSource(image), image.baseURI);
   return {
     kind: media.kind,
     src: media.source,

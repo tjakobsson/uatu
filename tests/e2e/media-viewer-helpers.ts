@@ -65,6 +65,12 @@ export async function backdropPoint(page: Page): Promise<{ x: number; y: number 
   return { x: point.x, y: point.y };
 }
 
+// The short views every viewer surface holds its chrome's invariants across
+// (expectShortViewerInvariants): each root font size, safe-area inset and
+// view height, the media viewer's tests and chat's alike.
+export const SHORT_VIEWS: { rootFont: number; inset: number; height: number }[] = [16, 16.25, 20, 24].flatMap(rootFont =>
+  [0, 14].flatMap(inset => [60, 100].map(height => ({ rootFont, inset, height }))));
+
 // A very short view's layout, as the spec promises it, for a viewer shown
 // in a view `height` CSS px tall above a bottom safe-area inset `inset` px
 // tall (the helper sets both, and the root font size `rootFont`), on a

@@ -2177,20 +2177,19 @@ top of the part in view, wrapped to that side's room where it needs to be,
 or over that top as a last resort; each place is taken only if the
 toolbar's whole measured box fits the visible area, in that order, and
 where none does the one showing the most visible square pixels of it (the
-box within the visible area, less the union of every piece of page chrome
-over it, each by its own rect: the page's sticky and fixed elements, kept
-per document by its own unit (`PageChrome`) and kept current from what the
-page changes while a toolbar shows (only an added subtree or the chrome
-around a change is looked at; an attribute or style sheet change, or a
-resize, looks again everywhere; with no toolbar shown nothing is kept, only
-marked stale),
-so one between the hit-test samples counts too, each part covering only
-where it paints (a bottom border alone, just that strip) and cut by every
-overflow-clipping
-ancestor along its containing-block chain up to the viewport,
-`clippedWithin`; the samples still count a cover with no box),
-a tie going to the larger share of it, then to the controls less squeezed
-(`betterPlacement`, `visiblePixels`, `PageChrome`). It
+box within the visible area, less the union of the page chrome boxes over
+it), a tie going to the larger share of it, then to the controls less
+squeezed (`betterPlacement`, `visiblePixels`). Page chrome is bounded: the
+rendered sticky and fixed elements, each covering its border box cut to the
+visible area, with the browser's hit test at the sample points as a second
+check; no paint beyond the box and no paint order is read (known limits:
+shadows, outlines and pseudo-elements beyond the box, restyles with no DOM
+change until the next scroll, resize or mutation, and chrome painted beneath
+the content counting as covering). The list is read with one pass over the
+page per placement; while a toolbar shows, scrolls, resizes and any page
+mutation re-place it once a frame, and a page that keeps changing (a
+streaming chat reply) is read at most every 250 ms; while none shows,
+nothing is observed (`pageChrome`, `observeChrome`). It
 registers no `wheel` listener, so it never holds up a scroll. Touch gets a
 pinch through `touch-action: pan-x pan-y` at fit plus a non-passive listener
 that claims a second finger, and `touch-action: none` once zoomed; media a
@@ -2415,8 +2414,10 @@ Closing to follow Open link returns no focus: the
 navigation places it (`afterClose(focusReturned)` tells the surface), and the
 element that had focus before `showModal()` is made inert for the close, so
 the browser's own dialog focus return passes over it too.
-Opened by a click or a tap, focus on close shows no
-ring until a key is pressed (`data-pointer-opened`), judged by the activation
+Opened by a click or a tap, the close control the viewer focuses on
+opening shows no ring until a key is pressed in the viewer
+(`data-pointer-opened`; focus restored on close is the page's own and keeps
+its usual ring), judged by the activation
 itself (`viaKeyboard`: a key, or a click with no pointer detail), passed by
 the surface, and otherwise by the focus the viewer was opened from, read
 before `showModal()` moves it. The zoom

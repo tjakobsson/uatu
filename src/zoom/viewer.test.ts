@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { parseHTML } from "linkedom";
 
+import { collected } from "../../tests/collected";
 import { installDialogFake, type DialogFake } from "../../tests/dialog-fake";
 import { DOUBLE_TAP_MAX_GAP_MS } from "./gestures";
 import { COMMIT_DELAY_MS, FIT_MARGIN, KEY_PAN_STEP, KEY_PAN_STEP_LARGE, MAX_SCALE, PAN_KEEP_VISIBLE } from "./transform";
@@ -257,17 +258,9 @@ describe("a closed viewer holds nothing of the page", () => {
     const focus: { element: Element | null } = { element: null };
     Object.defineProperty(h.document, "activeElement", { configurable: true, get: () => focus.element });
     const pane = closeOverLeavingPane(focus);
-    // Waits for the collection it asserts on, a macrotask at a time, up to a
-    // generous cap: a pane still held never goes, and the cap fails the test.
-    // Each check follows that turn's collection, since `deref()` keeps its
-    // target alive until the turn ends.
-    let collected = false;
-    for (let attempt = 0; attempt < 50 && !collected; attempt += 1) {
-      await new Promise(resolve => setTimeout(resolve, 0));
-      Bun.gc(true);
-      collected = pane.deref() === undefined;
-    }
-    expect(collected).toBe(true);
+    // Waits for the collection it asserts on (collected): a pane still held
+    // never goes, and the cap fails the test.
+    expect(await collected(pane)).toBe(true);
   });
 });
 
