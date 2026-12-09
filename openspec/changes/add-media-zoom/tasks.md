@@ -1146,6 +1146,27 @@ E2E fixtures go through `/__e2e/reset` extras, as in
 - [x] 59.8 `responsive-pick.test.ts` restores the `matchMedia` its pages
   write through to the global object.
 
+## 60. Fifty-third review fixes
+
+- [x] 60.1 Spec and design: a pick the preview never observed before the
+  selection changed is taken as soon as it is named; only one it observed
+  under an earlier selection is turned away. Pinned by a test; no code
+  change.
+- [x] 60.2 The page's chrome is kept current from mutation records (added
+  and changed subtrees, the chrome around a change); a style sheet change
+  rescans. A work-counter test: 20 streamed updates, no page-wide scan.
+- [x] 60.3 Inline zoom takes the admission test (`loadBelongs`, from
+  `outcomeBelongs`) and changes nothing for a stale load.
+- [x] 60.4 Chrome covers only the strips it paints (`ownPaint`,
+  `paintedRegions`): border edges, outline and outer shadow rings; a hit on
+  a part's own box counts only within them.
+- [x] 60.5 A touch pointer stays in `pointersDown` across pointercancel,
+  until a touchend or touchcancel leaves no touch.
+- [x] 60.6 docs/CHAT.md: the whole-fit order of places, and separately the
+  most-visible-pixels fallback, which can choose the overlay.
+- [x] 60.7 `styleValue` for computed-style lookups; `RenderedDiagram`, one
+  discriminated result through the listener seam.
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with

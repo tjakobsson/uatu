@@ -75,29 +75,33 @@ const renderedSvgCache = new Map<string, string>();
 // SVG in place, Mermaid's error drawing, or nothing drawn at all (a failure
 // such as malformed front matter, or no Mermaid runtime). The preview attaches
 // inline zoom to a valid diagram as it renders out of the lazy queue, and
-// treats the other outcomes as the diagram gone. With the outcome comes the
-// drawing the render settled (settleDrawing), so the listener never looks
-// for it again: the SVG of a valid drawing, null where none was drawn.
-export type DiagramRenderedListener = (node: HTMLElement, outcome: DiagramOutcome, svg: SVGElement | null) => void;
+// treats the other outcomes as the diagram gone. The render comes as one
+// result (RenderedDiagram), the drawing it settled with its outcome, so the
+// listener never looks for it again.
+export type DiagramRenderedListener = (node: HTMLElement, rendered: RenderedDiagram) => void;
 let diagramRenderedListener: DiagramRenderedListener | null = null;
 
 export function onMermaidDiagramRendered(listener: DiagramRenderedListener | null): void {
   diagramRenderedListener = listener;
 }
 
-// What a render left in a diagram's node: a valid drawing, Mermaid's error
-// drawing, or nothing at all. The one classification the cache and the
-// listener both use.
-export type DiagramOutcome = "drawing" | "error" | "none";
+// What a render left in a diagram's node, classified once: a valid drawing,
+// Mermaid's error drawing, or nothing at all, each with the SVG it left, so
+// a valid drawing always comes with its SVG and nothing drawn with none. The
+// one result the cache and the listener both use.
+export type RenderedDiagram =
+  | { outcome: "drawing"; svg: SVGElement }
+  | { outcome: "error"; svg: SVGElement }
+  | { outcome: "none"; svg: null };
 
-function svgOutcome(svg: SVGElement | null): DiagramOutcome {
-  if (!svg) return "none";
-  return isErrorDiagramSvg(svg) ? "error" : "drawing";
+function renderedFrom(svg: SVGElement | null): RenderedDiagram {
+  if (!svg) return { outcome: "none", svg: null };
+  return isErrorDiagramSvg(svg) ? { outcome: "error", svg } : { outcome: "drawing", svg };
 }
 
 // Every render path says what its render came to.
-function notifyRendered(node: HTMLElement, { svg, outcome }: { svg: SVGElement | null; outcome: DiagramOutcome }): void {
-  diagramRenderedListener?.(node, outcome, svg);
+function notifyRendered(node: HTMLElement, rendered: RenderedDiagram): void {
+  diagramRenderedListener?.(node, rendered);
 }
 
 // Picks diagrams that render as soon as they are installed instead of waiting
@@ -320,7 +324,7 @@ async function renderSingleDiagram(
   if (!mermaid) {
     node.classList.remove(PENDING_CLASS);
     // No runtime: nothing drawn.
-    notifyRendered(node, { svg: null, outcome: "none" });
+    notifyRendered(node, { outcome: "none", svg: null });
     return;
   }
   if (!lastThemeInputs || !themeInputsEqual(lastThemeInputs, themeInputs)) {
@@ -345,11 +349,11 @@ async function renderSingleDiagram(
   node.classList.remove(PENDING_CLASS);
 
   // The drawing, found once: sized, classified, and cached if valid.
-  const { svg, outcome } = settleDrawing(node);
-  if (svg && outcome === "drawing") {
+  const rendered = settleDrawing(node);
+  if (rendered.outcome === "drawing") {
     // Still cached even when superseded below — the SVG is valid for its
     // own theme inputs, so flipping back becomes a cache hit.
-    renderedSvgCache.set(cacheKey, svg.outerHTML);
+    renderedSvgCache.set(cacheKey, rendered.svg.outerHTML);
     if (renderedSvgCache.size > SVG_CACHE_MAX_ENTRIES) {
       const oldest = renderedSvgCache.keys().next().value;
       if (oldest !== undefined) {
@@ -372,7 +376,7 @@ async function renderSingleDiagram(
     }
     return;
   }
-  notifyRendered(node, { svg, outcome });
+  notifyRendered(node, rendered);
 }
 
 // Mermaid's suppressErrors path paints a syntax-error SVG instead of a
@@ -426,10 +430,10 @@ export function replaceMermaidCodeBlocks(html: string): string {
 // (`onMermaidDiagramRendered`, src/preview/media-zoom.ts): a diagram that
 // renders in a body no longer shown, or a syntax error drawn as a diagram,
 // gets no control that opens nothing.
-function settleDrawing(node: HTMLElement): { svg: SVGElement | null; outcome: DiagramOutcome } {
+function settleDrawing(node: HTMLElement): RenderedDiagram {
   const svg = node.querySelector<SVGElement>("svg");
   if (svg) normalizeMermaidSvg(svg);
-  return { svg, outcome: svgOutcome(svg) };
+  return renderedFrom(svg);
 }
 
 export function normalizeMermaidSvg(svg: SVGElement): void {

@@ -119,6 +119,20 @@ describe("the pick a responsive image's browser names", () => {
     expect(namedPick(image)).toBe(`${BASE}large.png`);
   });
 
+  test("a pick never observed before the selection changed cannot be told from the new one's: it is taken as soon as it is named", () => {
+    const { window, image, set } = page('<picture><source media="(min-width: 600px)" srcset="./small.png 1x"><source srcset="./small.png 1x, ./large.png 2x"><img src="./a.png" alt=""></picture>');
+    window.devicePixelRatio = 2;
+    matches = { "(min-width: 600px)": true };
+    // Named under the first selection, but never read there: nothing
+    // observed it, and no load or error came.
+    set("currentSrc", `${BASE}small.png`);
+    matches = { "(min-width: 600px)": false };
+    expect(namedPick(image)).toBe(`${BASE}small.png`);
+    let picked = 0;
+    awaitPick(image, new AbortController().signal, () => true, () => { picked += 1; });
+    expect(picked).toBe(1);
+  });
+
   test("a new selection described by width is not judged by density: the old pick still waits", () => {
     const { window, image, set } = page('<picture><source srcset="./small.png 1x"><img src="./a.png" alt=""></picture>');
     window.devicePixelRatio = 1;

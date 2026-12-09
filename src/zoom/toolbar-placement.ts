@@ -59,7 +59,7 @@ function probe(placement: Placement, x: number, y: number): { clear: boolean; co
   // Chrome that paints nothing where hit, or that the toolbar stacks above
   // (the one rule for a cover, sampled or listed: beneathToolbar), is looked
   // through.
-  const coversAt = (chrome: Element, hit: Element) => paintsAtHit(chrome, hit) && !beneathToolbar(hit, toolbar);
+  const coversAt = (chrome: Element, hit: Element) => paintsAtHit(chrome, hit, x, y) && !beneathToolbar(hit, toolbar);
   const topChrome = chromeHolding(host, top);
   const stack = topChrome && !coversAt(topChrome, top) ? document.elementsFromPoint?.(x, y) ?? [] : [top];
   const found = firstPaintingHit(host, stack, coversAt);
@@ -83,25 +83,51 @@ function firstPaintingHit(host: HTMLElement, stack: Element[], covers: (chrome: 
   return null;
 }
 
-// Whether `chrome` paints where the hit test met `hit` inside it: it is
-// drawn, and `hit` lies in one of its painting parts (paintingParts). A hit
-// on a transparent wrapper's unpainted area (the chat's date separator row
-// beside its pill) paints nothing there, and is looked through.
-function paintsAtHit(chrome: Element, hit: Element): boolean {
+// Whether `chrome` paints where the hit test met `hit` inside it, at
+// (x, y): it is drawn, and `hit` lies in one of its painting parts
+// (paintingParts), which paints there: a part hit on its own box paints
+// only within its painted regions (paintedRegions: a wrapper painting just
+// a bottom border paints nothing above it), and a hit on something inside a
+// part is that part's content. A hit on a transparent wrapper's unpainted
+// area (the chat's date separator row beside its pill) paints nothing
+// there, and is looked through.
+function paintsAtHit(chrome: Element, hit: Element, x: number, y: number): boolean {
   if (!isDrawn(chrome)) return false;
   const parts = chromeOf.get(chrome.ownerDocument)?.parts.get(chrome) ?? paintingParts(chrome, positionOf);
-  return parts.some(part => part.contains(hit));
+  const holding = parts.filter(part => part.contains(hit));
+  if (holding.length === 0) return false;
+  if (!holding.includes(hit)) return true;
+  const paint = ownPaint(hit) ?? "box";
+  if (paint === "box") return true;
+  const rect = hit.getBoundingClientRect();
+  return paintedRegions(paint, { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom })
+    .some(region => x >= region.left && x <= region.right && y >= region.top && y <= region.bottom);
 }
 
 // The page's chrome: its sticky and fixed elements, wherever they are, so a
-// cover between hit-test samples is not missed. Kept per document and
-// found again after the page changes (an element added or removed, a class
-// or style changed), which a MutationObserver notes; without one, found
-// each time. Changes inside a host this module places a toolbar for
+// cover between hit-test samples is not missed. Found once per document by a
+// page-wide scan, then kept current from what changes, which a
+// MutationObserver notes (without one, found each time), so a page that
+// changes all the time (a reply streaming into the chat) is never scanned
+// whole again (applyChromeChanges): an added element is looked through with
+// its subtree, a removed one leaves with its chrome, an attribute change
+// looks again through the element's subtree (the page's CSS can key a
+// descendant's position on it, a `data-*` state on the body), and a change
+// of text or children inside chrome finds that chrome's painting parts
+// again. A style sheet that changes (a `<style>` or `<link>` added,
+// removed or edited) can restyle anything: the page is scanned again. Changes inside a host this module places a toolbar for
 // (placementHosts: its own classes and styles as it places, the media's
-// zoom) are not the page's, or every placement would find it all again. Each piece of chrome is
-// kept with the elements that paint it (chromeParts), found in the same pass.
-type ChromeEntry = { elements: Element[] | null; parts: Map<Element, Element[]>; watched: boolean };
+// zoom) are not the page's, or every placement would look at them. Each
+// piece of chrome is kept with the elements that paint it (paintingParts).
+type ChromeEntry = {
+  elements: Element[] | null;
+  parts: Map<Element, Element[]>;
+  watched: boolean;
+  // What changed since the chrome was last read: subtrees to look through
+  // again, and nodes whose enclosing chrome finds its parts again; or a
+  // style sheet, after which the whole page is.
+  changed: { subtrees: Set<Element>; within: Set<Node>; sheets: boolean };
+};
 const chromeOf = new WeakMap<Document, ChromeEntry>();
 const placementHosts = new WeakSet<Element>();
 function withinPlacementHost(node: Node): boolean {
@@ -111,15 +137,68 @@ function withinPlacementHost(node: Node): boolean {
   return false;
 }
 
+// A page change, noted for the next read of the chrome (applyChromeChanges).
+function noteChromeChange(entry: ChromeEntry, record: MutationRecord): void {
+  const nodes = [record.target, ...Array.from(record.addedNodes ?? []), ...Array.from(record.removedNodes ?? [])];
+  if (nodes.some(isStyleSheetNode)) {
+    entry.changed.sheets = true;
+    return;
+  }
+  if (record.type === "attributes") {
+    entry.changed.subtrees.add(record.target as Element);
+    return;
+  }
+  // Text, or children added or removed: the chrome around the target finds
+  // its parts again; an added element is looked through with its subtree.
+  entry.changed.within.add(record.target);
+  if (record.type !== "childList") return;
+  for (const node of Array.from(record.addedNodes)) if (node.nodeType === 1) entry.changed.subtrees.add(node as Element);
+}
+
+// A style sheet's element, or text inside one.
+function isStyleSheetNode(node: Node): boolean {
+  const element = node.nodeType === 1 ? (node as Element) : node.parentElement;
+  const name = element?.tagName.toUpperCase();
+  return name === "STYLE" || name === "LINK";
+}
+
+// Bring the kept chrome up to date with what changed since it was read:
+// chrome no longer in the page dropped; each changed subtree looked through
+// again (its chrome replaced by what is chrome there now); and every piece
+// of chrome holding a change finds its painting parts again.
+function applyChromeChanges(entry: ChromeEntry, elements: Element[]): Element[] {
+  const { subtrees, within } = entry.changed;
+  if (subtrees.size === 0 && within.size === 0) return elements;
+  const chrome = new Set(elements.filter(element => element.isConnected));
+  for (const root of subtrees) {
+    if (!root.isConnected) continue;
+    for (const element of Array.from(chrome)) if (root.contains(element)) chrome.delete(element);
+    for (const element of [root, ...Array.from(root.querySelectorAll("*"))]) if (isChrome(element)) chrome.add(element);
+    within.add(root);
+  }
+  const reread = new Set<Element>();
+  for (const element of chrome) if (!entry.parts.has(element)) reread.add(element);
+  for (const node of within) {
+    for (let element: Element | null = node.nodeType === 1 ? (node as Element) : node.parentElement; element; element = element.parentElement) {
+      if (chrome.has(element)) reread.add(element);
+    }
+  }
+  subtrees.clear();
+  within.clear();
+  for (const element of Array.from(entry.parts.keys())) if (!chrome.has(element)) entry.parts.delete(element);
+  for (const element of reread) entry.parts.set(element, paintingParts(element, positionOf));
+  // In document order, as a page-wide scan lists it.
+  return Array.from(chrome).sort((a, b) => (a.compareDocumentPosition(b) & 4 ? -1 : 1));
+}
+
 function pageChrome(document: Document): Element[] {
   let entry = chromeOf.get(document);
   if (!entry) {
-    entry = { elements: null, parts: new Map(), watched: false };
+    entry = { elements: null, parts: new Map(), watched: false, changed: { subtrees: new Set(), within: new Set(), sheets: false } };
     chromeOf.set(document, entry);
     const Observer = document.defaultView?.MutationObserver;
     if (Observer) {
-      const stale = entry;
-      const pageChanged = (records: MutationRecord[]) => records.some(record => !withinPlacementHost(record.target));
+      const kept = entry;
       // Chrome can appear over a toolbar already placed with nothing
       // scrolling: every toolbar that shows is placed again, once a frame
       // however many changes land in it. A toolbar that no longer shows is
@@ -127,8 +206,9 @@ function pageChrome(document: Document): Element[] {
       // frame at all.
       let recheckQueued = false;
       new Observer(records => {
-        if (!pageChanged(records)) return;
-        stale.elements = null;
+        const pageRecords = records.filter(record => !withinPlacementHost(record.target));
+        if (pageRecords.length === 0) return;
+        for (const record of pageRecords) noteChromeChange(kept, record);
         if (recheckQueued) return;
         const watches = shownWatches.get(document);
         for (const watch of Array.from(watches ?? [])) if (!watch.shows()) watch.unwatch();
@@ -147,11 +227,14 @@ function pageChrome(document: Document): Element[] {
       entry.watched = true;
     }
   }
-  if (entry.elements && entry.watched) return entry.elements;
+  if (entry.elements && entry.watched && !entry.changed.sheets) return (entry.elements = applyChromeChanges(entry, entry.elements));
   const all = document.defaultView ? Array.from(document.body?.querySelectorAll("*") ?? []) : [];
   const positions = new Map(all.map(element => [element, positionOf(element)]));
   entry.elements = all.filter(element => isChromePosition(positions.get(element)));
   entry.parts = new Map(entry.elements.map(element => [element, paintingParts(element, descendant => positions.get(descendant))]));
+  entry.changed.subtrees.clear();
+  entry.changed.within.clear();
+  entry.changed.sheets = false;
   return entry.elements;
 }
 
@@ -193,27 +276,81 @@ function paintingParts(chrome: Element, position: (element: Element) => string |
   return Array.from(parts);
 }
 
-// Whether an element paints its own box: a background (a color not fully
-// transparent, or an image), a border with width and a color not fully
-// transparent, an outline likewise, a shadow with a layer whose color is
-// not fully transparent, text of its own, or replaced content (an image, a
-// canvas). What its computed style does not report is taken to paint.
+// What an element paints of its own, from its computed style: nothing
+// (null); its whole border box ("box": a background, a color not fully
+// transparent or an image; text of its own; replaced content such as an
+// image or a canvas; a drawn ::before or ::after; an inset shadow); or only
+// strips along it: each border edge with a width and a color not fully
+// transparent, an outline's ring (width and color likewise, at its
+// offset), an outer shadow's ring (a layer whose color is not fully
+// transparent, as far out as its offset, blur and spread reach). What its
+// computed style does not report is taken to paint the box.
+type OwnPaint = null | "box" | { edges: { top: number; right: number; bottom: number; left: number }; rings: { inner: number; outer: number }[] };
 const REPLACED_ELEMENTS = new Set(["IMG", "SVG", "CANVAS", "VIDEO", "IFRAME", "OBJECT", "EMBED", "INPUT", "TEXTAREA", "SELECT", "BUTTON"]);
-function paintsOwnBox(element: Element): boolean {
+function ownPaint(element: Element): OwnPaint {
   const style = element.ownerDocument.defaultView?.getComputedStyle?.(element) as CSSStyleDeclaration | undefined;
-  if (!style || typeof style.backgroundColor !== "string") return true;
-  if (!isTransparentColor(style.backgroundColor)) return true;
-  if (style.backgroundImage && style.backgroundImage !== "none") return true;
-  for (const side of ["Top", "Right", "Bottom", "Left"] as const) {
+  if (!style || typeof style.backgroundColor !== "string") return "box";
+  if (!isTransparentColor(style.backgroundColor)) return "box";
+  if (style.backgroundImage && style.backgroundImage !== "none") return "box";
+  if (REPLACED_ELEMENTS.has(element.tagName.toUpperCase())) return "box";
+  if (generatesPseudoBox(element, "::before") || generatesPseudoBox(element, "::after")) return "box";
+  if (Array.from(element.childNodes).some(node => node.nodeType === 3 && (node.textContent ?? "").trim() !== "")) return "box";
+  const edge = (side: "Top" | "Right" | "Bottom" | "Left") => {
     const width = Number.parseFloat(style[`border${side}Width`] || "0");
     const lineStyle = style[`border${side}Style`] || "solid";
-    if (width > 0 && lineStyle !== "none" && lineStyle !== "hidden" && !isTransparentColor(style[`border${side}Color`] || "")) return true;
+    return width > 0 && lineStyle !== "none" && lineStyle !== "hidden" && !isTransparentColor(style[`border${side}Color`] || "") ? width : 0;
+  };
+  const edges = { top: edge("Top"), right: edge("Right"), bottom: edge("Bottom"), left: edge("Left") };
+  const rings: { inner: number; outer: number }[] = [];
+  const outlineWidth = Number.parseFloat(style.outlineWidth || "0");
+  if (style.outlineStyle && style.outlineStyle !== "none" && outlineWidth > 0 && !isTransparentColor(style.outlineColor || "")) {
+    const offset = Number.parseFloat(style.outlineOffset || "0") || 0;
+    rings.push({ inner: offset, outer: offset + outlineWidth });
   }
-  if (style.boxShadow && style.boxShadow !== "none" && shadowLayers(style.boxShadow).some(layer => !isTransparentColor(shadowColor(layer)))) return true;
-  if (style.outlineStyle && style.outlineStyle !== "none" && Number.parseFloat(style.outlineWidth || "0") > 0 && !isTransparentColor(style.outlineColor || "")) return true;
-  if (REPLACED_ELEMENTS.has(element.tagName.toUpperCase())) return true;
-  if (generatesPseudoBox(element, "::before") || generatesPseudoBox(element, "::after")) return true;
-  return Array.from(element.childNodes).some(node => node.nodeType === 3 && (node.textContent ?? "").trim() !== "");
+  if (style.boxShadow && style.boxShadow !== "none") {
+    for (const layer of shadowLayers(style.boxShadow)) {
+      const color = shadowColor(layer);
+      if (isTransparentColor(color)) continue;
+      if (/\binset\b/i.test(layer)) return "box";
+      const lengths = layer.replace(color, " ").match(/-?\d*\.?\d+(?:e-?\d+)?/gi)?.map(Number) ?? [];
+      if (lengths.length < 2) return "box";
+      const [x = 0, y = 0, blur = 0, spread = 0] = lengths;
+      const reach = Math.max(Math.abs(x), Math.abs(y)) + Math.max(0, blur) + spread;
+      if (reach > 0) rings.push({ inner: 0, outer: reach });
+    }
+  }
+  if (edges.top + edges.right + edges.bottom + edges.left === 0 && rings.length === 0) return null;
+  return { edges, rings };
+}
+
+// Whether an element paints anything of its own (ownPaint).
+function paintsOwnBox(element: Element): boolean {
+  return ownPaint(element) !== null;
+}
+
+// Where an element's own paint lies, given its border box: the box, or the
+// strips ownPaint describes, none of them empty.
+function paintedRegions(paint: Exclude<OwnPaint, null>, box: Box): Box[] {
+  if (paint === "box") return [box];
+  const { edges, rings } = paint;
+  const regions: Box[] = [
+    { left: box.left, right: box.right, top: box.top, bottom: box.top + edges.top },
+    { left: box.left, right: box.right, top: box.bottom - edges.bottom, bottom: box.bottom },
+    { left: box.left, right: box.left + edges.left, top: box.top, bottom: box.bottom },
+    { left: box.right - edges.right, right: box.right, top: box.top, bottom: box.bottom },
+  ];
+  const grown = (by: number): Box => ({ left: box.left - by, right: box.right + by, top: box.top - by, bottom: box.bottom + by });
+  for (const { inner, outer } of rings) {
+    const o = grown(outer);
+    const i = grown(inner);
+    regions.push(
+      { left: o.left, right: o.right, top: o.top, bottom: i.top },
+      { left: o.left, right: o.right, top: i.bottom, bottom: o.bottom },
+      { left: o.left, right: i.left, top: i.top, bottom: i.bottom },
+      { left: i.right, right: o.right, top: i.top, bottom: i.bottom },
+    );
+  }
+  return regions.filter(region => region.right > region.left && region.bottom > region.top);
 }
 
 // Whether an element's ::before or ::after generates a box that is drawn: a
@@ -265,8 +402,10 @@ function isTransparentColor(color: string): boolean {
   return commas?.length === 4 && zero.test(commas[3]!.trim());
 }
 
-// Where a piece of chrome paints: each of its painting parts that is drawn
-// and not empty, with its box; from the page's chrome list where it is there.
+// Where a piece of chrome paints: each region each of its painting parts
+// that is drawn and not empty paints (paintedRegions: the part's box, or
+// only its painted strips), clipped; parts from the page's chrome list where
+// it is there.
 function paintedParts(chrome: Element): { part: Element; box: Box }[] {
   const parts = chromeOf.get(chrome.ownerDocument)?.parts.get(chrome) ?? paintingParts(chrome, positionOf);
   const painted: { part: Element; box: Box }[] = [];
@@ -274,8 +413,11 @@ function paintedParts(chrome: Element): { part: Element; box: Box }[] {
     if (part !== chrome && !isDrawn(part)) continue;
     const rect = part.getBoundingClientRect();
     if (!(rect.width > 0 && rect.height > 0)) continue;
-    const box = clippedWithin(part, { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom });
-    if (box) painted.push({ part, box });
+    const paint = ownPaint(part) ?? "box";
+    for (const region of paintedRegions(paint, { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom })) {
+      const box = clippedWithin(part, region);
+      if (box) painted.push({ part, box });
+    }
   }
   return painted;
 }
@@ -318,7 +460,7 @@ function clippedWithin(part: Element, box: Box): Box | null {
 const FIXED_CONTAINING_PROPERTIES = ["transform", "translate", "rotate", "scale", "perspective", "filter", "backdrop-filter"];
 function containsFixed(style: CSSStyleDeclaration | undefined): boolean {
   if (!style) return false;
-  const value = (property: string) => style.getPropertyValue?.(property) || (style as unknown as Record<string, string>)[camelCase(property)] || "";
+  const value = (property: string) => styleValue(style, property);
   if (FIXED_CONTAINING_PROPERTIES.some(property => notNone(value(property)))) return true;
   if (/\b(layout|paint|strict|content)\b/.test(value("contain"))) return true;
   return value("will-change").split(",").some(name => FIXED_CONTAINING_PROPERTIES.includes(name.trim()));
@@ -376,7 +518,7 @@ function paintsAbove(placement: Placement, chrome: Element, part: Element, over:
     const stack = document.elementsFromPoint(x, y);
     if (stack.length === 0) continue;
     read = true;
-    if (paintsAboveAt(placement.host, chrome, stack)) return true;
+    if (paintsAboveAt(placement.host, chrome, stack, x, y)) return true;
   }
   return !read;
 }
@@ -433,7 +575,7 @@ const FLOW_LEVEL = -0.5;
 function createsStackingContext(node: Element, style: CSSStyleDeclaration, position: string, z: number): boolean {
   if (position === "fixed" || position === "sticky") return true;
   if (Number.isFinite(z) && zIndexApplies(node, position)) return true;
-  if (STACKING_PROPERTIES.some(({ property, makesOne }) => makesOne(style.getPropertyValue?.(property) || (style as unknown as Record<string, string>)[camelCase(property)] || ""))) return true;
+  if (STACKING_PROPERTIES.some(({ property, makesOne }) => makesOne(styleValue(style, property)))) return true;
   // will-change names a property whose non-initial value would make one.
   const willChange = (style.willChange ?? "").split(",").map(name => name.trim());
   return willChange.some(name => STACKING_PROPERTY_NAMES.has(name));
@@ -453,6 +595,12 @@ const STACKING_PROPERTIES: { property: string; makesOne: (value: string) => bool
   { property: "contain", makesOne: value => /\b(layout|paint|strict|content)\b/.test(value) },
 ];
 const STACKING_PROPERTY_NAMES = new Set([...STACKING_PROPERTIES.map(({ property }) => property), "z-index", "position"]);
+
+// A computed style's value for a property named in CSS (`will-change`):
+// read by name, else by its camel-cased field; empty for none.
+function styleValue(style: CSSStyleDeclaration, property: string): string {
+  return style.getPropertyValue?.(property) || (style as unknown as Record<string, string>)[camelCase(property)] || "";
+}
 
 function camelCase(property: string): string {
   return property.replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase());
@@ -483,8 +631,8 @@ function pointerEventsOf(element: Element): string | undefined {
 // looked through, as the hit test itself does (probe), and the first hit
 // that paints decides: this chrome above, or the media's own frame or
 // anything else of the page above it.
-function paintsAboveAt(host: HTMLElement, chrome: Element, stack: Element[]): boolean {
-  const found = firstPaintingHit(host, stack, paintsAtHit);
+function paintsAboveAt(host: HTMLElement, chrome: Element, stack: Element[], x: number, y: number): boolean {
+  const found = firstPaintingHit(host, stack, (cover, hit) => paintsAtHit(cover, hit, x, y));
   return found !== null && chrome.contains(found.hit);
 }
 

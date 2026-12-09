@@ -125,6 +125,13 @@ export type InlineZoomOptions = {
   // changes, a resize alone included, so a surface can let an open viewer
   // decide again whether its zoom carries.
   onOwnBoxChange?: () => void;
+  // Whether a load of the media is its own, read as it arrives: a surface
+  // that knows a load can be stale (the preview: a request of a responsive
+  // image's earlier selection finishing late) says no for one, and the
+  // controller then changes nothing for it (no fluid layout, no
+  // pixelation), as the surface itself changes no zoom state for it.
+  // Omitted, every load is.
+  loadBelongs?: () => boolean;
 };
 
 // A zoom away from fit, with the fit box it was taken against and the media's
@@ -529,6 +536,7 @@ class InlineController implements InlineZoom {
     on(frame, "pointerleave", () => this.shownControlsChanged());
     on(frame, "focusout", () => this.shownControlsChanged());
     on(stage, "load", () => {
+      if (this.options.loadBelongs?.() === false) return;
       this.syncFluid();
       // Another source can have another bitmap (see bitmapSize).
       if (this.zoomed) this.updatePixelation();

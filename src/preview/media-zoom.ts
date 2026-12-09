@@ -25,7 +25,7 @@
 // different session closes the viewer and forgets all zoom. A theme change
 // re-renders diagrams in place and keeps their zoom. Nothing here is persisted.
 
-import { type DiagramOutcome, onMermaidDiagramRendered, setMermaidSkipViewportDeferral } from "../render/preview";
+import { onMermaidDiagramRendered, type RenderedDiagram, setMermaidSkipViewportDeferral } from "../render/preview";
 import { withoutRevision } from "../shared/revision-url";
 import { whileInert } from "../shared/while-inert";
 import type { ViewLayout, ViewMode } from "../shared/types";
@@ -52,7 +52,7 @@ import {
 import type { Size } from "../zoom/transform";
 import { openMediaViewer, viewerLifecycleGeneration, type MediaViewerSession, type ViewerDescriptor } from "../zoom/viewer";
 import { onFrontSurfaceChange, previewIsFrontSurface } from "../shell/front-surface";
-import { admitPickOutcome, awaitPick, hasUsableSource, namedPick, observePickOutcome, pictureCandidate, pictureOf, pickSelection, resolvedUrl, samePickSelection, sourcesBefore, type PickSelection } from "./responsive-pick";
+import { admitPickOutcome, awaitPick, hasUsableSource, namedPick, observePickOutcome, outcomeBelongs, pictureCandidate, pictureOf, pickSelection, resolvedUrl, samePickSelection, sourcesBefore, type PickSelection } from "./responsive-pick";
 import { observePreviewSvgImages, previewImageSource, showsPreviewPlaceholder } from "./svg-images";
 
 const carry = createZoomCarry();
@@ -590,6 +590,9 @@ function attachImage({ image, activator, verticalAlign, float }: ImageCandidate)
     // The loader's off-screen placeholder is no real source: its size is not
     // the image's (svg-images.ts, one signal for both).
     showsRealSource: () => !showsPreviewPlaceholder(image),
+    // A stale load (a responsive image's earlier selection finishing late)
+    // is no load of this copy: inline zoom changes nothing for it either.
+    loadBelongs: () => outcomeBelongs(image),
     // Its own box changed (a resize, a load): an open viewer on it decides
     // again whether its zoom carries (see mediaOwnBox).
     onOwnBoxChange: () => {
@@ -772,7 +775,7 @@ function imageDescriptor(image: HTMLImageElement, frame: HTMLElement): ViewerDes
 // rendered in a body no longer presented (an earlier revision's, another
 // file's while it loads) stays an unwrapped diagram: no trigger, no zoom
 // markup, no state.
-function attachDiagram(node: HTMLElement, outcome: DiagramOutcome, drawing: SVGElement | null): void {
+function attachDiagram(node: HTMLElement, rendered: RenderedDiagram): void {
   const root = previewRoot();
   if (!root || !presents(node)) return;
   const identity = diagramIdentity(node, root);
@@ -782,7 +785,7 @@ function attachDiagram(node: HTMLElement, outcome: DiagramOutcome, drawing: SVGE
   // controller a redraw of this node would take its zoom from), so a later
   // fix starts at fit; an open viewer on it keeps the last valid drawing, at
   // fit (orphan).
-  if (outcome !== "drawing") {
+  if (rendered.outcome !== "drawing") {
     carry.forget(identity);
     diagramZoom.get(node)?.dispose();
     diagramZoom.delete(node);
@@ -790,8 +793,7 @@ function attachDiagram(node: HTMLElement, outcome: DiagramOutcome, drawing: SVGE
     return;
   }
   // The drawing the render settled, as it reported it: never looked for again.
-  const svg = drawing;
-  if (!svg) return;
+  const svg = rendered.svg;
   const framed = node.querySelector<HTMLElement>(`:scope > .${FRAME_CLASS}`);
   const trigger = framed ? activatorOf(framed) : diagramTrigger(node, svg);
   if (!trigger?.matches("button.mermaid-trigger") || svg.parentElement !== trigger) return;

@@ -555,6 +555,29 @@ describe("closing the media viewer", () => {
     expect(h.document.querySelector("dialog.media-viewer")!.hasAttribute("open")).toBe(false);
   });
 
+  test("a finger whose press the browser took over (pointercancel, a scroll) still counts as down until its touch ends", () => {
+    h.viewer.openMediaViewer({ kind: "raster", src: "http://localhost/shot.png" }, {});
+    const close = h.document.querySelector<HTMLButtonElement>('.media-viewer-toolbar [aria-label="Close image viewer"]')!;
+    const viewport = h.document.querySelector(".media-viewer-viewport")!;
+    const dialog = h.document.querySelector("dialog.media-viewer")!;
+    sendPointer(viewport, "pointerdown", 2, "touch", 200);
+    // The browser takes the touch for its own scrolling: the finger stays down.
+    sendPointer(viewport, "pointercancel", 2, "touch", 200);
+    const mouseClick = () => {
+      sendPointer(close, "pointerdown", 1, "mouse", 10);
+      sendPointer(close, "pointerup", 1, "mouse", 10);
+      sendPointer(close, "click", 1, "mouse", 10);
+    };
+    mouseClick();
+    expect(dialog.hasAttribute("open")).toBe(true);
+    // The touch ends, no finger left on the screen: the mouse is alone.
+    const end = new h.window.Event("touchend", { bubbles: true, cancelable: true });
+    Object.defineProperty(end, "touches", { value: [] });
+    viewport.dispatchEvent(end);
+    mouseClick();
+    expect(dialog.hasAttribute("open")).toBe(false);
+  });
+
   for (const order of ["finger then mouse", "mouse then finger"] as const) {
     test(`a touch on an overflowing toolbar and a mouse press, ${order}, are one gesture: the finger's release on Close does nothing`, () => {
       h.viewer.openMediaViewer({ kind: "raster", src: "http://localhost/shot.png" }, {});

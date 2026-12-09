@@ -1078,9 +1078,14 @@ dragging a zoomed image pans it, as do the arrow keys while it has focus;
 panning the image itself, by key or by finger, does not stop the
 conversation following a live reply.
 On an image narrower than 200 CSS pixels the controls sit just outside it,
-inside the visible area, so they do not hide it; only where no place beside
-it is in view either (an image taller than the view, in a column with no
-room on either side) do they sit over the top of its visible part. The wheel
+so they do not hide it, in the first place that shows all of them inside
+the visible area, clear of any sticky header or other fixed bar: above the
+image, else below it, else beside it, and only where none of those does
+(an image taller than the view, in a column with no room on either side)
+over the top of its visible part. Where no place shows them whole, such
+as when a sticky header or the edge of the view cuts into every one, they
+go where the most of them is visible, measured in pixels, which can be over
+the top of the image. The wheel
 keeps its browser default over an inline image: it scrolls the conversation,
 and a trackpad pinch does what it does elsewhere on the page; neither zooms
 the image. On touch, pinch the image to zoom it rather

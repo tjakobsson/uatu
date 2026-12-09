@@ -168,12 +168,17 @@ type ViewerInternals = {
   // whether they scroll it or pan (see trackPointers), by pointer id: part
   // of the gesture state, so ending a gesture drops them too.
   deferredPresses: Map<number, { start: PointerEvent; captor: HTMLElement }>;
-  // The pointers physically down in the dialog now, by id (primary button):
-  // added on pointerdown, removed on pointerup or pointercancel, wherever in
-  // the dialog. Not gesture state: ending a gesture (Fit, a key) leaves a
-  // finger down, and the multi-pointer toolbar rule reads this set, never
-  // the tracker's baseline. Emptied when the viewer closes.
-  pointersDown: Set<number>;
+  // The pointers physically down in the dialog now, by id (primary button),
+  // with their pointer type: added on pointerdown, removed on pointerup
+  // wherever in the dialog. A pointercancel removes a mouse or pen, but not a
+  // finger: the browser cancels a touch it takes for its own scrolling while
+  // the finger stays down, so touch pointers go only once no touch is left on
+  // the screen (a touchend or touchcancel with no `touches`), the one moment
+  // a touch pointer's end is known for certain without mapping touches to
+  // pointers. Not gesture state: ending a gesture (Fit, a key) leaves a
+  // finger down, and the multi-pointer toolbar rule reads this, never the
+  // tracker's baseline. Emptied when the viewer closes.
+  pointersDown: Map<number, string>;
   // Pins the open dialog to the visible viewport (see fitDialogToVisible).
   visible: VisualViewportSizer;
   transform: ZoomTransform;
@@ -308,7 +313,7 @@ function createViewer(): ViewerInternals {
     status,
     buttons,
     deferredPresses: new Map(),
-    pointersDown: new Set(),
+    pointersDown: new Map(),
     tracker: new GestureTracker(intent => handleIntent(intent), {
       // Before an image has a size nothing is on show, so the whole
       // viewport is empty backdrop.
@@ -468,11 +473,18 @@ function createViewer(): ViewerInternals {
   // gesture tracker has let go of since.
   dialog.addEventListener("pointerdown", event => {
     if (event.button !== 0) return;
-    internals.pointersDown.add(event.pointerId);
+    internals.pointersDown.set(event.pointerId, event.pointerType);
     if (internals.pointersDown.size >= 2) for (const press of toolbarPresses.values()) if (press.held) press.multiPointer = true;
   }, true);
-  for (const type of ["pointerup", "pointercancel"]) {
-    dialog.addEventListener(type, event => internals.pointersDown.delete((event as PointerEvent).pointerId), true);
+  dialog.addEventListener("pointerup", event => internals.pointersDown.delete(event.pointerId), true);
+  dialog.addEventListener("pointercancel", event => {
+    if (event.pointerType !== "touch") internals.pointersDown.delete(event.pointerId);
+  }, true);
+  for (const type of ["touchend", "touchcancel"]) {
+    dialog.addEventListener(type, event => {
+      if (((event as TouchEvent).touches?.length ?? 0) > 0) return;
+      for (const [id, kind] of Array.from(internals.pointersDown)) if (kind === "touch") internals.pointersDown.delete(id);
+    }, true);
   }
   trackPointers(toolbar, event => (event.target as Element | null)?.closest<HTMLElement>("button") ?? toolbar, {
     down: event => {

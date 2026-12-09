@@ -362,6 +362,24 @@ describe("inline controller", () => {
     expect(frame.classList.contains("is-fluid")).toBe(true);
   });
 
+  test("a load the surface does not admit (loadBelongs says no) changes nothing on the frame; one it admits does", () => {
+    const { window, document } = dom('<p><img id="i" alt="Chart" src="chart.svg"></p>');
+    window.getComputedStyle = () => ({ getPropertyValue: () => "" });
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    let belongs = false;
+    attachInlineZoom(frame, { kind: "svg-image", open: () => {}, loadBelongs: () => belongs });
+    expect(frame.classList.contains("is-fluid")).toBe(false);
+    // It loads with no natural width of its own to lay out at: a load that
+    // counted would make the frame fluid.
+    for (const [key, value] of Object.entries({ complete: true, naturalWidth: 800, clientWidth: 0, getClientRects: () => [{ width: 0, height: 0 }] })) Object.defineProperty(image, key, { configurable: true, value });
+    image.dispatchEvent(new window.Event("load"));
+    expect(frame.classList.contains("is-fluid")).toBe(false);
+    belongs = true;
+    image.dispatchEvent(new window.Event("load"));
+    expect(frame.classList.contains("is-fluid")).toBe(true);
+  });
+
   test("zoom out never goes below fit", () => {
     const { frame } = setup();
     control(frame, "Zoom out").click();
@@ -1743,6 +1761,36 @@ describe("inline controls for narrow media", () => {
     expect(frame.classList.contains("has-toolbar-below")).toBe(true);
   });
 
+  for (const pointerEvents of ["none", "auto"]) {
+    test(`a fixed wrapper painting only a bottom border covers that strip only, not its whole box (pointer-events: ${pointerEvents})`, () => {
+      // The wrapper spans 90–160, over the place above the media (102–150),
+      // but paints only its 4px bottom border (156–160), over the media.
+      const { window, document } = dom('<aside id="bar"></aside><p id="p"><img id="i" alt="Narrow" src="a.png"></p>');
+      window.innerWidth = 400;
+      window.innerHeight = 600;
+      const bar = document.getElementById("bar")!;
+      const paragraph = document.getElementById("p")!;
+      placeAt(bar, 100, 90, 300, 70);
+      const outside = (x: number, y: number) => x < 0 || y < 0 || x > 400 || y > 600;
+      const inBar = (x: number, y: number) => pointerEvents === "auto" && x >= 100 && x <= 400 && y >= 90 && y <= 160;
+      (document as any).elementFromPoint = (x: number, y: number) => (outside(x, y) ? null : inBar(x, y) ? bar : paragraph);
+      (document as any).elementsFromPoint = (x: number, y: number) => (outside(x, y) ? [] : [...(inBar(x, y) ? [bar] : []), paragraph, document.body, document.documentElement]);
+      const plain = { position: "static", visibility: "visible", opacity: "1", backgroundColor: "rgba(0, 0, 0, 0)", backgroundImage: "none", borderTopWidth: "0px", borderRightWidth: "0px", borderBottomWidth: "0px", borderLeftWidth: "0px", boxShadow: "none", outlineStyle: "none", pointerEvents: "auto", content: "none" };
+      const style = (element: Element, pseudo?: string | null): Record<string, string> =>
+        element === bar && !pseudo ? { ...plain, position: "fixed", pointerEvents, zIndex: "10", borderBottomWidth: "4px", borderBottomStyle: "solid", borderBottomColor: "rgb(0, 0, 0)" } : plain;
+      window.getComputedStyle = (element: Element, pseudo?: string | null) => ({ ...style(element, pseudo), getPropertyValue: (name: string) => style(element, pseudo)[name] ?? "" });
+      const image = document.getElementById("i") as HTMLImageElement;
+      const frame = createInlineFrame(image, image);
+      placeAt(frame, 150, 150, 100, 100);
+      placeAt(image, 150, 150, 100, 100);
+      wrappingToolbar(frame, 150, 102);
+      attachInlineZoom(frame, { kind: "raster", open: () => {} });
+      frame.dispatchEvent(event(window, "focusin"));
+      expect(frame.classList.contains("has-toolbar-below")).toBe(false);
+      expect(frame.classList.contains("has-toolbar-beside")).toBe(false);
+    });
+  }
+
   const edges: [string, Record<string, string>, boolean][] = [
     ["a transparent border", { borderTopWidth: "4px", borderTopStyle: "solid", borderTopColor: "rgba(0, 0, 0, 0)" }, false],
     ["a transparent outline", { outlineStyle: "solid", outlineWidth: "4px", outlineColor: "transparent" }, false],
@@ -1757,7 +1805,9 @@ describe("inline controls for narrow media", () => {
       window.innerHeight = 600;
       const bar = document.getElementById("bar")!;
       const paragraph = document.getElementById("p")!;
-      placeAt(bar, 100, 90, 300, 70);
+      // From 140 down: its top border, and the top of a shadow's ring
+      // (137–140), lie in the place above the media (102–150).
+      placeAt(bar, 100, 140, 300, 70);
       const outside = (x: number, y: number) => x < 0 || y < 0 || x > 400 || y > 600;
       (document as any).elementFromPoint = (x: number, y: number) => (outside(x, y) ? null : paragraph);
       (document as any).elementsFromPoint = (x: number, y: number) => (outside(x, y) ? [] : [paragraph, document.body, document.documentElement]);
@@ -1976,6 +2026,106 @@ describe("inline controls for narrow media", () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(frames()).toBe(0);
+  });
+
+  test("streamed updates elsewhere on the page find chrome again only where they land: N updates, no page-wide scan", async () => {
+    const { window, document, nextFrame } = dom('<header id="bar"></header><div id="log"></div><p><img id="i" alt="Narrow" src="a.png"></p>');
+    window.innerWidth = 400;
+    window.innerHeight = 600;
+    const bar = document.getElementById("bar")!;
+    const log = document.getElementById("log")!;
+    placeAt(bar, 0, 0, 400, 20);
+    (document as any).elementFromPoint = (x: number, y: number) =>
+      x < 0 || y < 0 || x > 400 || y > 600 ? null : y <= 20 ? bar : document.body;
+    // Style reads counted per element: a page-wide scan reads every element.
+    // The badge a reply brings later is fixed.
+    const badge = document.createElement("span");
+    const reads = new Map<Element, number>();
+    window.getComputedStyle = (element: Element) => {
+      reads.set(element, (reads.get(element) ?? 0) + 1);
+      const style: Record<string, string> = element === bar ? { position: "sticky" } : element === badge ? { position: "fixed" } : { position: "static" };
+      return { ...style, getPropertyValue: (name: string) => style[name] ?? "" };
+    };
+    const scans = { count: 0 };
+    const all = document.body.querySelectorAll.bind(document.body);
+    (document.body as any).querySelectorAll = (selector: string) => {
+      if (selector === "*") scans.count += 1;
+      return all(selector);
+    };
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    placeAt(frame, 150, 150, 100, 100);
+    placeAt(image, 150, 150, 100, 100);
+    wrappingToolbar(frame, 150, 102);
+    for (const [key, value] of Object.entries({ naturalWidth: 400, naturalHeight: 400, complete: true, clientWidth: 100, getClientRects: () => [{}] })) Object.defineProperty(image, key, { configurable: true, value });
+    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    control(frame, "Zoom in").click();
+    for (let i = 0; i < 3; i += 1) {
+      await Promise.resolve();
+      nextFrame();
+    }
+    const scansBefore = scans.count;
+    // A reply streams in: paragraphs added, text appended to them.
+    let first: Element | null = null;
+    let firstReads = 0;
+    for (let update = 0; update < 20; update += 1) {
+      if (update === 1) firstReads = reads.get(first!) ?? 0;
+      const line = document.createElement("p");
+      first ??= line;
+      line.textContent = `token ${update}`;
+      log.append(line);
+      line.append(document.createTextNode(" more"));
+      await Promise.resolve();
+      await Promise.resolve();
+      nextFrame();
+    }
+    expect(scans.count).toBe(scansBefore);
+    // A line already in place is not read again as later ones arrive.
+    expect(reads.get(first!) ?? 0).toBe(firstReads);
+    // Chrome the stream adds is still found, where it lands.
+    placeAt(badge, 150, 110, 190, 30);
+    log.append(badge);
+    await Promise.resolve();
+    await Promise.resolve();
+    nextFrame();
+    expect(frame.classList.contains("has-toolbar-below")).toBe(true);
+    expect(scans.count).toBe(scansBefore);
+  });
+
+  test("a style sheet added or changed finds the page's chrome again everywhere: an element it makes fixed moves a shown toolbar", async () => {
+    const { window, document, nextFrame } = dom('<aside id="bar"></aside><p><img id="i" alt="Narrow" src="a.png"></p>');
+    window.innerWidth = 400;
+    window.innerHeight = 600;
+    const bar = document.getElementById("bar")!;
+    placeAt(bar, 150, 110, 190, 30);
+    let fixed = false;
+    (document as any).elementFromPoint = (x: number, y: number) => (x < 0 || y < 0 || x > 400 || y > 600 ? null : document.body);
+    window.getComputedStyle = (element: Element) => {
+      const style: Record<string, string> = { position: element === bar && fixed ? "fixed" : "static" };
+      return { ...style, getPropertyValue: (name: string) => style[name] ?? "" };
+    };
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    placeAt(frame, 150, 150, 100, 100);
+    placeAt(image, 150, 150, 100, 100);
+    wrappingToolbar(frame, 150, 102);
+    for (const [key, value] of Object.entries({ naturalWidth: 400, naturalHeight: 400, complete: true, clientWidth: 100, getClientRects: () => [{}] })) Object.defineProperty(image, key, { configurable: true, value });
+    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    control(frame, "Zoom in").click();
+    for (let i = 0; i < 3; i += 1) {
+      await Promise.resolve();
+      nextFrame();
+    }
+    expect(frame.classList.contains("has-toolbar-below")).toBe(false);
+    // A theme's style sheet arrives, and makes the aside fixed.
+    fixed = true;
+    const sheet = document.createElement("style");
+    sheet.textContent = "#bar { position: fixed }";
+    document.head.append(sheet);
+    await Promise.resolve();
+    await Promise.resolve();
+    nextFrame();
+    expect(frame.classList.contains("has-toolbar-below")).toBe(true);
   });
 
   test("a fixed banner whose text alone changes (character data) moves a shown toolbar on the next frame", () => {

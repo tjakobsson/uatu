@@ -208,8 +208,11 @@ export function observePickOutcome(image: HTMLImageElement): boolean {
 
 // Whether the image's load or error now is its current selection's: any
 // image not in a <picture>; an outcome naming nothing (the current pick
-// failing); or one naming a URL the current selection may pick.
-function outcomeBelongs(image: HTMLImageElement): boolean {
+// failing); or one naming a URL the current selection may pick. The one
+// admission test: the record (observePickOutcome), a wait's end (awaitPick)
+// and the surface's own handling of a load (the preview's, and inline
+// zoom's through `loadBelongs`) all read it.
+export function outcomeBelongs(image: HTMLImageElement): boolean {
   const shown = image.currentSrc;
   return !pictureOf(image) || !shown || selectionMayPick(image, shown);
 }

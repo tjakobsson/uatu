@@ -212,9 +212,10 @@ Markdown, and the spec excludes them.
 
 Mermaid's expand badge becomes the toolbar's expand control. The render
 module only draws and sizes a diagram, and tells the adapter of every
-outcome, classified once (`DiagramOutcome`: a drawing, an error drawing, or
-nothing), the same classification that keeps error drawings out of its
-cache. Its button that opens the
+outcome, classified once (`RenderedDiagram`: a drawing, an error drawing, or
+nothing, each with the SVG it left, so a drawing always comes with its
+SVG and the adapter never looks for it again), the same classification
+that keeps error drawings out of its cache. Its button that opens the
 viewer is made, with its frame, by the preview adapter on the owned path, so
 a diagram that renders in a body no longer presented, or a syntax-error
 drawing, offers no control that opens nothing. Both failures count as the
@@ -598,7 +599,11 @@ physically down (`pointersDown`: added on pointerdown, removed on pointerup
 or pointercancel anywhere in the dialog, emptied on close; not the gesture
 tracker's baseline, which a command such as Fit resets with a finger still
 down) was part of a multi-pointer gesture and never acts either: the mark
-is set as any pointer comes down. A
+is set as any pointer comes down. A finger the browser takes for its own
+scrolling gets a pointercancel while it stays down, so a touch pointer
+leaves the set only once a touchend or touchcancel reports no touch left
+(no mapping of touches to pointers needed); a mouse or pen leaves it on
+pointercancel too. A
 second pointer of any type, a mouse as much as a finger, hands every touch
 still deciding whether it scrolls overflowing chrome to the tracker, so
 that touch is marked too. Presses are kept per pointer. The pan bound keeps the media clear of the
@@ -716,7 +721,16 @@ quarter pixel counts) and the
 hit test (`hitTestEdge`), each place read across its own columns (each side
 beside the media, and the place over the top). A cover counts only where
 the toolbar does not stack above it (`beneathToolbar`, by `stacksAbove`):
-one rule for listed and sampled covers. One tolerance, `WHOLE_EPSILON`
+one rule for listed and sampled covers. A piece of chrome covers where it
+paints (`ownPaint`, `paintedRegions`): its whole box where it has a
+background, text, replaced content or a drawn pseudo-element, else only the
+strips it paints (each painted border edge, an outline's ring, an outer
+shadow's ring), and a hit on a part's own box counts only within those. The
+page's chrome is found by one page-wide scan and then kept current from the
+mutation records (`noteChromeChange`, `applyChromeChanges`): added subtrees,
+changed elements' subtrees and the chrome around a change are looked at, so
+a streaming chat reply never has the page scanned whole again; a style
+sheet change does. One tolerance, `WHOLE_EPSILON`
 (1e-6), serves every comparison of the placement, the ranking's pixels,
 shares and control widths included. A whole fit is judged on the box: its
 bounds within that tolerance, and no more than that many square px of what
@@ -1032,12 +1046,16 @@ late, is stale, and neither settles nor names a pick; as an error it fails
 nothing, so it leaves an open viewer's replacement and zoom alone.
 `namedPick` checks membership before any record. A stale load changes no
 zoom state either: the load handler does nothing for it (no loaded mark, no
-carried zoom used or let go, no refit, no viewer sync). The same holds for a pick
+carried zoom used or let go, no refit, no viewer sync), and inline zoom's
+own load listener does nothing either: the preview hands it the admission
+test (`loadBelongs`, from `outcomeBelongs`; omitted, every load belongs). The same holds for a pick
 named before any load or error: `namedPick`
 records the `currentSrc` it names with the selection current when it first
 reads it, so a resize to a selection that also offers that URL waits for
-the new pick. (A name never read before the selection changed cannot be
-told from the new selection's.) A
+the new pick. Only a pick observed under an earlier selection is turned
+away: a name never read before the selection changed cannot be told from
+the new selection's pick, and is taken as soon as it is named, as the
+viewer opens on any named pick. A
 `currentSrc` names a pick only when it belongs to the current selection
 (`namedPick`: one of the URLs it may pick from, `selectionMayPick` over
 `possibleSelections`, or

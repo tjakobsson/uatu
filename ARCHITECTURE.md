@@ -2179,8 +2179,11 @@ toolbar's whole measured box fits the visible area, in that order, and
 where none does the one showing the most visible square pixels of it (the
 box within the visible area, less the union of every piece of page chrome
 over it, each by its own rect: the page's sticky and fixed elements, kept
-per document and found again after the page changes, so one between the
-hit-test samples counts too, each part cut by every overflow-clipping
+per document and kept current from what the page changes (only an added or
+changed subtree is looked at; a style sheet change looks again everywhere),
+so one between the hit-test samples counts too, each part covering only
+where it paints (a bottom border alone, just that strip) and cut by every
+overflow-clipping
 ancestor along its containing-block chain up to the viewport,
 `clippedWithin`; the samples still count a cover with no box),
 a tie going to the larger share of it, then to the controls less squeezed
@@ -2474,7 +2477,8 @@ its direction (`zoomAt`, `pinchTransform`). A tap's slop is 12 px for a
 finger and 4 px for a mouse (`movedPastSlop`, shared by the tracker and
 every toolbar control: each acts on a settled click only, judged by its
 own pointer's press, which a drag past the slop or a second pointer
-physically down meanwhile (`pointersDown`, not the tracker's baseline)
+physically down meanwhile (`pointersDown`, not the tracker's baseline; a
+finger the browser took for scrolling counts until no touch is left)
 unsettles, and a drag that starts on one pans), so a slow, short mouse drag never
 dismisses. A release counts as the press's last move (the
 tracker's `up`), so a drag ends where it is released and a flick reported

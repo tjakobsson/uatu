@@ -291,7 +291,7 @@ describe("lazy mermaid render queue", () => {
     });
     (globalThis as { mermaid?: unknown }).mermaid = { initialize: mock(() => undefined), run };
     const heard: string[] = [];
-    onMermaidDiagramRendered((_, outcome) => heard.push(outcome));
+    onMermaidDiagramRendered((_, { outcome }) => heard.push(outcome));
     try {
       await installAndDrain(containerWith("graph TD; A; classDef error-text fill:#f00; class A error-text"));
       expect(heard).toEqual(["drawing"]);
@@ -312,7 +312,7 @@ describe("lazy mermaid render queue", () => {
     });
     (globalThis as { mermaid?: unknown }).mermaid = { initialize: mock(() => undefined), run };
     const heard: [string, string][] = [];
-    onMermaidDiagramRendered((node, outcome) => heard.push([(node.dataset.mermaidSource ?? "").trim(), outcome]));
+    onMermaidDiagramRendered((node, { outcome }) => heard.push([(node.dataset.mermaidSource ?? "").trim(), outcome]));
     try {
       await installAndDrain(containerWith("graph OUTCOME", "graph BROKEN", "graph NOTHING"));
       expect(heard.sort()).toEqual([["graph BROKEN", "error"], ["graph NOTHING", "none"], ["graph OUTCOME", "drawing"]]);
