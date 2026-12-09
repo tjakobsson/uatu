@@ -172,7 +172,7 @@ Zoomable media narrower than 200 CSS pixels SHALL show its inline toolbar outsid
 - **WHEN** narrow media runs past both edges of a short visible area, and one side has room for its toolbar's rows in width but not in height while the other fits them in both
 - **THEN** the toolbar sits beside the media on the side where it fits whole, its controls at their full size
 - **AND** a side that takes the toolbar only by squeezing its controls narrower, however slightly, does not count as fitting it; nor does a place that clips any of the toolbar, by even a fraction of a pixel
-- **AND** every such comparison (a clip, a squeeze, a ranking of square pixels or of shares, the wrap decision) is exact up to floating-point rounding: a difference of 1e-6 CSS px, or of a share, or less is rounding, never a clip, a squeeze or a win
+- **AND** every comparison the placement makes (a clip, a squeeze, the wrap decision, a ranking of square pixels, of shares or of control widths) is exact up to one floating-point tolerance, 1e-6 CSS px or of a share: a difference within it is rounding, never a clip, a squeeze or a win, and a tie is a difference within it
 
 #### Scenario: Where no place fits the toolbar whole, it goes where most of it shows
 - **WHEN** narrow media's toolbar fits whole in none of its places (above, below, beside on either side, over the top of the part in view), such as under a sticky header in a view shorter than the toolbar
@@ -182,8 +182,9 @@ Zoomable media narrower than 200 CSS pixels SHALL show its inline toolbar outsid
 - **AND** a change of chrome's text alone (character data) that grows it over a shown toolbar moves the toolbar too
 - **AND** paint order follows every stacking context the CSS rules make (a transform, or an individual translate, rotate or scale, opacity below 1, a filter, isolation, containment, `will-change` and the like, not only a z-index on a positioned element), a z-index counting only where it applies (a positioned element, or a flex or grid item), and where it cannot be told, chrome counts as painting above
 - **AND** a placement a change of the page asks for is made only while the surface owns the media, as a scroll's is, and only for a toolbar the stylesheet shows (a mouse-zoomed toolbar the pointer and focus have left asks for none)
-- **AND** the first uncovered row the toolbar starts from beside the media lies below every drawn sticky or fixed cover there, a header the pointer passes through included, and a transparent wrapper above other chrome is looked through in the paint order as in the hit test
-- **AND** any real difference in square pixels ranks, however small; only an exact tie goes to the place showing the larger share of the toolbar, then to the one whose rows squeeze its controls less
+- **AND** the first uncovered row the toolbar starts from beside the media lies below every drawn sticky or fixed cover there, a header the pointer passes through included, read across that place's own columns (each side, and the place over the top, its own), and a transparent wrapper above other chrome is looked through in the paint order as in the hit test
+- **AND** chrome the toolbar stacks above (a sticky element at z-index 0 beneath the toolbar's 1) covers nothing, whether a sample meets it or it is listed: one stacking rule for every cover
+- **AND** any difference in square pixels beyond that tolerance ranks, however small; only a tie goes to the place showing the larger share of the toolbar, then to the one whose rows squeeze its controls less
 
 #### Scenario: Beside tall media, a toolbar wraps to fit one side
 - **WHEN** narrow media runs past both edges of the visible area and neither side has room for its toolbar in one row, but one side has room for it in rows
@@ -418,7 +419,7 @@ A single fullscreen viewer SHALL present media from every zoomable surface. It S
 
 #### Scenario: The viewer fills the visible viewport
 - **WHEN** the viewer opens
-- **THEN** it occupies the full window width and the full visible height, even when the nominal viewport is taller than the visible area
+- **THEN** it occupies the full visible width and height (the visual viewport), even when the nominal viewport is larger than the visible area
 - **AND** the rest of the page is visually backgrounded behind it
 
 #### Scenario: The viewer opens at fit
@@ -479,10 +480,10 @@ The viewer SHALL support drag-to-pan, cursor-anchored wheel and trackpad-pinch z
 - **THEN** the media moves with the pointer
 - **AND** releasing the pointer ends the pan where it is released, so a drag's last stretch counts, and a drag reported only by its release (a fast flick) still pans
 
-#### Scenario: A second finger does not disturb an in-progress pan
-- **WHEN** the user is panning with one finger and a second finger touches the surface, or lifts again afterwards
+#### Scenario: Another pointer does not disturb an in-progress pan
+- **WHEN** the user is panning with one pointer and another pointer arrives on the surface, or leaves it again afterwards
 - **THEN** the media does not jump at either transition
-- **AND** panning resumes from the position of the finger that remains
+- **AND** panning resumes from the position of the pointer that remains
 
 #### Scenario: Panning cannot move the media entirely off-screen
 - **WHEN** the user pans repeatedly in one direction, at any zoom level

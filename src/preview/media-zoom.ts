@@ -52,7 +52,7 @@ import {
 import type { Size } from "../zoom/transform";
 import { openMediaViewer, viewerLifecycleGeneration, type MediaViewerSession, type ViewerDescriptor } from "../zoom/viewer";
 import { onFrontSurfaceChange, previewIsFrontSurface } from "../shell/front-surface";
-import { admitPickOutcome, awaitPick, hasUsableSource, namedPick, observePickOutcome, pictureCandidate, pictureOf, resolvedUrl, sourcesBefore } from "./responsive-pick";
+import { admitPickOutcome, awaitPick, hasUsableSource, namedPick, observePickOutcome, pictureCandidate, pictureOf, pickSelection, resolvedUrl, samePickSelection, sourcesBefore, type PickSelection } from "./responsive-pick";
 import { observePreviewSvgImages, previewImageSource, showsPreviewPlaceholder } from "./svg-images";
 
 const carry = createZoomCarry();
@@ -353,36 +353,45 @@ function attachPreviewMediaZoom(container: ParentNode): void {
 // the only one known is the fallback it may never show, so the viewer follows
 // its link at once and its content once the copy names its pick (awaitPick).
 // The wait of an open viewer's replacement for its new copy's pick: at most
-// one, the latest sync's.
-let replacementWait: AbortController | null = null;
+// one, for the image and the selection it was begun for.
+let replacementWait: { waiting: AbortController; image: HTMLImageElement; selection: PickSelection } | null = null;
 
 function endReplacementWait(): void {
-  replacementWait?.abort();
+  replacementWait?.waiting.abort();
   replacementWait = null;
 }
 
 export function syncPreviewViewer(): void {
-  endReplacementWait();
   const root = previewRoot();
   const identity = viewer?.identity;
-  if (!root || !identity || !viewer?.session.isOpen()) return;
-  const image = framedImages(root).find(candidate => presents(candidate) && identityOf(candidate) === identity);
+  const image = root && identity && viewer?.session.isOpen()
+    ? framedImages(root).find(candidate => presents(candidate) && identityOf(candidate) === identity)
+    : undefined;
   const frame = image?.closest<HTMLElement>(`.${FRAME_CLASS}`);
   const activator = frame && activatorOf(frame);
-  if (!image || !frame || !activator) return;
+  if (!viewer || !image || !frame || !activator) {
+    endReplacementWait();
+    return;
+  }
   // The copy is the one on the page now: its link and its activator are what
   // "Open link" and the focus return must reach, even while its content waits
   // for the browser to pick a responsive image's source.
   if (pictureOf(image) && !namedPick(image)) {
     viewer.session.retarget({ link: enclosingLink(pictureOf(image)!), returnFocusTo: activator, alt: image.alt });
+    // A sync for the same image and the same selection (a document patch
+    // that changed neither) keeps the wait it has, settle bound and all:
+    // patches faster than the bound would otherwise keep it from passing.
+    const selection = pickSelection(image);
+    if (replacementWait && replacementWait.image === image && samePickSelection(replacementWait.selection, selection)) return;
+    endReplacementWait();
     // Its content follows once the copy names its pick (awaitPick); a pick
     // that fails with none named leaves it to the copy's error (attachImage).
-    const waiting = new AbortController();
-    replacementWait = waiting;
+    const wait = { waiting: new AbortController(), image, selection };
+    replacementWait = wait;
     // Bounded by the viewer: once it closes (or another wait replaces this
     // one), the pick is no longer looked for.
-    waitForPick(image, waiting.signal, {
-      current: () => replacementWait === waiting,
+    waitForPick(image, wait.waiting.signal, {
+      current: () => replacementWait === wait,
       bound: () => viewer?.session.isOpen() === true,
       release: endReplacementWait,
     }, () => {
@@ -390,6 +399,7 @@ export function syncPreviewViewer(): void {
     });
     return;
   }
+  endReplacementWait();
   viewer.session.replace(imageDescriptor(image, frame), { returnFocusTo: activator });
 }
 

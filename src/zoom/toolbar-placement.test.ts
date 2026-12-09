@@ -26,6 +26,17 @@ describe("how much of a placed toolbar the reader sees", () => {
     expect(betterPlacement({ ...base, pixels: 6000 + 2e-6 }, larger)).toBe(true);
   });
 
+  test("shares and control widths compare exactly up to floating-point rounding too: within 1e-6 a tie, past it a win", () => {
+    const base = { pixels: 6000, share: 0.6, controlWidthFraction: 0.8, whole: false };
+    // A share 5e-7 larger is rounding: the less squeezed controls decide.
+    expect(betterPlacement({ ...base, share: 0.6 + 5e-7 }, { ...base, controlWidthFraction: 0.9 })).toBe(false);
+    // 2e-6 larger is a real difference: the share decides.
+    expect(betterPlacement({ ...base, share: 0.6 + 2e-6 }, { ...base, controlWidthFraction: 0.9 })).toBe(true);
+    // Controls 5e-7 wider are a tie (neither is better); 2e-6 wider win.
+    expect(betterPlacement({ ...base, controlWidthFraction: 0.8 + 5e-7 }, base)).toBe(false);
+    expect(betterPlacement({ ...base, controlWidthFraction: 0.8 + 2e-6 }, base)).toBe(true);
+  });
+
   test("more visible pixels win over a larger share, a tie going to the share, then to the less squeezed controls", () => {
     // A larger toolbar showing more of itself in pixels, though less of its share.
     const large = { pixels: 6000, share: 0.6, controlWidthFraction: 1, whole: false };

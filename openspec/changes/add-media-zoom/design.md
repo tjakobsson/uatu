@@ -378,8 +378,9 @@ While open, the viewer owns the keyboard ahead of every page-level shortcut:
 a capture listener on the window, which runs before the document's own
 capture listeners (the terminal's Escape, Find's keys), acts on what the
 viewer consumes and stops every key there; defaults stay the browser's. A
-level is announced only when a control or key changed it
-(`announceZoomChange`, both surfaces). A toolbar place is hit-tested at its
+level is announced only when a control or key changed the scale (beyond
+floating-point rounding), with its rounded label even where that reads as
+before (100.4% to Fit's 100%) (`announceLevelChange`, both surfaces). A toolbar place is hit-tested at its
 edges (half a pixel in), so a header over one pixel rules it out. The top of
 the part in view (`visibleTop`, in `toolbar-placement.ts`, which holds the
 compact toolbar's placement and its scroll watch) is found exactly, whether or not a toolbar
@@ -699,7 +700,12 @@ only grows their scroll height reaches no ResizeObserver.
 The first uncovered row of the media's visible part (`visibleTop`) takes the
 lower of two edges until both agree: where the page's chrome paints
 (`paintedCoverEdge`, a header the pointer passes through included) and the
-hit test (`hitTestEdge`). Down a point's stack of hits, chrome that paints
+hit test (`hitTestEdge`), each place read across its own columns (each side
+beside the media, and the place over the top). A cover counts only where
+the toolbar does not stack above it (`beneathToolbar`, by `stacksAbove`):
+one rule for listed and sampled covers. One tolerance, `WHOLE_EPSILON`
+(1e-6), serves every comparison of the placement, the ranking's pixels,
+shares and control widths included. Down a point's stack of hits, chrome that paints
 nothing where hit is looked through in the paint order too
 (`paintsAboveAt`). A toolbar counts as shown (`toolbarShows`) by the
 condition the stylesheet shows it on: hovered or holding focus where the
@@ -968,7 +974,9 @@ activated before its pick opens as soon as `currentSrc` names the pick,
 looked for each animation frame while the open waits (no event announces
 it), as well as on the load or error that ends the wait; an open viewer's
 replacement waiting for a new copy is confirmed the same way (one
-`awaitPick`). A pending open is cancelled when the Preview stops being the
+`awaitPick`), and a sync that leaves the same image and the same pick
+selection (a document patch that touched neither) keeps that wait, its
+settle bound included, rather than starting it again. A pending open is cancelled when the Preview stops being the
 surface in front: the shell's one answer, `previewIsFrontSurface` in
 `shell/front-surface.ts` (another touch tab, the terminal shown fullscreen or
 the notification chat on desktop, the page hidden), with its change event,
@@ -999,7 +1007,9 @@ as a `1x` candidate only as the HTML rules add it (no width descriptors,
 no `1x` of its own). Where the browser answers a new selection with the image already shown,
 nothing loads and nothing new is named, so `awaitPick` takes the image shown
 as the pick after `PICK_SETTLE_MS` (500 ms) since the selection last
-changed (each change while the wait lasts starts it again), if the current selection may
+changed (each change while the wait lasts starts it again, and a bound that
+passes for a selection no longer current starts again rather than
+settling), if the current selection may
 pick it (`selectionMayPick`; an old URL it no longer offers is never
 recorded, so a retry still waits): a browser that picks another
 URL fetches it at once, and on a local session names it well within that,

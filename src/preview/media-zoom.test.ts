@@ -22,9 +22,11 @@ import {
   initPreviewMediaZoom,
   mountPreviewMedia,
   releasePreviewZoom,
+  syncPreviewViewer,
   type PreviewZoomSession,
 } from "./media-zoom";
 import { refreshImageRevisions } from "./image-revision";
+import { namedPick } from "./responsive-pick";
 import { preparePreviewHtml, previewImageSource } from "./svg-images";
 
 const BASE = "http://127.0.0.1:4711/docs/";
@@ -1026,6 +1028,45 @@ describe("an open viewer across a re-render", () => {
     } finally {
       if (ratio) Object.defineProperty(window, "devicePixelRatio", ratio);
       else delete (window as any).devicePixelRatio;
+    }
+  });
+
+  test("document patches that leave an open viewer's image and its selection as they are keep its pick wait, so the settle bound passes", () => {
+    // A clock the test moves, for the settle bound.
+    const timers: { at: number; run: () => void; id: number }[] = [];
+    let now = 0;
+    let nextId = 1;
+    const saved = [Object.getOwnPropertyDescriptor(globalThis, "setTimeout"), Object.getOwnPropertyDescriptor(globalThis, "clearTimeout")] as const;
+    Object.defineProperty(globalThis, "setTimeout", { configurable: true, writable: true, value: (run: () => void, delay = 0) => { const id = nextId++; timers.push({ at: now + delay, run, id }); return id; } });
+    Object.defineProperty(globalThis, "clearTimeout", { configurable: true, writable: true, value: (id: number) => { const index = timers.findIndex(timer => timer.id === id); if (index >= 0) timers.splice(index, 1); } });
+    const advance = (ms: number) => {
+      now += ms;
+      for (const timer of timers.filter(timer => timer.at <= now)) {
+        timers.splice(timers.indexOf(timer), 1);
+        timer.run();
+      }
+    };
+    try {
+      mount(newSession(), '<p><picture><source srcset="./small.png 1x" media="(min-width: 1px)"><img src="./a.png" alt="patched" width="400" height="300"></picture></p>');
+      layOutAll();
+      const image = load("patched", `${BASE}small.png`);
+      pressEnter("patched");
+      expect(viewerOpen()).toBe(true);
+      // The picture selects again; the browser keeps showing small.png and
+      // loads nothing. A document patch syncs the viewer, which waits.
+      frameOf("patched").querySelector("source")!.setAttribute("srcset", "./small.png 1x, ./small-2x.png 2x");
+      syncPreviewViewer();
+      expect(namedPick(image)).toBe("");
+      // Unrelated patches keep arriving, faster than the bound.
+      for (let i = 0; i < 3; i += 1) {
+        advance(300);
+        syncPreviewViewer();
+      }
+      expect(namedPick(image)).toBe(`${BASE}small.png`);
+    } finally {
+      for (const [index, name] of (["setTimeout", "clearTimeout"] as const).entries()) {
+        if (saved[index]) Object.defineProperty(globalThis, name, saved[index]!);
+      }
     }
   });
 

@@ -1049,6 +1049,25 @@ E2E fixtures go through `/__e2e/reset` extras, as in
   (1e-6), with boundary tests just inside and outside it.
 - [x] 54.6 `SrcsetCandidate` used directly, `typeSupported`.
 
+## 55. Forty-eighth review fixes
+
+- [x] 55.1 Each place's first uncovered row is read across its own columns.
+- [x] 55.2 A sync that leaves the open viewer's image and its pick selection
+  as they are keeps the replacement wait (`samePickSelection`).
+- [x] 55.3 A settle bound that passes for a selection no longer current
+  starts again rather than settling.
+- [x] 55.4 One stacking rule for listed and sampled covers
+  (`beneathToolbar`).
+- [x] 55.5 One `WHOLE_EPSILON` (1e-6) for every placement comparison; the
+  spec states the tolerance once.
+- [x] 55.6 A level is announced when the scale changed, with its rounded
+  label even where it reads as before.
+- [x] 55.7 Spec: the viewer fills the visual viewport's width and height;
+  the pan scenario is pointer-neutral again.
+- [x] 55.8 One stacking property list (`STACKING_PROPERTIES`); one
+  `hasLinkModifier` in `shared/link-click.ts`. Typed identity stays skipped
+  (round 22).
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with

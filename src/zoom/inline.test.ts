@@ -1382,6 +1382,34 @@ describe("inline controls for narrow media", () => {
     expect(frame.style.getPropertyValue("--media-zoom-toolbar-top")).toBe("555px");
   });
 
+  test("beside media, each side's first uncovered row is read in its own column: a badge over the right-hand space only pushes that place down", () => {
+    // Tall media at x 20–120 runs past both edges of a 700×600 window. A
+    // fixed badge covers 200–300 × 0–60: the space right of the media, not
+    // the media's own column.
+    const { window, document } = dom('<aside id="badge"></aside><p><img id="i" alt="Tall" src="a.png"></p>');
+    window.innerWidth = 700;
+    window.innerHeight = 600;
+    const badge = document.getElementById("badge")!;
+    placeAt(badge, 200, 0, 100, 60);
+    (document as any).elementFromPoint = (x: number, y: number) =>
+      x < 0 || y < 0 || x > 700 || y > 600 ? null : x >= 200 && x <= 300 && y <= 60 ? badge : document.body;
+    window.getComputedStyle = (element: Element) => {
+      const style: Record<string, string> = element === badge ? { position: "fixed" } : { position: "static" };
+      return { ...style, getPropertyValue: (name: string) => style[name] ?? "" };
+    };
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    placeAt(frame, 20, -500, 100, 2000);
+    placeAt(image, 20, -500, 100, 2000);
+    wrappingToolbar(frame, 20, -548);
+    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    frame.dispatchEvent(event(window, "focusin"));
+    // Right of the media, below the badge (60, its 4px gap): 564px down the frame.
+    expect(frame.classList.contains("has-toolbar-beside")).toBe(true);
+    expect(frame.style.getPropertyValue("--media-zoom-toolbar-left")).toBe("100px");
+    expect(frame.style.getPropertyValue("--media-zoom-toolbar-top")).toBe("564px");
+  });
+
   test("beside media, a drawn sticky header the pointer passes through still pushes the toolbar below it", () => {
     // The hit test never meets the header; where it paints does the work.
     const frame = besideUnderHeader(51, 103, 103, true, "none");
@@ -2034,6 +2062,37 @@ describe("inline controls for narrow media", () => {
       if (saved) Object.defineProperty(globalThis, "matchMedia", saved);
       else delete (globalThis as Record<string, unknown>).matchMedia;
     }
+  });
+
+  test("a sticky element the toolbar stacks above (z-index 0 beneath its 1) covers nothing, met by a sample or listed", () => {
+    // A sticky bar with z-index 0 over the place above the media; the
+    // toolbar itself is absolutely placed at z-index 1, so it paints above.
+    const { window, document } = dom('<header id="bar"></header><p id="p"><img id="i" alt="Narrow" src="a.png"></p>');
+    window.innerWidth = 400;
+    window.innerHeight = 600;
+    const bar = document.getElementById("bar")!;
+    const paragraph = document.getElementById("p")!;
+    placeAt(bar, 0, 90, 400, 70);
+    const inBar = (x: number, y: number) => y >= 90 && y <= 160;
+    const outside = (x: number, y: number) => x < 0 || y < 0 || x > 400 || y > 600;
+    (document as any).elementFromPoint = (x: number, y: number) => (outside(x, y) ? null : inBar(x, y) ? bar : paragraph);
+    (document as any).elementsFromPoint = (x: number, y: number) => (outside(x, y) ? [] : [...(inBar(x, y) ? [bar] : []), paragraph, document.body, document.documentElement]);
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    const toolbar = frame.querySelector(".media-zoom-toolbar")!;
+    const style = (element: Element): Record<string, string> =>
+      element === bar ? { position: "sticky", zIndex: "0" }
+        : element === toolbar ? { position: "absolute", zIndex: "1" }
+        : element === frame ? { position: "relative" }
+        : { position: "static" };
+    window.getComputedStyle = (element: Element) => ({ ...style(element), getPropertyValue: (name: string) => style(element)[name] ?? "" });
+    placeAt(frame, 150, 150, 100, 100);
+    placeAt(image, 150, 150, 100, 100);
+    wrappingToolbar(frame, 150, 102);
+    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    frame.dispatchEvent(event(window, "focusin"));
+    expect(frame.classList.contains("has-toolbar-below")).toBe(false);
+    expect(frame.classList.contains("has-toolbar-beside")).toBe(false);
   });
 
   test("a sticky header over a single pixel of the place above is enough to send the toolbar below", () => {

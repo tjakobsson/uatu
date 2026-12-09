@@ -31,6 +31,7 @@
 // `data-zoom-pending` marks a commit still to come.
 
 import { escapeHtmlAttribute } from "../shared/html";
+import { hasLinkModifier } from "../shared/link-click";
 import { ZOOM_ACTIONS, zoomStepFactor, type ZoomAction, type ZoomStepAction } from "./actions";
 import { announceLevelChange, createZoomStatus } from "./announce";
 import { capturePointer, consumeForZoom, GestureTracker, pointerPoint, touchPoint } from "./gestures";
@@ -613,8 +614,7 @@ class InlineController implements InlineZoom {
   // browser's behaviour.
   private claimsClick(event: MouseEvent): boolean {
     if (!event.isTrusted) return false;
-    const modified = event.metaKey || event.ctrlKey || event.shiftKey || event.altKey;
-    return !(modified && this.activator.tagName === "A");
+    return !(hasLinkModifier(event) && this.activator.tagName === "A");
   }
 
   // A frame taken out of the document (a reply cleared from the timeline, a

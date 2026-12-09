@@ -4,6 +4,7 @@
 // per-click whether to override the browser's default navigation.
 
 import { appDocumentRelativePath } from "../shared/app-url";
+import { hasLinkModifier } from "../shared/link-click";
 import { findDocumentById, findDocumentByRelativePath } from "../shell/storage";
 import { buildInPageAnchorUrl } from "./anchor-url";
 import { loadDocument } from "./mount";
@@ -61,7 +62,7 @@ export function initInPageAnchorHandler() {
     // Don't override modifier-clicks the user explicitly intended (open in new
     // tab, etc.) — the browser will do something reasonable with the resolved
     // URL even if it's not a same-doc fragment.
-    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+    if (hasLinkModifier(event)) {
       return;
     }
     // decodeURIComponent throws URIError on malformed percent-sequences
@@ -118,7 +119,7 @@ export function initCrossDocAnchorHandler() {
     }
 
     // Modifier-clicks → respect the user's intent (open in new tab, etc.).
-    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+    if (hasLinkModifier(event)) {
       return;
     }
 

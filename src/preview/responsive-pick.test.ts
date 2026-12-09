@@ -204,6 +204,25 @@ describe("a selection by width", () => {
 });
 
 describe("waiting for a pick", () => {
+  test("a bound that passes for a selection no longer current starts again rather than settling, though no frame has seen the change", () => {
+    const { image, set } = page('<picture><source srcset="./small.png 1x"><img src="./a.png" alt=""></picture>');
+    const source = image.parentElement!.querySelector("source")!;
+    set("currentSrc", `${BASE}small.png`);
+    notePickSettled(image);
+    source.setAttribute("srcset", "./other.png 1x");
+    let picked = 0;
+    awaitPick(image, new AbortController().signal, () => true, () => { picked += 1; });
+    // The selection changes again just before the bound passes, with no
+    // frame in between to notice: the bound was for the selection before.
+    source.setAttribute("srcset", "./small.png 1x, ./small-2x.png 2x");
+    elapse();
+    expect(picked).toBe(0);
+    // Its own half second then passes.
+    elapse();
+    expect(picked).toBe(1);
+  });
+
+
   test("every selection change while waiting starts the settle bound again: a selection that offers the image shown again takes it", () => {
     const { image, set } = page('<picture><source srcset="./small.png 1x"><img src="./a.png" alt=""></picture>');
     const source = image.parentElement!.querySelector("source")!;

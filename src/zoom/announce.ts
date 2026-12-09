@@ -19,13 +19,17 @@ export function createZoomStatus(document: Document, className: string): HTMLEle
 }
 
 // Run a control's or a key's action, then say the level it left, relative to
-// fit (`level`, read before and after), only when that differs from the
-// level before: a step at a limit, or Fit at fit, changes nothing and says
-// nothing. Both surfaces announce through this.
+// fit (`level`, read before and after), whenever the scale changed: a step
+// at a limit, or Fit at fit, changes nothing and says nothing. The rounded
+// label is said even where it reads as before (100.4% to Fit's 100%): the
+// control changed the level. Both surfaces announce through this.
 export function announceLevelChange(region: HTMLElement, level: () => number, action: () => void): void {
   const before = level();
   action();
   const after = level();
-  if (zoomLevelLabel(before) === zoomLevelLabel(after)) return;
+  if (Math.abs(after - before) <= LEVEL_EPSILON) return;
   region.textContent = `Zoom ${zoomLevelLabel(after)}`;
 }
+
+// A scale change within floating-point rounding is none.
+const LEVEL_EPSILON = 1e-6;

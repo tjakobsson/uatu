@@ -150,8 +150,8 @@ function possibleSelections(image: HTMLImageElement): { selections: SrcsetCandid
 // ratio.
 // Anything that makes them differ is another selection, and a pick settled
 // for one selection says nothing about the next.
-type PickSelection = { source: Element | null; inputs: string };
-function pickSelection(image: HTMLImageElement): PickSelection {
+export type PickSelection = { source: Element | null; inputs: string };
+export function pickSelection(image: HTMLImageElement): PickSelection {
   const source = matchedSource(image);
   const read = (element: Element | null, names: string[]) => names.map(name => element?.getAttribute(name) ?? null);
   return {
@@ -167,7 +167,7 @@ function pickSelection(image: HTMLImageElement): PickSelection {
   };
 }
 
-function samePickSelection(a: PickSelection, b: PickSelection): boolean {
+export function samePickSelection(a: PickSelection, b: PickSelection): boolean {
   return a.source === b.source && a.inputs === b.inputs;
 }
 
@@ -277,19 +277,29 @@ export function awaitPick(image: HTMLImageElement, signal: AbortSignal, wanted: 
   // The settle bound, started again by every selection change while the
   // wait lasts: a selection the browser answers with the image it shows gets
   // its own half second, whatever the ones before it came to.
+  // Each bound is armed for the selection current then (`selection`): one
+  // that passes for a selection no longer current starts again for the one
+  // that is, rather than settling, whether or not a frame has seen the
+  // change yet.
   let settle: ReturnType<typeof setTimeout> | undefined;
+  let selection = pickSelection(image);
   const startSettle = () => {
     clearTimeout(settle);
+    selection = pickSelection(image);
     settle = setTimeout(() => {
+      if (waiting.signal.aborted || !wanted()) return;
+      if (!samePickSelection(pickSelection(image), selection)) {
+        startSettle();
+        return;
+      }
       const shown = image.currentSrc;
-      if (waiting.signal.aborted || !wanted() || !shown || !selectionMayPick(image, shown)) return;
+      if (!shown || !selectionMayPick(image, shown)) return;
       notePickSettled(image);
       if (namedPick(image)) once();
     }, PICK_SETTLE_MS);
   };
   startSettle();
   waiting.signal.addEventListener("abort", () => clearTimeout(settle), { once: true });
-  let selection = pickSelection(image);
   const checkForPickedSource = () => {
     if (waiting.signal.aborted) return;
     if (!wanted()) {
@@ -300,11 +310,7 @@ export function awaitPick(image: HTMLImageElement, signal: AbortSignal, wanted: 
       once();
       return;
     }
-    const now = pickSelection(image);
-    if (!samePickSelection(now, selection)) {
-      selection = now;
-      startSettle();
-    }
+    if (!samePickSelection(pickSelection(image), selection)) startSettle();
     requestAnimationFrame(checkForPickedSource);
   };
   requestAnimationFrame(checkForPickedSource);
