@@ -2186,14 +2186,23 @@ export function createHubFetchHandler(deps: HubDeps) {
   };
 }
 
+/** The Hub's metrics registry: the one in its deps, or a new one. Each Hub
+ * resolves it once: startHubServer for its whole process, or a fetch
+ * handler assembled without one, lazily, for the live endpoint it builds. */
+const hubMetricsRegistry = (deps: HubDeps) => deps.metrics ?? new MetricsRegistry();
+
 // The live broker and its endpoint over the hub's own session table and
 // registry. Every configured user may access every registered workspace, so
 // the workspace resolver is registry membership alone.
 function assembleLive(deps: HubDeps): { live: LiveEndpoint; liveBroker: LiveBroker } {
-  const metrics = deps.metrics ?? new MetricsRegistry();
+  // A registry (the deps' or a new one) is made only to build what the deps
+  // lack, and then once: a Hub that passes its live endpoint and broker in
+  // keeps its own.
+  let metricsRegistry: MetricsRegistry | undefined;
+  const getMetrics = () => metricsRegistry ??= hubMetricsRegistry(deps);
   const liveBroker = deps.liveBroker ?? new LiveBroker(
     createHubUpstreamSource({ sessions: deps.sessions, registry: deps.registry }),
-    { metrics, marks: deps.activityMarks, watchActivityFromStart: deps.watchActivityFromStart ?? false,
+    { metrics: getMetrics(), marks: deps.activityMarks, watchActivityFromStart: deps.watchActivityFromStart ?? false,
       ...(deps.presenceGraceMs !== undefined ? { presenceGraceMs: deps.presenceGraceMs } : {}) },
   );
   const live = deps.live ?? new LiveEndpoint({
@@ -2203,7 +2212,7 @@ function assembleLive(deps: HubDeps): { live: LiveEndpoint; liveBroker: LiveBrok
       const record = deps.sessionStore.resolve(principal.sessionId);
       return record !== null && deps.config.users.some(user => user.name === record.user);
     },
-    metrics,
+    metrics: getMetrics(),
   });
   if (deps.workerDismissals) liveBroker.observeWorkerConversations((workspaceId, conversationId, value) => {
     observeWorkerProjection(deps.workerDismissals!, workspaceId, conversationId, value);
@@ -2243,11 +2252,14 @@ export function startHubServer(deps: HubDeps) {
     credentials: deps.cloneCredentials,
     reservations: deps.reservations,
   });
-  const { live, liveBroker } = assembleLive(deps);
+  // The Hub owns one registry for its process, for the live broker's and
+  // the media boundary's gauges.
+  const metrics = hubMetricsRegistry(deps);
+  const { live, liveBroker } = assembleLive({ ...deps, metrics });
   // Pushes wait while the user has a visible session page (src/hub/presence.ts).
   deps.notifications?.usePresence(liveBroker);
   const worktreeReconciler = assembleWorktreeReconciler(deps, liveBroker);
-  const handler = createHubFetchHandler({ ...deps, cloneJobs, live, liveBroker, ...(worktreeReconciler ? { worktreeReconciler } : {}) });
+  const handler = createHubFetchHandler({ ...deps, metrics, cloneJobs, live, liveBroker, ...(worktreeReconciler ? { worktreeReconciler } : {}) });
   let boundary: MediaHttpBoundary<ReturnType<typeof Bun.serve<BridgeData>>> | undefined;
   const tls = deps.config.tls ? { cert: readFileSync(deps.config.tls.cert), key: readFileSync(deps.config.tls.key) } : undefined;
   const inner = Bun.serve<BridgeData>({
@@ -2268,7 +2280,7 @@ export function startHubServer(deps: HubDeps) {
       },
     },
   });
-  boundary = startMediaHttpBoundary({ server: inner, hostname: deps.config.host, port: deps.config.port, tls,
+  boundary = startMediaHttpBoundary({ server: inner, hostname: deps.config.host, port: deps.config.port, tls, metrics,
     isMediaRequest: isHubMediaRequest,
     fetch: (request, server) => handler(request, server),
   });

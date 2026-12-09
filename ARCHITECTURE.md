@@ -641,7 +641,121 @@ This avoids Bun 1.4.4's generic-stream length/error framing behavior without
 buffering clips or introducing another browser-facing origin/port.
 
 Other HTTP requests, early-flushed live streams, and WebSocket upgrades retain
-the private loopback Bun listener and its literal HTMLBundle assembly. Public
+the private loopback Bun listener and its literal HTMLBundle assembly. An
+upgrade's connection moves through four phases, whose per-event rules are
+tabled beside its upgrade handler (the framing parsers are in
+`server/upgrade-framing.ts`): connecting, pending (the request, headers only,
+is written), then accepted on a final 101 or refused on any other final answer.
+Informational answers (Bun sends 100 Continue for an `Expect`) are relayed as
+they are. What the browser sends after its handshake is held until the final
+answer, forwarded in order after a 101 and discarded on refusal; on a 101 the
+held client bytes (a bounded queue of at most 64 KiB) and then any held EOF are
+forwarded to Bun, the 101 and what followed it are written to the client with
+backpressure, and the tunnel starts only once that write has completed locally
+(its callback, which means the bytes were handed to the operating system, not
+that the client received them; in the backpressure wait's
+`writeHandoffThenTunnel`, which owns both sockets' flow control, and only if
+the relay has not retired meanwhile and neither socket is destroyed), the
+private side staying paused until then; on the tunnel, Bun's end of its side
+ends the tunnel once the relay reads it, as Bun's half-close did before the
+boundary: what Bun sent before is already queued for the client, so the public
+side starts retiring at once and the private side is destroyed, without waiting
+for writes Bun no longer reads, and client bytes not forwarded by then are not
+delivered (the relay reads that end only after what precedes it, which
+backpressure toward the client can delay, so client bytes forwarded meanwhile
+may still reach Bun after it ended its side); when Bun closes its side, the
+writes queued for the client still complete locally first; clients may not send
+data before a 101, so input that would take the hold past 64 KiB, including
+bytes sent with the handshake, closes the connection. The browser's EOF follows
+everything Bun receives: it is passed on once the request is written if nothing
+is held, after the held bytes on a 101, and after a refusal without waiting for
+the answer to end, so it still ends a refused answer that streams. A refused
+upgrade is relayed with its well-formed `Connection` field replaced by
+`Connection: close` (only header lines, never the status line; malformed lines,
+judged by the same rule as framing, and a Connection field with a malformed
+continuation pass through unchanged; a malformed status line, even one
+beginning like a 101, is relayed as a close-delimited refusal and never opens a
+tunnel), and the boundary finds the answer's end from its framing: none for
+HEAD, 204 and 304, a single Content-Length of at most 15 significant digits,
+the last chunk and trailers of a chunked body (CRLF line ends, chunk sizes of
+at most 13 significant hex digits, `;`-introduced extensions), or else, and
+whenever that framing is broken, Bun ending its side (its EOF, without waiting
+for writes toward Bun to drain; an EOF before a framed answer's end ends that
+answer early, with only the bytes received relayed) or closing. An answer
+header block that would grow past 64 KiB closes both connections before more of
+it is kept; one the application leaves unfinished (no CRLF CRLF, such as bare
+LF line ends) when it ends its side (its EOF), closes or its connection fails
+is relayed as it came before the client side is retired; framing values are
+trimmed of spaces and tabs only, and a transfer-coding list frames the body
+only if every element is a plain token and only the last is `chunked`, and a
+`Content-Length` beside it is still validated; malformed framing (a folded or
+malformed header line, a bare CR or LF, an invalid framing value, a field
+value, continuation line or reason phrase with a byte other than visible
+characters, obs-text, spaces and tabs, judged by one byte rule everywhere)
+breaks the framing, even of a HEAD, 204 or 304 answer. At the answer's end it
+destroys the private connection at once and ends the public one; once its
+writes toward the client have completed locally (handed to the operating
+system), the public one lingers, reading and discarding client input until the
+client ends it or for at most 2 s (RFC 9112 9.6), and is then destroyed, even
+if the client keeps its side open. Some failures abort instead, destroying the
+public connection at once with no drain or linger (and the private one with
+it): held input or an answer head past 64 KiB, a public socket error (for the
+boundary's own 400, also an error on the request stream carrying the declared
+body), and a Host that forms no URL (a request that also declares a body gets
+the 400 instead); an abort takes precedence over a refused answer still being
+relayed, drained or lingering, and once retiring has started or the public
+socket is destroyed, the relay processes nothing more of the application's
+answer, a late 101, an unfinished head or more of a refusal's body included
+(one function, `stopAnswerProcessing`, removes whichever reader is attached,
+and each reader, like the hold of client input, also ignores a read already
+dispatched to it, through one check, `relayIsLive`), and writes (and counts)
+nothing more toward the client. Retiring connections count the client input
+they read from the public socket and discard, while draining or lingering, in
+`media.upgrade_discarded_bytes_total`; the body of an upgrade request the
+boundary answers 400 is not counted, because node:http hands it to the request
+stream, which the boundary resumes, discarding what is delivered (once the
+400's write side has ended, Bun may stop delivering the rest). Graceful stop
+destroys lingering connections rather than waiting, and one still draining when
+stop starts is destroyed once drained. A failing private connection (from its
+error, not its later close), an application closing an accepted tunnel, and the
+boundary's own 400 retire the public one through the same path (one function,
+`createUpgradeClientRetirement`, with the states open, draining, lingering and
+destroyed, and the `media.upgrade_retiring` gauge), while accepted tunnels keep
+their protocol and application close semantics; so what is queued still drains,
+and from then on client input is discarded rather than held. Chunk extensions
+(`;` and a token name, optionally `=` and a token or quoted value, with spaces
+or tabs around `;` and `=` but never at the line's end) and trailer lines
+(well-formed field lines) are checked byte by byte without being stored, so
+they may be of any length. Once retiring starts, a client EOF is neither held
+nor forwarded. Writes to the client honour backpressure. The
+`media.upgrade_backpressure_active` gauge counts upgrades whose private side
+the boundary itself has paused for a write toward the client: an informational
+or refused answer until the client drains, and every 101 handoff until its
+write has completed, the handoff taking over any drain wait an informational
+answer left (one owner at a time, in `createClientBackpressureWait`);
+established tunnels use plain pipe backpressure and are not counted. The
+forwarded request still asks Bun to close, but some supported Bun versions
+ignore `Connection: Upgrade, close`. A refused connection is never reused,
+because a browser that reuses it (WebKit does) would otherwise send its next
+request into the refused upgrade's tunnel and get the upgrade's answer. This
+holds for every `Upgrade` protocol; Bun accepts only WebSocket, so the others
+are always refused. An upgrade request that declares a body (any
+`Transfer-Encoding`, more than one `Content-Length` even if all are zero, or a
+`Content-Length` that is not zero, however spelled, with only spaces and tabs
+trimmed around it) gets a 400 from the boundary (the public HTTP parser already
+answers a non-numeric `Content-Length` with its own 400 and `Connection:
+close`, and closes): browsers cannot send one (a WebSocket handshake is a
+bodyless GET, and `fetch` forbids the `Upgrade` header), and Bun's node:http
+hands that body over on a stream the relay does not carry. An upgrade whose
+Host forms no URL is closed before any private connection opens. The
+`media.upgrade_held_bytes`, `media.upgrade_held_ends` and
+`media.upgrade_answer_head_bytes` gauges show what upgrades awaiting their
+answer hold (held client input is released at the answer, as soon as retiring
+starts, or at an abort, at once), and `media.upgrade_answer_bytes_total` counts
+the answer bytes relayed to clients (informational answers, the final answer's
+head and a refusal's body; never a tunnel's bytes, in whichever read they
+arrive); the Hub and the session pass their metrics registries, so these and
+the boundary's other gauges are recorded. Public
 URL/TLS and peer context are restored using private connection correlation;
 untrusted forwarding headers grant no authority. The listener facade retains
 readiness, request-IP, upgrade, and graceful/forced shutdown semantics. Production,
@@ -2172,6 +2286,9 @@ one that matches what actually broke.
    Chat tests (`chat-*.e2e.ts`) are the exception: `standardBeforeEach` opens the
    desktop file-tree page without the chat token, so each chat file uses its own
    tokenized chat setup instead.
+   Specs that go through a real Hub are the other exception: they import
+   `{ test, expect }` from `./hub-fixtures`, which spawns a worker's Hub and
+   signs a browser context in to it.
 3. The harness reset (`/__e2e/reset`) is in `tests/e2e/config.ts`; the workspace fixture lives at `testdata/watch-docs/`.
 4. Chat specs drive fake agents through `POST /__e2e/chat` (`handleE2EChat` in `tests/e2e/server.ts`). The harness lists its fakes once, in `E2E_FAKE_AGENTS`, each registered under the agent's shared descriptor (`src/chat/<agent>/descriptor.ts`). One rule covers every id field (a top-level `conversationId`, a `usageRead`'s `outcome.conversationId`, a `usageReport`'s `report.conversationId`, and the addressable ids of items in the fields a control reads, `seed`'s `items` and `older`, `item`'s `item` and `recoverItems`' `items` (any other item field is left untouched), which are the fields `ADDRESSABLE_ITEM_ID_FIELDS` in `src/chat/agents.ts` lists and production's `mapAddressableItemIds` maps: a permission or question's `conversationId`, a tool or background task's `childConversationId`; opaque payloads are left alone): ids must be strings, a leading segment that names a registered agent is a qualifier (`<agentId>:<providerId>`), and any other id, such as `sub:s1:worker`, is a raw provider id. A registered prefix with no provider id after it (`opencode:`) is rejected with 400, and so is a qualifier that disagrees with the selected agent. A control's agent is chosen in this order: its `agent` field, which must name a registered id (any other value, `null` included, is rejected with 400); else the qualifier of the top-level `conversationId`; else that of the usage id; else the first fake. This unknown-prefix guard covers only those owner-selecting ids (the top-level and usage ids): only when none of them names an owner is one with a colon but no registered qualifier, such as `claud:conversation-1`, rejected with 400 rather than sent to the first fake, and a raw top-level id such as `sub:s1:worker` beside a qualified usage id goes to the usage id's owner. Nested item ids never select the fake, so an unregistered prefix there is always a raw provider id. A registered agent id is therefore a reserved leading segment: a raw fixture id that starts with one is read as that agent's qualifier. On a top-level id with no `agent` it selects that agent; it is rejected only when an owner selected independently (by `agent`, by another id's qualifier, or for a nested item id by the control's selected agent) is a different agent; and when it names the selected agent it is stripped as the qualifier. The remedy for such a prefix collision is to send the fixture id fully qualified with its owning agent (`sub:sub:s1:worker` for a raw `sub:s1:worker` under a fake registered as `sub`); the harness then strips exactly one qualifier. The harness strips qualifiers before the fake sees them, except that a `usageReport`'s report is stored and served exactly as supplied, and returns snapshots, summaries and events through production's own wire mappers (`qualifyAgentSnapshot`, `qualifyAgentSummary` and `qualifyAgentEvent` in `src/chat/agents.ts`), so a control qualifies exactly the ids the chat routes do. Every control acts on that selected fake, and every conversation it returns is qualified with that agent; only `stats`' `usageReads` lists the reads of all fakes. `{ action: "agents", count: n }` offers the first `n` fakes (`n` an integer from 1 to the number of fakes, otherwise 400); the second is the `claude-fixture` fake, registered as `claude`, and the third the `antigravity-fixture` fake, registered as `antigravity` with Antigravity's own declaration. `{ action: "agents", stack: "opencode-v2" }` instead swaps in the real OpenCode 2.x stack over a scripted fake server (the only stack; any other `stack`, `null` included, is a 400, and a `count` beside it may only be 1); its `{ action: "opencode", op }` controls (`launchWorker`, `settleWorker` and the rest) go straight to that scripted server, ignore `agent` (even an invalid one), and work in bare session ids (a qualified `conversationId` is stripped first, and an empty one such as `opencode:`, or one another registered agent owns such as `claude:…`, is rejected with 400). To give specs another agent, append a fake to the list.
 
