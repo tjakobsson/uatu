@@ -11,7 +11,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { parseHTML } from "linkedom";
 import { dashboardPage } from "../hub/pages";
 
-import { bindWorktreeBranches, openWorktreeDialog, openWorktreeFork, worktreeDialogStyle, worktreeProvenanceLabel, worktreeRowFrom, type WorktreeDialogOptions } from "./worktree-dialog";
+import { bindWorktreeBranches, openWorktreeDialog, openWorktreeFork, worktreeDialogStyle, worktreeProvenanceLabel, worktreeRowActions, worktreeRowFrom, type WorktreeDialogOptions } from "./worktree-dialog";
 
 const API = "/api/hub/worktrees";
 
@@ -501,6 +501,58 @@ describe("the register list (Register worktree…)", () => {
     });
     await open(h);
     expect(h.main().querySelector("[role=alert]")!.textContent).toContain("Inventory could not be refreshed.");
+  });
+});
+
+describe("what a registered row may do (worktreeRowActions, shared by the dashboard and the switcher)", () => {
+  const main = { id: "atlas", running: true, createWorktree: true };
+  const child = { id: "atlas-a", running: false, parentId: "atlas", ownership: "uatu" };
+  const folder = { id: "notes", running: false };
+  const all: { id: string; parentId?: string }[] = [main, child, folder];
+
+  test("a stopped Uatu-created worktree can be deleted or removed; running, it can only be deleted (its dialog stops it)", () => {
+    expect(worktreeRowActions(child, all, "feature/a")).toEqual({
+      delete: { view: "delete", id: "atlas-a" },
+      forget: { view: "forget", id: "atlas-a", label: "feature/a", checkout: true },
+      refresh: false,
+    });
+    expect(worktreeRowActions({ ...child, running: true }, all, "feature/a")).toEqual({ delete: { view: "delete", id: "atlas-a" }, refresh: false });
+  });
+
+  test("a worktree Uatu did not create is never deleted, only removed from Uatu", () => {
+    for (const ownership of ["external", "uncertain", undefined]) {
+      const actions = worktreeRowActions({ ...child, ownership }, all, "feature/a");
+      expect(actions.delete).toBeUndefined();
+      expect(actions.forget?.view).toBe("forget");
+    }
+  });
+
+  test("a main checkout is never deleted; stopped, its removal names the worktrees that inherit from it", () => {
+    expect(worktreeRowActions(main, all, "atlas")).toEqual({ refresh: false });
+    expect(worktreeRowActions({ ...main, running: false }, all, "atlas")).toEqual({
+      forget: { view: "forget", id: "atlas", label: "atlas", dependents: 1, checkout: true },
+      refresh: false,
+    });
+  });
+
+  test("a present plain folder keeps the dashboard's own Remove from Hub: nothing here", () => {
+    expect(worktreeRowActions(folder, all, "Notes")).toEqual({ refresh: false });
+  });
+
+  test("a missing or replaced path offers Retry refresh and removal, running or not, and never deletion", () => {
+    for (const availability of ["missing", "replaced"] as const) {
+      for (const running of [false, true]) {
+        expect(worktreeRowActions({ ...child, running, availability }, all, "feature/a")).toEqual({
+          forget: { view: "forget", id: "atlas-a", label: "feature/a", availability, checkout: true },
+          refresh: true,
+        });
+      }
+    }
+    // A plain folder deleted outside Uatu is named a folder, not a checkout.
+    expect(worktreeRowActions({ ...folder, availability: "missing" }, all, "Notes")).toEqual({
+      forget: { view: "forget", id: "notes", label: "Notes", availability: "missing", dependents: 0, checkout: false },
+      refresh: true,
+    });
   });
 });
 

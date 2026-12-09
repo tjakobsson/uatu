@@ -97,7 +97,7 @@ test("a second repository registered or forgotten while the switcher is open kee
     forgotten = true;
     await listChanged();
     await expect(checkouts(page)).not.toHaveClass(/is-grouped/);
-    await expect(checkouts(page).locator('> [data-workspace-id="feature-alpha"]')).toHaveCount(1);
+    await expect(checkouts(page).locator('> .switcher-row-item > [data-workspace-id="feature-alpha"]')).toHaveCount(1);
     expect(await sameNode()).toBe(true);
   } finally {
     if (!forgotten) await repository.forget();

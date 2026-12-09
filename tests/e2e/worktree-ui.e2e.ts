@@ -14,13 +14,14 @@
 
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import type { Page } from "@playwright/test";
 
 import { test, expect, openHubMenu } from "./hub-fixtures";
 import { captureScreenshot, saveEvidence } from "./evidence";
+import { expectTouchTarget } from "./touch-target-helpers";
 
 const exec = promisify(execFile);
 test.use({ hubWorktrees: true, hubWorkspaces: ["orbit-desktop", "orbit-touch"] });
@@ -1022,5 +1023,328 @@ test.describe("the workspace switcher on a phone-sized viewport", () => {
 
     expect(errors).toEqual([]);
     await page.close();
+  });
+});
+
+// The switcher's row actions: each Checkouts row's `More actions for <name>`
+// menu offers what the Hub's state allows for that row (Delete worktree,
+// Remove from Uatu, Retry refresh) and opens the same dialogs the dashboard
+// opens. The menu and the dialogs give focus back to the row's button, and
+// the switcher stays open around them.
+test.describe("the switcher's row actions", () => {
+  // Branch names unique to each run, so repeats share a worker's Hub safely.
+  const unique = (kind: string) => `rows/${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}-${kind}`;
+  async function worktree(page: Page, source: string, branch: string): Promise<{ workspaceId: string; path: string }> {
+    const created = await page.request.post("/api/hub/worktrees/create", {
+      data: { sourceWorkspaceId: source, mode: "new-branch", branch, base: { kind: "local", ref: "main" } },
+    });
+    const result = await created.json() as { ok: boolean; checkout: { workspaceId: string; path: string } };
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    return result.checkout;
+  }
+  const switcher = (page: Page) => page.locator("#hub-menu");
+  const more = (page: Page, name: string) => switcher(page).getByRole("button", { name: `More actions for ${name}`, exact: true });
+  const actions = (page: Page, name: string) => switcher(page).getByRole("menu", { name: `Actions for ${name}`, exact: true });
+  const row = (page: Page, id: string) => page.locator(`#switcher-checkouts a[data-workspace-id="${id}"]`);
+  const hubStateRead = (page: Page) => page.waitForResponse(response => new URL(response.url()).pathname === "/api/hub/state");
+
+  test.describe("desktop", () => {
+    test.use({ viewport: { width: 1440, height: 1000 } });
+    const parentId = "orbit-desktop";
+
+    test("a row's menu opens by mouse and by keyboard, offers what the row allows, and survives live refreshes", async ({ hub, hubContext }, info) => {
+      test.setTimeout(90_000);
+      const page = await hubContext.newPage();
+      const errors: string[] = [];
+      page.on("pageerror", error => errors.push(error.message));
+      await page.goto(`${hub.origin}/s/${parentId}/`);
+      await ready(page);
+      const branch = unique("menu");
+      const child = await worktree(page, parentId, branch);
+      await openHubMenu(page);
+
+      const button = more(page, branch);
+      await expect(button).toBeVisible();
+      await expect(button).toHaveAttribute("aria-haspopup", "menu");
+      await expect(button).toHaveAttribute("aria-expanded", "false");
+      // The row itself still goes to the checkout; the button is beside it.
+      await expect(row(page, child.workspaceId)).toHaveAttribute("href", `/s/${child.workspaceId}/`);
+
+      // By mouse: a stopped worktree Uatu created can be deleted or removed.
+      await button.click();
+      const menu = actions(page, branch);
+      await expect(menu).toBeVisible();
+      await expect(button).toHaveAttribute("aria-expanded", "true");
+      // Inside the switcher's modal boundary, as + New's menu is.
+      await expect(switcher(page).getByRole("menu")).toHaveCount(1);
+      const items = menu.getByRole("menuitem");
+      await expect(items).toHaveText(["Delete worktree", "Remove from Uatu"]);
+      await expect(items.first()).toBeFocused();
+      await captureScreenshot(page, info, "worktree-ui-switcher-row-menu");
+      await page.keyboard.press("Escape");
+      await expect(menu).toHaveCount(0);
+      await expect(button).toBeFocused();
+      await expect(button).toHaveAttribute("aria-expanded", "false");
+      await expect(switcher(page)).toBeVisible();
+
+      // By keyboard: Tab reaches the button from the search; Enter opens the
+      // menu on its first item; the arrows, Home and End move and wrap.
+      await page.locator("#switcher-search").focus();
+      for (let presses = 0; presses < 60 && !(await button.evaluate(element => element === document.activeElement)); presses += 1) {
+        await page.keyboard.press("Tab");
+      }
+      await expect(button).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect(items.nth(0)).toBeFocused();
+      await page.keyboard.press("ArrowDown");
+      await expect(items.nth(1)).toBeFocused();
+      await page.keyboard.press("ArrowDown");
+      await expect(items.nth(0)).toBeFocused();
+      await page.keyboard.press("ArrowUp");
+      await expect(items.nth(1)).toBeFocused();
+      await page.keyboard.press("Home");
+      await expect(items.nth(0)).toBeFocused();
+      await page.keyboard.press("End");
+      await expect(items.nth(1)).toBeFocused();
+      // Tab closes the menu onto its button, the switcher still open.
+      await page.keyboard.press("Tab");
+      await expect(menu).toHaveCount(0);
+      await expect(button).toBeFocused();
+      await expect(switcher(page)).toBeVisible();
+
+      // Live refreshes keep the button the same node, so an open menu and
+      // the focus on it survive: a Hub list read, then the checkout starting,
+      // which re-renders the row's own state.
+      await button.evaluate(element => { (element as HTMLElement & { marked?: boolean }).marked = true; });
+      await page.keyboard.press("Enter");
+      await expect(items.nth(0)).toBeFocused();
+      const read = hubStateRead(page);
+      await page.evaluate(() => window.dispatchEvent(new Event("uatu:worktrees-changed")));
+      await read;
+      await expect(menu).toBeVisible();
+      await expect(items.nth(0)).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(button).toBeFocused();
+      expect((await page.request.post(`/api/hub/sessions/${encodeURIComponent(child.workspaceId)}/start`)).ok()).toBe(true);
+      try {
+        await expect(row(page, child.workspaceId).locator(".hub-menu-state")).toHaveCount(0, { timeout: 15_000 });
+        expect(await button.evaluate(element => (element as HTMLElement & { marked?: boolean }).marked === true)).toBe(true);
+        await expect(button).toBeFocused();
+        // Running, it still deletes (stopping first); removal waits for a stop.
+        await page.keyboard.press("Enter");
+        await expect(items).toHaveText(["Delete worktree"]);
+        await page.keyboard.press("Escape");
+        await expect(button).toBeFocused();
+      } finally {
+        expect((await page.request.post(`/api/hub/sessions/${encodeURIComponent(child.workspaceId)}/stop`)).ok()).toBe(true);
+      }
+      expect(errors).toEqual([]);
+      await page.close();
+    });
+
+    test("Delete worktree from a row confirms first, then removes the row and keeps the switcher", async ({ hub, hubContext }, info) => {
+      test.setTimeout(90_000);
+      const parent = hub.workspaces.find(workspace => workspace.id === parentId)!;
+      const page = await hubContext.newPage();
+      const errors: string[] = [];
+      page.on("pageerror", error => errors.push(error.message));
+      await page.goto(`${hub.origin}/s/${parentId}/`);
+      await ready(page);
+      const branch = unique("delete");
+      const child = await worktree(page, parentId, branch);
+      await openHubMenu(page);
+      const button = more(page, branch);
+      const dialog = page.getByRole("dialog", { name: "Delete worktree?" });
+
+      // Cancel changes nothing and gives focus back to the row's button.
+      await button.click();
+      await actions(page, branch).getByRole("menuitem", { name: "Delete worktree", exact: true }).click();
+      await expect(dialog).toContainText(`${parentId} / ${branch}`);
+      await expect(dialog).toContainText("The worktree’s files will be removed. The Git branch will be kept.");
+      await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+      await expect(dialog).toHaveCount(0);
+      await expect(button).toBeFocused();
+      await expect(switcher(page)).toBeVisible();
+      expect(existsSync(child.path)).toBe(true);
+
+      await button.click();
+      await actions(page, branch).getByRole("menuitem", { name: "Delete worktree", exact: true }).click();
+      await captureScreenshot(page, info, "worktree-ui-switcher-row-delete");
+      await dialog.getByRole("button", { name: "Delete", exact: true }).click();
+      await expect(dialog).toHaveCount(0);
+      await expect(page.locator("[data-worktree-confirmation]")).toContainText("Worktree deleted. Branch kept.");
+      await expect(page.locator(`#switcher-checkouts [data-workspace-id="${child.workspaceId}"]`)).toHaveCount(0);
+      await expect(button).toHaveCount(0);
+      expect(existsSync(child.path)).toBe(false);
+      expect(await git(parent.path, ["branch", "--list", branch])).toContain(branch);
+      // The switcher stays open, its focus back where the dialog starts it.
+      await expect(switcher(page)).toBeVisible();
+      await expect(page.locator("#switcher-search")).toBeFocused();
+      expect(errors).toEqual([]);
+      await page.close();
+    });
+
+    test("Remove from Uatu from a row confirms first, then unregisters it and keeps its files", async ({ hub, hubContext }) => {
+      test.setTimeout(90_000);
+      const parent = hub.workspaces.find(workspace => workspace.id === parentId)!;
+      const page = await hubContext.newPage();
+      const errors: string[] = [];
+      page.on("pageerror", error => errors.push(error.message));
+      await page.goto(`${hub.origin}/s/${parentId}/`);
+      await ready(page);
+      const branch = unique("forget");
+      const child = await worktree(page, parentId, branch);
+      try {
+        await openHubMenu(page);
+        const button = more(page, branch);
+        await button.click();
+        await actions(page, branch).getByRole("menuitem", { name: "Remove from Uatu", exact: true }).click();
+        const dialog = page.getByRole("dialog", { name: "Remove from Uatu" });
+        await expect(dialog).toContainText("Checkout, branch, files and creation provenance remain.");
+        await dialog.getByRole("checkbox").check();
+        await dialog.getByRole("button", { name: "Remove from Uatu", exact: true }).click();
+        await expect(dialog).toHaveCount(0);
+        await expect(page.locator("[data-worktree-confirmation]")).toContainText("Removed from Uatu. Checkout, branch and files were kept.");
+        await expect(page.locator(`#switcher-checkouts [data-workspace-id="${child.workspaceId}"]`)).toHaveCount(0);
+        expect(await hubIds(page)).not.toContain(child.workspaceId);
+        expect((await rowFor(page, parentId, branch)).registered).toBe(false);
+        expect(existsSync(child.path)).toBe(true);
+        await expect(switcher(page)).toBeVisible();
+        await expect(page.locator("#switcher-search")).toBeFocused();
+      } finally {
+        await git(parent.path, ["worktree", "remove", "--force", child.path]).catch(() => "");
+      }
+      expect(errors).toEqual([]);
+      await page.close();
+    });
+
+    test("a missing row stays unopenable; its menu's Retry refresh re-reads the Hub, and clears it once the folder is back", async ({ hub, hubContext }, info) => {
+      test.setTimeout(90_000);
+      const page = await hubContext.newPage();
+      const errors: string[] = [];
+      page.on("pageerror", error => errors.push(error.message));
+      await page.goto(`${hub.origin}/s/${parentId}/`);
+      await ready(page);
+      const branch = unique("missing");
+      const child = await worktree(page, parentId, branch);
+      const away = `${child.path}.away`;
+      await rename(child.path, away);
+      try {
+        await openHubMenu(page);
+        const entry = row(page, child.workspaceId);
+        await expect(entry.locator(".hub-menu-state")).toHaveText("Missing checkout");
+        await expect(entry).toHaveAttribute("aria-disabled", "true");
+        expect(await entry.getAttribute("href")).toBeNull();
+        await expect(entry).toHaveAttribute("title", "Checkout missing. Restore it externally, then choose Retry refresh from its actions.");
+
+        const button = more(page, branch);
+        const menu = actions(page, branch);
+        await button.click();
+        await expect(menu.getByRole("menuitem")).toHaveText(["Retry refresh", "Remove from Uatu"]);
+        await captureScreenshot(page, info, "worktree-ui-switcher-row-missing");
+        // Still missing: a fresh read, the same state, nothing recreated.
+        let read = hubStateRead(page);
+        await menu.getByRole("menuitem", { name: "Retry refresh", exact: true }).click();
+        await read;
+        await expect(menu).toHaveCount(0);
+        await expect(button).toBeFocused();
+        await expect(entry.locator(".hub-menu-state")).toHaveText("Missing checkout");
+        expect(existsSync(child.path)).toBe(false);
+
+        // Restored outside Uatu, the next Retry refresh clears it, from the
+        // keyboard this time, and focus stays on the row's button.
+        await rename(away, child.path);
+        await page.keyboard.press("Enter");
+        await expect(menu.getByRole("menuitem", { name: "Retry refresh", exact: true })).toBeFocused();
+        read = hubStateRead(page);
+        await page.keyboard.press("Enter");
+        await read;
+        await expect(entry.locator(".hub-menu-state")).toHaveText("Stopped");
+        await expect(entry).toHaveAttribute("href", `/s/${child.workspaceId}/`);
+        await expect(entry).not.toHaveAttribute("aria-disabled", "true");
+        await expect(button).toBeFocused();
+        await page.keyboard.press("Enter");
+        await expect(menu.getByRole("menuitem")).toHaveText(["Delete worktree", "Remove from Uatu"]);
+        await page.keyboard.press("Escape");
+      } finally {
+        if (existsSync(away)) await rename(away, child.path);
+      }
+      expect(errors).toEqual([]);
+      await page.close();
+    });
+
+    test("the checkout you are in has no row and no actions, so it cannot be deleted from inside itself", async ({ hub, hubContext }) => {
+      test.setTimeout(90_000);
+      const page = await hubContext.newPage();
+      const errors: string[] = [];
+      page.on("pageerror", error => errors.push(error.message));
+      await page.goto(`${hub.origin}/s/${parentId}/`);
+      await ready(page);
+      const branch = unique("here");
+      const sibling = unique("there");
+      const here = await worktree(page, parentId, branch);
+      await worktree(page, parentId, sibling);
+      expect((await page.request.post(`/api/hub/sessions/${encodeURIComponent(here.workspaceId)}/start`)).ok()).toBe(true);
+      try {
+        await page.goto(`${hub.origin}/s/${here.workspaceId}/`);
+        await ready(page);
+        await openHubMenu(page);
+        await expect(page.locator("#switcher-status")).toContainText(branch);
+        await expect(page.locator("#switcher-status").getByRole("button")).toHaveCount(0);
+        await expect(page.locator(`#switcher-checkouts [data-workspace-id="${here.workspaceId}"]`)).toHaveCount(0);
+        await expect(more(page, branch)).toHaveCount(0);
+        // Its sibling, a row, offers deletion through the same menu.
+        await more(page, sibling).click();
+        await expect(actions(page, sibling).getByRole("menuitem", { name: "Delete worktree", exact: true })).toBeVisible();
+        await page.keyboard.press("Escape");
+        await expect(more(page, sibling)).toBeFocused();
+      } finally {
+        expect((await page.request.post(`/api/hub/sessions/${encodeURIComponent(here.workspaceId)}/stop`)).ok()).toBe(true);
+      }
+      expect(errors).toEqual([]);
+      await page.close();
+    });
+  });
+
+  test.describe("touch", () => {
+    test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+    const parentId = "orbit-touch";
+
+    test("row buttons and their menu items are 44px targets, and a dialog gives focus back to the button", async ({ hub, hubContext }, info) => {
+      test.setTimeout(90_000);
+      const page = await hubContext.newPage();
+      const errors: string[] = [];
+      page.on("pageerror", error => errors.push(error.message));
+      await page.goto(`${hub.origin}/s/${parentId}/`);
+      await ready(page);
+      const branch = unique("touch");
+      await worktree(page, parentId, branch);
+      await openHubMenu(page, { tap: true });
+
+      const button = more(page, branch);
+      await expect(button).toBeVisible();
+      for (const each of await switcher(page).getByRole("button", { name: /^More actions for / }).all()) {
+        await expectTouchTarget(each, (await each.getAttribute("aria-label"))!);
+      }
+      await button.tap();
+      const menu = actions(page, branch);
+      await expect(menu).toBeVisible();
+      for (const item of await menu.getByRole("menuitem").all()) await expectTouchTarget(item, (await item.textContent())!);
+      // Whole on the phone's screen.
+      const box = (await menu.boundingBox())!;
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(390);
+      await captureScreenshot(page, info, "worktree-ui-switcher-row-menu-touch");
+      await menu.getByRole("menuitem", { name: "Delete worktree", exact: true }).tap();
+      const dialog = page.getByRole("dialog", { name: "Delete worktree?" });
+      await expect(dialog).toContainText(`${parentId} / ${branch}`);
+      await dialog.getByRole("button", { name: "Cancel", exact: true }).tap();
+      await expect(dialog).toHaveCount(0);
+      await expect(button).toBeFocused();
+      await expect(switcher(page)).toBeVisible();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+      expect(errors).toEqual([]);
+      await page.close();
+    });
   });
 });

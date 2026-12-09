@@ -1894,21 +1894,15 @@ async function refresh(force) {
         // no Git inventory. Repository families retain the guarded dialog.
         // So does a row whose folder is gone (#504): with no .git left the
         // Hub cannot tell a repository from a docs folder, and either way the
-        // dialog's confirmation says that no files are changed.
-        const dependents = w.parentId ? 0 : dashboardWorkspaces.filter(child => child.parentId === w.id).length;
+        // dialog's confirmation says that no files are changed. The rule is
+        // the inlined module's worktreeRowActions, which the switcher's row
+        // menus use too.
+        const allowed = worktreeRowActions(w, dashboardWorkspaces, workspaceLabel(w));
         const checkout = workspaceIsCheckout(w, dashboardWorkspaces);
-        if (forget && (checkout || w.availability)) {
+        if (forget && allowed.forget) {
           forget.textContent = "Remove from Uatu";
           forget.setAttribute("aria-label", "Remove " + workspaceLabel(w) + " from Uatu");
-          // What the row knows travels with it: the dialog cannot read a
-          // repository whose folder is gone, and must not offer to remove a
-          // main workspace while worktrees still inherit its settings.
-          forget.onclick = () => openWorktreeDialog({
-            ...target, view: "forget", id: w.id, label: workspaceLabel(w),
-            ...(w.availability ? { availability: w.availability } : {}),
-            ...(w.parentId ? {} : { dependents }),
-            checkout,
-          }, forget);
+          forget.onclick = () => openWorktreeDialog({ ...target, ...allowed.forget }, forget);
         }
         if (w.availability) {
           // A top-level row with no worktree and no .git left may have been
@@ -1950,7 +1944,7 @@ async function refresh(force) {
           // group shares one left edge and nothing is drawn as a tree.
           node.dataset.parent = w.parentId;
           const rename = actions.querySelector('[aria-label^="Rename workspace"]'); if (rename) rename.remove();
-          if (w.ownership === "uatu" && !w.availability) action("Delete worktree", "delete");
+          if (allowed.delete) action("Delete worktree", "delete");
         } else if (w.createWorktree === true) {
           const fork = el("button"); fork.setAttribute("aria-label", "Add worktree to " + workspaceLabel(w)); fork.setAttribute("aria-haspopup", "menu");
           fork.innerHTML = worktreeForkIcon;

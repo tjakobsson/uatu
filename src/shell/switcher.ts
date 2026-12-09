@@ -8,18 +8,20 @@
 // touch, a panel under the chip on desktop): a status card (Working in, with
 // Start while the session is stopped), one search, Checkouts (rendered by the
 // Hub's part, shell/hub-nav.ts, which owns the Hub's list and live activity,
-// grouped under repository headings when there is more than one), and a
-// footer with the Hub's dashboard and Settings. Sign out is not here: it
+// grouped under repository headings when there is more than one, each row
+// with its More actions menu), and a footer with the Hub's dashboard and
+// Settings. Sign out is not here: it
 // lives on the Hub's own pages.
 //
 // The switcher is offered only in a Hub: outside one nothing registers and
 // both faces stay hidden.
 //
 // The dialog is a body-level `role="dialog"` element rather than a modal
-// <dialog>: a top-layer modal would make the worktree fork menu (a fixed
-// menu, which + New mounts inside the panel) inert. Its focus stays inside
-// by Tab wrapping; Escape closes it, returning focus to the control that
-// opened it.
+// <dialog>: a top-layer modal would make the worktree menus (fixed menus,
+// which + New and the rows' More actions mount inside the panel) inert. Its
+// focus stays inside by Tab wrapping; Escape closes it, returning focus to
+// the control that opened it. The worktree dialog a menu item opens is a
+// modal <dialog> over it; the switcher stays open behind it.
 
 import { escapeHtml, escapeHtmlAttribute } from "../shared/html";
 import { createVisualViewportSizer, type VisualViewportSizer } from "../shared/visual-viewport";
@@ -53,7 +55,8 @@ export type SwitcherHub = {
   // `+ New` for the current repository, or null.
   newControl(returnFocus: () => HTMLElement): HTMLButtonElement | null;
   // Whether `node` is inside a popup the Hub's part opened from the dialog
-  // (+ New's worktree menu, mounted in the panel), which keeps its own keys.
+  // (+ New's worktree menu or a row's More actions, mounted in the panel),
+  // which keeps its own keys.
   ownsPopup(node: Node): boolean;
   startCurrent(): void;
   footerLinks(): { label: string; href: string }[];
@@ -137,12 +140,13 @@ export function initSwitcher(): void {
   refreshSwitcher();
 }
 
-// The dialog's popups: + New's worktree menu (in the panel, but with its
-// own keys), and the worktree dialog (a modal <dialog>) its items open.
+// The dialog's popups: the worktree menus (in the panel, but with their own
+// keys), the worktree dialog (a modal <dialog>) their items open, and the
+// confirmation a committed operation shows while the switcher stays open.
 function ownedOutsidePanel(node: Node): boolean {
   if (hub?.ownsPopup(node)) return true;
   const element = typeof (node as Element).closest === "function" ? node as Element : node.parentElement;
-  return element?.closest("dialog") != null;
+  return element?.closest("dialog, [data-worktree-confirmation]") != null;
 }
 
 function toggleSwitcher(opener: HTMLElement): void {
@@ -299,6 +303,15 @@ export function switcherOpen(): boolean {
   return state.open;
 }
 
+// Gives focus back to `control` in the open dialog, as a popup or a worktree
+// dialog closes; when `control` is gone (its row's checkout was deleted
+// meanwhile), focus goes where the dialog starts it.
+export function focusSwitcherControl(control: HTMLElement): void {
+  const panel = $<HTMLElement>("#hub-menu");
+  if (control.isConnected) control.focus({ preventScroll: true });
+  else if (panel && state.open) focusDialogStart(panel);
+}
+
 // Desktop: a panel under the chip, or beside the collapsed sidebar's
 // vertical rail when that opened it (under it when the rail is a row).
 function positionPanel(): void {
@@ -407,14 +420,22 @@ function paintActive(): void {
   else search.removeAttribute("aria-activedescendant");
 }
 
+// Focus in the dialog survives a render: a row's item the list moved keeps
+// it, and when the focused control went (a row's button whose checkout was
+// deleted or removed), focus goes where the dialog starts it.
 function renderPanel(): void {
   const panel = $<HTMLElement>("#hub-menu");
   if (!panel || !hub) return;
+  const focused = document.activeElement as HTMLElement | null;
+  const hadFocus = focused !== null && focused !== panel && panel.contains(focused);
   panel.toggleAttribute("data-searching", state.query.trim() !== "");
   renderStatus(panel, hub);
   renderCheckouts(panel, hub);
   renderFooter(panel, hub);
   paintActive();
+  if (!hadFocus || document.activeElement === focused) return;
+  if (focused.isConnected && panel.contains(focused)) focused.focus({ preventScroll: true });
+  else if (!panel.contains(document.activeElement)) focusDialogStart(panel);
 }
 
 // The status card is updated in place: Start stays the same node through

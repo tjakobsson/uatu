@@ -1121,33 +1121,78 @@ html[data-ui-mode="touch"] .switcher-start {
   overflow: hidden;
 }
 
+/* A row's item: the row, and beside it the More actions button when the
+   checkout allows any action. */
+.switcher-row-item {
+  display: flex;
+  align-items: center;
+  border-top: 1px solid var(--border-soft);
+}
+
+.switcher-row-item:first-child {
+  border-top: 0;
+}
+
+.switcher-row-item:hover {
+  background: var(--surface-subtle);
+}
+
+.switcher-row-item:has(> .switcher-row.is-active) {
+  background: var(--accent-soft);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
 /* A row: at most two lines, the first what it is (15px), the second muted
-   and shorter (13px), at least 54px tall. Tapping it is its only action. */
+   and shorter (13px), at least 54px tall. Tapping it goes to the checkout. */
 .switcher-row {
   display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
   align-items: center;
   gap: 0.7rem;
   min-height: 54px;
   box-sizing: border-box;
   padding: 0.4rem 0.9rem;
-  border-top: 1px solid var(--border-soft);
   color: var(--text-strong);
   text-decoration: none;
   cursor: pointer;
 }
 
-.switcher-row:first-child {
-  border-top: 0;
-}
-
 .switcher-row:hover {
-  background: var(--surface-subtle);
   text-decoration: none;
 }
 
-.switcher-row.is-active {
-  background: var(--accent-soft);
-  box-shadow: inset 3px 0 0 var(--accent);
+.switcher-row-more {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  margin-right: 0.45rem;
+  padding: 0;
+  border: 0;
+  border-radius: 0.45rem;
+  background: transparent;
+  color: var(--text-subtle);
+  cursor: pointer;
+}
+
+.switcher-row-more:hover,
+.switcher-row-more[aria-expanded="true"] {
+  background: var(--surface-raised);
+  color: var(--text-strong);
+}
+
+.switcher-row-more:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 0;
+}
+
+html[data-ui-mode="touch"] .switcher-row-more {
+  width: 44px;
+  height: 44px;
+  margin-right: 0.2rem;
 }
 
 .switcher-row[aria-disabled="true"] {

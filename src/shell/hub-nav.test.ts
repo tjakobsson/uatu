@@ -1728,10 +1728,10 @@ describe("initHubNav renders the status card, the chip and the Checkouts rows", 
     const row = (id: string) => menu.querySelector<HTMLElement>(`.hub-menu-item[data-workspace-id="${id}"]`)!;
     // The missing folder's row (label, no link, not actionable) is
     // workspace-switcher.e2e's; here, its tooltip and a missing worktree's.
-    expect(row("docs").title).toBe("Folder missing. Restore it externally, then reopen the switcher to refresh.");
+    expect(row("docs").title).toBe("Folder missing. Restore it externally, then choose Retry refresh from its actions.");
     expect(row("atlas-gone").getAttribute("aria-disabled")).toBe("true");
     expect(row("atlas-gone").querySelector(".hub-menu-state.is-stopped")!.textContent).toBe("Missing checkout");
-    expect(row("atlas-gone").title).toBe("Checkout missing. Restore it externally, then reopen the switcher to refresh.");
+    expect(row("atlas-gone").title).toBe("Checkout missing. Restore it externally, then choose Retry refresh from its actions.");
     expect(row("atlas-gone").hasAttribute("href")).toBe(false);
   });
 

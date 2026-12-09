@@ -230,6 +230,50 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
       || workspaces.some(candidate => candidate.parentId === workspace.id);
   }
 
+  /** What a registered workspace's row may do to its checkout, from Hub state
+   *  alone. The one rule for the dashboard's rows (pages.ts) and the
+   *  switcher's row menus (hub-nav.ts); the Hub re-checks every operation.
+   *  `delete` is offered only for a present, Uatu-created linked worktree
+   *  (running or not: its dialog stops it first). `forget` is the guarded
+   *  Remove from Uatu dialog for a stopped Git checkout, or for any missing or
+   *  replaced registration (running or not: the forget route stops it first);
+   *  a plain folder's unguarded Remove from Hub stays the dashboard's own.
+   *  Each is the dialog's own options, so both surfaces open the same view
+   *  with the same facts. `refresh` re-reads Hub state for a missing or
+   *  replaced path; nothing is ever recreated. `label` names the workspace
+   *  as its opener's row names it. */
+  function worktreeRowActions(
+    workspace: { id: string; running: boolean; parentId?: string; createWorktree?: boolean; ownership?: string; availability?: "missing" | "replaced" },
+    workspaces: readonly { parentId?: string }[],
+    label: string,
+  ): {
+    delete?: Pick<WorktreeDialogOptions, "view" | "id">;
+    forget?: Pick<WorktreeDialogOptions, "view" | "id" | "label" | "availability" | "dependents" | "checkout">;
+    refresh: boolean;
+  } {
+    const checkout = workspaceIsCheckout(workspace, workspaces);
+    const unavailable = workspace.availability !== undefined;
+    return {
+      ...(workspace.parentId && workspace.ownership === "uatu" && !unavailable ? { delete: { view: "delete" as const, id: workspace.id } } : {}),
+      ...((checkout || unavailable) && (!workspace.running || unavailable)
+        ? {
+          forget: {
+            view: "forget" as const,
+            id: workspace.id,
+            label,
+            ...(workspace.availability === undefined ? {} : { availability: workspace.availability }),
+            // What the row knows travels with it: the dialog cannot read a
+            // repository whose folder is gone, and must not offer to remove a
+            // main workspace while worktrees still inherit its settings.
+            ...(workspace.parentId ? {} : { dependents: workspaces.filter(child => child.parentId === workspace.id).length }),
+            checkout,
+          },
+        }
+        : {}),
+      refresh: unavailable,
+    };
+  }
+
   /** Maps one inventory checkout onto the dialog's row. `sourceName` titles
    *  the repository's own main checkout; a child IS its branch. */
   function worktreeRowFrom(checkout: Record<string, unknown>, sourceName: string): WorktreeDialogRow {
@@ -311,8 +355,9 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
       // repository that Uatu has not registered — a tree created outside
       // Uatu, or a Uatu-created checkout whose registration did not
       // complete. Everything already registered is managed from the rows
-      // the switcher and the dashboard already show (including their inline
-      // Retry refresh for a missing or replaced path), so there is no
+      // the switcher and the dashboard already show (including Retry
+      // refresh for a missing or replaced path: inline on the dashboard, in
+      // the row's menu in the switcher), so there is no
       // general inventory view, no Refresh/Create toolbar and no main row.
       const unregistered = m.rows.filter(row => !row.registered && !row.main);
       body = `<section data-compact><h2 class="wt-heading" tabindex="-1">Register worktree</h2>`
@@ -622,30 +667,52 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
     anchor: HTMLElement,
     returnFocus: HTMLElement = anchor,
   ): HTMLElement {
-    const menu = document.createElement("div");
-    menu.setAttribute("role", "menu");
-    menu.setAttribute("aria-label", "Create worktree");
-    menu.style.cssText = "position:fixed;z-index:2000;width:232px;padding:6px;border:1px solid var(--border-medium,#888);border-radius:10px;background:var(--surface,#fff);color:var(--text-strong,inherit);box-shadow:0 8px 32px #0003;font:14px system-ui";
-    anchor.setAttribute("aria-expanded", "true");
-    const controller = new AbortController();
-    const close = (restore = false) => { controller.abort(); menu.remove(); anchor.setAttribute("aria-expanded", "false"); if (restore) anchor.focus(); };
     const items: { label: string; view: "create" | "discover"; mode?: "new" | "existing" }[] = [
       { label: "New branch / worktree", view: "create", mode: "new" },
       { label: "Existing branch", view: "create", mode: "existing" },
       { label: "Register worktree…", view: "discover" },
     ];
-    for (const item of items) {
+    return openWorktreeMenu({
+      label: "Create worktree",
+      items: items.map(item => ({
+        label: item.label,
+        choose: () => {
+          options.onChoose?.();
+          openWorktreeDialog({ api: options.api, source: options.source, view: item.view, mode: item.mode }, returnFocus);
+        },
+      })),
+      ...(options.onOpen ? { onOpen: options.onOpen } : {}),
+      ...(options.container ? { container: options.container } : {}),
+    }, anchor);
+  }
+
+  /** A small menu under `anchor` (a button with `aria-haspopup="menu"`): the
+   *  fork menu above, and the switcher's row actions. Each item closes the
+   *  menu, then runs `choose`. ArrowUp/ArrowDown wrap, Home and End jump,
+   *  Escape and Tab close it onto `anchor`, and a press outside closes it.
+   *  Returns the menu; `onOpen` and `container` are openWorktreeFork's. */
+  function openWorktreeMenu(
+    options: { label: string; items: { label: string; danger?: boolean; choose: () => void }[]; onOpen?: (menu: HTMLElement) => void; container?: HTMLElement },
+    anchor: HTMLElement,
+  ): HTMLElement {
+    const menu = document.createElement("div");
+    menu.setAttribute("role", "menu");
+    menu.setAttribute("aria-label", options.label);
+    menu.style.cssText = "position:fixed;z-index:2000;width:232px;padding:6px;border:1px solid var(--border-medium,#888);border-radius:10px;background:var(--surface,#fff);color:var(--text-strong,inherit);box-shadow:0 8px 32px #0003;font:14px system-ui";
+    anchor.setAttribute("aria-expanded", "true");
+    const controller = new AbortController();
+    const close = (restore = false) => { controller.abort(); menu.remove(); anchor.setAttribute("aria-expanded", "false"); if (restore) anchor.focus(); };
+    for (const item of options.items) {
       const button = document.createElement("button");
       button.type = "button";
       button.setAttribute("role", "menuitem");
       button.textContent = item.label;
-      button.style.cssText = "display:block;text-align:left;width:100%;min-height:44px;padding:10px;border:0;border-radius:6px;background:transparent;color:inherit;font:inherit;cursor:pointer";
+      button.style.cssText = `display:block;text-align:left;width:100%;min-height:44px;padding:10px;border:0;border-radius:6px;background:transparent;color:${item.danger ? "var(--danger,#cf222e)" : "inherit"};font:inherit;cursor:pointer`;
       button.addEventListener("focus", () => button.style.background = "var(--surface-hover,#8882)");
       button.addEventListener("blur", () => button.style.background = "transparent");
       button.onclick = () => {
         close();
-        options.onChoose?.();
-        openWorktreeDialog({ api: options.api, source: options.source, view: item.view, mode: item.mode }, returnFocus);
+        item.choose();
       };
       menu.append(button);
     }
@@ -686,7 +753,7 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
   /** The shadow-DOM dialog itself. It owns navigation between views, focus,
    *  the busy fence and the one JSON request each transition or operation
    *  makes — and nothing else. */
-  function openWorktreeDialog(options: WorktreeDialogOptions, returnFocus: HTMLElement): void {
+  function openWorktreeDialog(options: WorktreeDialogOptions, returnFocus: HTMLElement | (() => void)): void {
     const api = options.api;
     const source = options.source;
     if (!api) return;
@@ -734,7 +801,10 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
       controller.abort();
       revision++;
       dialog.remove();
-      returnFocus.focus();
+      // An owner whose opener can go while the dialog is open (the
+      // switcher's row, once its checkout is deleted) says where focus goes.
+      if (typeof returnFocus === "function") returnFocus();
+      else returnFocus.focus();
     }, { once: true });
 
     function model(): WorktreeDialogModel {
@@ -1299,6 +1369,7 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
     worktreeRowState,
     worktreeProvenanceLabel,
     workspaceIsCheckout,
+    worktreeRowActions,
     worktreeRowFrom,
     worktreeRowPrimary,
     renderWorktreeView,
@@ -1307,6 +1378,7 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
     showWorktreeConfirmation,
     openWorktreeDialog,
     openWorktreeFork,
+    openWorktreeMenu,
   });
 }
 
@@ -1328,6 +1400,7 @@ export const worktreeDialogStyle = runtime.worktreeDialogStyle;
 export const worktreeRowState = runtime.worktreeRowState;
 export const worktreeProvenanceLabel = runtime.worktreeProvenanceLabel;
 export const workspaceIsCheckout = runtime.workspaceIsCheckout;
+export const worktreeRowActions = runtime.worktreeRowActions;
 export const worktreeRowFrom = runtime.worktreeRowFrom;
 export const worktreeRowPrimary = runtime.worktreeRowPrimary;
 export const renderWorktreeView = runtime.renderWorktreeView;
@@ -1336,6 +1409,7 @@ export const bindWorktreeBranches = runtime.bindWorktreeBranches;
 export const showWorktreeConfirmation = runtime.showWorktreeConfirmation;
 export const openWorktreeDialog = runtime.openWorktreeDialog;
 export const openWorktreeFork = runtime.openWorktreeFork;
+export const openWorktreeMenu = runtime.openWorktreeMenu;
 
 // The one script the Hub dashboard (src/hub/pages.ts) inlines verbatim into
 // a plain, unbundled `<script>` tag, so a page load gets the exact same
