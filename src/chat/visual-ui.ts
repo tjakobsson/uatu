@@ -20,7 +20,10 @@ export function reconcileChatVisuals(content: HTMLElement, next: HTMLElement): H
     const previous = retained.get(visual.dataset.visualOccurrence!);
     if (!previous) continue;
     const sameSnapshot = previous.dataset.visualKey !== undefined && previous.dataset.visualKey === visual.dataset.visualKey;
-    if (sameSnapshot && previous.dataset.visualState !== "pending" && previous.dataset.visualState === visual.dataset.visualState) {
+    // Reused only in the same mode: an image moved into or out of a
+    // <summary> (plain there, framed elsewhere) is rendered anew.
+    const sameMode = previous.hasAttribute("data-visual-plain") === visual.hasAttribute("data-visual-plain");
+    if (sameSnapshot && sameMode && previous.dataset.visualState !== "pending" && previous.dataset.visualState === visual.dataset.visualState) {
       // Captured bytes are immutable. Preserve the image, loaded source,
       // decode-failure fallback and controls without requesting them again.
       previous.dataset.visualIndex = visual.dataset.visualIndex;

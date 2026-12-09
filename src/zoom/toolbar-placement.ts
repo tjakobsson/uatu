@@ -92,11 +92,14 @@ function chromeState(document: Document): ChromeState {
   return state;
 }
 
-// The page's sticky and fixed elements now, as the rate limit allows.
+// The page's sticky and fixed elements now, as the rate limit allows. The
+// list is kept only while a watch observes the page; read with none, it is
+// read afresh and kept nowhere, so no element the page lets go is held.
 function pageChrome(document: Document): Element[] {
-  const state = chromeState(document);
-  // Kept while observed and nothing has changed since.
-  if (state.elements && state.observer && !state.stale) return state.elements;
+  const state = chromeStates.get(document);
+  if (!state?.observer) return document.defaultView ? Array.from(document.body?.querySelectorAll("*") ?? []).filter(isChrome) : [];
+  // Kept while nothing has changed since.
+  if (state.elements && !state.stale) return state.elements;
   const now = Date.now();
   const since = now - state.scannedAt;
   if (state.elements && since < RESCAN_INTERVAL_MS) {
@@ -116,18 +119,21 @@ function pageChrome(document: Document): Element[] {
 
 // The hosts this module places a toolbar for, each with its toolbar. Their
 // own writes are not the page's changes, or every placement would set off
-// the next (ownWrite): an attribute of the host itself (the classes and
-// styles placement sets, and the zoom's own state on the frame), and
-// anything in its toolbar, which no author writes. An authored change
-// inside a host (an attribute of the image, which a `:has` rule can make
-// another element fixed by) is the page's like any other.
+// the next (ownWrite): the attributes the placement and the zoom write on
+// the host (OWN_HOST_ATTRIBUTES: its classes and styles, the zoom's
+// committed and pending state), and anything in its toolbar, which no
+// author writes. Any other change of a host or inside one (another
+// component's `data-*` state on the frame, an attribute of the image, which
+// a `:has` rule can make another element fixed by) is the page's like any
+// other.
+const OWN_HOST_ATTRIBUTES = new Set(["class", "style", "data-zoom-state", "data-zoom-pending"]);
 const placementHosts = new WeakMap<Element, Element>();
 function ownWrite(record: MutationRecord): boolean {
   const target = record.target;
   for (let element: Element | null = target.nodeType === 1 ? (target as Element) : target.parentElement; element; element = element.parentElement) {
     const toolbar = placementHosts.get(element);
     if (!toolbar) continue;
-    if (element === target) return record.type === "attributes";
+    if (element === target) return record.type === "attributes" && OWN_HOST_ATTRIBUTES.has(record.attributeName ?? "");
     return toolbar.contains(target);
   }
   return false;
@@ -350,7 +356,10 @@ type ToolbarCandidate = { place: "above" | "below" | "beside" | "overlay"; layou
 // as far as it would otherwise run past the right of the visible area (a
 // right-aligned image), but never past its left; the whole toolbar, not one
 // point of it, has to be in view where it goes.
-export function placeCompactToolbar(host: HTMLElement, toolbar: HTMLElement | null, mediaBox: () => ClientBox): void {
+// `shown`: whether the toolbar shows now. One placed while hidden (so that,
+// laid out, it never widens the page) reads no page chrome: it is placed
+// again, chrome and all, when it shows.
+export function placeCompactToolbar(host: HTMLElement, toolbar: HTMLElement | null, mediaBox: () => ClientBox, shown = true): void {
   if (toolbar) placementHosts.set(host, toolbar);
   for (const property of [TOOLBAR_SHIFT, TOOLBAR_LEFT, TOOLBAR_TOP, TOOLBAR_WIDTH]) host.style.removeProperty(property);
   host.classList.remove(TOOLBAR_BESIDE_CLASS, TOOLBAR_WRAPPED_CLASS, TOOLBAR_BELOW_CLASS);
@@ -361,7 +370,7 @@ export function placeCompactToolbar(host: HTMLElement, toolbar: HTMLElement | nu
   // fixed elements, other than those around or inside the media, each by its
   // border box within the visible area.
   const boxes: Box[] = [];
-  for (const element of pageChrome(host.ownerDocument)) {
+  for (const element of shown ? pageChrome(host.ownerDocument) : []) {
     if (!element.isConnected || element.contains(host) || host.contains(element) || !isDrawn(element)) continue;
     const rect = element.getBoundingClientRect();
     const box = intersection({ left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }, visible);

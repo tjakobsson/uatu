@@ -1247,6 +1247,24 @@ E2E fixtures go through `/__e2e/reset` extras, as in
 - [x] 64.8 A plain chat image inside a `<summary>` shares the framed image's
   width cap (`chat-visual-plain`).
 
+## 65. Fifty-eighth review fixes
+
+- [x] 65.1 Any rendered `aria-modal` element, like a modal `<dialog>`, takes
+  the Preview out of front (the terminal's close confirmation); its
+  `hidden`, `aria-modal`, class and style are watched.
+- [x] 65.2 The chrome list is kept only while a watch exists; a hidden
+  toolbar's placement reads no chrome; the watch is synced before each
+  placement.
+- [x] 65.3 Only the attributes the placement and the zoom set on a host
+  (`OWN_HOST_ATTRIBUTES`) are ignored; another component's `data-*` state
+  counts.
+- [x] 65.4 A toolbar shows only while its frame is rendered; a tab switch's
+  own attribute change lets the watch go. (zoom/ imports nothing from
+  shell/, so it hears the switch through the page observer rather than the
+  front-surface event.)
+- [x] 65.5 A chat visual is reused only in the same mode, plain or framed.
+- [x] 65.6 `settledImage` gives both settlement paths their fields.
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with

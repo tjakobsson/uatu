@@ -810,8 +810,7 @@ function openViewer(internals: ViewerInternals, descriptor: ViewerDescriptor, op
     const image = stageImage(descriptor.alt);
     const settle = () => {
       if (generation !== internals.contentGeneration) return;
-      const { natural, base } = measuredImage(image, descriptor);
-      Object.assign(internals.content, { natural, base, shape: { box: internals.content.shape.box, intrinsic: natural } });
+      Object.assign(internals.content, settledImage(image, descriptor, internals.content.shape.box));
       fitOnNextFrame(internals, generation);
     };
     image.addEventListener("load", settle, { once: true });
@@ -1074,8 +1073,7 @@ function replaceContent(
   image.addEventListener("load", () => whenConfirmed(() => {
     const { copy } = pending;
     internals.pending = null;
-    const { natural, base } = measuredImage(image, copy);
-    swapContent(internals, { element: image, content: { kind: copy.kind, src: copy.src, natural, base, shape: { box: copy.carryBox ?? null, intrinsic: natural } } });
+    swapContent(internals, { element: image, content: { kind: copy.kind, src: copy.src, ...settledImage(image, copy, copy.carryBox ?? null) } });
   }), { once: true });
   // A source that fails to load leaves the content shown, at fit.
   image.addEventListener("error", () => whenConfirmed(() => abandonReplacement(internals)), { once: true });
@@ -1083,13 +1081,13 @@ function replaceContent(
 }
 
 // What a settled image is measured as, for an open and a replacement alike:
-// its intrinsic size (`natural`, also the known intrinsic size of its
-// shape), and the unscaled size it is shown at (`base`): that intrinsic
-// size, else the size the surface laid it out at (an SVG with only a
-// viewBox), else a default.
-function measuredImage(image: HTMLImageElement, descriptor: { fallbackSize?: Size }): { natural: Size | null; base: Size } {
+// its intrinsic size (`natural`), the unscaled size it is shown at (`base`:
+// that intrinsic size, else the size the surface laid it out at, an SVG with
+// only a viewBox, else a default), and its shape (`box`, the copy's own box
+// the surface gave, with that intrinsic size).
+function settledImage(image: HTMLImageElement, descriptor: { fallbackSize?: Size }, box: Size | null): { natural: Size | null; base: Size; shape: ZoomShape } {
   const natural = naturalSize(image);
-  return { natural, base: natural ?? descriptor.fallbackSize ?? DEFAULT_SIZE };
+  return { natural, base: natural ?? descriptor.fallbackSize ?? DEFAULT_SIZE, shape: { box, intrinsic: natural } };
 }
 
 // An image for the stage. The caller sets its source after adding its

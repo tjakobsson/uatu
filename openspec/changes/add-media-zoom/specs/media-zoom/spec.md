@@ -194,9 +194,10 @@ Zoomable media narrower than 200 CSS pixels SHALL show its inline toolbar outsid
 #### Scenario: Page chrome is found again while a toolbar shows
 - **WHEN** a compact toolbar shows and the page scrolls, resizes or changes in any way (an element added or removed, an attribute, text), such as chrome appearing over the toolbar with nothing scrolling
 - **THEN** the toolbar is placed again on the next frame, once however many changes land in it and whether a scroll lands in the same frame, and only while the surface owns the media and the stylesheet shows the toolbar
-- **AND** the toolbar is watched exactly while it shows: from the moment it shows, and let go the moment it stops (the pointer or focus leaving, back to fit, the media turned small), not at the next change; media that shows no toolbar (a small badge) is never watched
+- **AND** the toolbar is watched exactly while it shows: from the moment it shows, and let go the moment it stops (the pointer or focus leaving, back to fit, the media turned small, or its surface hidden by a tab switch, a toolbar that is not rendered showing nothing), not at the next change; media that shows no toolbar (a small badge) is never watched
+- **AND** the list of the page's chrome is kept only while a toolbar is watched; a toolbar placed while hidden (so that, laid out, it never widens the page) reads no chrome, and nothing the page lets go is held by a placement
 - **AND** the page's chrome is read again with one pass over the page per placement after a change, a resize or a scroll (a restyle no change of the page reports is seen at the next scroll), but a page that keeps changing, such as a reply streaming into the chat, is read at most every 250 ms, the last list standing in between, and once more when the interval is up, so its last change is not missed
-- **AND** only what the placement and the zoom write to the media's own frame (its attributes) and toolbar is not a change of the page; an authored change inside the frame, such as an image attribute a `:has` rule makes another element fixed by, is one
+- **AND** only what the placement and the zoom write to the media's own frame (its classes and styles, its committed and pending zoom state) and toolbar is not a change of the page; any other change of the frame or inside it, such as another component's `data-*` state on the frame or an image attribute a `:has` rule makes another element fixed by, is one
 - **AND** while no toolbar shows, the page is not observed at all, and nothing the page lets go is held
 
 #### Scenario: Beside tall media, a toolbar wraps to fit one side
@@ -354,7 +355,7 @@ An image inside a link that also holds other content, such as text other than wh
 - **WHEN** a document puts an image inside a `<details>` element's `<summary>`
 - **THEN** the image shows no inline zoom controls and the viewer does not open from it
 - **AND** activating it opens or closes the disclosure
-- **AND** in chat, a captured image there is plain the same way, and capped to the message's width as a framed one is, so a wide screenshot does not overflow the disclosure
+- **AND** in chat, a captured image there is plain the same way, and capped to the message's width as a framed one is, so a wide screenshot does not overflow the disclosure; an update that moves it into or out of a `<summary>` renders it anew, plain or framed, even where its place in the reply and its captured image are unchanged
 
 #### Scenario: A captioned linked image follows its link
 - **WHEN** a document contains a link holding an image and caption text, and the user clicks the image
@@ -715,7 +716,7 @@ For raster media, the viewer SHALL offer a "1:1 actual pixels" action that shows
 - **AND** a pick the browser names counts only when it belongs to the current selection, one of the URLs that selection may pick from: after a resize to a slow source, the previous pick the browser still reports names nothing, and an activation waits for the new one
 - **AND** a pick counts as made only when the browser names it or the page has seen it load or fail, never because the image reports itself complete (Firefox does so for an `<img>` with no source of its own while its `<picture>` is still picking)
 - **AND** if anything happens to the viewer before then (another image opens it, or it is opened and closed), or the picture is no longer presented, that activation does nothing: only the latest one ever acts
-- **AND** if the Preview stops being the surface in front before then (another tab on touch, the terminal shown fullscreen or the notification chat on desktop, another modal dialog open over the page, the Preview made inert, or the page hidden), the activation is cancelled, and inline zoom is left as it is
+- **AND** if the Preview stops being the surface in front before then (another tab on touch, the terminal shown fullscreen or the notification chat on desktop, another modal dialog open over the page, a modal `<dialog>` or any rendered `aria-modal` element such as the terminal's close confirmation, the Preview made inert, or the page hidden), the activation is cancelled, and inline zoom is left as it is
 - **AND** an open modal dialog taken out of the page uncovers the Preview, as closing it does
 - **AND** the activation belongs to the frame it came from: when that frame goes (the picture's only source stops matching), it goes too, and the picture framed again later opens nothing until it is activated again
 

@@ -798,8 +798,8 @@ class InlineController implements InlineZoom {
     // past the edge of the visible area would widen the page. One that has
     // just become compact while it shows (hovered or focused) is kept placed
     // from here on, as one compact when it showed is.
-    this.placeToolbar();
     this.syncWatch();
+    this.placeToolbar();
     this.syncTouchAction();
     this.noteOwnBox();
   }
@@ -808,7 +808,7 @@ class InlineController implements InlineZoom {
   // placeCompactToolbar); a toolbar that is not compact is cleared.
   private placeToolbar(): void {
     const compact = this.frame.classList.contains(COMPACT_CLASS);
-    placeCompactToolbar(this.frame, compact ? childWithClass(this.frame, TOOLBAR_CLASS) : null, () => this.mediaBox());
+    placeCompactToolbar(this.frame, compact ? childWithClass(this.frame, TOOLBAR_CLASS) : null, () => this.mediaBox(), this.toolbarShows());
   }
 
   // See InlineZoomOptions.showsRealSource.
@@ -1090,8 +1090,8 @@ class InlineController implements InlineZoom {
     this.syncTouchAction();
     this.watchContainer();
     // Touch shows the toolbar once zoomed.
-    this.placeToolbar();
     this.syncWatch();
+    this.placeToolbar();
   }
 
   private setStageSize(box: Size, scale: number): void {
@@ -1112,18 +1112,20 @@ class InlineController implements InlineZoom {
   // or focus come or gone, a touch zoom marked): it is placed for them now,
   // and again once the styles that follow the change have applied.
   private shownControlsChanged(): void {
-    this.placeToolbar();
     this.syncWatch();
+    this.placeToolbar();
     this.nextFrame(() => {
-      this.placeToolbar();
       this.syncWatch();
+      this.placeToolbar();
     });
   }
 
   // The toolbar is watched (placed again as the page scrolls, resizes or
   // changes) exactly while it shows: from the moment it shows, and let go
   // the moment it stops (the pointer or focus leaving, back to fit, media
-  // turned small), never left for the next change to find out.
+  // turned small), never left for the next change to find out. Synced before
+  // each placement, so a shown toolbar's placement reads the page's chrome
+  // through the watch's kept list.
   private syncWatch(): void {
     if (this.toolbarShows()) this.scrollWatch.watch();
     else this.scrollWatch.unwatch();
@@ -1260,9 +1262,12 @@ class InlineController implements InlineZoom {
   // small, and hovered or holding focus where the primary pointer hovers,
   // holding keyboard focus anywhere, zoomed by touch, or zoomed at all where
   // the primary pointer does not hover. A mouse-zoomed toolbar the pointer
-  // and focus have left is hidden, and asks for no placement.
+  // and focus have left is hidden, and asks for no placement; so is any
+  // toolbar of a frame not rendered (its surface hidden by a tab switch,
+  // which the page observer of a shown toolbar hears as the shell's own
+  // attribute change, and so lets the watch go).
   private toolbarShows(): boolean {
-    if (!this.frame.isConnected || this.small || !this.frame.classList.contains(COMPACT_CLASS)) return false;
+    if (!this.frame.isConnected || this.small || !this.frame.classList.contains(COMPACT_CLASS) || !isRendered(this.frame)) return false;
     const matches = (selector: string) => {
       try {
         return this.frame.matches(selector);
@@ -1367,4 +1372,14 @@ export function createZoomCarry(): ZoomCarry {
       return zoom.restore(state);
     },
   };
+}
+
+// Whether an element is rendered at all: the browser's `checkVisibility`
+// where it has one (an ancestor hidden, a tab switched away, `display: none`
+// say no), else client rects to lay out; without either (no layout to ask),
+// it is taken to be.
+function isRendered(element: Element): boolean {
+  const check = (element as Element & { checkVisibility?: () => boolean }).checkVisibility;
+  if (typeof check === "function") return check.call(element);
+  return typeof element.getClientRects !== "function" || element.getClientRects().length > 0;
 }

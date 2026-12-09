@@ -700,12 +700,17 @@ MutationObserver taking every kind) places every shown toolbar again through
 that toolbar's one frame queue (`ToolbarScrollWatch.request`, so a change
 and a scroll in one frame place it once), and marks the list stale. Only
 the placement's and the zoom's own writes are not the page's (`ownWrite`:
-an attribute of a placement host, anything in its toolbar); an authored
-change inside the frame (an image attribute a `:has` rule keys on) is. A
+the attributes the placement and the zoom set on a host,
+`OWN_HOST_ATTRIBUTES`, and anything in its toolbar); any other change of
+the frame or inside it (another component's `data-*` state, an image
+attribute a `:has` rule keys on) is. A
 toolbar is watched exactly while it shows (`syncWatch` in the inline
-controller, on every change of what shows it: hover, focus, zoom, fit,
-size), so leaving lets the watch, and the observer with the last one, go
-at once; a page that keeps changing (a reply
+controller, before every placement, on every change of what shows it:
+hover, focus, zoom, fit, size; a frame that is not rendered shows nothing,
+so the shell's own attribute change on a tab switch lets it go through the
+page observer), so leaving lets the watch, and the observer with the last
+one, go at once; the list is kept only while watched, and a placement of a
+hidden toolbar reads no chrome; a page that keeps changing (a reply
 streaming into the chat) is read at most every 250 ms
 (`RESCAN_INTERVAL_MS`), the last list standing in between, with one more
 placement when the interval is up so its last change is read. A list kept
@@ -998,7 +1003,10 @@ selection (a document patch that touched neither) keeps that wait, its
 settle bound included, rather than starting it again. A pending open is cancelled when the Preview stops being the
 surface in front: the shell's one answer, `previewIsFrontSurface` in
 `shell/front-surface.ts` (another touch tab, the terminal shown fullscreen or
-the notification chat on desktop, the page hidden), with its change event,
+the notification chat on desktop, another modal open: a modal `<dialog>` or
+any rendered `aria-modal` element, the terminal's close confirmation
+included, whose `hidden`, `aria-modal`, class and style are watched; the
+page hidden), with its change event,
 which the observers of the shell's stamps fire on every transition, an open
 modal removed from the page included (elements added or removed are
 watched too: that closes it with no attribute changing; a separate
@@ -1081,7 +1089,7 @@ viewer's carry compares the content's known shape only (`ShownContent.shape`:
 an image's intrinsic size, a diagram's viewBox or drawn size), never the
 fallback or default size its `base` stands in with. A swap never lets an
 unknown copy box or shape overwrite the last known one, so the first real
-measurement is judged against it (`measuredImage` gives an image's
+measurement is judged against it (`settledImage` gives an image's
 natural, base and shape for an open and a replacement alike). While the
 placeholder shows, the box it lays the image out in is no shape either: an
 SVG sized by one authored dimension takes the other from the placeholder.

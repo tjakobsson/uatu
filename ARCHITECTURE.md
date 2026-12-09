@@ -2188,7 +2188,8 @@ change until the next scroll, resize or mutation, and chrome painted beneath
 the content counting as covering). The list is read with one pass over the
 page per placement; a toolbar is watched exactly while it shows, and then
 scrolls, resizes and any page mutation (but the placement's and the zoom's
-own writes to the frame and its toolbar, `ownWrite`) mark the list stale and
+own writes to the frame and its toolbar, `ownWrite`: the attributes they set
+on the frame and anything in the toolbar) mark the list stale and
 re-place it through its one frame queue, and a page that keeps changing (a
 streaming chat reply) is read at most every 250 ms; while none shows,
 nothing is observed (`pageChrome`, `observeChrome`). It
@@ -2451,7 +2452,8 @@ image it shows is taken as the pick if the current selection may pick it,
 `PICK_SETTLE_MS` in `preview/responsive-pick.ts`); the open is cancelled once the Preview is no longer the surface in front
 (`previewIsFrontSurface` in `shell/front-surface.ts`, the shell's one answer
 with its change event: another touch tab, the terminal fullscreen or the
-notification chat on desktop, another modal dialog open, the Preview inert,
+notification chat on desktop, another modal open (a modal `<dialog>` or a
+rendered `aria-modal` element such as the terminal's confirmation), the Preview inert,
 the page hidden; an open modal removed from the page uncovers it, which is
 announced too); at most one such open waits, and it acts
 only if the viewer has neither opened nor closed since (`viewerLifecycleGeneration`)

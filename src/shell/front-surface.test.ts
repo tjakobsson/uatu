@@ -6,7 +6,7 @@ import { FRONT_SURFACE_CHANGE_EVENT, onFrontSurfaceChange, previewIsFrontSurface
 
 function page(mode: "desktop" | "touch") {
   const { document, window } = parseHTML(
-    `<html data-ui-mode="${mode}" data-active-tab="preview"><body><div class="main-stack"><div id="preview"></div><div id="terminal-panel" hidden data-display="docked"></div></div><dialog class="media-viewer"></dialog><dialog id="worktrees"></dialog></body></html>`,
+    `<html data-ui-mode="${mode}" data-active-tab="preview"><body><div class="main-stack"><div id="preview"></div><div id="terminal-panel" hidden data-display="docked"></div></div><dialog class="media-viewer"></dialog><dialog id="worktrees"></dialog><div id="terminal-confirm" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="terminal-confirm-title" hidden><div class="modal-card" role="document"><h2 id="terminal-confirm-title">Close terminal?</h2></div></div></body></html>`,
   );
   // Observers on this window deliver at once on `flush` (see the fixture).
   const observers = controlMutationObservers(window);
@@ -66,6 +66,32 @@ describe("the Preview as the surface in front", () => {
     // Inert, the Preview takes no input: it is not in front.
     doc.getElementById("preview")!.setAttribute("inert", "");
     expect(previewIsFrontSurface(doc)).toBe(false);
+  });
+
+  test("a rendered aria-modal dialog that is no <dialog> (the terminal's close confirmation) puts it behind, and showing or hiding it is announced", async () => {
+    const { doc } = page("desktop");
+    const confirm = doc.getElementById("terminal-confirm")!;
+    expect(previewIsFrontSurface(doc)).toBe(true);
+    const seen: boolean[] = [];
+    const stop = onFrontSurfaceChange(() => seen.push(previewIsFrontSurface(doc)), doc);
+    const announced = () => new Promise<void>(resolve => doc.addEventListener(FRONT_SURFACE_CHANGE_EVENT, () => resolve(), { once: true }));
+    let change = announced();
+    confirm.removeAttribute("hidden");
+    await change;
+    expect(previewIsFrontSurface(doc)).toBe(false);
+    change = announced();
+    confirm.setAttribute("hidden", "");
+    await change;
+    // Hidden by its style instead (a class or an inline display): not rendered.
+    confirm.removeAttribute("hidden");
+    await announced();
+    // The browser's own reading of whether it is rendered.
+    Object.defineProperty(confirm, "checkVisibility", { configurable: true, value: () => confirm.style.display !== "none" });
+    change = announced();
+    confirm.style.display = "none";
+    await change;
+    expect(seen).toEqual([false, true, false, true]);
+    stop();
   });
 
   test("on touch it is in front only while its tab is", () => {

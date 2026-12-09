@@ -166,8 +166,17 @@ function compactImage(window: any, document: Document, options: Partial<InlineZo
   placeAt(image, 150, 150, 100, 100);
   wrappingToolbar(frame, 150, 102);
   attachInlineZoom(frame, { kind: "raster", open: () => {}, ...options });
-  frame.dispatchEvent(event(window, "focusin"));
+  focusByKeyboard(window, frame);
   return frame;
+}
+
+// Keyboard focus comes to the frame, which shows its toolbar whatever the
+// pointer (`:has(:focus-visible)`, which linkedom cannot match: the frame
+// answers it here).
+function focusByKeyboard(window: any, frame: HTMLElement): void {
+  const matches = frame.matches.bind(frame);
+  (frame as any).matches = (selector: string) => selector === ":has(:focus-visible)" || matches(selector);
+  frame.dispatchEvent(event(window, "focusin"));
 }
 
 function toolbarLabels(frame: Element): string[] {
@@ -1415,7 +1424,7 @@ describe("inline controls for narrow media", () => {
     placeAt(image, 150, -500, 100, frameBottom + 500);
     wrappingToolbar(frame, 150, -548);
     attachInlineZoom(frame, { kind: "raster", open: () => {} });
-    frame.dispatchEvent(event(window, "focusin"));
+    focusByKeyboard(window, frame);
     return frame;
   }
 
@@ -1839,6 +1848,39 @@ describe("inline controls for narrow media", () => {
     expect(frame.classList.contains("has-toolbar-below")).toBe(true);
   });
 
+  test("another component's attribute on the media's frame is a change of the page: a `data-*` state it sets that a rule makes a bar fixed by moves a shown toolbar", async () => {
+    const { window, document, nextFrame, later } = dom('<aside id="bar"></aside><p><img id="i" alt="Narrow" src="a.png"></p>');
+    window.innerWidth = 400;
+    window.innerHeight = 600;
+    const bar = document.getElementById("bar")!;
+    const image = document.getElementById("i") as HTMLImageElement;
+    placeAt(bar, 150, 110, 190, 30);
+    (document as any).elementFromPoint = (x: number, y: number) => (x < 0 || y < 0 || x > 400 || y > 600 ? null : document.body);
+    const frame = createInlineFrame(image, image);
+    // The page's CSS: `body:has(.media-zoom-frame[data-selected]) #bar { position: fixed }`.
+    window.getComputedStyle = (element: Element) => {
+      const style: Record<string, string> = { position: element === bar && frame.hasAttribute("data-selected") ? "fixed" : "static" };
+      return { ...style, getPropertyValue: (name: string) => style[name] ?? "" };
+    };
+    placeAt(frame, 150, 150, 100, 100);
+    placeAt(image, 150, 150, 100, 100);
+    wrappingToolbar(frame, 150, 102);
+    for (const [key, value] of Object.entries({ naturalWidth: 400, naturalHeight: 400, complete: true, clientWidth: 100, getClientRects: () => [{}] })) Object.defineProperty(image, key, { configurable: true, value });
+    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    control(frame, "Zoom in").click();
+    for (let i = 0; i < 3; i += 1) {
+      await Promise.resolve();
+      nextFrame();
+    }
+    expect(frame.classList.contains("has-toolbar-below")).toBe(false);
+    frame.setAttribute("data-selected", "");
+    later(250);
+    await Promise.resolve();
+    await Promise.resolve();
+    nextFrame();
+    expect(frame.classList.contains("has-toolbar-below")).toBe(true);
+  });
+
   test("a change of the page and a scroll in the same frame place a shown toolbar once", async () => {
     const { window, document, nextFrame, later } = dom('<p><img id="i" alt="Narrow" src="a.png"></p>');
     window.innerWidth = 400;
@@ -2036,6 +2078,37 @@ describe("inline controls for narrow media", () => {
     }
   });
 
+  test("a zoomed toolbar whose surface a tab switch hides is no longer shown: the switch lets its watch, and the page observer, go", async () => {
+    const { window, document, nextFrame } = dom('<div id="tab"><p><img id="i" alt="Narrow" src="a.png"></p></div>');
+    window.innerWidth = 400;
+    window.innerHeight = 600;
+    (document as any).elementFromPoint = (x: number, y: number) => (x < 0 || y < 0 || x > 400 || y > 600 ? null : document.body);
+    window.getComputedStyle = () => ({ position: "static", getPropertyValue: () => "" });
+    const { observing, restore } = countObservers(window);
+    try {
+      const image = document.getElementById("i") as HTMLImageElement;
+      const frame = createInlineFrame(image, image);
+      placeAt(frame, 150, 150, 100, 100);
+      placeAt(image, 150, 150, 100, 100);
+      wrappingToolbar(frame, 150, 102);
+      for (const [key, value] of Object.entries({ naturalWidth: 400, naturalHeight: 400, complete: true, clientWidth: 100, getClientRects: () => [{}] })) Object.defineProperty(image, key, { configurable: true, value });
+      attachInlineZoom(frame, { kind: "raster", open: () => {} });
+      // The browser's reading of whether the frame is rendered.
+      const tab = document.getElementById("tab")!;
+      Object.defineProperty(frame, "checkVisibility", { configurable: true, value: () => !tab.hasAttribute("hidden") });
+      control(frame, "Zoom in").click();
+      nextFrame();
+      expect(observing.count).toBe(1);
+      // Another tab: the shell hides this surface.
+      tab.setAttribute("hidden", "");
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(observing.count).toBe(0);
+    } finally {
+      restore();
+    }
+  });
+
   test("where the pointer hovers, a toolbar the pointer and focus leave is let go right away, and small media never shows one", () => {
     const saved = Object.getOwnPropertyDescriptor(globalThis, "matchMedia");
     Object.defineProperty(globalThis, "matchMedia", { configurable: true, writable: true, value: (query: string) => ({ matches: query === "(hover: hover)" }) });
@@ -2157,6 +2230,38 @@ describe("inline controls for narrow media", () => {
     };
     const line = await passing();
     expect(await collected(line)).toBe(true);
+  });
+
+  test("a placement while no toolbar shows keeps no page chrome: a fixed element that leaves the page then can be collected", async () => {
+    const { window, document, resize, later } = dom('<p><img id="i" alt="Narrow" src="a.png"></p>');
+    window.innerWidth = 400;
+    window.innerHeight = 600;
+    (document as any).elementFromPoint = (x: number, y: number) => (x < 0 || y < 0 || x > 400 || y > 600 ? null : document.body);
+    const fixedOnes = new WeakSet<Element>();
+    window.getComputedStyle = (element: Element) => {
+      const style: Record<string, string> = { position: fixedOnes.has(element) ? "fixed" : "static" };
+      return { ...style, getPropertyValue: (name: string) => style[name] ?? "" };
+    };
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    placeAt(frame, 150, 150, 100, 100);
+    placeAt(image, 150, 150, 100, 100);
+    wrappingToolbar(frame, 150, 102);
+    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    // A fixed banner is on the page while the frame is measured and its
+    // hidden toolbar placed (at fit, nothing hovered or focused), then goes.
+    const passing = (): WeakRef<Element> => {
+      const banner = document.createElement("aside");
+      fixedOnes.add(banner);
+      placeAt(banner, 0, 0, 400, 20);
+      document.body.prepend(banner);
+      later(250);
+      resize(frame);
+      banner.remove();
+      return new WeakRef(banner);
+    };
+    const banner = passing();
+    expect(await collected(banner)).toBe(true);
   });
 
   test("a resize past a media query's breakpoint finds the page's chrome again: a banner it makes fixed moves a shown toolbar", async () => {

@@ -75,6 +75,31 @@ describe("chat visual controls", () => {
     }
   });
 
+  test("a captured image moved into or out of a <summary>, at the same offset and snapshot, is rendered anew in its new mode, framed or plain", () => {
+    const { document } = parseHTML('<div id="root"></div>');
+    const root = document.querySelector("#root") as unknown as HTMLElement;
+    const ready = [{ index: 0, status: "ready" as const, id: VISUAL_ID, mimeType: "image/png" }];
+    // The image starts at offset 9 in both: inside a summary, or a paragraph.
+    const plain = '<summary><img src="./a.png" alt="A"></summary>';
+    const framed = '<p>      <img src="./a.png" alt="A"></p>';
+    const render = (source: string) => {
+      const stage = document.createElement("div") as unknown as HTMLElement;
+      stage.innerHTML = renderChatMarkdown(source, { visuals: ready });
+      reconcileChatVisuals(root, stage);
+      root.replaceChildren(...Array.from(stage.childNodes));
+      decorateChatVisuals(root);
+    };
+    root.innerHTML = renderChatMarkdown(framed, { visuals: ready });
+    decorateChatVisuals(root);
+    expect(root.querySelector(".media-zoom-frame")).not.toBeNull();
+    render(plain);
+    expect(root.querySelector(".media-zoom-frame")).toBeNull();
+    expect(root.querySelector(".chat-visual-plain")).not.toBeNull();
+    render(framed);
+    expect(root.querySelector(".media-zoom-frame")).not.toBeNull();
+    expect(root.querySelector(".chat-visual-plain")).toBeNull();
+  });
+
   test("a visual a re-render does not reuse lets its zoom go, and one it reuses keeps it; clearing a timeline lets every one go", () => {
     const { document } = parseHTML('<div id="root"></div>');
     const root = document.querySelector("#root") as unknown as HTMLElement;
