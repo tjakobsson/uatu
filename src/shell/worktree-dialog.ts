@@ -690,9 +690,18 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
    *  fork menu above, and the switcher's row actions. Each item closes the
    *  menu, then runs `choose`. ArrowUp/ArrowDown wrap, Home and End jump,
    *  Escape and Tab close it onto `anchor`, and a press outside closes it.
-   *  Returns the menu; `onOpen` and `container` are openWorktreeFork's. */
+   *  Returns the menu; `onOpen` and `container` are openWorktreeFork's.
+   *  `onOpen` is also handed `setItems`, which brings an open menu to a new
+   *  list (an owner whose facts changed while it was open): items still
+   *  offered keep their nodes, focus stays on the same item or moves to the
+   *  first, and an empty list closes the menu onto `anchor`. */
   function openWorktreeMenu(
-    options: { label: string; items: { label: string; danger?: boolean; choose: () => void }[]; onOpen?: (menu: HTMLElement) => void; container?: HTMLElement },
+    options: {
+      label: string;
+      items: { label: string; danger?: boolean; choose: () => void }[];
+      onOpen?: (menu: HTMLElement, setItems: (items: { label: string; danger?: boolean; choose: () => void }[]) => void) => void;
+      container?: HTMLElement;
+    },
     anchor: HTMLElement,
   ): HTMLElement {
     const menu = document.createElement("div");
@@ -702,25 +711,45 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
     anchor.setAttribute("aria-expanded", "true");
     const controller = new AbortController();
     const close = (restore = false) => { controller.abort(); menu.remove(); anchor.setAttribute("aria-expanded", "false"); if (restore) anchor.focus(); };
-    for (const item of options.items) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.setAttribute("role", "menuitem");
-      button.textContent = item.label;
-      button.style.cssText = `display:block;text-align:left;width:100%;min-height:44px;padding:10px;border:0;border-radius:6px;background:transparent;color:${item.danger ? "var(--danger,#cf222e)" : "inherit"};font:inherit;cursor:pointer`;
-      button.addEventListener("focus", () => button.style.background = "var(--surface-hover,#8882)");
-      button.addEventListener("blur", () => button.style.background = "transparent");
+    const itemButton = (item: { label: string; danger?: boolean; choose: () => void }, existing?: HTMLButtonElement): HTMLButtonElement => {
+      let button = existing;
+      if (!button) {
+        button = document.createElement("button");
+        button.type = "button";
+        button.setAttribute("role", "menuitem");
+        button.textContent = item.label;
+        const shown = button;
+        button.addEventListener("focus", () => shown.style.background = "var(--surface-hover,#8882)");
+        button.addEventListener("blur", () => shown.style.background = "transparent");
+      }
+      button.style.cssText = `display:block;text-align:left;width:100%;min-height:44px;padding:10px;border:0;border-radius:6px;background:${button === document.activeElement ? "var(--surface-hover,#8882)" : "transparent"};color:${item.danger ? "var(--danger,#cf222e)" : "inherit"};font:inherit;cursor:pointer`;
       button.onclick = () => {
         close();
         item.choose();
       };
-      menu.append(button);
-    }
+      return button;
+    };
+    for (const item of options.items) menu.append(itemButton(item));
+    const setItems = (items: { label: string; danger?: boolean; choose: () => void }[]) => {
+      if (!menu.isConnected) return;
+      const hadFocus = menu.contains(document.activeElement);
+      if (items.length === 0) { close(hadFocus); return; }
+      const shown = new Map([...menu.querySelectorAll<HTMLButtonElement>("button")].map(button => [button.textContent ?? "", button]));
+      const next = items.map(item => itemButton(item, shown.get(item.label)));
+      for (const button of shown.values()) if (!next.includes(button)) button.remove();
+      // Kept items stay where they are; only new ones are placed, so the
+      // focused item is never detached.
+      next.forEach((button, index) => {
+        const at = menu.children[index];
+        if (at !== button) menu.insertBefore(button, at ?? null);
+      });
+      if (hadFocus && !menu.contains(document.activeElement)) next[0]!.focus();
+    };
     (options.container ?? document.body).append(menu);
     const rect = anchor.getBoundingClientRect();
     menu.style.left = `${Math.max(8, Math.min(rect.right - 232, innerWidth - 240))}px`;
     menu.style.top = `${Math.max(8, Math.min(rect.bottom + 4, innerHeight - menu.offsetHeight - 8))}px`;
-    options.onOpen?.(menu);
+    options.onOpen?.(menu, setItems);
     menu.querySelector("button")!.focus();
     menu.addEventListener("keydown", event => {
       const buttons = [...menu.querySelectorAll("button")];

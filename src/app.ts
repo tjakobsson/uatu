@@ -1,6 +1,6 @@
 import { captureTerminalToken, waitForWorkspaceCredential } from "./terminal/client";
 import { initHubNav } from "./shell/hub-nav";
-import { initSwitcher } from "./shell/switcher";
+import { initSwitcher, switcherOpen } from "./shell/switcher";
 import { injectPwaLinks, unregisterLegacyServiceWorkers } from "./shell/pwa";
 import { reconcileNotifications } from "./pwa/notification-client.js";
 import { hubUrl, isHubPage } from "./shared/app-url";
@@ -23,7 +23,7 @@ import { mediaPlayer } from "./media/controller";
 import { initFollowToggle } from "./shell/follow";
 import { initActiveSurfaceTracking } from "./find/active-surface";
 import { initFindBar } from "./find/find-bar";
-import { initFindShortcuts, registerProjectSearch } from "./find/shortcut";
+import { holdFindShortcutsWhile, initFindShortcuts, registerProjectSearch } from "./find/shortcut";
 import { initSearchPane, openSearchPane } from "./sidebar/search-pane";
 import { initUiMode } from "./shell/ui-mode";
 import { initNarrowLayoutOffer } from "./shell/narrow-layout-offer";
@@ -118,6 +118,9 @@ initSidebarPanes();
 initPreviewTextSize();
 // The switcher first: the Hub's part registers with it once the Hub answers.
 initSwitcher();
+// The switcher is modal: while it is open, find and project search do not
+// act on the surfaces behind it.
+holdFindShortcutsWhile(switcherOpen);
 initHubNav();
 initSidebarWidth();
 initGitLogControls();

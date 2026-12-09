@@ -34,6 +34,16 @@ export function registerProjectSearch(open: ((seed: string) => void) | null): vo
   projectSearch = open;
 }
 
+// A modal that owns the keyboard (the workspace switcher) registers here
+// rather than this module importing it: while it holds, no find shortcut
+// reaches a surface behind it, so ⌘F, ⇧⌘F and ⌘G cannot change what the
+// modal covers. The browser's own handling of the key is left alone.
+let shortcutsHeld: () => boolean = () => false;
+
+export function holdFindShortcutsWhile(held: (() => boolean) | null): void {
+  shortcutsHeld = held ?? (() => false);
+}
+
 // Selections seed both find and search, with the same clamping: a multi-line
 // or paragraph-length selection is not a search term.
 function seedFromSelection(): string {
@@ -113,7 +123,7 @@ export function initFindShortcuts(): void {
   document.addEventListener(
     "keydown",
     event => {
-      if (!hasPrimaryModifier(event) || event.altKey) {
+      if (!hasPrimaryModifier(event) || event.altKey || shortcutsHeld()) {
         return;
       }
       const key = event.key.toLowerCase();
@@ -188,6 +198,7 @@ declare global {
 function installHostBridge(): void {
   window.__uatuFind = {
     open() {
+      if (shortcutsHeld()) return;
       const engine = activeEngine();
       if (engine) {
         openFindBar(engine);
@@ -196,6 +207,7 @@ function installHostBridge(): void {
     // ⇧⌘F. Separate from `open` because the two are different features, not
     // one feature with a modifier: the host must not have to know that.
     search() {
+      if (shortcutsHeld()) return;
       projectSearch?.(seedFromSelection());
     },
     step(delta: number) {

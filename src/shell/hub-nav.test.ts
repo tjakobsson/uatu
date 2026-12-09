@@ -13,6 +13,7 @@ import {
   checkoutRepositoryKey,
   checkoutRow,
   groupCheckouts,
+  layoutCheckouts,
   chipBranchLabel,
   currentSessionRunning,
   initHubNav,
@@ -180,6 +181,38 @@ describe("groupCheckouts", () => {
     expect(view(groupCheckouts([main, child, plain], new Map(), "uatu"))).toEqual({ headings: false, groups: [["uatu", "uatu-x"], ["Other folders", "notes"]] });
     expect(groupCheckouts([main, plain], new Map(), "notes").headings).toBe(false);
     expect(view(groupCheckouts([plain, summary("other", true, "Other")], new Map(), "notes"))).toEqual({ headings: false, groups: [["Other folders", "other"]] });
+  });
+});
+
+describe("layoutCheckouts", () => {
+  const main = { ...summary("uatu", true, "uatu"), repositoryId: "r", createWorktree: true, branch: "main" };
+  const child = { ...summary("uatu-x", false, "x"), repositoryId: "r", parentId: "uatu", branch: "fix/pane-heights" };
+  const busy = { ...summary("uatu-y", true, "y"), repositoryId: "r", parentId: "uatu", branch: "feat/search" };
+  const plain = summary("notes", true, "Notes");
+  const missing = { ...summary("gone", false, "Gone"), availability: "missing" as const };
+
+  test("without headings, one list by who needs you across the repository and plain folders; each row knows its repository", () => {
+    // The plain folder awaits you, so it comes before the repository's
+    // working and stopped worktrees; the missing folder is last.
+    const activity = new Map([
+      ["notes", { running: true, working: false, awaiting: true, finished: false }],
+      ["uatu-y", { running: true, working: true, awaiting: false, finished: false }],
+    ]);
+    const layout = layoutCheckouts([main, child, busy, plain, missing], activity, "uatu");
+    expect(layout.headings).toBe(false);
+    if (layout.headings) return;
+    expect(layout.rows.map(row => [row.workspace.id, row.repository])).toEqual([
+      ["notes", null],
+      ["uatu-y", "uatu"],
+      ["uatu-x", "uatu"],
+      ["gone", null],
+    ]);
+  });
+
+  test("with headings, the groups are groupCheckouts'", () => {
+    const docs = { ...summary("docs", true, "docs"), repositoryId: "d", createWorktree: true, branch: "main" };
+    const layout = layoutCheckouts([main, child, docs], new Map(), "uatu");
+    expect(layout).toEqual(groupCheckouts([main, child, docs], new Map(), "uatu") as typeof layout);
   });
 });
 
@@ -637,7 +670,7 @@ describe("initHubNav with the live activity topic", () => {
     const toggle = document.querySelector<HTMLButtonElement>("#hub-toggle")!;
     const badge = document.querySelector<HTMLElement>("#hub-activity-badge")!;
     const menu = document.querySelector<HTMLElement>("#hub-menu")!;
-    for (let attempt = 0; attempt < 100 && control.hidden; attempt += 1) await Bun.sleep(1);
+    await waitFor(() => !control.hidden);
     expect(control.hidden).toBe(false);
     expect(badge.hidden).toBe(true);
     expect(deliver).not.toBeNull();
@@ -1167,74 +1200,6 @@ describe("initHubNav with the live activity topic", () => {
     expect(page.hub.starts).toEqual([]);
   });
 
-  test("a start refused after the dialog re-rendered still says so in the status card", async () => {
-    installStopReconcileForTests([0]);
-    const page = await mountHubPage([workspace("uatu", "Uatu"), workspace("two", "Payments")]);
-    await page.boot([["uatu", idle], ["two", idle]]);
-    page.hub.workspaces = [workspace("uatu", "Uatu", false), workspace("two", "Payments")];
-    page.latest().activity("uatu", stopped);
-    await waitFor(() => currentSessionRunningFact() === false);
-
-    let refuse!: () => void;
-    page.hub.startAnswer = () => new Promise<Response>(resolve => {
-      refuse = () => resolve(Response.json({ error: "a folder mutation is pending" }, { status: 409 }));
-    });
-    const start = () => page.menu.querySelector<HTMLElement>("[data-switcher-start]");
-    const click = (element: HTMLElement) => element.dispatchEvent(new (globalThis.window as unknown as { Event: typeof Event }).Event("click", { bubbles: true, cancelable: true }));
-    page.openMenu();
-    // The opening's read answers before the click below.
-    await queuedWorkDone();
-    expect(page.menu.querySelector("#switcher-status")!.textContent).toContain("Stopped");
-    expect(start()!.textContent).toBe("Start");
-    click(start()!);
-    expect(start()!.textContent).toBe("Starting…");
-    // A second click while starting does not start again.
-    click(start()!);
-    await waitFor(() => page.hub.starts.length === 1);
-    await queuedWorkDone();
-    expect(page.hub.starts).toEqual(["uatu"]);
-
-    // Payments reports activity: the open dialog re-renders.
-    page.latest().activity("two", working);
-    expect(start()!.textContent).toBe("Starting…");
-
-    refuse();
-    await waitFor(() => start()?.textContent === "Start failed");
-
-    // Started elsewhere: the card's Start goes with the running list.
-    page.hub.workspaces = [workspace("uatu", "Uatu"), workspace("two", "Payments")];
-    page.latest().activity("uatu", idle);
-    expect(start()).toBeNull();
-  });
-
-  test("the status card starts the current stopped session and stays on the page", async () => {
-    installStopReconcileForTests([0]);
-    const page = await mountHubPage([workspace("uatu", "Uatu"), workspace("two", "Payments", false)]);
-    await page.boot([["uatu", idle], ["two", stopped]]);
-    page.hub.workspaces = [workspace("uatu", "Uatu", false), workspace("two", "Payments", false)];
-    page.latest().activity("uatu", stopped);
-    await waitFor(() => currentSessionRunningFact() === false);
-
-    const items = page.openMenu();
-    const click = (element: HTMLElement) => element.dispatchEvent(new (globalThis.window as unknown as { Event: typeof Event }).Event("click", { bubbles: true, cancelable: true }));
-    click(page.menu.querySelector<HTMLElement>("[data-switcher-start]")!);
-    expect(page.menu.querySelector("[data-switcher-start]")!.textContent).toBe("Starting…");
-    await waitFor(() => page.hub.starts.length === 1);
-    // The start's answer is handled; a navigation would be queued by now.
-    await queuedWorkDone();
-    expect(page.hub.starts).toEqual(["uatu"]);
-    // No navigation: the page is already here, and recovers from the stream.
-    expect(page.navigations).toEqual([]);
-
-    // Another stopped workspace's row still navigates on success.
-    const other = items.find(item => item.getAttribute("href") === "/s/two/")!;
-    expect(other.querySelector(".hub-menu-state")!.textContent).toBe("Stopped");
-    click(other);
-    await waitFor(() => page.navigations.length === 1);
-    expect(page.hub.starts).toEqual(["uatu", "two"]);
-    expect(page.navigations).toEqual(["/s/two/"]);
-  });
-
   test("the page's first stream saying hello asks the hub for nothing beyond the boot probe", async () => {
     const page = await mountHubPage([workspace("uatu", "Uatu"), workspace("two", "Payments")]);
     await page.boot([["uatu", idle], ["two", working]]);
@@ -1282,7 +1247,7 @@ describe("initHubNav with the live activity topic", () => {
     const toggle = document.querySelector<HTMLButtonElement>("#hub-toggle")!;
     const badge = document.querySelector<HTMLElement>("#hub-activity-badge")!;
     const menu = document.querySelector<HTMLElement>("#hub-menu")!;
-    for (let attempt = 0; attempt < 100 && control.hidden; attempt += 1) await Bun.sleep(1);
+    await waitFor(() => !control.hidden);
     deliver!("scratch", { running: true, working: true, awaiting: true });
     expect(badge.hidden).toBe(false);
 
@@ -1295,7 +1260,7 @@ describe("initHubNav with the live activity topic", () => {
     workspaces = workspaces.filter(workspace => workspace.id !== "scratch");
     click();
     click();
-    for (let attempt = 0; attempt < 100 && !badge.hidden; attempt += 1) await Bun.sleep(1);
+    await waitFor(() => badge.hidden === true);
     expect(badge.hidden).toBe(true);
     const entries = () => [...menu.querySelectorAll<HTMLAnchorElement>(".hub-menu-item")].map(item => item.getAttribute("href"));
     expect(entries()).not.toContain("/s/scratch/");
@@ -1356,7 +1321,7 @@ describe("initHubNav with the live activity topic", () => {
 
     const control = document.querySelector<HTMLElement>("#hub-control")!;
     const badge = document.querySelector<HTMLElement>("#hub-activity-badge")!;
-    for (let attempt = 0; attempt < 100 && control.hidden; attempt += 1) await Bun.sleep(1);
+    await waitFor(() => !control.hidden);
     expect(control.hidden).toBe(false);
     expect(badge.hidden).toBe(false);
     expect(badge.className).toBe("hub-activity-badge is-awaiting");
@@ -1680,12 +1645,12 @@ describe("initHubNav renders the status card, the chip and the Checkouts rows", 
 
     initHubNav();
     const control = document.querySelector<HTMLElement>("#hub-control")!;
-    for (let attempt = 0; attempt < 200 && control.hidden; attempt += 1) await Bun.sleep(1);
+    await waitFor(() => !control.hidden, 200);
     expect(control.hidden).toBe(false);
     return { document, window };
   }
 
-  test("a refresh keeps the repository groups and their rows as the nodes on screen; an external worktree sorts with its family", async () => {
+  test("a refresh keeps the rows as the nodes on screen; with one repository and a plain folder, one list by who needs you", async () => {
     const workspaces = [
       { id: "atlas", displayName: "atlas", path: "/src/atlas", running: true, repositoryId: "repo-1", branch: "main", createWorktree: true },
       { id: "atlas-trst", displayName: "Trst", path: "/src/atlas.worktrees/trst", running: true, repositoryId: "repo-1", parentId: "atlas", branch: "Trst", ownership: "uatu", sourceRef: "main" },
@@ -1697,23 +1662,24 @@ describe("initHubNav renders the status card, the chip and the Checkouts rows", 
     toggle.dispatchEvent(new window.Event("click", { bubbles: true }));
     const menu = document.querySelector<HTMLElement>("#hub-menu")!;
     const row = (id: string) => menu.querySelector<HTMLElement>(`.hub-menu-item[data-workspace-id="${id}"]`)!;
-    // Every checkout but the current one; running before stopped in a group.
-    expect([...menu.querySelectorAll<HTMLElement>(".hub-menu-item[data-workspace-id]")].map(entry => entry.dataset.workspaceId)).toEqual(["atlas", "atlas-ext", "notes"]);
+    // Every checkout but the current one, with no headings: the running
+    // main checkout and plain folder before the stopped external worktree.
+    expect(menu.querySelector("#switcher-checkouts > .switcher-repo-group")).toBeNull();
+    expect([...menu.querySelectorAll<HTMLElement>(".hub-menu-item[data-workspace-id]")].map(entry => entry.dataset.workspaceId)).toEqual(["atlas", "notes", "atlas-ext"]);
     // Provenance stays on the dashboard.
     expect(menu.querySelector(".hub-menu-provenance")).toBeNull();
 
     // Reopening refreshes the list; Notes, stopped meanwhile, shows the
     // refresh has been rendered.
-    const group = menu.querySelector("#switcher-checkouts > .switcher-repo-group")!;
     const atlasRow = row("atlas");
     workspaces[3]!.running = false;
     toggle.dispatchEvent(new window.Event("click", { bubbles: true }));
     toggle.dispatchEvent(new window.Event("click", { bubbles: true }));
     const notesState = () => row("notes").querySelector(".switcher-row-line2")?.textContent;
-    for (let attempt = 0; attempt < 200 && notesState() !== "Stopped"; attempt += 1) await Bun.sleep(1);
+    await waitFor(() => notesState() === "Stopped", 200);
     expect(notesState()).toBe("Stopped");
-    expect(menu.querySelector("#switcher-checkouts > .switcher-repo-group")).toBe(group);
-    expect(row("atlas")).toBe(atlasRow);
+    // Identity, compared as a boolean: a linkedom node diff never finishes printing.
+    expect(row("atlas") === atlasRow).toBe(true);
   });
 
   test("a missing docs folder is labelled a folder in the switcher, a missing worktree a checkout", async () => {
@@ -1803,7 +1769,7 @@ describe("the Checkouts rows in the switcher", () => {
     const control = document.querySelector<HTMLElement>("#hub-control")!;
     const toggle = document.querySelector<HTMLButtonElement>("#hub-toggle")!;
     const menu = document.querySelector<HTMLElement>("#hub-menu")!;
-    for (let attempt = 0; attempt < 100 && control.hidden; attempt += 1) await Bun.sleep(1);
+    await waitFor(() => !control.hidden);
     expect(control.hidden).toBe(false);
     // linkedom's focus() does not move activeElement; count the calls.
     let toggleFocused = 0;
@@ -1849,7 +1815,7 @@ describe("the Checkouts rows in the switcher", () => {
     page.toggle.dispatchEvent(new page.window.Event("click", { bubbles: true }));
     expect(page.menu.hidden).toBe(true);
     page.open();
-    for (let attempt = 0; attempt < 100 && !page.entry("twin").textContent?.includes("twin-moved"); attempt += 1) await Bun.sleep(1);
+    await waitFor(() => page.entry("twin").textContent?.includes("twin-moved") === true);
     expect(page.entry("twin").textContent).toContain("/src/twin-moved");
     expect(page.entry("twin") === twin).toBe(false);
     expect(page.entry("cold") === cold).toBe(true);
@@ -1862,7 +1828,7 @@ describe("the Checkouts rows in the switcher", () => {
     page.toggle.dispatchEvent(new page.window.Event("click", { bubbles: true }));
     expect(page.menu.hidden).toBe(true);
     page.open();
-    for (let attempt = 0; attempt < 100 && !rendered(); attempt += 1) await Bun.sleep(1);
+    await waitFor(rendered);
     expect(rendered()).toBe(true);
   }
   const rowOrder = (menu: HTMLElement) =>
@@ -1885,7 +1851,7 @@ describe("the Checkouts rows in the switcher", () => {
     const page = await mountSwitcher(true);
     page.workspaces.splice(1, 0, { id: "alpha", displayName: "Alpha", path: "/src/alpha", running: true });
     page.open();
-    for (let attempt = 0; attempt < 100 && page.entry("alpha") === null; attempt += 1) await Bun.sleep(1);
+    await waitFor(() => page.entry("alpha") !== null);
     const twin = page.entry("twin");
     const cold = page.entry("cold");
     page.workspaces.splice(1, 1);
@@ -1910,21 +1876,6 @@ describe("the Checkouts rows in the switcher", () => {
     expect(page.menu.querySelector('a[href="/"]') === dashboard).toBe(true);
   });
 
-  test("a changed entry is replaced and stays the combobox's active row", async () => {
-    const page = await mountSwitcher(true);
-    page.open();
-    const twin = page.entry("twin");
-    const search = page.menu.querySelector<HTMLInputElement>("#switcher-search")!;
-    search.dispatchEvent(Object.assign(new page.window.Event("keydown", { bubbles: true }), { key: "ArrowDown" }));
-    expect(search.getAttribute("aria-activedescendant")).toBe(twin.id);
-    page.workspaces[1] = { ...page.workspaces[1]!, path: "/src/twin-moved" };
-    await refresh(page, () => page.entry("twin").textContent?.includes("twin-moved") === true);
-    expect(page.entry("twin") === twin).toBe(false);
-    // Reopening starts afresh; the arrow picks the same row by identity.
-    search.dispatchEvent(Object.assign(new page.window.Event("keydown", { bubbles: true }), { key: "ArrowDown" }));
-    expect(page.entry("twin").getAttribute("aria-selected")).toBe("true");
-  });
-
   test("the current workspace is the status card, not a row; a same-named sibling is a link of its own", async () => {
     const page = await mountSwitcher(true);
     page.open();
@@ -1944,27 +1895,6 @@ describe("the Checkouts rows in the switcher", () => {
     expect(page.navigations).toEqual([]);
   });
 
-  test("the current stopped workspace starts from the status card and never navigates; a stopped sibling starts and goes", async () => {
-    const page = await mountSwitcher(false);
-    page.open();
-    expect(page.menu.querySelector("#switcher-status")!.textContent).toContain("Stopped");
-    page.click(page.menu.querySelector<HTMLElement>("[data-switcher-start]")!);
-    for (let attempt = 0; attempt < 50 && page.starts.length === 0; attempt += 1) await Bun.sleep(1);
-    expect(page.starts).toEqual(["uatu"]);
-    expect(page.navigations).toEqual([]);
-
-    const cold = page.entry("cold");
-    // A modified click keeps the link's open-elsewhere behaviour and starts
-    // nothing here.
-    for (const modifier of [{ metaKey: true }, { ctrlKey: true }, { shiftKey: true }, { button: 1 }]) {
-      expect(page.click(cold, modifier).defaultPrevented).toBe(false);
-    }
-    expect(page.starts).toEqual(["uatu"]);
-    expect(page.click(cold).defaultPrevented).toBe(true);
-    for (let attempt = 0; attempt < 50 && page.navigations.length === 0; attempt += 1) await Bun.sleep(1);
-    expect(page.starts).toEqual(["uatu", "cold"]);
-    expect(page.navigations).toEqual(["/s/cold/"]);
-  });
 });
 
 describe("+ New when main checkouts share a display name", () => {
@@ -2014,7 +1944,7 @@ describe("+ New when main checkouts share a display name", () => {
     const control = document.querySelector<HTMLElement>("#hub-control")!;
     const toggle = document.querySelector<HTMLButtonElement>("#hub-toggle")!;
     const menu = document.querySelector<HTMLElement>("#hub-menu")!;
-    for (let attempt = 0; attempt < 200 && control.hidden; attempt += 1) await Bun.sleep(1);
+    await waitFor(() => !control.hidden, 200);
     expect(control.hidden).toBe(false);
     const open = () => {
       toggle.dispatchEvent(new window.Event("click", { bubbles: true }));
@@ -2026,24 +1956,12 @@ describe("+ New when main checkouts share a display name", () => {
       toggle.dispatchEvent(new window.Event("click", { bubbles: true }));
       expect(menu.hidden).toBe(true);
       open();
-      for (let attempt = 0; attempt < 100 && !rendered(); attempt += 1) await Bun.sleep(1);
+      await waitFor(rendered);
       expect(rendered()).toBe(true);
     };
     const fork = () => menu.querySelector<HTMLButtonElement>("#switcher-new-slot [data-fork-for]");
     return { document, menu, open, refresh, fork, workspaces };
   }
-
-  test("+ New belongs to the current repository only, apart from any row's identity", async () => {
-    const page = await mountTwins();
-    page.open();
-    const forks = page.menu.querySelectorAll("[data-fork-for]");
-    expect(forks).toHaveLength(1);
-    expect(page.fork()!.getAttribute("aria-label")).toBe("New worktree in docs");
-    expect(page.fork()!.textContent).toContain("New");
-    expect(page.fork()!.dataset.forkFor).toBe("docs-a");
-    // The control never takes a row's identity: the row is the workspace.
-    expect(page.fork()!.hasAttribute("data-workspace-id")).toBe(false);
-  });
 
   test("a refresh that changes another repository keeps + New's node", async () => {
     const page = await mountTwins();

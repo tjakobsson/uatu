@@ -231,6 +231,55 @@ test.describe("desktop", () => {
     }
   });
 
+  test("a stopped checkout's row starts it, says Starting… meanwhile, then goes to its session", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    const held: Route[] = [];
+    await page.route(url => url.pathname === "/api/hub/sessions/feature-alpha/start", route => { held.push(route); });
+    await openSwitcher(page);
+    const row = page.locator('#switcher-checkouts [data-workspace-id="feature-alpha"]');
+    await expect(row.locator(".hub-menu-state")).toHaveText("Stopped");
+    try {
+      await row.click();
+      await expect(row.locator(".hub-menu-state")).toHaveText("Starting…");
+      await expect.poll(() => held.length).toBe(1);
+      await held[0]!.continue();
+      await page.waitForURL(`${hub.origin}/s/feature-alpha/`);
+      await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
+      expect(held).toHaveLength(1);
+    } finally {
+      // The other tests find feature/alpha stopped.
+      expect((await page.request.post("/api/hub/sessions/feature-alpha/stop")).ok()).toBe(true);
+    }
+  });
+
+  test("a live refresh that rebuilds the highlighted row keeps it the combobox's active row", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    // The Hub's answers move feature/alpha's path once asked to, which
+    // rebuilds its row.
+    let moved = false;
+    await page.route(url => url.pathname === "/api/hub/state", async route => {
+      const answer = await route.fetch();
+      const state = await answer.json() as { workspaces: { id: string; path: string }[] };
+      if (moved) for (const workspace of state.workspaces) if (workspace.id === "feature-alpha") workspace.path = `${workspace.path}-moved`;
+      await route.fulfill({ response: answer, json: state });
+    });
+    await openSwitcher(page);
+    await page.keyboard.press("ArrowDown");
+    const active = page.locator("#switcher-checkout-feature-alpha");
+    await expect(search(page)).toHaveAttribute("aria-activedescendant", "switcher-checkout-feature-alpha");
+    await active.evaluate(element => { (element as HTMLElement & { marked?: boolean }).marked = true; });
+    moved = true;
+    const read = page.waitForResponse(response => new URL(response.url()).pathname === "/api/hub/state");
+    await page.evaluate(() => window.dispatchEvent(new Event("uatu:worktrees-changed")));
+    await read;
+    await expect.poll(() => active.evaluate(element => (element as HTMLElement & { marked?: boolean }).marked === true)).toBe(false);
+    await expect(search(page)).toHaveAttribute("aria-activedescendant", "switcher-checkout-feature-alpha");
+    await expect(active).toHaveAttribute("aria-selected", "true");
+    await expect(search(page)).toBeFocused();
+  });
+
   test("a modified or middle click on a stopped checkout opens it elsewhere and starts nothing here", async ({ hub, hubContext }) => {
     const page = await hubContext.newPage();
     await openAtlas(hub, page);
@@ -299,11 +348,21 @@ test.describe("desktop", () => {
     const start = page.locator("#switcher-status").getByRole("button");
     await expect(start).toHaveText("Start");
     await start.focus();
+    const here = page.url();
 
     await page.keyboard.press("Enter");
     await expect(start).toHaveText("Starting…");
+    await expect(start).toHaveAttribute("aria-disabled", "true");
     await expect(start).toBeFocused();
     await expect.poll(() => held.length).toBe(1);
+    // A second press while starting starts nothing more (counted at the end),
+    // and a live refresh of the open dialog keeps saying Starting….
+    await page.keyboard.press("Enter");
+    const read = page.waitForResponse(response => new URL(response.url()).pathname === "/api/hub/state");
+    await page.evaluate(() => window.dispatchEvent(new Event("uatu:worktrees-changed")));
+    await read;
+    await expect(start).toHaveText("Starting…");
+    await expect(start).toBeFocused();
     await held[0]!.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "the session could not start" }) });
     await expect(start).toHaveText("Start failed");
     await expect(start).toBeFocused();
@@ -312,11 +371,30 @@ test.describe("desktop", () => {
     await expect(start).toHaveText("Starting…");
     await expect(start).toBeFocused();
     await expect.poll(() => held.length).toBe(2);
-    await held[1]!.continue();
+    // From here, every word the card's control says is recorded.
+    await page.evaluate(() => {
+      const status = document.querySelector("#switcher-status")!;
+      const words: (string | null)[] = [];
+      (window as unknown as { startWords: (string | null)[] }).startWords = words;
+      new MutationObserver(() => {
+        words.push(status.querySelector("[data-switcher-start]")?.textContent ?? null);
+      }).observe(status, { subtree: true, childList: true, characterData: true, attributes: true });
+    });
+    // The Hub accepts the start before the session reports running: the card
+    // keeps saying Starting… and never offers Start again in between.
+    await held[1]!.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true }) });
+    await expect(start).toHaveText("Starting…");
+    await expect(start).toHaveAttribute("aria-disabled", "true");
+    expect((await page.request.post("/api/hub/sessions/atlas/start")).ok()).toBe(true);
     // Running again: Start goes, and focus lands where the dialog starts it.
     await expect(start).toHaveCount(0);
     await expect(search(page)).toBeFocused();
     await expect(menu(page)).toBeVisible();
+    const words = await page.evaluate(() => (window as unknown as { startWords: (string | null)[] }).startWords);
+    expect(words.filter(word => word !== null && word !== "Starting…")).toEqual([]);
+    // Two presses made one start each time; the page never navigated.
+    expect(held).toHaveLength(2);
+    expect(page.url()).toBe(here);
   });
 
   test("an unavailable current checkout says why in the status card, and offers no Start", async ({ hub, hubContext }) => {
@@ -361,6 +439,13 @@ test.describe("desktop", () => {
       await expect(groups.locator(".switcher-repo-heading")).toHaveText(["atlas · …/atlas", "atlas · …/beacon"]);
       await expect(groups.nth(0)).toHaveAccessibleName(/^atlas, \/.*atlas$/);
       await expect(groups.nth(1)).toHaveAccessibleName(/^atlas, \/.*beacon$/);
+      // + New is this repository's alone, told apart by its id, never by the
+      // name both share, and never taking a row's identity.
+      const fork = menu(page).locator("[data-fork-for]");
+      await expect(fork).toHaveCount(1);
+      await expect(fork).toHaveAttribute("data-fork-for", "atlas");
+      await expect(fork).toHaveAccessibleName("New worktree in atlas");
+      expect(await fork.getAttribute("data-workspace-id")).toBeNull();
     } finally {
       expect(await rename("beacon")).toBe(true);
     }
@@ -375,6 +460,28 @@ test.describe("desktop", () => {
       expect(await (await focusedElement(page)).inside("#hub-menu"), `focus after ${index + 1} Tab presses`).toBe(true);
     }
   });
+  test("while the switcher is open, find and project search leave the surfaces behind it alone", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    await expect(page.locator("#search-query")).toBeHidden();
+    await openSwitcher(page);
+    await expect(search(page)).toBeFocused();
+    // Each key's handlers have run once the press resolves.
+    for (const shortcut of ["ControlOrMeta+Shift+f", "ControlOrMeta+f"]) {
+      await page.keyboard.press(shortcut);
+      await expect(menu(page)).toBeVisible();
+      await expect(search(page)).toBeFocused();
+      await expect(page.locator("#search-query")).toBeHidden();
+      await expect(page.locator("#find-query")).toBeHidden();
+    }
+    // Closed, the switcher no longer holds them: project search opens.
+    await page.keyboard.press("Escape");
+    await expect(menu(page)).toBeHidden();
+    await page.keyboard.press("ControlOrMeta+Shift+f");
+    await expect(page.locator("#search-query")).toBeVisible();
+    await expect(page.locator("#search-query")).toBeFocused();
+  });
+
   test("Escape closes the switcher and nothing behind it: an open Outline stays open", async ({ hub, hubContext }) => {
     const page = await hubContext.newPage();
     const atlas = hub.workspaces.find(workspace => workspace.id === "atlas")!;
@@ -460,6 +567,42 @@ test.describe("desktop", () => {
     await expect(menu(page)).toBeHidden();
     await expect(chip).toBeFocused();
     await expect(page.getByRole("menu")).toHaveCount(0);
+  });
+});
+
+// A desktop-mode window as narrow as a phone: the panel, anchored at the chip
+// or the collapsed rail, stays whole inside the viewport.
+test.describe("narrow desktop window", () => {
+  test.use({ viewport: { width: 390, height: 844 } });
+
+  const expectInsideViewport = async (page: Page) => {
+    const box = (await menu(page).boundingBox())!;
+    const viewport = page.viewportSize()!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.y).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(viewport.width);
+    expect(box.y + box.height).toBeLessThanOrEqual(viewport.height);
+  };
+
+  test("the panel stays inside the viewport, under the chip and beside the collapsed rail", async ({ hub, hubContext }, testInfo) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "desktop");
+    await openSwitcher(page);
+    await expectInsideViewport(page);
+    await captureScreenshot(page, testInfo, "switcher-narrow-desktop-chip");
+    await page.keyboard.press("Escape");
+    await expect(menu(page)).toBeHidden();
+
+    await page.locator("#sidebar-collapse").click();
+    await expect(page.locator(".app-shell")).toHaveClass(/is-sidebar-collapsed/);
+    await page.locator("#rail-switcher").click();
+    await expect(menu(page)).toBeVisible();
+    await expect(checkoutRows(page)).toHaveCount(4);
+    await expectInsideViewport(page);
+    await captureScreenshot(page, testInfo, "switcher-narrow-desktop-rail");
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#rail-switcher")).toBeFocused();
   });
 });
 

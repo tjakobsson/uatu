@@ -303,6 +303,12 @@ export function switcherOpen(): boolean {
   return state.open;
 }
 
+// The dialog's panel, where its popups mount (+ New's menu, a row's More
+// actions), or null outside a page that has one.
+export function switcherPanel(): HTMLElement | null {
+  return $<HTMLElement>("#hub-menu");
+}
+
 // Gives focus back to `control` in the open dialog, as a popup or a worktree
 // dialog closes; when `control` is gone (its row's checkout was deleted
 // meanwhile), focus goes where the dialog starts it.
@@ -313,7 +319,12 @@ export function focusSwitcherControl(control: HTMLElement): void {
 }
 
 // Desktop: a panel under the chip, or beside the collapsed sidebar's
-// vertical rail when that opened it (under it when the rail is a row).
+// vertical rail when that opened it (under it when the rail is a row). Its
+// left edge follows the anchor but is held inside the viewport, so a narrow
+// window never cuts off its right side; its width (at most the viewport's,
+// less a margin) is the stylesheet's.
+const PANEL_MARGIN = 8;
+
 function positionPanel(): void {
   const panel = $<HTMLElement>("#hub-menu");
   if (!panel) return;
@@ -322,12 +333,18 @@ function positionPanel(): void {
     panel.style.removeProperty("--switcher-left");
     return;
   }
+  const place = (top: number, left: number) => {
+    const viewport = document.documentElement.clientWidth || window.innerWidth;
+    const width = panel.getBoundingClientRect?.().width ?? 0;
+    const inside = Math.min(left, viewport - width - PANEL_MARGIN);
+    panel.style.setProperty("--switcher-top", `${Math.round(top)}px`);
+    panel.style.setProperty("--switcher-left", `${Math.round(Math.max(PANEL_MARGIN, inside))}px`);
+  };
   const rail = state.opener?.closest?.(".sidebar-rail");
   if (rail && typeof state.opener!.getBoundingClientRect === "function") {
     const rect = state.opener!.getBoundingClientRect();
     const beside = getComputedStyle(rail).flexDirection === "column";
-    panel.style.setProperty("--switcher-top", `${Math.round(beside ? rect.top : rect.bottom + 6)}px`);
-    panel.style.setProperty("--switcher-left", `${Math.round(Math.max(8, beside ? rect.right + 6 : rect.left))}px`);
+    place(beside ? rect.top : rect.bottom + 6, beside ? rect.right + 6 : rect.left);
     return;
   }
   const anchor = $<HTMLElement>("#hub-control");
@@ -335,8 +352,7 @@ function positionPanel(): void {
     ? anchor.querySelector<HTMLElement>(".switcher-chip")?.getBoundingClientRect() ?? anchor.getBoundingClientRect()
     : state.opener?.getBoundingClientRect?.();
   if (!rect || (rect.width === 0 && rect.height === 0)) return;
-  panel.style.setProperty("--switcher-top", `${Math.round(rect.bottom + 6)}px`);
-  panel.style.setProperty("--switcher-left", `${Math.round(Math.max(8, rect.left))}px`);
+  place(rect.bottom + 6, rect.left);
 }
 
 function onDocumentKeydown(event: KeyboardEvent): void {

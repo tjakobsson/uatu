@@ -40,7 +40,7 @@ import { trackHubLocation } from "./hub-return";
 import { awaitConfirmedLive, holdManualReload, liveChannel } from "./live";
 import { setCurrentSessionRunning } from "./session-running";
 import { openWorktreeDialog, openWorktreeFork, openWorktreeMenu, workspaceIsCheckout, worktreeRowActions, type WorktreeDialogSource } from "./worktree-dialog";
-import { closeSwitcher, focusSwitcherControl, refreshSwitcher, registerSwitcherHub, type SwitcherHub, type SwitcherHubFacts } from "./switcher";
+import { closeSwitcher, focusSwitcherControl, refreshSwitcher, registerSwitcherHub, switcherPanel, type SwitcherHub, type SwitcherHubFacts } from "./switcher";
 import { START_WORDS, distinguishingTails, matchesSearch } from "./switcher-model";
 import { watchWorktreeInventory, WORKTREES_CHANGED_EVENT } from "./worktree-live";
 
@@ -613,6 +613,29 @@ export function groupCheckouts(
   return { headings: [...keys].filter(key => key !== null).length > 1, groups };
 }
 
+// The Checkouts list as shown. With headings, one group per repository
+// (`groupCheckouts`). Without them (one repository, plain folders beside it
+// or not) one flat list in the order of who needs you, across repository and
+// folders alike (`orderCheckouts`), each row carrying the repository a search
+// matches it by (null for a folder outside any repository).
+export type CheckoutsLayout =
+  | { headings: true; groups: CheckoutGroup[] }
+  | { headings: false; rows: { workspace: HubWorkspaceSummary; repository: string | null }[] };
+
+export function layoutCheckouts(
+  workspaces: HubWorkspaceSummary[],
+  activity: WorkspaceActivityMap,
+  currentId: string | null,
+): CheckoutsLayout {
+  const { headings, groups } = groupCheckouts(workspaces, activity, currentId);
+  if (headings) return { headings, groups };
+  const repository = new Map(groups.flatMap(group => group.workspaces.map(workspace => [workspace.id, group.key === null ? null : group.name] as const)));
+  return {
+    headings,
+    rows: orderCheckouts(workspaces, activity, currentId).map(workspace => ({ workspace, repository: repository.get(workspace.id) ?? null })),
+  };
+}
+
 export type CheckoutRow = {
   // Line 1: the checkout's name.
   name: string;
@@ -704,6 +727,13 @@ export function initHubNav(): void {
   // popup of the switcher's, mounted inside its panel.
   let popup: HTMLElement | null = null;
   const menuEntrySignatures = new WeakMap<Element, string>();
+  // Where the switcher's popups mount: inside its aria-modal panel, so
+  // assistive technology that hides everything outside a modal still
+  // reaches them.
+  const inSwitcherPanel = (): { container?: HTMLElement } => {
+    const panel = switcherPanel();
+    return panel ? { container: panel } : {};
+  };
 
   // A start of `workspace` from the switcher: a row or the status card. Only
   // a successful start of ANOTHER workspace navigates:
@@ -716,9 +746,21 @@ export function initHubNav(): void {
     refreshSwitcher();
     void startWorkspaceSession(workspace.id).then(outcome => {
       if (outcome.ok) {
-        rowStart.delete(workspace.id);
-        if (workspace.id !== currentId) hubNavigation(`/s/${encodeURIComponent(workspace.id)}/`);
-        refreshSwitcher();
+        if (workspace.id !== currentId) {
+          rowStart.delete(workspace.id);
+          hubNavigation(`/s/${encodeURIComponent(workspace.id)}/`);
+          refreshSwitcher();
+          return;
+        }
+        // The current session stays `Starting…` until the Hub reports it
+        // running (applyListedRunning and the activity report clear it), so
+        // the card never offers Start again in between. Only a wait that
+        // ends without the page going live gives Start back.
+        void outcome.confirmed.then(result => {
+          if (result === "live" || rowStart.get(currentId) !== "starting") return;
+          rowStart.delete(currentId);
+          refreshSwitcher();
+        });
         return;
       }
       rowStart.set(workspace.id, outcome.unlock ? "unlock" : "failed");
@@ -747,6 +789,36 @@ export function initHubNav(): void {
       items.push({ label, danger: true, choose: button => openWorktreeDialog({ api, source: dialogSource(workspace), ...dialog }, () => focusSwitcherControl(button)) });
     }
     return items;
+  };
+
+  // The open row menu's items, from the latest facts. Each item is checked
+  // again as it is chosen: an action the Hub's state no longer allows (the
+  // checkout started elsewhere since the menu opened) does nothing but give
+  // focus back to the row's button.
+  const rowMenuEntries = (workspaceId: string, button: HTMLButtonElement) => {
+    const current = latest.find(entry => entry.id === workspaceId);
+    return (current ? rowMenuItems(current) : []).map(entry => ({
+      label: entry.label,
+      ...(entry.danger ? { danger: true } : {}),
+      choose: () => {
+        const now = latest.find(candidate => candidate.id === workspaceId);
+        const still = now ? rowMenuItems(now).find(item => item.label === entry.label) : undefined;
+        if (still) still.choose(button);
+        else focusSwitcherControl(button);
+      },
+    }));
+  };
+  // The row menu on screen, kept in step with the facts while it is open: a
+  // live refresh that changes what the row allows changes the menu too.
+  let rowMenu: { workspaceId: string; button: HTMLButtonElement; menu: HTMLElement; labels: string; setItems: (items: ReturnType<typeof rowMenuEntries>) => void } | null = null;
+  const syncRowMenu = () => {
+    if (rowMenu === null) return;
+    if (!rowMenu.menu.isConnected) { rowMenu = null; return; }
+    const items = rowMenuEntries(rowMenu.workspaceId, rowMenu.button);
+    const labels = items.map(item => item.label).join("\n");
+    if (labels === rowMenu.labels) return;
+    rowMenu.labels = labels;
+    rowMenu.setItems(items);
   };
 
   // Each row's item: the row's link and, when its checkout allows any action,
@@ -783,15 +855,16 @@ export function initHubNav(): void {
       button.innerHTML = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="currentColor"><circle cx="3" cy="8" r="1.5"/><circle cx="8" cy="8" r="1.5"/><circle cx="13" cy="8" r="1.5"/></svg>';
       // Read when pressed: the row's facts may have changed since it was built.
       button.addEventListener("click", () => {
-        const current = latest.find(entry => entry.id === workspace.id);
-        const items = current ? rowMenuItems(current) : [];
+        const items = rowMenuEntries(workspace.id, button);
         if (items.length === 0) return;
         openWorktreeMenu({
           label: `Actions for ${name}`,
-          items: items.map(entry => ({ ...entry, choose: () => entry.choose(button) })),
-          // Inside the switcher's aria-modal panel, as + New's menu is.
-          ...(button.closest<HTMLElement>("#hub-menu") ? { container: button.closest<HTMLElement>("#hub-menu")! } : {}),
-          onOpen: menu => { popup = menu; },
+          items,
+          ...inSwitcherPanel(),
+          onOpen: (menu, setItems) => {
+            popup = menu;
+            rowMenu = { workspaceId: workspace.id, button, menu, labels: items.map(item => item.label).join("\n"), setItems };
+          },
         }, button);
       });
       if (shownButton) shownButton.replaceWith(button);
@@ -804,6 +877,7 @@ export function initHubNav(): void {
   // row whose rendering did not change stays the same node: a click or
   // press on it survives a background refresh.
   const renderCheckouts = (container: HTMLElement, query: string) => {
+    syncRowMenu();
     // One row, or null when the search leaves it out. A search matches the
     // row's repository too, so typing a repository's name lists its rows.
     const buildRow = (workspace: HubWorkspaceSummary, repository: string | null): HTMLElement | null => {
@@ -893,15 +967,15 @@ export function initHubNav(): void {
       return rowItem(workspace, item, detail === null ? row.name : `${row.name}, ${detail}`);
     };
     for (const id of rowItems.keys()) if (!isListed(id)) rowItems.delete(id);
-    const { headings, groups } = groupCheckouts(latest, activity, currentId);
-    container.classList.toggle("is-grouped", headings);
+    const layout = layoutCheckouts(latest, activity, currentId);
+    container.classList.toggle("is-grouped", layout.headings);
     // Every row on screen, wherever it sits: when the list flips between
     // flat and grouped (a second repository registered or forgotten), each
     // row moves to its new place as the same node, so a press on it lands.
     const shownRows = [...container.querySelectorAll(".switcher-row-item")];
-    if (!headings) {
-      // One repository: one flat list, no heading.
-      const next = groups.flatMap(group => group.workspaces.map(workspace => buildRow(workspace, group.key === null ? null : group.name)))
+    if (!layout.headings) {
+      // One repository: one flat list in status order, no heading.
+      const next = layout.rows.map(({ workspace, repository }) => buildRow(workspace, repository))
         .filter((row): row is HTMLElement => row !== null);
       reconcileMenuEntries(container, next, menuEntrySignatures, shownRows);
       return;
@@ -910,7 +984,7 @@ export function initHubNav(): void {
     // scroll. A group is kept as the same node (keyed by its repository) and
     // its rows reconciled inside it, so a press on a row survives a refresh.
     const nextGroups: Element[] = [];
-    for (const group of groups) {
+    for (const group of layout.groups) {
       const rows = group.workspaces.map(workspace => buildRow(workspace, group.key === null ? null : group.name)).filter((row): row is HTMLElement => row !== null);
       if (rows.length === 0) continue;
       const key = group.key ?? "";
@@ -989,9 +1063,7 @@ export function initHubNav(): void {
           api: worktreeApi,
           source: dialogSource(source),
           onChoose: () => closeSwitcher({ restoreFocus: false }),
-          // Inside the switcher's aria-modal panel, so assistive technology
-          // that hides everything outside a modal still reaches the menu.
-          ...(fork.closest<HTMLElement>("#hub-menu") ? { container: fork.closest<HTMLElement>("#hub-menu")! } : {}),
+          ...inSwitcherPanel(),
           // Before the menu takes focus: the switcher's focus guard must
           // already know the menu is its own.
           onOpen: menu => { popup = menu; },

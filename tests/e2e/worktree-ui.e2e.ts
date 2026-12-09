@@ -1123,14 +1123,22 @@ test.describe("the switcher's row actions", () => {
       await read;
       await expect(menu).toBeVisible();
       await expect(items.nth(0)).toBeFocused();
-      await page.keyboard.press("Escape");
-      await expect(button).toBeFocused();
+      // The checkout starts elsewhere while its menu is open, focus on
+      // Remove from Uatu: the open menu follows, offering only what a running
+      // checkout allows (it still deletes, stopping first; removal waits for
+      // a stop), and focus moves to the item left.
+      await page.keyboard.press("End");
+      await expect(items.nth(1)).toHaveText("Remove from Uatu");
+      await expect(items.nth(1)).toBeFocused();
       expect((await page.request.post(`/api/hub/sessions/${encodeURIComponent(child.workspaceId)}/start`)).ok()).toBe(true);
       try {
         await expect(row(page, child.workspaceId).locator(".hub-menu-state")).toHaveCount(0, { timeout: 15_000 });
+        await expect(menu).toBeVisible();
+        await expect(items).toHaveText(["Delete worktree"]);
+        await expect(items.first()).toBeFocused();
         expect(await button.evaluate(element => (element as HTMLElement & { marked?: boolean }).marked === true)).toBe(true);
+        await page.keyboard.press("Escape");
         await expect(button).toBeFocused();
-        // Running, it still deletes (stopping first); removal waits for a stop.
         await page.keyboard.press("Enter");
         await expect(items).toHaveText(["Delete worktree"]);
         await page.keyboard.press("Escape");
