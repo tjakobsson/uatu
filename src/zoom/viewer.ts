@@ -382,7 +382,7 @@ function createViewer(): ViewerInternals {
   const trackPointers = (
     surface: HTMLElement,
     captor: (event: PointerEvent) => HTMLElement,
-    pressObserver?: { down(event: PointerEvent): void; move(event: PointerEvent): void },
+    pressObserver?: { down(event: PointerEvent): void; move(event: PointerEvent): void; up?(event: PointerEvent): void },
   ) => {
     // On a toolbar or caption that overflows its share, a touch press waits
     // for its first movement: mostly vertical, it is the browser's scroll of
@@ -434,6 +434,7 @@ function createViewer(): ViewerInternals {
     });
     surface.addEventListener("pointerup", event => {
       pressObserver?.move(event);
+      pressObserver?.up?.(event);
       // Released still undecided: a tap on the chrome, nothing to do.
       if (decideDeferred(event) === "waiting") deciding.delete(event.pointerId);
       internals.tracker.up(pointerPoint(event));
@@ -446,23 +447,37 @@ function createViewer(): ViewerInternals {
     });
   };
 
-  let toolbarPress: { id: number; travel: PressTravel } | null = null;
+  // Each toolbar press by its pointer, so a second pointer (a finger while
+  // the mouse drags) never stands in for the one a click comes from.
+  const toolbarPresses = new Map<number, PressTravel>();
+  let lastReleased: number | null = null;
   trackPointers(toolbar, event => (event.target as Element | null)?.closest<HTMLElement>("button") ?? toolbar, {
     down: event => {
-      toolbarPress = { id: event.pointerId, travel: new PressTravel(event.clientX, event.clientY, event.pointerType) };
+      toolbarPresses.delete(event.pointerId);
+      toolbarPresses.set(event.pointerId, new PressTravel(event.clientX, event.clientY, event.pointerType));
+      // A press no click follows (released off its control) is forgotten
+      // once enough newer ones have come: the oldest go first.
+      while (toolbarPresses.size > MAX_TOOLBAR_PRESSES) toolbarPresses.delete(toolbarPresses.keys().next().value!);
     },
     move: event => {
-      const press = toolbarPress;
-      if (press?.id === event.pointerId) press.travel.moveTo(event.clientX, event.clientY);
+      toolbarPresses.get(event.pointerId)?.moveTo(event.clientX, event.clientY);
+    },
+    up: event => {
+      lastReleased = event.pointerId;
     },
   });
   // A touch scroll of an overflowing caption stays the browser's (its
   // `touch-action`), which cancels the press here.
   trackPointers(caption, () => caption);
+  // A click acts unless the press it ends moved past the slop: that of the
+  // pointer it comes from (a PointerEvent click names it; else the pointer
+  // last released).
   const settled = (act: () => void) => (event: MouseEvent) => {
-    const press = toolbarPress;
-    toolbarPress = null;
-    if (event.detail !== 0 && press?.travel.outgrewSlop()) return;
+    const named = (event as Partial<PointerEvent>).pointerId;
+    const id = typeof named === "number" && named >= 0 && toolbarPresses.has(named) ? named : lastReleased;
+    const press = id === null ? undefined : toolbarPresses.get(id);
+    if (id !== null) toolbarPresses.delete(id);
+    if (event.detail !== 0 && press?.outgrewSlop()) return;
     act();
   };
 
@@ -591,7 +606,7 @@ function createViewer(): ViewerInternals {
       if (!event.ctrlKey && (event.target as Element | null)?.closest?.(".is-overflowing")) return;
       event.preventDefault();
       const geometry = measure(internals);
-      const factor = Math.exp(-wheelDeltaToPixels(event.deltaY, event.deltaMode, WHEEL_LINE_PX, geometry.viewport.height) * WHEEL_ZOOM_RATE);
+      const factor = Math.exp(-wheelDeltaToPixels(event, WHEEL_LINE_PX, geometry.viewport.height) * WHEEL_ZOOM_RATE);
       const at = toLocalPoint({ x: event.clientX, y: event.clientY }, geometry);
       zoomStepAt(internals, factor, at, "settle", geometry);
     },
@@ -927,6 +942,9 @@ function syncOverflow(internals: ViewerInternals): void {
     if (focused) internals.buttons.close.focus();
   }
 }
+
+// Toolbar presses kept at once, one per pointer (see settled).
+const MAX_TOOLBAR_PRESSES = 8;
 
 // How far a touch on an overflowing toolbar or caption moves before it is
 // known to be that element's scroll (mostly vertical) or a pan.

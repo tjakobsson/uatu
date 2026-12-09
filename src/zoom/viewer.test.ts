@@ -466,6 +466,28 @@ describe("closing the media viewer", () => {
     }
   });
 
+  test("each pointer's press is its own: a touch on another control does not stand in for a mouse drag that comes back onto Close", () => {
+    h.viewer.openMediaViewer({ kind: "raster", src: "http://localhost/shot.png" }, {});
+    const close = h.document.querySelector<HTMLButtonElement>('.media-viewer-toolbar [aria-label="Close image viewer"]')!;
+    const fit = h.document.querySelector<HTMLButtonElement>('.media-viewer-toolbar [aria-label="Fit to screen"]')!;
+    const send = (target: Element, type: string, pointerId: number, pointerType: string, x: number) => {
+      const event = new h.window.Event(type, { bubbles: true, cancelable: true });
+      for (const [key, value] of Object.entries({ clientX: x, clientY: 10, pointerType, button: 0, pointerId, detail: 1 })) Object.defineProperty(event, key, { value });
+      target.dispatchEvent(event);
+    };
+    // The mouse presses Close; a finger presses Fit and lifts again.
+    send(close, "pointerdown", 1, "mouse", 10);
+    send(fit, "pointerdown", 2, "touch", 200);
+    send(fit, "pointerup", 2, "touch", 200);
+    // The mouse drags away and back, and is released on Close: its own
+    // press moved past the slop, whatever the finger's did.
+    send(close, "pointermove", 1, "mouse", 80);
+    send(close, "pointermove", 1, "mouse", 11);
+    send(close, "pointerup", 1, "mouse", 11);
+    send(close, "click", 1, "mouse", 11);
+    expect(h.document.querySelector("dialog.media-viewer")!.hasAttribute("open")).toBe(true);
+  });
+
   test("the close control closes the viewer", () => {
     h.viewer.openMediaViewer({ kind: "mermaid", svg: mermaidSvg(h.document) }, {});
     h.document.querySelector<HTMLButtonElement>(".media-viewer-close")!.click();

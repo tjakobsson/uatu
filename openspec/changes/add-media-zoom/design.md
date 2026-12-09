@@ -705,7 +705,14 @@ beside the media, and the place over the top). A cover counts only where
 the toolbar does not stack above it (`beneathToolbar`, by `stacksAbove`):
 one rule for listed and sampled covers. One tolerance, `WHOLE_EPSILON`
 (1e-6), serves every comparison of the placement, the ranking's pixels,
-shares and control widths included. Down a point's stack of hits, chrome that paints
+shares and control widths included. A whole fit is judged on the box: its
+bounds within that tolerance, and no more than that many square px of what
+shows of it covered by chrome, an area rather than a share. A part of chrome
+is measured where it shows, cut to its clipping ancestors within the chrome
+(`clippedWithin`). One placement context (`Placement`: the frame, its
+toolbar, the page's chrome) is what each step reads, and one stack
+traversal (`firstPaintingHit`) serves the hit test and the paint order,
+each deciding what the hit it finds means. Down a point's stack of hits, chrome that paints
 nothing where hit is looked through in the paint order too
 (`paintsAboveAt`). A toolbar counts as shown (`toolbarShows`) by the
 condition the stylesheet shows it on: hovered or holding focus where the
@@ -974,7 +981,9 @@ activated before its pick opens as soon as `currentSrc` names the pick,
 looked for each animation frame while the open waits (no event announces
 it), as well as on the load or error that ends the wait; an open viewer's
 replacement waiting for a new copy is confirmed the same way (one
-`awaitPick`), and a sync that leaves the same image and the same pick
+`awaitPick`; a load or an error ends that wait only where it settles the
+current selection, so a stale request finishing late does not), and a sync
+that leaves the same image and the same pick
 selection (a document patch that touched neither) keeps that wait, its
 settle bound included, rather than starting it again. A pending open is cancelled when the Preview stops being the
 surface in front: the shell's one answer, `previewIsFrontSurface` in

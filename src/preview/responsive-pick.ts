@@ -129,17 +129,17 @@ function mediaMatches(media: string | null): boolean {
 // placeholder included, and its real one) joins them as a `1x` candidate
 // only as the HTML rules add it: when that `srcset` describes no widths and
 // offers no `1x` of its own.
-function possibleSelections(image: HTMLImageElement): { selections: SrcsetCandidate[][]; fallback: boolean } {
+function possibleSelections(image: HTMLImageElement): { selections: SrcsetCandidate[][]; mayUseImgCandidates: boolean } {
   const selections: SrcsetCandidate[][] = [];
   for (const { candidates, typeSupported } of matchingSources(image)) {
     selections.push(candidates);
-    if (typeSupported === true) return { selections, fallback: false };
+    if (typeSupported === true) return { selections, mayUseImgCandidates: false };
   }
   const offered = srcsetCandidates(image.getAttribute("srcset") ?? "");
   const srcJoins = !offered.some(candidate => candidate.width !== null || candidate.density === 1);
   const own = srcJoins ? [image.getAttribute("src") ?? "", previewImageSource(image)].map(url => ({ url, density: 1, width: null, descriptor: null })) : [];
   selections.push(resolvedCandidates([...offered, ...own], image.baseURI));
-  return { selections, fallback: true };
+  return { selections, mayUseImgCandidates: true };
 }
 
 // What a responsive image's pick is made from, as far as the page can tell
@@ -234,8 +234,8 @@ export function namedPick(image: HTMLImageElement): string {
 // candidates, or the visibility loader's placeholder where it may be the
 // fallback.
 function selectionMayPick(image: HTMLImageElement, url: string): boolean {
-  const { selections, fallback } = possibleSelections(image);
-  return selections.some(candidates => candidates.some(candidate => candidate.url === url)) || (fallback && showsPreviewPlaceholder(image));
+  const { selections, mayUseImgCandidates } = possibleSelections(image);
+  return selections.some(candidates => candidates.some(candidate => candidate.url === url)) || (mayUseImgCandidates && showsPreviewPlaceholder(image));
 }
 
 // Wait for the browser to pick a responsive image's source: `picked` runs
@@ -272,8 +272,16 @@ export function awaitPick(image: HTMLImageElement, signal: AbortSignal, wanted: 
     waiting.abort();
     picked();
   };
-  image.addEventListener("load", once, { signal: waiting.signal });
-  image.addEventListener("error", once, { signal: waiting.signal });
+  // A load or an error ends the wait only where it settles the current
+  // selection: one for a URL that selection no longer offers (a stale
+  // request finishing late) leaves it waiting. An error that names nothing
+  // is the current pick failing.
+  const outcome = () => {
+    const shown = image.currentSrc;
+    if (!shown || namedPick(image) || selectionMayPick(image, shown)) once();
+  };
+  image.addEventListener("load", outcome, { signal: waiting.signal });
+  image.addEventListener("error", outcome, { signal: waiting.signal });
   // The settle bound, started again by every selection change while the
   // wait lasts: a selection the browser answers with the image it shows gets
   // its own half second, whatever the ones before it came to.

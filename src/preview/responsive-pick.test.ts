@@ -204,6 +204,22 @@ describe("a selection by width", () => {
 });
 
 describe("waiting for a pick", () => {
+  test("a load for a URL the current selection no longer offers ends no wait: the new pick still does", () => {
+    const { window, image, set } = page('<picture><source srcset="./small.png 1x"><img src="./a.png" alt=""></picture>');
+    set("currentSrc", `${BASE}small.png`);
+    notePickSettled(image);
+    image.parentElement!.querySelector("source")!.setAttribute("srcset", "./other.png 1x");
+    let picked = 0;
+    awaitPick(image, new AbortController().signal, () => true, () => { picked += 1; });
+    // A late load of the old request, small.png still named: not this selection's.
+    image.dispatchEvent(new (window as any).Event("load"));
+    expect(picked).toBe(0);
+    set("currentSrc", `${BASE}other.png`);
+    nextFrame();
+    expect(picked).toBe(1);
+  });
+
+
   test("a bound that passes for a selection no longer current starts again rather than settling, though no frame has seen the change", () => {
     const { image, set } = page('<picture><source srcset="./small.png 1x"><img src="./a.png" alt=""></picture>');
     const source = image.parentElement!.querySelector("source")!;

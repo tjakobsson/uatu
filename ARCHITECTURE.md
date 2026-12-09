@@ -2307,7 +2307,13 @@ input, the carry, the viewer, image loads and diagram renders act only
 inside it, so a late load or render of an
 earlier revision, or of another file's body while the next one loads, does
 nothing, and until the next file mounts the old body's media neither zooms
-nor opens the viewer (`InlineZoomOptions.active`). A responsive image is framed as its whole `<picture>`, and the viewer
+nor opens the viewer (`InlineZoomOptions.active`). The one thing a load or
+an error leaves behind outside the presented body is element-local: the
+image observes it (`observePickOutcome`, always, since an error does not
+fire again), and it is admitted to that selection's settled pick only while
+the body is presented, or on adoption (`admitPickOutcome`, through
+`notePickOutcome`); a wait for a pick ends only on an outcome that settles
+the current selection. A responsive image is framed as its whole `<picture>`, and the viewer
 shows the source the browser picked (`currentSrc`), following a new copy
 once its pick is named or settled for its current selection
 (`preview/responsive-pick.ts`: `namedPick`, `awaitPick`; never on

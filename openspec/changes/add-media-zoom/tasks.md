@@ -1068,6 +1068,22 @@ E2E fixtures go through `/__e2e/reset` extras, as in
   `hasLinkModifier` in `shared/link-click.ts`. Typed identity stays skipped
   (round 22).
 
+## 56. Forty-ninth review fixes
+
+- [x] 56.1 The viewer's toolbar presses are kept per pointer; a click reads
+  its own pointer's travel.
+- [x] 56.2 `wheelDeltaToPixels` takes the event and reads `deltaMode` before
+  `deltaY` (Firefox).
+- [x] 56.3 A load or error ends a pick wait only where it settles the
+  current selection.
+- [x] 56.4 Chrome parts are cut to their clipping ancestors within the
+  chrome (`clippedWithin`).
+- [x] 56.5 A whole fit allows at most 1e-6 square px covered by chrome, an
+  area, and bounds within 1e-6 px; the share ranks partial places only.
+- [x] 56.6 ARCHITECTURE: observation versus admission of a pick outcome.
+- [x] 56.7 `firstPaintingHit` shared by `probe` and `paintsAboveAt`; a
+  `Placement` context; `mayUseImgCandidates`.
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with

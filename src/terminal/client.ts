@@ -783,7 +783,7 @@ export function mountTerminalPanel(options: MountTerminalOptions): TerminalPanel
           // Wheel-down (positive deltaY) scrolls content down = arrow down,
           // the opposite sign convention from a downward finger drag.
           const translated = swipeToArrowSequences({
-            deltaY: -wheelDeltaToPixels(event.deltaY, event.deltaMode, cellHeight, pageHeight),
+            deltaY: -wheelDeltaToPixels(event, cellHeight, pageHeight),
             cellHeight,
             applicationCursor: term.modes.applicationCursorKeysMode,
             carry: wheelCarry,
