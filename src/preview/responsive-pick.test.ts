@@ -118,11 +118,32 @@ describe("a <source> of a type the browser rejects", () => {
   });
 });
 
+describe("the fallback's own source", () => {
+  test("is no candidate where the <img> srcset describes widths: the browser then ignores src", () => {
+    matches = { "(min-width: 9999px)": false };
+    const { image, set } = page('<picture><source media="(min-width: 9999px)" srcset="./wide.png"><img src="./a.png" srcset="./a-400.png 400w, ./a-800.png 800w" alt=""></picture>');
+    set("currentSrc", `${BASE}a.png`);
+    expect(namedPick(image)).toBe("");
+    set("currentSrc", `${BASE}a-800.png`);
+    expect(namedPick(image)).toBe(`${BASE}a-800.png`);
+  });
+
+  test("is no candidate where the srcset already has a 1x one, and is one where it has only densities above it", () => {
+    matches = { "(min-width: 9999px)": false };
+    const own1x = page('<picture><source media="(min-width: 9999px)" srcset="./wide.png"><img src="./a.png" srcset="./a-1x.png 1x, ./a-2x.png 2x" alt=""></picture>');
+    own1x.set("currentSrc", `${BASE}a.png`);
+    expect(namedPick(own1x.image)).toBe("");
+    const only2x = page('<picture><source media="(min-width: 9999px)" srcset="./wide.png"><img src="./a.png" srcset="./a-2x.png 2x" alt=""></picture>');
+    only2x.set("currentSrc", `${BASE}a.png`);
+    expect(namedPick(only2x.image)).toBe(`${BASE}a.png`);
+  });
+});
+
 describe("a selection by width", () => {
   // A <picture> picking by width, settled on small.png in a 400px viewport.
   function widthPicture() {
     const page_ = page('<picture><source srcset="./small.png 400w, ./large.png 800w" sizes="100vw"><img src="./a.png" alt=""></picture>');
-    Object.assign(page_.window, { innerWidth: 400, devicePixelRatio: 1 });
+    Object.assign(page_.window, { innerWidth: 400, innerHeight: 600, devicePixelRatio: 1 });
     page_.set("currentSrc", `${BASE}small.png`);
     notePickSettled(page_.image);
     return page_;
@@ -159,6 +180,12 @@ describe("a selection by width", () => {
   test("a device pixel ratio change is a new selection too", () => {
     const { window, image } = widthPicture();
     window.devicePixelRatio = 2;
+    expect(namedPick(image)).toBe("");
+  });
+
+  test("so is a viewport height change, which a height-dependent `sizes` or `media` reads", () => {
+    const { window, image } = widthPicture();
+    window.innerHeight = 300;
     expect(namedPick(image)).toBe("");
   });
 });

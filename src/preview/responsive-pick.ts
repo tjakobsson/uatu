@@ -125,17 +125,21 @@ function mediaMatches(media: string | null): boolean {
 // whose `type` it supports (matchingSources passes over a type it rejects);
 // a type it has not answered for yet may be taken or not, so every matching
 // <source> up to the first it surely takes (no `type`, or one it supports)
-// may be the one, and the <img>'s own `srcset` candidates and its source
-// (`1x`, the one it holds, a placeholder included, and its real one) only
-// when no such <source> stops the search before it.
+// may be the one, and the <img>'s own `srcset` candidates only when no such
+// <source> stops the search before it. Its source (the one it holds, a
+// placeholder included, and its real one) joins them as a `1x` candidate
+// only as the HTML rules add it: when that `srcset` describes no widths and
+// offers no `1x` of its own.
 function possibleSelections(image: HTMLImageElement): { selections: Candidate[][]; fallback: boolean } {
   const selections: Candidate[][] = [];
   for (const { candidates, type } of matchingSources(image)) {
     selections.push(candidates);
     if (type === true) return { selections, fallback: false };
   }
-  const own = [image.getAttribute("src") ?? "", previewImageSource(image)].map(url => ({ url, density: 1, width: null, descriptor: null }));
-  selections.push(resolvedCandidates([...srcsetCandidates(image.getAttribute("srcset") ?? ""), ...own], image.baseURI));
+  const offered = srcsetCandidates(image.getAttribute("srcset") ?? "");
+  const srcJoins = !offered.some(candidate => candidate.width !== null || candidate.density === 1);
+  const own = srcJoins ? [image.getAttribute("src") ?? "", previewImageSource(image)].map(url => ({ url, density: 1, width: null, descriptor: null })) : [];
+  selections.push(resolvedCandidates([...offered, ...own], image.baseURI));
   return { selections, fallback: true };
 }
 
@@ -143,7 +147,8 @@ function possibleSelections(image: HTMLImageElement): { selections: Candidate[][
 // without the browser naming it: the <source> it selects from (that very
 // element, matchedSource) with all of its selection inputs, the <img>'s
 // own, and what turns widths and densities into a pick: the viewport's
-// width (which `sizes` is read against) and the device pixel ratio.
+// width and height (which `sizes` and `media` can read) and the device pixel
+// ratio.
 // Anything that makes them differ is another selection, and a pick settled
 // for one selection says nothing about the next.
 type PickSelection = { source: Element | null; inputs: string };
@@ -157,6 +162,7 @@ function pickSelection(image: HTMLImageElement): PickSelection {
       read(image, ["srcset", "sizes"]),
       previewImageSource(image),
       image.ownerDocument.defaultView?.innerWidth ?? null,
+      image.ownerDocument.defaultView?.innerHeight ?? null,
       image.ownerDocument.defaultView?.devicePixelRatio ?? null,
     ]),
   };

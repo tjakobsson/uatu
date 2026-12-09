@@ -314,7 +314,7 @@ function stacksAbove(element: Element, other: Element): boolean | null {
       if (!style) return null;
       const position = style.position ?? "static";
       const z = Number.parseInt(style.zIndex ?? "", 10);
-      if (createsStackingContext(node, style, position, z)) found = Number.isFinite(z) ? z : 0;
+      if (createsStackingContext(node, style, position, z)) found = Number.isFinite(z) && zIndexApplies(node, position) ? z : 0;
       else if (position !== "static" && found === FLOW_LEVEL) found = 0;
     }
     return found;
@@ -333,23 +333,30 @@ const FLOW_LEVEL = -0.5;
 // Whether an element makes a stacking context, by the CSS rules: positioned
 // with a z-index, fixed or sticky, a flex or grid item with a z-index, or
 // any of the properties that make one whatever the position (opacity below
-// 1, a transform, filter, perspective, clip-path, mask, a blend mode,
-// isolation, containment of layout or paint, or will-change naming one).
-// Its z-index, auto counting as 0, is then its level (see stacksAbove).
+// 1, a transform or an individual translate, rotate or scale, filter,
+// perspective, clip-path, mask, a blend mode, isolation, containment of
+// layout or paint, or will-change naming one). Its level (see stacksAbove)
+// is its z-index where a z-index applies to it (zIndexApplies), else 0.
 function createsStackingContext(node: Element, style: CSSStyleDeclaration, position: string, z: number): boolean {
   if (position === "fixed" || position === "sticky") return true;
-  if (Number.isFinite(z)) {
-    if (position !== "static") return true;
-    const parent = node.parentElement && node.ownerDocument.defaultView?.getComputedStyle?.(node.parentElement)?.display;
-    if (parent && /(^|\s|-)(flex|grid)$/.test(parent)) return true;
-  }
+  if (Number.isFinite(z) && zIndexApplies(node, position)) return true;
   const set = (value: string | undefined, none = "none") => value !== undefined && value !== "" && value !== none;
   if (style.opacity !== undefined && style.opacity !== "" && Number.parseFloat(style.opacity) < 1) return true;
-  if (set(style.transform) || set(style.filter) || set(style.perspective) || set(style.clipPath)) return true;
+  if (set(style.transform) || set(style.translate) || set(style.rotate) || set(style.scale)) return true;
+  if (set(style.filter) || set(style.perspective) || set(style.clipPath)) return true;
   if (set(style.mask) || set(style.maskImage) || set(style.backdropFilter)) return true;
   if (set(style.mixBlendMode, "normal") || style.isolation === "isolate") return true;
   if (/\b(layout|paint|strict|content)\b/.test(style.contain ?? "")) return true;
   return /\b(transform|opacity|filter|perspective|clip-path|mask|isolation|mix-blend-mode|z-index|position)\b/.test(style.willChange ?? "");
+}
+
+// Whether a z-index applies to an element: it is positioned, or a flex or
+// grid item. Elsewhere the CSS rules ignore it (a static block's stacking
+// context, made by opacity say, then sits at level 0).
+function zIndexApplies(node: Element, position: string): boolean {
+  if (position !== "static") return true;
+  const parent = node.parentElement && node.ownerDocument.defaultView?.getComputedStyle?.(node.parentElement)?.display;
+  return Boolean(parent && /(^|\s|-)(flex|grid)$/.test(parent));
 }
 
 function pointerEventsOf(element: Element): string | undefined {
@@ -513,16 +520,16 @@ export function placeCompactToolbar(host: HTMLElement, toolbar: HTMLElement | nu
   // Above and below: from the frame's left edge, moved left as far as it
   // would otherwise run past the right of the visible area, never past its
   // left.
-  const across = sizedFor(visible.right - visible.left);
-  const shift = Math.max(visible.left - frame.left, Math.min(0, visible.right - across.width - frame.left));
-  const acrossLeft = frame.left + shift;
+  const aboveBelowLayout = sizedFor(visible.right - visible.left);
+  const shift = Math.max(visible.left - frame.left, Math.min(0, visible.right - aboveBelowLayout.width - frame.left));
+  const aboveBelowLeft = frame.left + shift;
   // Beside: the media's own box, which can run past the frame's (a width%
   // image with `hspace` fills its frame before its margins), at the top of
   // the part in view (past any sticky header).
   const media = mediaBox();
   const besideRight = media.left + media.width;
-  const right = sizedFor(visible.right - besideRight);
-  const left = sizedFor(media.left - visible.left);
+  const besideRightLayout = sizedFor(visible.right - besideRight);
+  const besideLeftLayout = sizedFor(media.left - visible.left);
   // A 4px gap below the top of the part in view, where there is room for
   // it: what is left there gives it up rather than the place.
   const topFor = (layout: ToolbarLayout) => {
@@ -531,12 +538,12 @@ export function placeCompactToolbar(host: HTMLElement, toolbar: HTMLElement | nu
     return top + clamp(end - top, 0, 4);
   };
   const candidates: ToolbarCandidate[] = [
-    { place: "above", layout: across, x: acrossLeft, y: frame.top - across.height },
-    { place: "below", layout: across, x: acrossLeft, y: frame.bottom },
-    { place: "beside", layout: right, x: besideRight, y: topFor(right) },
-    { place: "beside", layout: left, x: media.left - left.width, y: topFor(left) },
+    { place: "above", layout: aboveBelowLayout, x: aboveBelowLeft, y: frame.top - aboveBelowLayout.height },
+    { place: "below", layout: aboveBelowLayout, x: aboveBelowLeft, y: frame.bottom },
+    { place: "beside", layout: besideRightLayout, x: besideRight, y: topFor(besideRightLayout) },
+    { place: "beside", layout: besideLeftLayout, x: media.left - besideLeftLayout.width, y: topFor(besideLeftLayout) },
     // Over the top of the part in view: the one place left in view.
-    { place: "overlay", layout: across, x: acrossLeft, y: topFor(across) },
+    { place: "overlay", layout: aboveBelowLayout, x: aboveBelowLeft, y: topFor(aboveBelowLayout) },
   ];
   // A place is taken only if the toolbar's whole box, width and height,
   // shows there: inside the visible area, and the page's own (no sticky
@@ -708,6 +715,9 @@ export class ToolbarScrollWatch {
     shows(): boolean;
     place(): void;
     nextFrame(run: () => void, cancelled: () => void): void;
+    // Run now behind the owner's gate (its ownership check), as `nextFrame`
+    // runs a frame; `cancelled` instead where it no longer owns the media.
+    gate(run: () => void, cancelled: () => void): void;
     document(): Document;
   }) {}
 
@@ -765,8 +775,10 @@ export class ToolbarScrollWatch {
   // a frame already: placed now if it shows, else let go.
   placeIfShown(): void {
     if (!this.stop) return;
-    if (this.hooks.shows()) this.hooks.place();
-    else this.unwatch();
+    this.hooks.gate(() => {
+      if (this.hooks.shows()) this.hooks.place();
+      else this.unwatch();
+    }, () => this.unwatch());
   }
 
   unwatch(): void {

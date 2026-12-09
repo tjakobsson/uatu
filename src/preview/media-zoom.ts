@@ -597,11 +597,7 @@ function attachImage({ image, activator, verticalAlign, float }: ImageCandidate)
   // `syncPreviewViewer`, which waits for a load only for a responsive image.)
   const loaded = () => {
     if (!image.isConnected || image.naturalWidth === 0) return;
-    // Observed by the element whether or not its body is presented (an
-    // error does not fire again when it is); admitted as its selection's
-    // settled pick only while presented (here, or on adoption).
-    observePickOutcome(image);
-    if (presents(image)) admitPickOutcome(image);
+    notePickOutcome(image);
     // The browser picked the fallback, and that holds the placeholder. A
     // <source> it picked is real even while the fallback holds one.
     // A load in a body no longer presented (an earlier revision's, another
@@ -629,9 +625,7 @@ function attachImage({ image, activator, verticalAlign, float }: ImageCandidate)
   // syncPreviewViewer); a source that fails instead ends that wait: the
   // viewer keeps what it shows, at fit, as for any replacement that fails.
   image.addEventListener("error", () => {
-    // As for a load (see `loaded`).
-    observePickOutcome(image);
-    if (presents(image)) admitPickOutcome(image);
+    notePickOutcome(image);
     if (pictureOf(image) && presents(image) && viewer?.identity === identity()) viewer.session.cancelReplacementAndFit();
   }, { signal: listening.signal });
   const ifLoaded = () => {
@@ -639,6 +633,16 @@ function attachImage({ image, activator, verticalAlign, float }: ImageCandidate)
   };
   record.checkLoaded = ifLoaded;
   return ifLoaded;
+}
+
+// A load or an error of a framed image: observed by the element whether or
+// not its body is presented (an error does not fire again when it is), and
+// admitted as its selection's settled pick only while presented (here, or on
+// adoption, see adoptPreviewMedia). The one place that ownership decision is
+// made for both events.
+function notePickOutcome(image: HTMLImageElement): void {
+  observePickOutcome(image);
+  if (presents(image)) admitPickOutcome(image);
 }
 
 // A responsive image activated before the browser has picked its source

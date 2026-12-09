@@ -480,6 +480,7 @@ class InlineController implements InlineZoom {
     shows: () => this.toolbarShows(),
     place: () => this.placeToolbar(),
     nextFrame: (run, cancelled) => this.nextFrame(run, cancelled),
+    gate: (run, cancelled) => this.guardCallback(run, cancelled)(),
     document: () => this.frame.ownerDocument,
   });
 
@@ -1147,8 +1148,10 @@ class InlineController implements InlineZoom {
   // and a vector candidate is never loaded twice.
   private bitmapSize(): Size {
     const image = this.stage as HTMLImageElement;
-    // Sanitizing strips an <img>'s own `srcset`, and chat emits none: only a
-    // <picture> picks a candidate.
+    // No standalone <img> is density-selected: rendering strips an <img>'s
+    // own `srcset` and `sizes` (Markdown and AsciiDoc alike, render/markdown.ts
+    // and render/asciidoc.ts keep none), the image file preview sets `src`
+    // alone, and chat emits none. Only a <picture> picks a candidate.
     const responsive = image.parentElement?.tagName === "PICTURE";
     if (!responsive) return { width: image.naturalWidth, height: image.naturalHeight };
     const source = image.currentSrc;

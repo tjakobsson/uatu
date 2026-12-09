@@ -1673,7 +1673,37 @@ describe("inline controls for narrow media", () => {
     expect(frame.classList.contains("has-toolbar-below")).toBe(true);
   });
 
-  for (const [property, value] of [["transform", "translateZ(0px)"], ["opacity", "0.99"]] as const) {
+  test("a z-index on a static element that is no flex or grid item is ignored: its opacity's stacking context sits at level 0, beneath a higher overlay", () => {
+    // The media's column: static, opacity below 1 (a stacking context), and a
+    // z-index the CSS rules ignore there. The overlay, earlier in the page,
+    // is fixed at z-index 2 and passed through by the pointer.
+    const { window, document } = dom('<aside id="overlay"></aside><div id="column"><p id="p"><img id="i" alt="Narrow" src="a.png"></p></div>');
+    window.innerWidth = 400;
+    window.innerHeight = 600;
+    const overlay = document.getElementById("overlay")!;
+    const column = document.getElementById("column")!;
+    const paragraph = document.getElementById("p")!;
+    placeAt(overlay, 100, 90, 300, 70);
+    const outside = (x: number, y: number) => x < 0 || y < 0 || x > 400 || y > 600;
+    (document as any).elementFromPoint = (x: number, y: number) => (outside(x, y) ? null : paragraph);
+    (document as any).elementsFromPoint = (x: number, y: number) => (outside(x, y) ? [] : [paragraph, document.body, document.documentElement]);
+    const style = (element: Element): Record<string, string> =>
+      element === overlay ? { position: "fixed", visibility: "visible", opacity: "1", pointerEvents: "none", zIndex: "2" }
+        : element === column ? { position: "static", visibility: "visible", opacity: "0.99", zIndex: "5" }
+        : element === document.body ? { position: "static", visibility: "visible", opacity: "1", display: "block" }
+        : { position: "static", visibility: "visible", opacity: "1" };
+    window.getComputedStyle = (element: Element) => ({ ...style(element), getPropertyValue: (name: string) => style(element)[name] ?? "" });
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    placeAt(frame, 150, 150, 100, 100);
+    placeAt(image, 150, 150, 100, 100);
+    wrappingToolbar(frame, 150, 102);
+    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    frame.dispatchEvent(event(window, "focusin"));
+    expect(frame.classList.contains("has-toolbar-below")).toBe(true);
+  });
+
+  for (const [property, value] of [["transform", "translateZ(0px)"], ["opacity", "0.99"], ["translate", "10px"], ["rotate", "1deg"], ["scale", "1.01"]] as const) {
     test(`a stacking context the media sits in (${property}) is a layer of its own: a fixed overlay the pointer passes through, earlier in the page and with no z-index, is beneath it`, () => {
       // The overlay comes first in the page; the media's column comes after
       // and makes a stacking context (z-index auto, so level 0), which paints
@@ -1860,6 +1890,47 @@ describe("inline controls for narrow media", () => {
     } finally {
       proto.observe = observe;
     }
+  });
+
+  test("chrome appearing while the surface no longer owns the media places nothing: the same gate as a scroll's placement", async () => {
+    const { window, document, nextFrame, frames } = dom('<p><img id="i" alt="Narrow" src="a.png"></p>');
+    window.innerWidth = 400;
+    window.innerHeight = 600;
+    let fab: Element | null = null;
+    (document as any).elementFromPoint = (x: number, y: number) =>
+      x < 0 || y < 0 || x > 400 || y > 600 ? null : fab && x >= 170 && x <= 180 && y >= 120 && y <= 130 ? fab : document.body;
+    window.getComputedStyle = (element: Element) => ({
+      position: element === fab ? "fixed" : "static",
+      getPropertyValue: (name: string) => (name === "position" && element === fab ? "fixed" : ""),
+    });
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    placeAt(frame, 150, 150, 100, 100);
+    placeAt(image, 150, 150, 100, 100);
+    wrappingToolbar(frame, 150, 102);
+    for (const [key, value] of Object.entries({ naturalWidth: 400, naturalHeight: 400, complete: true, clientWidth: 100, getClientRects: () => [{}] })) Object.defineProperty(image, key, { configurable: true, value });
+    let owned = true;
+    attachInlineZoom(frame, { kind: "raster", open: () => {}, active: () => owned });
+    control(frame, "Zoom in").click();
+    for (let i = 0; i < 3; i += 1) {
+      await Promise.resolve();
+      nextFrame();
+    }
+    expect(frame.classList.contains("has-toolbar-below")).toBe(false);
+    // The surface no longer presents the media (another file selected).
+    owned = false;
+    fab = document.createElement("button");
+    placeAt(fab, 170, 120, 10, 10);
+    document.body.append(fab);
+    await Promise.resolve();
+    await Promise.resolve();
+    nextFrame();
+    expect(frame.classList.contains("has-toolbar-below")).toBe(false);
+    // Let go: a further change asks for no frame.
+    document.body.setAttribute("data-other", "x");
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(frames()).toBe(0);
   });
 
   test("a sticky header over a single pixel of the place above is enough to send the toolbar below", () => {

@@ -243,20 +243,28 @@ Visit https://example.com and ~~remove~~ text.`);
 });
 
 describe("renderMarkdownToHtml responsive images", () => {
-  test("keeps what the browser picks a responsive image by: a <source>'s sizes and type, an <img>'s srcset and sizes", () => {
+  test("keeps a <source>'s srcset and media, as it always has, and nothing more of a responsive image's selection", () => {
     const { html } = renderMarkdownToHtml('<picture><source srcset="./a.webp 1x, ./a@2x.webp 2x" sizes="50vw" type="image/webp" media="(min-width: 600px)"><img src="./a.png" srcset="./a.png 1x, ./a@2x.png 2x" sizes="25vw" alt="pic"></picture>\n');
-    expect(html).toContain('<source srcset="./a.webp 1x, ./a@2x.webp 2x" sizes="50vw" type="image/webp" media="(min-width: 600px)">');
-    expect(html).toContain('<img src="./a.png" srcset="./a.png 1x, ./a@2x.png 2x" sizes="25vw" alt="pic">');
+    expect(html).toContain('<source srcset="./a.webp 1x, ./a@2x.webp 2x" media="(min-width: 600px)">');
+    expect(html).toContain('<img src="./a.png" alt="pic">');
   });
 
-  test("keeps only srcset candidates an image src may name: relative or http(s), never another scheme", () => {
-    const { html } = renderMarkdownToHtml('<picture><source srcset="javascript:alert(1) 1x, ./ok.png 2x"><img src="./a.png" srcset="data:image/png;base64,AAAA 1x, https://example.com/b.png 2x" alt="mixed"></picture>\n\n<img src="./c.png" srcset="file:///etc/passwd 1x" alt="none left">\n');
-    expect(html).toContain('<source srcset="./ok.png 2x">');
-    expect(html).toContain('srcset="https://example.com/b.png 2x"');
-    expect(html).not.toContain("javascript:");
-    expect(html).not.toContain("data:image");
-    expect(html).not.toContain("file:");
-    expect(html).toContain('<img src="./c.png" alt="none left">');
+  test("keeps only <source> srcset candidates an image src may name: relative or http(s), however the scheme is disguised", () => {
+    const disguised = [
+      "javascript:alert(1) 1x",
+      "\u0001javascript:alert(2) 1x",
+      "java\tscript:alert(3) 1x",
+      "JAVASCRIPT:alert(4) 1x",
+      "data:image/png;base64,AAAA 1x",
+      "file:///etc/passwd 1x",
+    ];
+    for (const bad of disguised) {
+      const { html } = renderMarkdownToHtml(`<picture><source srcset="${bad}, ./ok.png 2x"><img src="./a.png" alt="mixed"></picture>\n`);
+      expect(html).toContain('<source srcset="./ok.png 2x">');
+    }
+    const { html } = renderMarkdownToHtml('<picture><source srcset="https://example.com/b.png 1x"><img src="./a.png" alt="remote"></picture>\n\n<picture><source srcset="file:///x.png 1x" media="(min-width: 1px)"><img src="./c.png" alt="none left"></picture>\n');
+    expect(html).toContain('<source srcset="https://example.com/b.png 1x">');
+    expect(html).toContain('<source media="(min-width: 1px)">');
   });
 });
 

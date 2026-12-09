@@ -991,6 +991,28 @@ E2E fixtures go through `/__e2e/reset` extras, as in
 - [x] 51.8 Candidates carry their resolved URL and descriptor; `stopChild`
   in `tests/e2e/process-fixtures.ts`; the two trailing blank lines fixed.
 
+## 52. Forty-fifth review fixes
+
+- [x] 52.1 Scope: round 44's sanitizer widening reverted (the user's
+  "srcset: revert, keep exclusion"). Rendering again keeps only a
+  `<source>`'s `srcset` and `media`. Main never URL-checked `<source>`
+  `srcset`, so `sanitizeSrcsets` stays for `<source>` only, normalizing as
+  the browser's URL parser does. `srcset.ts` stays in `shared/` (render/
+  uses it).
+- [x] 52.2 The pick selection includes the viewport's height.
+- [x] 52.3 The fallback `src` joins as a `1x` candidate only per the HTML
+  rules (no width descriptors, no `1x` of its own).
+- [x] 52.4 `createsStackingContext` takes translate, rotate and scale; a
+  z-index counts only where it applies (`zIndexApplies`).
+- [x] 52.5 Chrome-triggered placement goes through the controller's gate
+  (`ToolbarScrollWatch` hook `gate`).
+- [x] 52.6 No standalone `<img>` is density-selected after the revert:
+  documented in `bitmapSize`, nothing added.
+- [x] 52.7 Design made consistent with the revert; pick inputs told apart
+  from the carry identity.
+- [x] 52.8 `notePickOutcome` shares the observe/admit decision;
+  `aboveBelowLayout`, `besideRightLayout`, `besideLeftLayout`.
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with

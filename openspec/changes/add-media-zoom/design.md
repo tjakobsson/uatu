@@ -769,8 +769,10 @@ pixelation threshold counts device pixels the same way, through one rule
 zoom (inline zoom never goes below fit); in the viewer it is a scale above
 the current fit scale, so 1:1 counts only where it zooms in. "Natural" is
 the bitmap's width (measured only for raster media zoomed past fit, and for
-any image in a `<picture>` (sanitizing strips an `<img>`'s own `srcset`), whose density descriptor can
-apply even when its URL is the fallback's own): a `srcset` candidate reports its width over its density
+any image in a `<picture>`, whose density descriptor can apply even when its
+URL is the fallback's own; no standalone `<img>` is density-selected, since
+rendering keeps no `<img>` `srcset`, the image file preview sets only `src`,
+and chat emits none): a `srcset` candidate reports its width over its density
 descriptor, so inline measures that source from a copy loaded without one,
 as the viewer shows it (smooth until known). A 200px PNG laid
 out 200 CSS px wide on a 2× screen is enlarged at fit and still smooth there:
@@ -858,12 +860,16 @@ Identity:
   interchangeable, so removing an earlier one hands its zoom to the next.
   A plain diff of the ordered list was considered and rejected as more
   machinery than this needs.
-- **Responsive image:** everything that picks what it shows, the `srcset`
-  (descriptors included) and `media` as authored of each `<source>` before
-  its `<img>` (the browser ignores one after it, so an edit there keeps the
-  zoom), and its fallback `<img>` source, rather than the one shown.
-  Sanitizing keeps no other selection attribute (`sizes`, `type`, an
-  `<img>`'s own `srcset`). The browser picks a candidate only as it loads,
+- **Responsive image (carry identity):** everything rendering keeps that
+  picks what it shows, the `srcset` (descriptors included) and `media` as
+  authored of each `<source>` before its `<img>` (the browser ignores one
+  after it, so an edit there keeps the zoom), and its fallback `<img>`
+  source, rather than the one shown. Rendering keeps no other selection
+  attribute (`sizes`, `type`, an `<img>`'s own `srcset` or `sizes`: the
+  exclusion this change keeps), and holds each `<source>` `srcset`
+  candidate to a relative or http(s) URL (`sanitizeSrcsets`). This identity
+  matches media across re-renders; the pick inputs below decide only what
+  the browser has picked now. The browser picks a candidate only as it loads,
   after the new copy has to be matched, so an edit to any of them makes it
   another image, which starts at fit. For the same reason an open viewer
   follows a new copy of a responsive image only once that copy's pick is
@@ -951,21 +957,25 @@ which the observers of the shell's stamps fire on every transition, an open
 modal removed from the page included (elements added or removed are
 watched too: that closes it with no attribute changing; a separate
 observer, as linkedom drops the root's attribute records when one observer
-takes both). A settled pick (`settledPick`) belongs to the selection it
-settled (`PickSelection`: the matched <source> element itself with its
-`srcset`, `sizes`, `type` and `media`, and the <img>'s `srcset`, `sizes` and
-source); once the picture selects again, the new pick is waited for, and
-the `currentSrc` the old selection settled on (kept with `settledPick`)
+takes both). A settled pick belongs to the selection it settled
+(`PickSelection`, the pick inputs, as opposed to the carry identity above:
+the matched <source> element itself with what rendering leaves it, its
+`srcset` and `media`, the <img>'s source, and what turns widths and
+densities into a pick: the viewport's width and height and the device pixel
+ratio; the code also reads `sizes`, `type` and an <img> `srcset` where raw
+HTML has them, which rendered documents never do); once the picture selects again, the new pick is waited for, and
+the `currentSrc` the old selection settled on (kept with the settled pick)
 names no pick of the new one even where the new candidates include it. A
 `currentSrc` names a pick only when it belongs to the current selection
-(`namedPick`: one of the URLs it may pick from, `selectionCandidates`, or
+(`namedPick`: one of the URLs it may pick from, `selectionMayPick` over
+`possibleSelections`, or
 the loader's placeholder where it may be the fallback), since after a
 resize the browser can still report the previous pick while the new one
 loads, unless it is the only URL the new selection could pick at the
 display's density (`onlyPickAtDensity`: two `<source>`s picking one URL
-alike load nothing again). The selection includes what turns widths and
-densities into a pick: the viewport's width and the device pixel ratio.
-Where the browser answers a new selection with the image already shown,
+alike load nothing again). The fallback's own source joins its `srcset`
+as a `1x` candidate only as the HTML rules add it (no width descriptors,
+no `1x` of its own). Where the browser answers a new selection with the image already shown,
 nothing loads and nothing new is named, so `awaitPick` takes the image shown
 as the pick after `PICK_SETTLE_MS` (500 ms), if the current selection may
 pick it (`selectionMayPick`; an old URL it no longer offers is never
@@ -981,17 +991,21 @@ as one the browser may take. A load or an error is observed by the element
 always (`observePickOutcome`) and admitted as its selection's settled pick
 only while the surface owns it (`admitPickOutcome`: presented, or on
 adoption). Candidates carry their resolved URL with their descriptor.
-Rendering keeps a responsive image's selection attributes (`<source>`
-`sizes` and `type`, `<img>` `srcset` and `sizes`), each `srcset` candidate
-held to a relative or http(s) URL (`sanitizeSrcsets`, in
-`render/markdown.ts`, for documents, AsciiDoc and chat); the parser is
-`shared/srcset.ts`. One enumeration
+Rendering keeps only a `<source>`'s `srcset` and `media` of a responsive
+image, and holds each of those `srcset` candidates to a relative or
+http(s) URL, read as the browser's URL parser reads it (C0 controls and
+spaces trimmed, tabs and newlines removed, the scheme in any case;
+`sanitizeSrcsets` in `render/markdown.ts`, for documents, AsciiDoc and
+chat), which the default schema never checked; the parser is
+`shared/srcset.ts`, which render/ shares with the preview. One enumeration
 (`matchingSources`) gives the sources the browser
 may select from, each with its usable candidates, passing over a `srcset`
-that offers none; `matchedSource` stops at the first, `selectionCandidates`
-at the first with no `type`. It is
-written whether or not the body is presented: it is that image's own fact,
-and an error does not fire again when the body is presented again. The
+that offers none or a type the browser rejects; `matchedSource` stops at
+the first, `possibleSelections` at the first the browser surely takes (no
+`type`, or a supported one). A load or an error is observed whether or not
+the body is presented (an error does not fire again when the body is
+presented again) and counts for the selection only once admitted, while
+the surface owns the image (`notePickOutcome` in `media-zoom.ts`). The
 viewer's carry compares the content's known shape only (`ShownContent.shape`:
 an image's intrinsic size, a diagram's viewBox or drawn size), never the
 fallback or default size its `base` stands in with. A swap never lets an

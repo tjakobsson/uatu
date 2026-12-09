@@ -34,11 +34,10 @@ export const SYNTAX_HIGHLIGHT_BYTES_LIMIT = 1_048_576;
 // schema (modeled on GitHub's allowlist)
 // and extend it with the README idioms GitHub also permits but which aren't in
 // the base default: `align` on block elements, and `alt`/`title`/`width`/`height`
-// on `<img>` so inline image sizing survives. A responsive image keeps what the
-// browser picks it by: an `<img>`'s `srcset` and `sizes`, a `<source>`'s `sizes`
-// and `type` (the default keeps its `srcset` and `media`), plain tokens and
-// lengths, with every `srcset` candidate URL held to what an image `src` may
-// name (sanitizeSrcsets).
+// on `<img>` so inline image sizing survives. Of a responsive image, the
+// default keeps a `<source>`'s `srcset` and `media` and nothing more (no
+// `sizes` or `type`, no `<img>` `srcset` or `sizes`); each `<source>` `srcset`
+// candidate URL is held to what an image `src` may name (sanitizeSrcsets).
 export const markdownSanitizeSchema: Schema = {
   ...defaultSchema,
   attributes: {
@@ -58,10 +57,7 @@ export const markdownSanitizeSchema: Schema = {
       "align",
       "width",
       "height",
-      "srcSet",
-      "sizes",
     ],
-    source: [...(defaultSchema.attributes?.source ?? []), "sizes", "type"],
     a: [
       ...(defaultSchema.attributes?.a ?? []),
       "rel",
@@ -104,14 +100,16 @@ export function renderMarkdownToHtml(source: string): RenderedMarkdown {
   return { html: highlightCodeBlocks(toHtml(safe)), metadata };
 }
 
-// Every `srcset` candidate held to what an image `src` may name, as the
-// schema's protocols hold `src`: a relative URL, or http(s). The schema
-// checks a property's value as one URL, which a `srcset` is not (it lists
-// candidates, each a URL and a descriptor), so each candidate is checked here
-// and the rest dropped; a `srcset` with none left goes. Shared by every
-// sanitized Markdown tree (documents and chat).
-export function sanitizeSrcsets(node: { type: string; children?: unknown[]; properties?: Record<string, unknown> }): void {
-  if (node.type === "element" && node.properties && typeof node.properties.srcSet !== "undefined") {
+// Every `<source>` `srcset` candidate held to what an image `src` may name,
+// as the schema's protocols hold `src`: a relative URL, or http(s). The
+// default schema keeps a `<source>` `srcset` with no URL check at all, and a
+// protocol check would read its value as one URL, which a `srcset` is not (it
+// lists candidates, each a URL and a descriptor), so each candidate is
+// checked here and the rest dropped; a `srcset` with none left goes. (An
+// `<img>` keeps no `srcset`.) Shared by every sanitized tree: Markdown
+// documents, AsciiDoc and chat.
+export function sanitizeSrcsets(node: { type: string; tagName?: string; children?: unknown[]; properties?: Record<string, unknown> }): void {
+  if (node.type === "element" && node.tagName === "source" && node.properties && typeof node.properties.srcSet !== "undefined") {
     const value = Array.isArray(node.properties.srcSet) ? node.properties.srcSet.join(", ") : String(node.properties.srcSet);
     const kept = srcsetCandidates(value).filter(candidate => imageUrlAllowed(candidate.url));
     if (kept.length > 0) node.properties.srcSet = kept.map(candidate => [candidate.url, candidate.descriptor].filter(Boolean).join(" ")).join(", ");
@@ -120,9 +118,13 @@ export function sanitizeSrcsets(node: { type: string; children?: unknown[]; prop
   for (const child of node.children ?? []) sanitizeSrcsets(child as Parameters<typeof sanitizeSrcsets>[0]);
 }
 
-// A URL an image may load: one with no scheme (relative), or http(s).
+// A URL an image may load: one with no scheme (relative), or http(s). Read
+// as the browser's URL parser reads it, so no disguise gets past: leading and
+// trailing C0 controls and spaces stripped, every tab and newline removed,
+// the scheme in any case.
 function imageUrlAllowed(url: string): boolean {
-  const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(url.trim())?.[1]?.toLowerCase();
+  const normalized = url.replace(/^[\u0000-\u0020]+|[\u0000-\u0020]+$/g, "").replace(/[\t\n\r]/g, "");
+  const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(normalized)?.[1]?.toLowerCase();
   return scheme === undefined || scheme === "http" || scheme === "https";
 }
 
