@@ -38,7 +38,7 @@ Activating the switcher SHALL open one labelled modal dialog titled `Switch`: a 
 
 #### Scenario: One search
 - **WHEN** the user types `feat` in the search field
-- **THEN** the status card folds away and Checkouts shows only rows whose name, branch, state or repository match, under their repository headings
+- **THEN** the status card folds away and Checkouts shows only rows whose name, display name, stable id, branch, line-2 path (whole, not its shown tail), state or repository match, under their repository headings
 - **AND** when nothing matches the section folds away, and clearing the field brings the status card and every row back
 - **AND** on touch the field is not focused on open, so the keyboard does not cover the list; on desktop focus starts in it
 - **AND** on touch the open sheet fits the visible viewport, so once the field is focused the software keyboard covers none of its rows
@@ -47,7 +47,8 @@ Activating the switcher SHALL open one labelled modal dialog titled `Switch`: a 
 - **WHEN** focus is in the search field
 - **THEN** it is a combobox over the Checkouts listbox: ArrowDown and ArrowUp move the active row and wrap at both ends, Enter activates it, and Escape closes the dialog, and nothing behind it such as the document Outline, with focus returned to the control that opened it
 - **AND** Tab and Shift+Tab stay inside the dialog while it is open
-- **AND** while it is open, the find shortcuts (⌘F, ⇧⌘F, ⌘G and their Ctrl forms) do not act on the surfaces behind it
+- **AND** while it is open, the find shortcuts (⌘F, ⇧⌘F, ⌘G and their Ctrl forms, and UatuCode Desktop's, which reach the page through its host bridge) do not act on the surfaces behind it
+- **AND** opening it closes a popover left open behind it (Files options), so nothing sits above the dialog
 - **AND** each repository group is a labelled group, each row is named by both its lines and its state in words plus what Enter does, and no state relies on colour alone
 - **AND** every control in the dialog has a tap box at least 44px tall on touch
 
@@ -58,6 +59,7 @@ Activating the switcher SHALL open one labelled modal dialog titled `Switch`: a 
 #### Scenario: Landscape phone
 - **WHEN** the switcher opens on an 844×390 touch phone
 - **THEN** it fills the screen in two columns: the status card, search and footer on the left and the list on the right, rows keeping their two lines; the list scrolls and the sheet itself does not
+- **AND** with the software keyboard up the sheet fits the short visible viewport: the status card and footer fold away, and the list ends above the keyboard with its last row reachable
 
 #### Scenario: Sign out stays on the Hub's pages
 - **WHEN** the user wants to sign out from a workspace
@@ -69,7 +71,8 @@ Activating the switcher SHALL open one labelled modal dialog titled `Switch`: a 
 #### Scenario: Two lines and an order
 - **WHEN** the switcher lists other checkouts
 - **THEN** line 1 is the checkout's name: the repository for a main checkout, the branch for a worktree, the display name otherwise
-- **AND** line 2, muted, is the branch unless line 1 already is the branch; then, when another workspace has the same name (for a worktree, another of its repository's), the workspace's path, or its stable id when no path is known; then one state
+- **AND** line 2, muted, is the branch unless line 1 already is the branch; then, when another workspace has the same name (for a worktree, another of its repository's), the shortest tail of the workspace's path that the others do not share (`…/work/api`; the whole path in the row's accessible name), or its stable id when no path is known; then one state
+- **AND** on a 390px phone a long branch or path is cut on its own and the state word stays whole, so `Awaiting you` never reads as idle
 - **AND** rows are ordered awaiting you, working, finished, idle, stopped, then unavailable; without headings, that order runs across the repository's checkouts and plain folders alike
 
 #### Scenario: Checkouts of two repositories
@@ -117,18 +120,19 @@ Beside each Checkouts row, a More actions button SHALL offer what the Hub's stat
 - **AND** the button is one Tab stop in the dialog, and on touch the button and each item are at least 44px square
 - **AND** Delete worktree and Remove from Uatu open the Hub's own confirmation dialogs over the switcher; Cancel changes nothing and gives focus back to the button, and a confirmed one removes the row and leaves focus where the dialog starts it
 - **AND** a live refresh, the checkout starting included, keeps the button and an open menu, whose items follow what the checkout now allows: a stopped worktree that starts while its menu is open keeps only `Delete worktree`, and an item no longer allowed when chosen opens nothing
+- **AND** a refresh that renames the row (a branch switched or a display name changed) relabels the button and the open menu in place, so Escape or Tab still closes the menu onto the button
 
 #### Scenario: Retrying a missing checkout
 - **WHEN** a worktree's folder is gone and the user chooses Retry refresh from its row's More actions
 - **THEN** the switcher reads the Hub's list again and the row stays `Missing checkout`, with nothing recreated, its tooltip pointing to Retry refresh
-- **AND** once the folder is restored outside Uatu, Retry refresh turns the row back into a checkout that opens, focus staying on its button
+- **AND** once the folder is restored outside Uatu, Retry refresh turns the row back into a checkout that opens, focus staying on its button; when the restored checkout allows no action (running, and no worktree Uatu created), the button goes and focus moves to the row itself
 
 #### Scenario: The checkout you are in
 - **WHEN** the switcher is open in a worktree's own session
 - **THEN** the worktree has no row and no More actions, so it cannot be deleted or removed from inside itself
 
 ### Requirement: A Hub session page remembers where you are
-While a Hub-served workspace page is shown, it SHALL remember its location for the Hub's Back control (hub-dashboard), per device and Hub user, in the local storage the Hub's pages share: the workspace's slug, the in-app path with its query and fragment, and a label naming the workspace and what is open. It MUST NOT store secrets.
+While a Hub-served workspace page is shown, it SHALL remember its location for the Hub's Back control (hub-dashboard), per device and Hub user, in the local storage the Hub's pages share: the workspace's slug and registered folder, the in-app path with its query and fragment, and a label naming the workspace and what is open. It MUST NOT store secrets.
 
 #### Scenario: When the location is written
 - **WHEN** the page is shown or comes back into view, moves within the app (Back and Forward included), or is left while in view

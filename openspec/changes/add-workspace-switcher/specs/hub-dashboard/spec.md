@@ -22,7 +22,7 @@ The Hub dashboard, Settings and Add workspace pages SHALL offer `← Back to <la
 - **THEN** the control is a full-width row at least 44px tall pinned at the top, unobstructed at its centre
 
 #### Scenario: Nothing to go back to
-- **WHEN** nothing is remembered, or the remembered workspace was removed from the Hub or is missing on disk
+- **WHEN** nothing is remembered, or the remembered workspace was removed from the Hub or is missing on disk, or its slug was freed and given to another folder registered since
 - **THEN** no Back control is shown
 
 #### Scenario: A stopped workspace
@@ -31,7 +31,7 @@ The Hub dashboard, Settings and Add workspace pages SHALL offer `← Back to <la
 - **AND** activating it opens the session's stopped page, and Start there lands on the remembered location
 
 #### Scenario: Stopped or removed from the open dashboard
-- **WHEN** the reader stops or removes the remembered workspace on the dashboard
+- **WHEN** the reader stops or removes the remembered workspace on the dashboard, or removes its folder on Add workspace
 - **THEN** the control says `Stopped`, or goes, without a reload
 
 ## MODIFIED Requirements

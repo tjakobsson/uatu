@@ -188,8 +188,9 @@ src/
 │                   logins through the Hub's own short-lived agent runtimes,
 │                   login attempts, loopback-redirect delivery, and the
 │                   notice that tells running workspaces; the pane is
-│                   `agent-accounts-pane.ts`), hub-return (the dashboard's
-│                   and Settings' pinned "← Back to <label>"), pages, server, main
+│                   `agent-accounts-pane.ts`), hub-return (the pinned
+│                   "← Back to <label>" on the dashboard, Add workspace and
+│                   Settings), pages, server, main
 ├── session-contract/  the private agreement between the Hub and a workspace
 │                   session, server-only and imported by both sides (never by
 │                   the browser bundle, never one side from the other): spawn
