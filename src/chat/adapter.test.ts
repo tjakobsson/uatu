@@ -3866,6 +3866,44 @@ test("a repriced publication replaces only a zero, including one still buffered,
   } finally { await adapter.dispose(); await fake.stop(); }
 });
 
+test("a repriced child step never pairs a prompt: it reprices spend, not which task it answered (#591)", async () => {
+  const directory = process.cwd();
+  const fake = startOpenCodeV2Fake({ directory });
+  const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory });
+  const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0, historyReadTimeoutMs: 10_000 });
+  const usage = { input: 1200, output: 100, reasoning: 20, cacheRead: 0, cacheWrite: 0, costUsd: 0.0036, listPriced: true as const };
+  let reprice: { conversationId: string; messageId: string } | undefined;
+  const events = provider.events.bind(provider);
+  provider.events = async function* (signal) {
+    for await (const event of events(signal)) {
+      yield event;
+      if (event.eventType === "session.step.ended" && reprice) {
+        const { conversationId, messageId } = reprice;
+        reprice = undefined;
+        yield { conversationId, eventType: "uatu.list-prices", outcome: "handled", repriced: true, updates: [], assistantUsage: { messageId, usage } };
+      }
+    }
+  };
+  const internals = adapter as unknown as { childPrompts: Map<string, Map<string, string>>; childUsage: Map<string, Map<string, unknown>> };
+  try {
+    const session = await provider.createSession("Reprice pairing");
+    await adapter.prompt(session.id, "initial", "Initial work");
+    const worker = fake.launchWorker(session.id, true);
+    fake.workerReport(worker.childId, "Subscription Fixture", "high", 0, "openai");
+    await adapter.history(session.id);
+    await waitUntil(() => [...internals.childUsage.keys()].some(candidate => candidate.endsWith(worker.childId)), 5_000);
+    const childKey = [...internals.childUsage.keys()].find(candidate => candidate.endsWith(worker.childId))!;
+    const pairedBefore = new Map(internals.childPrompts.get(childKey) ?? []);
+    // A reprice for a step the launcher does not count yet (as one banked only by inspection).
+    reprice = { conversationId: worker.childId, messageId: "msg_not_counted" };
+    fake.workerReport(worker.childId, "Other", "high", undefined, "openai");
+    await waitUntil(() => reprice === undefined, 5_000);
+    await adapter.history(session.id);
+    expect(internals.childPrompts.get(childKey)?.has("msg_not_counted") ?? false).toBe(false);
+    for (const [messageId, promptId] of pairedBefore) expect(internals.childPrompts.get(childKey)?.get(messageId)).toBe(promptId);
+  } finally { await adapter.dispose(); await fake.stop(); }
+});
+
 test("real V2 reconnect refreshes child model effort and cost without reusing the previous generation", async () => {
   const directory = process.cwd();
   const fake = startOpenCodeV2Fake({ directory });

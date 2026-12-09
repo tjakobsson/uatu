@@ -5212,7 +5212,9 @@ export class ChatAdapter {
       this.stampArrival(key, reported.messageId);
       this.removedChildAttribution.get(key)?.delete(reported.messageId);
     }
-    const answered = reported ?? assistantModel;
+    // A repriced publication only changes a counted step's cost; which prompt
+    // the step answers is the business of the reads and events that counted it.
+    const answered = repriced ? undefined : reported ?? assistantModel;
     // Which prompt the message answers: named by the event where it can be.
     // An event that names none (a record shape with no `parentID`, and a
     // normalizer whose own memory of the session's prompts began empty — a
