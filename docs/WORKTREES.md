@@ -35,9 +35,13 @@ or **Retry registration**. When Git lists nothing unregistered it says so.
 It is the same view from the switcher and the dashboard.
 
 Checkouts Uatu has already registered are managed where you already see
-them: the switcher's Checkouts rows go to (or start) a checkout, and the Hub
-dashboard's rows offer Open, Start, Delete worktree, Remove from Uatu and the
-inline retry a missing or replaced path offers.
+them. A switcher Checkouts row goes to (or starts) its checkout, and its
+**More actions** button (⋯) offers what that checkout allows: **Delete
+worktree**, **Remove from Uatu** and, for a missing or replaced path, **Retry
+refresh**. The Hub dashboard's rows offer Open, Start, the same Delete worktree
+and Remove from Uatu, and the same retry inline. Both open the same
+confirmations. The switcher has no row for the checkout you are working in, so
+it is never deleted from inside itself.
 
 ### Branch choices
 
@@ -131,7 +135,8 @@ and selecting a remote ref there shows which local branch it will create before
 you commit to it.
 
 A removed or replaced registered path stays visible as unavailable in the switcher
-and the dashboard, with an inline retry that re-reads Git. Uatu refuses to start
+and the dashboard, with a **Retry refresh** that re-reads it (in the switcher
+row's More actions, inline on the dashboard). Uatu refuses to start
 it rather than recreate the directory, silently forget it, or move your
 conversation to another checkout. Resolve the path, or use **Remove from Uatu**
 on the stopped registration, when you no longer need it.

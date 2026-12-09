@@ -36,7 +36,7 @@ The Hub's handle to one running workspace session, through which every request t
 _Avoid_: running session, child link
 
 **Workspace switcher**:
-The one dialog on a Hub-served page, opened from touch mode's switcher button or the desktop chip, that names the checkout the page works in and leads to another workspace, a new worktree in the current repository, the Hub dashboard or Settings. It is absent outside a Hub.
+The one dialog on a Hub-served page, opened from touch mode's switcher button or the desktop chip, that names the checkout the page works in and leads to another workspace, a new worktree in the current repository, the Hub dashboard or Settings. Each other checkout's row also offers what can be done to it from there: delete the worktree, remove it from Uatu, or retry refreshing a missing or replaced one. It is absent outside a Hub.
 _Avoid_: hub menu, workspace picker
 
 **Checkouts**:

@@ -10,7 +10,7 @@ The phone layout around it has the same problem at a smaller scale: the pane sta
 
 - **Touch:** a fifth control in the bottom bar, about 1.5 tabs wide and outside the tablist, names the checkout the page works in, carries the attention badge for other workspaces, and opens the switcher. The sidebar header's dropdown is gone on touch.
 - **Desktop:** the sidebar header's chip names the branch and opens the same switcher as a panel under it.
-- **The switcher:** one dialog (a full-height sheet on touch, two columns on a phone in landscape, a panel on desktop) with a status card (*Working in*, with Start while the session is stopped), one search field, **Checkouts** (two-line rows ordered by who needs you, grouped under small repository headings when there is more than one repository, **+ New** for the current repository) and a footer with Hub dashboard and Settings. It is a combobox over a listbox, keyboard-operable and contained.
+- **The switcher:** one dialog (a full-height sheet on touch, two columns on a phone in landscape, a panel on desktop) with a status card (*Working in*, with Start while the session is stopped), one search field, **Checkouts** (two-line rows ordered by who needs you, grouped under small repository headings when there is more than one repository, each with a More actions menu for Delete worktree, Remove from Uatu and Retry refresh where the checkout allows them, **+ New** for the current repository) and a footer with Hub dashboard and Settings. It is a combobox over a listbox, keyboard-operable and contained.
 - **Sign out leaves the switcher;** it stays on the Hub's own pages.
 - **Back from the Hub's pages:** a session page remembers where it is (per device and Hub user), and the Hub dashboard, Settings and Add workspace offer `← Back to <workspace> · <what was open>`, pinned to the top of the viewport.
 - **Notifications:** enrollment moves to the Hub's Settings page. A workspace page, the Hub dashboard and Add workspace show no Notifications button and only keep an existing enrollment's push worker registered.
@@ -25,7 +25,7 @@ The phone layout around it has the same problem at a smaller scale: the pane sta
 
 ### Modified Capabilities
 - `touch-navigation`: the tab bar holds the four surface tabs and the switcher button (still never a mode control); the Files tab's stack is an accordion; a narrow window can switch to touch mode and is offered it; a short screen's tab bar is slim.
-- `hub-dashboard`: the in-session switcher's navigation, Start, activity and worktree-creation requirements move to the new dialog (status card, Checkouts rows, **+ New**), without Sign out; the Hub's pages lead back to where you were.
+- `hub-dashboard`: the in-session switcher's navigation, Start, activity and worktree requirements move to the new dialog (status card, Checkouts rows with their More actions, **+ New**), without Sign out; the worktree dialogs' requirement names the switcher's row actions in place of the old picker's; the Hub's pages lead back to where you were.
 - `hub-auth`: sign out is offered on the Hub's pages, not in the in-session switcher.
 - `sidebar-shell`: expanded panes keep usable content height; the Files pane's chrome is one header row and one toolbar row.
 - `follow-mode`: touch mode keeps the Follow chip in a sidebar menu.
@@ -34,7 +34,7 @@ The phone layout around it has the same problem at a smaller scale: the pane sta
 ## Impact
 
 - Client, plus one server touch: the Hub's proxy names the signed-in user's storage scope in a `<meta>` on session pages, for the Back control. No API change.
-- Code: a new `src/shell/switcher.ts` and `src/shell/switcher-model.ts`; `src/shell/hub-nav.ts` (data and the Checkouts rows), `src/shell/hub-return.ts`, `src/shared/hub-return.ts`, `src/hub/hub-return.ts`, `src/hub/pages.ts`, `src/hub/proxy.ts`, `src/hub/server.ts`, `src/shell/follow.ts`, `src/shell/narrow-layout-offer.ts`, `src/sidebar/panes.ts`, `src/sidebar/pane-stack.ts`, `src/sidebar/files-filter.ts`, `src/sidebar/recent-view.ts`, `src/sidebar/search-pane.ts`, `src/sidebar/tree-view.ts`, `src/preview/diff-view.ts`, `src/pwa/notification-client.js`, `src/app.ts`, `src/index.html`, `src/styles.css`.
+- Code: a new `src/shell/switcher.ts` and `src/shell/switcher-model.ts`; `src/shell/hub-nav.ts` (data, the Checkouts rows and their actions), `src/shell/worktree-dialog.ts` (the shared row-action rule and menu), `src/shell/hub-return.ts`, `src/shared/hub-return.ts`, `src/hub/hub-return.ts`, `src/hub/pages.ts`, `src/hub/proxy.ts`, `src/hub/server.ts`, `src/shell/follow.ts`, `src/shell/narrow-layout-offer.ts`, `src/sidebar/panes.ts`, `src/sidebar/pane-stack.ts`, `src/sidebar/files-filter.ts`, `src/sidebar/recent-view.ts`, `src/sidebar/search-pane.ts`, `src/sidebar/tree-view.ts`, `src/preview/diff-view.ts`, `src/pwa/notification-client.js`, `src/app.ts`, `src/index.html`, `src/styles.css`.
 - Tests: unit tests for the pure rules; e2e suites that drove the old menu, the Follow chip, the Files filter and the Notifications button.
 - Docs: `ARCHITECTURE.md`, `CLAUDE.md`, `README.md`, `docs/WORKTREES.md`, `docs/FILES.md`.
 - Follow-up: GitHub pull request review (#659) adds a Pull requests section, a Viewing state and its Back to the same switcher; it is not part of this change.

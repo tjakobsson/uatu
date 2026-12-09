@@ -59,7 +59,7 @@ Activating the switcher SHALL open one labelled modal dialog titled `Switch`: a 
 - **THEN** the switcher's footer offers Hub dashboard and Settings, and Sign out is on those pages
 
 ### Requirement: Checkout rows show what helps you choose
-**Checkouts** SHALL list every Hub workspace except the current one, which the status card names, ordered by who needs you. Each row SHALL have at most two lines, and tapping it SHALL be its only action. The heading SHALL carry **+ New** when the current repository can host worktrees. When the checkouts belong to more than one repository, they SHALL be grouped under compact repository headings; with one repository there SHALL be no heading.
+**Checkouts** SHALL list every Hub workspace except the current one, which the status card names, ordered by who needs you. Each row SHALL have at most two lines, and tapping it SHALL go to its checkout. The heading SHALL carry **+ New** when the current repository can host worktrees. When the checkouts belong to more than one repository, they SHALL be grouped under compact repository headings; with one repository there SHALL be no heading.
 
 #### Scenario: Two lines and an order
 - **WHEN** the switcher lists other checkouts
@@ -86,7 +86,7 @@ Activating the switcher SHALL open one labelled modal dialog titled `Switch`: a 
 #### Scenario: States on line 2
 - **WHEN** other checkouts await the user, work, finished, are stopped, are missing, or conflict
 - **THEN** line 2's state reads `Awaiting you` (amber), `Working` (with a spinner in place of the status dot), `Finished`, `Stopped` (with a hollow dot), `Missing checkout` / `Missing folder`, or `Identity conflict`, and an idle running checkout carries no state word
-- **AND** a missing or conflicting checkout is not actionable
+- **AND** a missing or conflicting checkout cannot be opened; its More actions offer Retry refresh and Remove from Uatu
 
 #### Scenario: Going to another checkout
 - **WHEN** the user taps a running checkout's row
@@ -101,6 +101,26 @@ Activating the switcher SHALL open one labelled modal dialog titled `Switch`: a 
 #### Scenario: Privacy of other workspaces
 - **WHEN** other workspaces report activity
 - **THEN** their rows show states only, never conversation content or titles
+
+### Requirement: Each checkout row offers its actions
+Beside each Checkouts row, a More actions button SHALL offer what the Hub's state allows for that checkout: Delete worktree, Remove from Uatu, and Retry refresh for a missing or replaced one, decided by the rule the Hub dashboard's rows use and confirmed in the same dialogs. A row allowing none of them SHALL have no button.
+
+#### Scenario: Acting on a checkout
+- **WHEN** the user activates `More actions for feature/alpha` beside a stopped worktree Uatu created
+- **THEN** a menu labelled `Actions for feature/alpha` opens inside the dialog with `Delete worktree` and `Remove from Uatu`, its first item focused; a running one offers only `Delete worktree`, a main checkout never offers it, and a row allowing nothing has no button
+- **AND** ArrowDown and ArrowUp move and wrap, Home and End jump, and Escape or Tab closes the menu onto the button, with the switcher still open
+- **AND** the button is one Tab stop in the dialog, and on touch the button and each item are at least 44px square
+- **AND** Delete worktree and Remove from Uatu open the Hub's own confirmation dialogs over the switcher; Cancel changes nothing and gives focus back to the button, and a confirmed one removes the row and leaves focus where the dialog starts it
+- **AND** a live refresh, the checkout starting included, keeps the button and an open menu as they are
+
+#### Scenario: Retrying a missing checkout
+- **WHEN** a worktree's folder is gone and the user chooses Retry refresh from its row's More actions
+- **THEN** the switcher reads the Hub's list again and the row stays `Missing checkout`, with nothing recreated, its tooltip pointing to Retry refresh
+- **AND** once the folder is restored outside Uatu, Retry refresh turns the row back into a checkout that opens, focus staying on its button
+
+#### Scenario: The checkout you are in
+- **WHEN** the switcher is open in a worktree's own session
+- **THEN** the worktree has no row and no More actions, so it cannot be deleted or removed from inside itself
 
 ### Requirement: A Hub session page remembers where you are
 While a Hub-served workspace page is shown, it SHALL remember its location for the Hub's Back control (hub-dashboard), per device and Hub user, in the local storage the Hub's pages share: the workspace's slug, the in-app path with its query and fragment, and a label naming the workspace and what is open. It MUST NOT store secrets.

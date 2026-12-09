@@ -184,7 +184,7 @@ Active groups SHALL be the sole worktree-capable dashboard layout, preserving or
 - **AND** desktop/touch keyboard disclosures and mixed/all-stopped evidence are required
 
 ### Requirement: Hub offers explicit worktree lifecycle navigation
-The workspace switcher SHALL focus on switching and on creating worktrees in the current repository through **+ New**, with explicit checkout identity. Real switcher and dashboard surfaces SHALL preserve lifecycle, provenance, safety, accessible interaction, and independent workspace context without generic Details navigation.
+The workspace switcher SHALL focus on switching, on creating worktrees in the current repository through **+ New**, and on each other checkout's lifecycle through its row's More actions, with explicit checkout identity. Real switcher and dashboard surfaces SHALL preserve lifecycle, provenance, safety, accessible interaction, and independent workspace context without generic Details navigation.
 
 #### Scenario: Picker repository identity and grouping are unambiguous
 - **WHEN** the switcher shows workspaces with or without repository-family membership
@@ -194,7 +194,7 @@ The workspace switcher SHALL focus on switching and on creating worktrees in the
 
 #### Scenario: Dashboard hierarchy preserves focused lifecycle and policy access
 - **WHEN** the dashboard or switcher exposes worktree actions
-- **THEN** the switcher SHALL have switching and one **+ New** for the current repository's main checkout, without Details or other repositories' forks (those stay on the dashboard)
+- **THEN** the switcher SHALL have switching, one **+ New** for the current repository's main checkout, and each row's More actions (Delete worktree, Remove from Uatu, Retry refresh, as that row allows), without Details or other repositories' forks (those stay on the dashboard)
 - **AND** the dashboard SHALL retain original rows/actions, explicit parent/repository hierarchy, exact branch child names and parent forks, with all group rows on one left edge and no child indentation/tree lines
 - **AND** generic Details SHALL be absent; live-inherited parent credentials/shared policy SHALL be managed through Hub Settings' own navigation, without heading/child Configure controls
 - **AND** Open/Start/Stop and Remove from Uatu (unregister) remain distinct from guarded owned-only Delete worktree, using existing secondary affordances when available
@@ -226,7 +226,7 @@ The workspace switcher SHALL focus on switching and on creating worktrees in the
 - **WHEN** worktree capability data is present
 - **THEN** the original dashboard row renderer, paths, status dots, shell/credential summaries, style and applicable Rename/Stop/Start/Remove actions remain, augmented by nesting, branch labels and parent forks
 - **AND** children follow their parent while retaining truthful individual status/actions, and child rename remains excluded
-- **AND** there is no generic Details navigation or per-repository Configure control, and the switcher's only worktree control is **+ New**; parent policy on the Hub's Settings page, relevant recovery actions and guarded owned-only Delete remain available outside the focused switcher
+- **AND** there is no generic Details navigation or per-repository Configure control, and the switcher's worktree controls are **+ New** and each row's More actions; parent policy stays on the Hub's Settings page, and the dashboard keeps its relevant recovery actions and guarded owned-only Delete
 
 #### Scenario: Nested rows show unobtrusive truthful provenance
 - **WHEN** child workspaces appear on the original-style dashboard
@@ -280,3 +280,53 @@ The workspace switcher SHALL focus on switching and on creating worktrees in the
 - **WHEN** the user opens a worktree and returns via the switcher or browser history
 - **THEN** the opening indicator clears, authoritative or explicitly stale checkout state is shown, and the returning workspace restores its own document/preview, terminal context and selected conversation
 - **AND** neither workspace's conversations are migrated or replaced by those from the other checkout
+
+### Requirement: Worktree dialogs are client-rendered from the published JSON
+One unchanged client dialog module SHALL render every worktree view from published Hub JSON in both the workspace switcher and the dashboard. The published contract, capability discovery, contextual recovery, and prefix-aware requests SHALL support equivalent behavior without server-rendered fragments or redirects. One shared rule SHALL decide which of Delete worktree, Remove from Uatu and Retry refresh a row offers on both surfaces.
+
+#### Scenario: Both entry points discover and render the entire worktree family
+- **WHEN** the switcher or the dashboard offers worktree views
+- **THEN** the same unchanged client module SHALL render the unregistered-checkout list, new/existing-branch create, delete, register, forget, and retry-open from published JSON with identical roles, labels, copy, and keyboard behavior
+- **AND** the Hub SHALL NOT serve HTML fragments or action redirects, and no worktree path SHALL be excluded from the published API contract
+- **AND** discovery SHALL use published state's worktree API field only when served, a boolean main-checkout fork marker, and existing parent configuration navigation
+- **AND** client requests SHALL use the application URL helper for relocated sessions
+
+#### Scenario: Dialog results stay in their originating flow
+- **WHEN** creation succeeds on any entry path
+- **THEN** its dialog SHALL close, source lists refresh, and a small success-coloured `Created <branch>` confirmation with explicit Open SHALL appear at viewport top without automatic switching
+- **WHEN** an operation is refused or registration fails after checkout retention
+- **THEN** a short actionable reason SHALL replace normal consequences in the originating flow, with retry only where meaningful and registration retry on that same retained checkout
+
+#### Scenario: The switcher's rows act on their checkouts
+- **WHEN** the user opens a Checkouts row's More actions menu
+- **THEN** it offers Delete worktree for a present Uatu-created worktree, Remove from Uatu for a stopped Git checkout or any missing or replaced registration, and Retry refresh for a missing or replaced path, as the dashboard's row for the same workspace does
+- **AND** a row with none of these has no More actions button
+- **AND** Delete worktree and Remove from Uatu open the same confirmations the dashboard opens, over the switcher, which stays open; a refusal shows the Hub's reason in that dialog
+- **AND** when the menu or the dialog closes, focus returns to the row's More actions button, or, when that row is gone (its checkout deleted or removed), to where the switcher starts focus
+
+#### Scenario: The checkout you are in is not acted on from inside itself
+- **WHEN** the switcher is open in a worktree's own session
+- **THEN** that checkout is the status card, not a row, and nothing in the switcher deletes or removes it
+
+#### Scenario: Every missing or replaced path offers refresh without recreation
+- **WHEN** a switcher or dashboard row shows a missing or replaced path
+- **THEN** it SHALL offer Retry refresh (inline on the dashboard, in the row's More actions in the switcher) and MUST NOT recreate a checkout
+
+#### Scenario: Live inventory and branch selection preserve the active workspace
+- **WHEN** `worktrees` invalidation reaches an open register list
+- **THEN** it SHALL refresh without changing active document, terminal context, or conversation
+- **WHEN** any branch list opens or an option is chosen
+- **THEN** it SHALL open expanded with full local/remote listing, and pointer, touch, and keyboard selection SHALL commit the option and enable Create alike
+
+#### Scenario: Both entry points render the same dialog
+- **WHEN** a user opens worktree creation, deletion, registration or forget from the workspace switcher and from the Hub dashboard
+- **THEN** each renders from the published worktree JSON with the same dialog roles, labels and copy, and no navigation to a server-rendered worktree page or redirect occurs
+
+#### Scenario: Refusal is shown where the user is working
+- **WHEN** an operation is refused, whether by validation, a safety blocker or a failed stop
+- **THEN** the originating dialog shows its short actionable reason in place of the normal consequences, keeps the user's valid draft where one exists, and nothing is mutated
+
+#### Scenario: Unavailable checkout offers refresh, not recreation
+- **WHEN** a registered checkout's path is missing or now holds a different checkout
+- **THEN** the row stays visible and cannot be opened, with a Retry refresh that re-reads authoritative inventory, and no create or recreate action is offered
+- **AND** once the path is restored, Retry refresh makes the row openable again

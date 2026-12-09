@@ -13,6 +13,7 @@ See `proposal.md` for why. Before this change:
 
 **Goals:**
 - The touch button, the desktop chip, and one dialog (status card, search, Checkouts, footer) with two-line rows, repository groups, **+ New**, keyboard and touch layouts.
+- Each row's worktree actions, as the earlier in-workspace picker offered them: Delete worktree, Remove from Uatu, and Retry refresh for a missing or replaced checkout.
 - Keep every Hub behaviour the old menu had: live activity, badges, stop reconcile, Start (now in the status card for the current session), unlock routing, stable row nodes, the viewed acknowledgement.
 - The Hub pages' Back control.
 - The phone and layout changes listed in the proposal, independent of any GitHub data.
@@ -40,6 +41,8 @@ See `proposal.md` for why. Before this change:
 
 **D8. Notifications: enrollment on the Hub's Settings only.** The Hub dashboard, Add workspace and the workspace page call `reconcileNotifications`, which keeps an existing enrollment's push worker registered without prompting (and removes it when permission was denied), and renders no trigger. Enrollment from Settings preselects no workspace.
 
+**D9. Row actions in a per-row menu, decided by the dashboard's rule.** Each Checkouts row sits in a `role="none"` item with a **More actions for <name>** icon button beside the row link (a Tab stop; 44×44 on touch). Its menu is the worktree dialog module's `openWorktreeMenu`, the fork menu's own keyboard pattern, mounted inside `#hub-menu` like + New's. Which items it offers is `worktreeRowActions`, which the dashboard's rows now use too: Delete worktree for a present Uatu-created worktree, Remove from Uatu for a stopped Git checkout or a missing or replaced registration, Retry refresh (a Hub list read) for a missing or replaced path. Delete and Remove open the same worktree dialogs as the dashboard, over the switcher, which stays open so focus can return to the row's button; when the row went meanwhile, focus goes where the switcher starts it. The item and the button keep their nodes across refreshes and only the link is rebuilt, so an open menu and focus survive live updates. The current checkout is the status card, never a row, so it cannot be deleted from inside itself. Alternatives considered: actions inside the row (an `<a role="option">` cannot hold a button) and a second dialog per row (heavier than the dashboard's own flow).
+
 ## Risks / Trade-offs
 
 - [e2e suites that drove the old dropdown, its group headers, Sign out and the per-repository fork controls break] → Update them to the dialog's rows and **+ New**; keep `#hub-control`, `#hub-toggle`, `#hub-menu`, `.hub-menu-item[data-workspace-id]` and `.hub-menu-state` as hooks so most selectors survive.
@@ -47,6 +50,8 @@ See `proposal.md` for why. Before this change:
 - [A 320px phone may not fit the 1.5-cell button] → The name is cut in the middle.
 - [Losing provenance on rows hides "External worktree"] → It stays on the dashboard.
 - [Sign out is one step further from a workspace] → Hub dashboard and Settings are in the switcher's footer, and both offer it.
+- [The rows' More actions buttons sit inside the Checkouts listbox, which ARIA expects to own only options and groups] → Each button sits in a `role="none"` item beside its option, carries its row's name, and is a plain Tab stop; the combobox's arrow keys still move only through the options.
+- [Retry refresh can look like nothing happened while the path is still missing] → The row keeps its state and its tooltip says what to restore; the dashboard's inline retry behaves the same.
 
 ## Migration Plan
 

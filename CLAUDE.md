@@ -108,11 +108,12 @@ src/
 │                   switcher-model holds its own pure rules) + hub-nav (the
 │                   Hub's part: workspace list, live activity, and the
 │                   switcher's Hub-side rules — badge, labels, ordering,
-│                   grouping, the Checkouts rows) + hub-return
-│                   (remembers this page's location for the Hub pages'
-│                   Back), worktree-dialog
-│                   (the one client worktree dialog, embedded in both
-│                   the switcher's + New and the Hub dashboard) + worktree-live
+│                   grouping, the Checkouts rows and their More actions)
+│                   + hub-return (remembers this page's location for the
+│                   Hub pages' Back), worktree-dialog
+│                   (the one client worktree dialog and its menus, embedded
+│                   in both the switcher's + New and row actions and the
+│                   Hub dashboard) + worktree-live
 │                   (its `worktrees` live-invalidation subscription),
 │                   attention-notice (the in-page "needs your answer"
 │                   notice for other workspaces) — the app-wide chrome and
