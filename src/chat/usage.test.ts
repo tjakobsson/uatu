@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { contextTokens, formatTokens, formatUsd, hasPrice, sameUsage, totalTokens } from "./usage";
+import { contextTokens, formatTokens, formatUsd, hasPrice, mergeAssistantMessage, sameUsage, totalTokens } from "./usage";
 import type { TokenUsage } from "./types";
 
 describe("formatTokens", () => {
@@ -78,5 +78,20 @@ describe("sameUsage", () => {
     expect(sameUsage({ input: 1 }, { input: 1 })).toBe(true);
     expect(sameUsage({ input: 1 }, {})).toBe(false);
     expect(sameUsage({ input: 1, costUsd: 0.5 }, { input: 1, costUsd: 0.6 })).toBe(false);
+  });
+});
+
+describe("estimate provenance (#591)", () => {
+  const carrier = (usage: TokenUsage) => ({ id: "usage:m", type: "assistant_message" as const, createdAt: 1, markdown: "", usage });
+
+  test("a restated cost carries its own provenance: a real cost clears the estimate label, a sparse update keeps it", () => {
+    expect(mergeAssistantMessage(carrier({ input: 5, costUsd: 0.01, costEstimated: true }), carrier({ input: 5, costUsd: 0.02 })).usage).toEqual({ input: 5, costUsd: 0.02 });
+    expect(mergeAssistantMessage(carrier({ input: 5, costUsd: 0 }), carrier({ input: 5, costUsd: 0.01, costEstimated: true })).usage).toEqual({ input: 5, costUsd: 0.01, costEstimated: true });
+    expect(mergeAssistantMessage(carrier({ input: 5, costUsd: 0.01, costEstimated: true }), carrier({ output: 3 })).usage).toEqual({ input: 5, output: 3, costUsd: 0.01, costEstimated: true });
+  });
+
+  test("the same amount billed and estimated is not the same usage", () => {
+    expect(sameUsage({ input: 1, costUsd: 0.5, costEstimated: true }, { input: 1, costUsd: 0.5 })).toBe(false);
+    expect(sameUsage({ input: 1, costUsd: 0.5, costEstimated: true }, { input: 1, costUsd: 0.5, costEstimated: true })).toBe(true);
   });
 });

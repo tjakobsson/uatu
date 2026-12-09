@@ -74,7 +74,7 @@ export function contextTokens(usage: TokenUsage): number {
  */
 export function sameUsage(left: TokenUsage | undefined, right: TokenUsage | undefined): boolean {
   if (left === undefined || right === undefined) return left === right;
-  return TOKEN_USAGE_COMPONENTS.every(key => left[key] === right[key]) && left.costUsd === right.costUsd;
+  return TOKEN_USAGE_COMPONENTS.every(key => left[key] === right[key]) && left.costUsd === right.costUsd && left.costEstimated === right.costEstimated;
 }
 
 /**
@@ -92,6 +92,14 @@ export function mergeAssistantMessage(current: AssistantMessageItem, incoming: A
     createdAt: usageOnly ? current.createdAt : incoming.createdAt,
     markdown: incoming.markdown || current.markdown,
     model: incoming.model ?? current.model,
-    ...(current.usage || incoming.usage ? { usage: { ...current.usage, ...incoming.usage } } : {}),
+    ...(current.usage || incoming.usage ? { usage: mergedUsage(current.usage, incoming.usage) } : {}),
   };
+}
+
+// A restated cost brings its own provenance: an estimate label does not
+// outlive the figure it described. A sparse update without a cost keeps both.
+function mergedUsage(current: TokenUsage | undefined, incoming: TokenUsage | undefined): TokenUsage {
+  if (incoming?.costUsd === undefined) return { ...current, ...incoming };
+  const { costEstimated: _previous, ...kept } = current ?? {};
+  return { ...kept, ...incoming };
 }
