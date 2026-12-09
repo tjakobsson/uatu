@@ -8,14 +8,16 @@ export type WorkerMessageModel = { model: string; createdAt: number; effort?: st
  * The steps OpenCode reported as costing 0 and Uatu priced at list prices
  * (`opencode/v2/list-prices.ts`) are not in that aggregate, so they are added
  * to it: OpenCode's figure stands. `listed` holds those steps' figures for the
- * session's lifetime (`listPricedSteps`).
+ * session's lifetime (`listPricedSteps`). Before any step has ended (`ended`)
+ * OpenCode's total is 0 for every model, so it states no cost yet rather than
+ * an unpriced one.
  */
-export function workerSessionReport(costUsd: number | null | undefined, models: ReadonlyMap<string, WorkerMessageModel> | undefined, listed?: ReadonlyMap<string, number>): WorkerSessionReport {
+export function workerSessionReport(costUsd: number | null | undefined, models: ReadonlyMap<string, WorkerMessageModel> | undefined, listed?: ReadonlyMap<string, number>, ended = true): WorkerSessionReport {
   let latest: { id: string; value: WorkerMessageModel } | undefined;
   for (const [id, value] of models ?? []) {
     if (!latest || value.createdAt > latest.value.createdAt || value.createdAt === latest.value.createdAt && id > latest.id) latest = { id, value };
   }
-  return { ...(latest ? { model: latest.value.model } : {}), effort: latest?.value.effort ?? null, costUsd: sessionCost(costUsd, listed) };
+  return { ...(latest ? { model: latest.value.model } : {}), effort: latest?.value.effort ?? null, costUsd: costUsd === 0 && !ended ? null : sessionCost(costUsd, listed) };
 }
 
 /**

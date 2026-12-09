@@ -37,6 +37,15 @@ test("list-priced steps outlive a revert, like OpenCode's own total; visible ste
   expect(before.size).toBe(2);
 });
 
+test("a session with no ended step has no cost yet, not an unpriced zero (#591)", () => {
+  const models = new Map([["a", { model: "paid-model", createdAt: 1 }]]);
+  // Just launched: OpenCode's total is 0 before any step has ended.
+  expect(workerSessionReport(0, models, undefined, false).costUsd).toBeNull();
+  // Once a step has ended, a zero is OpenCode's own figure.
+  expect(workerSessionReport(0, models, undefined, true).costUsd).toBe(0);
+  expect(workerSessionReport(0.25, models, undefined, false).costUsd).toBe(0.25);
+});
+
 test("latest execution model and effort travel together; opaque and explicit none/default survive", () => {
   const models = new Map<string, WorkerMessageModel>([["a", { model: "one", createdAt: 1, effort: "high" }], ["b", { model: "one", createdAt: 2, effort: "medium" }]]);
   expect(workerSessionReport(undefined, models)).toMatchObject({ model: "one", effort: "medium" });

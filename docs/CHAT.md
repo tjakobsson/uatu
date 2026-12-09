@@ -337,7 +337,8 @@ Wide desktop rows align on one line with separate 28px Stop targets; touch keeps
 line rather than hiding the agent/model. Finished workers use dense rows.
 An explicit dash means **not reported**, with an accessible label and tooltip;
 shell tasks have no reasoning/session cost. A reported zero is also a dash,
-labeled **no price reported**, sub-cent costs retain four decimal places, and
+labeled **no price reported**, once a step has ended (before that, OpenCode's
+zero total says nothing about the model, so the cost reads as not reported), sub-cent costs retain four decimal places, and
 smaller nonzero costs show `<$0.0001`.
 Effort comes only from the child's own execution metadata: OpenCode 2.x reports
 `model.variant` on step-start/history assistant records. It is the agent's
