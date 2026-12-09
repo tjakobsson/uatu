@@ -237,7 +237,9 @@ src/
                     restores its original state), wheel (wheel deltas in
                     pixels, shared by the terminal and the media viewer),
                     srcset (a srcset's candidates by the HTML parsing rules,
-                    shared by the preview's pick and render/'s sanitizer)
+                    shared by the preview's pick and render/'s sanitizer),
+                    link-click (whether a link click carries a modifier,
+                    shared by inline zoom and the preview's anchors)
 ```
 
 Outside `src/`: `desktop/macos/` is **UatuCode Desktop**, the SwiftUI macOS
