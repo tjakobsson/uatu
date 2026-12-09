@@ -3612,8 +3612,8 @@ html[data-ui-mode="touch"] #files-pane-filter button { min-height: 36px; }
    Nothing per line may be positioned (relative/absolute) or otherwise create
    its own render layer: WebKit walks every layer on each style-changing
    rendering update, so an 11k-line file made every keystroke anywhere on the
-   page cost ~300 ms in Safari and UatuCode Desktop. The number is laid out
-   in flow instead, pulled into the gutter by a negative margin. */
+   page cost ~300 ms in Safari and UatuCode Desktop. The number is a float
+   instead, pulled into the gutter by a negative margin. */
 .preview pre.has-line-numbers {
   padding: 1rem 1rem 1rem 0;
   line-height: 1.5;
@@ -3647,12 +3647,14 @@ html[data-ui-mode="touch"] #files-pane-filter button { min-height: 36px; }
 
 .preview pre.has-line-numbers .uatu-cl::before {
   content: attr(data-ln);
-  /* Net advance is zero (-W + (W - 1.05rem) + 1.05rem), so the code starts at
-     the padding edge exactly as before. Top-aligned, so in wrap mode the
-     number stays on the line's first row and continuation rows start at the
-     same padding edge. */
-  display: inline-block;
-  vertical-align: top;
+  /* A float, not an inline-block: an inline number would add a line-break
+     opportunity after itself, so in wrap mode a line opening with one long
+     unbroken token (minified JS, a URL, base64) broke there and started its
+     code a row below its number. A float takes no part in line breaking.
+     Its margin box is zero wide (-W + (W - 1.05rem) + 1.05rem), so the code
+     starts at the padding edge and every wrapped row starts at that edge too;
+     the number sits on the line's first row. */
+  float: left;
   margin-left: calc(-1 * var(--uatu-ln-width, 3.5rem));
   margin-right: 1.05rem;
   width: calc(var(--uatu-ln-width, 3.5rem) - 1.05rem);
