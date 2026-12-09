@@ -1117,8 +1117,10 @@ E2E fixtures go through `/__e2e/reset` extras, as in
 - [x] 58.4 The `data:` SVG scenario is restated: the placeholder is never
   taken for a pick, and no surface shows a `<picture>` with a document's
   own `data:` candidate.
-- [x] 58.5 The viewer's teardown is tested directly (`heldPageElements`),
-  replacing the garbage-collection test.
+- [x] 58.5 The viewer's teardown is tested by collection: the pane that had
+  focus is held only weakly, and the test waits for its collection (a
+  forced GC each macrotask, up to 50) rather than a fixed number of turns.
+  No test-only export.
 - [x] 58.6 `clipToOverflow` shared by both clipping walks; one pointer
   dispatcher in the viewer tests.
 

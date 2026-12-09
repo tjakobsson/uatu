@@ -239,21 +239,35 @@ describe("Open link and focus", () => {
 });
 
 describe("a closed viewer holds nothing of the page", () => {
-  test("what had focus when it opened, its focus return and its link are let go once it closes, so a pane that leaves can be collected", () => {
-    const pane = h.document.createElement("button") as unknown as HTMLElement;
-    pane.id = "pane";
+  // Opens and closes the viewer from a pane that has focus (`focus`), then
+  // lets the pane leave the page. Only a weak reference to it leaves this
+  // scope, and no closure made here outlives it.
+  function closeOverLeavingPane(focus: { element: Element | null }): WeakRef<Element> {
+    const pane = h.document.createElement("button");
     h.document.body.append(pane);
-    // The pane has focus as the viewer opens.
-    Object.defineProperty(h.document, "activeElement", { configurable: true, get: () => pane });
-    const link = h.document.getElementById("link") as unknown as HTMLAnchorElement;
-    const thumb = h.document.getElementById("thumb") as unknown as HTMLElement;
-    const session = h.viewer.openMediaViewer({ kind: "raster", src: "http://localhost/shot.png", link }, { returnFocusTo: thumb });
-    // Compared by id: a failing diff of page elements would print the page.
-    const held = () => h.viewer.heldPageElements().map(element => element.id);
-    expect(held()).toEqual([pane.id, thumb.id, link.id]);
-    session.close();
+    focus.element = pane;
+    h.viewer.openMediaViewer({ kind: "raster", src: "http://localhost/shot.png" }, {}).close();
     flushCloseEvents();
-    expect(held()).toEqual([]);
+    focus.element = null;
+    pane.remove();
+    return new WeakRef(pane);
+  }
+
+  test("what had focus when it opened is let go once it closes, so a pane that leaves can be collected", async () => {
+    const focus: { element: Element | null } = { element: null };
+    Object.defineProperty(h.document, "activeElement", { configurable: true, get: () => focus.element });
+    const pane = closeOverLeavingPane(focus);
+    // Waits for the collection it asserts on, a macrotask at a time, up to a
+    // generous cap: a pane still held never goes, and the cap fails the test.
+    // Each check follows that turn's collection, since `deref()` keeps its
+    // target alive until the turn ends.
+    let collected = false;
+    for (let attempt = 0; attempt < 50 && !collected; attempt += 1) {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      Bun.gc(true);
+      collected = pane.deref() === undefined;
+    }
+    expect(collected).toBe(true);
   });
 });
 

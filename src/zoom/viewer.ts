@@ -216,15 +216,6 @@ export function viewerLifecycleGeneration(): number {
   return lifecycleGeneration;
 }
 
-// The page elements the viewer holds now: what had focus when it opened,
-// where focus returns, the link. A test seam for the teardown (finishClose):
-// closed, the viewer holds none, so an element that leaves the page can be
-// collected.
-export function heldPageElements(): Element[] {
-  if (!viewer) return [];
-  return [viewer.openedFrom, viewer.returnFocusTo, viewer.link].filter((element): element is Element => element !== null);
-}
-
 export function openMediaViewer(descriptor: ViewerDescriptor, options: ViewerOpenOptions = {}): MediaViewerSession {
   const internals = (viewer ??= createViewer());
   openViewer(internals, descriptor, options);
