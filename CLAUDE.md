@@ -120,8 +120,7 @@ src/
 │                   mermaid (theme, lazy-render re-observation), media-zoom
 │                   (inline zoom and the viewer for preview images and
 │                   diagrams, and the zoom session that carries them across
-│                   edits of the shown file), srcset (a `<source>`'s
-│                   eligible candidates, by the HTML parsing rules),
+│                   edits of the shown file),
 │                   responsive-pick (a responsive image's source selection
 │                   and the pick the viewer waits for), anchors,
 │                   image/binary fallbacks,
@@ -236,7 +235,9 @@ src/
                     the preview's SVG loader and zoom's media identity),
                     while-inert (runs a step with an element inert, then
                     restores its original state), wheel (wheel deltas in
-                    pixels, shared by the terminal and the media viewer)
+                    pixels, shared by the terminal and the media viewer),
+                    srcset (a srcset's candidates by the HTML parsing rules,
+                    shared by the preview's pick and render/'s sanitizer)
 ```
 
 Outside `src/`: `desktop/macos/` is **UatuCode Desktop**, the SwiftUI macOS
