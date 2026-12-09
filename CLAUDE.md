@@ -135,7 +135,8 @@ src/
 │                   by Pointer or Touch events; motion: the intent-to-
 │                   transform step, keyboard pan and the commit-at-rest
 │                   protocol both surfaces share; announce: the polite live
-│                   region for zoom-level changes; actions: the toolbar
+│                   region for zoom-level changes; wheel: the viewer's wheel
+│                   deltas in pixels; actions: the toolbar
 │                   actions and their names, shared by both toolbars), the media descriptor
 │                   (media: kind, identity, link, small-media test), the
 │                   inline controller (inline: a frame holding the clip,
@@ -234,8 +235,7 @@ src/
                     (a watched file's URL without its revision, shared by
                     the preview's SVG loader and zoom's media identity),
                     while-inert (runs a step with an element inert, then
-                    restores its original state), wheel (wheel deltas in
-                    pixels, shared by the terminal and the media viewer),
+                    restores its original state),
                     srcset (a srcset's candidates by the HTML parsing rules,
                     shared by the preview's pick and render/'s sanitizer),
                     link-click (whether a link click carries a modifier,
