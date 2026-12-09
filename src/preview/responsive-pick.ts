@@ -52,13 +52,12 @@ function matchedSource(image: HTMLImageElement): Element | null {
   return matchingSources(image)[0]?.source ?? null;
 }
 
-// A candidate with its URL resolved against the image's base, carried with
-// the descriptor it was offered with.
-type Candidate = SrcsetCandidate;
-function resolvedCandidates(candidates: SrcsetCandidate[], base: string): Candidate[] {
+// Candidates with their URLs resolved against the image's base, each carried
+// with the descriptor it was offered with.
+function resolvedCandidates(candidates: SrcsetCandidate[], base: string): SrcsetCandidate[] {
   return candidates
     .map(candidate => ({ ...candidate, url: resolvedUrl(candidate.url, base) }))
-    .filter((candidate): candidate is Candidate => candidate.url !== null);
+    .filter((candidate): candidate is SrcsetCandidate => candidate.url !== null);
 }
 
 // A <picture>'s <source> elements the browser may select from now, in
@@ -68,16 +67,16 @@ function resolvedCandidates(candidates: SrcsetCandidate[], base: string): Candid
 // source set" passes over the others. Where the search stops is each
 // caller's own (matchedSource: the first; possibleSelections: the first the
 // browser surely takes).
-function matchingSources(image: HTMLImageElement): { source: Element; candidates: Candidate[]; type: boolean | null }[] {
+function matchingSources(image: HTMLImageElement): { source: Element; candidates: SrcsetCandidate[]; typeSupported: boolean | null }[] {
   if (!pictureOf(image)) return [];
-  const matching: { source: Element; candidates: Candidate[]; type: boolean | null }[] = [];
+  const matching: { source: Element; candidates: SrcsetCandidate[]; typeSupported: boolean | null }[] = [];
   for (const source of sourcesBefore(image)) {
     if (!source.hasAttribute("srcset") || !mediaMatches(source.getAttribute("media"))) continue;
     const type = source.getAttribute("type");
     const supported = type === null || !type.trim() ? true : typeSupport(image.ownerDocument, type.trim());
     if (supported === false) continue;
     const candidates = resolvedCandidates(srcsetCandidates(source.getAttribute("srcset") ?? ""), image.baseURI);
-    if (candidates.length > 0) matching.push({ source, candidates, type: supported });
+    if (candidates.length > 0) matching.push({ source, candidates, typeSupported: supported });
   }
   return matching;
 }
@@ -130,11 +129,11 @@ function mediaMatches(media: string | null): boolean {
 // placeholder included, and its real one) joins them as a `1x` candidate
 // only as the HTML rules add it: when that `srcset` describes no widths and
 // offers no `1x` of its own.
-function possibleSelections(image: HTMLImageElement): { selections: Candidate[][]; fallback: boolean } {
-  const selections: Candidate[][] = [];
-  for (const { candidates, type } of matchingSources(image)) {
+function possibleSelections(image: HTMLImageElement): { selections: SrcsetCandidate[][]; fallback: boolean } {
+  const selections: SrcsetCandidate[][] = [];
+  for (const { candidates, typeSupported } of matchingSources(image)) {
     selections.push(candidates);
-    if (type === true) return { selections, fallback: false };
+    if (typeSupported === true) return { selections, fallback: false };
   }
   const offered = srcsetCandidates(image.getAttribute("srcset") ?? "");
   const srcJoins = !offered.some(candidate => candidate.width !== null || candidate.density === 1);
@@ -253,7 +252,8 @@ function selectionMayPick(image: HTMLImageElement, url: string): boolean {
 // never resolves is not looked for forever; `picked` then never runs.
 // A new selection the browser answers with the image it already shows
 // loads nothing and names nothing new: nothing would end the wait. So once
-// PICK_SETTLE_MS has passed with an image shown (`currentSrc`) that the
+// PICK_SETTLE_MS has passed since the selection last changed (each change
+// starts it again, looked for each frame) with an image shown (`currentSrc`) that the
 // current selection may pick, and no new pick named, the image shown is
 // taken as the pick (notePickSettled): showing the image the browser
 // displays beats never opening. An image the current selection cannot pick
@@ -274,18 +274,38 @@ export function awaitPick(image: HTMLImageElement, signal: AbortSignal, wanted: 
   };
   image.addEventListener("load", once, { signal: waiting.signal });
   image.addEventListener("error", once, { signal: waiting.signal });
-  const settle = setTimeout(() => {
-    const shown = image.currentSrc;
-    if (waiting.signal.aborted || !wanted() || !shown || !selectionMayPick(image, shown)) return;
-    notePickSettled(image);
-    if (namedPick(image)) once();
-  }, PICK_SETTLE_MS);
+  // The settle bound, started again by every selection change while the
+  // wait lasts: a selection the browser answers with the image it shows gets
+  // its own half second, whatever the ones before it came to.
+  let settle: ReturnType<typeof setTimeout> | undefined;
+  const startSettle = () => {
+    clearTimeout(settle);
+    settle = setTimeout(() => {
+      const shown = image.currentSrc;
+      if (waiting.signal.aborted || !wanted() || !shown || !selectionMayPick(image, shown)) return;
+      notePickSettled(image);
+      if (namedPick(image)) once();
+    }, PICK_SETTLE_MS);
+  };
+  startSettle();
   waiting.signal.addEventListener("abort", () => clearTimeout(settle), { once: true });
+  let selection = pickSelection(image);
   const checkForPickedSource = () => {
     if (waiting.signal.aborted) return;
-    if (!wanted()) waiting.abort();
-    else if (namedPick(image)) once();
-    else requestAnimationFrame(checkForPickedSource);
+    if (!wanted()) {
+      waiting.abort();
+      return;
+    }
+    if (namedPick(image)) {
+      once();
+      return;
+    }
+    const now = pickSelection(image);
+    if (!samePickSelection(now, selection)) {
+      selection = now;
+      startSettle();
+    }
+    requestAnimationFrame(checkForPickedSource);
   };
   requestAnimationFrame(checkForPickedSource);
 }

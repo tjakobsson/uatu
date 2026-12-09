@@ -1383,7 +1383,7 @@ describe("selecting another file", () => {
   });
 
   // A Mermaid stand-in that draws each diagram, the `late`th once released.
-  function drawDiagrams(late?: number) {
+  function drawDiagrams(late?: number, drawing = '<svg viewBox="0 0 400 200"><text>Diagram</text></svg>') {
     let release = () => {};
     const gate = new Promise<void>(resolve => (release = resolve));
     let runs = 0;
@@ -1392,7 +1392,7 @@ describe("selecting another file", () => {
       async run({ nodes }: { nodes: HTMLElement[] }) {
         runs += 1;
         if (runs === late) await gate;
-        for (const node of nodes) node.innerHTML = '<svg viewBox="0 0 400 200"><text>Diagram</text></svg>';
+        for (const node of nodes) node.innerHTML = drawing;
       },
     };
     __resetMermaidStateForTests();
@@ -1440,6 +1440,19 @@ describe("selecting another file", () => {
     // The second revision's diagrams take the zoom carried for them.
     await renderDiagrams(2);
     expect(scaleOf(preview.querySelector<HTMLElement>(".mermaid > .media-zoom-frame")!)).toBeCloseTo(1.25, 9);
+  });
+
+  test("a node an author classed `mermaid` inside a drawn diagram is no diagram: the second diagram's zoom carries through an edit", async () => {
+    drawDiagrams(undefined, '<svg viewBox="0 0 400 200"><g class="mermaid"><text>Diagram</text></g></svg>');
+    const key = newSession();
+    const body = '<div class="mermaid">graph TD; A-->B;</div><div class="mermaid">graph TD; C-->D;</div>';
+    mount(key, body);
+    await renderDiagrams(2);
+    const second = () => preview.querySelectorAll<HTMLElement>(":scope .mermaid > .media-zoom-frame")[1]!;
+    second().querySelector<HTMLElement>('[data-zoom-action="zoom-in"]')!.click();
+    mount(key, body);
+    await renderDiagrams(2);
+    expect(scaleOf(second())).toBeCloseTo(1.25, 9);
   });
 
   test("a Mermaid error diagram is drawn, but offers no zoom", async () => {

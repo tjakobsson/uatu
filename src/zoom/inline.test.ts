@@ -1141,6 +1141,30 @@ describe("inline controls for narrow media", () => {
     expect(frame.classList.contains("has-toolbar-below")).toBe(false);
   });
 
+  for (const [clip, whole] of [[5e-7, true], [2e-6, false]] as const) {
+    test(`a place clipped by ${clip}px is ${whole ? "a whole fit (floating-point rounding)" : "no whole fit"}: whole is exact up to 1e-6 CSS px`, () => {
+      const { window, document } = dom('<div id="note"><p><img id="i" alt="Narrow" src="a.png"></p></div>');
+      window.innerWidth = 400;
+      window.innerHeight = 600;
+      (document as any).elementFromPoint = (x: number, y: number) => (x >= 0 && y >= 0 && x <= 400 && y <= 600 ? document.body : null);
+      const note = document.getElementById("note")!;
+      window.getComputedStyle = (element: Element) => ({
+        getPropertyValue: (name: string) => (element === note && name.startsWith("overflow") ? "hidden" : ""),
+      });
+      Object.defineProperties(note, { clientLeft: { value: 0 }, clientTop: { value: 0 }, clientWidth: { value: 400 }, clientHeight: { value: 300 } });
+      placeAt(note, 0, 200, 400, 300);
+      const image = document.getElementById("i") as HTMLImageElement;
+      const frame = createInlineFrame(image, image);
+      // Above, the 48px toolbar would start `clip` px above the admonition's edge.
+      placeAt(frame, 40, 248 - clip, 100, 100);
+      placeAt(image, 40, 248 - clip, 100, 100);
+      placeAt(frame.querySelector(".media-zoom-toolbar")!, 40, 200 - clip, 190, 48);
+      attachInlineZoom(frame, { kind: "raster", open: () => {} });
+      frame.dispatchEvent(event(window, "focusin"));
+      expect(frame.classList.contains("has-toolbar-below")).toBe(!whole);
+    });
+  }
+
   test("a place that clips the toolbar by a fraction of a pixel is no whole fit: a later place that fits it whole wins", () => {
     const { window, document } = dom('<div id="note"><p><img id="i" alt="Narrow" src="a.png"></p></div>');
     window.innerWidth = 400;
@@ -1712,8 +1736,8 @@ describe("inline controls for narrow media", () => {
     expect(frame.classList.contains("has-toolbar-below")).toBe(true);
   });
 
-  for (const [property, value] of [["transform", "translateZ(0px)"], ["opacity", "0.99"], ["translate", "10px"], ["rotate", "1deg"], ["scale", "1.01"]] as const) {
-    test(`a stacking context the media sits in (${property}) is a layer of its own: a fixed overlay the pointer passes through, earlier in the page and with no z-index, is beneath it`, () => {
+  for (const [property, value] of [["transform", "translateZ(0px)"], ["opacity", "0.99"], ["translate", "10px"], ["rotate", "1deg"], ["scale", "1.01"], ["willChange", "translate"], ["willChange", "scale"], ["willChange", "backdrop-filter"]] as const) {
+    test(`a stacking context the media sits in (${property}: ${value}) is a layer of its own: a fixed overlay the pointer passes through, earlier in the page and with no z-index, is beneath it`, () => {
       // The overlay comes first in the page; the media's column comes after
       // and makes a stacking context (z-index auto, so level 0), which paints
       // above the earlier overlay at the same level.

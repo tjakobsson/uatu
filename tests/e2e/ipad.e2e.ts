@@ -9,7 +9,7 @@
 import { expect, standardBeforeEach, test } from "./fixtures";
 import { openTreeFile, treeRow } from "./tree-helpers";
 import { expectStageTransform, readStageScale, readStageTransform } from "./transform-helpers";
-import { tapDiagramOpen, touchPointer, touchSequence } from "./media-viewer-helpers";
+import { tapDiagramOpen, touchPointer, touchSequence, viewerControlsGeometry } from "./media-viewer-helpers";
 
 function readStoredValue(page: import("@playwright/test").Page, suffix: string): Promise<string | null> {
   return page.evaluate(s => {
@@ -188,28 +188,6 @@ test.describe("iPad mermaid viewer", () => {
     await standardBeforeEach(page, request);
   });
 
-  async function toolbarGeometry(page: import("@playwright/test").Page) {
-    return page.evaluate(() => {
-      const toolbar = document.querySelector<HTMLElement>(".media-viewer-toolbar");
-      const dialog = document.querySelector<HTMLElement>("dialog.media-viewer");
-      if (!toolbar || !dialog) return null;
-      const buttons = Array.from(
-        document.querySelectorAll<HTMLElement>(".media-viewer-button"),
-      ).map(button => {
-        const rect = button.getBoundingClientRect();
-        return { width: rect.width, height: rect.height, top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right };
-      });
-      const rect = toolbar.getBoundingClientRect();
-      return {
-        toolbar: { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right },
-        buttons,
-        dialogHeight: dialog.getBoundingClientRect().height,
-        visualHeight: window.visualViewport?.height ?? window.innerHeight,
-        visualWidth: window.visualViewport?.width ?? window.innerWidth,
-      };
-    });
-  }
-
   test("in touch mode the toolbar is reachable with 44px targets", async ({ page }) => {
     await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "touch");
     await page.locator("#touch-tab-files").click();
@@ -217,10 +195,10 @@ test.describe("iPad mermaid viewer", () => {
     await page.locator("#touch-tab-preview").click();
     await tapDiagramOpen(page);
 
-    const geometry = await toolbarGeometry(page);
+    const geometry = await viewerControlsGeometry(page);
     expect(geometry).not.toBeNull();
-    expect(geometry!.buttons.length).toBe(4);
-    for (const button of geometry!.buttons) {
+    expect(geometry!.controls.length).toBe(4);
+    for (const button of geometry!.controls) {
       expect(button.height).toBeGreaterThanOrEqual(44);
       expect(button.width).toBeGreaterThanOrEqual(44);
       // Every control inside the visible viewport, in both axes.
@@ -242,9 +220,9 @@ test.describe("iPad mermaid viewer", () => {
     await openTreeFile(page, "diagram.md");
     await tapDiagramOpen(page);
 
-    const geometry = await toolbarGeometry(page);
+    const geometry = await viewerControlsGeometry(page);
     expect(geometry).not.toBeNull();
-    for (const button of geometry!.buttons) {
+    for (const button of geometry!.controls) {
       expect(button.height).toBeGreaterThanOrEqual(44);
       expect(button.width).toBeGreaterThanOrEqual(44);
     }

@@ -17,6 +17,15 @@ describe("how much of a placed toolbar the reader sees", () => {
     expect(visiblePixels(toolbar, view, [box(0, 0, 100, 30), box(10, 5, 20, 15)])).toBe(100 * 18);
   });
 
+  test("pixels compare exactly up to floating-point rounding: within 1e-6 a tie, past it a win", () => {
+    const base = { pixels: 6000, share: 0.6, controlWidthFraction: 1, whole: false };
+    const larger = { ...base, share: 0.9 };
+    // 5e-7 more pixels is rounding: the larger share decides.
+    expect(betterPlacement({ ...base, pixels: 6000 + 5e-7 }, larger)).toBe(false);
+    // 2e-6 more is a real difference: the pixels decide.
+    expect(betterPlacement({ ...base, pixels: 6000 + 2e-6 }, larger)).toBe(true);
+  });
+
   test("more visible pixels win over a larger share, a tie going to the share, then to the less squeezed controls", () => {
     // A larger toolbar showing more of itself in pixels, though less of its share.
     const large = { pixels: 6000, share: 0.6, controlWidthFraction: 1, whole: false };

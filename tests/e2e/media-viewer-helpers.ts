@@ -234,21 +234,42 @@ async function controlsScrolledIntoView(page: Page): Promise<{ name: string | nu
   });
 }
 
+// The viewer's controls as laid out now: the toolbar's box, each control's
+// box with its name and whether it is the close control, the dialog's
+// height and the visible viewport's size; null while no viewer is open.
+// The one reader for every suite that checks where the controls lie.
+export type ViewerControlsGeometry = {
+  toolbar: Box;
+  controls: (Box & { name: string | null; close: boolean; width: number; height: number })[];
+  dialogHeight: number;
+  visualWidth: number;
+  visualHeight: number;
+};
+export async function viewerControlsGeometry(page: Page): Promise<ViewerControlsGeometry | null> {
+  return page.evaluate(() => {
+    const toolbar = document.querySelector<HTMLElement>(".media-viewer-toolbar");
+    const dialog = document.querySelector<HTMLElement>("dialog.media-viewer");
+    if (!toolbar || !dialog) return null;
+    const box = (rect: DOMRect) => ({ left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom });
+    return {
+      toolbar: box(toolbar.getBoundingClientRect()),
+      controls: Array.from(toolbar.querySelectorAll<HTMLElement>("button")).map(button => {
+        const rect = button.getBoundingClientRect();
+        return { name: button.getAttribute("aria-label"), close: button.classList.contains("media-viewer-close"), width: rect.width, height: rect.height, ...box(rect) };
+      }),
+      dialogHeight: dialog.getBoundingClientRect().height,
+      visualWidth: window.visualViewport?.width ?? window.innerWidth,
+      visualHeight: window.visualViewport?.height ?? window.innerHeight,
+    };
+  });
+}
+
 // Every viewer control lies inside the visible viewport and inside the
 // toolbar, whose box is what keeps the controls clear of the device's safe
 // areas.
 export async function expectViewerControlsVisible(page: Page): Promise<void> {
   const visible = await visibleViewport(page);
-  const layout = await page.evaluate(() => {
-    const box = (rect: DOMRect) => ({ left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom });
-    return {
-      toolbar: box(document.querySelector(".media-viewer-toolbar")!.getBoundingClientRect()),
-      controls: Array.from(document.querySelectorAll(".media-viewer-toolbar button")).map(button => ({
-        name: button.getAttribute("aria-label"),
-        ...box(button.getBoundingClientRect()),
-      })),
-    };
-  });
+  const layout = (await viewerControlsGeometry(page))!;
   expect(layout.controls.length).toBeGreaterThan(0);
   for (const control of layout.controls) {
     expect(within(control, visible), `${control.name} ${JSON.stringify(control)} in ${JSON.stringify(visible)}`).toBe(true);

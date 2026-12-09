@@ -163,6 +163,41 @@ describe("media viewer toolbar", () => {
     expect(toolbarLabels(h.document)).not.toContain("Open link");
   });
 
+  test("a change of the actions rechecks whether the toolbar overflows, though its own box keeps its size", () => {
+    const svg = h.viewer.openMediaViewer({ kind: "svg-image", src: "http://localhost/figure.svg" }, {});
+    const toolbar = h.document.querySelector<HTMLElement>(".media-viewer-toolbar")!;
+    // A toolbar of fixed height whose content wraps into a second row once
+    // it holds five buttons (the 1:1 action added): only its scroll height
+    // changes, which no ResizeObserver reports.
+    Object.defineProperty(toolbar, "clientHeight", { configurable: true, get: () => 44 });
+    Object.defineProperty(toolbar, "scrollHeight", { configurable: true, get: () => (toolbar.querySelectorAll("button").length > 4 ? 96 : 44) });
+    svg.close();
+    const session = h.viewer.openMediaViewer({ kind: "svg-image", src: "http://localhost/figure.svg" }, {});
+    expect(toolbar.classList.contains("is-overflowing")).toBe(false);
+    // The file is replaced by a raster: the new copy loads and is swapped in
+    // (no caption change), adding 1:1.
+    const created: HTMLImageElement[] = [];
+    const create = h.document.createElement.bind(h.document);
+    (h.document as any).createElement = (tag: string) => {
+      const element = create(tag);
+      if (tag === "img") created.push(element as unknown as HTMLImageElement);
+      return element;
+    };
+    try {
+      session.replace({ kind: "raster", src: "http://localhost/shot.png", alt: "Shot" });
+      const copy = created[created.length - 1]!;
+      for (const [key, value] of Object.entries({ naturalWidth: 640, naturalHeight: 480 })) Object.defineProperty(copy, key, { configurable: true, value });
+      copy.dispatchEvent(new h.window.Event("load"));
+    } finally {
+      delete (h.document as any).createElement;
+    }
+    expect(toolbarLabels(h.document)).toContain("1:1 actual pixels");
+    expect(toolbar.classList.contains("is-overflowing")).toBe(true);
+    session.close();
+    delete (toolbar as any).clientHeight;
+    delete (toolbar as any).scrollHeight;
+  });
+
   test("Open link closes the viewer and then clicks the link itself", () => {
     const link = h.document.getElementById("link") as unknown as HTMLAnchorElement;
     const events: string[] = [];

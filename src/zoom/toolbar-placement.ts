@@ -347,8 +347,13 @@ function createsStackingContext(node: Element, style: CSSStyleDeclaration, posit
   if (set(style.mask) || set(style.maskImage) || set(style.backdropFilter)) return true;
   if (set(style.mixBlendMode, "normal") || style.isolation === "isolate") return true;
   if (/\b(layout|paint|strict|content)\b/.test(style.contain ?? "")) return true;
-  return /\b(transform|opacity|filter|perspective|clip-path|mask|isolation|mix-blend-mode|z-index|position)\b/.test(style.willChange ?? "");
+  // will-change names a property whose non-initial value would make one.
+  return WILL_CHANGE_STACKING.test(style.willChange ?? "");
 }
+
+// The properties that make a stacking context when set, so naming any of them
+// in `will-change` makes one too.
+const WILL_CHANGE_STACKING = /(^|[\s,])(transform|translate|rotate|scale|opacity|filter|backdrop-filter|perspective|clip-path|mask|mask-image|mask-border|isolation|mix-blend-mode|contain|z-index|position)(?=$|[\s,])/;
 
 // Whether a z-index applies to an element: it is positioned, or a flex or
 // grid item. Elsewhere the CSS rules ignore it (a static block's stacking

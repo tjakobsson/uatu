@@ -11,7 +11,7 @@ import fs from "node:fs/promises";
 import { expect, test } from "./fixtures";
 import { standardBeforeEach, waitForPreviewToSettle } from "./fixtures";
 import { treeRow } from "./tree-helpers";
-import { tapDiagramOpen, touchPointer, touchSequence } from "./media-viewer-helpers";
+import { tapDiagramOpen, touchPointer, touchSequence, viewerControlsGeometry } from "./media-viewer-helpers";
 import { workspacePath } from "./config";
 import { removeTerminalGates, terminalGate, waitForTerminalReady } from "./terminal-helpers";
 import {
@@ -615,19 +615,11 @@ test.describe("touch mermaid viewer", () => {
     // control, sat below the visible fold behind the URL bar.
     await openViewer(page);
 
-    const geometry = await page.evaluate(() => {
-      const close = document.querySelector<HTMLElement>(".media-viewer-close");
-      const dialog = document.querySelector<HTMLElement>("dialog.media-viewer");
-      if (!close || !dialog) return null;
-      const rect = close.getBoundingClientRect();
-      return {
-        rect: { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right, width: rect.width, height: rect.height },
-        visualHeight: window.visualViewport?.height ?? window.innerHeight,
-        visualWidth: window.visualViewport?.width ?? window.innerWidth,
-        dialogHeight: dialog.getBoundingClientRect().height,
-      };
-    });
-    expect(geometry).not.toBeNull();
+    const layout = await viewerControlsGeometry(page);
+    expect(layout).not.toBeNull();
+    const close = layout!.controls.find(control => control.close);
+    expect(close).toBeDefined();
+    const geometry = { ...layout!, rect: close! };
 
     // Fully within the visible viewport on both axes.
     expect(geometry!.rect.top).toBeGreaterThanOrEqual(0);

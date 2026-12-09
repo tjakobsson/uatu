@@ -204,6 +204,29 @@ describe("a selection by width", () => {
 });
 
 describe("waiting for a pick", () => {
+  test("every selection change while waiting starts the settle bound again: a selection that offers the image shown again takes it", () => {
+    const { image, set } = page('<picture><source srcset="./small.png 1x"><img src="./a.png" alt=""></picture>');
+    const source = image.parentElement!.querySelector("source")!;
+    set("currentSrc", `${BASE}small.png`);
+    notePickSettled(image);
+    // A resize to a selection that does not offer small.png: the bound
+    // passes and takes nothing.
+    source.setAttribute("srcset", "./other.png 1x");
+    let picked = 0;
+    awaitPick(image, new AbortController().signal, () => true, () => { picked += 1; });
+    elapse();
+    expect(picked).toBe(0);
+    // Back to one that offers it again; the browser keeps showing it and
+    // loads nothing. The change starts the bound again.
+    source.setAttribute("srcset", "./small.png 1x, ./small-2x.png 2x");
+    nextFrame();
+    expect(picked).toBe(0);
+    elapse();
+    expect(picked).toBe(1);
+    expect(namedPick(image)).toBe(`${BASE}small.png`);
+  });
+
+
   test("the bound takes the image shown only where the current selection could pick it: an old URL outside it is still waited past, a retry included", () => {
     const { image, set } = page('<picture><source srcset="./small.png 1x"><img src="./a.png" alt=""></picture>');
     set("currentSrc", `${BASE}small.png`);

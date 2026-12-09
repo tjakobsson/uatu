@@ -172,6 +172,7 @@ Zoomable media narrower than 200 CSS pixels SHALL show its inline toolbar outsid
 - **WHEN** narrow media runs past both edges of a short visible area, and one side has room for its toolbar's rows in width but not in height while the other fits them in both
 - **THEN** the toolbar sits beside the media on the side where it fits whole, its controls at their full size
 - **AND** a side that takes the toolbar only by squeezing its controls narrower, however slightly, does not count as fitting it; nor does a place that clips any of the toolbar, by even a fraction of a pixel
+- **AND** every such comparison (a clip, a squeeze, a ranking of square pixels or of shares, the wrap decision) is exact up to floating-point rounding: a difference of 1e-6 CSS px, or of a share, or less is rounding, never a clip, a squeeze or a win
 
 #### Scenario: Where no place fits the toolbar whole, it goes where most of it shows
 - **WHEN** narrow media's toolbar fits whole in none of its places (above, below, beside on either side, over the top of the part in view), such as under a sticky header in a view shorter than the toolbar

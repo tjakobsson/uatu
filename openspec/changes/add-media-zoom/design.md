@@ -690,6 +690,12 @@ shows chrome by), skips changes inside placement hosts, lets go at once of
 watches whose toolbar no longer shows, and places the shown ones again once
 a frame (`placeIfShown`); with none shown it asks for no frame. One
 predicate (`isChromePosition`, sticky or fixed) decides what is chrome.
+Every comparison in the placement (a clip, a squeeze, a pixel or share
+ranking, the wrap decision) is exact up to floating-point rounding
+(`WHOLE_EPSILON` and the pixel tie, 1e-6). The viewer rechecks whether its
+toolbar or caption overflows whenever their content changes (`syncToolbar`,
+the one place its actions change, and `syncCaption`), since a change that
+only grows their scroll height reaches no ResizeObserver.
 The first uncovered row of the media's visible part (`visibleTop`) takes the
 lower of two edges until both agree: where the page's chrome paints
 (`paintedCoverEdge`, a header the pointer passes through included) and the
@@ -705,7 +711,8 @@ grows re-places a shown toolbar. `stacksAbove` treats every element that
 makes a stacking context by the CSS rules (`createsStackingContext`: a
 z-index on a positioned or flex/grid item, fixed or sticky, opacity below 1,
 transform, filter, perspective, clip-path, mask, blend mode, isolation,
-layout or paint containment, `will-change` naming one) as a layer at its
+layout or paint containment, `will-change` naming any property that would
+make one, translate, rotate and scale included) as a layer at its
 z-index (auto as 0), and counts chrome as above where a style cannot be
 read. Whole means whole within floating-point noise
 (`WHOLE_EPSILON`, 1e-6): no clipped fraction of a pixel, controls at
@@ -892,7 +899,9 @@ Identity:
   refreshes only an `<img>`'s `src`), so a change to a file only a
   `<source>` names is not refreshed live: the existing document-watch-index
   `srcset`/`<picture>` exclusion stands.
-- **Mermaid:** `mermaid:<index>` among the document's `.mermaid` blocks;
+- **Mermaid:** `mermaid:<index>` among the document's `.mermaid` blocks
+  (containers only: a node inside a drawn diagram classed `mermaid` by its
+  author is part of that diagram);
   the preview finds its blocks and passes the position (`mermaidIdentityAt`),
   so zoom/ never queries a surface's markup. If the block count differs
   between snapshot and new mount, all Mermaid states are dropped.
@@ -989,7 +998,8 @@ by the settle bound below. The fallback's own source joins its `srcset`
 as a `1x` candidate only as the HTML rules add it (no width descriptors,
 no `1x` of its own). Where the browser answers a new selection with the image already shown,
 nothing loads and nothing new is named, so `awaitPick` takes the image shown
-as the pick after `PICK_SETTLE_MS` (500 ms), if the current selection may
+as the pick after `PICK_SETTLE_MS` (500 ms) since the selection last
+changed (each change while the wait lasts starts it again), if the current selection may
 pick it (`selectionMayPick`; an old URL it no longer offers is never
 recorded, so a retry still waits): a browser that picks another
 URL fetches it at once, and on a local session names it well within that,

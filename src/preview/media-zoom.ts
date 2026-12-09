@@ -272,7 +272,9 @@ function reconcilePicture(image: HTMLImageElement): void {
 // The body's Mermaid blocks, in document order: a diagram's position among
 // them is its identity (mermaidIdentityAt).
 function previewDiagrams(root: ParentNode): HTMLElement[] {
-  return Array.from(root.querySelectorAll<HTMLElement>(".mermaid"));
+  // Diagram containers only: a node inside a drawn diagram that an author
+  // classed `mermaid` (a classDef, an embedded SVG) is part of that diagram.
+  return Array.from(root.querySelectorAll<HTMLElement>(".mermaid")).filter(node => !node.parentElement?.closest(".mermaid"));
 }
 
 function diagramIdentity(node: HTMLElement, root: ParentNode): string {
@@ -379,14 +381,11 @@ export function syncPreviewViewer(): void {
     replacementWait = waiting;
     // Bounded by the viewer: once it closes (or another wait replaces this
     // one), the pick is no longer looked for.
-    const wanted = () => {
-      const still = replacementWait === waiting && viewer?.session.isOpen() === true;
-      if (!still && replacementWait === waiting) endReplacementWait();
-      return still;
-    };
-    awaitPick(image, waiting.signal, wanted, () => {
-      if (replacementWait !== waiting) return;
-      replacementWait = null;
+    waitForPick(image, waiting.signal, {
+      current: () => replacementWait === waiting,
+      bound: () => viewer?.session.isOpen() === true,
+      release: endReplacementWait,
+    }, () => {
       if (namedPick(image)) syncPreviewViewer();
     });
     return;
@@ -680,17 +679,37 @@ function openOnceSourcePicked(image: HTMLImageElement, frame: HTMLElement, open:
   waiting.signal.addEventListener("abort", stopWatching, { once: true });
   // Bounded by the viewer's lifecycle and the frame: once either changes,
   // the open is void, and the pick is no longer looked for.
-  const wanted = () => {
-    const still = pendingOpen === pending && viewerLifecycleGeneration() === generationAtActivation && frame.isConnected;
-    if (!still && pendingOpen === pending) cancelPendingOpen();
-    return still;
-  };
-  awaitPick(image, waiting.signal, wanted, () => {
-    waiting.abort();
-    if (pendingOpen !== pending) return;
-    pendingOpen = null;
+  waitForPick(image, waiting.signal, {
+    current: () => pendingOpen === pending,
+    bound: () => viewerLifecycleGeneration() === generationAtActivation && frame.isConnected,
+    release: () => cancelPendingOpen(),
+  }, () => {
     const owned = frame.isConnected && image.closest(`.${FRAME_CLASS}`) === frame && presents(frame);
     if (owned && previewIsFrontSurface() && namedPick(image) && viewerLifecycleGeneration() === generationAtActivation) open();
+  });
+}
+
+// One wait for a responsive image's pick (awaitPick), as both of this
+// module's waits run it: an open activated before the pick, and an open
+// viewer's replacement. `current` says the wait is still the one its owner
+// holds; `bound` is the owner's own bound (the viewer's lifecycle, the
+// frame); `release` lets the owner's hold go, once the bound says no or the
+// pick has come. `picked` runs only for the wait still current, after the
+// release; what it does (an ownership check, an open) is the caller's.
+function waitForPick(
+  image: HTMLImageElement,
+  signal: AbortSignal,
+  owner: { current: () => boolean; bound: () => boolean; release: () => void },
+  picked: () => void,
+): void {
+  awaitPick(image, signal, () => {
+    const still = owner.current() && owner.bound();
+    if (!still && owner.current()) owner.release();
+    return still;
+  }, () => {
+    if (!owner.current()) return;
+    owner.release();
+    picked();
   });
 }
 

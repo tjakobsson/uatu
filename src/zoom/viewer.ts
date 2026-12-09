@@ -903,6 +903,10 @@ function syncToolbar(internals: ViewerInternals): void {
     if (at !== button) toolbar.insertBefore(button, at);
   });
   if (lostFocus) buttons.close.focus();
+  // Its content changed: it may overflow now, or no longer, with its own box
+  // the same size, which no ResizeObserver reports. The one place actions
+  // change, so the one place this is rechecked for them.
+  syncOverflow(internals);
 }
 
 // Whether the caption and the toolbar each overflow the share of the height
@@ -938,6 +942,9 @@ function syncCaption(internals: ViewerInternals, caption: string | undefined): v
   internals.caption.hidden = text === "";
   if (text) internals.dialog.setAttribute("aria-describedby", internals.caption.id);
   else internals.dialog.removeAttribute("aria-describedby");
+  // As for the toolbar's actions (syncToolbar): new text can overflow a
+  // caption whose box keeps its size.
+  syncOverflow(internals);
 }
 
 // Give the image on show and a replacement still loading the media's name.

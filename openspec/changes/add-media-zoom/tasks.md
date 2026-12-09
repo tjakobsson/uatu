@@ -1035,6 +1035,20 @@ E2E fixtures go through `/__e2e/reset` extras, as in
   CSS cannot share one declaration block across that without style queries
   or a JavaScript marker).
 
+## 54. Forty-seventh review fixes
+
+- [x] 54.1 Every selection change while a pick is awaited starts the 500 ms
+  settle bound again (looked for each frame).
+- [x] 54.2 The viewer rechecks its overflow whenever its actions change
+  (`syncToolbar`, the one place they change) and its caption text changes.
+- [x] 54.3 `will-change` naming any property that makes a stacking context
+  (translate, rotate, scale, backdrop-filter and the rest) makes one.
+- [x] 54.4 `previewDiagrams` counts diagram containers only, never a
+  `.mermaid` node inside a drawn diagram.
+- [x] 54.5 The spec states the exactness as up to floating-point rounding
+  (1e-6), with boundary tests just inside and outside it.
+- [x] 54.6 `SrcsetCandidate` used directly, `typeSupported`.
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with
