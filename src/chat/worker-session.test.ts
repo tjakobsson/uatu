@@ -52,6 +52,8 @@ test("a session with no ended step has no cost yet, not an unpriced zero (#591)"
   // Once a step has ended, a zero is OpenCode's own figure.
   expect(workerSessionReport(0, models, undefined, true).costUsd).toBe(0);
   expect(workerSessionReport(0.25, models, undefined, false).costUsd).toBe(0.25);
+  // Every step reverted: none is visible, yet the kept estimate still stands.
+  expect(workerSessionReport(0, models, new Map([["reverted", 0.0036]]), false)).toMatchObject({ costUsd: 0.0036, costEstimated: true });
 });
 
 test("latest execution model and effort travel together; opaque and explicit none/default survive", () => {

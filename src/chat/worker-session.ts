@@ -17,7 +17,8 @@ export function workerSessionReport(costUsd: number | null | undefined, models: 
   for (const [id, value] of models ?? []) {
     if (!latest || value.createdAt > latest.value.createdAt || value.createdAt === latest.value.createdAt && id > latest.id) latest = { id, value };
   }
-  const cost = costUsd === 0 && !ended ? null : sessionCost(costUsd, listed);
+  // A kept list-priced step (even one a revert hid) is a step that ended.
+  const cost = costUsd === 0 && !ended && !listed?.size ? null : sessionCost(costUsd, listed);
   const estimated = cost !== null && [...listed?.values() ?? []].some(figure => figure > 0);
   return { ...(latest ? { model: latest.value.model } : {}), effort: latest?.value.effort ?? null, costUsd: cost, ...(estimated ? { costEstimated: true as const } : {}) };
 }
