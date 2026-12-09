@@ -407,7 +407,7 @@ describe("response contract boundary", () => {
   });
 });
 
-// The fork menu's third item. It lists ONLY what the picker and the
+// The fork menu's third item. It lists ONLY what the workspace switcher and the
 // dashboard cannot show — the checkouts Git lists for this repository that
 // Uatu has not registered — so there is no general inventory view, no
 // Refresh/Create toolbar, no main row and no registered rows.
@@ -558,7 +558,7 @@ describe("what a registered row may do (worktreeRowActions, shared by the dashbo
 
 describe("the fork menu", () => {
   // "Register worktree…" is the third item — the one entry point, from the
-  // picker and (via the identical dashboard fork button) from the dashboard,
+  // workspace switcher and (via the identical dashboard fork button) from the dashboard,
   // to the checkouts Git lists that Uatu has not registered.
   test("offers exactly the three creation/discovery items and opens the dialog in the chosen one", async () => {
     const h = harness({ "/": () => inventory([mainCheckout()]) });
@@ -1222,7 +1222,7 @@ describe("registration and forgetting", () => {
 
 // A failed start used to be reachable from the inventory's own Start
 // action. The register list has no Start (nothing in it is registered yet),
-// so the retry-open view is driven the way the picker and the dashboard
+// so the retry-open view is driven the way the workspace switcher and the dashboard
 // reach it: a registration that asked to start and did not.
 describe("starting and reopening", () => {
   test("a start that failed leaves the retry-open view, which navigates only when the start succeeds", async () => {
@@ -1873,7 +1873,7 @@ describe("ownership labels name what Uatu did not create", () => {
     expect(worktreeProvenanceLabel({ ownership: "uatu", sourceRef: "origin/release" })).toBe("from origin/release");
     expect(worktreeProvenanceLabel({ ownership: "uatu" })).toBe("origin unknown");
     // An unstated ownership behaves like a Uatu-owned row, as the dashboard's
-    // own child rows did before this field reached the picker.
+    // own child rows did before this field reached the workspace switcher.
     expect(worktreeProvenanceLabel({ sourceRef: "main" })).toBe("from main");
   });
 
