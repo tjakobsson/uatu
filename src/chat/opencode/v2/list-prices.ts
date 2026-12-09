@@ -203,6 +203,12 @@ export class ListPrices {
     return model?.providerId === PRICED_PROVIDER;
   }
 
+  /** Whether a zero for this model could ever be priced: covered, and listed by the catalog when one is in hand. */
+  couldPrice(model: ModelRef | undefined): boolean {
+    if (!this.covers(model)) return false;
+    return !this.available() || ratesFor(this.table!, model!.providerId, model!.modelId) !== undefined;
+  }
+
   /** Settles when the load in flight has. */
   settled(): Promise<void> {
     return this.loading ?? Promise.resolve();

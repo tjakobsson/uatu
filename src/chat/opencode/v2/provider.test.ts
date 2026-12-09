@@ -13498,3 +13498,20 @@ test("a queued zero that OpenCode then reports with a real price is never republ
     expect(events.some(event => event.assistantUsage?.usage.listPriced)).toBe(false);
   } finally { controller.abort(); await pump; await provider.dispose(); }
 }, 10_000);
+
+test("with a catalog in hand, a model it does not list is not queued for republishing (#591)", async () => {
+  const prices = new ListPrices(async () => ({ table: priceTable({ openai: { id: "openai", models: { listed: { id: "listed", cost: { text: { input: { price: 2 }, output: { price: 10 } } } } } } }) }));
+  prices.warm();
+  await prices.settled();
+  const tokens = { input: 1_000, output: 100, reasoning: 20, cache: { read: 0, write: 0 } };
+  const server = fakeOpenCode({
+    "GET /api/session/ses_unlisted": () => session("ses_unlisted"),
+    "GET /api/session/ses_unlisted/message": () => ({ data: [{ id: "msg_fast", type: "assistant", time: { created: 10, completed: 11 }, model: { providerID: "openai", id: "listed-fast" }, content: [], tokens, cost: 0 }], cursor: {} }),
+  });
+  const provider = server.provider(WORKSPACE, { listPrices: prices });
+  try {
+    await provider.listMessages("ses_unlisted", { limit: 100 });
+    await provider.listMessages("ses_unlisted", { limit: 100 });
+    expect((provider as unknown as { unpricedCarriers: Map<string, unknown> }).unpricedCarriers.size).toBe(0);
+  } finally { await provider.dispose(); }
+});

@@ -2437,7 +2437,7 @@ export class OpenCodeV2Provider implements ChatProvider {
     // Any newer figure for the step — OpenCode's own price, or one already
     // list-priced — retires the queued zero: a real cost is never overridden.
     this.unpricedCarriers.delete(key);
-    if (item.usage?.costUsd !== 0 || !this.listPrices.covers(item.model) || totalTokens(item.usage) === 0) return;
+    if (item.usage?.costUsd !== 0 || !this.listPrices.couldPrice(item.model) || totalTokens(item.usage) === 0) return;
     this.unpricedCarriers.set(key, { conversationId, carrier: item, ...(promptId === undefined ? {} : { promptId }) });
     if (this.unpricedCarriers.size > OpenCodeV2Provider.UNPRICED_CARRIER_LIMIT) this.unpricedCarriers.delete(this.unpricedCarriers.keys().next().value!);
     if (this.listPrices.available()) this.wake?.();
