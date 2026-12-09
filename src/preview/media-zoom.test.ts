@@ -997,6 +997,22 @@ describe("an open viewer across a re-render", () => {
     expect(document.querySelector(".media-viewer-stage img")!.getAttribute("src")).toBe(`${BASE}tall.png`);
   });
 
+  test("a late load for a URL the current selection does not offer settles nothing: an activation still waits for the new pick", () => {
+    mount(newSession(), '<p><picture><source srcset="./wide.png" media="(min-width: 1px)"><img src="./a.png" alt="late" width="400" height="300"></picture></p>');
+    layOutAll();
+    // The picture selects again before its first pick has loaded.
+    frameOf("late").querySelector("source")!.setAttribute("srcset", "./tall.png");
+    // The old request finishes: the browser names the URL it loaded.
+    const image = load("late", `${BASE}wide.png`);
+    pressEnter("late");
+    nextFrame();
+    expect(viewerOpen()).toBe(false);
+    Object.defineProperty(image, "currentSrc", { configurable: true, value: `${BASE}tall.png` });
+    nextFrame();
+    expect(viewerOpen()).toBe(true);
+    expect(document.querySelector(".media-viewer-stage img")!.getAttribute("src")).toBe(`${BASE}tall.png`);
+  });
+
   for (const srcset of ["", "./wide.png nonsense"]) {
     test(`a <source> whose srcset offers no candidate ("${srcset}") is passed over, as the browser does: the fallback it picks opens`, () => {
       mount(newSession(), `<p><picture><source srcset="${srcset}"><img src="./a.png" alt="skipped" width="400" height="300"></picture></p>`);
@@ -1362,6 +1378,32 @@ describe("an open viewer across a re-render", () => {
     expect(viewerOpen()).toBe(true);
     expect(document.querySelector(".media-viewer-stage img")).toBe(shown);
     expect(stage.getAttribute("data-zoom-state")).toBe(fitted);
+  });
+
+  test("a late error for a URL the new copy's selection does not offer leaves an open viewer's replacement and zoom alone", () => {
+    const key = newSession();
+    const body = '<p><picture><source srcset="./wide.png" media="(min-width: 1px)"><img src="./a.png" alt="stale"></picture></p>';
+    mount(key, body);
+    layOutAll();
+    load("stale", `${BASE}wide.png`);
+    pressEnter("stale");
+    const shown = document.querySelector<HTMLImageElement>(".media-viewer-stage img")!;
+    for (const [field, value] of Object.entries({ naturalWidth: 800, naturalHeight: 600 })) Object.defineProperty(shown, field, { configurable: true, value });
+    shown.dispatchEvent(new window.Event("load"));
+    nextFrame();
+    const stage = document.querySelector(".media-viewer-stage")!;
+    const fitted = stage.getAttribute("data-zoom-state");
+    document.querySelector<HTMLButtonElement>('.media-viewer-toolbar [aria-label="Zoom in"]')!.click();
+    const zoomed = stage.getAttribute("data-zoom-state");
+    expect(zoomed).not.toBe(fitted);
+    // An edit re-renders it; an error arrives naming a URL its selection
+    // never offered (a request of another selection failing late).
+    mount(key, body);
+    const copy = frameOf("stale").querySelector("img")!;
+    Object.defineProperty(copy, "currentSrc", { configurable: true, value: `${BASE}old.png` });
+    copy.dispatchEvent(new window.Event("error"));
+    expect(viewerOpen()).toBe(true);
+    expect(stage.getAttribute("data-zoom-state")).toBe(zoomed);
   });
 
   test("follows its image to the new copy, and when the image goes stays open, without Open link", () => {

@@ -188,15 +188,30 @@ export function samePickSelection(a: PickSelection, b: PickSelection): boolean {
 type PickOutcome = { selection: PickSelection; src: string };
 const settledPicks = new WeakMap<HTMLImageElement, PickOutcome>();
 
-// What the element itself has seen: its last load or error, with the
-// selection it came for, recorded always, presented or not (an error does
-// not fire again when its body is presented again). Only the surface's
-// ownership check admits it to the settled picks a wait reads.
+// What the element itself has seen: its last load or error that belongs to
+// the selection current when it came, recorded presented or not (an error
+// does not fire again when its body is presented again). Only the
+// surface's ownership check admits it to the settled picks a wait reads.
 const observedOutcomes = new WeakMap<HTMLImageElement, PickOutcome>();
 
-// A load or an error of the image, as it happens.
-export function observePickOutcome(image: HTMLImageElement): void {
+// A load or an error of the image, as it happens. It belongs to the current
+// selection only where that selection may pick the URL it names
+// (outcomeBelongs); one for a URL the selection does not offer (a request
+// of an earlier selection finishing late) is stale: it is not recorded, so
+// it never settles or names a pick. Returns whether it belongs, for the
+// surface's own handling of the outcome.
+export function observePickOutcome(image: HTMLImageElement): boolean {
+  if (!outcomeBelongs(image)) return false;
   observedOutcomes.set(image, { selection: pickSelection(image), src: image.currentSrc });
+  return true;
+}
+
+// Whether the image's load or error now is its current selection's: any
+// image not in a <picture>; an outcome naming nothing (the current pick
+// failing); or one naming a URL the current selection may pick.
+function outcomeBelongs(image: HTMLImageElement): boolean {
+  const shown = image.currentSrc;
+  return !pictureOf(image) || !shown || selectionMayPick(image, shown);
 }
 
 // The surface owns the image now (presents it): what it observed counts as
@@ -236,10 +251,11 @@ function settledForCurrentSelection(image: HTMLImageElement): boolean {
 export function namedPick(image: HTMLImageElement): string {
   const current = image.currentSrc;
   if (!current || !pictureOf(image)) return current;
+  if (!selectionMayPick(image, current)) return "";
   const selection = pickSelection(image);
   const earlier = [settledPicks.get(image), namedPicks.get(image)].filter(pick => pick?.src === current) as PickOutcome[];
   if (earlier.some(pick => samePickSelection(pick.selection, selection))) return current;
-  if (earlier.length > 0 || !selectionMayPick(image, current)) return "";
+  if (earlier.length > 0) return "";
   namedPicks.set(image, { selection, src: current });
   return current;
 }
@@ -295,8 +311,7 @@ export function awaitPick(image: HTMLImageElement, signal: AbortSignal, wanted: 
   // request finishing late) leaves it waiting. An error that names nothing
   // is the current pick failing.
   const outcome = () => {
-    const shown = image.currentSrc;
-    if (!shown || namedPick(image) || selectionMayPick(image, shown)) once();
+    if (outcomeBelongs(image)) once();
   };
   image.addEventListener("load", outcome, { signal: waiting.signal });
   image.addEventListener("error", outcome, { signal: waiting.signal });

@@ -216,6 +216,15 @@ export function viewerLifecycleGeneration(): number {
   return lifecycleGeneration;
 }
 
+// The page elements the viewer holds now: what had focus when it opened,
+// where focus returns, the link. A test seam for the teardown (finishClose):
+// closed, the viewer holds none, so an element that leaves the page can be
+// collected.
+export function heldPageElements(): Element[] {
+  if (!viewer) return [];
+  return [viewer.openedFrom, viewer.returnFocusTo, viewer.link].filter((element): element is Element => element !== null);
+}
+
 export function openMediaViewer(descriptor: ViewerDescriptor, options: ViewerOpenOptions = {}): MediaViewerSession {
   const internals = (viewer ??= createViewer());
   openViewer(internals, descriptor, options);
@@ -407,19 +416,18 @@ function createViewer(): ViewerInternals {
       pressObserver?.down(event);
       const touch = event.pointerType === "touch";
       // The chrome's scroll is a one-finger gesture: a touch waits on
-      // overflowing chrome only while it is the only one down. A second
-      // touch, anywhere, makes every touch still waiting part of the gesture,
-      // from where it began, so two fingers pinch. A touch the browser has
-      // already taken for the chrome's scroll is no longer the viewer's.
+      // overflowing chrome only while it is the only pointer down. A second
+      // pointer of any type, anywhere, makes every touch still waiting part
+      // of the gesture, from where it began, so two pointers pinch (and a
+      // toolbar press among them is marked, see begin). A touch the browser
+      // has already taken for the chrome's scroll is no longer the viewer's.
       const alone = deciding.size === 0 && internals.tracker.size === 0;
       if (touch && alone && surface !== viewport && surface.classList.contains("is-overflowing")) {
         deciding.set(event.pointerId, { start: event, captor: captor(event) });
         return;
       }
-      if (touch) {
-        for (const [, waiting] of deciding) begin(waiting.start, waiting.captor);
-        deciding.clear();
-      }
+      for (const [, waiting] of deciding) begin(waiting.start, waiting.captor);
+      deciding.clear();
       begin(event, captor(event));
     });
     // A waiting press at `event`, moved or released: still undecided (under

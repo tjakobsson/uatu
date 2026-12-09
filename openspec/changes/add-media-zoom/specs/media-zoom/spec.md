@@ -181,6 +181,7 @@ Zoomable media narrower than 200 CSS pixels SHALL show its inline toolbar outsid
 - **THEN** it goes to the place showing the most of it in square pixels: its box within the visible area, less the union of all page chrome over it that is drawn (a sticky or fixed element, wherever it lies, even between the points the page is sampled at; one hidden or fully transparent covers nothing, whether listed as the page's chrome or met by a sampled hit test, and is looked through: what lies beneath it decides, also for media in a pane that scrolls on its own; chrome painted behind the page's content, such as a lower z-index, covers nothing either; chrome covers where it paints, its absolutely or fixed placed parts included, such as a bar a zero-height sticky slot holds, and whether it paints above is judged over all of where it meets the place, not at one point; a wrapper that paints nothing of its own (no background, border, shadow or text), such as the chat's full-width date separator, covers only where what it holds paints, such as its date pill; drawn chrome the hit test cannot see, with `pointer-events: none`, counts by its stacking against the toolbar's, and as painting above only where that cannot be told; a hit on a wrapper's unpainted area is looked through; the visible area's clipping edges are read to the fraction of a pixel they are laid out at)
 - **AND** page chrome that appears over a toolbar already shown, with nothing scrolling, moves it on the next frame, whatever change of the page shows it (an element added, any attribute such as a `data-*` state the page's CSS keys on), once a frame however many changes land in it; while no toolbar shows, the page changing asks for no frame
 - **AND** chrome that paints only through a `::before` or `::after` counts as painting its own box
+- **AND** a border or an outline counts as painting only with a width and a color not fully transparent, and a shadow only with a layer whose color is not fully transparent: fixed chrome whose only paint is a transparent border covers nothing
 - **AND** a piece of chrome covers only where it shows: every overflow-clipping ancestor whose box contains a part of it, inside the chrome or outside it (a wrapper around a sticky header), up to the viewport, cuts that part short, and it covers only what they let show; an ancestor that is not in the part's containing-block chain (a static clipper around fixed chrome, or around an absolutely placed part with no positioned ancestor between) does not cut it
 - **AND** a change of chrome's text alone (character data) that grows it over a shown toolbar moves the toolbar too
 - **AND** paint order follows every stacking context the CSS rules make (a transform, or an individual translate, rotate or scale, opacity below 1, a filter, isolation, containment, `will-change` and the like, not only a z-index on a positioned element), a z-index counting only where it applies (a positioned element, or a flex or grid item), and where it cannot be told, chrome counts as painting above
@@ -564,7 +565,7 @@ The viewer SHALL close on Escape, on its close control, or on a single click or 
 - **AND** the media pans with the drag
 - **AND** a click that holds still runs the control
 - **AND** each pointer's press is judged on its own: another pointer pressing another control meanwhile (a finger while the mouse drags) never stands in for the press the click comes from
-- **AND** a press that took part in a multi-pointer gesture never runs its control, however little it moved: one held while another pointer was down anywhere in the viewer, such as a finger on close while a second finger pinches on the media, or a press made while a finger already rests there
+- **AND** a press that took part in a multi-pointer gesture never runs its control, however little it moved: one held while another pointer of any type was down anywhere in the viewer, such as a finger on close while a second finger pinches on the media, a press made while a finger already rests there, or a finger still deciding whether it scrolls an overflowing toolbar when a mouse presses, in either order
 
 #### Scenario: A tap on the caption does not close the viewer
 - **WHEN** the viewer shows an attachment's name as a caption across the top and the user clicks or taps that text, once or twice
@@ -673,15 +674,18 @@ For raster media, the viewer SHALL offer a "1:1 actual pixels" action that shows
 - **WHEN** the viewer shows a responsive image and the source the browser picks for it changes between a raster image and an SVG, as the window is resized, also when the SVG is its fallback suspended off-screen
 - **THEN** the viewer shows the new source and offers "1:1 actual pixels" only while that source is the raster image
 
-#### Scenario: A responsive image showing an SVG data URL opens that source
-- **WHEN** a `<picture>` whose browser-picked source is a percent-encoded SVG `data:` URL is opened in the viewer
-- **THEN** the viewer shows that source, not the fallback
+#### Scenario: The preview's own SVG placeholder is never taken for a picked source
+- **WHEN** a `<picture>` whose fallback the preview holds on its off-screen SVG `data:` placeholder is opened in the viewer
+- **THEN** the viewer shows the fallback's real source, never the placeholder
+- **AND** the placeholder is known by a marker of its own, never by the shape an SVG `data:` URL has
+- **AND** no surface shows a `<picture>` with a `data:` candidate of a document's own: rendered Markdown and AsciiDoc drop every `data:` `srcset` candidate and `src` (see the rendered responsive image scenario), chat renders no `<picture>`, and the image file preview shows one image, never a `<picture>`
 
 #### Scenario: A responsive image activated before its source is picked opens on what is picked
 - **WHEN** the user activates a sized `<picture>` before the browser has picked its source
 - **THEN** the viewer opens once the browser has picked it, showing that source, never the fallback or another candidate guessed in its place
 - **AND** it opens as soon as the browser names what it picked (`currentSrc`), before that source has loaded
 - **AND** where the source it picked fails to load, the viewer opens on that source, failed as it is, if the browser names it, and does not open if the browser names none, also where that failure came before the activation: nothing then waits for a pick, so none named later (a resize) opens it
+- **AND** a load or an error counts only where the current selection may pick the URL it names (or it names none, the current pick failing): one for a URL the selection does not offer, a request of an earlier selection finishing late, settles nothing, names no pick and, as an error, fails nothing, so an open viewer's replacement and zoom stay as they are
 - **AND** a pick seen to load or fail counts only for the selection it was made for: once the picture selects again (another `<source>` matching, or any selection input changed: that `<source>`'s `srcset`, `sizes`, `type` or `media`, or the `<img>`'s own `srcset`, `sizes` or source), an activation waits for the new pick
 - **AND** a pick that fails while its body is not presented counts the same once that body is presented again
 - **AND** a `<source>` whose `srcset` offers no usable candidate (empty, or every candidate malformed) is passed over, as the browser passes over it

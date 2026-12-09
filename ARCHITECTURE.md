@@ -2314,8 +2314,9 @@ an error leaves behind outside the presented body is element-local: the
 image observes it (`observePickOutcome`, always, since an error does not
 fire again), and it is admitted to that selection's settled pick only while
 the body is presented, or on adoption (`admitPickOutcome`, through
-`notePickOutcome`); a wait for a pick ends only on an outcome that settles
-the current selection. A responsive image is framed as its whole `<picture>`, and the viewer
+`notePickOutcome`); an outcome for a URL the current selection does not
+offer is stale and recorded nowhere (an error then fails nothing), and a wait
+for a pick ends only on an outcome that settles the current selection. A responsive image is framed as its whole `<picture>`, and the viewer
 shows the source the browser picked (`currentSrc`), following a new copy
 once its pick is named or settled for its current selection
 (`preview/responsive-pick.ts`: `namedPick`, which records each pick it

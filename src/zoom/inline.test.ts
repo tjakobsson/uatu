@@ -1734,6 +1734,39 @@ describe("inline controls for narrow media", () => {
     expect(frame.classList.contains("has-toolbar-below")).toBe(true);
   });
 
+  const edges: [string, Record<string, string>, boolean][] = [
+    ["a transparent border", { borderTopWidth: "4px", borderTopStyle: "solid", borderTopColor: "rgba(0, 0, 0, 0)" }, false],
+    ["a transparent outline", { outlineStyle: "solid", outlineWidth: "4px", outlineColor: "transparent" }, false],
+    ["a transparent shadow", { boxShadow: "rgba(0, 0, 0, 0) 0px 4px 8px 0px, rgb(0 0 0 / 0) 0px 0px 2px 0px" }, false],
+    ["a visible border", { borderTopWidth: "4px", borderTopStyle: "solid", borderTopColor: "rgb(0, 0, 0)" }, true],
+    ["a visible shadow layer among transparent ones", { boxShadow: "rgba(0, 0, 0, 0) 0px 4px 8px 0px, rgba(0, 0, 0, 0.2) 0px 1px 2px 0px" }, true],
+  ];
+  for (const [what, edge, paints] of edges) {
+    test(`fixed chrome whose only paint is ${what} ${paints ? "covers" : "covers nothing"}`, () => {
+      const { window, document } = dom('<aside id="bar"></aside><p id="p"><img id="i" alt="Narrow" src="a.png"></p>');
+      window.innerWidth = 400;
+      window.innerHeight = 600;
+      const bar = document.getElementById("bar")!;
+      const paragraph = document.getElementById("p")!;
+      placeAt(bar, 100, 90, 300, 70);
+      const outside = (x: number, y: number) => x < 0 || y < 0 || x > 400 || y > 600;
+      (document as any).elementFromPoint = (x: number, y: number) => (outside(x, y) ? null : paragraph);
+      (document as any).elementsFromPoint = (x: number, y: number) => (outside(x, y) ? [] : [paragraph, document.body, document.documentElement]);
+      const plain = { position: "static", visibility: "visible", opacity: "1", backgroundColor: "rgba(0, 0, 0, 0)", backgroundImage: "none", borderTopWidth: "0px", borderRightWidth: "0px", borderBottomWidth: "0px", borderLeftWidth: "0px", boxShadow: "none", outlineStyle: "none", pointerEvents: "auto", content: "none" };
+      const style = (element: Element, pseudo?: string | null): Record<string, string> =>
+        element === bar && !pseudo ? { ...plain, ...edge, position: "fixed", pointerEvents: "none" } : plain;
+      window.getComputedStyle = (element: Element, pseudo?: string | null) => ({ ...style(element, pseudo), getPropertyValue: (name: string) => style(element, pseudo)[name] ?? "" });
+      const image = document.getElementById("i") as HTMLImageElement;
+      const frame = createInlineFrame(image, image);
+      placeAt(frame, 150, 150, 100, 100);
+      placeAt(image, 150, 150, 100, 100);
+      wrappingToolbar(frame, 150, 102);
+      attachInlineZoom(frame, { kind: "raster", open: () => {} });
+      frame.dispatchEvent(event(window, "focusin"));
+      expect(frame.classList.contains("has-toolbar-below")).toBe(paints);
+    });
+  }
+
   test("a z-index on a static element that is no flex or grid item is ignored: its opacity's stacking context sits at level 0, beneath a higher overlay", () => {
     // The media's column: static, opacity below 1 (a stacking context), and a
     // z-index the CSS rules ignore there. The overlay, earlier in the page,

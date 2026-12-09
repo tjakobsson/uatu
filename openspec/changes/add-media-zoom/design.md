@@ -412,9 +412,12 @@ both themes. Content comes from the descriptor:
   the path, so loading is unchanged by zoom.
 - **Image:** a fresh `<img>` whose `src` is the descriptor's real source.
   It is never the svg-images placeholder, which is why the surface supplies
-  `previewImageSource`. The placeholder carries a marker of its own, so a
-  real SVG `data:` URL a `<picture>` picks, encoded the same way, is never
-  taken for it. SVG stays an `<img>`.
+  `previewImageSource`. The placeholder carries a marker of its own, never
+  recognized by the shape an SVG `data:` URL has. No surface shows a
+  `<picture>` with a `data:` candidate of a document's own (rendering drops
+  every `data:` candidate and `src`; chat and the image file preview render
+  no `<picture>`), so the placeholder is the only `data:` source a picture
+  shows. SVG stays an `<img>`.
 
 Backdrop dismissal: a press and release on the viewport that `gestures.ts`
 classifies as a tap closes the viewer when the whole press was on the empty
@@ -592,8 +595,10 @@ click, and every control acts on a settled click only: a press that moved
 past the tap slop at any point while held, even back onto the control, is a
 drag, as on the backdrop, and a press held while the tracker had two
 pointers down (a pinch, or a pointer it turned away) was part of that
-gesture and never acts either: the mark is set as any pointer joins.
-Presses are kept per pointer. The pan bound keeps the media clear of the
+gesture and never acts either: the mark is set as any pointer joins. A
+second pointer of any type, a mouse as much as a finger, hands every touch
+still deciding whether it scrolls overflowing chrome to the tracker, so
+that touch is marked too. Presses are kept per pointer. The pan bound keeps the media clear of the
 chrome's real bands (`chromeBands`), also where fit ignores them
 (`fitBandsOf`, more than half the height). An image is media only with a
 usable source: its own, or for a `<picture>` whose fallback has none, a
@@ -1011,7 +1016,13 @@ ratio; the code also reads `sizes`, `type` and an <img> `srcset` where raw
 HTML has them, which rendered documents never do); once the picture selects again, the new pick is waited for, and
 the `currentSrc` the old selection settled on (kept with the settled pick)
 names no pick of the new one even where the new candidates include it.
-The same holds for a pick named before any load or error: `namedPick`
+A load or an error is recorded only where the current selection may pick
+the URL it names, or it names none (`observePickOutcome`): one for a URL
+the selection does not offer, a request of an earlier selection finishing
+late, is stale, and neither settles nor names a pick; as an error it fails
+nothing, so it leaves an open viewer's replacement and zoom alone.
+`namedPick` checks membership before any record. The same holds for a pick
+named before any load or error: `namedPick`
 records the `currentSrc` it names with the selection current when it first
 reads it, so a resize to a selection that also offers that URL waits for
 the new pick. (A name never read before the selection changed cannot be

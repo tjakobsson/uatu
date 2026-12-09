@@ -194,9 +194,10 @@ function paintingParts(chrome: Element, position: (element: Element) => string |
 }
 
 // Whether an element paints its own box: a background (a color not fully
-// transparent, or an image), a border, a shadow or an outline, text of its
-// own, or replaced content (an image, a canvas). What its computed style does
-// not report is taken to paint.
+// transparent, or an image), a border with width and a color not fully
+// transparent, an outline likewise, a shadow with a layer whose color is
+// not fully transparent, text of its own, or replaced content (an image, a
+// canvas). What its computed style does not report is taken to paint.
 const REPLACED_ELEMENTS = new Set(["IMG", "SVG", "CANVAS", "VIDEO", "IFRAME", "OBJECT", "EMBED", "INPUT", "TEXTAREA", "SELECT", "BUTTON"]);
 function paintsOwnBox(element: Element): boolean {
   const style = element.ownerDocument.defaultView?.getComputedStyle?.(element) as CSSStyleDeclaration | undefined;
@@ -206,10 +207,10 @@ function paintsOwnBox(element: Element): boolean {
   for (const side of ["Top", "Right", "Bottom", "Left"] as const) {
     const width = Number.parseFloat(style[`border${side}Width`] || "0");
     const lineStyle = style[`border${side}Style`] || "solid";
-    if (width > 0 && lineStyle !== "none" && lineStyle !== "hidden") return true;
+    if (width > 0 && lineStyle !== "none" && lineStyle !== "hidden" && !isTransparentColor(style[`border${side}Color`] || "")) return true;
   }
-  if (style.boxShadow && style.boxShadow !== "none") return true;
-  if (style.outlineStyle && style.outlineStyle !== "none" && Number.parseFloat(style.outlineWidth || "0") > 0) return true;
+  if (style.boxShadow && style.boxShadow !== "none" && shadowLayers(style.boxShadow).some(layer => !isTransparentColor(shadowColor(layer)))) return true;
+  if (style.outlineStyle && style.outlineStyle !== "none" && Number.parseFloat(style.outlineWidth || "0") > 0 && !isTransparentColor(style.outlineColor || "")) return true;
   if (REPLACED_ELEMENTS.has(element.tagName.toUpperCase())) return true;
   if (generatesPseudoBox(element, "::before") || generatesPseudoBox(element, "::after")) return true;
   return Array.from(element.childNodes).some(node => node.nodeType === 3 && (node.textContent ?? "").trim() !== "");
@@ -224,6 +225,31 @@ function generatesPseudoBox(element: Element, pseudo: "::before" | "::after"): b
   const content = style?.content;
   if (typeof content !== "string" || content === "none" || content === "normal") return false;
   return style!.display !== "none" && style!.visibility !== "hidden" && Number.parseFloat(style!.opacity || "1") !== 0;
+}
+
+// A computed `box-shadow`'s layers: split at its top-level commas, never at
+// one inside a color function.
+function shadowLayers(value: string): string[] {
+  const layers: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let index = 0; index < value.length; index += 1) {
+    const char = value[index];
+    if (char === "(") depth += 1;
+    else if (char === ")") depth -= 1;
+    else if (char === "," && depth === 0) {
+      layers.push(value.slice(start, index));
+      start = index + 1;
+    }
+  }
+  layers.push(value.slice(start));
+  return layers;
+}
+
+// A shadow layer's color: its color function or `transparent`; empty where
+// it names none (which isTransparentColor takes as painting).
+function shadowColor(layer: string): string {
+  return layer.match(/(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\([^)]*\)|\btransparent\b/i)?.[0] ?? "";
 }
 
 // A computed color with no alpha at all: `transparent`, or an alpha of 0,
@@ -267,9 +293,8 @@ function clippedWithin(part: Element, box: Box): Box | null {
   const document = part.ownerDocument;
   const view = document.defaultView;
   const styleOf = (element: Element) => view?.getComputedStyle?.(element);
-  const clips = (style: CSSStyleDeclaration | undefined, axis: "x" | "y") => (style?.getPropertyValue(`overflow-${axis}`) || "visible") !== "visible";
   const rootStyle = styleOf(document.documentElement);
-  const bodyIsViewport = !clips(rootStyle, "x") && !clips(rootStyle, "y");
+  const bodyIsViewport = !clipsOverflow(rootStyle, "x") && !clipsOverflow(rootStyle, "y");
   let clipped: Box = { ...box };
   let position = styleOf(part)?.position || "static";
   for (let node = part.parentElement; node && node !== document.documentElement; node = node.parentElement) {
@@ -281,16 +306,7 @@ function clippedWithin(part: Element, box: Box): Box | null {
     if (!contains) continue;
     position = nodePosition;
     if (node === document.body && bodyIsViewport) continue;
-    const clipsX = clips(style, "x");
-    const clipsY = clips(style, "y");
-    if (!clipsX && !clipsY) continue;
-    const clip = paddingBox(node, style);
-    clipped = {
-      left: clipsX ? Math.max(clipped.left, clip.left) : clipped.left,
-      right: clipsX ? Math.min(clipped.right, clip.right) : clipped.right,
-      top: clipsY ? Math.max(clipped.top, clip.top) : clipped.top,
-      bottom: clipsY ? Math.min(clipped.bottom, clip.bottom) : clipped.bottom,
-    };
+    clipped = clipToOverflow(clipped, node, style);
     if (clipped.right <= clipped.left || clipped.bottom <= clipped.top) return null;
   }
   return clipped;
@@ -591,25 +607,36 @@ function visibleBox(element: Element): Box {
   const document = element.ownerDocument;
   const view = document.defaultView;
   const visual = view?.visualViewport;
-  const box: Box = visual
+  let box: Box = visual
     ? { left: visual.offsetLeft, top: visual.offsetTop, right: visual.offsetLeft + visual.width, bottom: visual.offsetTop + visual.height }
     : { left: 0, top: 0, right: document.documentElement.clientWidth || (view?.innerWidth ?? 0), bottom: view?.innerHeight ?? 0 };
   for (let node = element.parentElement; node && node !== document.body && node !== document.documentElement; node = node.parentElement) {
-    const style = view?.getComputedStyle?.(node);
-    const clipsX = (style?.getPropertyValue("overflow-x") || "visible") !== "visible";
-    const clipsY = (style?.getPropertyValue("overflow-y") || "visible") !== "visible";
-    if (!clipsX && !clipsY) continue;
-    const clip = paddingBox(node, style);
-    if (clipsX) {
-      box.left = Math.max(box.left, clip.left);
-      box.right = Math.min(box.right, clip.right);
-    }
-    if (clipsY) {
-      box.top = Math.max(box.top, clip.top);
-      box.bottom = Math.min(box.bottom, clip.bottom);
-    }
+    box = clipToOverflow(box, node, view?.getComputedStyle?.(node));
   }
   return box;
+}
+
+// Whether an element clips its overflow on an axis: overflow-x or -y not
+// visible.
+function clipsOverflow(style: CSSStyleDeclaration | undefined, axis: "x" | "y"): boolean {
+  return (style?.getPropertyValue(`overflow-${axis}`) || "visible") !== "visible";
+}
+
+// `box` cut to what `node` lets show of its overflow: on each axis it clips
+// (clipsOverflow), to its padding box (paddingBox). The one clipping step of
+// both walks, the visible area's and a piece of chrome's; which ancestors
+// each walk visits is its own.
+function clipToOverflow(box: Box, node: Element, style: CSSStyleDeclaration | undefined): Box {
+  const clipsX = clipsOverflow(style, "x");
+  const clipsY = clipsOverflow(style, "y");
+  if (!clipsX && !clipsY) return box;
+  const clip = paddingBox(node, style);
+  return {
+    left: clipsX ? Math.max(box.left, clip.left) : box.left,
+    right: clipsX ? Math.min(box.right, clip.right) : box.right,
+    top: clipsY ? Math.max(box.top, clip.top) : box.top,
+    bottom: clipsY ? Math.min(box.bottom, clip.bottom) : box.bottom,
+  };
 }
 
 // The nearest ancestor that scrolls vertically, else the page's scroller.

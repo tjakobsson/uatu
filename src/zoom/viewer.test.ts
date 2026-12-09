@@ -106,6 +106,14 @@ function installClock() {
 
 let h: Harness;
 
+// A pointer event on a part of the viewer, as the browser sends a press, a
+// move, a release or the click that follows (a press's `detail` of 1).
+function sendPointer(target: Element, type: string, pointerId: number, pointerType: string, x: number): void {
+  const event = new h.window.Event(type, { bubbles: true, cancelable: true });
+  for (const [key, value] of Object.entries({ clientX: x, clientY: 10, pointerType, button: 0, pointerId, detail: 1 })) Object.defineProperty(event, key, { value });
+  target.dispatchEvent(event);
+}
+
 beforeEach(async () => {
   h = await harness();
 });
@@ -231,24 +239,21 @@ describe("Open link and focus", () => {
 });
 
 describe("a closed viewer holds nothing of the page", () => {
-  test("what had focus when it opened is let go once it closes, so a pane that leaves can be collected", async () => {
-    let pane: HTMLElement | null = h.document.createElement("button") as unknown as HTMLElement;
+  test("what had focus when it opened, its focus return and its link are let go once it closes, so a pane that leaves can be collected", () => {
+    const pane = h.document.createElement("button") as unknown as HTMLElement;
+    pane.id = "pane";
     h.document.body.append(pane);
     // The pane has focus as the viewer opens.
-    let focused: Element | null = pane;
-    Object.defineProperty(h.document, "activeElement", { configurable: true, get: () => focused });
-    const gone = new WeakRef(pane);
-    const session = h.viewer.openMediaViewer({ kind: "raster", src: "http://localhost/shot.png" }, {});
+    Object.defineProperty(h.document, "activeElement", { configurable: true, get: () => pane });
+    const link = h.document.getElementById("link") as unknown as HTMLAnchorElement;
+    const thumb = h.document.getElementById("thumb") as unknown as HTMLElement;
+    const session = h.viewer.openMediaViewer({ kind: "raster", src: "http://localhost/shot.png", link }, { returnFocusTo: thumb });
+    // Compared by id: a failing diff of page elements would print the page.
+    const held = () => h.viewer.heldPageElements().map(element => element.id);
+    expect(held()).toEqual([pane.id, thumb.id, link.id]);
     session.close();
-    // The pane leaves the page; nothing of the test holds it.
-    focused = null;
-    pane.remove();
-    pane = null;
-    for (let attempt = 0; attempt < 5 && gone.deref(); attempt += 1) {
-      Bun.gc(true);
-      await new Promise(resolve => setTimeout(resolve, 0));
-    }
-    expect(gone.deref()).toBeUndefined();
+    flushCloseEvents();
+    expect(held()).toEqual([]);
   });
 });
 
@@ -439,11 +444,7 @@ describe("closing the media viewer", () => {
     for (const label of ["Close image viewer", "Open link"]) {
       h.viewer.openMediaViewer({ kind: "raster", src: "http://localhost/shot.png", link }, {});
       const control = h.document.querySelector<HTMLButtonElement>(`.media-viewer-toolbar [aria-label="${label}"]`)!;
-      const send = (type: string, x: number) => {
-        const event = new h.window.Event(type, { bubbles: true, cancelable: true });
-        for (const [key, value] of Object.entries({ clientX: x, clientY: 10, pointerType: "mouse", button: 0, pointerId: 1, detail: 1 })) Object.defineProperty(event, key, { value });
-        control.dispatchEvent(event);
-      };
+      const send = (type: string, x: number) => sendPointer(control, type, 1, "mouse", x);
       // Pressed, dragged 50px away and back, released where it started.
       send("pointerdown", 10);
       send("pointermove", 60);
@@ -470,11 +471,7 @@ describe("closing the media viewer", () => {
     h.viewer.openMediaViewer({ kind: "raster", src: "http://localhost/shot.png" }, {});
     const close = h.document.querySelector<HTMLButtonElement>('.media-viewer-toolbar [aria-label="Close image viewer"]')!;
     const fit = h.document.querySelector<HTMLButtonElement>('.media-viewer-toolbar [aria-label="Fit to screen"]')!;
-    const send = (target: Element, type: string, pointerId: number, pointerType: string, x: number) => {
-      const event = new h.window.Event(type, { bubbles: true, cancelable: true });
-      for (const [key, value] of Object.entries({ clientX: x, clientY: 10, pointerType, button: 0, pointerId, detail: 1 })) Object.defineProperty(event, key, { value });
-      target.dispatchEvent(event);
-    };
+    const send = sendPointer;
     // The mouse presses Close; a finger presses Fit and lifts again.
     send(close, "pointerdown", 1, "mouse", 10);
     send(fit, "pointerdown", 2, "touch", 200);
@@ -493,11 +490,7 @@ describe("closing the media viewer", () => {
     const close = h.document.querySelector<HTMLButtonElement>('.media-viewer-toolbar [aria-label="Close image viewer"]')!;
     const viewport = h.document.querySelector(".media-viewer-viewport")!;
     const dialog = h.document.querySelector("dialog.media-viewer")!;
-    const send = (target: Element, type: string, pointerId: number, pointerType: string, x: number) => {
-      const event = new h.window.Event(type, { bubbles: true, cancelable: true });
-      for (const [key, value] of Object.entries({ clientX: x, clientY: 10, pointerType, button: 0, pointerId, detail: 1 })) Object.defineProperty(event, key, { value });
-      target.dispatchEvent(event);
-    };
+    const send = sendPointer;
     // A finger on Close; a second finger on the media pinches against it.
     send(close, "pointerdown", 1, "touch", 10);
     send(viewport, "pointerdown", 2, "touch", 200);
@@ -518,11 +511,7 @@ describe("closing the media viewer", () => {
     h.viewer.openMediaViewer({ kind: "raster", src: "http://localhost/shot.png" }, {});
     const close = h.document.querySelector<HTMLButtonElement>('.media-viewer-toolbar [aria-label="Close image viewer"]')!;
     const viewport = h.document.querySelector(".media-viewer-viewport")!;
-    const send = (target: Element, type: string, pointerId: number, pointerType: string, x: number) => {
-      const event = new h.window.Event(type, { bubbles: true, cancelable: true });
-      for (const [key, value] of Object.entries({ clientX: x, clientY: 10, pointerType, button: 0, pointerId, detail: 1 })) Object.defineProperty(event, key, { value });
-      target.dispatchEvent(event);
-    };
+    const send = sendPointer;
     send(viewport, "pointerdown", 2, "touch", 200);
     send(close, "pointerdown", 1, "mouse", 10);
     send(close, "pointerup", 1, "mouse", 10);
@@ -530,6 +519,29 @@ describe("closing the media viewer", () => {
     expect(h.document.querySelector("dialog.media-viewer")!.hasAttribute("open")).toBe(true);
     send(viewport, "pointerup", 2, "touch", 200);
   });
+
+  for (const order of ["finger then mouse", "mouse then finger"] as const) {
+    test(`a touch on an overflowing toolbar and a mouse press, ${order}, are one gesture: the finger's release on Close does nothing`, () => {
+      h.viewer.openMediaViewer({ kind: "raster", src: "http://localhost/shot.png" }, {});
+      const toolbar = h.document.querySelector<HTMLElement>(".media-viewer-toolbar")!;
+      const close = toolbar.querySelector<HTMLButtonElement>('[aria-label="Close image viewer"]')!;
+      const viewport = h.document.querySelector(".media-viewer-viewport")!;
+      // The toolbar scrolls its own overflow: a lone finger on it waits to
+      // see whether it scrolls the toolbar.
+      toolbar.classList.add("is-overflowing");
+      if (order === "finger then mouse") {
+        sendPointer(close, "pointerdown", 1, "touch", 10);
+        sendPointer(viewport, "pointerdown", 2, "mouse", 200);
+      } else {
+        sendPointer(viewport, "pointerdown", 2, "mouse", 200);
+        sendPointer(close, "pointerdown", 1, "touch", 10);
+      }
+      sendPointer(close, "pointerup", 1, "touch", 10);
+      sendPointer(close, "click", 1, "touch", 10);
+      expect(h.document.querySelector("dialog.media-viewer")!.hasAttribute("open")).toBe(true);
+      sendPointer(viewport, "pointerup", 2, "mouse", 200);
+    });
+  }
 
   test("the close control closes the viewer", () => {
     h.viewer.openMediaViewer({ kind: "mermaid", svg: mermaidSvg(h.document) }, {});

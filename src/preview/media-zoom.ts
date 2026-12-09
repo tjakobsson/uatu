@@ -634,7 +634,9 @@ function attachImage({ image, activator, verticalAlign, float }: ImageCandidate)
   // syncPreviewViewer); a source that fails instead ends that wait: the
   // viewer keeps what it shows, at fit, as for any replacement that fails.
   image.addEventListener("error", () => {
-    notePickOutcome(image);
+    // A failure the current selection could not have produced (a stale
+    // request's) is no failure of its pick: it leaves the viewer alone.
+    if (!notePickOutcome(image)) return;
     if (pictureOf(image) && presents(image) && viewer?.identity === identity()) viewer.session.cancelReplacementAndFit();
   }, { signal: listening.signal });
   const ifLoaded = () => {
@@ -648,10 +650,13 @@ function attachImage({ image, activator, verticalAlign, float }: ImageCandidate)
 // not its body is presented (an error does not fire again when it is), and
 // admitted as its selection's settled pick only while presented (here, or on
 // adoption, see adoptPreviewMedia). The one place that ownership decision is
-// made for both events.
-function notePickOutcome(image: HTMLImageElement): void {
-  observePickOutcome(image);
+// made for both events. False for a stale outcome (observePickOutcome),
+// which is not recorded: a load still shows what it loaded, but neither
+// event settles or names a pick, and an error fails no pick.
+function notePickOutcome(image: HTMLImageElement): boolean {
+  if (!observePickOutcome(image)) return false;
   if (presents(image)) admitPickOutcome(image);
+  return true;
 }
 
 // A responsive image activated before the browser has picked its source

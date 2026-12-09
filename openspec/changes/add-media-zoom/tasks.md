@@ -1104,6 +1104,24 @@ E2E fixtures go through `/__e2e/reset` extras, as in
 - [x] 57.7 The `MatchingSource` type; `withinVisibleBounds`. The hidden-step
   CSS stays as declined in section 53.
 
+## 58. Fifty-first review fixes
+
+- [x] 58.1 A load or error is recorded only where the current selection may
+  pick its URL (or it names none); a stale one settles and names nothing,
+  and a stale error leaves the viewer's replacement and zoom alone.
+  `namedPick` checks membership first.
+- [x] 58.2 A second pointer of any type promotes every deferred touch, so a
+  toolbar press is marked multi-pointer in either order.
+- [x] 58.3 A border or outline paints only with a non-transparent color; a
+  shadow only with a non-transparent layer.
+- [x] 58.4 The `data:` SVG scenario is restated: the placeholder is never
+  taken for a pick, and no surface shows a `<picture>` with a document's
+  own `data:` candidate.
+- [x] 58.5 The viewer's teardown is tested directly (`heldPageElements`),
+  replacing the garbage-collection test.
+- [x] 58.6 `clipToOverflow` shared by both clipping walks; one pointer
+  dispatcher in the viewer tests.
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with
