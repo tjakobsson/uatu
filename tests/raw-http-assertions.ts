@@ -5,7 +5,7 @@
 import { expect } from "bun:test";
 import { UPGRADE_LINGER_MS } from "../src/server/media-http-boundary";
 import { withDefaultLingerHeld } from "./media-boundary-doubles";
-import { openRawHttpConnection, type RawHttpConnection } from "./raw-http";
+import { openRawHttpConnection, type RawHttpConnection, type RawTlsTrust } from "./raw-http";
 import { waitFor } from "./wait";
 
 /** After a refused upgrade's answer: it says `Connection: close`, and a
@@ -28,15 +28,16 @@ export async function expectRefusedConnectionNotReused(connection: RawHttpConnec
 }
 
 /** A refused upgrade through a boundary in this process (a Hub's, say), end
- * to end: `upgrade` is sent on a fresh raw connection (TLS with `tls`), its
+ * to end: `upgrade` is sent on a fresh raw connection (over TLS, trusting
+ * `tls.ca`, with `tls`), its
  * final answer must have `status`, and `nextRequest`, sent next on that
  * connection, must never be answered (expectRefusedConnectionNotReused).
  * The default linger timer is held meanwhile, so the next request is
  * written while the connection lingers however slow the worker, and the
  * check that the linger was armed shows the connection lingered until the
  * client ended it. */
-export async function expectRefusedUpgradeNotReused({ port, tls = false, upgrade, status, nextRequest }: {
-  port: number; tls?: boolean; upgrade: string; status: number; nextRequest: string;
+export async function expectRefusedUpgradeNotReused({ port, tls, upgrade, status, nextRequest }: {
+  port: number; tls?: RawTlsTrust; upgrade: string; status: number; nextRequest: string;
 }): Promise<void> {
   await withDefaultLingerHeld(async timers => {
     const connection = openRawHttpConnection(port, { tls, allowHalfOpen: true });

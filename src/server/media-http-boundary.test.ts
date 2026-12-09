@@ -137,22 +137,25 @@ test("TLS termination retains public HTTPS URL, Origin, cookies and peer for bot
   const directory = await mkdtemp(path.join(os.tmpdir(), "uatu-media-boundary-tls-"));
   disposals.push(() => rm(directory, { recursive: true, force: true }));
   const key = path.join(directory, "key.pem"), cert = path.join(directory, "cert.pem");
-  execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-keyout", key, "-out", cert, "-days", "1", "-nodes", "-subj", "/CN=localhost"], { stdio: "ignore" });
+  // Self-signed for 127.0.0.1, the address the clients dial, which trust it.
+  execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-keyout", key, "-out", cert, "-days", "1", "-nodes", "-subj", "/CN=localhost",
+    "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1"], { stdio: "ignore" });
+  const certificate = await readFile(cert);
   const app = startBunBoundary((request, server) => {
     if (new URL(request.url).pathname === "/socket") {
       if (server.upgrade(request, { data: { context: request.url } })) return;
       return new Response(null, { status: 400 });
     }
     return Response.json({ url: request.url, origin: request.headers.get("origin"), cookie: request.headers.get("cookie"), peer: server.requestIP(request)?.address });
-  }, addDisposal, { tls: { key: await readFile(key), cert: await readFile(cert) } });
+  }, addDisposal, { tls: { key: await readFile(key), cert: certificate } });
   await app.ready;
   for (const pathname of ["/ordinary", "/api/media"]) {
-    const response = await fetch(new URL(pathname, app.server.url), { tls: { rejectUnauthorized: false }, headers: { origin: app.server.url.origin, cookie: "session=secure" } });
+    const response = await fetch(new URL(pathname, app.server.url), { tls: { ca: certificate }, headers: { origin: app.server.url.origin, cookie: "session=secure" } });
     expect(await response.json()).toEqual({ url: new URL(pathname, app.server.url).href, origin: app.server.url.origin, cookie: "session=secure", peer: "127.0.0.1" });
   }
   const address = new URL("/socket", app.server.url); address.protocol = "wss:";
   // lib.dom omits Bun's supported client TLS options.
-  const socket = new WebSocket(address, { tls: { rejectUnauthorized: false } } as never);
+  const socket = new WebSocket(address, { tls: { ca: certificate } } as never);
   let message: string | undefined; socket.onmessage = event => { message = String(event.data); };
   await waitFor(() => message !== undefined, "a message"); expect(message).toBe(new URL("/socket", app.server.url).href); socket.close();
 });

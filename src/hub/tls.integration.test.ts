@@ -1,9 +1,11 @@
 // TLS integration: the hub terminates HTTPS from user-supplied PEM files
-// (generated self-signed here) and marks its cookie Secure when it does.
+// (generated self-signed here, for localhost and 127.0.0.1, and trusted by
+// the clients as their certificate authority) and marks its cookie Secure
+// when it does.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -19,6 +21,8 @@ import { startHubServer } from "./server";
 import { SessionManager } from "./sessions";
 
 let tempRoot = "";
+// The self-signed certificate the hub serves, which the clients trust.
+let certificate: Buffer;
 let server: ReturnType<typeof startHubServer> | null = null;
 let sessions: SessionManager;
 
@@ -28,9 +32,11 @@ beforeAll(async () => {
   const keyPath = path.join(tempRoot, "key.pem");
   execFileSync(
     "openssl",
-    ["req", "-x509", "-newkey", "rsa:2048", "-keyout", keyPath, "-out", certPath, "-days", "1", "-nodes", "-subj", "/CN=localhost"],
+    ["req", "-x509", "-newkey", "rsa:2048", "-keyout", keyPath, "-out", certPath, "-days", "1", "-nodes", "-subj", "/CN=localhost",
+      "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1"],
     { stdio: "ignore" },
   );
+  certificate = await readFile(certPath);
 
   const config: HubConfig = {
     port: 0 as number,
@@ -60,7 +66,7 @@ afterAll(async () => {
 describe("hub over HTTPS", () => {
   test("serves HTTPS from the configured certificate", async () => {
     const response = await fetch(`https://127.0.0.1:${server!.port}/login`, {
-      tls: { rejectUnauthorized: false },
+      tls: { ca: certificate },
     });
     expect(response.status).toBe(200);
     expect(await response.text()).toContain("Sign in");
@@ -71,7 +77,7 @@ describe("hub over HTTPS", () => {
     // it (WebKit's reuse) is never answered as the refused upgrade's URL.
     const host = `127.0.0.1:${server!.port}`;
     // Signed out, so the Hub refuses the upgrade with a 401, not a 101.
-    await expectRefusedUpgradeNotReused({ port: server!.port!, tls: true, status: 401,
+    await expectRefusedUpgradeNotReused({ port: server!.port!, tls: { ca: certificate }, status: 401,
       upgrade: websocketUpgradeRequest("/_bun/hmr", host, { Origin: `https://${host}` }),
       nextRequest: `GET /login HTTP/1.1\r\nHost: ${host}\r\n\r\n` });
   });
@@ -87,7 +93,7 @@ describe("hub over HTTPS", () => {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ name: "tobias", password: "open sesame" }),
-      tls: { rejectUnauthorized: false },
+      tls: { ca: certificate },
     });
     expect(response.status).toBe(200);
     const setCookie = response.headers.get("set-cookie") ?? "";

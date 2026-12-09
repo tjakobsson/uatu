@@ -37,13 +37,17 @@ export function loopbackEndpoint(port: number | undefined): HttpEndpoint {
   return { port, host: `127.0.0.1:${port}` };
 }
 
+/** The certificate a TLS client trusts (a test's self-signed one), and the
+ * name to check it against when not the address dialled (127.0.0.1). */
+export type RawTlsTrust = { ca: string | Buffer; servername?: string };
+
 /** `allowHalfOpen` keeps the client's write side open after the server's FIN,
- * as a client that never closes would. `tls` speaks TLS to the port,
- * accepting any certificate (tests use self-signed ones). */
-export function openRawHttpConnection(port: number, options: { allowHalfOpen?: boolean; tls?: boolean } = {}): RawHttpConnection {
+ * as a client that never closes would. `tls` speaks TLS to the port and
+ * verifies the server's certificate against `tls.ca`. */
+export function openRawHttpConnection(port: number, options: { allowHalfOpen?: boolean; tls?: RawTlsTrust } = {}): RawHttpConnection {
   const allowHalfOpen = options.allowHalfOpen ?? false;
   const socket: Socket = options.tls
-    ? connectTls({ port, host: "127.0.0.1", rejectUnauthorized: false, allowHalfOpen } as Parameters<typeof connectTls>[0])
+    ? connectTls({ port, host: "127.0.0.1", ca: options.tls.ca, servername: options.tls.servername, allowHalfOpen } as Parameters<typeof connectTls>[0])
     : connect({ port, host: "127.0.0.1", allowHalfOpen });
   let received = "", ended = false, closed = false;
   socket.on("data", data => { received += data.toString("latin1"); });
