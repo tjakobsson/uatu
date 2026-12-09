@@ -933,6 +933,29 @@ E2E fixtures go through `/__e2e/reset` extras, as in
 - [x] 48.7 One `resolvedUrl`; one `measuredImage`; `pageChrome` with no
   parameter (`placementHosts`); `watchScroll` dropped; `scorePlacement`.
 
+## 49. Forty-second review fixes
+
+- [x] 49.1 An unchanged `currentSrc` counts as a new selection's pick when it
+  is the only URL that selection could pick at the display's density;
+  `awaitPick` is bounded by its caller (`wanted`).
+- [x] 49.2 Clip edges read to the fraction (`paddingBox`).
+- [x] 49.3 A page chrome change places every shown compact toolbar again,
+  once a frame.
+- [x] 49.4 Inline restore compares content boxes
+  (`InlineZoomState.content`).
+- [x] 49.5 A `pointer-events: none` part is judged by its computed stacking
+  (`stacksAbove`).
+- [x] 49.6 The transcript reads only zoom-consumed input (`consumeForZoom`,
+  `consumedByZoom`) as no scrolling; another control's prevented key or drag
+  still pauses following.
+- [x] 49.7 `wheelDeltaToPixels` in `shared/wheel.ts`; the docs on following
+  a picture's new copy match `awaitPick`; a hit on a wrapper's unpainted
+  area is looked through (`paintsAtHit`).
+- [x] 49.8 Responsive-pick logic in `preview/responsive-pick.ts` (unit tests
+  in `responsive-pick.test.ts`; the viewer-integration tests stay in
+  `media-zoom.test.ts`); the viewer keeps its carry shape as one `ZoomShape`;
+  one `touchFixture` in `inline.test.ts`.
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with

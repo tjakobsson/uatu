@@ -8,7 +8,15 @@
 // Height descriptors and sizes are not this module's concern: a candidate
 // that has one is dropped, as a picture with no usable candidate stays plain.
 export function srcsetCandidateUrls(srcset: string): string[] {
-  const urls: string[] = [];
+  return srcsetCandidates(srcset).map(candidate => candidate.url);
+}
+
+// A srcset's eligible candidates (see srcsetCandidateUrls) with what each
+// declares: its density (`2x`; one with no descriptor is `1x`), or its width
+// (`480w`), which only `sizes` and the layout turn into a density.
+export type SrcsetCandidate = { url: string; density: number | null; width: number | null };
+export function srcsetCandidates(srcset: string): SrcsetCandidate[] {
+  const urls: SrcsetCandidate[] = [];
   let position = 0;
   const at = () => srcset[position];
   const isSpace = (char: string | undefined) => char !== undefined && /[\t\n\f\r ]/.test(char);
@@ -20,11 +28,11 @@ export function srcsetCandidateUrls(srcset: string): string[] {
     let url = srcset.slice(start, position);
     if (url.endsWith(",")) {
       url = url.replace(/,+$/, "");
-      if (url) urls.push(url);
+      if (url) urls.push({ url, density: 1, width: null });
       continue;
     }
     const descriptors = readDescriptors();
-    if (eligible(descriptors)) urls.push(url);
+    if (eligible(descriptors)) urls.push(described(url, descriptors[0]));
   }
   return urls;
 
@@ -53,6 +61,12 @@ export function srcsetCandidateUrls(srcset: string): string[] {
     if (current) descriptors.push(current);
     return descriptors;
   }
+}
+
+function described(url: string, descriptor: string | undefined): SrcsetCandidate {
+  if (descriptor === undefined) return { url, density: 1, width: null };
+  const value = Number(descriptor.slice(0, -1));
+  return descriptor.endsWith("w") ? { url, density: null, width: value } : { url, density: value, width: null };
 }
 
 function eligible(descriptors: string[]): boolean {

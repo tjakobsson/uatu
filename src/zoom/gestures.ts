@@ -366,3 +366,16 @@ export function classifyPress(press: Press, media: ClientBox): TapTarget {
 function distanceBetween(a: { x: number; y: number }, b: { x: number; y: number }): number {
   return Math.hypot(a.x - b.x, a.y - b.y);
 }
+
+// Input inline zoom consumed (a pan by touch or by key on zoomed media),
+// marked so a surface around it (the chat transcript's follow) can tell it
+// from input any other control prevented: only zoom's own says nothing about
+// where the reader wants the page.
+const consumedByZoomEvents = new WeakSet<Event>();
+export function consumeForZoom(event: Event): void {
+  event.preventDefault();
+  consumedByZoomEvents.add(event);
+}
+export function consumedByZoom(event: Event): boolean {
+  return consumedByZoomEvents.has(event);
+}

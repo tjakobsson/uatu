@@ -33,7 +33,7 @@
 import { escapeHtmlAttribute } from "../shared/html";
 import { ZOOM_ACTIONS, type ZoomAction } from "./actions";
 import { announceLevelChange, createZoomStatus } from "./announce";
-import { capturePointer, GestureTracker, pointerPoint, touchPoint } from "./gestures";
+import { capturePointer, consumeForZoom, GestureTracker, pointerPoint, touchPoint } from "./gestures";
 import { COMPACT_MEDIA_PX, devicePixelScale, isMermaidIdentity, isSmallMedia, naturalSize, rasterEnlarged, zoomCarriesTo, type MediaKind } from "./media";
 import { type CommitMode, gestureZoom, keyPan, markZoomLimits, panBy, RestCommit, writeZoomState } from "./motion";
 import { placeCompactToolbar, ToolbarScrollWatch, verticalScroller } from "./toolbar-placement";
@@ -127,7 +127,9 @@ export type InlineZoomOptions = {
 };
 
 // A zoom away from fit, with the fit box it was taken against and the media's
-// last real shape. The box scales the pan. The real shape is the box and
+// last real shape. The box (the border box the media is laid out at) scales
+// the pan; `content` is its content box then, as every shape and the
+// small-media test are measured (ownBox). The real shape is the content box and
 // intrinsic size last seen while the real source showed (see showsRealSource;
 // intrinsic is null for media without one: a diagram, an SVG with only a
 // viewBox): a box laid out around a stand-in (an SVG sized by one authored
@@ -137,7 +139,7 @@ export type InlineZoomOptions = {
 // page fixes the box (an image with explicit width and height).
 // `touch` says a touch zoomed it, which shows its fit and expand controls
 // where the primary pointer hovers (see TOUCH_ZOOMED_CLASS).
-export type InlineZoomState = { transform: ZoomTransform; box: Size; realBox: Size | null; intrinsic: Size | null; touch: boolean };
+export type InlineZoomState = { transform: ZoomTransform; box: Size; content: Size; realBox: Size | null; intrinsic: Size | null; touch: boolean };
 
 export type InlineZoom = {
   readonly frame: HTMLElement;
@@ -369,6 +371,11 @@ function boxEdges(element: Element): Size {
     width: edges("border-left-width", "border-right-width", "padding-left", "padding-right"),
     height: edges("border-top-width", "border-bottom-width", "padding-top", "padding-bottom"),
   };
+}
+
+// A border box less its border and padding: its content box.
+function withoutEdges(box: Size, edges: Size): Size {
+  return { width: Math.max(0, box.width - edges.width), height: Math.max(0, box.height - edges.height) };
 }
 
 const SIDES = ["top", "right", "bottom", "left"] as const;
@@ -649,7 +656,7 @@ class InlineController implements InlineZoom {
     if (!this.showsRealSource()) return null;
     if (this.stage.tagName === "IMG" && !naturalSize(this.stage as HTMLImageElement)) return null;
     const { width, height } = this.zoomed && this.box
-      ? { width: this.box.width - this.edges.width, height: this.box.height - this.edges.height }
+      ? withoutEdges(this.box, this.edges)
       : contentBox(this.stage);
     return width > 0 && height > 0 ? { width, height } : null;
   }
@@ -674,6 +681,7 @@ class InlineController implements InlineZoom {
     return {
       transform: { ...this.current },
       box: { ...this.box },
+      content: withoutEdges(this.box, this.edges),
       realBox: this.realBox && { ...this.realBox },
       intrinsic: this.intrinsic && { ...this.intrinsic },
       touch: this.frame.classList.contains(TOUCH_ZOOMED_CLASS),
@@ -695,8 +703,9 @@ class InlineController implements InlineZoom {
     // are known: the zoom's last real shape against the real one now. A box
     // laid out around a stand-in says nothing, nor does a stand-in's own
     // size. Small media is refused by `apply` as well.
-    const before = { box: state.realBox, laidOut: state.box, intrinsic: state.intrinsic };
-    const after = { box: this.showsRealSource() ? box : null, laidOut: box, intrinsic: this.intrinsicSize() };
+    const content = withoutEdges(box, boxEdges(this.stage));
+    const before = { box: state.realBox, laidOut: state.content, intrinsic: state.intrinsic };
+    const after = { box: this.showsRealSource() ? content : null, laidOut: content, intrinsic: this.intrinsicSize() };
     if (!zoomCarriesTo(before, after)) return false;
     // The real shape carries until the real source shows one (see lock).
     this.realBox = state.realBox && { ...state.realBox };
@@ -901,7 +910,7 @@ class InlineController implements InlineZoom {
   private onKeyDown(event: KeyboardEvent): void {
     const pan = this.zoomed ? keyPan(event) : null;
     if (pan) {
-      event.preventDefault();
+      consumeForZoom(event);
       this.byReader(() => this.apply(panBy(this.current, pan), "now"));
       return;
     }
@@ -942,7 +951,7 @@ class InlineController implements InlineZoom {
   private onTouch(event: TouchEvent, phase: TrackPhase): void {
     if (!this.touchOwned) return;
     // Also suppresses the click a claimed gesture would otherwise end in.
-    if (event.cancelable) event.preventDefault();
+    if (event.cancelable) consumeForZoom(event);
     for (const touch of Array.from(event.changedTouches)) this.tracker[phase](touchPoint(touch, event));
     if (this.tracker.size === 0) this.touchOwned = false;
   }
@@ -1052,12 +1061,12 @@ class InlineController implements InlineZoom {
   // covers, from its origin, and its margin box is the one it had at fit.
   private lock(box: Size): void {
     this.box = box;
+    this.edges = boxEdges(this.stage);
     // Only the real source has a shape: a stand-in keeps the last real one.
     if (this.showsRealSource()) {
-      this.realBox = box;
+      this.realBox = withoutEdges(box, this.edges);
       this.intrinsic = this.intrinsicSize() ?? this.intrinsic;
     }
-    this.edges = boxEdges(this.stage);
     this.noteOwnBox();
     // The frame moves onto the media's box, and its margins take up the
     // difference, so its margin box, and the layout around it, stay the ones
@@ -1220,7 +1229,7 @@ class InlineController implements InlineZoom {
   // does not is only refitted to the same box.
   private mayCrossSmall(delta: number): boolean {
     if (!this.box || delta === 0) return false;
-    const own = { width: this.box.width - this.edges.width, height: this.box.height - this.edges.height };
+    const own = withoutEdges(this.box, this.edges);
     if (own.width <= 0) return false;
     const width = own.width + delta;
     return isSmallMedia({ width, height: (own.height * width) / own.width }) !== isSmallMedia(own);

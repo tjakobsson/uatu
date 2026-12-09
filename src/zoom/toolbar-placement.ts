@@ -40,7 +40,8 @@ const EDGE_PROBE = 0.5;
 // not under page chrome, not outside the content such as a header beside
 // the scroller), and the page chrome (a sticky or fixed element) covering
 // it, if that is what does. Chrome that is not drawn (isDrawn: a transparent
-// element is still hit-tested) covers nothing and is looked through: what
+// element is still hit-tested), or does not paint where it is hit
+// (paintsAtHit), covers nothing and is looked through: what
 // lies beneath it decides, from the browser's stack of hits where it has one
 // (`elementsFromPoint`, read only then: the topmost hit settles the rest);
 // with only the topmost hit, the point is clear.
@@ -51,15 +52,25 @@ function probe(frame: HTMLElement, x: number, y: number): { clear: boolean; cove
   const top = document.elementFromPoint?.(x, y);
   if (!top) return { clear: false, cover: null };
   const topChrome = chromeHolding(frame, top);
-  const stack = topChrome && !isDrawn(topChrome) ? document.elementsFromPoint?.(x, y) ?? [] : [top];
+  const stack = topChrome && !paintsAtHit(topChrome, top) ? document.elementsFromPoint?.(x, y) ?? [] : [top];
   const scroller = verticalScroller(frame);
   for (const hit of stack) {
     const chrome = chromeHolding(frame, hit);
-    if (chrome && !isDrawn(chrome)) continue;
+    if (chrome && !paintsAtHit(chrome, hit)) continue;
     if (chrome) return { clear: false, cover: chrome };
     return { clear: !(scroller && scroller !== document.scrollingElement && !scroller.contains(hit)), cover: null };
   }
   return { clear: true, cover: null };
+}
+
+// Whether `chrome` paints where the hit test met `hit` inside it: it is
+// drawn, and `hit` lies in one of its painting parts (paintingParts). A hit
+// on a transparent wrapper's unpainted area (the chat's date separator row
+// beside its pill) paints nothing there, and is looked through.
+function paintsAtHit(chrome: Element, hit: Element): boolean {
+  if (!isDrawn(chrome)) return false;
+  const parts = chromeOf.get(chrome.ownerDocument)?.parts.get(chrome) ?? paintingParts(chrome, positionOf);
+  return parts.some(part => part.contains(hit));
 }
 
 // The page's chrome: its sticky and fixed elements, wherever they are, so a
@@ -89,7 +100,13 @@ function pageChrome(document: Document): Element[] {
     if (Observer) {
       const stale = entry;
       const pageChanged = (records: MutationRecord[]) => records.some(record => !withinPlacementHost(record.target));
-      new Observer(records => { if (pageChanged(records)) stale.elements = null; })
+      new Observer(records => {
+        if (!pageChanged(records)) return;
+        stale.elements = null;
+        // Chrome can appear over a toolbar already placed with nothing
+        // scrolling: every toolbar shown is placed again, once a frame.
+        for (const watch of Array.from(shownWatches.get(document) ?? [])) watch.requestIfShown();
+      })
         .observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ["class", "style", "hidden"] });
       entry.watched = true;
     }
@@ -221,12 +238,14 @@ function chromeHolding(frame: HTMLElement, hit: Element): Element | null {
 // its toolbar) or anything else of the page; chrome that is not drawn is
 // looked through. Above at any point is above: chrome painted behind the
 // page's content everywhere (a lower z-index) covers nothing. Without a
-// stack to read, it is taken to paint above, and so is a part the hit test
-// cannot see (`pointer-events: none`: drawn, but never in the stack).
-function paintsAbove(host: HTMLElement, chrome: Element, part: Element, over: Box): boolean {
+// stack to read, it is taken to paint above. A part the hit test cannot see
+// (`pointer-events: none`: drawn, but never in the stack) is judged by its
+// computed stacking against the toolbar's (stacksAbove), and taken to paint
+// above only where that cannot tell.
+function paintsAbove(host: HTMLElement, toolbar: Element, chrome: Element, part: Element, over: Box): boolean {
   const document = host.ownerDocument;
+  if (pointerEventsOf(part) === "none") return stacksAbove(part, toolbar) ?? true;
   if (!document.elementsFromPoint) return true;
-  if (pointerEventsOf(part) === "none") return true;
   const inset = (low: number, high: number) => [low + Math.min(EDGE_PROBE, (high - low) / 2), high - Math.min(EDGE_PROBE, (high - low) / 2)] as const;
   const [left, right] = inset(over.left, over.right);
   const [top, bottom] = inset(over.top, over.bottom);
@@ -240,6 +259,47 @@ function paintsAbove(host: HTMLElement, chrome: Element, part: Element, over: Bo
   }
   return !read;
 }
+
+// Whether `element` paints above `other` by their computed stacking, as far
+// as the page can tell: within the stacking context around both, the
+// outermost element on each one's way there that makes a stacking context
+// (a z-index on a positioned element, or fixed or sticky) gives its z-index
+// as the level; with none, a positioned element on the way gives 0 (the
+// positioned layer), and content in the flow paints below that layer;
+// equal levels go by tree order, the later above. Null where it cannot tell
+// (one holds the other, or they share no ancestor).
+function stacksAbove(element: Element, other: Element): boolean | null {
+  const otherAncestors = new Set<Element>();
+  for (let node: Element | null = other; node; node = node.parentElement) otherAncestors.add(node);
+  let common: Element | null = element;
+  while (common && !otherAncestors.has(common)) common = common.parentElement;
+  if (!common || common === element || common === other) return null;
+  const branch = (from: Element): Element => {
+    let node = from;
+    while (node.parentElement !== common) node = node.parentElement!;
+    return node;
+  };
+  const level = (from: Element): number => {
+    let found = FLOW_LEVEL;
+    for (let node: Element | null = from; node && node !== common; node = node.parentElement) {
+      const style = node.ownerDocument.defaultView?.getComputedStyle?.(node);
+      const position = style?.position ?? "static";
+      if (position === "static") continue;
+      const z = Number.parseInt(style?.zIndex ?? "", 10);
+      if (Number.isFinite(z) || position === "fixed" || position === "sticky") found = Number.isFinite(z) ? z : 0;
+      else if (found === FLOW_LEVEL) found = 0;
+    }
+    return found;
+  };
+  const [mine, theirs] = [level(element), level(other)];
+  if (mine !== theirs) return mine > theirs;
+  const [a, b] = [branch(element), branch(other)];
+  return Boolean(b.compareDocumentPosition(a) & 4 /* Node.DOCUMENT_POSITION_FOLLOWING */);
+}
+
+// In-flow content paints below the positioned layer (z-index 0 or auto) and
+// above negative z-indexes.
+const FLOW_LEVEL = -0.5;
 
 function pointerEventsOf(element: Element): string | undefined {
   return element.ownerDocument.defaultView?.getComputedStyle?.(element)?.pointerEvents;
@@ -303,6 +363,34 @@ const WHOLE_EPSILON = 1e-6;
 // of every ancestor that clips what overflows it: the scroller, and anything
 // with `overflow` other than visible (an AsciiDoc admonition), whose clip a
 // toolbar placed outside the media would otherwise disappear behind.
+// The box an element clips its overflow to, in client coordinates, to the
+// fraction of a pixel it is laid out at: its border box less its borders and
+// any scrollbar. `clientWidth` and `clientHeight` are whole pixels (a
+// 97.75px pane reads 98), so they give only the scrollbar: what the rounded
+// inner size has that they do not. Borders from the computed style, else
+// `clientLeft` and `clientTop`.
+function paddingBox(element: Element, style: CSSStyleDeclaration | undefined): Box {
+  const rect = element.getBoundingClientRect();
+  const width = (name: string, fallback: number) => {
+    const value = Number.parseFloat(style?.getPropertyValue(name) ?? "");
+    return Number.isFinite(value) ? value : fallback;
+  };
+  const left = width("border-left-width", element.clientLeft || 0);
+  const top = width("border-top-width", element.clientTop || 0);
+  const right = width("border-right-width", left);
+  const bottom = width("border-bottom-width", top);
+  const innerWidth = rect.width - left - right;
+  const innerHeight = rect.height - top - bottom;
+  const scrollbarX = Math.max(0, Math.round(innerWidth) - element.clientWidth);
+  const scrollbarY = Math.max(0, Math.round(innerHeight) - element.clientHeight);
+  return {
+    left: rect.left + left,
+    top: rect.top + top,
+    right: rect.left + left + innerWidth - scrollbarX,
+    bottom: rect.top + top + innerHeight - scrollbarY,
+  };
+}
+
 function visibleBox(element: Element): Box {
   const document = element.ownerDocument;
   const view = document.defaultView;
@@ -315,16 +403,14 @@ function visibleBox(element: Element): Box {
     const clipsX = (style?.getPropertyValue("overflow-x") || "visible") !== "visible";
     const clipsY = (style?.getPropertyValue("overflow-y") || "visible") !== "visible";
     if (!clipsX && !clipsY) continue;
-    const rect = node.getBoundingClientRect();
-    const left = rect.left + node.clientLeft;
-    const top = rect.top + node.clientTop;
+    const clip = paddingBox(node, style);
     if (clipsX) {
-      box.left = Math.max(box.left, left);
-      box.right = Math.min(box.right, left + node.clientWidth);
+      box.left = Math.max(box.left, clip.left);
+      box.right = Math.min(box.right, clip.right);
     }
     if (clipsY) {
-      box.top = Math.max(box.top, top);
-      box.bottom = Math.min(box.bottom, top + node.clientHeight);
+      box.top = Math.max(box.top, clip.top);
+      box.bottom = Math.min(box.bottom, clip.bottom);
     }
   }
   return box;
@@ -362,6 +448,10 @@ export function placeCompactToolbar(host: HTMLElement, toolbar: HTMLElement | nu
   for (const property of [TOOLBAR_SHIFT, TOOLBAR_LEFT, TOOLBAR_TOP, TOOLBAR_WIDTH]) host.style.removeProperty(property);
   host.classList.remove(TOOLBAR_BESIDE_CLASS, TOOLBAR_WRAPPED_CLASS, TOOLBAR_BELOW_CLASS);
   if (!toolbar) return;
+  // The page's chrome that could cover a place: its sticky and fixed
+  // elements, other than those around or inside the media. Found first, so
+  // every hit test below reads its painting parts from the cache.
+  const chrome = pageChrome(host.ownerDocument).filter(element => !element.contains(host) && !host.contains(element) && isDrawn(element));
   const frame = host.getBoundingClientRect();
   const visible = visibleBox(host);
   // The toolbar laid out in rows no wider than `room` (one row where it
@@ -405,9 +495,6 @@ export function placeCompactToolbar(host: HTMLElement, toolbar: HTMLElement | nu
   // inside the visible area and hit-test as the page's own. The outer
   // points lie on the box's own edges (half a pixel in, inside its pixels),
   // so a header over even its edge row keeps the box from being clear.
-  // The page's chrome that could cover a place: its sticky and fixed
-  // elements, other than those around or inside the media.
-  const chrome = pageChrome(host.ownerDocument).filter(element => !element.contains(host) && !host.contains(element) && isDrawn(element));
   // How much of the toolbar shows at a place (see PlacementScore): its
   // visible square pixels, less every piece of the page's chrome painted
   // above the box (by where it paints, as for the first uncovered row),
@@ -426,7 +513,7 @@ export function placeCompactToolbar(host: HTMLElement, toolbar: HTMLElement | nu
     for (const element of chrome) {
       const above = paintedParts(element).filter(({ part, box: painted }) => {
         const over = intersection(shownPart, painted);
-        return over !== null && paintsAbove(host, element, part, over);
+        return over !== null && paintsAbove(host, toolbar, element, part, over);
       });
       if (above.length > 0) covers.set(element, above.map(({ box: painted }) => painted));
     }
@@ -558,6 +645,9 @@ function layOutToolbar(frame: HTMLElement, toolbar: HTMLElement, wrap: number | 
 // shows (zoomed, hovered or focused), every scroll places it again, once a
 // frame; once it no longer shows, the listeners go. The controller says
 // whether it shows, how to place it, and schedules the frame.
+// The watches of the toolbars that show, per document (see ToolbarScrollWatch).
+const shownWatches = new WeakMap<Document, Set<ToolbarScrollWatch>>();
+
 export class ToolbarScrollWatch {
   private stop: (() => void) | null = null;
   // Place again on the next frame; nothing while not watching.
@@ -596,10 +686,15 @@ export class ToolbarScrollWatch {
     // So does panning a pinch-zoomed page, which scrolls the visual viewport.
     view?.addEventListener("resize", onScroll);
     const stopVisual = onVisualViewportChange(view?.visualViewport, onScroll);
+    // The page's chrome changing (see pageChrome) places it again too.
+    let watches = shownWatches.get(document);
+    if (!watches) shownWatches.set(document, (watches = new Set()));
+    watches.add(this);
     this.stop = () => {
       document.removeEventListener("scroll", onScroll, { capture: true });
       view?.removeEventListener("resize", onScroll);
       stopVisual();
+      watches.delete(this);
     };
     this.onScroll = onScroll;
   }
@@ -608,6 +703,14 @@ export class ToolbarScrollWatch {
   // none shows.
   request(): void {
     this.onScroll?.();
+  }
+
+  // As request, for a change outside this toolbar's own events (the page's
+  // chrome): a toolbar that no longer shows (its media gone, its hover
+  // over) is let go now, rather than asked for a frame.
+  requestIfShown(): void {
+    if (this.hooks.shows()) this.request();
+    else this.unwatch();
   }
 
   unwatch(): void {

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { parseHTML } from "linkedom";
 import { TimelineAnchorController } from "./anchor";
 import { CoordinatedScrollOwner, coordinatedScrollOwner } from "./coordinated-scroll";
+import { consumeForZoom } from "../zoom/gestures";
 
 const disposals: Array<() => void> = [];
 afterEach(() => { for (const dispose of disposals.splice(0).reverse()) dispose(); });
@@ -1867,7 +1868,7 @@ describe("coordinated scrolling", () => {
     const media = f.document.createElement("span");
     f.element.append(media);
     // As the inline zoom controller does once it owns the touch sequence.
-    media.addEventListener("touchmove", event => event.preventDefault());
+    media.addEventListener("touchmove", event => consumeForZoom(event));
     f.owner.latest();
     const touch = (name: string, clientY: number) => {
       const event = Object.assign(new f.document.defaultView!.Event(name, { bubbles: true, cancelable: true }), { touches: [{ clientY }] });
@@ -1888,7 +1889,7 @@ describe("coordinated scrolling", () => {
     const media = f.document.createElement("span");
     f.element.append(media);
     // As the inline zoom controller does for an arrow key on zoomed media.
-    media.addEventListener("keydown", event => event.preventDefault());
+    media.addEventListener("keydown", event => consumeForZoom(event));
     f.owner.latest();
     for (const key of ["ArrowUp", "PageUp", "Home"]) {
       media.dispatchEvent(Object.assign(new f.document.defaultView!.Event("keydown", { bubbles: true, cancelable: true }), { key }));
@@ -1896,6 +1897,25 @@ describe("coordinated scrolling", () => {
     expect(f.anchor.isPinned()).toBe(true);
     // The same key left to the browser scrolls the transcript up.
     f.event("keydown", { key: "ArrowUp" });
+    expect(f.anchor.isPinned()).toBe(false);
+  });
+  test("a key or drag some other control consumed still pauses following: only inline zoom's own consumption is no reading intent", () => {
+    const f = fixture();
+    const control = f.document.createElement("span");
+    f.element.append(control);
+    // An unrelated control (a custom list, say) that prevents the default.
+    control.addEventListener("keydown", event => event.preventDefault());
+    control.addEventListener("touchmove", event => event.preventDefault());
+    f.owner.latest();
+    control.dispatchEvent(Object.assign(new f.document.defaultView!.Event("keydown", { bubbles: true, cancelable: true }), { key: "ArrowUp" }));
+    expect(f.anchor.isPinned()).toBe(false);
+    f.owner.latest();
+    const touch = (name: string, clientY: number) => {
+      const event = Object.assign(new f.document.defaultView!.Event(name, { bubbles: true, cancelable: true }), { touches: [{ clientY }] });
+      control.dispatchEvent(event as unknown as Event);
+    };
+    touch("touchstart", 100);
+    touch("touchmove", 140);
     expect(f.anchor.isPinned()).toBe(false);
   });
   test("a touch gesture inside a text control does not move the conversation", () => {

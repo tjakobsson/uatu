@@ -297,9 +297,11 @@ counted: at the end of its range it moves less than asked, and reversing
 must not scroll it back by movement that never happened. Mouse and pen
 drags stay on the media.
 Arrow keys on a focused zoomed activator pan it (`preventDefault`, so the page
-does not scroll); at fit they keep their default. Chat's transcript reads
-neither a consumed key nor a consumed touch move as the reader scrolling
-up, so a zoomed visual panned in a live reply does not pause following.
+does not scroll); at fit they keep their default. Inline zoom marks the
+keys and touch moves it consumes (`consumeForZoom`, in `gestures.ts`), and
+chat's transcript reads only those (`consumedByZoom`) as no reader
+scrolling, so a zoomed visual panned in a live reply does not pause
+following, while a key or a drag any other control prevented still does.
 
 Fit and expand show once media is zoomed by touch on any device. CSS shows
 them for zoomed media under `(hover: none)`; a touchscreen laptop's primary
@@ -671,7 +673,17 @@ separator row) stands for nothing and only its date pill covers. A part
 the hit test cannot see (`pointer-events: none`) is taken to paint above.
 The wrap decision uses the same exact rule as the whole fit. The page's
 chrome cache ignores changes inside any host it places a toolbar for
-(`placementHosts`), a fixed contract with no parameter. One predicate
+(`placementHosts`), a fixed contract with no parameter. A hit test that
+meets chrome where it paints nothing (`paintsAtHit`) looks through it, as
+for undrawn chrome. A part the hit test cannot see (`pointer-events: none`)
+is judged by its computed stacking against the toolbar's (`stacksAbove`:
+the outermost stacking context on each one's way to their common ancestor,
+else the positioned layer, else the flow, then tree order), and painting
+above only where that cannot tell. Chrome that changes while a toolbar
+shows places every shown toolbar again, once a frame (the watches of
+`ToolbarScrollWatch`). The visible area's clipping edges are read to the
+fraction (`paddingBox`: the border box less borders and any scrollbar), not
+from whole-pixel `clientWidth` and `clientHeight`. One predicate
 (`isChromePosition`, sticky or fixed) decides what is chrome. Whole means whole within floating-point noise
 (`WHOLE_EPSILON`, 1e-6): no clipped fraction of a pixel, controls at
 exactly full size. Overlapping covers count once. Only a real
@@ -841,11 +853,13 @@ Identity:
   `<img>`'s own `srcset`). The browser picks a candidate only as it loads,
   after the new copy has to be matched, so an edit to any of them makes it
   another image, which starts at fit. For the same reason an open viewer
-  follows a new copy of a responsive image only once that copy has loaded
-  the source the browser picked (`currentSrc`), never its fallback, which
-  it may never show; every other image is followed at once. A picked
-  `<source>` counts as loaded even while an off-screen SVG fallback holds
-  its placeholder. `srcset` carries no revision (`image-revision.ts`
+  follows a new copy of a responsive image only once that copy's pick is
+  known (`awaitPick` in `responsive-pick.ts`): named (`currentSrc`
+  belonging to the current selection, `namedPick`), or settled by a load or
+  an error the page has seen for that selection, never its fallback, which
+  it may never show, and never because the image reports itself `complete`;
+  every other image is followed at once. A picked `<source>` counts even
+  while an off-screen SVG fallback holds its placeholder. `srcset` carries no revision (`image-revision.ts`
   refreshes only an `<img>`'s `src`), so a change to a file only a
   `<source>` names is not refreshed live: the existing document-watch-index
   `srcset`/`<picture>` exclusion stands.
@@ -889,7 +903,9 @@ wide as the column runs past it by its border); its frame holds the whole
 bordered image by borrowing the border's width with negative inline
 margins, centring where the image alone did, and the fluid frame adds the
 border to the capped width. At fit and zoomed the frame is the image's box. A picture whose pick has already failed has
-nothing to wait for: `awaitPick` ends at once on a complete image. A place
+nothing to wait for: `awaitPick` ends at once on a pick named or settled
+(seen to load or fail) for the selection it still has, never on `complete`
+alone. A place
 for the compact toolbar that shows only part of it is ranked by its visible
 square pixels (the box within the visible area, less the union of the
 covers' rects), a tie going to the larger share, then to the controls less
@@ -928,7 +944,12 @@ names no pick of the new one even where the new candidates include it. A
 (`namedPick`: one of the URLs it may pick from, `selectionCandidates`, or
 the loader's placeholder where it may be the fallback), since after a
 resize the browser can still report the previous pick while the new one
-loads. One enumeration (`matchingSources`) gives the sources the browser
+loads, unless it is the only URL the new selection could pick at the
+display's density (`onlyPickAtDensity`: two `<source>`s picking one URL
+alike load nothing again). A wait for a pick is bounded by its caller
+(`awaitPick`'s `wanted`: the viewer's lifecycle, the activation's frame).
+The pick logic lives in `preview/responsive-pick.ts`. One enumeration
+(`matchingSources`) gives the sources the browser
 may select from, each with its usable candidates, passing over a `srcset`
 that offers none; `matchedSource` stops at the first, `selectionCandidates`
 at the first with no `type`. It is
@@ -943,7 +964,8 @@ natural, base and shape for an open and a replacement alike). While the
 placeholder shows, the box it lays the image out in is no shape either: an
 SVG sized by one authored dimension takes the other from the placeholder.
 The zoom keeps the last real shape (`InlineZoomState.realBox` and
-`intrinsic`, taken only while the real source shows), so a refit while the
+`intrinsic`, taken only while the real source shows; boxes are content
+boxes, `InlineZoomState.content`, as `ownBox` measures them), so a refit while the
 placeholder shows never loses it, and a later rewrite of another shape still
 resets. The media's own box is reported to the surface on any change past
 half a pixel, and on any change, however slight, that crosses the

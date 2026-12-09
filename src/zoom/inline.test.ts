@@ -116,6 +116,16 @@ function event(window: any, type: string, init: Record<string, unknown> = {}): E
   return e;
 }
 
+// Fingers on `target`: `touch` is one finger at a point (at y 150 unless
+// given), `fingers` sends a touch event with the fingers down and those that
+// changed (by default, all of them).
+function touchFixture(window: any, target: Element) {
+  const touch = (identifier: number, clientX: number, clientY = 150) => ({ identifier, clientX, clientY, target });
+  const fingers = (type: string, touches: object[], changed: object[] = touches) =>
+    target.dispatchEvent(event(window, type, { touches, changedTouches: changed, timeStamp: 0 }));
+  return { touch, fingers };
+}
+
 // A frame's toolbar as four 44px controls and 14px of padding at (left, top),
 // laid out in rows as wide as the controller gives it
 // (`--media-zoom-toolbar-width`), one row where it gives none.
@@ -491,9 +501,7 @@ describe("inline controller", () => {
 
   test("a pinch whose midpoint moves carries the media point under the fingers with it", () => {
     const { window, image, zoom } = setup();
-    const touch = (identifier: number, clientX: number, clientY: number) => ({ identifier, clientX, clientY, target: image });
-    const fingers = (type: string, touches: object[], changedTouches: object[]) =>
-      image.dispatchEvent(event(window, type, { touches, changedTouches, timeStamp: 0 }));
+    const { touch, fingers } = touchFixture(window, image);
     // 100px apart around (200, 150), then 200px apart around (200, 180).
     const start = [touch(1, 150, 150), touch(2, 250, 150)];
     fingers("touchstart", start, start);
@@ -512,13 +520,12 @@ describe("inline controller", () => {
       "fit (the preview's discard)": zoom => zoom.fit(),
       "Fit control": (_, frame) => control(frame, "Fit").click(),
       "Zoom in control": (_, frame) => control(frame, "Zoom in").click(),
-      restore: zoom => zoom.restore({ transform: { tx: -100, ty: -75, scale: 1.5 }, box: { width: 400, height: 300 }, realBox: { width: 400, height: 300 }, intrinsic: null, touch: false }),
+      restore: zoom => zoom.restore({ transform: { tx: -100, ty: -75, scale: 1.5 }, box: { width: 400, height: 300 }, content: { width: 400, height: 300 }, realBox: { width: 400, height: 300 }, intrinsic: null, touch: false }),
       refit: zoom => zoom.refit(),
     };
     for (const [name, command] of Object.entries(commands)) {
       const { window, image, frame, zoom } = setup();
-      const touch = (identifier: number, clientX: number, clientY: number) => ({ identifier, clientX, clientY, target: image });
-      const fingers = (type: string, touches: object[]) => image.dispatchEvent(event(window, type, { touches, changedTouches: touches, timeStamp: 0 }));
+      const { touch, fingers } = touchFixture(window, image);
       const start = [touch(1, 150, 150), touch(2, 250, 150)];
       fingers("touchstart", start);
       fingers("touchmove", [touch(1, 100, 150), touch(2, 300, 150)]);
@@ -577,9 +584,7 @@ describe("inline controller", () => {
 
   test("media a touch zoomed keeps its fit and expand controls through a width change and a re-render", () => {
     const { window, image, frame, zoom, resize, nextFrame } = setup();
-    const touch = (identifier: number, clientX: number) => ({ identifier, clientX, clientY: 150, target: image });
-    const fingers = (type: string, touches: object[], changed = touches) =>
-      image.dispatchEvent(event(window, type, { touches, changedTouches: changed, timeStamp: 0 }));
+    const { touch, fingers } = touchFixture(window, image);
     fingers("touchstart", [touch(1, 150), touch(2, 250)]);
     fingers("touchmove", [touch(1, 100), touch(2, 300)]);
     fingers("touchend", [], [touch(1, 100), touch(2, 300)]);
@@ -757,8 +762,7 @@ describe("inline controller", () => {
   test("a finger left after a pinch that began zoomed and went back to fit scrolls the page itself", () => {
     const { window, document, image, frame } = setup();
     const page = fakeScroller(document);
-    const touch = (identifier: number, clientX: number, clientY = 150) => ({ identifier, clientX, clientY, target: image });
-    const send = (type: string, touches: object[], changed: object[]) => image.dispatchEvent(event(window, type, { touches, changedTouches: changed, timeStamp: 0 }));
+    const { touch, fingers: send } = touchFixture(window, image);
     // Zoomed first, so the pinch begins under `touch-action: none`, which the
     // browser does not renegotiate within the gesture: it will not scroll.
     control(frame, "Zoom in").click();
@@ -786,8 +790,7 @@ describe("inline controller", () => {
     // Zoomed by the toolbar, its controls follow hover and focus.
     expect(frame.classList.contains("is-touch-zoomed")).toBe(false);
     control(frame, "Fit").click();
-    const touch = (identifier: number, clientX: number) => ({ identifier, clientX, clientY: 150, target: image });
-    const fingers = (type: string, touches: object[]) => image.dispatchEvent(event(window, type, { touches, changedTouches: touches, timeStamp: 0 }));
+    const { touch, fingers } = touchFixture(window, image);
     fingers("touchstart", [touch(1, 150), touch(2, 250)]);
     fingers("touchmove", [touch(1, 100), touch(2, 300)]);
     // A pinch shows fit and expand, also where the primary pointer hovers.
@@ -856,6 +859,31 @@ describe("inline controller", () => {
     expect(asked[1]![1]).toBeCloseTo(20, 6);
     expect(scrollTop).toBeCloseTo(460, 6);
     finger("touchend", 100 - top + 40);
+  });
+
+  test("a shape is the media's content box: a bordered 1500×500 rewritten at 300×100 keeps its zoom", () => {
+    const { window, document } = dom('<p><img id="i" alt="Shot" src="a.png"></p>');
+    const image = document.getElementById("i") as HTMLImageElement;
+    const natural = (width: number, height: number) => {
+      for (const [key, value] of Object.entries({ naturalWidth: width, naturalHeight: height, complete: true, clientWidth: width, getClientRects: () => [{}] })) Object.defineProperty(image, key, { configurable: true, value });
+    };
+    window.getComputedStyle = (element: Element) => ({
+      getPropertyValue: (name: string) => (element === image && /^border-(left|right|top|bottom)-width$/.test(name) ? "1px" : ""),
+    });
+    const frame = createInlineFrame(image, image);
+    // A 1px border around 1500×500 content: a border box of 1502×502.
+    layOut(frame, { width: 1502, height: 502 });
+    natural(1500, 500);
+    const zoom = attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    control(frame, "Zoom in").click();
+    const state = zoom.snapshot()!;
+    // The file is rewritten at a fifth of the size, the same 3:1: its border
+    // box (302×102) is another ratio than 1502×502, its content is not.
+    zoom.fit();
+    layOut(frame, { width: 302, height: 102 });
+    natural(300, 100);
+    expect(zoom.restore(state)).toBe(true);
+    expect(zoom.transform().scale).toBeCloseTo(1.25, 9);
   });
 
   test("a refit while the stand-in shows keeps the last real shape: a later source of another shape resets the zoom", () => {
@@ -957,8 +985,7 @@ describe("a controller whose surface no longer presents its media", () => {
     control(frame, "Zoom in").click();
     expect(zoom.transform().scale).toBeCloseTo(1.25, 9);
     // A pinch still settling, and a bitmap probe still loading.
-    const touch = (identifier: number, clientX: number) => ({ identifier, clientX, clientY: 150, target: image });
-    const fingers = (type: string, touches: object[], changed = touches) => image.dispatchEvent(event(window, type, { touches, changedTouches: changed, timeStamp: 0 }));
+    const { touch, fingers } = touchFixture(window, image);
     fingers("touchstart", [touch(1, 40), touch(2, 80)]);
     fingers("touchmove", [touch(1, 30), touch(2, 90)]);
     fingers("touchend", [], [touch(1, 30), touch(2, 90)]);
@@ -1004,8 +1031,7 @@ describe("a controller whose surface no longer presents its media", () => {
     setRect(frame.parentElement!, { width: 400, height: 300 });
     // As chat attaches a visual: no `active` predicate.
     attachInlineZoom(frame, { kind: "raster", open: () => {} });
-    const touch = (identifier: number, clientX: number) => ({ identifier, clientX, clientY: 150, target: image });
-    const fingers = (type: string, touches: object[], changed = touches) => image.dispatchEvent(event(window, type, { touches, changedTouches: changed, timeStamp: 0 }));
+    const { touch, fingers } = touchFixture(window, image);
     fingers("touchstart", [touch(1, 150), touch(2, 250)]);
     fingers("touchmove", [touch(1, 100), touch(2, 300)]);
     fingers("touchend", [], [touch(1, 100), touch(2, 300)]);
@@ -1080,6 +1106,39 @@ describe("inline controls for narrow media", () => {
     attachInlineZoom(frame, { kind: "raster", open: () => {} });
     frame.dispatchEvent(event(window, "focusin"));
     expect(frame.classList.contains("has-toolbar-below")).toBe(true);
+  });
+
+  test("a clipping ancestor's edges are read as laid out, to the fraction: a 97.75px-high pane is not taken for 98", () => {
+    const { window, document } = dom('<div id="note"><p><img id="i" alt="Narrow" src="a.png"></p></div>');
+    window.innerWidth = 400;
+    window.innerHeight = 600;
+    (document as any).elementFromPoint = (x: number, y: number) => (x >= 0 && y >= 0 && x <= 400 && y <= 600 ? document.body : null);
+    const note = document.getElementById("note")!;
+    window.getComputedStyle = (element: Element) => ({
+      getPropertyValue: (name: string) => (element === note && name.startsWith("overflow") ? "hidden" : ""),
+    });
+    // Laid out 97.75px high from y 200; its client height rounds to 98.
+    Object.defineProperties(note, { clientLeft: { value: 0 }, clientTop: { value: 0 }, clientWidth: { value: 400 }, clientHeight: { value: 98 } });
+    placeAt(note, 0, 200, 400, 97.75);
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    // Media ending at 249.75: 48px below it end at 297.75, the pane's real
+    // bottom. Above it (152–200) is past the pane's top, so below fits whole
+    // only if the bottom is read to the fraction; with 0.25px more media it
+    // would not.
+    placeAt(frame, 40, 201.75, 100, 48);
+    placeAt(image, 40, 201.75, 100, 48);
+    placeAt(frame.querySelector(".media-zoom-toolbar")!, 40, 153.75, 190, 48);
+    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    frame.dispatchEvent(event(window, "focusin"));
+    expect(frame.classList.contains("has-toolbar-below")).toBe(true);
+    // 0.25px lower, the toolbar below would run past the pane's real bottom:
+    // not a whole fit, though it would be against a 98px-high pane.
+    placeAt(frame, 40, 202, 100, 48);
+    placeAt(image, 40, 202, 100, 48);
+    frame.dispatchEvent(event(window, "focusout"));
+    frame.dispatchEvent(event(window, "focusin"));
+    expect(frame.classList.contains("has-toolbar-below")).toBe(false);
   });
 
   test("a place that clips the toolbar by a fraction of a pixel is no whole fit: a later place that fits it whole wins", () => {
@@ -1550,7 +1609,42 @@ describe("inline controls for narrow media", () => {
     expect(frame.classList.contains("has-toolbar-beside")).toBe(false);
   });
 
-  test("an opaque fixed overlay the pointer passes through still covers: the hit test cannot see it, so it is taken to paint above", () => {
+  test("a hit on a sticky wrapper where it paints nothing is looked through: only its painted pill could cover", () => {
+    // The separator row takes the pointer here, but paints only its pill at
+    // 20–80 × 95–113; the hit test meets the row itself across the place
+    // above the media (150–340 × 102–150).
+    const { window, document } = dom('<div class="chat-day-separator" id="sep"><time id="pill">Today</time></div><p id="p"><img id="i" alt="Narrow" src="a.png"></p>');
+    window.innerWidth = 400;
+    window.innerHeight = 600;
+    const separator = document.getElementById("sep")!;
+    const pill = document.getElementById("pill")!;
+    const paragraph = document.getElementById("p")!;
+    placeAt(separator, 0, 90, 400, 28);
+    placeAt(pill, 20, 95, 60, 18);
+    const inPill = (x: number, y: number) => x >= 20 && x <= 80 && y >= 95 && y <= 113;
+    const inRow = (x: number, y: number) => y >= 90 && y <= 118;
+    const outside = (x: number, y: number) => x < 0 || y < 0 || x > 400 || y > 600;
+    (document as any).elementFromPoint = (x: number, y: number) => (outside(x, y) ? null : inPill(x, y) ? pill : inRow(x, y) ? separator : paragraph);
+    (document as any).elementsFromPoint = (x: number, y: number) =>
+      outside(x, y) ? [] : [...(inPill(x, y) ? [pill] : []), ...(inRow(x, y) ? [separator] : []), paragraph, document.body, document.documentElement];
+    const plain = { position: "static", visibility: "visible", opacity: "1", backgroundColor: "rgba(0, 0, 0, 0)", backgroundImage: "none", borderTopWidth: "0px", borderRightWidth: "0px", borderBottomWidth: "0px", borderLeftWidth: "0px", boxShadow: "none", outlineStyle: "none", pointerEvents: "auto" };
+    const style = (element: Element): Record<string, string> =>
+      element === separator ? { ...plain, position: "sticky" }
+        : element === pill ? { ...plain, backgroundColor: "rgb(250, 250, 250)" }
+        : plain;
+    window.getComputedStyle = (element: Element) => ({ ...style(element), getPropertyValue: (name: string) => style(element)[name] ?? "" });
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    placeAt(frame, 150, 150, 100, 100);
+    placeAt(image, 150, 150, 100, 100);
+    wrappingToolbar(frame, 150, 102);
+    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    frame.dispatchEvent(event(window, "focusin"));
+    expect(frame.classList.contains("has-toolbar-below")).toBe(false);
+    expect(frame.classList.contains("has-toolbar-beside")).toBe(false);
+  });
+
+  for (const { zIndex, covers } of [{ zIndex: "10", covers: true }, { zIndex: "-1", covers: false }]) test(`an opaque fixed overlay the pointer passes through covers by its stacking: above the toolbar it covers, behind it it does not (z-index ${zIndex})`, () => {
     // A fixed overlay over the place above the media, drawn, with
     // pointer-events: none: neither hit test lists it.
     const { window, document } = dom('<aside id="overlay"></aside><p id="p"><img id="i" alt="Narrow" src="a.png"></p>');
@@ -1563,7 +1657,7 @@ describe("inline controls for narrow media", () => {
     (document as any).elementFromPoint = (x: number, y: number) => (outside(x, y) ? null : paragraph);
     (document as any).elementsFromPoint = (x: number, y: number) => (outside(x, y) ? [] : [paragraph, document.body, document.documentElement]);
     const style = (element: Element): Record<string, string> =>
-      element === overlay ? { position: "fixed", visibility: "visible", opacity: "1", pointerEvents: "none" } : { position: "static", visibility: "visible", opacity: "1" };
+      element === overlay ? { position: "fixed", visibility: "visible", opacity: "1", pointerEvents: "none", zIndex } : { position: "static", visibility: "visible", opacity: "1" };
     window.getComputedStyle = (element: Element) => ({ ...style(element), getPropertyValue: (name: string) => style(element)[name] ?? "" });
     const image = document.getElementById("i") as HTMLImageElement;
     const frame = createInlineFrame(image, image);
@@ -1572,6 +1666,39 @@ describe("inline controls for narrow media", () => {
     wrappingToolbar(frame, 150, 102);
     attachInlineZoom(frame, { kind: "raster", open: () => {} });
     frame.dispatchEvent(event(window, "focusin"));
+    expect(frame.classList.contains("has-toolbar-below")).toBe(covers);
+  });
+
+  test("page chrome that appears over a toolbar already placed moves it on the next frame", async () => {
+    const { window, document, nextFrame } = dom('<p><img id="i" alt="Narrow" src="a.png"></p>');
+    window.innerWidth = 400;
+    window.innerHeight = 600;
+    let fab: Element | null = null;
+    (document as any).elementFromPoint = (x: number, y: number) =>
+      x < 0 || y < 0 || x > 400 || y > 600 ? null : fab && x >= 170 && x <= 180 && y >= 120 && y <= 130 ? fab : document.body;
+    window.getComputedStyle = (element: Element) => ({
+      position: element === fab ? "fixed" : "static",
+      getPropertyValue: (name: string) => (name === "position" && element === fab ? "fixed" : ""),
+    });
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    placeAt(frame, 150, 150, 100, 100);
+    placeAt(image, 150, 150, 100, 100);
+    wrappingToolbar(frame, 150, 102);
+    for (const [key, value] of Object.entries({ naturalWidth: 400, naturalHeight: 400, complete: true, clientWidth: 100, getClientRects: () => [{}] })) Object.defineProperty(image, key, { configurable: true, value });
+    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    // Zoomed, its toolbar shows for as long as it stays zoomed.
+    control(frame, "Zoom in").click();
+    nextFrame();
+    expect(frame.classList.contains("has-toolbar-below")).toBe(false);
+    // A fixed button appears over the place above (no scroll, no resize).
+    fab = document.createElement("button");
+    placeAt(fab, 170, 120, 10, 10);
+    document.body.append(fab);
+    // linkedom delivers mutation records on a microtask.
+    await Promise.resolve();
+    await Promise.resolve();
+    nextFrame();
     expect(frame.classList.contains("has-toolbar-below")).toBe(true);
   });
 
@@ -1839,8 +1966,7 @@ describe("inline controls for narrow media", () => {
       },
     });
     attachInlineZoom(frame, { kind: "raster", open: () => {} });
-    const touch = (identifier: number, clientX: number, clientY: number) => ({ identifier, clientX, clientY, target: image });
-    const fingers = (type: string, touches: object[]) => image.dispatchEvent(event(window, type, { touches, changedTouches: touches, timeStamp: 0 }));
+    const { touch, fingers } = touchFixture(window, image);
     fingers("touchstart", [touch(1, 330, 350), touch(2, 370, 350)]);
     fingers("touchmove", [touch(1, 310, 350), touch(2, 390, 350)]);
     fingers("touchend", []);
@@ -1875,8 +2001,7 @@ describe("inline controls for narrow media", () => {
       },
     });
     attachInlineZoom(frame, { kind: "raster", open: () => {} });
-    const touch = (identifier: number, clientX: number, clientY: number) => ({ identifier, clientX, clientY, target: image });
-    const fingers = (type: string, touches: object[]) => image.dispatchEvent(event(window, type, { touches, changedTouches: touches, timeStamp: 0 }));
+    const { touch, fingers } = touchFixture(window, image);
     fingers("touchstart", [touch(1, 330, 350), touch(2, 370, 350)]);
     fingers("touchmove", [touch(1, 310, 350), touch(2, 390, 350)]);
     expect(frame.classList.contains("is-touch-zoomed")).toBe(true);
@@ -2024,8 +2149,7 @@ describe("inline zoom by keyboard and its level", () => {
     expect(region.getAttribute("aria-live")).toBe("polite");
     control(frame, "Fit").click();
     expect(status()).toBe("Zoom 100%");
-    const touch = (identifier: number, clientX: number) => ({ identifier, clientX, clientY: 150, target: image });
-    const fingers = (type: string, touches: object[]) => image.dispatchEvent(event(window, type, { touches, changedTouches: touches, timeStamp: 0 }));
+    const { touch, fingers } = touchFixture(window, image);
     fingers("touchstart", [touch(1, 150), touch(2, 250)]);
     fingers("touchmove", [touch(1, 100), touch(2, 300)]);
     expect(status()).toBe("Zoom 100%");

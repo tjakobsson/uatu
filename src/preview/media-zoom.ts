@@ -52,7 +52,7 @@ import {
 import type { Size } from "../zoom/transform";
 import { openMediaViewer, viewerLifecycleGeneration, type MediaViewerSession, type ViewerDescriptor } from "../zoom/viewer";
 import { onFrontSurfaceChange, previewIsFrontSurface } from "../shell/front-surface";
-import { srcsetCandidateUrls } from "./srcset";
+import { awaitPick, hasUsableSource, namedPick, notePickSettled, pictureCandidate, pictureOf, resolvedUrl, sourcesBefore } from "./responsive-pick";
 import { observePreviewSvgImages, previewImageSource, showsPreviewPlaceholder } from "./svg-images";
 
 const carry = createZoomCarry();
@@ -75,16 +75,10 @@ const diagramZoom = new WeakMap<HTMLElement, InlineZoom>();
 //   overwrite what is saved for it; what the reader chose on it (a zoom, a
 //   pan, Fit: `readerChoseZoom`) is theirs, loaded or not, and is what is
 //   carried (see previewMedia);
-// - `settledPick`, the selection (PickSelection) whose pick the page has
-//   seen end in a load or an error (see awaitPick), with the `currentSrc`
-//   the browser named then; unset before either. It is that selection's
-//   only: once the browser selects again (a <source> changed, another one
-//   matching), the new pick is still to come, and that `currentSrc`, still
-//   reported, is no pick of the new selection (see namedPick);
 // - `checkLoaded`, its check for a load it has already finished;
 // - `detach`, which undoes what attachImage did (its listeners, its float)
 //   for an image unframed again, the record going with it.
-type FramedImageRecord = { identity?: string; hasLoadedRealSource: boolean; settledPick?: { selection: PickSelection; src: string }; checkLoaded?: () => void; detach?: () => void };
+type FramedImageRecord = { identity?: string; hasLoadedRealSource: boolean; checkLoaded?: () => void; detach?: () => void };
 const framedImageRecords = new WeakMap<HTMLImageElement, FramedImageRecord>();
 
 function recordOf(image: HTMLImageElement): FramedImageRecord {
@@ -377,7 +371,14 @@ export function syncPreviewViewer(): void {
     // that fails with none named leaves it to the copy's error (attachImage).
     const waiting = new AbortController();
     replacementWait = waiting;
-    awaitPick(image, waiting.signal, () => {
+    // Bounded by the viewer: once it closes (or another wait replaces this
+    // one), the pick is no longer looked for.
+    const wanted = () => {
+      const still = replacementWait === waiting && viewer?.session.isOpen() === true;
+      if (!still && replacementWait === waiting) endReplacementWait();
+      return still;
+    };
+    awaitPick(image, waiting.signal, wanted, () => {
       if (replacementWait !== waiting) return;
       replacementWait = null;
       if (namedPick(image)) syncPreviewViewer();
@@ -524,154 +525,11 @@ function activatorFor(image: HTMLImageElement): HTMLElement | null {
   return isOnlyContent(link, media) ? link : null;
 }
 
-// The image's own source, or, in a <picture>, any candidate its <source>
-// elements offer (the browser can show one even with no fallback source).
-function hasUsableSource(image: HTMLImageElement): boolean {
-  return resolvedUrl(previewImageSource(image), image.baseURI) !== null || pictureCandidate(image) !== null;
-}
-
-// A source as the browser resolves it against `base`: its absolute URL, or
-// null for none (empty, or no URL at all). The one resolver for whether a
-// source is usable and for what it names.
-function resolvedUrl(source: string, base: string): string | null {
-  const trimmed = source.trim();
-  if (!trimmed) return null;
-  try {
-    return new URL(trimmed, base).href;
-  } catch {
-    return null;
-  }
-}
-
-// The first usable candidate URL a <picture>'s <source> elements offer, in
-// order: what the image shows until the browser reports its pick, when its
-// fallback has no source of its own. As the browser picks, a <source> whose
-// `media` does not match is passed over, and candidates are read as the
-// browser reads them (srcsetCandidateUrls).
-function pictureCandidate(image: HTMLImageElement): string | null {
-  return matchingSources(image)[0]?.urls[0] ?? null;
-}
-
-// The <source> a <picture>'s browser selects from now, as pictureCandidate
-// reads it; null for none (the fallback).
-function matchedSource(image: HTMLImageElement): Element | null {
-  return matchingSources(image)[0]?.source ?? null;
-}
-
-// A <picture>'s <source> elements the browser may select from now, in
-// order, each with its usable candidate URLs: those whose `media` matches
-// and whose `srcset` offers at least one candidate (srcsetCandidateUrls),
-// as the browser's "update the source set" passes over the others. Where
-// the search stops is each caller's own (matchedSource: the first;
-// selectionCandidates: the first with no `type`).
-function matchingSources(image: HTMLImageElement): { source: Element; urls: string[] }[] {
-  if (!pictureOf(image)) return [];
-  const matching: { source: Element; urls: string[] }[] = [];
-  for (const source of sourcesBefore(image)) {
-    if (!source.hasAttribute("srcset") || !mediaMatches(source.getAttribute("media"))) continue;
-    const urls = srcsetCandidateUrls(source.getAttribute("srcset") ?? "").filter(url => resolvedUrl(url, image.baseURI) !== null);
-    if (urls.length > 0) matching.push({ source, urls });
-  }
-  return matching;
-}
-
-// A picture's <source> elements the browser considers for its <img>: those
-// before it, in order (a <source> after the <img> is ignored).
-function sourcesBefore(image: HTMLImageElement): Element[] {
-  const sources: Element[] = [];
-  for (let node = image.parentElement?.firstElementChild ?? null; node && node !== image; node = node.nextElementSibling) {
-    if (node.tagName === "SOURCE") sources.push(node);
-  }
-  return sources;
-}
-
-// Whether a <source>'s `media` condition holds now: no condition always
-// does, and without matchMedia (no layout) every condition is taken to.
-function mediaMatches(media: string | null): boolean {
-  const query = media?.trim();
-  if (!query) return true;
-  const match = typeof window.matchMedia === "function" ? window.matchMedia(query) : null;
-  return match ? match.matches : true;
-}
-
-// What a responsive image's pick is made from, as far as the page can tell
-// without the browser naming it: the <source> it selects from (that very
-// element, matchedSource) with all of its selection inputs, and the <img>'s
-// own. Anything that makes them differ is another selection, and a pick
-// settled for one selection says nothing about the next.
-type PickSelection = { source: Element | null; inputs: string };
-function pickSelection(image: HTMLImageElement): PickSelection {
-  const source = matchedSource(image);
-  const read = (element: Element | null, names: string[]) => names.map(name => element?.getAttribute(name) ?? null);
-  return {
-    source,
-    inputs: JSON.stringify([
-      read(source, ["srcset", "sizes", "type", "media"]),
-      read(image, ["srcset", "sizes"]),
-      previewImageSource(image),
-    ]),
-  };
-}
-
-function samePickSelection(a: PickSelection, b: PickSelection): boolean {
-  return a.source === b.source && a.inputs === b.inputs;
-}
-
-// The pick the browser names for a responsive image's current selection:
-// `currentSrc` only when it is one of the URLs that selection may pick from
-// (selectionCandidates), or the visibility loader's placeholder where that
-// selection may be the fallback, which the loader holds there (its own swap
-// of the fallback's source, not another selection). After the picture
-// selects again (a resize), the browser can still report the previous pick
-// while the new one loads: that names nothing yet. Empty for none; any other
-// image's `currentSrc` as is.
-function namedPick(image: HTMLImageElement): string {
-  const current = image.currentSrc;
-  if (!current || !pictureOf(image)) return current;
-  // The pick an earlier selection settled on, still reported, names nothing
-  // for a new selection, even one that offers the same URL (`small.png 1x`
-  // in both, a 2x display picking the new 2x candidate): a new pick is a
-  // `currentSrc` that differs from it, or one a load or error has settled
-  // since (settledPick, then of this selection).
-  const settled = framedImageRecords.get(image)?.settledPick;
-  if (settled && settled.src === current && !samePickSelection(settled.selection, pickSelection(image))) return "";
-  const { urls, fallback } = selectionCandidates(image);
-  return urls.has(current) || (fallback && showsPreviewPlaceholder(image)) ? current : "";
-}
-
-// The URLs a responsive image's current selection may pick from, resolved.
-// The browser takes the first <source> whose `media` matches and whose
-// `type` it supports; which types it supports the page cannot tell, so every
-// matching <source> up to the first with no `type` (supported whatever the
-// browser) may be the one, and the <img>'s own `srcset` candidates and its
-// source (the one it holds, a placeholder included, and its real one) only
-// when no such <source> stops the search before it.
-function selectionCandidates(image: HTMLImageElement): { urls: Set<string>; fallback: boolean } {
-  const urls: string[] = [];
-  let reachesFallback = true;
-  for (const { source, urls: offered } of matchingSources(image)) {
-    urls.push(...offered);
-    if (!source.hasAttribute("type")) {
-      reachesFallback = false;
-      break;
-    }
-  }
-  if (reachesFallback) urls.push(...srcsetCandidateUrls(image.getAttribute("srcset") ?? ""), image.getAttribute("src") ?? "", previewImageSource(image));
-  // What is no URL at all is nothing the browser could pick.
-  const resolved = new Set(urls.map(url => resolvedUrl(url, image.baseURI)).filter((url): url is string => url !== null));
-  return { urls: resolved, fallback: reachesFallback };
-}
-
 // The interactive element, besides a link, that document sanitizing keeps
 // around an image: a disclosure's <summary>. (It strips <button>, <label>,
 // `role` and `contenteditable`, leaving their images plain images.) A link is
 // judged on its own, since it can be the image's activator.
 const INTERACTIVE_ANCESTOR = "summary";
-
-function pictureOf(image: HTMLImageElement): HTMLElement | null {
-  const parent = image.parentElement;
-  return parent?.tagName === "PICTURE" ? parent : null;
-}
 
 // The source an image shows: in a <picture>, the <source> the browser picked
 // once it differs from the image's own `src`; otherwise, and until then, the
@@ -733,12 +591,9 @@ function attachImage({ image, activator, verticalAlign, float }: ImageCandidate)
   // `syncPreviewViewer`, which waits for a load only for a responsive image.)
   const loaded = () => {
     if (!image.isConnected || image.naturalWidth === 0) return;
-    // Written presented or not: a settled pick is a fact about this image's
-    // own selection (keyed by it, see FramedImageRecord), which no other body
-    // shares, and an error does not fire again when its body is presented
-    // again (adoptPreviewMedia catches up loads only). The record goes with
-    // these listeners (detach).
-    record.settledPick = { selection: pickSelection(image), src: image.currentSrc };
+    // Noted presented or not (see notePickSettled): adoptPreviewMedia
+    // catches up loads only, and an error does not fire again.
+    notePickSettled(image);
     // The browser picked the fallback, and that holds the placeholder. A
     // <source> it picked is real even while the fallback holds one.
     // A load in a body no longer presented (an earlier revision's, another
@@ -767,7 +622,7 @@ function attachImage({ image, activator, verticalAlign, float }: ImageCandidate)
   // viewer keeps what it shows, at fit, as for any replacement that fails.
   image.addEventListener("error", () => {
     // Presented or not (see `loaded`).
-    record.settledPick = { selection: pickSelection(image), src: image.currentSrc };
+    notePickSettled(image);
     if (pictureOf(image) && presents(image) && viewer?.identity === identity()) viewer.session.cancelReplacementAndFit();
   }, { signal: listening.signal });
   const ifLoaded = () => {
@@ -810,47 +665,20 @@ function openOnceSourcePicked(image: HTMLImageElement, frame: HTMLElement, open:
     if (pendingOpen === pending && !previewIsFrontSurface()) cancelPendingOpen();
   });
   waiting.signal.addEventListener("abort", stopWatching, { once: true });
-  awaitPick(image, waiting.signal, () => {
+  // Bounded by the viewer's lifecycle and the frame: once either changes,
+  // the open is void, and the pick is no longer looked for.
+  const wanted = () => {
+    const still = pendingOpen === pending && viewerLifecycleGeneration() === generationAtActivation && frame.isConnected;
+    if (!still && pendingOpen === pending) cancelPendingOpen();
+    return still;
+  };
+  awaitPick(image, waiting.signal, wanted, () => {
     waiting.abort();
     if (pendingOpen !== pending) return;
     pendingOpen = null;
     const owned = frame.isConnected && image.closest(`.${FRAME_CLASS}`) === frame && presents(frame);
     if (owned && previewIsFrontSurface() && namedPick(image) && viewerLifecycleGeneration() === generationAtActivation) open();
   });
-}
-
-// Wait for the browser to pick a responsive image's source: `picked` runs
-// once, as soon as `currentSrc` names the pick, which no event announces (on
-// a slow connection long before the load), so it is looked for each
-// animation frame while the wait lasts; or on the load or error that ends
-// the wait in any case. A pick already settled before the wait began (a
-// source named, or a load or an error the page has seen for it, recorded as
-// `settledPick` for the selection it still has) has nothing left to wait for: `picked` runs at once, and
-// never polls past it. `complete` alone says nothing: an <img> with no
-// source of its own reads complete in Firefox while its <picture> is still
-// picking. Aborting `signal` ends the wait. Both waits for a
-// pick use it: an open activated before the pick (openOnceSourcePicked) and
-// an open viewer's replacement waiting for the new copy (syncPreviewViewer).
-function awaitPick(image: HTMLImageElement, signal: AbortSignal, picked: () => void): void {
-  let done = false;
-  const once = () => {
-    if (done || signal.aborted) return;
-    done = true;
-    picked();
-  };
-  const settled = framedImageRecords.get(image)?.settledPick;
-  if (namedPick(image) || (settled && samePickSelection(settled.selection, pickSelection(image)))) {
-    once();
-    return;
-  }
-  image.addEventListener("load", once, { signal });
-  image.addEventListener("error", once, { signal });
-  const checkForPickedSource = () => {
-    if (done || signal.aborted) return;
-    if (namedPick(image)) once();
-    else requestAnimationFrame(checkForPickedSource);
-  };
-  requestAnimationFrame(checkForPickedSource);
 }
 
 // The one open waiting for a picture's source, with the frame it was

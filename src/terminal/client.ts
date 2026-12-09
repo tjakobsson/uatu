@@ -16,9 +16,10 @@ import {
 import {
   classifySwipeGesture,
   swipeToArrowSequences,
-  wheelDeltaToPixels,
   type SwipeGestureMode,
 } from "./touch-scroll";
+// A wheel's lines feed the same cell-quantized translation as touch: a line is a cell.
+import { wheelDeltaToPixels } from "../shared/wheel";
 import {
   classifyInventoryResponse,
   readinessBudgetMs,

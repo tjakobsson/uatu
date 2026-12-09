@@ -18,10 +18,11 @@
 
 import { createVisualViewportSizer, type VisualViewportMetrics, type VisualViewportSizer } from "../shared/visual-viewport";
 import { whileInert } from "../shared/while-inert";
+import { wheelDeltaToPixels } from "../shared/wheel";
 import { viewerActionLabel, type ZoomAction } from "./actions";
 import { announceLevelChange, createZoomStatus, zoomLevelLabel } from "./announce";
 import { capturePointer, classifyPress, DOUBLE_TAP_MAX_GAP_MS, GestureTracker, pointerPoint, PressTravel } from "./gestures";
-import { devicePixelScale, naturalSize, rasterEnlarged, sameAspectRatio, zoomCarriesTo, type ImageKind, type MediaKind } from "./media";
+import { devicePixelScale, naturalSize, rasterEnlarged, sameAspectRatio, zoomCarriesTo, type ImageKind, type MediaKind, type ZoomShape } from "./media";
 import { type CommitMode, gestureZoom, keyPan, markZoomLimits, panBy, RestCommit } from "./motion";
 import {
   actualPixelsScale,
@@ -136,14 +137,14 @@ type PendingImage = { src: string; image: HTMLImageElement; confirmed: boolean; 
 // What the stage shows: its kind, its unscaled size (null until known: an
 // image still loading), a raster's intrinsic pixel size, and an image's
 // source (null for a diagram).
-// `copyBox` is the media's own box on the page (the descriptor's `carryBox`),
-// when the surface knows it: the zoom shown was taken against it, and a
-// newer copy's is compared with it (zoomCarriesTo).
-// `shape` is the content's own size where it is known (an image's intrinsic
-// size, a diagram's viewBox or drawn size), null where `base` only stands in
-// (the surface's fallback, the default): the one rule compares known shapes
-// only.
-type ShownContent = { kind: MediaKind | null; base: Size | null; natural: Size | null; src: string | null; copyBox?: Size | null; shape?: Size | null };
+// `shape` is what the one rule (zoomCarriesTo) compares, as a unit: its
+// `box`, the media's own box on the page (the descriptor's `carryBox`) when
+// the surface knows it, which the zoom shown was taken against; and its
+// `intrinsic` size where that is known (an image's intrinsic size, a
+// diagram's viewBox or drawn size), null where `base` only stands in (the
+// surface's fallback, the default).
+type ShownContent = { kind: MediaKind | null; base: Size | null; natural: Size | null; src: string | null; shape: ZoomShape };
+const UNKNOWN_SHAPE: ZoomShape = Object.freeze({ box: null, intrinsic: null });
 
 type ViewerInternals = {
   dialog: HTMLDialogElement;
@@ -333,7 +334,7 @@ function createViewer(): ViewerInternals {
         stage.style.removeProperty("visibility");
       },
     }),
-    content: { kind: null, base: null, natural: null, src: null },
+    content: { kind: null, base: null, natural: null, src: null, shape: UNKNOWN_SHAPE },
     contentGeneration: 0,
     pending: null,
     link: null,
@@ -591,7 +592,7 @@ function createViewer(): ViewerInternals {
       if (!event.ctrlKey && (event.target as Element | null)?.closest?.(".is-overflowing")) return;
       event.preventDefault();
       const geometry = measure(internals);
-      const factor = Math.exp(-wheelPixels(event, geometry.viewport.height) * WHEEL_ZOOM_RATE);
+      const factor = Math.exp(-wheelDeltaToPixels(event.deltaY, event.deltaMode, WHEEL_LINE_PX, geometry.viewport.height) * WHEEL_ZOOM_RATE);
       const at = toLocalPoint({ x: event.clientX, y: event.clientY }, geometry);
       zoomStepAt(internals, factor, at, "settle", geometry);
     },
@@ -718,7 +719,7 @@ function openViewer(internals: ViewerInternals, descriptor: ViewerDescriptor, op
   internals.afterClose = options.afterClose ?? null;
   internals.content.base = null;
   internals.content.natural = null;
-  internals.content.shape = null;
+  internals.content.shape = UNKNOWN_SHAPE;
   internals.pending = null;
   internals.transform = { tx: 0, ty: 0, scale: 1 };
   internals.fitted = true;
@@ -746,11 +747,12 @@ function openViewer(internals: ViewerInternals, descriptor: ViewerDescriptor, op
     internals.content = diagram.content;
   } else {
     internals.content.src = descriptor.src;
-    internals.content.copyBox = descriptor.carryBox ?? null;
+    internals.content.shape = { box: descriptor.carryBox ?? null, intrinsic: null };
     const image = stageImage(descriptor.alt);
     const settle = () => {
       if (generation !== internals.contentGeneration) return;
-      Object.assign(internals.content, measuredImage(image, descriptor));
+      const { natural, base } = measuredImage(image, descriptor);
+      Object.assign(internals.content, { natural, base, shape: { box: internals.content.shape.box, intrinsic: natural } });
       fitOnNextFrame(internals, generation);
     };
     image.addEventListener("load", settle, { once: true });
@@ -973,8 +975,8 @@ function replaceContent(
     internals.pending = null;
     renameImages(internals, descriptor.alt ?? "");
     const copyBox = descriptor.carryBox ?? null;
-    const carries = zoomCarriesTo({ box: internals.content.copyBox ?? null, intrinsic: null }, { box: copyBox, intrinsic: null });
-    if (copyBox) internals.content.copyBox = copyBox;
+    const carries = zoomCarriesTo({ box: internals.content.shape.box, intrinsic: null }, { box: copyBox, intrinsic: null });
+    if (copyBox) internals.content.shape = { ...internals.content.shape, box: copyBox };
     if (!internals.fitted && !carries) fitToViewport(internals);
     return;
   }
@@ -1002,7 +1004,8 @@ function replaceContent(
   image.addEventListener("load", () => whenConfirmed(() => {
     const { copy } = pending;
     internals.pending = null;
-    swapContent(internals, { element: image, content: { kind: copy.kind, src: copy.src, copyBox: copy.carryBox ?? null, ...measuredImage(image, copy) } });
+    const { natural, base } = measuredImage(image, copy);
+    swapContent(internals, { element: image, content: { kind: copy.kind, src: copy.src, natural, base, shape: { box: copy.carryBox ?? null, intrinsic: natural } } });
   }), { once: true });
   // A source that fails to load leaves the content shown, at fit.
   image.addEventListener("error", () => whenConfirmed(() => abandonReplacement(internals)), { once: true });
@@ -1010,12 +1013,13 @@ function replaceContent(
 }
 
 // What a settled image is measured as, for an open and a replacement alike:
-// its intrinsic size (`natural`, also its known `shape`), and the unscaled
-// size it is shown at (`base`): that intrinsic size, else the size the
-// surface laid it out at (an SVG with only a viewBox), else a default.
-function measuredImage(image: HTMLImageElement, descriptor: { fallbackSize?: Size }): { natural: Size | null; base: Size; shape: Size | null } {
+// its intrinsic size (`natural`, also the known intrinsic size of its
+// shape), and the unscaled size it is shown at (`base`): that intrinsic
+// size, else the size the surface laid it out at (an SVG with only a
+// viewBox), else a default.
+function measuredImage(image: HTMLImageElement, descriptor: { fallbackSize?: Size }): { natural: Size | null; base: Size } {
   const natural = naturalSize(image);
-  return { natural, base: natural ?? descriptor.fallbackSize ?? DEFAULT_SIZE, shape: natural };
+  return { natural, base: natural ?? descriptor.fallbackSize ?? DEFAULT_SIZE };
 }
 
 // An image for the stage. The caller sets its source after adding its
@@ -1050,18 +1054,17 @@ function swapContent(internals: ViewerInternals, { element, content }: StageCont
   // fallback or default `base` stands in with), and the copy's laid-out box
   // where the surface gives it.
   const keep = previous !== null && !internals.fitted
-    && zoomCarriesTo({ box: internals.content.copyBox ?? null, intrinsic: internals.content.shape ?? null }, { box: content.copyBox ?? null, intrinsic: content.shape ?? null });
+    && zoomCarriesTo(internals.content.shape, content.shape);
   const { tx, ty, scale } = internals.transform;
   internals.rest.reset();
   // What was on the stage, still loading or not, is replaced. What the new
   // copy leaves unknown (its box on the page, not measured yet; its shape)
   // keeps the last known one, which the first real measurement is then
   // judged against: unknown never overwrites known.
-  const lastBox = internals.content.copyBox ?? null;
-  const lastShape = internals.content.shape ?? null;
+  const last = internals.content.shape;
   internals.contentGeneration += 1;
   internals.stage.replaceChildren(element);
-  internals.content = { ...content, copyBox: content.copyBox ?? lastBox, shape: content.shape ?? lastShape };
+  internals.content = { ...content, shape: { box: content.shape.box ?? last.box, intrinsic: content.shape.intrinsic ?? last.intrinsic } };
   setKind(internals, content.kind);
   syncToolbar(internals);
   if (keep) {
@@ -1080,7 +1083,7 @@ function swapContent(internals: ViewerInternals, { element, content }: StageCont
 // `copyBox` is the box the surface laid this copy out at, when it says.
 function stageDiagram(svg: SVGElement, copyBox?: Size | null): StageContent {
   const { clone, size } = cloneDiagram(svg);
-  return { element: clone, content: { kind: "mermaid", base: size, natural: null, src: null, copyBox: copyBox ?? null, shape: size === DEFAULT_SIZE ? null : size } };
+  return { element: clone, content: { kind: "mermaid", base: size, natural: null, src: null, shape: { box: copyBox ?? null, intrinsic: size === DEFAULT_SIZE ? null : size } } };
 }
 
 // Clone a rendered diagram for the stage. Ids are re-namespaced so internal
@@ -1296,17 +1299,8 @@ function centreOf({ viewport }: Geometry) {
   return { x: viewport.width / 2, y: viewport.height / 2 };
 }
 
-// A wheel's vertical distance in CSS pixels, whatever unit it scrolls in: a
-// line-scrolling wheel (DOM_DELTA_LINE) at 16px a line, a page-scrolling
-// one (DOM_DELTA_PAGE) at the viewport's height a page.
-function wheelPixels(event: WheelEvent, pageHeight: number): number {
-  if (event.deltaMode === WHEEL_DELTA_LINE) return event.deltaY * WHEEL_LINE_PX;
-  if (event.deltaMode === WHEEL_DELTA_PAGE) return event.deltaY * pageHeight;
-  return event.deltaY;
-}
-
-const WHEEL_DELTA_LINE = 1;
-const WHEEL_DELTA_PAGE = 2;
+// A line-scrolling wheel's line, for zoom: 16px (see wheelDeltaToPixels; a
+// page is the viewport's height).
 const WHEEL_LINE_PX = 16;
 
 // A step from the toolbar or a key, about the centre. Like every command, it

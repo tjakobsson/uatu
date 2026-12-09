@@ -1,4 +1,5 @@
 import type { TimelineAnchorController, AnchorGeometry, TimelinePosition } from "./anchor";
+import { consumedByZoom } from "../zoom/gestures";
 
 /** Shell line anchors can supply the same operations without depending on DOM rows. */
 export type CoordinatedScrollAnchor = Pick<TimelineAnchorController,
@@ -786,12 +787,13 @@ export class CoordinatedScrollOwner {
     this.touchPaused = false;
     this.touchY = this.ownsInput(event) && !this.inTextControl(event) ? event.touches[0]?.clientY ?? null : null;
   };
-  /** A move whose default content inside the transcript prevented (a zoomed
-   * visual panning under the finger) cannot scroll it, so it says nothing
-   * about where the reader wants to be. */
+  /** A move inline zoom consumed (a zoomed visual panning under the finger,
+   * consumedByZoom) cannot scroll the transcript, so it says nothing about
+   * where the reader wants to be. One any other control prevented still
+   * counts, as it always has. */
   private touchMove = (event: TouchEvent): void => {
     const y = event.touches[0]?.clientY;
-    if (y !== undefined && this.touchY !== null && !event.defaultPrevented
+    if (y !== undefined && this.touchY !== null && !consumedByZoom(event)
       && this.ownsInput(event) && !this.inTextControl(event)) {
       if (y > this.touchY) {
         if (!this.touchPaused || this.options.anchor.isPinned()) {
@@ -802,14 +804,14 @@ export class CoordinatedScrollOwner {
     } else this.touchPaused = false;
     this.touchY = y ?? null;
   };
-  /** A key whose default content inside the transcript prevented (an arrow
-   * key panning a zoomed visual) cannot scroll it, as with touchMove. */
+  /** A key inline zoom consumed (an arrow key panning a zoomed visual) cannot
+   * scroll the transcript, as with touchMove. */
   private keyDown = (event: KeyboardEvent): void => {
     if (!event.defaultPrevented) this.cancelNavigationReveal();
     if (this.ownsInput(event)) this.focusNavigation = null;
     // Choice controls consume navigation keys too (e.g. radio ArrowUp).
     const target = event.target as Element | null;
-    if (!this.ownsInput(event) || event.defaultPrevented || target?.closest?.("input, textarea, select") || this.inTextControl(event)) return;
+    if (!this.ownsInput(event) || consumedByZoom(event) || target?.closest?.("input, textarea, select") || this.inTextControl(event)) return;
     if (["ArrowUp", "PageUp", "Home"].includes(event.key) || (event.key === " " && event.shiftKey)) this.pause();
   };
 

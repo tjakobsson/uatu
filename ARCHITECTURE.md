@@ -2307,7 +2307,9 @@ earlier revision, or of another file's body while the next one loads, does
 nothing, and until the next file mounts the old body's media neither zooms
 nor opens the viewer (`InlineZoomOptions.active`). A responsive image is framed as its whole `<picture>`, and the viewer
 shows the source the browser picked (`currentSrc`), following a new copy
-once it has loaded rather than requesting its fallback, and never a
+once its pick is named or settled for its current selection
+(`preview/responsive-pick.ts`: `namedPick`, `awaitPick`; never on
+`complete` alone) rather than requesting its fallback, and never a
 placeholder: a picture showing its SVG fallback's placeholder gets the
 fallback's real source (`showsPreviewPlaceholder`, which knows the
 placeholder by a marker of its own, never by the shape any SVG `data:` URL
