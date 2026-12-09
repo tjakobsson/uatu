@@ -206,15 +206,20 @@ export function observePickOutcome(image: HTMLImageElement): boolean {
   return true;
 }
 
-// Whether the image's load or error now is its current selection's: any
-// image not in a <picture>; an outcome naming nothing (the current pick
-// failing); or one naming a URL the current selection may pick. The one
+// Whether the image's load or error now is its current source's: an outcome
+// naming nothing (the current pick failing); in a <picture>, one naming a
+// URL the current selection may pick; any other image's, one naming its
+// current source (its current revision, after a refresh in place), or the
+// visibility loader's placeholder, which the loader itself put there. A
+// late outcome for an earlier revision or selection belongs to none. The one
 // admission test: the record (observePickOutcome), a wait's end (awaitPick)
 // and the surface's own handling of a load (the preview's, and inline
 // zoom's through `loadBelongs`) all read it.
 export function outcomeBelongs(image: HTMLImageElement): boolean {
   const shown = image.currentSrc;
-  return !pictureOf(image) || !shown || selectionMayPick(image, shown);
+  if (!shown) return true;
+  if (pictureOf(image)) return selectionMayPick(image, shown);
+  return showsPreviewPlaceholder(image) || resolvedUrl(shown, image.baseURI) === resolvedUrl(previewImageSource(image), image.baseURI);
 }
 
 // The surface owns the image now (presents it): what it observed counts as

@@ -724,13 +724,19 @@ the toolbar does not stack above it (`beneathToolbar`, by `stacksAbove`):
 one rule for listed and sampled covers. A piece of chrome covers where it
 paints (`ownPaint`, `paintedRegions`): its whole box where it has a
 background, text, replaced content or a drawn pseudo-element, else only the
-strips it paints (each painted border edge, an outline's ring, an outer
-shadow's ring), and a hit on a part's own box counts only within those. The
-page's chrome is found by one page-wide scan and then kept current from the
-mutation records (`noteChromeChange`, `applyChromeChanges`): added subtrees,
-changed elements' subtrees and the chrome around a change are looked at, so
-a streaming chat reply never has the page scanned whole again; a style
-sheet change does. One tolerance, `WHOLE_EPSILON`
+strips it paints (each painted border edge, an outline's ring, and each
+outer shadow cast by its offset: the box moved and grown by blur and
+spread, less the box), and a hit on a part's own box counts only within
+those; what a strip-only part holds is looked through for parts of its own.
+The page's chrome is owned by its own unit (`PageChrome`,
+`zoom/page-chrome.ts`), which takes the placement's rules (what is chrome,
+what paints it, which changes are the placement's own): one page-wide scan,
+then, while a toolbar shows, added subtrees and the chrome around a text or
+child change are looked at, so a streaming chat reply never has the page
+scanned whole again; an attribute change (any element can become chrome
+by the page's CSS) or a style sheet change marks it stale for a full scan
+on the next frame. While no toolbar shows, nothing is noted, only marked
+stale, so no node the page lets go is held. One tolerance, `WHOLE_EPSILON`
 (1e-6), serves every comparison of the placement, the ranking's pixels,
 shares and control widths included. A whole fit is judged on the box: its
 bounds within that tolerance, and no more than that many square px of what
@@ -1048,7 +1054,10 @@ nothing, so it leaves an open viewer's replacement and zoom alone.
 zoom state either: the load handler does nothing for it (no loaded mark, no
 carried zoom used or let go, no refit, no viewer sync), and inline zoom's
 own load listener does nothing either: the preview hands it the admission
-test (`loadBelongs`, from `outcomeBelongs`; omitted, every load belongs). The same holds for a pick
+test (`loadBelongs`, from `outcomeBelongs`; omitted, every load belongs).
+For an image not in a `<picture>`, `outcomeBelongs` admits only its current
+source (its current revision after an in-place refresh) and the loader's
+placeholder, so a previous revision's late load is stale too. The same holds for a pick
 named before any load or error: `namedPick`
 records the `currentSrc` it names with the selection current when it first
 reads it, so a resize to a selection that also offers that URL waits for

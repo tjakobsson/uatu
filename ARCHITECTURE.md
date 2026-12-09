@@ -2179,8 +2179,10 @@ toolbar's whole measured box fits the visible area, in that order, and
 where none does the one showing the most visible square pixels of it (the
 box within the visible area, less the union of every piece of page chrome
 over it, each by its own rect: the page's sticky and fixed elements, kept
-per document and kept current from what the page changes (only an added or
-changed subtree is looked at; a style sheet change looks again everywhere),
+per document by its own unit (`PageChrome`) and kept current from what the
+page changes while a toolbar shows (only an added subtree or the chrome
+around a change is looked at; an attribute or style sheet change looks again
+everywhere; with no toolbar shown nothing is kept, only marked stale),
 so one between the hit-test samples counts too, each part covering only
 where it paints (a bottom border alone, just that strip) and cut by every
 overflow-clipping
@@ -2319,7 +2321,8 @@ fire again), and it is admitted to that selection's settled pick only while
 the body is presented, or on adoption (`admitPickOutcome`, through
 `notePickOutcome`); an outcome for a URL the current selection does not
 offer is stale and recorded nowhere (an error then fails nothing, a load
-changes no zoom state), and a wait
+changes no zoom state; for an image not in a `<picture>`, any URL but its
+current source or the loader's placeholder), and a wait
 for a pick ends only on an outcome that settles the current selection. A responsive image is framed as its whole `<picture>`, and the viewer
 shows the source the browser picked (`currentSrc`), following a new copy
 once its pick is named or settled for its current selection

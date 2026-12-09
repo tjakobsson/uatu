@@ -1167,6 +1167,23 @@ E2E fixtures go through `/__e2e/reset` extras, as in
 - [x] 60.7 `styleValue` for computed-style lookups; `RenderedDiagram`, one
   discriminated result through the listener seam.
 
+## 61. Fifty-fourth review fixes
+
+- [x] 61.1 The chrome cache is its own unit (`PageChrome`,
+  `zoom/page-chrome.ts`): while no toolbar shows it notes nothing and only
+  marks itself stale, so idle mutations hold no node.
+- [x] 61.2 An attribute change, like a style sheet change, marks the cache
+  stale for a full scan; text and element changes stay incremental (the
+  streaming test still sees no page-wide scan).
+- [x] 61.3 A strip-only part's children are looked through for parts of
+  their own; a hit on a strip-only part counts only within its strips.
+- [x] 61.4 Each outer shadow paints its box moved by its offset and grown by
+  blur and spread, less the box.
+- [x] 61.5 For an image not in a `<picture>`, a load or error belongs only to
+  its current source or the loader's placeholder.
+- [x] 61.6 One compact-image fixture in the inline tests. Typed identity
+  stays as decided in round 22.
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with

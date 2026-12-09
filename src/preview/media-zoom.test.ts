@@ -227,6 +227,22 @@ describe("matching media across a re-render", () => {
     expect(scaleOf(frameOf("carried"))).toBeCloseTo(1.25 ** 2, 9);
   });
 
+  test("a late load of an image's previous revision, after its source was refreshed in place, changes no zoom; its current revision's does", () => {
+    mount(newSession(), '<p><img src="./a.png?revision=1" alt="inplace" width="400" height="300"></p>');
+    layOutAll();
+    const image = load("inplace");
+    zoomIn("inplace", 2);
+    expect(scaleOf(frameOf("inplace"))).toBeCloseTo(1.25 ** 2, 9);
+    // The file changes: its source is refreshed in place, on the same element.
+    image.setAttribute("src", "./a.png?revision=2");
+    // The previous revision's request finishes late, at another shape.
+    load("inplace", `${BASE}a.png?revision=1`, [400, 400]);
+    expect(scaleOf(frameOf("inplace"))).toBeCloseTo(1.25 ** 2, 9);
+    // The current revision loads at that new shape: the zoom goes to fit.
+    load("inplace", `${BASE}a.png?revision=2`, [400, 400]);
+    expect(scaleOf(frameOf("inplace"))).toBe(1);
+  });
+
   test("a query written two ways (a space as %20, as +) is two images, through a revision refresh too", () => {
     const key = newSession();
     const roots = [{ id: "/w", label: "w", path: "/w", hiddenCount: 0, docs: [{ id: "/w/docs/a.png", name: "a.png", relativePath: "docs/a.png", mtimeMs: 1, rootId: "/w", kind: "binary" as const }] }];

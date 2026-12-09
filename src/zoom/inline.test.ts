@@ -142,6 +142,21 @@ function wrappingToolbar(frame: HTMLElement, left: number, top: number): void {
   });
 }
 
+// The page's narrow image (`#i`, 100 × 100 at 150, 150) with zoom attached
+// and its compact toolbar laid out to wrap, so the place above it is
+// 150–340 × 102–150; focused, so its toolbar shows and is placed. The
+// window's size, the page's styles and its hit test are the test's own.
+function compactImage(window: any, document: Document, options: Partial<InlineZoomOptions> = {}): HTMLElement {
+  const image = document.getElementById("i") as HTMLImageElement;
+  const frame = createInlineFrame(image, image);
+  placeAt(frame, 150, 150, 100, 100);
+  placeAt(image, 150, 150, 100, 100);
+  wrappingToolbar(frame, 150, 102);
+  attachInlineZoom(frame, { kind: "raster", open: () => {}, ...options });
+  frame.dispatchEvent(event(window, "focusin"));
+  return frame;
+}
+
 function toolbarLabels(frame: Element): string[] {
   return Array.from(frame.querySelectorAll(".media-zoom-toolbar button")).map(b => b.getAttribute("aria-label") ?? "");
 }
@@ -1500,13 +1515,7 @@ describe("inline controls for narrow media", () => {
         x < 0 || y < 0 || x > 400 || y > 600 ? null : hitTested && x >= 100 && x <= 400 && y >= 90 && y <= 160 ? panel : document.body;
       const style = (element: Element) => (element === panel ? { position: "fixed", visibility: "visible", opacity: "1", ...hidden } : { position: "static", visibility: "visible", opacity: "1" });
       window.getComputedStyle = (element: Element) => ({ ...style(element), getPropertyValue: (name: string) => (style(element) as Record<string, string>)[name] ?? "" });
-      const image = document.getElementById("i") as HTMLImageElement;
-      const frame = createInlineFrame(image, image);
-      placeAt(frame, 150, 150, 100, 100);
-      placeAt(image, 150, 150, 100, 100);
-      wrappingToolbar(frame, 150, 102);
-      attachInlineZoom(frame, { kind: "raster", open: () => {} });
-      frame.dispatchEvent(event(window, "focusin"));
+      const frame = compactImage(window, document);
       expect(frame.classList.contains("has-toolbar-below")).toBe(false);
       expect(frame.classList.contains("has-toolbar-beside")).toBe(false);
     });
@@ -1529,13 +1538,7 @@ describe("inline controls for narrow media", () => {
     const style = (element: Element): Record<string, string> =>
       element === panel ? { position: "fixed", visibility: "visible", opacity: "1" } : { position: "static", visibility: "visible", opacity: "1" };
     window.getComputedStyle = (element: Element) => ({ ...style(element), getPropertyValue: (name: string) => style(element)[name] ?? "" });
-    const image = document.getElementById("i") as HTMLImageElement;
-    const frame = createInlineFrame(image, image);
-    placeAt(frame, 150, 150, 100, 100);
-    placeAt(image, 150, 150, 100, 100);
-    wrappingToolbar(frame, 150, 102);
-    attachInlineZoom(frame, { kind: "raster", open: () => {} });
-    frame.dispatchEvent(event(window, "focusin"));
+    const frame = compactImage(window, document);
     // Above, where the panel lies behind it.
     expect(frame.classList.contains("has-toolbar-below")).toBe(false);
     expect(frame.classList.contains("has-toolbar-beside")).toBe(false);
@@ -1564,13 +1567,7 @@ describe("inline controls for narrow media", () => {
         : element === pane ? { position: "static", visibility: "visible", opacity: "1", "overflow-y": "auto" }
         : { position: "static", visibility: "visible", opacity: "1" };
     window.getComputedStyle = (element: Element) => ({ ...style(element), getPropertyValue: (name: string) => style(element)[name] ?? "" });
-    const image = document.getElementById("i") as HTMLImageElement;
-    const frame = createInlineFrame(image, image);
-    placeAt(frame, 150, 150, 100, 100);
-    placeAt(image, 150, 150, 100, 100);
-    wrappingToolbar(frame, 150, 102);
-    attachInlineZoom(frame, { kind: "raster", open: () => {} });
-    frame.dispatchEvent(event(window, "focusin"));
+    const frame = compactImage(window, document);
     // Above, where it fits whole beneath the panel that covers nothing.
     expect(frame.classList.contains("has-toolbar-below")).toBe(false);
     expect(frame.classList.contains("has-toolbar-beside")).toBe(false);
@@ -1590,13 +1587,7 @@ describe("inline controls for narrow media", () => {
       position: element === fab ? "fixed" : "static",
       getPropertyValue: (name: string) => (name === "position" && element === fab ? "fixed" : ""),
     });
-    const image = document.getElementById("i") as HTMLImageElement;
-    const frame = createInlineFrame(image, image);
-    placeAt(frame, 150, 150, 100, 100);
-    placeAt(image, 150, 150, 100, 100);
-    wrappingToolbar(frame, 150, 102);
-    attachInlineZoom(frame, { kind: "raster", open: () => {} });
-    frame.dispatchEvent(event(window, "focusin"));
+    const frame = compactImage(window, document);
     expect(frame.classList.contains("has-toolbar-below")).toBe(true);
   });
 
@@ -1618,13 +1609,7 @@ describe("inline controls for narrow media", () => {
       position: position(element),
       getPropertyValue: (name: string) => (name === "position" ? position(element) : ""),
     });
-    const image = document.getElementById("i") as HTMLImageElement;
-    const frame = createInlineFrame(image, image);
-    placeAt(frame, 150, 150, 100, 100);
-    placeAt(image, 150, 150, 100, 100);
-    wrappingToolbar(frame, 150, 102);
-    attachInlineZoom(frame, { kind: "raster", open: () => {} });
-    frame.dispatchEvent(event(window, "focusin"));
+    const frame = compactImage(window, document);
     expect(frame.classList.contains("has-toolbar-below")).toBe(true);
   });
 
@@ -1652,13 +1637,7 @@ describe("inline controls for narrow media", () => {
     const style = (element: Element): Record<string, string> =>
       element === panel ? { position: "fixed", visibility: "visible", opacity: "1" } : { position: "static", visibility: "visible", opacity: "1" };
     window.getComputedStyle = (element: Element) => ({ ...style(element), getPropertyValue: (name: string) => style(element)[name] ?? "" });
-    const image = document.getElementById("i") as HTMLImageElement;
-    const frame = createInlineFrame(image, image);
-    placeAt(frame, 150, 150, 100, 100);
-    placeAt(image, 150, 150, 100, 100);
-    wrappingToolbar(frame, 150, 102);
-    attachInlineZoom(frame, { kind: "raster", open: () => {} });
-    frame.dispatchEvent(event(window, "focusin"));
+    const frame = compactImage(window, document);
     expect(frame.classList.contains("has-toolbar-below")).toBe(true);
   });
 
@@ -1685,13 +1664,7 @@ describe("inline controls for narrow media", () => {
         : element === pill ? { ...plain, backgroundColor: "rgb(250, 250, 250)", borderTopWidth: "1px", borderTopStyle: "solid", boxShadow: "rgba(0, 0, 0, 0.1) 0px 1px 4px 0px" }
         : plain;
     window.getComputedStyle = (element: Element) => ({ ...style(element), getPropertyValue: (name: string) => style(element)[name] ?? "" });
-    const image = document.getElementById("i") as HTMLImageElement;
-    const frame = createInlineFrame(image, image);
-    placeAt(frame, 150, 150, 100, 100);
-    placeAt(image, 150, 150, 100, 100);
-    wrappingToolbar(frame, 150, 102);
-    attachInlineZoom(frame, { kind: "raster", open: () => {} });
-    frame.dispatchEvent(event(window, "focusin"));
+    const frame = compactImage(window, document);
     // Above: nothing paints there.
     expect(frame.classList.contains("has-toolbar-below")).toBe(false);
     expect(frame.classList.contains("has-toolbar-beside")).toBe(false);
@@ -1721,13 +1694,7 @@ describe("inline controls for narrow media", () => {
         : element === pill ? { ...plain, backgroundColor: "rgb(250, 250, 250)" }
         : plain;
     window.getComputedStyle = (element: Element) => ({ ...style(element), getPropertyValue: (name: string) => style(element)[name] ?? "" });
-    const image = document.getElementById("i") as HTMLImageElement;
-    const frame = createInlineFrame(image, image);
-    placeAt(frame, 150, 150, 100, 100);
-    placeAt(image, 150, 150, 100, 100);
-    wrappingToolbar(frame, 150, 102);
-    attachInlineZoom(frame, { kind: "raster", open: () => {} });
-    frame.dispatchEvent(event(window, "focusin"));
+    const frame = compactImage(window, document);
     expect(frame.classList.contains("has-toolbar-below")).toBe(false);
     expect(frame.classList.contains("has-toolbar-beside")).toBe(false);
   });
@@ -1751,14 +1718,54 @@ describe("inline controls for narrow media", () => {
         ? pseudo === "::before" ? { ...plain, content: '""', display: "block" } : pseudo ? { ...plain, content: "none" } : { ...plain, position: "fixed", pointerEvents: "none", zIndex: "10" }
         : pseudo ? { ...plain, content: "none" } : plain;
     window.getComputedStyle = (element: Element, pseudo?: string | null) => ({ ...style(element, pseudo), getPropertyValue: (name: string) => style(element, pseudo)[name] ?? "" });
-    const image = document.getElementById("i") as HTMLImageElement;
-    const frame = createInlineFrame(image, image);
-    placeAt(frame, 150, 150, 100, 100);
-    placeAt(image, 150, 150, 100, 100);
-    wrappingToolbar(frame, 150, 102);
-    attachInlineZoom(frame, { kind: "raster", open: () => {} });
-    frame.dispatchEvent(event(window, "focusin"));
+    const frame = compactImage(window, document);
     expect(frame.classList.contains("has-toolbar-below")).toBe(true);
+  });
+
+  // A fixed aside at `bar` whose own styles are `own`, holding `#child`
+  // laid out at `child` with styles `childOwn`; the pointer passes through
+  // both, so where they paint decides.
+  function paintedAside(bar: [number, number, number, number], own: Record<string, string>, child?: { at: [number, number, number, number]; own: Record<string, string> }): HTMLElement {
+    const { window, document } = dom('<aside id="bar"><div id="child"></div></aside><p id="p"><img id="i" alt="Narrow" src="a.png"></p>');
+    const aside = document.getElementById("bar")!;
+    const inner = document.getElementById("child")!;
+    const paragraph = document.getElementById("p")!;
+    placeAt(aside, ...bar);
+    if (child) placeAt(inner, ...child.at);
+    window.innerWidth = 400;
+    window.innerHeight = 600;
+    const outside = (x: number, y: number) => x < 0 || y < 0 || x > 400 || y > 600;
+    (document as any).elementFromPoint = (x: number, y: number) => (outside(x, y) ? null : paragraph);
+    (document as any).elementsFromPoint = (x: number, y: number) => (outside(x, y) ? [] : [paragraph, document.body, document.documentElement]);
+    const plain = { position: "static", visibility: "visible", opacity: "1", backgroundColor: "rgba(0, 0, 0, 0)", backgroundImage: "none", borderTopWidth: "0px", borderRightWidth: "0px", borderBottomWidth: "0px", borderLeftWidth: "0px", boxShadow: "none", outlineStyle: "none", pointerEvents: "none", content: "none" };
+    const style = (element: Element, pseudo?: string | null): Record<string, string> =>
+      pseudo ? plain
+        : element === aside ? { ...plain, position: "fixed", zIndex: "10", ...own }
+        : element === inner && child ? { ...plain, ...child.own }
+        : { ...plain, pointerEvents: "auto" };
+    window.getComputedStyle = (element: Element, pseudo?: string | null) => ({ ...style(element, pseudo), getPropertyValue: (name: string) => style(element, pseudo)[name] ?? "" });
+    return compactImage(window, document);
+  }
+
+  test("a border-only wrapper's own children still paint: a painted child over the place covers it", () => {
+    // The aside paints only its bottom border (56–60); its child, in normal
+    // flow, paints a background over the place above the media (102–150).
+    const border = { borderBottomWidth: "4px", borderBottomStyle: "solid", borderBottomColor: "rgb(0, 0, 0)" };
+    const frame = paintedAside([100, 20, 300, 40], border, { at: [100, 100, 300, 20], own: { backgroundColor: "rgb(200, 0, 0)" } });
+    expect(frame.classList.contains("has-toolbar-below")).toBe(true);
+    // A child that paints nothing covers nothing.
+    expect(paintedAside([100, 20, 300, 40], border, { at: [100, 100, 300, 20], own: {} }).classList.contains("has-toolbar-below")).toBe(false);
+  });
+
+  test("a shadow paints where its offset puts it: `0 8px 0 black` paints nothing above the box and 8px below it", () => {
+    const shadow = { boxShadow: "rgb(0, 0, 0) 0px 8px 0px 0px" };
+    // The aside's box ends at the media's top (150–200): its shadow is
+    // below it, so the place above (102–150) is clear.
+    expect(paintedAside([100, 150, 300, 50], shadow).classList.contains("has-toolbar-below")).toBe(false);
+    // Its box ends at 100: the shadow paints 100–108, over the place.
+    expect(paintedAside([100, 60, 300, 40], shadow).classList.contains("has-toolbar-below")).toBe(true);
+    // Its box starts at 150 with the shadow cast upward instead: 142–150.
+    expect(paintedAside([100, 150, 300, 50], { boxShadow: "rgb(0, 0, 0) 0px -8px 0px 0px" }).classList.contains("has-toolbar-below")).toBe(true);
   });
 
   for (const pointerEvents of ["none", "auto"]) {
@@ -1779,13 +1786,7 @@ describe("inline controls for narrow media", () => {
       const style = (element: Element, pseudo?: string | null): Record<string, string> =>
         element === bar && !pseudo ? { ...plain, position: "fixed", pointerEvents, zIndex: "10", borderBottomWidth: "4px", borderBottomStyle: "solid", borderBottomColor: "rgb(0, 0, 0)" } : plain;
       window.getComputedStyle = (element: Element, pseudo?: string | null) => ({ ...style(element, pseudo), getPropertyValue: (name: string) => style(element, pseudo)[name] ?? "" });
-      const image = document.getElementById("i") as HTMLImageElement;
-      const frame = createInlineFrame(image, image);
-      placeAt(frame, 150, 150, 100, 100);
-      placeAt(image, 150, 150, 100, 100);
-      wrappingToolbar(frame, 150, 102);
-      attachInlineZoom(frame, { kind: "raster", open: () => {} });
-      frame.dispatchEvent(event(window, "focusin"));
+      const frame = compactImage(window, document);
       expect(frame.classList.contains("has-toolbar-below")).toBe(false);
       expect(frame.classList.contains("has-toolbar-beside")).toBe(false);
     });
@@ -1800,29 +1801,10 @@ describe("inline controls for narrow media", () => {
   ];
   for (const [what, edge, paints] of edges) {
     test(`fixed chrome whose only paint is ${what} ${paints ? "covers" : "covers nothing"}`, () => {
-      const { window, document } = dom('<aside id="bar"></aside><p id="p"><img id="i" alt="Narrow" src="a.png"></p>');
-      window.innerWidth = 400;
-      window.innerHeight = 600;
-      const bar = document.getElementById("bar")!;
-      const paragraph = document.getElementById("p")!;
-      // From 140 down: its top border, and the top of a shadow's ring
-      // (137–140), lie in the place above the media (102–150).
-      placeAt(bar, 100, 140, 300, 70);
-      const outside = (x: number, y: number) => x < 0 || y < 0 || x > 400 || y > 600;
-      (document as any).elementFromPoint = (x: number, y: number) => (outside(x, y) ? null : paragraph);
-      (document as any).elementsFromPoint = (x: number, y: number) => (outside(x, y) ? [] : [paragraph, document.body, document.documentElement]);
-      const plain = { position: "static", visibility: "visible", opacity: "1", backgroundColor: "rgba(0, 0, 0, 0)", backgroundImage: "none", borderTopWidth: "0px", borderRightWidth: "0px", borderBottomWidth: "0px", borderLeftWidth: "0px", boxShadow: "none", outlineStyle: "none", pointerEvents: "auto", content: "none" };
-      const style = (element: Element, pseudo?: string | null): Record<string, string> =>
-        element === bar && !pseudo ? { ...plain, ...edge, position: "fixed", pointerEvents: "none" } : plain;
-      window.getComputedStyle = (element: Element, pseudo?: string | null) => ({ ...style(element, pseudo), getPropertyValue: (name: string) => style(element, pseudo)[name] ?? "" });
-      const image = document.getElementById("i") as HTMLImageElement;
-      const frame = createInlineFrame(image, image);
-      placeAt(frame, 150, 150, 100, 100);
-      placeAt(image, 150, 150, 100, 100);
-      wrappingToolbar(frame, 150, 102);
-      attachInlineZoom(frame, { kind: "raster", open: () => {} });
-      frame.dispatchEvent(event(window, "focusin"));
-      expect(frame.classList.contains("has-toolbar-below")).toBe(paints);
+      // From 140 down: its top border, and the top of a shadow cast down by
+      // 1px and blurred by 2 (139–140), lie in the place above the media
+      // (102–150).
+      expect(paintedAside([100, 140, 300, 70], edge).classList.contains("has-toolbar-below")).toBe(paints);
     });
   }
 
@@ -1846,13 +1828,7 @@ describe("inline controls for narrow media", () => {
         : element === document.body ? { position: "static", visibility: "visible", opacity: "1", display: "block" }
         : { position: "static", visibility: "visible", opacity: "1" };
     window.getComputedStyle = (element: Element) => ({ ...style(element), getPropertyValue: (name: string) => style(element)[name] ?? "" });
-    const image = document.getElementById("i") as HTMLImageElement;
-    const frame = createInlineFrame(image, image);
-    placeAt(frame, 150, 150, 100, 100);
-    placeAt(image, 150, 150, 100, 100);
-    wrappingToolbar(frame, 150, 102);
-    attachInlineZoom(frame, { kind: "raster", open: () => {} });
-    frame.dispatchEvent(event(window, "focusin"));
+    const frame = compactImage(window, document);
     expect(frame.classList.contains("has-toolbar-below")).toBe(true);
   });
 
@@ -1876,13 +1852,7 @@ describe("inline controls for narrow media", () => {
           : element === column ? { position: "static", visibility: "visible", opacity: "1", [property]: value }
           : { position: "static", visibility: "visible", opacity: "1" };
       window.getComputedStyle = (element: Element) => ({ ...style(element), getPropertyValue: (name: string) => style(element)[name] ?? "" });
-      const image = document.getElementById("i") as HTMLImageElement;
-      const frame = createInlineFrame(image, image);
-      placeAt(frame, 150, 150, 100, 100);
-      placeAt(image, 150, 150, 100, 100);
-      wrappingToolbar(frame, 150, 102);
-      attachInlineZoom(frame, { kind: "raster", open: () => {} });
-      frame.dispatchEvent(event(window, "focusin"));
+      const frame = compactImage(window, document);
       expect(frame.classList.contains("has-toolbar-below")).toBe(false);
     });
   }
@@ -1911,13 +1881,7 @@ describe("inline controls for narrow media", () => {
         : element === bar ? { ...plain, position: "fixed", backgroundColor: "rgb(200, 0, 0)" }
         : plain;
     window.getComputedStyle = (element: Element) => ({ ...style(element), getPropertyValue: (name: string) => style(element)[name] ?? "" });
-    const image = document.getElementById("i") as HTMLImageElement;
-    const frame = createInlineFrame(image, image);
-    placeAt(frame, 150, 150, 100, 100);
-    placeAt(image, 150, 150, 100, 100);
-    wrappingToolbar(frame, 150, 102);
-    attachInlineZoom(frame, { kind: "raster", open: () => {} });
-    frame.dispatchEvent(event(window, "focusin"));
+    const frame = compactImage(window, document);
     expect(frame.classList.contains("has-toolbar-below")).toBe(true);
   });
 
@@ -1936,13 +1900,7 @@ describe("inline controls for narrow media", () => {
     const style = (element: Element): Record<string, string> =>
       element === overlay ? { position: "fixed", visibility: "visible", opacity: "1", pointerEvents: "none", zIndex } : { position: "static", visibility: "visible", opacity: "1" };
     window.getComputedStyle = (element: Element) => ({ ...style(element), getPropertyValue: (name: string) => style(element)[name] ?? "" });
-    const image = document.getElementById("i") as HTMLImageElement;
-    const frame = createInlineFrame(image, image);
-    placeAt(frame, 150, 150, 100, 100);
-    placeAt(image, 150, 150, 100, 100);
-    wrappingToolbar(frame, 150, 102);
-    attachInlineZoom(frame, { kind: "raster", open: () => {} });
-    frame.dispatchEvent(event(window, "focusin"));
+    const frame = compactImage(window, document);
     expect(frame.classList.contains("has-toolbar-below")).toBe(covers);
   });
 
@@ -2090,6 +2048,91 @@ describe("inline controls for narrow media", () => {
     nextFrame();
     expect(frame.classList.contains("has-toolbar-below")).toBe(true);
     expect(scans.count).toBe(scansBefore);
+  });
+
+  test("an attribute change can make any element chrome (a sibling, by the page's CSS): a shown toolbar finds it on the next frame", async () => {
+    const { window, document, nextFrame } = dom('<nav id="menu"></nav><aside id="bar"></aside><p><img id="i" alt="Narrow" src="a.png"></p>');
+    window.innerWidth = 400;
+    window.innerHeight = 600;
+    const menu = document.getElementById("menu")!;
+    const bar = document.getElementById("bar")!;
+    placeAt(bar, 150, 110, 190, 30);
+    // The page's CSS: `#menu[open] + #bar { position: fixed }`.
+    (document as any).elementFromPoint = (x: number, y: number) => (x < 0 || y < 0 || x > 400 || y > 600 ? null : document.body);
+    window.getComputedStyle = (element: Element) => {
+      const style: Record<string, string> = { position: element === bar && menu.hasAttribute("open") ? "fixed" : "static" };
+      return { ...style, getPropertyValue: (name: string) => style[name] ?? "" };
+    };
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    placeAt(frame, 150, 150, 100, 100);
+    placeAt(image, 150, 150, 100, 100);
+    wrappingToolbar(frame, 150, 102);
+    for (const [key, value] of Object.entries({ naturalWidth: 400, naturalHeight: 400, complete: true, clientWidth: 100, getClientRects: () => [{}] })) Object.defineProperty(image, key, { configurable: true, value });
+    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    control(frame, "Zoom in").click();
+    for (let i = 0; i < 3; i += 1) {
+      await Promise.resolve();
+      nextFrame();
+    }
+    expect(frame.classList.contains("has-toolbar-below")).toBe(false);
+    menu.setAttribute("open", "");
+    await Promise.resolve();
+    await Promise.resolve();
+    nextFrame();
+    expect(frame.classList.contains("has-toolbar-below")).toBe(true);
+  });
+
+  test("while no toolbar shows, the page's changes are not held: a node added and removed then can be collected", async () => {
+    const { window, document, nextFrame } = dom('<header id="bar"></header><div id="log"></div><p><img id="i" alt="Narrow" src="a.png"></p>');
+    window.innerWidth = 400;
+    window.innerHeight = 600;
+    const bar = document.getElementById("bar")!;
+    const log = document.getElementById("log")!;
+    placeAt(bar, 0, 0, 400, 20);
+    (document as any).elementFromPoint = (x: number, y: number) => (x < 0 || y < 0 || x > 400 || y > 600 ? null : y <= 20 ? bar : document.body);
+    window.getComputedStyle = (element: Element) => {
+      const style: Record<string, string> = { position: element === bar ? "sticky" : "static" };
+      return { ...style, getPropertyValue: (name: string) => style[name] ?? "" };
+    };
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    placeAt(frame, 150, 150, 100, 100);
+    placeAt(image, 150, 150, 100, 100);
+    wrappingToolbar(frame, 150, 102);
+    for (const [key, value] of Object.entries({ naturalWidth: 400, naturalHeight: 400, complete: true, clientWidth: 100, getClientRects: () => [{}] })) Object.defineProperty(image, key, { configurable: true, value });
+    const zoom = attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    // Shown once (the page's chrome is found and watched), then not.
+    control(frame, "Zoom in").click();
+    const settle = async () => {
+      for (let i = 0; i < 3; i += 1) {
+        await Promise.resolve();
+        nextFrame();
+      }
+    };
+    await settle();
+    zoom.fit();
+    await settle();
+    // A reply's line arrives and goes while no toolbar shows. Only a weak
+    // reference to it leaves this scope.
+    const passing = async (): Promise<WeakRef<Element>> => {
+      const line = document.createElement("p");
+      log.append(line);
+      await Promise.resolve();
+      await Promise.resolve();
+      line.remove();
+      await Promise.resolve();
+      await Promise.resolve();
+      return new WeakRef(line);
+    };
+    const line = await passing();
+    let collected = false;
+    for (let attempt = 0; attempt < 50 && !collected; attempt += 1) {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      Bun.gc(true);
+      collected = line.deref() === undefined;
+    }
+    expect(collected).toBe(true);
   });
 
   test("a style sheet added or changed finds the page's chrome again everywhere: an element it makes fixed moves a shown toolbar", async () => {
@@ -2307,13 +2350,7 @@ describe("inline controls for narrow media", () => {
         : { position: "static" };
       return { ...style, getPropertyValue: (name: string) => style[name] ?? "" };
     };
-    const image = document.getElementById("i") as HTMLImageElement;
-    const frame = createInlineFrame(image, image);
-    placeAt(frame, 150, 150, 100, 100);
-    placeAt(image, 150, 150, 100, 100);
-    wrappingToolbar(frame, 150, 102);
-    attachInlineZoom(frame, { kind: "raster", open: () => {} });
-    frame.dispatchEvent(event(window, "focusin"));
+    const frame = compactImage(window, document);
     expect(frame.classList.contains("has-toolbar-below")).toBe(false);
     expect(frame.classList.contains("has-toolbar-beside")).toBe(false);
   });
@@ -2338,13 +2375,7 @@ describe("inline controls for narrow media", () => {
         : { position: "static" };
       return { ...style, getPropertyValue: (name: string) => style[name] ?? "" };
     };
-    const image = document.getElementById("i") as HTMLImageElement;
-    const frame = createInlineFrame(image, image);
-    placeAt(frame, 150, 150, 100, 100);
-    placeAt(image, 150, 150, 100, 100);
-    wrappingToolbar(frame, 150, 102);
-    attachInlineZoom(frame, { kind: "raster", open: () => {} });
-    frame.dispatchEvent(event(window, "focusin"));
+    const frame = compactImage(window, document);
     expect(frame.classList.contains("has-toolbar-below")).toBe(false);
     expect(frame.classList.contains("has-toolbar-beside")).toBe(false);
   });
@@ -2368,13 +2399,7 @@ describe("inline controls for narrow media", () => {
         : { position: "static" };
       return { ...style, getPropertyValue: (name: string) => style[name] ?? "" };
     };
-    const image = document.getElementById("i") as HTMLImageElement;
-    const frame = createInlineFrame(image, image);
-    placeAt(frame, 150, 150, 100, 100);
-    placeAt(image, 150, 150, 100, 100);
-    wrappingToolbar(frame, 150, 102);
-    attachInlineZoom(frame, { kind: "raster", open: () => {} });
-    frame.dispatchEvent(event(window, "focusin"));
+    const frame = compactImage(window, document);
     expect(frame.classList.contains("has-toolbar-below")).toBe(true);
   });
 
@@ -2391,13 +2416,7 @@ describe("inline controls for narrow media", () => {
       const style: Record<string, string> = element === speck ? { position: "fixed" } : { position: "static" };
       return { ...style, getPropertyValue: (name: string) => style[name] ?? "" };
     };
-    const image = document.getElementById("i") as HTMLImageElement;
-    const frame = createInlineFrame(image, image);
-    placeAt(frame, 150, 150, 100, 100);
-    placeAt(image, 150, 150, 100, 100);
-    wrappingToolbar(frame, 150, 102);
-    attachInlineZoom(frame, { kind: "raster", open: () => {} });
-    frame.dispatchEvent(event(window, "focusin"));
+    const frame = compactImage(window, document);
     expect(frame.classList.contains("has-toolbar-below")).toBe(true);
   });
 
@@ -2414,13 +2433,7 @@ describe("inline controls for narrow media", () => {
       position: element === header ? "sticky" : "static",
       getPropertyValue: (name: string) => (name === "position" && element === header ? "sticky" : ""),
     });
-    const image = document.getElementById("i") as HTMLImageElement;
-    const frame = createInlineFrame(image, image);
-    placeAt(frame, 150, 150, 100, 100);
-    placeAt(image, 150, 150, 100, 100);
-    wrappingToolbar(frame, 150, 102);
-    attachInlineZoom(frame, { kind: "raster", open: () => {} });
-    frame.dispatchEvent(event(window, "focusin"));
+    const frame = compactImage(window, document);
     expect(frame.classList.contains("has-toolbar-below")).toBe(true);
   });
 
