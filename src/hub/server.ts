@@ -533,10 +533,11 @@ export function createHubFetchHandler(deps: HubDeps) {
       if (link) {
         fact.parentId = link.parentWorkspaceId;
         fact.ownership = await service.registeredOwnership(entry.id);
-        // A child is named by the branch it was registered on; its current
-        // HEAD, when readable, is the truthful label.
-        fact.branch = head.kind === "branch" ? head.branch : entry.displayName;
-        const origin = await service.branchOrigin(link.repositoryId, String(fact.branch));
+        // The branch is only ever HEAD's: a detached or unreadable HEAD
+        // reports none, and the registration's name (the branch it was
+        // registered on) stays its display name, never a branch fact.
+        // Creation history is still found by that name.
+        const origin = await service.branchOrigin(link.repositoryId, head.kind === "branch" ? head.branch : entry.displayName);
         if (origin !== undefined) fact.sourceRef = origin;
         const availability = await service.registeredAvailability(entry.id);
         if (availability !== "present") fact.availability = availability;
