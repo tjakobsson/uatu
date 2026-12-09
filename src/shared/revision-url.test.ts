@@ -49,6 +49,27 @@ describe("a watched file URL without its revision", () => {
     expect(withoutRevision("./fig.svg#a?revision=1", BASE)).toBe("http://localhost:4711/docs/fig.svg#a?revision=1");
   });
 
+  test("reads a parameter's name as a query parser decodes it, never by reparsing the pair: a name `?revision` is another parameter", () => {
+    expect(withoutRevision("./shot.png?variant=dark&?revision=preview", BASE)).toBe("http://localhost:4711/docs/shot.png?variant=dark&?revision=preview");
+    expect(withRevisionParam("./shot.png?variant=dark&?revision=preview", "e1:7")).toBe("./shot.png?variant=dark&?revision=preview&revision=e1%3A7");
+    // Percent-escapes and `+` decode as the query parser decodes them.
+    expect(withoutRevision("./shot.png?re%76ision=1&x=1", BASE)).toBe("http://localhost:4711/docs/shot.png?x=1");
+    expect(withoutRevision("./shot.png?revision+=1&x=1", BASE)).toBe("http://localhost:4711/docs/shot.png?revision+=1&x=1");
+    // A malformed escape decodes to no name the parameter has.
+    expect(withoutRevision("./shot.png?revision%ZZ=1", BASE)).toBe("http://localhost:4711/docs/shot.png?revision%ZZ=1");
+  });
+
+  test("keeps an empty query as written: `figure.png?` and `figure.png` stay two URLs through every revision refresh", () => {
+    const bare = withRevisionParam("http://localhost:4711/docs/figure.png", "e1:1");
+    const empty = withRevisionParam("http://localhost:4711/docs/figure.png?", "e1:1");
+    expect(bare).not.toBe(empty);
+    expect(withoutRevision(bare, BASE)).toBe("http://localhost:4711/docs/figure.png");
+    expect(withoutRevision(empty, BASE)).toBe("http://localhost:4711/docs/figure.png?");
+    // A second refresh replaces the revision where it stands, both ways.
+    expect(withoutRevision(withRevisionParam(bare, "e1:2"), BASE)).toBe("http://localhost:4711/docs/figure.png");
+    expect(withoutRevision(withRevisionParam(empty, "e1:2"), BASE)).toBe("http://localhost:4711/docs/figure.png?");
+  });
+
   test("two revisions of one file share an identity", () => {
     expect(withoutRevision("./a.png?revision=1", BASE)).toBe(withoutRevision("./a.png?revision=2", BASE));
   });

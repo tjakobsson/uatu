@@ -1124,6 +1124,28 @@ E2E fixtures go through `/__e2e/reset` extras, as in
 - [x] 58.6 `clipToOverflow` shared by both clipping walks; one pointer
   dispatcher in the viewer tests.
 
+## 59. Fifty-second review fixes
+
+- [x] 59.1 The viewer keeps the pointers physically down (`pointersDown`),
+  apart from the gesture tracker, and the multi-pointer toolbar rule reads
+  it: a finger left down after Fit (`f`) still marks a mouse press.
+- [x] 59.2 A stale load changes no zoom state: the load handler does nothing
+  for an outcome the current selection could not have produced.
+- [x] 59.3 The named-pick rule is stated for picks the preview observed; one
+  never observed before the selection changed is left to the settle bound.
+- [x] 59.4 `figure.png?` and `figure.png` already stay two URLs through
+  every refresh (the revision follows the bare `?` as its own pair); pinned
+  by a test, and the spec says so. The proposed `?revision=` form would
+  have made the two one URL, so it was not taken.
+- [x] 59.5 A parameter's name is decoded as a query parser decodes a name,
+  never reparsed: `?revision` is another parameter.
+- [x] 59.6 `paintedCoverEdge` reads the painted boxes' bottom edges with no
+  probe offset: a quarter-pixel strip counts.
+- [x] 59.7 The renderer passes the drawing it settled with its notification;
+  one `scaledSize` helper in the viewer; `stillWanted`.
+- [x] 59.8 `responsive-pick.test.ts` restores the `matchMedia` its pages
+  write through to the global object.
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with

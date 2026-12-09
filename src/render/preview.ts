@@ -75,10 +75,13 @@ const renderedSvgCache = new Map<string, string>();
 // SVG in place, Mermaid's error drawing, or nothing drawn at all (a failure
 // such as malformed front matter, or no Mermaid runtime). The preview attaches
 // inline zoom to a valid diagram as it renders out of the lazy queue, and
-// treats the other outcomes as the diagram gone.
-let diagramRenderedListener: ((node: HTMLElement, outcome: DiagramOutcome) => void) | null = null;
+// treats the other outcomes as the diagram gone. With the outcome comes the
+// drawing the render settled (settleDrawing), so the listener never looks
+// for it again: the SVG of a valid drawing, null where none was drawn.
+export type DiagramRenderedListener = (node: HTMLElement, outcome: DiagramOutcome, svg: SVGElement | null) => void;
+let diagramRenderedListener: DiagramRenderedListener | null = null;
 
-export function onMermaidDiagramRendered(listener: ((node: HTMLElement, outcome: DiagramOutcome) => void) | null): void {
+export function onMermaidDiagramRendered(listener: DiagramRenderedListener | null): void {
   diagramRenderedListener = listener;
 }
 
@@ -93,8 +96,8 @@ function svgOutcome(svg: SVGElement | null): DiagramOutcome {
 }
 
 // Every render path says what its render came to.
-function notifyRendered(node: HTMLElement, outcome: DiagramOutcome): void {
-  diagramRenderedListener?.(node, outcome);
+function notifyRendered(node: HTMLElement, { svg, outcome }: { svg: SVGElement | null; outcome: DiagramOutcome }): void {
+  diagramRenderedListener?.(node, outcome, svg);
 }
 
 // Picks diagrams that render as soon as they are installed instead of waiting
@@ -303,7 +306,7 @@ async function renderSingleDiagram(
     // viewer trigger, see onMermaidDiagramRendered).
     node.innerHTML = cachedSvg;
     node.classList.remove(PENDING_CLASS);
-    notifyRendered(node, settleDrawing(node).outcome);
+    notifyRendered(node, settleDrawing(node));
     return;
   }
 
@@ -317,7 +320,7 @@ async function renderSingleDiagram(
   if (!mermaid) {
     node.classList.remove(PENDING_CLASS);
     // No runtime: nothing drawn.
-    notifyRendered(node, "none");
+    notifyRendered(node, { svg: null, outcome: "none" });
     return;
   }
   if (!lastThemeInputs || !themeInputsEqual(lastThemeInputs, themeInputs)) {
@@ -369,7 +372,7 @@ async function renderSingleDiagram(
     }
     return;
   }
-  notifyRendered(node, outcome);
+  notifyRendered(node, { svg, outcome });
 }
 
 // Mermaid's suppressErrors path paints a syntax-error SVG instead of a

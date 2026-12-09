@@ -513,25 +513,27 @@ function visibleTop(placement: Placement, rect: DOMRect, visible: Box, columns: 
 }
 
 // Below `from`, the first row across `columns` (the place's own width) that
-// no chrome painting above the toolbar covers, by where each piece paints (paintedParts), however many
-// covers lie edge to edge.
+// no chrome painting above the toolbar covers, read from where each piece
+// paints (paintedParts), with no probe offset: the lowest bottom edge of
+// the painted covers that meet those columns at the current top, again from
+// there until none does, however many covers lie edge to edge and however
+// thin (a quarter-pixel strip counts).
 function paintedCoverEdge(placement: Placement, columns: { left: number; right: number }, from: number): number {
   let top = from;
-  for (let moved = true; moved;) {
-    moved = false;
+  for (;;) {
+    let next = top;
     for (const element of placement.chrome) {
       for (const { part, box } of paintedParts(element)) {
-        const row = top + EDGE_PROBE;
         const left = Math.max(box.left, columns.left);
         const right = Math.min(box.right, columns.right);
-        if (right <= left || box.top > row || box.bottom <= row) continue;
-        if (!paintsAbove(placement, element, part, { left, right, top: row - EDGE_PROBE, bottom: row + EDGE_PROBE })) continue;
-        top = box.bottom;
-        moved = true;
+        if (right <= left || box.top > top + WHOLE_EPSILON || box.bottom <= top || box.bottom <= next) continue;
+        if (!paintsAbove(placement, element, part, { left, right, top, bottom: box.bottom })) continue;
+        next = box.bottom;
       }
     }
+    if (next === top) return top;
+    top = next;
   }
-  return top;
 }
 
 // Below `from`, the first row of column `x` the hit test finds clear, `end`

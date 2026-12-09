@@ -2315,7 +2315,8 @@ image observes it (`observePickOutcome`, always, since an error does not
 fire again), and it is admitted to that selection's settled pick only while
 the body is presented, or on adoption (`admitPickOutcome`, through
 `notePickOutcome`); an outcome for a URL the current selection does not
-offer is stale and recorded nowhere (an error then fails nothing), and a wait
+offer is stale and recorded nowhere (an error then fails nothing, a load
+changes no zoom state), and a wait
 for a pick ends only on an outcome that settles the current selection. A responsive image is framed as its whole `<picture>`, and the viewer
 shows the source the browser picked (`currentSrc`), following a new copy
 once its pick is named or settled for its current selection
@@ -2472,8 +2473,9 @@ relative zoom from a scale the new range no longer holds never moves against
 its direction (`zoomAt`, `pinchTransform`). A tap's slop is 12 px for a
 finger and 4 px for a mouse (`movedPastSlop`, shared by the tracker and
 every toolbar control: each acts on a settled click only, judged by its
-own pointer's press, which a drag past the slop or a second pointer down
-meanwhile unsettles, and a drag that starts on one pans), so a slow, short mouse drag never
+own pointer's press, which a drag past the slop or a second pointer
+physically down meanwhile (`pointersDown`, not the tracker's baseline)
+unsettles, and a drag that starts on one pans), so a slow, short mouse drag never
 dismisses. A release counts as the press's last move (the
 tracker's `up`), so a drag ends where it is released and a flick reported
 only by its release still pans. Whatever changes the inline controls shown

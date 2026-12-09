@@ -392,7 +392,7 @@ export function syncPreviewViewer(): void {
     // one), the pick is no longer looked for.
     waitForPick(image, wait.waiting.signal, {
       current: () => replacementWait === wait,
-      bound: () => viewer?.session.isOpen() === true,
+      stillWanted: () => viewer?.session.isOpen() === true,
       release: endReplacementWait,
     }, () => {
       if (namedPick(image)) syncPreviewViewer();
@@ -606,7 +606,11 @@ function attachImage({ image, activator, verticalAlign, float }: ImageCandidate)
   // `syncPreviewViewer`, which waits for a load only for a responsive image.)
   const loaded = () => {
     if (!image.isConnected || image.naturalWidth === 0) return;
-    notePickOutcome(image);
+    // A load the current selection could not have produced (a stale
+    // request's) changes no zoom state: the copy is not marked loaded, no
+    // carried zoom is used or let go, nothing refits, and the viewer is not
+    // synced. Its own pick's load does all of that.
+    if (!notePickOutcome(image)) return;
     // The browser picked the fallback, and that holds the placeholder. A
     // <source> it picked is real even while the fallback holds one.
     // A load in a body no longer presented (an earlier revision's, another
@@ -651,8 +655,8 @@ function attachImage({ image, activator, verticalAlign, float }: ImageCandidate)
 // admitted as its selection's settled pick only while presented (here, or on
 // adoption, see adoptPreviewMedia). The one place that ownership decision is
 // made for both events. False for a stale outcome (observePickOutcome),
-// which is not recorded: a load still shows what it loaded, but neither
-// event settles or names a pick, and an error fails no pick.
+// which is not recorded and which neither handler acts on: a stale load
+// changes no zoom state, and a stale error fails no pick.
 function notePickOutcome(image: HTMLImageElement): boolean {
   if (!observePickOutcome(image)) return false;
   if (presents(image)) admitPickOutcome(image);
@@ -696,7 +700,7 @@ function openOnceSourcePicked(image: HTMLImageElement, frame: HTMLElement, open:
   // the open is void, and the pick is no longer looked for.
   waitForPick(image, waiting.signal, {
     current: () => pendingOpen === pending,
-    bound: () => viewerLifecycleGeneration() === generationAtActivation && frame.isConnected,
+    stillWanted: () => viewerLifecycleGeneration() === generationAtActivation && frame.isConnected,
     release: () => cancelPendingOpen(),
   }, () => {
     const owned = frame.isConnected && image.closest(`.${FRAME_CLASS}`) === frame && presents(frame);
@@ -707,18 +711,18 @@ function openOnceSourcePicked(image: HTMLImageElement, frame: HTMLElement, open:
 // One wait for a responsive image's pick (awaitPick), as both of this
 // module's waits run it: an open activated before the pick, and an open
 // viewer's replacement. `current` says the wait is still the one its owner
-// holds; `bound` is the owner's own bound (the viewer's lifecycle, the
-// frame); `release` lets the owner's hold go, once the bound says no or the
+// holds; `stillWanted` is the owner's own bound (the viewer's lifecycle, the
+// frame); `release` lets the owner's hold go, once that says no or the
 // pick has come. `picked` runs only for the wait still current, after the
 // release; what it does (an ownership check, an open) is the caller's.
 function waitForPick(
   image: HTMLImageElement,
   signal: AbortSignal,
-  owner: { current: () => boolean; bound: () => boolean; release: () => void },
+  owner: { current: () => boolean; stillWanted: () => boolean; release: () => void },
   picked: () => void,
 ): void {
   awaitPick(image, signal, () => {
-    const still = owner.current() && owner.bound();
+    const still = owner.current() && owner.stillWanted();
     if (!still && owner.current()) owner.release();
     return still;
   }, () => {
@@ -768,7 +772,7 @@ function imageDescriptor(image: HTMLImageElement, frame: HTMLElement): ViewerDes
 // rendered in a body no longer presented (an earlier revision's, another
 // file's while it loads) stays an unwrapped diagram: no trigger, no zoom
 // markup, no state.
-function attachDiagram(node: HTMLElement, outcome: DiagramOutcome): void {
+function attachDiagram(node: HTMLElement, outcome: DiagramOutcome, drawing: SVGElement | null): void {
   const root = previewRoot();
   if (!root || !presents(node)) return;
   const identity = diagramIdentity(node, root);
@@ -785,10 +789,12 @@ function attachDiagram(node: HTMLElement, outcome: DiagramOutcome): void {
     if (viewer?.identity === identity) orphanViewer();
     return;
   }
+  // The drawing the render settled, as it reported it: never looked for again.
+  const svg = drawing;
+  if (!svg) return;
   const framed = node.querySelector<HTMLElement>(`:scope > .${FRAME_CLASS}`);
-  const trigger = framed ? activatorOf(framed) : diagramTrigger(node);
-  const svg = trigger?.querySelector<SVGElement>(":scope > svg");
-  if (!trigger?.matches("button.mermaid-trigger") || !svg) return;
+  const trigger = framed ? activatorOf(framed) : diagramTrigger(node, svg);
+  if (!trigger?.matches("button.mermaid-trigger") || svg.parentElement !== trigger) return;
   const frame = framed ?? createInlineFrame(trigger, svg, "diagram");
   // The one way an open viewer on this diagram follows it: to this drawing,
   // its focus returning to the frame's activator.
@@ -817,9 +823,7 @@ function attachDiagram(node: HTMLElement, outcome: DiagramOutcome): void {
 // A rendered diagram's one control: the button that opens the viewer, around
 // its SVG, keeping its name and `cursor: zoom-in`. Made only here, for a
 // diagram of the body presented.
-function diagramTrigger(node: HTMLElement): HTMLElement | null {
-  const svg = node.querySelector<SVGElement>("svg");
-  if (!svg) return null;
+function diagramTrigger(node: HTMLElement, svg: SVGElement): HTMLElement {
   const trigger = node.ownerDocument.createElement("button");
   trigger.type = "button";
   trigger.className = "mermaid-trigger";

@@ -168,6 +168,12 @@ type ViewerInternals = {
   // whether they scroll it or pan (see trackPointers), by pointer id: part
   // of the gesture state, so ending a gesture drops them too.
   deferredPresses: Map<number, { start: PointerEvent; captor: HTMLElement }>;
+  // The pointers physically down in the dialog now, by id (primary button):
+  // added on pointerdown, removed on pointerup or pointercancel, wherever in
+  // the dialog. Not gesture state: ending a gesture (Fit, a key) leaves a
+  // finger down, and the multi-pointer toolbar rule reads this set, never
+  // the tracker's baseline. Emptied when the viewer closes.
+  pointersDown: Set<number>;
   // Pins the open dialog to the visible viewport (see fitDialogToVisible).
   visible: VisualViewportSizer;
   transform: ZoomTransform;
@@ -302,6 +308,7 @@ function createViewer(): ViewerInternals {
     status,
     buttons,
     deferredPresses: new Map(),
+    pointersDown: new Set(),
     tracker: new GestureTracker(intent => handleIntent(intent), {
       // Before an image has a size nothing is on show, so the whole
       // viewport is empty backdrop.
@@ -328,8 +335,9 @@ function createViewer(): ViewerInternals {
       },
       setLayoutScale: scale => {
         if (!internals.content.base) return;
-        stage.style.width = `${internals.content.base.width * scale}px`;
-        stage.style.height = `${internals.content.base.height * scale}px`;
+        const { width, height } = scaledSize(internals.content.base, scale);
+        stage.style.width = `${width}px`;
+        stage.style.height = `${height}px`;
         stage.style.removeProperty("visibility");
       },
     }),
@@ -367,8 +375,8 @@ function createViewer(): ViewerInternals {
 
   // Each toolbar press by its pointer, so a second pointer (a finger while
   // the mouse drags) never stands in for the one a click comes from. A press
-  // held while two pointers were down took part in a multi-pointer gesture
-  // (a pinch, or a pointer the tracker turned away), which is never a click.
+  // held while two pointers were physically down (pointersDown) took part
+  // in a multi-pointer gesture, which is never a click.
   const toolbarPresses = new Map<number, { travel: PressTravel; held: boolean; multiPointer: boolean }>();
 
   // Every press on the toolbar, on a control or between them, goes to the
@@ -398,9 +406,6 @@ function createViewer(): ViewerInternals {
     const deciding = internals.deferredPresses;
     const begin = (event: PointerEvent, target: HTMLElement) => {
       if (internals.tracker.down(pointerPoint(event))) capturePointer(target, event.pointerId);
-      // Two pointers down make a multi-pointer gesture of every toolbar press
-      // held now, whichever pointer joined last.
-      if (internals.tracker.size >= 2) for (const press of toolbarPresses.values()) if (press.held) press.multiPointer = true;
     };
     surface.addEventListener("pointerdown", event => {
       if (event.button !== 0) return;
@@ -457,10 +462,22 @@ function createViewer(): ViewerInternals {
   };
 
   let lastReleased: number | null = null;
+  // Every pointer physically down, counted before any part of the dialog
+  // handles the press (capture): a second one makes a multi-pointer gesture
+  // of every toolbar press held now, whichever came first and whatever the
+  // gesture tracker has let go of since.
+  dialog.addEventListener("pointerdown", event => {
+    if (event.button !== 0) return;
+    internals.pointersDown.add(event.pointerId);
+    if (internals.pointersDown.size >= 2) for (const press of toolbarPresses.values()) if (press.held) press.multiPointer = true;
+  }, true);
+  for (const type of ["pointerup", "pointercancel"]) {
+    dialog.addEventListener(type, event => internals.pointersDown.delete((event as PointerEvent).pointerId), true);
+  }
   trackPointers(toolbar, event => (event.target as Element | null)?.closest<HTMLElement>("button") ?? toolbar, {
     down: event => {
       toolbarPresses.delete(event.pointerId);
-      toolbarPresses.set(event.pointerId, { travel: new PressTravel(event.clientX, event.clientY, event.pointerType), held: true, multiPointer: false });
+      toolbarPresses.set(event.pointerId, { travel: new PressTravel(event.clientX, event.clientY, event.pointerType), held: true, multiPointer: internals.pointersDown.size >= 2 });
       // A press no click follows (released off its control) is forgotten
       // once enough newer ones have come: the oldest go first.
       while (toolbarPresses.size > MAX_TOOLBAR_PRESSES) toolbarPresses.delete(toolbarPresses.keys().next().value!);
@@ -851,6 +868,7 @@ function finishClose(internals: ViewerInternals): void {
   lifecycleGeneration += 1;
   cancelPendingClose(internals);
   endGesture(internals);
+  internals.pointersDown.clear();
   internals.visible.detach();
   internals.rest.reset();
   internals.contentGeneration += 1;
@@ -1206,12 +1224,14 @@ function mediaRect(internals: ViewerInternals) {
   if (!internals.content.base) return null;
   const rect = internals.viewport.getBoundingClientRect();
   const { tx, ty, scale } = internals.transform;
-  return {
-    left: rect.left + tx,
-    top: rect.top + ty,
-    width: internals.content.base.width * scale,
-    height: internals.content.base.height * scale,
-  };
+  return { left: rect.left + tx, top: rect.top + ty, ...scaledSize(internals.content.base, scale) };
+}
+
+// The media's laid-out size at `scale`: its base size scaled. The one
+// reading for the stage's layout size, the media's rectangle and the
+// pixelation test.
+function scaledSize(base: Size, scale: number): Size {
+  return { width: base.width * scale, height: base.height * scale };
 }
 
 // The single choke point for moving the media: every route — drag, pinch,
@@ -1310,7 +1330,7 @@ function updatePixelation(internals: ViewerInternals, geometry: Geometry): void 
     natural !== null &&
     base !== null &&
     scale > fitScale(internals, geometry) * (1 + 1e-6) &&
-    rasterEnlarged(natural, { width: base.width * scale, height: base.height * scale }, devicePixelScale(window));
+    rasterEnlarged(natural, scaledSize(base, scale), devicePixelScale(window));
   internals.stage.classList.toggle("is-pixelated", enlarged);
 }
 

@@ -1417,6 +1417,15 @@ describe("inline controls for narrow media", () => {
     expect(frame.style.getPropertyValue("--media-zoom-toolbar-top")).toBe("555px");
   });
 
+  test("beside media, a sticky strip the pointer passes through over only the first quarter pixel still pushes the toolbar below it", () => {
+    // The header paints 0–0.25 and the hit test never meets it: the first
+    // uncovered row is its bottom edge, read from where it paints, with no
+    // probe offset to step over it. With its 4px gap: 504.25px down the frame.
+    const frame = besideUnderHeader(0.25, 103, 103, true, "none");
+    expect(frame.classList.contains("has-toolbar-beside")).toBe(true);
+    expect(frame.style.getPropertyValue("--media-zoom-toolbar-top")).toBe("504.25px");
+  });
+
   test("under a cover with no box of its own, the first clear row is found by the hit test alone, never under the cover", () => {
     const frame = besideUnderHeader(51, 103, 103, false);
     expect(frame.classList.contains("has-toolbar-beside")).toBe(true);

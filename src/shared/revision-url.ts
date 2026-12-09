@@ -63,9 +63,16 @@ function splitUrl(url: string): { head: string; query: string | null; fragment: 
     : { head: beforeHash.slice(0, queryIndex), query: beforeHash.slice(queryIndex + 1), fragment };
 }
 
-// Whether a query pair is the revision parameter, its name read as a query
-// parser reads it (`+` a space, percent-escapes decoded).
+// Whether a query pair is the revision parameter, its name decoded as a
+// query parser decodes a name (`+` a space, percent-escapes decoded), and
+// nothing more: never reparsed as a query, which would strip a leading `?`
+// (a name `?revision` is another parameter). A malformed escape names no
+// parameter this one could be.
 function isRevision(pair: string): boolean {
   const name = pair.split("=", 1)[0]!;
-  return new URLSearchParams(`${name}=`).keys().next().value === REVISION_PARAM;
+  try {
+    return decodeURIComponent(name.replace(/\+/g, " ")) === REVISION_PARAM;
+  } catch {
+    return false;
+  }
 }

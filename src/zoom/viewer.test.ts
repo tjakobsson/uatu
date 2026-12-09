@@ -534,6 +534,27 @@ describe("closing the media viewer", () => {
     send(viewport, "pointerup", 2, "touch", 200);
   });
 
+  test("a finger still down after Fit (f) ended the gesture keeps a mouse press on Close from counting as alone", () => {
+    h.viewer.openMediaViewer({ kind: "raster", src: "http://localhost/shot.png" }, {});
+    const close = h.document.querySelector<HTMLButtonElement>('.media-viewer-toolbar [aria-label="Close image viewer"]')!;
+    const viewport = h.document.querySelector(".media-viewer-viewport")!;
+    sendPointer(viewport, "pointerdown", 2, "touch", 200);
+    // Fit by key ends the gesture under way; the finger stays down.
+    const fit = new h.window.Event("keydown", { bubbles: true, cancelable: true });
+    for (const [field, value] of Object.entries({ key: "f", shiftKey: false, ctrlKey: false, metaKey: false, altKey: false })) Object.defineProperty(fit, field, { value });
+    close.dispatchEvent(fit);
+    sendPointer(close, "pointerdown", 1, "mouse", 10);
+    sendPointer(close, "pointerup", 1, "mouse", 10);
+    sendPointer(close, "click", 1, "mouse", 10);
+    expect(h.document.querySelector("dialog.media-viewer")!.hasAttribute("open")).toBe(true);
+    // The finger lifts: a mouse click on Close is alone again.
+    sendPointer(viewport, "pointerup", 2, "touch", 200);
+    sendPointer(close, "pointerdown", 1, "mouse", 10);
+    sendPointer(close, "pointerup", 1, "mouse", 10);
+    sendPointer(close, "click", 1, "mouse", 10);
+    expect(h.document.querySelector("dialog.media-viewer")!.hasAttribute("open")).toBe(false);
+  });
+
   for (const order of ["finger then mouse", "mouse then finger"] as const) {
     test(`a touch on an overflowing toolbar and a mouse press, ${order}, are one gesture: the finger's release on Close does nothing`, () => {
       h.viewer.openMediaViewer({ kind: "raster", src: "http://localhost/shot.png" }, {});

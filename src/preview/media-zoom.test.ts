@@ -210,6 +210,23 @@ describe("matching media across a re-render", () => {
     expect(scaleOf(frameOf("linked"))).toBeCloseTo(1.25 ** 2, 9);
   });
 
+  test("a late load for a URL the new copy's selection does not offer changes no zoom: the carried zoom waits for the real pick", () => {
+    const key = newSession();
+    const body = '<p><picture><source srcset="./wide.png" media="(min-width: 1px)"><img src="./a.png" alt="carried" width="400" height="300"></picture></p>';
+    mount(key, body);
+    layOutAll();
+    load("carried", `${BASE}wide.png`);
+    zoomIn("carried", 2);
+    // An edit re-renders it; a request its selection never made finishes.
+    mount(key, body);
+    layOutAll();
+    load("carried", `${BASE}old.png`);
+    expect(scaleOf(frameOf("carried"))).toBe(1);
+    // Its own pick loads: the zoom carried to it is restored then.
+    load("carried", `${BASE}wide.png`);
+    expect(scaleOf(frameOf("carried"))).toBeCloseTo(1.25 ** 2, 9);
+  });
+
   test("a query written two ways (a space as %20, as +) is two images, through a revision refresh too", () => {
     const key = newSession();
     const roots = [{ id: "/w", label: "w", path: "/w", hiddenCount: 0, docs: [{ id: "/w/docs/a.png", name: "a.png", relativePath: "docs/a.png", mtimeMs: 1, rootId: "/w", kind: "binary" as const }] }];
@@ -1403,6 +1420,29 @@ describe("an open viewer across a re-render", () => {
     Object.defineProperty(copy, "currentSrc", { configurable: true, value: `${BASE}old.png` });
     copy.dispatchEvent(new window.Event("error"));
     expect(viewerOpen()).toBe(true);
+    expect(stage.getAttribute("data-zoom-state")).toBe(zoomed);
+  });
+
+  test("a late load for a URL the new copy's selection does not offer leaves an open viewer's content and zoom alone", () => {
+    const key = newSession();
+    const body = '<p><picture><source srcset="./wide.png" media="(min-width: 1px)"><img src="./a.png" alt="staleload"></picture></p>';
+    mount(key, body);
+    layOutAll();
+    load("staleload", `${BASE}wide.png`);
+    pressEnter("staleload");
+    const shown = document.querySelector<HTMLImageElement>(".media-viewer-stage img")!;
+    for (const [field, value] of Object.entries({ naturalWidth: 800, naturalHeight: 600 })) Object.defineProperty(shown, field, { configurable: true, value });
+    shown.dispatchEvent(new window.Event("load"));
+    nextFrame();
+    const stage = document.querySelector(".media-viewer-stage")!;
+    document.querySelector<HTMLButtonElement>('.media-viewer-toolbar [aria-label="Zoom in"]')!.click();
+    const zoomed = stage.getAttribute("data-zoom-state");
+    mount(key, body);
+    layOutAll();
+    load("staleload", `${BASE}old.png`);
+    nextFrame();
+    expect(viewerOpen()).toBe(true);
+    expect(document.querySelector(".media-viewer-stage img")).toBe(shown);
     expect(stage.getAttribute("data-zoom-state")).toBe(zoomed);
   });
 

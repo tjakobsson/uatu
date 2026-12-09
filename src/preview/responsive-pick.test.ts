@@ -12,8 +12,10 @@ function notePickSettled(image: HTMLImageElement): void {
 const BASE = "http://127.0.0.1:4711/docs/";
 
 // The module reads `window` (matchMedia, through the image's document) and
-// asks for animation frames: both are this test's, and put back after.
-const GLOBALS = ["window", "requestAnimationFrame", "setTimeout", "clearTimeout"] as const;
+// asks for animation frames: both are this test's, and put back after. A
+// linkedom window writes through to the global object, so the `matchMedia`
+// a page is given lands there too, and is put back with the rest.
+const GLOBALS = ["window", "matchMedia", "requestAnimationFrame", "setTimeout", "clearTimeout"] as const;
 let saved: (readonly [string, PropertyDescriptor | undefined])[] = [];
 let frames: (() => void)[] = [];
 // Timers run only when a test says their time has come.
@@ -96,11 +98,12 @@ describe("the pick a responsive image's browser names", () => {
     expect(namedPick(image)).toBe(`${BASE}large.png`);
   });
 
-  test("a pick named before it loaded is its selection's: after a resize to a selection still offering it, it names nothing yet", () => {
+  test("a pick observed as named before it loaded is its selection's: after a resize to a selection still offering it, it names nothing yet", () => {
     const { window, image, set } = page('<picture><source media="(min-width: 600px)" srcset="./small.png 1x"><source srcset="./small.png 1x, ./large.png 2x"><img src="./a.png" alt=""></picture>');
     window.devicePixelRatio = 2;
     matches = { "(min-width: 600px)": true };
-    // Named under the first selection; no load or error has come.
+    // Named under the first selection and read there (observed); no load
+    // or error has come.
     set("currentSrc", `${BASE}small.png`);
     expect(namedPick(image)).toBe(`${BASE}small.png`);
     // A resize: the second <source> matches now and offers the old URL too.

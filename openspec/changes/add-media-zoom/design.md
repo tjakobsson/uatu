@@ -593,9 +593,12 @@ or between them, goes to the gesture tracker, so a drag from anywhere on it
 pans; the pressed element captures the pointer, so a control still gets its
 click, and every control acts on a settled click only: a press that moved
 past the tap slop at any point while held, even back onto the control, is a
-drag, as on the backdrop, and a press held while the tracker had two
-pointers down (a pinch, or a pointer it turned away) was part of that
-gesture and never acts either: the mark is set as any pointer joins. A
+drag, as on the backdrop, and a press held while two pointers were
+physically down (`pointersDown`: added on pointerdown, removed on pointerup
+or pointercancel anywhere in the dialog, emptied on close; not the gesture
+tracker's baseline, which a command such as Fit resets with a finger still
+down) was part of a multi-pointer gesture and never acts either: the mark
+is set as any pointer comes down. A
 second pointer of any type, a mouse as much as a finger, hands every touch
 still deciding whether it scrolls overflowing chrome to the tracker, so
 that touch is marked too. Presses are kept per pointer. The pan bound keeps the media clear of the
@@ -707,7 +710,9 @@ the one place its actions change, and `syncCaption`), since a change that
 only grows their scroll height reaches no ResizeObserver.
 The first uncovered row of the media's visible part (`visibleTop`) takes the
 lower of two edges until both agree: where the page's chrome paints
-(`paintedCoverEdge`, a header the pointer passes through included) and the
+(`paintedCoverEdge`, a header the pointer passes through included, read
+from the painted boxes' bottom edges with no probe offset, so a strip of a
+quarter pixel counts) and the
 hit test (`hitTestEdge`), each place read across its own columns (each side
 beside the media, and the place over the top). A cover counts only where
 the toolbar does not stack above it (`beneathToolbar`, by `stacksAbove`):
@@ -895,7 +900,11 @@ Identity:
   text, the rest of the URL kept byte for byte: reserializing the query
   would make `a%20b` and `a+b` one identity; the preview's revision refresh
   adds or replaces it as text too, `withRevisionParam`, and the query and
-  fragment are split where their delimiters stand, an empty `#` kept), together with
+  fragment are split where their delimiters stand, an empty `#` kept, and an
+  empty query's `?` kept too, the revision following it as its own pair;
+  a parameter is the revision only by its name decoded as a query parser
+  decodes a name, never reparsed as a query, so `?revision` is another
+  name), together with
   the resolved `href` of the link it opens. Copies sharing both (the same
   image behind the same link) are told apart by their order among those
   copies alone (`occurrenceIdentities` in `media.ts`), so an edit that
@@ -1021,7 +1030,9 @@ the URL it names, or it names none (`observePickOutcome`): one for a URL
 the selection does not offer, a request of an earlier selection finishing
 late, is stale, and neither settles nor names a pick; as an error it fails
 nothing, so it leaves an open viewer's replacement and zoom alone.
-`namedPick` checks membership before any record. The same holds for a pick
+`namedPick` checks membership before any record. A stale load changes no
+zoom state either: the load handler does nothing for it (no loaded mark, no
+carried zoom used or let go, no refit, no viewer sync). The same holds for a pick
 named before any load or error: `namedPick`
 records the `currentSrc` it names with the selection current when it first
 reads it, so a resize to a selection that also offers that URL waits for
