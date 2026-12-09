@@ -2180,7 +2180,9 @@ where none does the one showing the most visible square pixels of it (the
 box within the visible area, less the union of every piece of page chrome
 over it, each by its own rect: the page's sticky and fixed elements, kept
 per document and found again after the page changes, so one between the
-hit-test samples counts too; the samples still count a cover with no box),
+hit-test samples counts too, each part cut by every overflow-clipping
+ancestor along its containing-block chain up to the viewport,
+`clippedWithin`; the samples still count a cover with no box),
 a tie going to the larger share of it, then to the controls less squeezed
 (`betterPlacement`, `visiblePixels`, `pageChrome`). It
 registers no `wheel` listener, so it never holds up a scroll. Touch gets a
@@ -2316,7 +2318,9 @@ the body is presented, or on adoption (`admitPickOutcome`, through
 the current selection. A responsive image is framed as its whole `<picture>`, and the viewer
 shows the source the browser picked (`currentSrc`), following a new copy
 once its pick is named or settled for its current selection
-(`preview/responsive-pick.ts`: `namedPick`, `awaitPick`; never on
+(`preview/responsive-pick.ts`: `namedPick`, which records each pick it
+names with its selection, so one named before it loaded is no pick of the
+next selection either; `awaitPick`; never on
 `complete` alone) rather than requesting its fallback, and never a
 placeholder: a picture showing its SVG fallback's placeholder gets the
 fallback's real source (`showsPreviewPlaceholder`, which knows the
@@ -2420,8 +2424,9 @@ keeps a backdrop tap from closing it and from pairing with the next one
 caption or toolbar scrolling its own overflow (where a plain wheel scrolls
 it; Ctrl+wheel still zooms), zooms the media rather than the page. A wheel's
 distance is read in pixels whatever unit it scrolls in
-(`wheelDeltaToPixels` in `shared/wheel.ts`, shared with the terminal: 16px
-a line here, the viewport's height a page). A `<picture>` activated before the
+(`wheelDeltaToPixels` in `zoom/wheel.ts`, `deltaMode` read before `deltaY`
+as Firefox needs: 16px a line, the viewport's height a page; the terminal keeps
+its own conversion, unchanged). A `<picture>` activated before the
 browser has picked its source opens the viewer once it has, on what it
 picked (`openOnceSourcePicked`), as soon as `currentSrc` names it
 (`awaitPick`, which also confirms an open viewer's replacement); a pick that
@@ -2465,8 +2470,9 @@ media fits again and zoomed media keeps its scale within the pan bound; a
 relative zoom from a scale the new range no longer holds never moves against
 its direction (`zoomAt`, `pinchTransform`). A tap's slop is 12 px for a
 finger and 4 px for a mouse (`movedPastSlop`, shared by the tracker and
-every toolbar control: each acts on a settled click only, and a drag that
-starts on one pans), so a slow, short mouse drag never
+every toolbar control: each acts on a settled click only, judged by its
+own pointer's press, which a drag past the slop or a second pointer down
+meanwhile unsettles, and a drag that starts on one pans), so a slow, short mouse drag never
 dismisses. A release counts as the press's last move (the
 tracker's `up`), so a drag ends where it is released and a flick reported
 only by its release still pans. Whatever changes the inline controls shown

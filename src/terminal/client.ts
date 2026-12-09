@@ -16,10 +16,9 @@ import {
 import {
   classifySwipeGesture,
   swipeToArrowSequences,
+  wheelDeltaToPixels,
   type SwipeGestureMode,
 } from "./touch-scroll";
-// A wheel's lines feed the same cell-quantized translation as touch: a line is a cell.
-import { wheelDeltaToPixels } from "../shared/wheel";
 import {
   classifyInventoryResponse,
   readinessBudgetMs,
@@ -783,7 +782,7 @@ export function mountTerminalPanel(options: MountTerminalOptions): TerminalPanel
           // Wheel-down (positive deltaY) scrolls content down = arrow down,
           // the opposite sign convention from a downward finger drag.
           const translated = swipeToArrowSequences({
-            deltaY: -wheelDeltaToPixels(event, cellHeight, pageHeight),
+            deltaY: -wheelDeltaToPixels(event.deltaY, event.deltaMode, cellHeight, pageHeight),
             cellHeight,
             applicationCursor: term.modes.applicationCursorKeysMode,
             carry: wheelCarry,

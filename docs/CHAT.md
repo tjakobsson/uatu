@@ -1088,8 +1088,10 @@ than the page, and drag one finger to pan it once zoomed; a drag that reaches
 the image's top or bottom edge goes on scrolling the conversation. That
 scroll is your own, as any other is: scrolling up that way pauses following
 a live reply, and scrolling back down near the end resumes it. At fit, one finger
-still scrolls the conversation. A zoomed image shows **Fit** and **Open
-fullscreen viewer**, also on a touchscreen laptop. Streamed text arriving in
+still scrolls the conversation. An image zoomed by touch keeps **Fit** and
+**Open fullscreen viewer** shown, also on a touchscreen laptop; one zoomed with
+a mouse or trackpad hides its controls once the pointer and keyboard focus
+leave it, as at fit. Streamed text arriving in
 the same reply keeps an image's zoom, and so does a change in the
 conversation's width, such as a rotation, unless the image's shape changes
 or it becomes smaller than 96 CSS pixels: then it returns to fit.

@@ -6,7 +6,7 @@
 import { appDocumentRelativePath } from "../shared/app-url";
 import { hasLinkModifier } from "../shared/link-click";
 import { findDocumentById, findDocumentByRelativePath } from "../shell/storage";
-import { buildInPageAnchorUrl } from "./anchor-url";
+import { buildInPageAnchorUrl, clickedAnchor } from "./anchor-url";
 import { loadDocument } from "./mount";
 import { renderEmptyPreview } from "./empty";
 import { renderSidebar } from "../sidebar/shell";
@@ -25,22 +25,6 @@ if (!previewElementMaybe) {
 }
 
 const previewElement: HTMLElement = previewElementMaybe;
-
-// The link a preview click landed in, unless a handler nearer the target
-// already took the click (a linked image opening the media viewer).
-function clickedAnchor(event: MouseEvent): HTMLAnchorElement | null {
-  if (event.defaultPrevented) {
-    return null;
-  }
-  const target = event.target;
-  // A server-side image map's click goes to the browser: only its own
-  // navigation appends the point clicked (`?x,y`), which the map's server
-  // reads, and no in-app load could carry it.
-  if (target instanceof HTMLImageElement && target.isMap) {
-    return null;
-  }
-  return target instanceof HTMLElement ? target.closest("a") : null;
-}
 
 // Intercept clicks on in-page anchor links (`<a href="#x">`) in the preview and
 // scroll the matching element into view directly. Letting the browser handle

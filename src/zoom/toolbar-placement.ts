@@ -248,37 +248,64 @@ function paintedParts(chrome: Element): { part: Element; box: Box }[] {
     if (part !== chrome && !isDrawn(part)) continue;
     const rect = part.getBoundingClientRect();
     if (!(rect.width > 0 && rect.height > 0)) continue;
-    const box = clippedWithin(part, chrome, { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom });
+    const box = clippedWithin(part, { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom });
     if (box) painted.push({ part, box });
   }
   return painted;
 }
 
-// A part's box cut to what its ancestors within the chrome let show: each
-// one that clips its overflow (overflow-x or -y not visible) bounds it by
-// its padding box (paddingBox), up to and including the chrome itself. Null
-// where nothing of it shows.
-function clippedWithin(part: Element, chrome: Element, box: Box): Box | null {
-  if (part === chrome) return box;
-  const view = part.ownerDocument.defaultView;
+// A part's box cut to what the page lets show of it: every overflow-clipping
+// ancestor (overflow-x or -y not visible) whose box contains it bounds it by
+// its padding box (paddingBox), the chrome's own ancestors as much as those
+// within it, up to the viewport, which the visible area stands for. An
+// ancestor contains a part through the containing-block chain: an absolutely
+// placed part passes over static ancestors, a fixed one over every ancestor
+// that is no containing block for it (containsFixed), and neither is cut by
+// what it passes over. Overflow set on the root, or on the body while the
+// root's is visible, is the viewport's. Null where nothing of it shows.
+function clippedWithin(part: Element, box: Box): Box | null {
+  const document = part.ownerDocument;
+  const view = document.defaultView;
+  const styleOf = (element: Element) => view?.getComputedStyle?.(element);
+  const clips = (style: CSSStyleDeclaration | undefined, axis: "x" | "y") => (style?.getPropertyValue(`overflow-${axis}`) || "visible") !== "visible";
+  const rootStyle = styleOf(document.documentElement);
+  const bodyIsViewport = !clips(rootStyle, "x") && !clips(rootStyle, "y");
   let clipped: Box = { ...box };
-  for (let node = part.parentElement; node; node = node.parentElement) {
-    const style = view?.getComputedStyle?.(node);
-    const clipsX = (style?.getPropertyValue("overflow-x") || "visible") !== "visible";
-    const clipsY = (style?.getPropertyValue("overflow-y") || "visible") !== "visible";
-    if (clipsX || clipsY) {
-      const clip = paddingBox(node, style);
-      clipped = {
-        left: clipsX ? Math.max(clipped.left, clip.left) : clipped.left,
-        right: clipsX ? Math.min(clipped.right, clip.right) : clipped.right,
-        top: clipsY ? Math.max(clipped.top, clip.top) : clipped.top,
-        bottom: clipsY ? Math.min(clipped.bottom, clip.bottom) : clipped.bottom,
-      };
-      if (clipped.right <= clipped.left || clipped.bottom <= clipped.top) return null;
-    }
-    if (node === chrome) break;
+  let position = styleOf(part)?.position || "static";
+  for (let node = part.parentElement; node && node !== document.documentElement; node = node.parentElement) {
+    const style = styleOf(node);
+    const nodePosition = style?.position || "static";
+    const contains = position === "fixed" ? containsFixed(style)
+      : position === "absolute" ? nodePosition !== "static" || containsFixed(style)
+      : true;
+    if (!contains) continue;
+    position = nodePosition;
+    if (node === document.body && bodyIsViewport) continue;
+    const clipsX = clips(style, "x");
+    const clipsY = clips(style, "y");
+    if (!clipsX && !clipsY) continue;
+    const clip = paddingBox(node, style);
+    clipped = {
+      left: clipsX ? Math.max(clipped.left, clip.left) : clipped.left,
+      right: clipsX ? Math.min(clipped.right, clip.right) : clipped.right,
+      top: clipsY ? Math.max(clipped.top, clip.top) : clipped.top,
+      bottom: clipsY ? Math.min(clipped.bottom, clip.bottom) : clipped.bottom,
+    };
+    if (clipped.right <= clipped.left || clipped.bottom <= clipped.top) return null;
   }
   return clipped;
+}
+
+// Whether an element is the containing block of its fixed descendants
+// (rather than the viewport): a transform, perspective or filter on it, a
+// layout or paint containment, or a `will-change` naming one of those.
+const FIXED_CONTAINING_PROPERTIES = ["transform", "translate", "rotate", "scale", "perspective", "filter", "backdrop-filter"];
+function containsFixed(style: CSSStyleDeclaration | undefined): boolean {
+  if (!style) return false;
+  const value = (property: string) => style.getPropertyValue?.(property) || (style as unknown as Record<string, string>)[camelCase(property)] || "";
+  if (FIXED_CONTAINING_PROPERTIES.some(property => notNone(value(property)))) return true;
+  if (/\b(layout|paint|strict|content)\b/.test(value("contain"))) return true;
+  return value("will-change").split(",").some(name => FIXED_CONTAINING_PROPERTIES.includes(name.trim()));
 }
 
 function paintedBoxes(chrome: Element): Box[] {
@@ -708,9 +735,9 @@ export function placeCompactToolbar(host: HTMLElement, toolbar: HTMLElement | nu
     const total = layout.width * layout.height;
     let pixels = visiblePixels(box, visible, Array.from(covers.values()).flat());
     if (unboxedCover) pixels = Math.min(pixels, (showing / (columns * rows)) * total);
-    // Whole means whole: within floating-point noise (WHOLE_EPSILON), never a
-    // fraction of a pixel clipped or of a control squeezed.
-    const whole = x >= visible.left - WHOLE_EPSILON && x + layout.width <= visible.right + WHOLE_EPSILON
+    // Within the visible area: within floating-point noise (WHOLE_EPSILON),
+    // never a fraction of a pixel clipped.
+    const withinVisibleBounds = x >= visible.left - WHOLE_EPSILON && x + layout.width <= visible.right + WHOLE_EPSILON
       && y >= visible.top - WHOLE_EPSILON && y + layout.height <= visible.bottom + WHOLE_EPSILON;
     // A place fits the toolbar only with its controls at their real size
     // (as in one row): where its rows would squeeze them,
@@ -726,7 +753,7 @@ export function placeCompactToolbar(host: HTMLElement, toolbar: HTMLElement | nu
       // it covered by chrome (an area, not a share, so a speck on a large
       // toolbar still counts), its controls full size. The share serves only
       // to rank the places that are not.
-      whole: whole && showing === columns * rows && visiblePixels(box, visible, []) - pixels <= WHOLE_EPSILON && controlWidthFraction >= 1 - WHOLE_EPSILON,
+      whole: withinVisibleBounds && showing === columns * rows && visiblePixels(box, visible, []) - pixels <= WHOLE_EPSILON && controlWidthFraction >= 1 - WHOLE_EPSILON,
     };
   };
   let chosen = candidates[candidates.length - 1]!;

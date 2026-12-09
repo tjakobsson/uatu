@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { parseHTML } from "linkedom";
 
-import { admitPickOutcome, awaitPick, namedPick, observePickOutcome } from "./responsive-pick";
+import { admitPickOutcome, awaitPick, namedPick, observePickOutcome, resolvedUrl } from "./responsive-pick";
 
 // A load or error the surface owns: observed and admitted.
 function notePickSettled(image: HTMLImageElement): void {
@@ -96,6 +96,26 @@ describe("the pick a responsive image's browser names", () => {
     expect(namedPick(image)).toBe(`${BASE}large.png`);
   });
 
+  test("a pick named before it loaded is its selection's: after a resize to a selection still offering it, it names nothing yet", () => {
+    const { window, image, set } = page('<picture><source media="(min-width: 600px)" srcset="./small.png 1x"><source srcset="./small.png 1x, ./large.png 2x"><img src="./a.png" alt=""></picture>');
+    window.devicePixelRatio = 2;
+    matches = { "(min-width: 600px)": true };
+    // Named under the first selection; no load or error has come.
+    set("currentSrc", `${BASE}small.png`);
+    expect(namedPick(image)).toBe(`${BASE}small.png`);
+    // A resize: the second <source> matches now and offers the old URL too.
+    matches = { "(min-width: 600px)": false };
+    expect(namedPick(image)).toBe("");
+    let picked = 0;
+    awaitPick(image, new AbortController().signal, () => true, () => { picked += 1; });
+    nextFrame();
+    expect(picked).toBe(0);
+    set("currentSrc", `${BASE}large.png`);
+    nextFrame();
+    expect(picked).toBe(1);
+    expect(namedPick(image)).toBe(`${BASE}large.png`);
+  });
+
   test("a new selection described by width is not judged by density: the old pick still waits", () => {
     const { window, image, set } = page('<picture><source srcset="./small.png 1x"><img src="./a.png" alt=""></picture>');
     window.devicePixelRatio = 1;
@@ -128,6 +148,16 @@ describe("a <source> of a type the browser rejects", () => {
     image.parentElement!.querySelector("source")!.setAttribute("srcset", "./exotic-2.png");
     expect(namedPick(image)).toBe(`${BASE}real.png`);
     expect(probes).toHaveLength(1);
+  });
+});
+
+describe("a source resolved as the URL parser resolves it", () => {
+  test("strips only leading and trailing C0 controls and ASCII spaces, keeping a no-break space", () => {
+    expect(resolvedUrl("\u00a0a.png", BASE)).toBe(`${BASE}%C2%A0a.png`);
+    expect(resolvedUrl("a.png\u00a0", BASE)).toBe(`${BASE}a.png%C2%A0`);
+    expect(resolvedUrl("\u00a0", BASE)).toBe(`${BASE}%C2%A0`);
+    expect(resolvedUrl(" \t\u0001a.png\n ", BASE)).toBe(`${BASE}a.png`);
+    expect(resolvedUrl(" \u0000\t ", BASE)).toBeNull();
   });
 });
 

@@ -590,7 +590,10 @@ or between them, goes to the gesture tracker, so a drag from anywhere on it
 pans; the pressed element captures the pointer, so a control still gets its
 click, and every control acts on a settled click only: a press that moved
 past the tap slop at any point while held, even back onto the control, is a
-drag, as on the backdrop. The pan bound keeps the media clear of the
+drag, as on the backdrop, and a press held while the tracker had two
+pointers down (a pinch, or a pointer it turned away) was part of that
+gesture and never acts either: the mark is set as any pointer joins.
+Presses are kept per pointer. The pan bound keeps the media clear of the
 chrome's real bands (`chromeBands`), also where fit ignores them
 (`fitBandsOf`, more than half the height). An image is media only with a
 usable source: its own, or for a `<picture>` whose fallback has none, a
@@ -708,8 +711,14 @@ one rule for listed and sampled covers. One tolerance, `WHOLE_EPSILON`
 shares and control widths included. A whole fit is judged on the box: its
 bounds within that tolerance, and no more than that many square px of what
 shows of it covered by chrome, an area rather than a share. A part of chrome
-is measured where it shows, cut to its clipping ancestors within the chrome
-(`clippedWithin`). One placement context (`Placement`: the frame, its
+is measured where it shows (`clippedWithin`): cut by every overflow-clipping
+ancestor along its containing-block chain up to the viewport, the chrome's
+own ancestors included, so a wrapper around a sticky header cuts it, while a
+static clipper around fixed chrome does not (fixed chrome passes every
+ancestor that is no containing block for it: no transform, filter,
+perspective or containment; absolute parts pass static ancestors). Overflow
+on the root, or on the body while the root's is visible, is the viewport's,
+which the visible area stands for. One placement context (`Placement`: the frame, its
 toolbar, the page's chrome) is what each step reads, and one stack
 traversal (`firstPaintingHit`) serves the hit test and the paint order,
 each deciding what the hit it finds means. Down a point's stack of hits, chrome that paints
@@ -1001,7 +1010,12 @@ densities into a pick: the viewport's width and height and the device pixel
 ratio; the code also reads `sizes`, `type` and an <img> `srcset` where raw
 HTML has them, which rendered documents never do); once the picture selects again, the new pick is waited for, and
 the `currentSrc` the old selection settled on (kept with the settled pick)
-names no pick of the new one even where the new candidates include it. A
+names no pick of the new one even where the new candidates include it.
+The same holds for a pick named before any load or error: `namedPick`
+records the `currentSrc` it names with the selection current when it first
+reads it, so a resize to a selection that also offers that URL waits for
+the new pick. (A name never read before the selection changed cannot be
+told from the new selection's.) A
 `currentSrc` names a pick only when it belongs to the current selection
 (`namedPick`: one of the URLs it may pick from, `selectionMayPick` over
 `possibleSelections`, or

@@ -488,6 +488,49 @@ describe("closing the media viewer", () => {
     expect(h.document.querySelector("dialog.media-viewer")!.hasAttribute("open")).toBe(true);
   });
 
+  test("a toolbar press that took part in a pinch never activates its control, however little it moved", () => {
+    h.viewer.openMediaViewer({ kind: "raster", src: "http://localhost/shot.png" }, {});
+    const close = h.document.querySelector<HTMLButtonElement>('.media-viewer-toolbar [aria-label="Close image viewer"]')!;
+    const viewport = h.document.querySelector(".media-viewer-viewport")!;
+    const dialog = h.document.querySelector("dialog.media-viewer")!;
+    const send = (target: Element, type: string, pointerId: number, pointerType: string, x: number) => {
+      const event = new h.window.Event(type, { bubbles: true, cancelable: true });
+      for (const [key, value] of Object.entries({ clientX: x, clientY: 10, pointerType, button: 0, pointerId, detail: 1 })) Object.defineProperty(event, key, { value });
+      target.dispatchEvent(event);
+    };
+    // A finger on Close; a second finger on the media pinches against it.
+    send(close, "pointerdown", 1, "touch", 10);
+    send(viewport, "pointerdown", 2, "touch", 200);
+    send(viewport, "pointermove", 2, "touch", 300);
+    send(viewport, "pointerup", 2, "touch", 300);
+    // The press on Close never moved, and is released where it began.
+    send(close, "pointerup", 1, "touch", 10);
+    send(close, "click", 1, "touch", 10);
+    expect(dialog.hasAttribute("open")).toBe(true);
+    // The pinch is over: a fresh press on Close is a press again.
+    send(close, "pointerdown", 1, "touch", 10);
+    send(close, "pointerup", 1, "touch", 10);
+    send(close, "click", 1, "touch", 10);
+    expect(dialog.hasAttribute("open")).toBe(false);
+  });
+
+  test("a toolbar press made while another pointer is already down is part of that gesture too", () => {
+    h.viewer.openMediaViewer({ kind: "raster", src: "http://localhost/shot.png" }, {});
+    const close = h.document.querySelector<HTMLButtonElement>('.media-viewer-toolbar [aria-label="Close image viewer"]')!;
+    const viewport = h.document.querySelector(".media-viewer-viewport")!;
+    const send = (target: Element, type: string, pointerId: number, pointerType: string, x: number) => {
+      const event = new h.window.Event(type, { bubbles: true, cancelable: true });
+      for (const [key, value] of Object.entries({ clientX: x, clientY: 10, pointerType, button: 0, pointerId, detail: 1 })) Object.defineProperty(event, key, { value });
+      target.dispatchEvent(event);
+    };
+    send(viewport, "pointerdown", 2, "touch", 200);
+    send(close, "pointerdown", 1, "mouse", 10);
+    send(close, "pointerup", 1, "mouse", 10);
+    send(close, "click", 1, "mouse", 10);
+    expect(h.document.querySelector("dialog.media-viewer")!.hasAttribute("open")).toBe(true);
+    send(viewport, "pointerup", 2, "touch", 200);
+  });
+
   test("the close control closes the viewer", () => {
     h.viewer.openMediaViewer({ kind: "mermaid", svg: mermaidSvg(h.document) }, {});
     h.document.querySelector<HTMLButtonElement>(".media-viewer-close")!.click();

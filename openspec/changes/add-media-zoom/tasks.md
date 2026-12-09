@@ -1084,6 +1084,26 @@ E2E fixtures go through `/__e2e/reset` extras, as in
 - [x] 56.7 `firstPaintingHit` shared by `probe` and `paintsAboveAt`; a
   `Placement` context; `mayUseImgCandidates`.
 
+## 57. Fiftieth review fixes
+
+- [x] 57.1 A viewer toolbar press held while two pointers were down (a
+  pinch, or a pointer the tracker turned away) never activates its control.
+- [x] 57.2 `resolvedUrl` strips only leading and trailing C0 controls and
+  ASCII spaces, as the URL parser does; a no-break space stays.
+- [x] 57.3 Chrome parts are cut by every overflow-clipping ancestor along
+  their containing-block chain up to the viewport, the chrome's own
+  ancestors included (`clippedWithin`, `containsFixed`).
+- [x] 57.4 `namedPick` records a pick with the selection it was named under,
+  so one named before it loaded is no pick of a later selection.
+- [x] 57.5 The terminal's wheel handling is main's again
+  (`terminal/touch-scroll.ts`); the viewer's conversion moved to
+  `zoom/wheel.ts`.
+- [x] 57.6 `clickedAnchor` moved to `preview/anchor-url.ts` with unit cases
+  for an already-handled click and an `ismap` click; docs/CHAT.md qualifies
+  which zoomed images keep Fit and Open shown.
+- [x] 57.7 The `MatchingSource` type; `withinVisibleBounds`. The hidden-step
+  CSS stays as declined in section 53.
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with

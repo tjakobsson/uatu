@@ -2126,6 +2126,66 @@ describe("inline controls for narrow media", () => {
     expect(frame.classList.contains("has-toolbar-beside")).toBe(false);
   });
 
+  test("chrome is cut by an overflow container outside it: an outer clipper ends a sticky header short of the place", () => {
+    // A static wrapper at 0–80 that clips its overflow, holding a sticky
+    // header laid out at 60–130: only 60–80 of it shows, above the place over
+    // the media (102–150).
+    const { window, document } = dom('<div id="outer"><header id="bar"></header></div><p><img id="i" alt="Narrow" src="a.png"></p>');
+    window.innerWidth = 400;
+    window.innerHeight = 600;
+    const outer = document.getElementById("outer")!;
+    const bar = document.getElementById("bar")!;
+    placeAt(outer, 0, 0, 400, 80);
+    placeAt(bar, 0, 60, 400, 70);
+    Object.defineProperties(outer, { clientLeft: { value: 0 }, clientTop: { value: 0 }, clientWidth: { value: 400 }, clientHeight: { value: 80 } });
+    (document as any).elementFromPoint = (x: number, y: number) =>
+      x < 0 || y < 0 || x > 400 || y > 600 ? null : y >= 60 && y <= 80 ? bar : document.body;
+    window.getComputedStyle = (element: Element) => {
+      const style: Record<string, string> = element === outer ? { position: "static", "overflow-x": "hidden", "overflow-y": "hidden" }
+        : element === bar ? { position: "sticky" }
+        : { position: "static" };
+      return { ...style, getPropertyValue: (name: string) => style[name] ?? "" };
+    };
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    placeAt(frame, 150, 150, 100, 100);
+    placeAt(image, 150, 150, 100, 100);
+    wrappingToolbar(frame, 150, 102);
+    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    frame.dispatchEvent(event(window, "focusin"));
+    expect(frame.classList.contains("has-toolbar-below")).toBe(false);
+    expect(frame.classList.contains("has-toolbar-beside")).toBe(false);
+  });
+
+  test("an overflow container clips only what its box contains: a fixed header inside a static clipper is not cut by it", () => {
+    // The same clipper at 0–80 around a fixed header at 60–130: the header's
+    // containing block is the viewport, so it covers the place (102–150).
+    const { window, document } = dom('<div id="outer"><header id="bar"></header></div><p><img id="i" alt="Narrow" src="a.png"></p>');
+    window.innerWidth = 400;
+    window.innerHeight = 600;
+    const outer = document.getElementById("outer")!;
+    const bar = document.getElementById("bar")!;
+    placeAt(outer, 0, 0, 400, 80);
+    placeAt(bar, 0, 60, 400, 70);
+    Object.defineProperties(outer, { clientLeft: { value: 0 }, clientTop: { value: 0 }, clientWidth: { value: 400 }, clientHeight: { value: 80 } });
+    (document as any).elementFromPoint = (x: number, y: number) =>
+      x < 0 || y < 0 || x > 400 || y > 600 ? null : y >= 60 && y <= 130 ? bar : document.body;
+    window.getComputedStyle = (element: Element) => {
+      const style: Record<string, string> = element === outer ? { position: "static", "overflow-x": "hidden", "overflow-y": "hidden" }
+        : element === bar ? { position: "fixed" }
+        : { position: "static" };
+      return { ...style, getPropertyValue: (name: string) => style[name] ?? "" };
+    };
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    placeAt(frame, 150, 150, 100, 100);
+    placeAt(image, 150, 150, 100, 100);
+    wrappingToolbar(frame, 150, 102);
+    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    frame.dispatchEvent(event(window, "focusin"));
+    expect(frame.classList.contains("has-toolbar-below")).toBe(true);
+  });
+
   test("a whole fit is covered by no more than 1e-6 square px: a 0.001 square px cover rules the place out", () => {
     // A fixed speck of 0.1 × 0.01 px inside the place above the media
     // (150–340 × 102–150), between every sample point: 0.001 of 9120 square px.

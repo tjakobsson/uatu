@@ -26,9 +26,11 @@ export function sourcesBefore(image: HTMLImageElement): Element[] {
 
 // A source as the browser resolves it against `base`: its absolute URL, or
 // null for none (empty, or no URL at all). The one resolver for whether a
-// source is usable and for what it names.
+// source is usable and for what it names. Its edges are stripped as the URL
+// parser strips them, C0 controls and ASCII spaces only: other whitespace,
+// such as a no-break space, is part of the URL.
 export function resolvedUrl(source: string, base: string): string | null {
-  const trimmed = source.trim();
+  const trimmed = source.replace(/^[\u0000-\u0020]+|[\u0000-\u0020]+$/g, "");
   if (!trimmed) return null;
   try {
     return new URL(trimmed, base).href;
@@ -60,6 +62,11 @@ function resolvedCandidates(candidates: SrcsetCandidate[], base: string): Srcset
     .filter((candidate): candidate is SrcsetCandidate => candidate.url !== null);
 }
 
+// A <source> the browser may select from, with its usable candidates and
+// whether the browser takes its `type`: true, or null where it has not
+// answered yet (typeSupport); one it rejects is never a MatchingSource.
+type MatchingSource = { source: Element; candidates: SrcsetCandidate[]; typeSupported: true | null };
+
 // A <picture>'s <source> elements the browser may select from now, in
 // order, each with its usable candidates, resolved: those whose `media`
 // matches, whose `srcset` offers at least one candidate, and whose `type`
@@ -67,9 +74,9 @@ function resolvedCandidates(candidates: SrcsetCandidate[], base: string): Srcset
 // source set" passes over the others. Where the search stops is each
 // caller's own (matchedSource: the first; possibleSelections: the first the
 // browser surely takes).
-function matchingSources(image: HTMLImageElement): { source: Element; candidates: SrcsetCandidate[]; typeSupported: boolean | null }[] {
+function matchingSources(image: HTMLImageElement): MatchingSource[] {
   if (!pictureOf(image)) return [];
-  const matching: { source: Element; candidates: SrcsetCandidate[]; typeSupported: boolean | null }[] = [];
+  const matching: MatchingSource[] = [];
   for (const source of sourcesBefore(image)) {
     if (!source.hasAttribute("srcset") || !mediaMatches(source.getAttribute("media"))) continue;
     const type = source.getAttribute("type");
@@ -216,19 +223,30 @@ function settledForCurrentSelection(image: HTMLImageElement): boolean {
 // resize), the browser can still report the previous pick while the new one
 // loads: that names nothing yet, even where the new selection offers the
 // same URL (`small.png 1x` in both, a 2x display picking the new 2x
-// candidate). Which candidate a browser takes at a density is its own
+// candidate). That holds for a pick named before it loaded as much as for
+// one that loaded or failed: reading a pick records it, the first time it
+// is read, with the selection it was named under (namedPicks), so it stays
+// that selection's. Which candidate a browser takes at a density is its own
 // choice (Blink's geometric mean, a cached copy preferred), so it is never
 // predicted: a selection the browser answers with the image already shown
 // (two <source>s picking one URL alike, no load following) is taken by the
-// settle bound alone (see awaitPick). Empty for none; any other image's
-// `currentSrc` as is.
+// settle bound alone (see awaitPick), whose record for the current
+// selection then names it. Empty for none; any other image's `currentSrc`
+// as is.
 export function namedPick(image: HTMLImageElement): string {
   const current = image.currentSrc;
   if (!current || !pictureOf(image)) return current;
-  const settled = settledPicks.get(image);
-  if (settled && settled.src === current && !samePickSelection(settled.selection, pickSelection(image))) return "";
-  return selectionMayPick(image, current) ? current : "";
+  const selection = pickSelection(image);
+  const earlier = [settledPicks.get(image), namedPicks.get(image)].filter(pick => pick?.src === current) as PickOutcome[];
+  if (earlier.some(pick => samePickSelection(pick.selection, selection))) return current;
+  if (earlier.length > 0 || !selectionMayPick(image, current)) return "";
+  namedPicks.set(image, { selection, src: current });
+  return current;
 }
+
+// The pick last named for a responsive image, with the selection current
+// when namedPick first read it: named, not yet loaded or failed.
+const namedPicks = new WeakMap<HTMLImageElement, PickOutcome>();
 
 // Whether `url` is one the image's current selection may pick: one of its
 // candidates, or the visibility loader's placeholder where it may be the

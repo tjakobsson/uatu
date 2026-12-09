@@ -18,7 +18,7 @@
 
 import { createVisualViewportSizer, type VisualViewportMetrics, type VisualViewportSizer } from "../shared/visual-viewport";
 import { whileInert } from "../shared/while-inert";
-import { wheelDeltaToPixels } from "../shared/wheel";
+import { wheelDeltaToPixels } from "./wheel";
 import { viewerActionLabel, zoomStepFactor, type ZoomAction } from "./actions";
 import { announceLevelChange, createZoomStatus, zoomLevelLabel } from "./announce";
 import { capturePointer, classifyPress, DOUBLE_TAP_MAX_GAP_MS, GestureTracker, pointerPoint, PressTravel } from "./gestures";
@@ -365,13 +365,20 @@ function createViewer(): ViewerInternals {
     },
   });
 
+  // Each toolbar press by its pointer, so a second pointer (a finger while
+  // the mouse drags) never stands in for the one a click comes from. A press
+  // held while two pointers were down took part in a multi-pointer gesture
+  // (a pinch, or a pointer the tracker turned away), which is never a click.
+  const toolbarPresses = new Map<number, { travel: PressTravel; held: boolean; multiPointer: boolean }>();
+
   // Every press on the toolbar, on a control or between them, goes to the
   // tracker: a drag from anywhere on it pans, as from the backdrop. The
   // pressed element captures the pointer (a control still gets its click),
   // and the toolbar hears its moves and release. A control acts on a settled
   // click only (`settled`): a press that moved past the tap slop at any point
-  // while held, even back onto the control, was a drag, though the browser
-  // still makes a click of it. A keyboard click has no press (its `detail`
+  // while held, even back onto the control, was a drag, and one held while
+  // another pointer was down was part of a pinch, though the browser still
+  // makes a click of either. A keyboard click has no press (its `detail`
   // is 0) and always acts.
   // Pointer input on a part of the viewer goes to the gesture tracker: the
   // viewport, the toolbar and an overflowing caption (which otherwise takes
@@ -391,6 +398,9 @@ function createViewer(): ViewerInternals {
     const deciding = internals.deferredPresses;
     const begin = (event: PointerEvent, target: HTMLElement) => {
       if (internals.tracker.down(pointerPoint(event))) capturePointer(target, event.pointerId);
+      // Two pointers down make a multi-pointer gesture of every toolbar press
+      // held now, whichever pointer joined last.
+      if (internals.tracker.size >= 2) for (const press of toolbarPresses.values()) if (press.held) press.multiPointer = true;
     };
     surface.addEventListener("pointerdown", event => {
       if (event.button !== 0) return;
@@ -447,37 +457,36 @@ function createViewer(): ViewerInternals {
     });
   };
 
-  // Each toolbar press by its pointer, so a second pointer (a finger while
-  // the mouse drags) never stands in for the one a click comes from.
-  const toolbarPresses = new Map<number, PressTravel>();
   let lastReleased: number | null = null;
   trackPointers(toolbar, event => (event.target as Element | null)?.closest<HTMLElement>("button") ?? toolbar, {
     down: event => {
       toolbarPresses.delete(event.pointerId);
-      toolbarPresses.set(event.pointerId, new PressTravel(event.clientX, event.clientY, event.pointerType));
+      toolbarPresses.set(event.pointerId, { travel: new PressTravel(event.clientX, event.clientY, event.pointerType), held: true, multiPointer: false });
       // A press no click follows (released off its control) is forgotten
       // once enough newer ones have come: the oldest go first.
       while (toolbarPresses.size > MAX_TOOLBAR_PRESSES) toolbarPresses.delete(toolbarPresses.keys().next().value!);
     },
     move: event => {
-      toolbarPresses.get(event.pointerId)?.moveTo(event.clientX, event.clientY);
+      toolbarPresses.get(event.pointerId)?.travel.moveTo(event.clientX, event.clientY);
     },
     up: event => {
+      const press = toolbarPresses.get(event.pointerId);
+      if (press) press.held = false;
       lastReleased = event.pointerId;
     },
   });
   // A touch scroll of an overflowing caption stays the browser's (its
   // `touch-action`), which cancels the press here.
   trackPointers(caption, () => caption);
-  // A click acts unless the press it ends moved past the slop: that of the
-  // pointer it comes from (a PointerEvent click names it; else the pointer
-  // last released).
+  // A click acts unless the press it ends moved past the slop or took part in
+  // a multi-pointer gesture: the press of the pointer it comes from (a
+  // PointerEvent click names it; else the pointer last released).
   const settled = (act: () => void) => (event: MouseEvent) => {
     const named = (event as Partial<PointerEvent>).pointerId;
     const id = typeof named === "number" && named >= 0 && toolbarPresses.has(named) ? named : lastReleased;
     const press = id === null ? undefined : toolbarPresses.get(id);
     if (id !== null) toolbarPresses.delete(id);
-    if (event.detail !== 0 && press?.outgrewSlop()) return;
+    if (event.detail !== 0 && press && (press.multiPointer || press.travel.outgrewSlop())) return;
     act();
   };
 
