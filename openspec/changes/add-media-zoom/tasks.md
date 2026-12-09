@@ -1265,6 +1265,23 @@ E2E fixtures go through `/__e2e/reset` extras, as in
 - [x] 65.5 A chat visual is reused only in the same mode, plain or framed.
 - [x] 65.6 `settledImage` gives both settlement paths their fields.
 
+## 66. Fifty-ninth review fixes
+
+- [x] 66.1 `front-surface.ts` refcounts document subscribers and disconnects
+  its MutationObservers and `visibilitychange` listener when the last
+  subscriber leaves.
+- [x] 66.2 Hidden inline toolbar placement (`shown: false`, now an explicit
+  parameter) skips both chrome scanning and `elementFromPoint` hit-tests.
+- [x] 66.3 `toolbarShows()` checks `this.active`, so losing ownership drops
+  the page watch immediately on `fit()`.
+- [x] 66.4 `watchSize()` avoids queuing a redundant next-frame placement when
+  `measure()` places synchronously at fit, and `syncToolbarPlacement()`
+  enforces `syncWatch()` before `placeToolbar()`.
+- [x] 66.5 Ready-image fallback markup is shared in `src/chat/markdown.ts`,
+  with an E2E test in `tests/e2e/chat-visuals.e2e.ts` for a wide captured
+  image inside `<details><summary>`, and `docs/CHAT.md`, `ARCHITECTURE.md`,
+  `design.md`, and `spec.md` synced.
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with

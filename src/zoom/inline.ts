@@ -766,9 +766,11 @@ class InlineController implements InlineZoom {
     // report a ResizeObserver loop.
     this.sizeWatch = new Observer(this.guardCallback(() => {
       // Any change of the frame's or its container's size, a height-only one
-      // too, moves what a shown compact toolbar has room for.
-      this.scrollWatch.request();
-      this.measure();
+      // too, moves what a shown compact toolbar has room for. At fit,
+      // `measure()` places the toolbar directly; while zoomed, `measure()`
+      // returns early and the watch queues one placement for the next frame.
+      if (this.zoomed) this.scrollWatch.request();
+      else this.measure();
       if (this.pending && !this.zoomed) {
         this.nextFrame(() => {
           const state = this.pending;
@@ -798,10 +800,17 @@ class InlineController implements InlineZoom {
     // past the edge of the visible area would widen the page. One that has
     // just become compact while it shows (hovered or focused) is kept placed
     // from here on, as one compact when it showed is.
-    this.syncWatch();
-    this.placeToolbar();
+    this.syncToolbarPlacement();
     this.syncTouchAction();
     this.noteOwnBox();
+  }
+
+  // Sync the page watch before placing synchronously, so a shown toolbar's
+  // placement reads page chrome through the watch's kept list and a hidden
+  // toolbar lets the watch go before placing.
+  private syncToolbarPlacement(): void {
+    this.syncWatch();
+    this.placeToolbar();
   }
 
   // Place a compact toolbar where the reader can see all of it (see
@@ -1090,8 +1099,7 @@ class InlineController implements InlineZoom {
     this.syncTouchAction();
     this.watchContainer();
     // Touch shows the toolbar once zoomed.
-    this.syncWatch();
-    this.placeToolbar();
+    this.syncToolbarPlacement();
   }
 
   private setStageSize(box: Size, scale: number): void {
@@ -1112,11 +1120,9 @@ class InlineController implements InlineZoom {
   // or focus come or gone, a touch zoom marked): it is placed for them now,
   // and again once the styles that follow the change have applied.
   private shownControlsChanged(): void {
-    this.syncWatch();
-    this.placeToolbar();
+    this.syncToolbarPlacement();
     this.nextFrame(() => {
-      this.syncWatch();
-      this.placeToolbar();
+      this.syncToolbarPlacement();
     });
   }
 
@@ -1267,7 +1273,7 @@ class InlineController implements InlineZoom {
   // which the page observer of a shown toolbar hears as the shell's own
   // attribute change, and so lets the watch go).
   private toolbarShows(): boolean {
-    if (!this.frame.isConnected || this.small || !this.frame.classList.contains(COMPACT_CLASS) || !isRendered(this.frame)) return false;
+    if (!this.active || !this.frame.isConnected || this.small || !this.frame.classList.contains(COMPACT_CLASS) || !isRendered(this.frame)) return false;
     const matches = (selector: string) => {
       try {
         return this.frame.matches(selector);

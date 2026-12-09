@@ -1071,7 +1071,9 @@ with only a `viewBox`, which declares no size of its own, fills the message
 width; an SVG that declares a width keeps it.
 
 Each image preview zooms inline, within its own box, so the reply around it
-never moves. A visual shown smaller than 96 CSS pixels in width or height has
+never moves, except an image inside a disclosure `<summary>`, which stays a
+plain image capped to the message width so activating it toggles the
+disclosure without zoom controls or opening the viewer. A visual shown smaller than 96 CSS pixels in width or height has
 no inline zoom; selecting it opens the fullscreen viewer. With a mouse, hovering the image or focusing it shows **Zoom
 in**, **Zoom out**, **Fit** and **Open fullscreen viewer** controls, and
 dragging a zoomed image pans it, as do the arrow keys while it has focus;
@@ -1101,8 +1103,9 @@ the same reply keeps an image's zoom, and so does a change in the
 conversation's width, such as a rotation, unless the image's shape changes
 or it becomes smaller than 96 CSS pixels: then it returns to fit.
 
-Selecting an image at fit opens the fullscreen viewer, and so does **Open
-fullscreen viewer**. While an image is zoomed inline, dragging it pans, and
+Selecting a zoomable image at fit opens the fullscreen viewer, and so does **Open
+fullscreen viewer** (an image inside a disclosure `<summary>` toggles the
+disclosure instead). While an image is zoomed inline, dragging it pans, and
 clicking or tapping it does nothing: it does not open the viewer. Enter or
 Space on the focused image still opens the viewer. Attachment thumbnails, in sent messages, the queue and the
 composer, open the same viewer directly, showing the full image. They have

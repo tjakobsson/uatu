@@ -359,7 +359,7 @@ type ToolbarCandidate = { place: "above" | "below" | "beside" | "overlay"; layou
 // `shown`: whether the toolbar shows now. One placed while hidden (so that,
 // laid out, it never widens the page) reads no page chrome: it is placed
 // again, chrome and all, when it shows.
-export function placeCompactToolbar(host: HTMLElement, toolbar: HTMLElement | null, mediaBox: () => ClientBox, shown = true): void {
+export function placeCompactToolbar(host: HTMLElement, toolbar: HTMLElement | null, mediaBox: () => ClientBox, shown: boolean): void {
   if (toolbar) placementHosts.set(host, toolbar);
   for (const property of [TOOLBAR_SHIFT, TOOLBAR_LEFT, TOOLBAR_TOP, TOOLBAR_WIDTH]) host.style.removeProperty(property);
   host.classList.remove(TOOLBAR_BESIDE_CLASS, TOOLBAR_WRAPPED_CLASS, TOOLBAR_BELOW_CLASS);
@@ -401,7 +401,7 @@ export function placeCompactToolbar(host: HTMLElement, toolbar: HTMLElement | nu
   // keeps a toolbar that fits on the edge from fitting whole (more chrome
   // just below it).
   const atTop = (place: "beside" | "overlay", layout: ToolbarLayout, x: number): ToolbarCandidate[] => {
-    const top = visibleTop(placement, frame, visible, { left: x, right: x + layout.width });
+    const top = shown ? visibleTop(placement, frame, visible, { left: x, right: x + layout.width }) : Math.max(frame.top, visible.top);
     const end = Math.min(frame.top + frame.height, visible.bottom) - layout.height;
     const gap = clamp(end - top, 0, 4);
     const exact = { place, layout, x, y: top };
@@ -429,15 +429,19 @@ export function placeCompactToolbar(host: HTMLElement, toolbar: HTMLElement | nu
     const rows = Math.max(2, Math.ceil(layout.height / 44) + 1);
     let showing = 0;
     let unboxedCover = false;
-    for (let column = 0; column < columns; column += 1) {
-      for (let row = 0; row < rows; row += 1) {
-        const px = x + EDGE_PROBE + ((layout.width - 2 * EDGE_PROBE) * column) / (columns - 1);
-        const py = y + EDGE_PROBE + ((layout.height - 2 * EDGE_PROBE) * row) / (rows - 1);
-        const inside = px >= visible.left && px <= visible.right && py >= visible.top && py <= visible.bottom;
-        if (!inside) continue;
-        if (probe(placement, px, py).clear) showing += 1;
-        else if (!boxes.some(cover => px >= cover.left && px <= cover.right && py >= cover.top && py <= cover.bottom)) unboxedCover = true;
+    if (shown) {
+      for (let column = 0; column < columns; column += 1) {
+        for (let row = 0; row < rows; row += 1) {
+          const px = x + EDGE_PROBE + ((layout.width - 2 * EDGE_PROBE) * column) / (columns - 1);
+          const py = y + EDGE_PROBE + ((layout.height - 2 * EDGE_PROBE) * row) / (rows - 1);
+          const inside = px >= visible.left && px <= visible.right && py >= visible.top && py <= visible.bottom;
+          if (!inside) continue;
+          if (probe(placement, px, py).clear) showing += 1;
+          else if (!boxes.some(cover => px >= cover.left && px <= cover.right && py >= cover.top && py <= cover.bottom)) unboxedCover = true;
+        }
       }
+    } else {
+      showing = columns * rows;
     }
     const total = layout.width * layout.height;
     let pixels = visiblePixels(box, visible, boxes);

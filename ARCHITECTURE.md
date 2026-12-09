@@ -2186,13 +2186,16 @@ check; no paint beyond the box and no paint order is read (known limits:
 shadows, outlines and pseudo-elements beyond the box, restyles with no DOM
 change until the next scroll, resize or mutation, and chrome painted beneath
 the content counting as covering). The list is read with one pass over the
-page per placement; a toolbar is watched exactly while it shows, and then
-scrolls, resizes and any page mutation (but the placement's and the zoom's
-own writes to the frame and its toolbar, `ownWrite`: the attributes they set
-on the frame and anything in the toolbar) mark the list stale and
+page when stale (and reused while unchanged, or while a rescan is throttled);
+a toolbar is watched exactly while the surface owns the media and the toolbar
+shows, and then
+scrolls, resizes and any page mutation (other than changes to the frame's own
+`class`, `style`, `data-zoom-state`, and `data-zoom-pending` attributes, or
+anything inside its toolbar, `ownWrite`) mark the list stale and
 re-place it through its one frame queue, and a page that keeps changing (a
 streaming chat reply) is read at most every 250 ms; while none shows,
-nothing is observed (`pageChrome`, `observeChrome`). It
+nothing is observed and hidden placements neither scan page chrome nor
+hit-test the page (`pageChrome`, `observeChrome`). It
 registers no `wheel` listener, so it never holds up a scroll. Touch gets a
 pinch through `touch-action: pan-x pan-y` at fit plus a non-passive listener
 that claims a second finger, and `touch-action: none` once zoomed; media a
@@ -2348,7 +2351,7 @@ zoom); the other paths are a body replaced by content with nothing to zoom
 (`releasePreviewZoom`) and a body kept for a file selected again
 (`adoptPreviewMedia`). Chat visuals keep their zoom
 across streamed text because the retained visual node keeps its frame: it is
-matched by its occurrence in the reply (`data-visual-occurrence`), its captured image kept only while its snapshot (`data-visual-key`) and its state are the same (`reconcileChatVisuals`). Zoom is never persisted:
+matched by its occurrence in the reply (`data-visual-occurrence`), its captured image kept only while its snapshot (`data-visual-key`), its state, and its mode (`data-visual-plain`: plain in a `<summary>` or framed) are the same (`reconcileChatVisuals`). Zoom is never persisted:
 no `appState`, storage or URL.
 
 **Commit at rest.** While input runs, the stage moves only through

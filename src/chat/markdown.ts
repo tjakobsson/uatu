@@ -48,12 +48,13 @@ function renderVisual(input: ChatVisualInput, options: ChatMarkdownOptions, plai
   let message = snapshot?.message ?? (pending ? "Preparing image…" : "Image unavailable.");
   if (input.kind === "svg" && !input.complete) message = options.streaming ? "Generating image…" : "SVG block is unfinished.";
   if (refusedCount) message = `At most ${VISUAL_MAX_COUNT} images can be displayed per message.`;
+  const readyFallback = `<span class="chat-visual-fallback" role="status" hidden>Could not display ${escapeHtml(input.alt || "image")}.${reference ? ` ${reference}` : ""}</span>`;
   const image = ready && !refusedCount && plain
-    ? `<img class="chat-visual-plain" src="${escapeHtml(src)}" alt="${escapeHtml(input.alt)}" loading="lazy" decoding="async"><span class="chat-visual-fallback" role="status" hidden>Could not display ${escapeHtml(input.alt || "image")}.${reference ? ` ${reference}` : ""}</span>`
+    ? `<img class="chat-visual-plain" src="${escapeHtml(src)}" alt="${escapeHtml(input.alt)}" loading="lazy" decoding="async">${readyFallback}`
     : ready && !refusedCount
     // Framed for inline zoom: the button stays the one named activator, and
     // the zoom toolbar is its sibling, never inside it (visual-ui.ts binds it).
-    ? `${inlineFrameHtml(`<button type="button" class="chat-visual-enlarge ${ACTIVATOR_CLASS}" aria-label="Enlarge ${escapeHtml(input.alt)}"><img class="${STAGE_CLASS}" src="${escapeHtml(src)}" alt="${escapeHtml(input.alt)}" loading="lazy" decoding="async"></button>`, input.alt)}<span class="chat-visual-fallback" role="status" hidden>Could not display ${escapeHtml(input.alt || "image")}.${reference ? ` ${reference}` : ""}</span>`
+    ? `${inlineFrameHtml(`<button type="button" class="chat-visual-enlarge ${ACTIVATOR_CLASS}" aria-label="Enlarge ${escapeHtml(input.alt)}"><img class="${STAGE_CLASS}" src="${escapeHtml(src)}" alt="${escapeHtml(input.alt)}" loading="lazy" decoding="async"></button>`, input.alt)}${readyFallback}`
     : `<span class="chat-visual-fallback"${pending ? ' role="status"' : ""}>${escapeHtml(message)}${reference ? ` ${reference}` : ""}</span>`;
   const controls = svg
     ? `<span class="chat-visual-controls" role="group" aria-label="SVG view"><button type="button" data-visual-tab="preview" aria-pressed="true">Preview</button><button type="button" data-visual-tab="source" aria-pressed="false">Source</button><button type="button" data-visual-copy${input.kind === "svg" && !hasId ? "" : ' disabled title="Open Source to load SVG before copying"'}>Copy source</button></span>`

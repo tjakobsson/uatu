@@ -26,7 +26,7 @@ type ResizeCallback = (entries: { target: Element; contentRect: Rect }[]) => voi
 // gives the window (an animation frame, a ResizeObserver, styles, a size)
 // lands on the global one: each is put back after every test as this file
 // found it, or it leaks into later files.
-const LEAKED = ["requestAnimationFrame", "ResizeObserver", "getComputedStyle", "innerWidth", "innerHeight", "visualViewport", "devicePixelRatio"] as const;
+const LEAKED = ["requestAnimationFrame", "ResizeObserver", "getComputedStyle", "innerWidth", "innerHeight", "visualViewport", "devicePixelRatio", "matchMedia"] as const;
 const originals = LEAKED.map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
 
 // The clock the placement's rescans are rate-limited by: still unless a
@@ -1451,7 +1451,7 @@ describe("inline controls for narrow media", () => {
     placeAt(image, 150, -500, 100, 1600);
     wrappingToolbar(frame, 150, -548);
     attachInlineZoom(frame, { kind: "raster", open: () => {} });
-    frame.dispatchEvent(event(window, "focusin"));
+    focusByKeyboard(window, frame);
     expect(frame.classList.contains("has-toolbar-beside")).toBe(true);
     expect(frame.style.getPropertyValue("--media-zoom-toolbar-left")).toBe("100px");
     expect(frame.style.getPropertyValue("--media-zoom-toolbar-top")).toBe("551px");
@@ -1487,7 +1487,7 @@ describe("inline controls for narrow media", () => {
     placeAt(image, 20, -500, 100, 2000);
     wrappingToolbar(frame, 20, -548);
     attachInlineZoom(frame, { kind: "raster", open: () => {} });
-    frame.dispatchEvent(event(window, "focusin"));
+    focusByKeyboard(window, frame);
     // Right of the media, below the badge (60, its 4px gap): 564px down the frame.
     expect(frame.classList.contains("has-toolbar-beside")).toBe(true);
     expect(frame.style.getPropertyValue("--media-zoom-toolbar-left")).toBe("100px");
@@ -1540,7 +1540,7 @@ describe("inline controls for narrow media", () => {
     placeAt(image, 300, -500, 100, 610);
     wrappingToolbar(frame, 300, -548);
     attachInlineZoom(frame, { kind: "raster", open: () => {} });
-    frame.dispatchEvent(event(window, "focusin"));
+    focusByKeyboard(window, frame);
     expect(frame.classList.contains("has-toolbar-beside")).toBe(true);
     expect(frame.style.getPropertyValue("--media-zoom-toolbar-top")).toBe("600px");
   });
@@ -2078,6 +2078,106 @@ describe("inline controls for narrow media", () => {
     }
   });
 
+  test("hidden inline toolbars (at fit or on small media) neither scan page chrome nor hit-test the page", () => {
+    for (const [width, height] of [[100, 100], [40, 20]] as const) {
+      const { window, document } = dom('<header id="bar"></header><p><img id="i" alt="Narrow" src="a.png"></p>');
+      window.innerWidth = 400;
+      window.innerHeight = 600;
+      let scans = 0;
+      let hitTests = 0;
+      const all = document.body.querySelectorAll.bind(document.body);
+      (document.body as any).querySelectorAll = (selector: string) => {
+        if (selector === "*") scans += 1;
+        return all(selector);
+      };
+      (document as any).elementFromPoint = () => {
+        hitTests += 1;
+        return document.body;
+      };
+      window.getComputedStyle = () => ({ position: "static", getPropertyValue: () => "" });
+      const image = document.getElementById("i") as HTMLImageElement;
+      const frame = createInlineFrame(image, image);
+      placeAt(frame, 150, 150, width, height);
+      placeAt(image, 150, 150, width, height);
+      wrappingToolbar(frame, 150, 102);
+      for (const [key, value] of Object.entries({ naturalWidth: width * 2, naturalHeight: height * 2, complete: true, clientWidth: width, getClientRects: () => [{}] })) Object.defineProperty(image, key, { configurable: true, value });
+      attachInlineZoom(frame, { kind: "raster", open: () => {} });
+      expect(scans).toBe(0);
+      expect(hitTests).toBe(0);
+    }
+  });
+
+  test("a frame whose surface stopped owning it drops its page watch on fit even while hovered or focused", () => {
+    const { window, document, nextFrame } = dom('<p><img id="i" alt="Narrow" src="a.png"></p>');
+    window.innerWidth = 400;
+    window.innerHeight = 600;
+    window.matchMedia = () => ({ matches: true });
+    (document as any).elementFromPoint = () => document.body;
+    window.getComputedStyle = () => ({ position: "static", getPropertyValue: () => "" });
+    const { observing, restore } = countObservers(window);
+    try {
+      let owned = true;
+      const image = document.getElementById("i") as HTMLImageElement;
+      const frame = createInlineFrame(image, image);
+      placeAt(frame, 150, 150, 100, 100);
+      placeAt(image, 150, 150, 100, 100);
+      wrappingToolbar(frame, 150, 102);
+      for (const [key, value] of Object.entries({ naturalWidth: 400, naturalHeight: 400, complete: true, clientWidth: 100, getClientRects: () => [{}] })) Object.defineProperty(image, key, { configurable: true, value });
+      const zoom = attachInlineZoom(frame, { kind: "raster", open: () => {}, active: () => owned });
+      // Hovered with hover-capable pointer: toolbar shows and watches.
+      const baseMatches = frame.matches.bind(frame);
+      (frame as any).matches = (selector: string) => selector === ":hover" || baseMatches(selector);
+      frame.dispatchEvent(event(window, "pointerenter"));
+      nextFrame();
+      expect(observing.count).toBe(1);
+      // Surface hands ownership away (another file selected) and calls fit():
+      // the watch must stop at once even though `:hover` still matches.
+      owned = false;
+      zoom.fit();
+      expect(observing.count).toBe(0);
+    } finally {
+      restore();
+    }
+  });
+
+  test("a ResizeObserver notification at fit places a compact toolbar once without queuing a redundant frame", () => {
+    const { window, document, nextFrame } = dom('<p><img id="i" alt="Narrow" src="a.png"></p>');
+    window.innerWidth = 400;
+    window.innerHeight = 600;
+    (document as any).elementFromPoint = () => document.body;
+    window.getComputedStyle = () => ({ position: "static", getPropertyValue: () => "" });
+    let onResize: ResizeObserverCallback | null = null;
+    (window as any).ResizeObserver = class {
+      constructor(cb: ResizeObserverCallback) { onResize = cb; }
+      observe() {}
+      disconnect() {}
+    };
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    placeAt(frame, 150, 150, 100, 100);
+    placeAt(image, 150, 150, 100, 100);
+    wrappingToolbar(frame, 150, 102);
+    for (const [key, value] of Object.entries({ naturalWidth: 400, naturalHeight: 400, complete: true, clientWidth: 100, getClientRects: () => [{}] })) Object.defineProperty(image, key, { configurable: true, value });
+    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    focusByKeyboard(window, frame);
+    nextFrame();
+    let placements = 0;
+    const origRect = frame.getBoundingClientRect.bind(frame);
+    Object.defineProperty(frame, "getBoundingClientRect", {
+      configurable: true,
+      value: () => {
+        placements += 1;
+        return origRect();
+      },
+    });
+    (onResize as ResizeObserverCallback | null)?.([], {} as ResizeObserver);
+    const afterResize = placements;
+    expect(afterResize).toBeGreaterThan(0);
+    // Advancing the next frame must not trigger a second placement for the same resize.
+    nextFrame();
+    expect(placements).toBe(afterResize);
+  });
+
   test("a zoomed toolbar whose surface a tab switch hides is no longer shown: the switch lets its watch, and the page observer, go", async () => {
     const { window, document, nextFrame } = dom('<div id="tab"><p><img id="i" alt="Narrow" src="a.png"></p></div>');
     window.innerWidth = 400;
@@ -2522,7 +2622,7 @@ describe("inline controls for narrow media", () => {
     placeAt(image, 150, 100, 100, 600);
     wrappingToolbar(frame, 150, 52);
     attachInlineZoom(frame, { kind: "raster", open: () => {} });
-    frame.dispatchEvent(event(window, "focusin"));
+    focusByKeyboard(window, frame);
     // Above it would be inside the window but wholly under the header; over
     // the top of the part in view, all but its last 8px show.
     expect(frame.classList.contains("has-toolbar-beside")).toBe(true);

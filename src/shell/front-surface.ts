@@ -81,19 +81,25 @@ const PAGE_STAMPS = ["data-ui-mode", "data-active-tab", "data-notification-chat"
 const MODAL_STAMPS = ["class", "style"];
 const TERMINAL_STAMPS = ["hidden", "data-display"];
 
-const watched = new WeakSet<Document>();
+const watchers = new WeakMap<Document, { count: number; stop: () => void }>();
 
 // Announce, as FRONT_SURFACE_CHANGE_EVENT on `doc`, each change of the
-// answer: one watch per document, from the first subscriber on.
+// answer: one watch per document while at least one subscriber is attached,
+// disconnected as soon as the last subscriber leaves.
 function watch(doc: Document): void {
-  if (watched.has(doc)) return;
-  watched.add(doc);
+  const existing = watchers.get(doc);
+  if (existing) {
+    existing.count += 1;
+    return;
+  }
   let last = previewIsFrontSurface(doc);
   // The document's own window's observer (a test's window may hold one it
   // can deliver on demand).
   const Observer = doc.defaultView?.MutationObserver ?? globalThis.MutationObserver;
   const modals = new WeakSet<Element>();
+  let observer: MutationObserver | null = null;
   let modalObserver: MutationObserver | null = null;
+  let childObserver: MutationObserver | null = null;
   const watchModals = () => {
     for (const modal of Array.from(doc.querySelectorAll('[aria-modal="true"]'))) {
       if (modals.has(modal) || !modalObserver) continue;
@@ -109,22 +115,47 @@ function watch(doc: Document): void {
     doc.dispatchEvent(new (doc.defaultView?.Event ?? Event)(FRONT_SURFACE_CHANGE_EVENT));
   };
   if (Observer) {
-    const observer = new Observer(recheck);
+    observer = new Observer(recheck);
     observer.observe(doc.documentElement, { attributes: true, subtree: true, attributeFilter: PAGE_STAMPS });
     modalObserver = new Observer(recheck);
     watchModals();
     // Its own observer: linkedom drops the root's attribute records when one observer takes childList and attributeFilter together.
-    new Observer(recheck).observe(doc.documentElement, { childList: true, subtree: true });
+    childObserver = new Observer(recheck);
+    childObserver.observe(doc.documentElement, { childList: true, subtree: true });
     const terminal = doc.getElementById("terminal-panel");
     if (terminal) observer.observe(terminal, { attributes: true, attributeFilter: TERMINAL_STAMPS });
   }
   doc.addEventListener("visibilitychange", recheck);
+  watchers.set(doc, {
+    count: 1,
+    stop: () => {
+      observer?.disconnect();
+      modalObserver?.disconnect();
+      childObserver?.disconnect();
+      doc.removeEventListener("visibilitychange", recheck);
+      watchers.delete(doc);
+    },
+  });
+}
+
+function unwatch(doc: Document): void {
+  const existing = watchers.get(doc);
+  if (!existing) return;
+  existing.count -= 1;
+  if (existing.count <= 0) existing.stop();
 }
 
 // Call `listener` each time the Preview comes in front or stops being in
-// front. Returns the unsubscribe.
+// front. Returns an idempotent unsubscribe that tears down the document's
+// observers once the last subscriber leaves.
 export function onFrontSurfaceChange(listener: () => void, doc: Document = document): () => void {
   watch(doc);
   doc.addEventListener(FRONT_SURFACE_CHANGE_EVENT, listener);
-  return () => doc.removeEventListener(FRONT_SURFACE_CHANGE_EVENT, listener);
+  let active = true;
+  return () => {
+    if (!active) return;
+    active = false;
+    doc.removeEventListener(FRONT_SURFACE_CHANGE_EVENT, listener);
+    unwatch(doc);
+  };
 }

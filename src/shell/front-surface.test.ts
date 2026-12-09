@@ -163,4 +163,64 @@ describe("the Preview as the surface in front", () => {
     flush();
     expect(seen).toHaveLength(7);
   });
+
+  test("disconnects its observers and visibility listener when the last subscriber leaves, and reattaches on the next", async () => {
+    const { doc, html, window } = page("desktop");
+    const liveObservers = new Set<MutationObserver>();
+    const proto = (doc.defaultView ?? window).MutationObserver.prototype;
+    const origObserve = proto.observe;
+    const origDisconnect = proto.disconnect;
+    proto.observe = function (this: MutationObserver, ...args: Parameters<MutationObserver["observe"]>) {
+      liveObservers.add(this);
+      return origObserve.apply(this, args);
+    };
+    proto.disconnect = function (this: MutationObserver) {
+      liveObservers.delete(this);
+      return origDisconnect.call(this);
+    };
+    let visibilityListeners = 0;
+    const addListener = doc.addEventListener.bind(doc);
+    const removeListener = doc.removeEventListener.bind(doc);
+    (doc as any).addEventListener = (type: string, listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions) => {
+      if (type === "visibilitychange") visibilityListeners += 1;
+      return addListener(type, listener, options);
+    };
+    (doc as any).removeEventListener = (type: string, listener: EventListenerOrEventListenerObject, options?: boolean | EventListenerOptions) => {
+      if (type === "visibilitychange") visibilityListeners -= 1;
+      return removeListener(type, listener, options);
+    };
+    try {
+      const firstSeen: boolean[] = [];
+      const secondSeen: boolean[] = [];
+      const stopFirst = onFrontSurfaceChange(() => firstSeen.push(previewIsFrontSurface(doc)), doc);
+      expect(liveObservers.size).toBe(3);
+      expect(visibilityListeners).toBe(1);
+      const stopSecond = onFrontSurfaceChange(() => secondSeen.push(previewIsFrontSurface(doc)), doc);
+      expect(visibilityListeners).toBe(1);
+      // Idempotent unsubscribe on the first subscriber keeps the watch alive for the second.
+      stopFirst();
+      stopFirst();
+      expect(liveObservers.size).toBe(3);
+      expect(visibilityListeners).toBe(1);
+      // Last subscriber leaving tears down every observer and the visibility listener.
+      stopSecond();
+      expect(liveObservers.size).toBe(0);
+      expect(visibilityListeners).toBe(0);
+
+      // A later subscriber reattaches cleanly and receives changes from the current state.
+      const thirdSeen: boolean[] = [];
+      const stopThird = onFrontSurfaceChange(() => thirdSeen.push(previewIsFrontSurface(doc)), doc);
+      expect(liveObservers.size).toBe(3);
+      expect(visibilityListeners).toBe(1);
+      const announced = new Promise<void>(resolve => doc.addEventListener(FRONT_SURFACE_CHANGE_EVENT, () => resolve(), { once: true }));
+      html.setAttribute("data-notification-chat", "");
+      await announced;
+      expect(thirdSeen).toEqual([false]);
+      stopThird();
+      expect(liveObservers.size).toBe(0);
+      expect(visibilityListeners).toBe(0);
+    } finally {
+      Object.assign(proto, { observe: origObserve, disconnect: origDisconnect });
+    }
+  });
 });

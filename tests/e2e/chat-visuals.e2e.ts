@@ -292,6 +292,32 @@ test.describe("agent inline visuals", () => {
     await expect(page.locator('#chat-items a[href="https://external-image.invalid/track.svg"]')).toBeVisible();
   });
 
+  test("a wide captured image inside a disclosure summary stays within the message width and toggles without opening the viewer", async ({ page, request }) => {
+    const conversationId = await boot(page, request);
+    const wideSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="160" viewBox="0 0 1200 160"><rect width="1200" height="160" fill="#e5e7eb"/><text x="40" y="96" font-size="32" fill="#111">Wide summary banner</text></svg>\n';
+    await fs.writeFile(workspacePath("summary-wide.svg"), wideSvg);
+    const markdown = '<details><summary><img src="summary-wide.svg" alt="Wide summary"></summary>\n\nDisclosure body text.\n\n</details>';
+    await publish(request, conversationId, "summary-wide-image", markdown, true);
+    const row = page.locator('[data-chat-item-id="summary-wide-image"]');
+    const details = row.locator("details");
+    const img = details.locator("summary img.chat-visual-plain");
+    await expect(img).toBeVisible();
+    await expect.poll(() => img.evaluate(el => (el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+    // No inline zoom frame or controls on a summary image.
+    await expect(details.locator(".media-zoom-frame, .media-zoom-toolbar, .chat-visual-enlarge")).toHaveCount(0);
+    // Capped to the message box width (does not overflow at 1200px).
+    const [imgBox, rowBox] = await Promise.all([img.boundingBox(), row.boundingBox()]);
+    expect(imgBox).not.toBeNull();
+    expect(rowBox).not.toBeNull();
+    expect(imgBox!.width).toBeLessThanOrEqual(rowBox!.width + 1);
+    expect(imgBox!.width).toBeLessThan(1200);
+    // Clicking the image toggles the disclosure without opening the fullscreen viewer.
+    await expect(details).not.toHaveAttribute("open", "");
+    await img.click();
+    await expect(details).toHaveAttribute("open", "");
+    await expectViewerClosed(page);
+  });
+
   test("missing local files retry at completion and invalid SVG stays copyable", async ({ page, request }) => {
     const conversationId = await boot(page, request);
     const lateId = `late-image-${randomUUID()}`;

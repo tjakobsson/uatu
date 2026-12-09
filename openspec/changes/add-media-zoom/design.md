@@ -694,24 +694,25 @@ gap below it, where there is room, and then on the exact edge, so the gap
 never keeps a toolbar that fits on the edge from fitting whole.
 
 The list of chrome is read with one pass over the page (`pageChrome`: one
-`querySelectorAll` and a computed position each) per placement. While a
-toolbar shows, every scroll, resize and change of the page (a
-MutationObserver taking every kind) places every shown toolbar again through
-that toolbar's one frame queue (`ToolbarScrollWatch.request`, so a change
-and a scroll in one frame place it once), and marks the list stale. Only
-the placement's and the zoom's own writes are not the page's (`ownWrite`:
-the attributes the placement and the zoom set on a host,
-`OWN_HOST_ATTRIBUTES`, and anything in its toolbar); any other change of
-the frame or inside it (another component's `data-*` state, an image
-attribute a `:has` rule keys on) is. A
-toolbar is watched exactly while it shows (`syncWatch` in the inline
-controller, before every placement, on every change of what shows it:
-hover, focus, zoom, fit, size; a frame that is not rendered shows nothing,
-so the shell's own attribute change on a tab switch lets it go through the
-page observer), so leaving lets the watch, and the observer with the last
-one, go at once; the list is kept only while watched, and a placement of a
-hidden toolbar reads no chrome; a page that keeps changing (a reply
-streaming into the chat) is read at most every 250 ms
+`querySelectorAll` and a computed position each) when stale, reused while
+nothing has changed and served while a rescan is throttled. While a
+toolbar shows (and the surface owns its media), every scroll, resize and change
+of the page (a MutationObserver taking every kind) places every shown toolbar
+again through that toolbar's one frame queue (`ToolbarScrollWatch.request`, so
+a change and a scroll in one frame place it once), and marks the list stale.
+Changes to the frame's own four zoom/placement attributes (`OWN_HOST_ATTRIBUTES`:
+`class`, `style`, `data-zoom-state`, `data-zoom-pending`) and anything in its
+toolbar are not treated as page changes (`ownWrite`); any other change of the
+frame or inside it (another component's `data-*` state, an image attribute a
+`:has` rule keys on) is. A toolbar is watched exactly while the surface owns it
+and it shows (`syncWatch` in the inline controller, paired with placement via
+`syncToolbarPlacement` on every change of what shows it: hover, focus, zoom,
+fit, size; a frame that is not rendered or no longer owned shows nothing, so
+the shell's own attribute change on a tab switch or a `fit()` on file switch
+lets it go), so leaving lets the watch, and the observer with the last one, go
+at once; the list is kept only while watched, and a placement of a hidden
+toolbar neither reads page chrome nor hit-tests the page; a page that keeps
+changing (a reply streaming into the chat) is read at most every 250 ms
 (`RESCAN_INTERVAL_MS`), the last list standing in between, with one more
 placement when the interval is up so its last change is read. A list kept
 between placements is used only while observed and unchanged. While no
