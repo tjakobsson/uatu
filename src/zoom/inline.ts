@@ -488,7 +488,6 @@ class InlineController implements InlineZoom {
     shows: () => this.toolbarShows(),
     place: () => this.placeToolbar(),
     nextFrame: (run, cancelled) => this.nextFrame(run, cancelled),
-    gate: (run, cancelled) => this.guardCallback(run, cancelled)(),
     document: () => this.frame.ownerDocument,
   });
 
@@ -525,16 +524,7 @@ class InlineController implements InlineZoom {
     // A compact toolbar is placed for the controls it shows whenever that
     // set changes (shownControlsChanged): as hover or focus comes, as it
     // goes, and again as the page scrolls while it shows.
-    const showing = () => {
-      this.shownControlsChanged();
-      // Watched from here on; the watch lets itself go at the first scroll
-      // once the toolbar does not show (one that is not compact never does).
-      this.scrollWatch.watch();
-    };
-    on(frame, "pointerenter", showing);
-    on(frame, "focusin", showing);
-    on(frame, "pointerleave", () => this.shownControlsChanged());
-    on(frame, "focusout", () => this.shownControlsChanged());
+    for (const type of ["pointerenter", "focusin", "pointerleave", "focusout"]) on(frame, type, () => this.shownControlsChanged());
     on(stage, "load", () => {
       if (this.options.loadBelongs?.() === false) return;
       this.syncFluid();
@@ -809,7 +799,7 @@ class InlineController implements InlineZoom {
     // just become compact while it shows (hovered or focused) is kept placed
     // from here on, as one compact when it showed is.
     this.placeToolbar();
-    if (this.toolbarShows()) this.scrollWatch.watch();
+    this.syncWatch();
     this.syncTouchAction();
     this.noteOwnBox();
   }
@@ -1101,7 +1091,7 @@ class InlineController implements InlineZoom {
     this.watchContainer();
     // Touch shows the toolbar once zoomed.
     this.placeToolbar();
-    this.scrollWatch.watch();
+    this.syncWatch();
   }
 
   private setStageSize(box: Size, scale: number): void {
@@ -1123,7 +1113,20 @@ class InlineController implements InlineZoom {
   // and again once the styles that follow the change have applied.
   private shownControlsChanged(): void {
     this.placeToolbar();
-    this.nextFrame(() => this.placeToolbar());
+    this.syncWatch();
+    this.nextFrame(() => {
+      this.placeToolbar();
+      this.syncWatch();
+    });
+  }
+
+  // The toolbar is watched (placed again as the page scrolls, resizes or
+  // changes) exactly while it shows: from the moment it shows, and let go
+  // the moment it stops (the pointer or focus leaving, back to fit, media
+  // turned small), never left for the next change to find out.
+  private syncWatch(): void {
+    if (this.toolbarShows()) this.scrollWatch.watch();
+    else this.scrollWatch.unwatch();
   }
 
   private reset(): void {
@@ -1143,6 +1146,7 @@ class InlineController implements InlineZoom {
     this.syncControls();
     this.syncTouchAction();
     this.syncFluid();
+    this.syncWatch();
   }
 
   // The size of the bitmap a raster image shows. A responsive image (in a

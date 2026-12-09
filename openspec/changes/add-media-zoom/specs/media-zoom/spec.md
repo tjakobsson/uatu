@@ -167,6 +167,7 @@ Zoomable media narrower than 200 CSS pixels SHALL show its inline toolbar outsid
 - **THEN** its toolbar is shown beside the media at the top of the visible area, inside it
 - **AND** no control covers the media
 - **AND** under a sticky header that top is the header's own edge, found exactly, so a stretch only just tall enough for the toolbar is found; where no stretch is tall enough, the toolbar starts there and shows what it can, never under the header
+- **AND** a 4px gap below that top is kept only where the toolbar still fits whole with it: where only the exact edge fits (more chrome exactly one toolbar height below), the toolbar sits on the edge
 - **AND** where no place shows the whole toolbar, it goes where most of it shows, ranked as in "Where no place fits the toolbar whole, it goes where most of it shows"
 
 #### Scenario: In a short pane, the toolbar goes where it fits whole
@@ -192,8 +193,10 @@ Zoomable media narrower than 200 CSS pixels SHALL show its inline toolbar outsid
 
 #### Scenario: Page chrome is found again while a toolbar shows
 - **WHEN** a compact toolbar shows and the page scrolls, resizes or changes in any way (an element added or removed, an attribute, text), such as chrome appearing over the toolbar with nothing scrolling
-- **THEN** the toolbar is placed again on the next frame, once however many changes land in it, and only while the surface owns the media and the stylesheet shows the toolbar (a mouse-zoomed toolbar the pointer and focus have left asks for none)
-- **AND** the page's chrome is read again with one pass over the page per placement, but a page that keeps changing, such as a reply streaming into the chat, is read at most every 250 ms, the last list standing in between, and once more when the interval is up, so its last change is not missed
+- **THEN** the toolbar is placed again on the next frame, once however many changes land in it and whether a scroll lands in the same frame, and only while the surface owns the media and the stylesheet shows the toolbar
+- **AND** the toolbar is watched exactly while it shows: from the moment it shows, and let go the moment it stops (the pointer or focus leaving, back to fit, the media turned small), not at the next change; media that shows no toolbar (a small badge) is never watched
+- **AND** the page's chrome is read again with one pass over the page per placement after a change, a resize or a scroll (a restyle no change of the page reports is seen at the next scroll), but a page that keeps changing, such as a reply streaming into the chat, is read at most every 250 ms, the last list standing in between, and once more when the interval is up, so its last change is not missed
+- **AND** only what the placement and the zoom write to the media's own frame (its attributes) and toolbar is not a change of the page; an authored change inside the frame, such as an image attribute a `:has` rule makes another element fixed by, is one
 - **AND** while no toolbar shows, the page is not observed at all, and nothing the page lets go is held
 
 #### Scenario: Beside tall media, a toolbar wraps to fit one side

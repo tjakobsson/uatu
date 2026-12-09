@@ -1419,6 +1419,35 @@ describe("inline controls for narrow media", () => {
     return frame;
   }
 
+  test("beside media, the 4px gap gives way where only the exact edge fits whole: a toolbar between two chrome boxes one toolbar height apart sits on the edge", () => {
+    // The header covers 0–51; right of the media a fixed banner starts at
+    // 99, exactly one 48px toolbar below. With the gap (55–103) the toolbar
+    // would meet the banner; on the edge (51–99) it fits whole.
+    const { window, document } = dom('<header id="bar"></header><aside id="banner"></aside><p><img id="i" alt="Tall" src="a.png"></p>');
+    window.innerWidth = 700;
+    window.innerHeight = 600;
+    const bar = document.getElementById("bar")!;
+    const banner = document.getElementById("banner")!;
+    placeAt(bar, 0, 0, 700, 51);
+    placeAt(banner, 250, 99, 450, 30);
+    (document as any).elementFromPoint = (x: number, y: number) =>
+      x < 0 || y < 0 || x > 700 || y > 600 ? null : y < 51 ? bar : x >= 250 && y >= 99 && y <= 129 ? banner : document.body;
+    window.getComputedStyle = (element: Element) => {
+      const style: Record<string, string> = { position: element === bar ? "sticky" : element === banner ? "fixed" : "static" };
+      return { ...style, getPropertyValue: (name: string) => style[name] ?? "" };
+    };
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    placeAt(frame, 150, -500, 100, 1600);
+    placeAt(image, 150, -500, 100, 1600);
+    wrappingToolbar(frame, 150, -548);
+    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    frame.dispatchEvent(event(window, "focusin"));
+    expect(frame.classList.contains("has-toolbar-beside")).toBe(true);
+    expect(frame.style.getPropertyValue("--media-zoom-toolbar-left")).toBe("100px");
+    expect(frame.style.getPropertyValue("--media-zoom-toolbar-top")).toBe("551px");
+  });
+
   test("beside media, the toolbar finds the one stretch it fits in under a sticky header, however narrow", () => {
     // The header covers 0–51 and the media ends at 103, the window's foot:
     // a 48px toolbar fits only from 51 to 55.
@@ -1747,6 +1776,109 @@ describe("inline controls for narrow media", () => {
     expect(frames()).toBe(0);
   });
 
+  test("an authored change inside the media's frame is the page's: an image attribute a `:has` rule keys a fixed bar on moves a shown toolbar", async () => {
+    const { window, document, nextFrame, later } = dom('<aside id="bar"></aside><p><img id="i" alt="Narrow" src="a.png"></p>');
+    window.innerWidth = 400;
+    window.innerHeight = 600;
+    const bar = document.getElementById("bar")!;
+    const image = document.getElementById("i") as HTMLImageElement;
+    placeAt(bar, 150, 110, 190, 30);
+    // The page's CSS: `body:has(img[data-state="on"]) #bar { position: fixed }`.
+    (document as any).elementFromPoint = (x: number, y: number) => (x < 0 || y < 0 || x > 400 || y > 600 ? null : document.body);
+    window.getComputedStyle = (element: Element) => {
+      const style: Record<string, string> = { position: element === bar && image.getAttribute("data-state") === "on" ? "fixed" : "static" };
+      return { ...style, getPropertyValue: (name: string) => style[name] ?? "" };
+    };
+    const frame = createInlineFrame(image, image);
+    placeAt(frame, 150, 150, 100, 100);
+    placeAt(image, 150, 150, 100, 100);
+    wrappingToolbar(frame, 150, 102);
+    for (const [key, value] of Object.entries({ naturalWidth: 400, naturalHeight: 400, complete: true, clientWidth: 100, getClientRects: () => [{}] })) Object.defineProperty(image, key, { configurable: true, value });
+    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    control(frame, "Zoom in").click();
+    for (let i = 0; i < 3; i += 1) {
+      await Promise.resolve();
+      nextFrame();
+    }
+    expect(frame.classList.contains("has-toolbar-below")).toBe(false);
+    image.setAttribute("data-state", "on");
+    later(250);
+    await Promise.resolve();
+    await Promise.resolve();
+    nextFrame();
+    expect(frame.classList.contains("has-toolbar-below")).toBe(true);
+  });
+
+  test("a restyle no change of the page reports (a rule inserted into a style sheet) is seen at the next scroll", async () => {
+    const { window, document, nextFrame, later } = dom('<aside id="bar"></aside><p><img id="i" alt="Narrow" src="a.png"></p>');
+    window.innerWidth = 400;
+    window.innerHeight = 600;
+    const bar = document.getElementById("bar")!;
+    placeAt(bar, 150, 110, 190, 30);
+    let fixed = false;
+    (document as any).elementFromPoint = (x: number, y: number) => (x < 0 || y < 0 || x > 400 || y > 600 ? null : document.body);
+    window.getComputedStyle = (element: Element) => {
+      const style: Record<string, string> = { position: element === bar && fixed ? "fixed" : "static" };
+      return { ...style, getPropertyValue: (name: string) => style[name] ?? "" };
+    };
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    placeAt(frame, 150, 150, 100, 100);
+    placeAt(image, 150, 150, 100, 100);
+    wrappingToolbar(frame, 150, 102);
+    for (const [key, value] of Object.entries({ naturalWidth: 400, naturalHeight: 400, complete: true, clientWidth: 100, getClientRects: () => [{}] })) Object.defineProperty(image, key, { configurable: true, value });
+    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    control(frame, "Zoom in").click();
+    nextFrame();
+    expect(frame.classList.contains("has-toolbar-below")).toBe(false);
+    // `insertRule` makes the aside fixed: no mutation reports it.
+    fixed = true;
+    later(250);
+    document.dispatchEvent(new window.Event("scroll"));
+    nextFrame();
+    expect(frame.classList.contains("has-toolbar-below")).toBe(true);
+  });
+
+  test("a change of the page and a scroll in the same frame place a shown toolbar once", async () => {
+    const { window, document, nextFrame, later } = dom('<p><img id="i" alt="Narrow" src="a.png"></p>');
+    window.innerWidth = 400;
+    window.innerHeight = 600;
+    (document as any).elementFromPoint = (x: number, y: number) => (x < 0 || y < 0 || x > 400 || y > 600 ? null : document.body);
+    window.getComputedStyle = () => ({ position: "static", getPropertyValue: () => "" });
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    placeAt(frame, 150, 150, 100, 100);
+    placeAt(image, 150, 150, 100, 100);
+    wrappingToolbar(frame, 150, 102);
+    for (const [key, value] of Object.entries({ naturalWidth: 400, naturalHeight: 400, complete: true, clientWidth: 100, getClientRects: () => [{}] })) Object.defineProperty(image, key, { configurable: true, value });
+    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    control(frame, "Zoom in").click();
+    for (let i = 0; i < 3; i += 1) {
+      await Promise.resolve();
+      nextFrame();
+    }
+    // The frame's box, read as often as a placement reads it.
+    let reads = 0;
+    const box = frame.getBoundingClientRect.bind(frame);
+    Object.defineProperty(frame, "getBoundingClientRect", { configurable: true, value: () => { reads += 1; return box(); } });
+    const frameOf = async (change: () => void) => {
+      reads = 0;
+      later(250);
+      change();
+      await Promise.resolve();
+      await Promise.resolve();
+      nextFrame();
+      return reads;
+    };
+    const one = await frameOf(() => document.dispatchEvent(new window.Event("scroll")));
+    expect(one).toBeGreaterThan(0);
+    // A change of the page and a scroll: as many reads as one placement.
+    expect(await frameOf(() => {
+      document.body.append(document.createElement("p"));
+      document.dispatchEvent(new window.Event("scroll"));
+    })).toBe(one);
+  });
+
   test("a page that keeps changing (a reply streaming in) is read for chrome at most every 250 ms, and once more after its last change", async () => {
     const { window, document, nextFrame, later } = dom('<header id="bar"></header><div id="log"></div><p><img id="i" alt="Narrow" src="a.png"></p>');
     window.innerWidth = 400;
@@ -1809,46 +1941,54 @@ describe("inline controls for narrow media", () => {
   });
 
   test("the last change of a burst is read once the limit is up, with no change after it", async () => {
-    const { window, document, nextFrame, later } = dom('<div id="log"></div><p><img id="i" alt="Narrow" src="a.png"></p>');
-    window.innerWidth = 400;
-    window.innerHeight = 600;
-    const log = document.getElementById("log")!;
-    const badge = document.createElement("span");
-    (document as any).elementFromPoint = (x: number, y: number) => (x < 0 || y < 0 || x > 400 || y > 600 ? null : document.body);
-    window.getComputedStyle = (element: Element) => {
-      const style: Record<string, string> = { position: element === badge ? "fixed" : "static" };
-      return { ...style, getPropertyValue: (name: string) => style[name] ?? "" };
-    };
-    const image = document.getElementById("i") as HTMLImageElement;
-    const frame = createInlineFrame(image, image);
-    placeAt(frame, 150, 150, 100, 100);
-    placeAt(image, 150, 150, 100, 100);
-    wrappingToolbar(frame, 150, 102);
-    for (const [key, value] of Object.entries({ naturalWidth: 400, naturalHeight: 400, complete: true, clientWidth: 100, getClientRects: () => [{}] })) Object.defineProperty(image, key, { configurable: true, value });
-    attachInlineZoom(frame, { kind: "raster", open: () => {} });
-    control(frame, "Zoom in").click();
-    nextFrame();
-    // The badge arrives straight after the toolbar was placed: within the
-    // limit, the list already read stands for now.
-    placeAt(badge, 150, 110, 190, 30);
-    log.append(badge);
-    await Promise.resolve();
-    await Promise.resolve();
-    nextFrame();
-    expect(frame.classList.contains("has-toolbar-below")).toBe(false);
-    // Nothing else changes; once the limit is up, the page is read again.
-    later(250);
-    await new Promise(resolve => setTimeout(resolve, 300));
-    nextFrame();
-    expect(frame.classList.contains("has-toolbar-below")).toBe(true);
+    // Timers run when the test says their time has come.
+    const saved = Object.getOwnPropertyDescriptor(globalThis, "setTimeout");
+    const timers: (() => void)[] = [];
+    Object.defineProperty(globalThis, "setTimeout", { configurable: true, writable: true, value: (run: () => void) => timers.push(run) });
+    try {
+      const { window, document, nextFrame, later } = dom('<div id="log"></div><p><img id="i" alt="Narrow" src="a.png"></p>');
+      window.innerWidth = 400;
+      window.innerHeight = 600;
+      const log = document.getElementById("log")!;
+      const badge = document.createElement("span");
+      (document as any).elementFromPoint = (x: number, y: number) => (x < 0 || y < 0 || x > 400 || y > 600 ? null : document.body);
+      window.getComputedStyle = (element: Element) => {
+        const style: Record<string, string> = { position: element === badge ? "fixed" : "static" };
+        return { ...style, getPropertyValue: (name: string) => style[name] ?? "" };
+      };
+      const image = document.getElementById("i") as HTMLImageElement;
+      const frame = createInlineFrame(image, image);
+      placeAt(frame, 150, 150, 100, 100);
+      placeAt(image, 150, 150, 100, 100);
+      wrappingToolbar(frame, 150, 102);
+      for (const [key, value] of Object.entries({ naturalWidth: 400, naturalHeight: 400, complete: true, clientWidth: 100, getClientRects: () => [{}] })) Object.defineProperty(image, key, { configurable: true, value });
+      attachInlineZoom(frame, { kind: "raster", open: () => {} });
+      control(frame, "Zoom in").click();
+      nextFrame();
+      // The badge arrives straight after the toolbar was placed: within the
+      // limit, the list already read stands for now.
+      placeAt(badge, 150, 110, 190, 30);
+      log.append(badge);
+      await Promise.resolve();
+      await Promise.resolve();
+      nextFrame();
+      expect(frame.classList.contains("has-toolbar-below")).toBe(false);
+      // Nothing else changes; once the limit is up, the timer the placement
+      // set runs, and the page is read again.
+      expect(timers).toHaveLength(1);
+      later(250);
+      for (const run of timers.splice(0)) run();
+      nextFrame();
+      expect(frame.classList.contains("has-toolbar-below")).toBe(true);
+    } finally {
+      Object.defineProperty(globalThis, "setTimeout", saved!);
+    }
   });
 
-  test("while no toolbar shows, the page is not observed at all", async () => {
-    const { window, document, nextFrame } = dom('<p><img id="i" alt="Narrow" src="a.png"></p>');
-    window.innerWidth = 400;
-    window.innerHeight = 600;
-    (document as any).elementFromPoint = (x: number, y: number) => (x < 0 || y < 0 || x > 400 || y > 600 ? null : document.body);
-    window.getComputedStyle = (element: Element) => ({ position: "static", getPropertyValue: () => "" });
+  // The page's observers, counted: one observed (not yet disconnected) for
+  // as long as the count is above 0. The prototype is linkedom's own, put
+  // back by `restore`.
+  function countObservers(window: any) {
     const observing = { count: 0 };
     const proto = window.MutationObserver.prototype;
     const observe = proto.observe;
@@ -1861,6 +2001,16 @@ describe("inline controls for narrow media", () => {
       observing.count -= 1;
       return disconnect.call(this);
     };
+    return { observing, restore: () => Object.assign(proto, { observe, disconnect }) };
+  }
+
+  test("the page is observed only while a toolbar shows: from zoom to fit, with no change of the page needed to let go", () => {
+    const { window, document, nextFrame } = dom('<p><img id="i" alt="Narrow" src="a.png"></p>');
+    window.innerWidth = 400;
+    window.innerHeight = 600;
+    (document as any).elementFromPoint = (x: number, y: number) => (x < 0 || y < 0 || x > 400 || y > 600 ? null : document.body);
+    window.getComputedStyle = () => ({ position: "static", getPropertyValue: () => "" });
+    const { observing, restore } = countObservers(window);
     try {
       const image = document.getElementById("i") as HTMLImageElement;
       const frame = createInlineFrame(image, image);
@@ -1869,22 +2019,62 @@ describe("inline controls for narrow media", () => {
       wrappingToolbar(frame, 150, 102);
       for (const [key, value] of Object.entries({ naturalWidth: 400, naturalHeight: 400, complete: true, clientWidth: 100, getClientRects: () => [{}] })) Object.defineProperty(image, key, { configurable: true, value });
       const zoom = attachInlineZoom(frame, { kind: "raster", open: () => {} });
+      // Hovered and focused at fit where the pointer does not hover: no toolbar shows.
+      frame.dispatchEvent(event(window, "pointerenter"));
+      frame.dispatchEvent(event(window, "focusin"));
+      nextFrame();
       expect(observing.count).toBe(0);
       // Shown (zoomed): observed.
       control(frame, "Zoom in").click();
       nextFrame();
       expect(observing.count).toBe(1);
-      // Back at fit, not hovered or focused: let go at the next change.
+      // Back at fit: let go at once.
       zoom.fit();
-      nextFrame();
-      document.body.append(document.createElement("p"));
-      await Promise.resolve();
-      await Promise.resolve();
-      nextFrame();
       expect(observing.count).toBe(0);
     } finally {
-      proto.observe = observe;
-      proto.disconnect = disconnect;
+      restore();
+    }
+  });
+
+  test("where the pointer hovers, a toolbar the pointer and focus leave is let go right away, and small media never shows one", () => {
+    const saved = Object.getOwnPropertyDescriptor(globalThis, "matchMedia");
+    Object.defineProperty(globalThis, "matchMedia", { configurable: true, writable: true, value: (query: string) => ({ matches: query === "(hover: hover)" }) });
+    const { window, document } = dom('<p><img id="i" alt="Narrow" src="a.png"><img id="s" alt="Badge" src="b.png"></p>');
+    window.innerWidth = 400;
+    window.innerHeight = 600;
+    (document as any).elementFromPoint = (x: number, y: number) => (x < 0 || y < 0 || x > 400 || y > 600 ? null : document.body);
+    window.getComputedStyle = () => ({ position: "static", getPropertyValue: () => "" });
+    const { observing, restore } = countObservers(window);
+    try {
+      const image = document.getElementById("i") as HTMLImageElement;
+      const frame = createInlineFrame(image, image);
+      placeAt(frame, 150, 150, 100, 100);
+      placeAt(image, 150, 150, 100, 100);
+      wrappingToolbar(frame, 150, 102);
+      attachInlineZoom(frame, { kind: "raster", open: () => {} });
+      // linkedom matches no :hover: the hover is the frame's own `matches`.
+      let hovered = false;
+      const matches = frame.matches.bind(frame);
+      (frame as any).matches = (selector: string) => (selector === ":hover" ? hovered : matches(selector));
+      hovered = true;
+      frame.dispatchEvent(event(window, "pointerenter"));
+      expect(observing.count).toBe(1);
+      hovered = false;
+      frame.dispatchEvent(event(window, "pointerleave"));
+      expect(observing.count).toBe(0);
+      // A badge below 96px is small: hovered, it shows no toolbar.
+      const badge = document.getElementById("s") as HTMLImageElement;
+      const small = createInlineFrame(badge, badge);
+      placeAt(small, 300, 150, 40, 40);
+      placeAt(badge, 300, 150, 40, 40);
+      attachInlineZoom(small, { kind: "raster", open: () => {} });
+      (small as any).matches = (selector: string) => selector === ":hover";
+      small.dispatchEvent(event(window, "pointerenter"));
+      expect(observing.count).toBe(0);
+    } finally {
+      restore();
+      if (saved) Object.defineProperty(globalThis, "matchMedia", saved);
+      else delete (globalThis as Record<string, unknown>).matchMedia;
     }
   });
 

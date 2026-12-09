@@ -22,10 +22,9 @@ const TOOLBAR_TOP = "--media-zoom-toolbar-top";
 type Box = { left: number; top: number; right: number; bottom: number };
 
 // One placement's context, as every step of it reads it: the frame placed
-// for (`host`), its toolbar, and the page's chrome that could cover it, each
-// piece with its border box clipped to the visible area (`boxes`, in the
-// same order).
-type Placement = { host: HTMLElement; toolbar: HTMLElement; chrome: Element[]; boxes: Box[] };
+// for (`host`), and the boxes of the page's chrome that could cover it,
+// each clipped to the visible area.
+type Placement = { host: HTMLElement; boxes: Box[] };
 
 // The overlap of two client boxes, or null where they do not overlap.
 function intersection(a: Box, b: Box): Box | null {
@@ -82,7 +81,6 @@ type ChromeState = {
   scannedAt: number;
   stale: boolean;
   observer: MutationObserver | null;
-  frameQueued: boolean;
   trailing: ReturnType<typeof setTimeout> | null;
 };
 const chromeStates = new WeakMap<Document, ChromeState>();
@@ -90,7 +88,7 @@ const RESCAN_INTERVAL_MS = 250;
 
 function chromeState(document: Document): ChromeState {
   let state = chromeStates.get(document);
-  if (!state) chromeStates.set(document, (state = { elements: null, scannedAt: 0, stale: true, observer: null, frameQueued: false, trailing: null }));
+  if (!state) chromeStates.set(document, (state = { elements: null, scannedAt: 0, stale: true, observer: null, trailing: null }));
   return state;
 }
 
@@ -116,13 +114,21 @@ function pageChrome(document: Document): Element[] {
   return state.elements;
 }
 
-// Changes inside a host this module places a toolbar for (its own classes
-// and styles as it places, the media's zoom) are not the page's, or every
-// placement would set off the next.
-const placementHosts = new WeakSet<Element>();
-function withinPlacementHost(node: Node): boolean {
-  for (let element: Element | null = node.nodeType === 1 ? (node as Element) : node.parentElement; element; element = element.parentElement) {
-    if (placementHosts.has(element)) return true;
+// The hosts this module places a toolbar for, each with its toolbar. Their
+// own writes are not the page's changes, or every placement would set off
+// the next (ownWrite): an attribute of the host itself (the classes and
+// styles placement sets, and the zoom's own state on the frame), and
+// anything in its toolbar, which no author writes. An authored change
+// inside a host (an attribute of the image, which a `:has` rule can make
+// another element fixed by) is the page's like any other.
+const placementHosts = new WeakMap<Element, Element>();
+function ownWrite(record: MutationRecord): boolean {
+  const target = record.target;
+  for (let element: Element | null = target.nodeType === 1 ? (target as Element) : target.parentElement; element; element = element.parentElement) {
+    const toolbar = placementHosts.get(element);
+    if (!toolbar) continue;
+    if (element === target) return record.type === "attributes";
+    return toolbar.contains(target);
   }
   return false;
 }
@@ -135,7 +141,7 @@ function observeChrome(document: Document): void {
   const Observer = document.defaultView?.MutationObserver;
   if (state.observer || !Observer) return;
   state.observer = new Observer(records => {
-    if (!records.some(record => !withinPlacementHost(record.target))) return;
+    if (records.every(ownWrite)) return;
     state.stale = true;
     requestChromePlacement(document);
   });
@@ -153,19 +159,15 @@ function stopObservingChrome(document: Document): void {
   chromeStates.delete(document);
 }
 
-// Place every shown toolbar of the document again on the next frame, once
-// however often asked; a toolbar that no longer shows is let go at once.
+// Place every shown toolbar of the document again on the next frame, each
+// through its own watch's one queue (ToolbarScrollWatch.request), so a
+// change of the page and a scroll in the same frame place it once; a
+// toolbar that no longer shows is let go at once.
 function requestChromePlacement(document: Document): void {
-  const state = chromeStates.get(document);
-  const watches = shownWatches.get(document);
-  for (const watch of Array.from(watches ?? [])) if (!watch.shows()) watch.unwatch();
-  const view = document.defaultView;
-  if (!state || state.frameQueued || !watches?.size || typeof view?.requestAnimationFrame !== "function") return;
-  state.frameQueued = true;
-  view.requestAnimationFrame(() => {
-    state.frameQueued = false;
-    for (const watch of Array.from(watches)) watch.placeIfShown();
-  });
+  for (const watch of Array.from(shownWatches.get(document) ?? [])) {
+    if (watch.shows()) watch.request();
+    else watch.unwatch();
+  }
 }
 
 // What a point near `frame` shows, from one hit test: `clear` where the page
@@ -349,7 +351,7 @@ type ToolbarCandidate = { place: "above" | "below" | "beside" | "overlay"; layou
 // right-aligned image), but never past its left; the whole toolbar, not one
 // point of it, has to be in view where it goes.
 export function placeCompactToolbar(host: HTMLElement, toolbar: HTMLElement | null, mediaBox: () => ClientBox): void {
-  placementHosts.add(host);
+  if (toolbar) placementHosts.set(host, toolbar);
   for (const property of [TOOLBAR_SHIFT, TOOLBAR_LEFT, TOOLBAR_TOP, TOOLBAR_WIDTH]) host.style.removeProperty(property);
   host.classList.remove(TOOLBAR_BESIDE_CLASS, TOOLBAR_WRAPPED_CLASS, TOOLBAR_BELOW_CLASS);
   if (!toolbar) return;
@@ -358,17 +360,14 @@ export function placeCompactToolbar(host: HTMLElement, toolbar: HTMLElement | nu
   // The page's chrome that could cover a place: its rendered sticky and
   // fixed elements, other than those around or inside the media, each by its
   // border box within the visible area.
-  const chrome: Element[] = [];
   const boxes: Box[] = [];
   for (const element of pageChrome(host.ownerDocument)) {
     if (!element.isConnected || element.contains(host) || host.contains(element) || !isDrawn(element)) continue;
     const rect = element.getBoundingClientRect();
     const box = intersection({ left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }, visible);
-    if (!box) continue;
-    chrome.push(element);
-    boxes.push(box);
+    if (box) boxes.push(box);
   }
-  const placement: Placement = { host, toolbar, chrome, boxes };
+  const placement: Placement = { host, boxes };
   // The toolbar laid out in rows no wider than `room` (one row where it
   // fits), measured: four 44px controls wrap in a narrow pane.
   const oneRow = layOutToolbar(host, toolbar, null);
@@ -387,20 +386,25 @@ export function placeCompactToolbar(host: HTMLElement, toolbar: HTMLElement | nu
   const besideRight = media.left + media.width;
   const besideRightLayout = sizedFor(visible.right - besideRight);
   const besideLeftLayout = sizedFor(media.left - visible.left);
-  // A 4px gap below the top of the part in view, where there is room for
-  // it: what is left there gives it up rather than the place.
-  const topFor = (layout: ToolbarLayout, left: number) => {
-    const top = visibleTop(placement, frame, visible, { left, right: left + layout.width });
+  // At the top of the part in view, a place is tried with a 4px gap below
+  // that top where there is room for it (what is left there gives it up
+  // rather than the place), then on the exact edge: the gap is never what
+  // keeps a toolbar that fits on the edge from fitting whole (more chrome
+  // just below it).
+  const atTop = (place: "beside" | "overlay", layout: ToolbarLayout, x: number): ToolbarCandidate[] => {
+    const top = visibleTop(placement, frame, visible, { left: x, right: x + layout.width });
     const end = Math.min(frame.top + frame.height, visible.bottom) - layout.height;
-    return top + clamp(end - top, 0, 4);
+    const gap = clamp(end - top, 0, 4);
+    const exact = { place, layout, x, y: top };
+    return gap > 0 ? [{ ...exact, y: top + gap }, exact] : [exact];
   };
   const candidates: ToolbarCandidate[] = [
     { place: "above", layout: aboveBelowLayout, x: aboveBelowLeft, y: frame.top - aboveBelowLayout.height },
     { place: "below", layout: aboveBelowLayout, x: aboveBelowLeft, y: frame.bottom },
-    { place: "beside", layout: besideRightLayout, x: besideRight, y: topFor(besideRightLayout, besideRight) },
-    { place: "beside", layout: besideLeftLayout, x: media.left - besideLeftLayout.width, y: topFor(besideLeftLayout, media.left - besideLeftLayout.width) },
+    ...atTop("beside", besideRightLayout, besideRight),
+    ...atTop("beside", besideLeftLayout, media.left - besideLeftLayout.width),
     // Over the top of the part in view: the one place left in view.
-    { place: "overlay", layout: aboveBelowLayout, x: aboveBelowLeft, y: topFor(aboveBelowLayout, aboveBelowLeft) },
+    ...atTop("overlay", aboveBelowLayout, aboveBelowLeft),
   ];
   // A place fits whole when the toolbar's box lies inside the visible area
   // and meets no chrome box and no covered sample: the first that does
@@ -553,10 +557,9 @@ export class ToolbarScrollWatch {
   constructor(private readonly hooks: {
     shows(): boolean;
     place(): void;
+    // Run on the next frame behind the owner's gate (its ownership check);
+    // `cancelled` instead where it no longer owns the media.
     nextFrame(run: () => void, cancelled: () => void): void;
-    // Run now behind the owner's gate (its ownership check), as `nextFrame`
-    // runs a frame; `cancelled` instead where it no longer owns the media.
-    gate(run: () => void, cancelled: () => void): void;
     document(): Document;
   }) {}
 
@@ -581,27 +584,26 @@ export class ToolbarScrollWatch {
     // Scroll does not bubble, but a capturing listener on the document hears
     // every scroller's. A change of the view's size (a shorter window, the
     // visual viewport under a software keyboard), height alone included,
-    // moves what is in view as a scroll does.
-    document.addEventListener("scroll", onScroll, { capture: true, passive: true });
-    // So does panning a pinch-zoomed page, which scrolls the visual viewport.
-    // A resize can also make an element chrome with no change to the page's
-    // elements (a media query's breakpoint): it marks the chrome stale first.
-    const resized = () => {
+    // moves what is in view as a scroll does, and so does panning a
+    // pinch-zoomed page, which scrolls the visual viewport. Each also marks
+    // the page's chrome stale (read again within the rate limit): a resize
+    // can cross a media query's breakpoint, and a restyle no mutation
+    // reports is seen at the next scroll.
+    const moved = () => {
       chromeState(document).stale = true;
       onScroll();
     };
-    view?.addEventListener("resize", resized);
-    view?.visualViewport?.addEventListener("resize", resized);
-    const stopVisual = onVisualViewportChange(view?.visualViewport, onScroll);
+    document.addEventListener("scroll", moved, { capture: true, passive: true });
+    view?.addEventListener("resize", moved);
+    const stopVisual = onVisualViewportChange(view?.visualViewport, moved);
     // The page changing places it again too (observeChrome).
     let watches = shownWatches.get(document);
     if (!watches) shownWatches.set(document, (watches = new Set()));
     watches.add(this);
     observeChrome(document);
     this.stop = () => {
-      document.removeEventListener("scroll", onScroll, { capture: true });
-      view?.removeEventListener("resize", resized);
-      view?.visualViewport?.removeEventListener("resize", resized);
+      document.removeEventListener("scroll", moved, { capture: true });
+      view?.removeEventListener("resize", moved);
       stopVisual();
       watches.delete(this);
       if (watches.size === 0) stopObservingChrome(document);
@@ -618,16 +620,6 @@ export class ToolbarScrollWatch {
   // Whether the toolbar watched shows now.
   shows(): boolean {
     return this.hooks.shows();
-  }
-
-  // For a change outside this toolbar's own events (the page's), in a frame
-  // already: placed now if it shows, else let go.
-  placeIfShown(): void {
-    if (!this.stop) return;
-    this.hooks.gate(() => {
-      if (this.hooks.shows()) this.hooks.place();
-      else this.unwatch();
-    }, () => this.unwatch());
   }
 
   unwatch(): void {

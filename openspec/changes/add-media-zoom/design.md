@@ -689,14 +689,23 @@ in where a sample is covered by something no box holds), then by share,
 then by control width. The first uncovered row of the media's visible part
 (`visibleTop`) is the lower of the chrome boxes' bottom edges across the
 place's own columns (`chromeEdge`) and the hit test's first clear row
-(`hitTestEdge`), until both agree.
+(`hitTestEdge`), until both agree. A place at that top is tried with a 4px
+gap below it, where there is room, and then on the exact edge, so the gap
+never keeps a toolbar that fits on the edge from fitting whole.
 
 The list of chrome is read with one pass over the page (`pageChrome`: one
 `querySelectorAll` and a computed position each) per placement. While a
 toolbar shows, every scroll, resize and change of the page (a
-MutationObserver taking every kind, changes inside the hosts the placement
-writes to, `placementHosts`, excepted) places every shown toolbar again,
-once a frame, and marks the list stale; a page that keeps changing (a reply
+MutationObserver taking every kind) places every shown toolbar again through
+that toolbar's one frame queue (`ToolbarScrollWatch.request`, so a change
+and a scroll in one frame place it once), and marks the list stale. Only
+the placement's and the zoom's own writes are not the page's (`ownWrite`:
+an attribute of a placement host, anything in its toolbar); an authored
+change inside the frame (an image attribute a `:has` rule keys on) is. A
+toolbar is watched exactly while it shows (`syncWatch` in the inline
+controller, on every change of what shows it: hover, focus, zoom, fit,
+size), so leaving lets the watch, and the observer with the last one, go
+at once; a page that keeps changing (a reply
 streaming into the chat) is read at most every 250 ms
 (`RESCAN_INTERVAL_MS`), the last list standing in between, with one more
 placement when the interval is up so its last change is read. A list kept

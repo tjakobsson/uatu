@@ -2186,8 +2186,10 @@ check; no paint beyond the box and no paint order is read (known limits:
 shadows, outlines and pseudo-elements beyond the box, restyles with no DOM
 change until the next scroll, resize or mutation, and chrome painted beneath
 the content counting as covering). The list is read with one pass over the
-page per placement; while a toolbar shows, scrolls, resizes and any page
-mutation re-place it once a frame, and a page that keeps changing (a
+page per placement; a toolbar is watched exactly while it shows, and then
+scrolls, resizes and any page mutation (but the placement's and the zoom's
+own writes to the frame and its toolbar, `ownWrite`) mark the list stale and
+re-place it through its one frame queue, and a page that keeps changing (a
 streaming chat reply) is read at most every 250 ms; while none shows,
 nothing is observed (`pageChrome`, `observeChrome`). It
 registers no `wheel` listener, so it never holds up a scroll. Touch gets a

@@ -1230,6 +1230,21 @@ E2E fixtures go through `/__e2e/reset` extras, as in
 - [x] 63.7 `tests/collected.ts` (the collection wait); `SHORT_VIEWS` shared
   by the short-view e2e matrices; `bestKnownSource`.
 
+## 64. Fifty-seventh review fixes
+
+- [x] 64.1 A document or visual-viewport scroll marks the chrome list stale
+  too, within the 250 ms rate limit.
+- [x] 64.2 A toolbar is watched exactly while it shows (`syncWatch` on
+  hover, focus, zoom, fit and size changes); leaving lets it go at once.
+- [x] 64.3 A place at the top of the part in view is tried with the 4px gap
+  and then on the exact edge.
+- [x] 64.4 One frame queue per toolbar: a change of the page and a scroll
+  in one frame place it once.
+- [x] 64.5 Only the placement's and the zoom's own writes are ignored
+  (`ownWrite`); an authored change inside the frame is the page's.
+- [x] 64.6 The trailing-rescan test drives its timer by hand.
+- [x] 64.7 `Placement` holds only the host and the chrome boxes.
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with
