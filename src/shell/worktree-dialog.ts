@@ -217,16 +217,20 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
 
   /** Whether a registration is a Git checkout, as far as Hub state says
    *  without running Git: a linked worktree, a main checkout that can host
-   *  worktrees, or a main workspace with worktrees still registered under it.
-   *  Anything else — a folder deleted outside Uatu included, whose `.git` went
-   *  with it (#504) — is a folder, never claimed to be a checkout. The one
-   *  rule for that wording on the dashboard's rows (pages.ts) and in the
-   *  switcher (hub-nav.ts). */
+   *  worktrees, a main workspace with worktrees still registered under it,
+   *  one in a repository family, or one whose HEAD the Hub read (a branch, or
+   *  detached; a `.git` file's checkout included). Anything else — a folder
+   *  deleted outside Uatu included, whose `.git` and HEAD went with it
+   *  (#504) — is a folder, never claimed to be a checkout. The one rule for
+   *  that wording and for the guarded Remove from Uatu on the dashboard's
+   *  rows (pages.ts), and for the switcher's repository groups and row
+   *  actions (hub-nav.ts). */
   function workspaceIsCheckout(
-    workspace: { id: string; parentId?: string; createWorktree?: boolean },
+    workspace: { id: string; parentId?: string; createWorktree?: boolean; repositoryId?: string; branch?: string; detached?: boolean },
     workspaces: readonly { parentId?: string }[],
   ): boolean {
     return Boolean(workspace.parentId) || workspace.createWorktree === true
+      || workspace.repositoryId !== undefined || workspace.branch !== undefined || workspace.detached === true
       || workspaces.some(candidate => candidate.parentId === workspace.id);
   }
 
@@ -243,7 +247,7 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
    *  replaced path; nothing is ever recreated. `label` names the workspace
    *  as its opener's row names it. */
   function worktreeRowActions(
-    workspace: { id: string; running: boolean; parentId?: string; createWorktree?: boolean; ownership?: string; availability?: "missing" | "replaced" },
+    workspace: { id: string; running: boolean; parentId?: string; createWorktree?: boolean; repositoryId?: string; branch?: string; detached?: boolean; ownership?: string; availability?: "missing" | "replaced" },
     workspaces: readonly { parentId?: string }[],
     label: string,
   ): {

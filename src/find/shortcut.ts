@@ -210,7 +210,10 @@ function installHostBridge(): void {
       if (shortcutsHeld()) return;
       projectSearch?.(seedFromSelection());
     },
+    // ⌘G. Held like the others: a find bar left open behind the switcher
+    // must not move while the switcher covers it.
     step(delta: number) {
+      if (shortcutsHeld()) return;
       if (isFindBarOpen()) {
         step(delta);
       }

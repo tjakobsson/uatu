@@ -41,7 +41,7 @@ import { awaitConfirmedLive, holdManualReload, liveChannel } from "./live";
 import { setCurrentSessionRunning } from "./session-running";
 import { openWorktreeDialog, openWorktreeFork, openWorktreeMenu, workspaceIsCheckout, worktreeRowActions, type WorktreeDialogSource } from "./worktree-dialog";
 import { closeSwitcher, focusSwitcherControl, refreshSwitcher, registerSwitcherHub, switcherPanel, type SwitcherHub, type SwitcherHubFacts } from "./switcher";
-import { START_WORDS, distinguishingTails, matchesSearch } from "./switcher-model";
+import { START_WORDS, distinguishingTails, matchesSearch, type StartState, type SwitcherBadge } from "./switcher-model";
 import { watchWorktreeInventory, WORKTREES_CHANGED_EVENT } from "./worktree-live";
 
 export type HubWorkspaceSummary = {
@@ -85,15 +85,31 @@ export function checkoutName(workspace: HubWorkspaceSummary): string {
 
 // Duplicate display names are legal; the menu disambiguates them with the
 // workspace path (or stable id when no path is known).
+function sameNamed(workspaces: readonly HubWorkspaceSummary[], workspace: HubWorkspaceSummary): HubWorkspaceSummary[] {
+  const label = checkoutName(workspace);
+  return workspaces.filter(candidate => checkoutName(candidate) === label
+    && (!workspace.parentId || (candidate.parentId === workspace.parentId && candidate.repositoryId === workspace.repositoryId)));
+}
+
 export function workspaceMenuDetail(
   workspaces: HubWorkspaceSummary[],
   workspace: HubWorkspaceSummary,
 ): string | null {
-  const label = checkoutName(workspace);
-  const duplicates = workspaces.filter(candidate => checkoutName(candidate) === label
-    && (!workspace.parentId || (candidate.parentId === workspace.parentId && candidate.repositoryId === workspace.repositoryId)));
-  if (duplicates.length < 2) return null;
+  if (sameNamed(workspaces, workspace).length < 2) return null;
   return workspace.path || workspace.id;
+}
+
+// The same detail as a row's line 2 shows it: the shortest tail of the path
+// that the others of that name do not share (`…/work/api`), as repository
+// headings do, so a phone's narrow line keeps the part that tells them
+// apart. Accessible names keep the whole path.
+export function workspaceMenuDetailShown(
+  workspaces: HubWorkspaceSummary[],
+  workspace: HubWorkspaceSummary,
+): string | null {
+  const duplicates = sameNamed(workspaces, workspace);
+  if (duplicates.length < 2) return null;
+  return distinguishingTails(duplicates.map(entry => entry.path || entry.id))[duplicates.indexOf(workspace)] ?? workspace.path ?? workspace.id;
 }
 
 // The base-path parser lives with the URL chokepoint (the live channel keys
@@ -120,15 +136,32 @@ export function applyWorkspaceActivity(
   ));
 }
 
-// What the collapsed chip's badge says about OTHER workspaces. Awaiting
-// outranks finished, which outranks working: a question the user has to
-// answer is the thing worth a glance; work done that they have not seen is
-// worth a look; agents merely busy elsewhere are a quieter note.
-export type SwitcherBadge =
-  | { kind: "awaiting"; count: number }
-  | { kind: "finished"; count: number }
-  | { kind: "working"; count: number }
-  | null;
+// A list answer replaces the folded list, but the stream's word can be newer
+// than it: activity reported after the answer was asked for (`reportedAt`
+// above `reportsBefore`, the report count when the request went out) is
+// kept for every row, so a checkout that started meanwhile is not shown
+// stopped (and offered Remove from Uatu) by a slow answer. The current
+// workspace also keeps the stream's word that its child is gone, however
+// old: the list says running for as long as a stop is in progress, and the
+// chip must not blink live meanwhile.
+export function foldNewerActivity(
+  workspaces: HubWorkspaceSummary[],
+  activity: WorkspaceActivityMap,
+  reportedAt: ReadonlyMap<string, number>,
+  reportsBefore: number,
+  currentId: string | null,
+): HubWorkspaceSummary[] {
+  let folded = workspaces;
+  for (const [ws, facts] of activity) {
+    const newer = (reportedAt.get(ws) ?? 0) > reportsBefore;
+    if (newer || (ws === currentId && !facts.running)) folded = applyWorkspaceActivity(folded, ws, facts);
+  }
+  return folded;
+}
+
+// What the collapsed chip's badge says about OTHER workspaces
+// (SwitcherBadge, switcher-model.ts).
+export type { SwitcherBadge } from "./switcher-model";
 
 // Counts only workspaces the hub list has: the stream never reports a
 // workspace being forgotten, so activity for one the list no longer names is
@@ -538,19 +571,15 @@ export function orderCheckouts(
 }
 
 // The repository family a workspace belongs to, by its main checkout's id: a
-// child's parent, or the workspace itself when it is a Git checkout (it can
-// host worktrees, has children, or reports a HEAD). Null outside any
-// repository family. Read from the Hub's explicit facts, never from names.
+// child's parent, or the workspace itself when it is a Git checkout by the
+// one rule its row actions use too (workspaceIsCheckout: it can host
+// worktrees, has children, or reports a HEAD). Null outside any repository
+// family. Read from the Hub's explicit facts, never from names.
 // Whether a main checkout can fork (`createWorktree`) is a separate fact:
 // + New reads that, not this.
 export function checkoutRepositoryKey(workspaces: readonly HubWorkspaceSummary[], workspace: HubWorkspaceSummary): string | null {
   if (workspace.parentId) return workspace.parentId;
-  const gitCheckout = workspace.createWorktree === true
-    || workspace.repositoryId !== undefined
-    || workspace.branch !== undefined
-    || workspace.detached === true
-    || workspaces.some(candidate => candidate.parentId === workspace.id);
-  return gitCheckout ? workspace.id : null;
+  return workspaceIsCheckout(workspace, workspaces) ? workspace.id : null;
 }
 
 // A repository family's name: its main checkout's, or the key itself while
@@ -639,8 +668,11 @@ export function layoutCheckouts(
 export type CheckoutRow = {
   // Line 1: the checkout's name.
   name: string;
-  // Line 2: muted facts; `state` is the one state word, if any.
+  // Line 2: muted facts as shown; `state` is the one state word, if any.
   facts: string[];
+  // The same facts in full (a whole path), for the accessible name and
+  // the search.
+  spokenFacts: string[];
   state: WorkspaceMenuState;
   // The status mark: a live dot, a hollow one, or a spinner while busy.
   mark: "live" | "hollow" | "busy";
@@ -660,11 +692,15 @@ export function checkoutRow(
     const branch = checkoutBranchLabel(workspace);
     if (branch !== name) facts.push(branch);
   }
+  const spokenFacts = [...facts];
   const detail = workspaceMenuDetail(workspaces, workspace);
-  if (detail !== null) facts.push(detail);
+  if (detail !== null) {
+    facts.push(workspaceMenuDetailShown(workspaces, workspace)!);
+    spokenFacts.push(detail);
+  }
   const state = workspaceMenuState(workspace, activity, workspaces);
   const mark = !workspace.running || workspace.availability ? "hollow" : state?.tone === "working" ? "busy" : "live";
-  return { name, facts, state, mark };
+  return { name, facts, spokenFacts, state, mark };
 }
 
 export function initHubNav(): void {
@@ -722,7 +758,7 @@ export function initHubNav(): void {
   // What a stopped row's start is up to, by workspace id: the rows are
   // re-rendered whenever the list or the stream changes, so a row's own
   // node cannot carry it. Cleared once the workspace runs.
-  const rowStart = new Map<string, "starting" | "unlock" | "failed">();
+  const rowStart = new Map<string, StartState>();
   // The menu + New or a row's More actions opened, while it is on screen: a
   // popup of the switcher's, mounted inside its panel.
   let popup: HTMLElement | null = null;
@@ -780,7 +816,24 @@ export function initHubNav(): void {
     const api = worktreeApi;
     const items: { label: string; danger?: boolean; choose: (button: HTMLButtonElement) => void }[] = [];
     if (allowed.refresh) {
-      items.push({ label: "Retry refresh", choose: button => { button.focus(); void refreshHubState(); } });
+      // Focus stays on the row's button. A checkout the read restores may
+      // offer nothing more (running, and no worktree Uatu created), and its
+      // button goes: focus then moves to the row itself, which opens it now.
+      items.push({
+        label: "Retry refresh",
+        choose: button => {
+          button.focus();
+          void refreshHubState().then(() => {
+            if (button.isConnected) return;
+            const panel = switcherPanel();
+            const focused = document.activeElement;
+            // Only focus the refresh itself dropped, never focus the reader moved.
+            if (!panel || (focused !== document.body && focused !== panel && focused !== panel.querySelector("#switcher-search"))) return;
+            const link = rowItems.get(workspace.id)?.querySelector<HTMLElement>(".switcher-row:not([aria-disabled='true'])");
+            if (link) focusSwitcherControl(link);
+          });
+        },
+      });
     }
     for (const [label, dialog] of [["Delete worktree", allowed.delete], ["Remove from Uatu", allowed.forget]] as const) {
       if (!api || !dialog) continue;
@@ -823,10 +876,13 @@ export function initHubNav(): void {
 
   // Each row's item: the row's link and, when its checkout allows any action,
   // its More actions button. The item stays the same node for as long as its
-  // workspace is listed, and the button for as long as its name holds, so an
-  // open menu and focus on the button survive every live refresh; only the
-  // link is rebuilt, when what it shows changed.
+  // workspace is listed, and the button for as long as it offers anything,
+  // so an open menu and focus on the button survive every live refresh, a
+  // rename or branch switch included: a new name relabels the button and an
+  // open menu in place. Only the link is rebuilt, when what it shows changed.
   const rowItems = new Map<string, HTMLElement>();
+  // The name each row's button and menu say, as last rendered.
+  const rowNames = new Map<string, string>();
   const rowItem = (workspace: HubWorkspaceSummary, link: HTMLAnchorElement, name: string): HTMLElement => {
     let item = rowItems.get(workspace.id);
     if (!item) {
@@ -840,35 +896,43 @@ export function initHubNav(): void {
     const shownLink = item.querySelector<HTMLAnchorElement>(".switcher-row");
     if (!shownLink) item.prepend(link);
     else if (menuEntrySignatures.get(shownLink) !== menuEntrySignatures.get(link)) shownLink.replaceWith(link);
+    rowNames.set(workspace.id, name);
     const label = `More actions for ${name}`;
-    const shownButton = item.querySelector<HTMLButtonElement>(".switcher-row-more");
+    let button = item.querySelector<HTMLButtonElement>(".switcher-row-more");
     const offered = rowMenuItems(workspace).length > 0;
-    if (!offered) shownButton?.remove();
-    else if (shownButton?.getAttribute("aria-label") !== label) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "switcher-row-more";
-      button.setAttribute("aria-label", label);
-      button.title = label;
-      button.setAttribute("aria-haspopup", "menu");
-      button.setAttribute("aria-expanded", "false");
-      button.innerHTML = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="currentColor"><circle cx="3" cy="8" r="1.5"/><circle cx="8" cy="8" r="1.5"/><circle cx="13" cy="8" r="1.5"/></svg>';
-      // Read when pressed: the row's facts may have changed since it was built.
-      button.addEventListener("click", () => {
-        const items = rowMenuEntries(workspace.id, button);
+    if (!offered) {
+      button?.remove();
+      return item;
+    }
+    if (!button) {
+      const created = document.createElement("button");
+      created.type = "button";
+      created.className = "switcher-row-more";
+      created.setAttribute("aria-haspopup", "menu");
+      created.setAttribute("aria-expanded", "false");
+      created.innerHTML = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="currentColor"><circle cx="3" cy="8" r="1.5"/><circle cx="8" cy="8" r="1.5"/><circle cx="13" cy="8" r="1.5"/></svg>';
+      // Read when pressed: the row's facts and name may have changed since
+      // it was built.
+      created.addEventListener("click", () => {
+        const items = rowMenuEntries(workspace.id, created);
         if (items.length === 0) return;
         openWorktreeMenu({
-          label: `Actions for ${name}`,
+          label: `Actions for ${rowNames.get(workspace.id) ?? name}`,
           items,
           ...inSwitcherPanel(),
           onOpen: (menu, setItems) => {
             popup = menu;
-            rowMenu = { workspaceId: workspace.id, button, menu, labels: items.map(item => item.label).join("\n"), setItems };
+            rowMenu = { workspaceId: workspace.id, button: created, menu, labels: items.map(item => item.label).join("\n"), setItems };
           },
-        }, button);
+        }, created);
       });
-      if (shownButton) shownButton.replaceWith(button);
-      else item.append(button);
+      item.append(created);
+      button = created;
+    }
+    if (button.getAttribute("aria-label") !== label) {
+      button.setAttribute("aria-label", label);
+      button.title = label;
+      if (rowMenu?.button === button && rowMenu.menu.isConnected) rowMenu.menu.setAttribute("aria-label", `Actions for ${name}`);
     }
     return item;
   };
@@ -887,7 +951,7 @@ export function initHubNav(): void {
       const state = !workspace.running && !workspace.availability && pending
         ? { text: START_WORDS[pending], tone: "stopped" as const }
         : row.state;
-      if (!matchesSearch([row.name, workspace.branch, workspace.displayName, workspace.id, ...row.facts, state?.text, repository], query)) return null;
+      if (!matchesSearch([row.name, workspace.branch, workspace.displayName, workspace.id, ...row.spokenFacts, state?.text, repository], query)) return null;
 
       const item = document.createElement("a");
       item.className = "hub-menu-item switcher-row";
@@ -915,9 +979,10 @@ export function initHubNav(): void {
       const second = document.createElement("span");
       second.className = "switcher-row-line2";
       const parts: Node[] = [];
+      // Each fact (branch, path) is cut on its own; the state word never is.
       for (const fact of row.facts) {
         const span = document.createElement("span");
-        span.className = "switcher-part";
+        span.className = "switcher-part switcher-fact";
         span.textContent = fact;
         parts.push(span);
       }
@@ -942,7 +1007,7 @@ export function initHubNav(): void {
       // Both lines and the state in words, then what Enter does.
       const spokenState = state?.tone === "working" ? "Agent working" : state?.text;
       const action = workspace.availability ? "Not available" : !workspace.running ? "Start and go to checkout" : "Go to checkout";
-      item.setAttribute("aria-label", `${[row.name, ...row.facts, ...(spokenState ? [spokenState] : [])].join(", ")}. ${action}`);
+      item.setAttribute("aria-label", `${[row.name, ...row.spokenFacts, ...(spokenState ? [spokenState] : [])].join(", ")}. ${action}`);
 
       if (workspace.availability) {
         item.setAttribute("aria-disabled", "true");
@@ -966,7 +1031,7 @@ export function initHubNav(): void {
       const detail = workspaceMenuDetail(latest, workspace);
       return rowItem(workspace, item, detail === null ? row.name : `${row.name}, ${detail}`);
     };
-    for (const id of rowItems.keys()) if (!isListed(id)) rowItems.delete(id);
+    for (const id of rowItems.keys()) if (!isListed(id)) { rowItems.delete(id); rowNames.delete(id); }
     const layout = layoutCheckouts(latest, activity, currentId);
     container.classList.toggle("is-grouped", layout.headings);
     // Every row on screen, wherever it sits: when the list flips between
@@ -1142,17 +1207,6 @@ export function initHubNav(): void {
     if (listedRunning === true) rowStart.delete(currentId);
     setCurrentSessionRunning(listedRunning);
   };
-  // A list answer replaces the folded list, but the stream's word on the
-  // current workspace can outlive it: that the child is gone (the list says
-  // running for as long as a stop is in progress, and the chip must not
-  // blink live meanwhile), or that the session runs again, reported after
-  // the answer was asked for.
-  const foldCurrent = (workspaces: HubWorkspaceSummary[], reportsBefore: number): HubWorkspaceSummary[] => {
-    const facts = activity.get(currentId);
-    if (!facts) return workspaces;
-    const keep = !facts.running || (reportedAt.get(currentId) ?? 0) > reportsBefore;
-    return keep ? applyWorkspaceActivity(workspaces, currentId, facts) : workspaces;
-  };
   // Resolves whether the hub answered.
   const refreshHubState = async (): Promise<boolean> => {
     const request = ++requested;
@@ -1168,7 +1222,7 @@ export function initHubNav(): void {
       return true;
     }
     applied = request;
-    latest = foldCurrent(fresh.workspaces, reportsBefore);
+    latest = foldNewerActivity(fresh.workspaces, activity, reportedAt, reportsBefore, currentId);
     worktreeApi = fresh.worktreeApi;
     for (const ws of [...activity.keys()]) {
       if (!isListed(ws) && (reportedAt.get(ws) ?? 0) <= reportsBefore) {
@@ -1262,7 +1316,7 @@ export function initHubNav(): void {
     // Where this page is, for the Hub dashboard's and Settings' Back control.
     trackHubLocation(currentId, () => {
       const current = latest.find(entry => entry.id === currentId);
-      return current ? workspaceName(current) : currentId;
+      return current ? { name: workspaceName(current), path: current.path } : null;
     });
 
     // A Hub that serves worktree operations publishes inventory

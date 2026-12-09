@@ -25,7 +25,8 @@
 
 import { escapeHtml, escapeHtmlAttribute } from "../shared/html";
 import { createVisualViewportSizer, type VisualViewportSizer } from "../shared/visual-viewport";
-import { START_WORDS, middleTruncate, nextListSelection, switcherSpokenName } from "./switcher-model";
+import { START_WORDS, middleTruncate, nextListSelection, switcherSpokenName, type StartState, type SwitcherBadge } from "./switcher-model";
+import { uiMode } from "./ui-mode";
 
 // What the Hub's part (hub-nav.ts) contributes.
 export type SwitcherHubFacts = {
@@ -39,9 +40,9 @@ export type SwitcherHubFacts = {
   running: boolean | null;
   // Whether the chip's liveness dot shows the session live.
   live: boolean;
-  badge: { kind: "awaiting" | "finished" | "working"; count: number } | null;
+  badge: SwitcherBadge;
   badgeLabel: string;
-  start: "starting" | "unlock" | "failed" | null;
+  start: StartState | null;
   // Why the current checkout cannot run (`Missing checkout`, `Missing
   // folder`, `Identity conflict`), or null: the card says it and offers no
   // Start.
@@ -79,7 +80,7 @@ export function resetSwitcherForTests(): void {
   root = null;
 }
 
-const touchMode = () => document.documentElement.dataset.uiMode === "touch";
+const touchMode = () => uiMode() === "touch";
 
 // The dialog's state while open.
 const state = {
@@ -227,8 +228,12 @@ function paintBadge(badge: HTMLElement | null, value: SwitcherHubFacts["badge"])
 // Touch's sheet fits the visible viewport while it is open: iOS lays the
 // software keyboard over the layout viewport, so a sheet sized to it keeps
 // its last rows (the search's results) behind the keyboard. The sheet is
-// placed at the visible region's top and ends at its bottom.
+// placed at the visible region's top and ends at its bottom. A visible
+// region too short for the status card, search, footer and rows together (a
+// phone in landscape with the keyboard up) marks the sheet `data-short`:
+// the status card and footer fold away so the list keeps the room.
 let visualSizer: VisualViewportSizer | null = null;
+const SHORT_SHEET_HEIGHT = 280;
 
 function fitSheetToVisualViewport(panel: HTMLElement, fit: boolean): void {
   if (!fit) {
@@ -241,8 +246,10 @@ function fitSheetToVisualViewport(panel: HTMLElement, fit: boolean): void {
       if (metrics === null) {
         panel.style.removeProperty("--switcher-visual-top");
         panel.style.removeProperty("--switcher-visual-bottom");
+        panel.removeAttribute("data-short");
         return;
       }
+      panel.toggleAttribute("data-short", metrics.height < SHORT_SHEET_HEIGHT);
       const below = Math.max(0, window.innerHeight - metrics.offsetTop - metrics.height);
       panel.style.setProperty("--switcher-visual-top", `${Math.round(metrics.offsetTop)}px`);
       panel.style.setProperty("--switcher-visual-bottom", `${Math.round(below)}px`);
@@ -251,10 +258,26 @@ function fitSheetToVisualViewport(panel: HTMLElement, fit: boolean): void {
   visualSizer.attach();
 }
 
+// A popover open behind the dialog (Files options) sits in the top layer,
+// above the dialog and its backdrop, and would stay clickable while the
+// dialog is modal: it closes as the dialog opens. The switcher's own menus
+// are no popovers, and any inside the panel are left alone.
+function closeBackgroundPopovers(panel: HTMLElement): void {
+  for (const popover of document.querySelectorAll<HTMLElement>("[popover]")) {
+    if (panel.contains(popover)) continue;
+    try {
+      if (popover.matches(":popover-open")) popover.hidePopover();
+    } catch {
+      // A browser without popovers has none open.
+    }
+  }
+}
+
 export function openSwitcher(options: { opener?: HTMLElement } = {}): void {
   initSwitcher();
   const panel = $<HTMLElement>("#hub-menu");
   if (!panel || !hub) return;
+  closeBackgroundPopovers(panel);
   const opener = options.opener ?? (touchMode() ? $<HTMLElement>("#switcher-button") : $<HTMLElement>("#hub-toggle"));
   state.opener = opener ?? null;
   state.query = "";

@@ -2,12 +2,13 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { parseHTML } from "linkedom";
 
 import { resetAppBasePathForTests } from "../shared/app-url";
-import { worktreeForkIcon } from "./worktree-dialog";
+import { worktreeForkIcon, worktreeRowActions } from "./worktree-dialog";
 import { createLiveChannel, type LiveChannel, type LiveChannelStatus } from "./live-channel";
 import { disposeLiveChannel, installLiveChannelForTests, watchPageLifecycle } from "./live";
 import { currentSessionRunningFact, onCurrentSessionRunning, resetCurrentSessionRunningForTests } from "./session-running";
 import {
   applyWorkspaceActivity,
+  foldNewerActivity,
   checkoutBranchLabel,
   checkoutName,
   checkoutRepositoryKey,
@@ -29,6 +30,7 @@ import {
   switcherBadgeLabel,
   workspaceIdFromBasePath,
   workspaceMenuDetail,
+  workspaceMenuDetailShown,
   workspaceMenuState,
 } from "./hub-nav";
 
@@ -108,13 +110,13 @@ describe("checkoutRow", () => {
 
   test("a worktree is named by its branch, which line 2 doesn't repeat; line 2 holds one state", () => {
     expect(checkoutRow(all, child, awaiting))
-      .toEqual({ name: "fix/pane-heights", facts: [], state: { text: "Awaiting you", tone: "awaiting" }, mark: "live" });
+      .toEqual({ name: "fix/pane-heights", facts: [], spokenFacts: [], state: { text: "Awaiting you", tone: "awaiting" }, mark: "live" });
     expect(checkoutRow(all, child, new Map())).toMatchObject({ name: "fix/pane-heights", facts: [], state: null });
   });
 
   test("a main checkout: the repository, then its branch; stopped is hollow", () => {
     expect(checkoutRow(all, docs, new Map()))
-      .toEqual({ name: "octo-docs", facts: ["main"], state: { text: "Stopped", tone: "stopped" }, mark: "hollow" });
+      .toEqual({ name: "octo-docs", facts: ["main"], spokenFacts: ["main"], state: { text: "Stopped", tone: "stopped" }, mark: "hollow" });
   });
 
   test("another repository's worktree leaves its repository to the group heading; a busy one has a spinner", () => {
@@ -478,6 +480,29 @@ describe("workspace menu labels", () => {
     expect(workspaceMenuDetail(duplicates, duplicates[2]!)).toBeNull();
   });
 
+  test("line 2 shows the shortest path tail that tells duplicates apart; the accessible name and search keep the whole path", () => {
+    const duplicates = [
+      summary("api", true, "API", "/home/me/work/api"),
+      summary("api-2", false, "API", "/home/me/play/api"),
+      summary("docs", false, "Docs", "/home/me/docs"),
+    ];
+    expect(workspaceMenuDetailShown(duplicates, duplicates[0]!)).toBe("…/work/api");
+    expect(workspaceMenuDetailShown(duplicates, duplicates[1]!)).toBe("…/play/api");
+    expect(workspaceMenuDetailShown(duplicates, duplicates[2]!)).toBeNull();
+    expect(checkoutRow(duplicates, duplicates[1]!, new Map())).toMatchObject({ facts: ["…/play/api"], spokenFacts: ["/home/me/play/api"] });
+  });
+
+  test("the repository groups and the row actions share one checkout rule: a standalone registration with a readable HEAD is both grouped and removable", () => {
+    for (const head of [{ branch: "main" }, { detached: true }]) {
+      const standalone: { id: string; displayName: string; path: string; running: boolean; parentId?: string; branch?: string; detached?: boolean } = { ...summary("linked", false), ...head };
+      expect(checkoutRepositoryKey([standalone], standalone)).toBe("linked");
+      expect(worktreeRowActions(standalone, [standalone], "linked").forget?.view).toBe("forget");
+    }
+    const folder: { id: string; displayName: string; path: string; running: boolean; parentId?: string } = summary("notes", false);
+    expect(checkoutRepositoryKey([folder], folder)).toBeNull();
+    expect(worktreeRowActions(folder, [folder], "notes").forget).toBeUndefined();
+  });
+
   test("a duplicate without a path falls back to the stable id", () => {
     const duplicates = [
       summary("api", true, "API", ""),
@@ -613,6 +638,26 @@ describe("switcher activity", () => {
     expect(updated.map(workspace => workspace.running)).toEqual([true, true]);
     expect(updated[0]).toBe(list[0]);
     expect(applyWorkspaceActivity(list, "unknown", facts(true))).toEqual(list);
+  });
+
+  test("a list answer asked before a report keeps that newer report, for every row; older reports yield to it", () => {
+    // The list request went out after report 3; "beta" started at report 5,
+    // "gamma" stopped at report 2, before it.
+    const answer = [summary("current", true), summary("beta", false), summary("gamma", true)];
+    const activity = new Map([["beta", facts(true)], ["gamma", facts(false)]]);
+    const reportedAt = new Map([["beta", 5], ["gamma", 2]]);
+    const folded = foldNewerActivity(answer, activity, reportedAt, 3, "current");
+    expect(folded.map(workspace => [workspace.id, workspace.running])).toEqual([["current", true], ["beta", true], ["gamma", true]]);
+    // So the started checkout no longer offers Remove from Uatu.
+    expect(folded.find(workspace => workspace.id === "beta")!.running).toBe(true);
+  });
+
+  test("the current workspace keeps the stream's word that its child is gone, however old; a running report only when newer", () => {
+    const answer = [summary("current", true)];
+    expect(foldNewerActivity(answer, new Map([["current", facts(false)]]), new Map([["current", 1]]), 3, "current")[0]!.running).toBe(false);
+    const stopped = [summary("current", false)];
+    expect(foldNewerActivity(stopped, new Map([["current", facts(true)]]), new Map([["current", 1]]), 3, "current")[0]!.running).toBe(false);
+    expect(foldNewerActivity(stopped, new Map([["current", facts(true)]]), new Map([["current", 4]]), 3, "current")[0]!.running).toBe(true);
   });
 });
 
@@ -1816,7 +1861,7 @@ describe("the Checkouts rows in the switcher", () => {
     expect(page.menu.hidden).toBe(true);
     page.open();
     await waitFor(() => page.entry("twin").textContent?.includes("twin-moved") === true);
-    expect(page.entry("twin").textContent).toContain("/src/twin-moved");
+    expect(page.entry("twin").textContent).toContain("…/twin-moved");
     expect(page.entry("twin") === twin).toBe(false);
     expect(page.entry("cold") === cold).toBe(true);
     expect(page.list.children.length).toBe(shown.length);
@@ -1888,7 +1933,8 @@ describe("the Checkouts rows in the switcher", () => {
     // tells them apart.
     const twin = page.entry("twin");
     expect(twin.getAttribute("href")).toBe("/s/twin/");
-    expect(twin.textContent).toContain("/src/twin");
+    expect(twin.textContent).toContain("…/twin");
+    expect(twin.getAttribute("aria-label")).toContain("/src/twin");
     expect(page.click(twin).defaultPrevented).toBe(false);
     // Open-elsewhere gestures are the anchor's to handle.
     expect(page.click(twin, { metaKey: true }).defaultPrevented).toBe(false);

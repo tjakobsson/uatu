@@ -1255,13 +1255,29 @@ html[data-ui-mode="touch"] .switcher-row-more {
   font-weight: 700;
 }
 
+/* Line 2's facts (branch, path) shrink and are cut each on its own; the
+   separators and the state word keep their width, so a long branch never
+   hides whether the checkout awaits you. */
 .switcher-row-line2 {
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--text-subtle);
   font-size: 0.82rem;
   line-height: 1.3;
+}
+
+.switcher-row-line2 > * {
+  flex: 0 0 auto;
+}
+
+.switcher-row-line2 > .switcher-fact {
+  flex: 0 1 auto;
+  min-width: 1.5em;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .switcher-sep {
@@ -1337,6 +1353,13 @@ html[data-ui-mode="touch"] .switcher-grab {
 
 html[data-ui-mode="touch"] .switcher-search input {
   font-size: 16px;
+}
+
+/* A visible region too short for everything (shell/switcher.ts: a phone in
+   landscape with the keyboard up): the status card and footer fold away, so
+   the list ends above the keyboard with its rows still reachable. */
+html[data-ui-mode="touch"] .switcher[data-short] :is(.switcher-status, .switcher-footer) {
+  display: none;
 }
 
 /* A phone in landscape: two columns, the status card, search and footer on

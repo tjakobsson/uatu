@@ -17,17 +17,18 @@ describe("what the Back control names", () => {
     expect(hubLocationLabel("uatu", null)).toBe("uatu");
   });
 
-  test("the record keeps the exact in-app location: path, query and fragment", () => {
-    expect(hubReturnLocation("uatu-sandbox", "uatu-sandbox", url("/s/uatu-sandbox/docs/guide.md?view=source#install"), "/s/uatu-sandbox/")).toEqual({
+  test("the record keeps the registration's folder and the exact in-app location: path, query and fragment", () => {
+    expect(hubReturnLocation("uatu-sandbox", "/home/me/uatu-sandbox", "uatu-sandbox", url("/s/uatu-sandbox/docs/guide.md?view=source#install"), "/s/uatu-sandbox/")).toEqual({
       workspace: "uatu-sandbox",
+      path: "/home/me/uatu-sandbox",
       label: "uatu-sandbox · docs/guide.md",
       href: "/s/uatu-sandbox/docs/guide.md?view=source#install",
     });
   });
 
   test("a credential in the URL is never part of the record", () => {
-    expect(hubReturnLocation("uatu", "uatu", url("/s/uatu/docs/a.md?t=secret&view=source#install"), base).href).toBe("/s/uatu/docs/a.md?view=source#install");
-    expect(hubReturnLocation("uatu", "uatu", url("/s/uatu/?t=secret"), base).href).toBe("/s/uatu/");
-    expect(hubReturnLocation("uatu", "uatu", url("/s/uatu/?commit=0123456&t=a&t=b"), base).href).toBe("/s/uatu/?commit=0123456");
+    expect(hubReturnLocation("uatu", "/home/me/uatu", "uatu", url("/s/uatu/docs/a.md?t=secret&view=source#install"), base).href).toBe("/s/uatu/docs/a.md?view=source#install");
+    expect(hubReturnLocation("uatu", "/home/me/uatu", "uatu", url("/s/uatu/?t=secret"), base).href).toBe("/s/uatu/");
+    expect(hubReturnLocation("uatu", "/home/me/uatu", "uatu", url("/s/uatu/?commit=0123456&t=a&t=b"), base).href).toBe("/s/uatu/?commit=0123456");
   });
 });

@@ -9,15 +9,15 @@
 
 import { appState } from "./state";
 import { presentationLocalStorage } from "./presentation-storage";
-import { onUiModeChange, readUiModeOverride, setUiMode, uiMode } from "./ui-mode";
+import { onUiModeChange, readUiModeOverride, setUiMode, uiMode, type UiMode } from "./ui-mode";
 
 // Phone width: the same breakpoint as styles.css's `(max-width: 640px)`
 // media queries (the stacked layout); change both together.
 export const NARROW_QUERY = "(max-width: 640px)";
 
 export function shouldOfferTouchLayout(input: {
-  mode: "touch" | "desktop";
-  override: "touch" | "desktop" | null;
+  mode: UiMode;
+  override: UiMode | null;
   narrow: boolean;
   previewShown: boolean;
   dismissed: boolean;

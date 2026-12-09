@@ -11,7 +11,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { parseHTML } from "linkedom";
 import { dashboardPage } from "../hub/pages";
 
-import { bindWorktreeBranches, openWorktreeDialog, openWorktreeFork, worktreeDialogStyle, worktreeProvenanceLabel, worktreeRowActions, worktreeRowFrom, type WorktreeDialogOptions } from "./worktree-dialog";
+import { bindWorktreeBranches, openWorktreeDialog, openWorktreeFork, worktreeDialogStyle, worktreeProvenanceLabel, workspaceIsCheckout, worktreeRowActions, worktreeRowFrom, type WorktreeDialogOptions } from "./worktree-dialog";
 
 const API = "/api/hub/worktrees";
 
@@ -537,6 +537,21 @@ describe("what a registered row may do (worktreeRowActions, shared by the dashbo
 
   test("a present plain folder keeps the dashboard's own Remove from Hub: nothing here", () => {
     expect(worktreeRowActions(folder, all, "Notes")).toEqual({ refresh: false });
+  });
+
+  test("a standalone registration whose HEAD the Hub read is a checkout, removed as one once stopped", () => {
+    // A `.git` file's checkout (a separate git dir, a worktree registered on
+    // its own): no fork entry point, no family, but a readable HEAD.
+    for (const head of [{ branch: "main" }, { detached: true }]) {
+      const standalone: { id: string; running: boolean; parentId?: string; branch?: string; detached?: boolean } = { id: "linked", running: false, ...head };
+      expect(workspaceIsCheckout(standalone, [standalone])).toBe(true);
+      expect(worktreeRowActions(standalone, [standalone], "linked")).toEqual({
+        forget: { view: "forget", id: "linked", label: "linked", dependents: 0, checkout: true },
+        refresh: false,
+      });
+    }
+    // A folder with no HEAD read stays a folder in both.
+    expect(workspaceIsCheckout(folder, all)).toBe(false);
   });
 
   test("a missing or replaced path offers Retry refresh and removal, running or not, and never deletion", () => {

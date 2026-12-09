@@ -1230,11 +1230,23 @@ async function credentialAction(id, action, body, button, busyLabel, errorTarget
     } catch (error) { setLocalError(errorTarget, error.message); }
   });
 }
+// Every read of the Hub's state on these pages goes through here, so the
+// pinned Back control (hub-return.ts) follows each one: a workspace stopped
+// or removed by any of the page's actions updates it at once. Null when the
+// Hub refused; a network failure rejects. \`requestedAt\` is taken just
+// before the request: the control orders reads by it.
+async function readHubState() {
+  const requestedAt = performance.now();
+  const response = await fetch("/api/hub/state");
+  if (!response.ok) return null;
+  const state = await response.json();
+  window.dispatchEvent(new CustomEvent(${JSON.stringify(HUB_STATE_EVENT)}, { detail: { requestedAt, state } }));
+  return state;
+}
 async function loadSettingsState() {
   try {
-    const response = await fetch("/api/hub/state");
-    if (!response.ok) throw new Error("Hub state could not be loaded.");
-    const state = await response.json();
+    const state = await readHubState();
+    if (!state) throw new Error("Hub state could not be loaded.");
     dashboardWorkspaces = state.workspaces || [];
     if (credentialsLoaded) renderCredentialCatalog();
   } catch (error) { showError(error.message); }
@@ -1529,9 +1541,8 @@ function childFolderPath(parent, name) {
   return parent + (parent.endsWith("/") || parent.endsWith("\\\\") ? "" : separator) + name;
 }
 async function refreshWorkspaceState() {
-  const response = await fetch("/api/hub/state");
-  if (!response.ok) return;
-  const state = await response.json();
+  const state = await readHubState();
+  if (!state) return;
   dashboardWorkspaces = state.workspaces || [];
   updateDefaultsFallbackNotice(state.workspaceDefaults);
 }
@@ -1736,15 +1747,10 @@ async function refresh(force) {
   if (!force && uiBusy > 0) return;
   if (!force && document.querySelector('dialog[open], [role="menu"][aria-label="Create worktree"]')) return;
   let state;
-  // When the read was asked for: the pinned Back control orders reads by it.
-  const requestedAt = performance.now();
   try {
-    const stateResponse = await fetch("/api/hub/state");
-    if (!stateResponse.ok) return;
-    state = await stateResponse.json();
+    state = await readHubState();
   } catch { return; }
-  // The pinned Back control (hub-return.ts) follows every read.
-  window.dispatchEvent(new CustomEvent(${JSON.stringify(HUB_STATE_EVENT)}, { detail: { requestedAt, state } }));
+  if (!state) return;
 
   // Capture at render time, not before the request: the user may have moved
   // focus while it was in flight. Rebuilt rows are matched by owner + action.

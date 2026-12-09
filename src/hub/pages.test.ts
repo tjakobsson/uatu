@@ -93,6 +93,7 @@ function dashboardRefreshHarness(entries: unknown[], overrides: Record<string, u
   const summaries = script.slice(mark("function shellSummary(shells)"), mark("function el(tag, className, text)"));
   const helpers = script.slice(mark("function workspaceLabel(w)"), mark("async function startRegisteredWorkspace"));
   const refreshSource = script.slice(mark("async function refresh(force)"), mark("// The device-session list"));
+  const readSource = script.slice(mark("async function readHubState()"), mark("async function loadSettingsState()"));
   const { document, window } = parseHTML('<html><body><div id="hub-version"></div><div id="sessions"></div><div id="workspaces"></div></body></html>');
   const row = (spec: any) => {
     const node = document.createElement("div"); node.className = "row";
@@ -114,7 +115,7 @@ function dashboardRefreshHarness(entries: unknown[], overrides: Record<string, u
     sessionUrl: (id: string) => "/s/" + id + "/",
     ...overrides,
   };
-  const refresh = new Function(...Object.keys(bindings), `let uiBusy=0, dashboardWorkspaces=[]; ${summaries} ${helpers} ${refreshSource}; return refresh;`)(...Object.values(bindings)) as (force?: boolean) => Promise<void>;
+  const refresh = new Function(...Object.keys(bindings), `let uiBusy=0, dashboardWorkspaces=[]; ${summaries} ${helpers} ${readSource} ${refreshSource}; return refresh;`)(...Object.values(bindings)) as (force?: boolean) => Promise<void>;
   return { document, refresh, announced };
 }
 

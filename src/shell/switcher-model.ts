@@ -35,6 +35,18 @@ export function switcherSpokenName(input: {
 // What a start from the switcher (a row, or the status card's Start) says
 // while it is under way or after it failed.
 export const START_WORDS = { starting: "Starting…", unlock: "Unlock in Hub…", failed: "Start failed" } as const;
+// Where a Start the switcher asked for stands.
+export type StartState = keyof typeof START_WORDS;
+
+// What the switcher's faces badge about OTHER workspaces. Awaiting outranks
+// finished, which outranks working: a question the user has to answer is the
+// thing worth a glance; work done that they have not seen is worth a look;
+// agents merely busy elsewhere are a quieter note.
+export type SwitcherBadge =
+  | { kind: "awaiting"; count: number }
+  | { kind: "finished"; count: number }
+  | { kind: "working"; count: number }
+  | null;
 
 // --- Repository headings -------------------------------------------------------
 

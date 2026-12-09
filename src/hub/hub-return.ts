@@ -1,17 +1,19 @@
 // The Hub pages' "← Back to <label>": one link back to where this Hub user
 // last was in a workspace on this device (shell/hub-return.ts remembers it),
-// pinned to the top of the viewport. Shown only while that workspace is still registered; a
+// pinned to the top of the viewport. Shown only while that workspace is still
+// registered, as the same folder (a forgotten workspace's slug goes to the
+// next folder with its basename, which is not where the reader was); a
 // stopped one is labelled so, and its session URL already offers Start and
 // reloads onto the same location. A location that no longer resolves (a
 // deleted file) is the session page's to explain.
 //
 // The bar follows the Hub's state: it renders from its own read at mount and
 // on a page-cache restore, and again from every read a page announces with
-// HUB_STATE_EVENT (the dashboard's refresh), so stopping or removing the
-// remembered workspace from the open dashboard updates it at once. Whichever
-// read was asked for last wins. It follows
-// the remembered location too: another tab writing it, or this tab coming
-// back into view, renders it again.
+// HUB_STATE_EVENT (pages.ts's readHubState: the dashboard's refresh, Add
+// workspace's after a folder change, Settings'), so stopping or removing the
+// remembered workspace from the open page updates it at once. Whichever read
+// was asked for last wins. It follows the remembered location too: another
+// tab writing it, or this tab coming back into view, renders it again.
 
 import { Buffer } from "node:buffer";
 
@@ -81,20 +83,21 @@ export function mountHubReturn(doc: Document, win: Window, key: string, stateEve
   const remembered = (): HubReturnLocation | null => {
     let value: unknown = null;
     try { value = JSON.parse(win.localStorage.getItem(key) || "null"); } catch { return null; }
-    const record = value as { workspace?: unknown; label?: unknown; href?: unknown } | null;
-    if (!record || typeof record.workspace !== "string" || typeof record.label !== "string" || typeof record.href !== "string") return null;
+    const record = value as { workspace?: unknown; path?: unknown; label?: unknown; href?: unknown } | null;
+    if (!record || typeof record.workspace !== "string" || typeof record.path !== "string" || typeof record.label !== "string" || typeof record.href !== "string") return null;
     // Only ever a path into that workspace's session on this origin.
-    if (record.label === "" || !record.href.startsWith(sessionBase(encodeURIComponent(record.workspace)))) return null;
-    return { workspace: record.workspace, label: record.label, href: record.href };
+    if (record.path === "" || record.label === "" || !record.href.startsWith(sessionBase(encodeURIComponent(record.workspace)))) return null;
+    return { workspace: record.workspace, path: record.path, label: record.label, href: record.href };
   };
   const show = (state: unknown) => {
     const location = remembered();
     if (!location) { hide(); return; }
     const workspaces = (state as { workspaces?: unknown } | null)?.workspaces;
-    const list = Array.isArray(workspaces) ? workspaces as { id?: unknown; running?: unknown; availability?: unknown }[] : [];
+    const list = Array.isArray(workspaces) ? workspaces as { id?: unknown; path?: unknown; running?: unknown; availability?: unknown }[] : [];
     const workspace = list.find(entry => entry && entry.id === location.workspace);
-    // Gone from the Hub, or its checkout missing on disk: nothing to go back to.
-    if (!workspace || workspace.availability) { hide(); return; }
+    // Gone from the Hub, its slug now another folder's, or its checkout
+    // missing on disk: nothing to go back to.
+    if (!workspace || workspace.path !== location.path || workspace.availability) { hide(); return; }
     const stopped = workspace.running === false;
     const name = `Back to ${location.label}${stopped ? " (stopped)" : ""}`;
     for (const slot of slots) {
