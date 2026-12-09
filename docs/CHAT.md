@@ -104,8 +104,10 @@ on a Pro/Max plan, where the CLI computes the figure. Neither is a bill.
 - **Prices.** They come from the model catalog OpenCode itself reads,
   `https://models.opencode.ai/experimental/v2.0/api.json`. The workspace server
   fetches it the first time a zero needs pricing, never waits for it, and
-  refreshes it at most hourly, revalidating with its ETag. If refreshes keep
-  failing, it stops using a copy that no fetch has validated for a day. Tests
+  refreshes it at most hourly, revalidating with its ETag. A failed fetch is
+  retried after a minute, then at doubling intervals up to the hour. If
+  refreshes keep failing, it stops using a copy that no fetch has validated for
+  a day. Tests
   use a fake catalog and make no request.
 - **Arithmetic.** OpenCode's own, as of the 2.4.4 client Uatu pins: per step,
   with the step's context (input plus cache read and write) choosing a

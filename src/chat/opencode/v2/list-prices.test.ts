@@ -217,6 +217,38 @@ describe("ListPrices", () => {
     expect(prices.price(usage, SOL)).toBe(usage);
   });
 
+  test("a failed load is retried after about a minute, backing off toward the TTL, and a success resets it", async () => {
+    let clock = 0;
+    const attempts: number[] = [];
+    let fail = true;
+    const prices = new ListPrices(async () => {
+      attempts.push(clock);
+      if (fail) throw new Error("offline");
+      return { table: priceTable(CATALOG) };
+    }, { ttlMs: 60 * 60_000, now: () => clock });
+    const tryAt = async (at: number) => { clock = at; prices.warm(); await prices.settled(); };
+    await tryAt(0);
+    await tryAt(59_999);
+    await tryAt(60_000);
+    await tryAt(60_000 + 119_999);
+    await tryAt(60_000 + 120_000);
+    // 0, +1 min, +2 min: the gap doubles from a minute.
+    expect(attempts).toEqual([0, 60_000, 180_000]);
+    // Never longer than the TTL between attempts.
+    for (let at = 180_000; attempts.length < 10; at += 60 * 60_000) await tryAt(at);
+    expect(attempts.slice(-2)[1]! - attempts.slice(-2)[0]!).toBe(60 * 60_000);
+    // A success is current for the full TTL, and a later failure starts again from a minute.
+    fail = false;
+    await tryAt(attempts.at(-1)! + 60 * 60_000);
+    const loadedAt = attempts.at(-1)!;
+    await tryAt(loadedAt + 60 * 60_000 - 1);
+    expect(attempts.at(-1)).toBe(loadedAt);
+    fail = true;
+    await tryAt(loadedAt + 60 * 60_000);
+    await tryAt(loadedAt + 60 * 60_000 + 60_000);
+    expect(attempts.slice(-2)).toEqual([loadedAt + 60 * 60_000, loadedAt + 60 * 60_000 + 60_000]);
+  });
+
   test("one load runs at a time", async () => {
     let count = 0;
     let release!: () => void;

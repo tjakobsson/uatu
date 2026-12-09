@@ -54,6 +54,8 @@ const TTL_MS = 60 * 60 * 1000;
 // A catalog no fetch has validated for a day is too old to price from.
 const MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 30_000;
+// After a failed load the next attempt waits a minute, doubling toward the TTL.
+const RETRY_MS = 60 * 1000;
 const DEFAULT_SOURCE = "https://models.opencode.ai";
 // OpenCode's v2 catalog (packages/core/src/models-dev.ts `catalogPath`); chat models are the ones sessions run.
 const CATALOG_PATH = "/experimental/v2.0/api.json?type=chat";
@@ -147,6 +149,8 @@ export class ListPrices {
   private table: PriceTable | undefined;
   private etag: string | undefined;
   private attemptedAt = Number.NEGATIVE_INFINITY;
+  // Consecutive failed loads; each doubles the wait before the next attempt.
+  private failures = 0;
   private validatedAt = Number.NEGATIVE_INFINITY;
   private loading: Promise<void> | undefined;
   private readonly listeners = new Set<() => void>();
@@ -161,15 +165,17 @@ export class ListPrices {
   }
 
   /**
-   * Starts a load when there is none yet or it is older than the TTL. A failure
-   * waits out the TTL too, and keeps the catalog in use until it is a day past
-   * its last validation.
+   * Starts a load when there is none yet or it is older than the TTL. After a
+   * failure the next attempt waits a minute, doubling toward the TTL; a failure
+   * keeps the catalog in use until it is a day past its last validation.
    */
   warm(): void {
-    if (!this.load || this.loading || this.now() - this.attemptedAt < this.ttlMs) return;
+    const wait = this.failures === 0 ? this.ttlMs : Math.min(this.ttlMs, RETRY_MS * 2 ** (this.failures - 1));
+    if (!this.load || this.loading || this.now() - this.attemptedAt < wait) return;
     this.attemptedAt = this.now();
     const started = this.attemptedAt;
     this.loading = this.load(this.etag).then(result => {
+      this.failures = 0;
       const wasAvailable = this.available();
       this.validatedAt = started;
       if (result !== "unchanged") {
@@ -178,7 +184,7 @@ export class ListPrices {
       } else if (wasAvailable) return;
       // A new catalog, or an expired one a 304 made usable again.
       for (const listener of this.listeners) listener();
-    }, () => undefined).finally(() => { this.loading = undefined; });
+    }, () => { this.failures += 1; }).finally(() => { this.loading = undefined; });
   }
 
   /** Whether a current catalog is held: without one, a zero stays unpriced only for now. */
