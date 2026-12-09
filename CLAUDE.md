@@ -144,9 +144,8 @@ src/
 │                   clip, never inside it; no wheel listener, touch-action by zoom
 │                   state; the zoom carry that matches re-rendered media;
 │                   toolbar-placement puts its compact toolbar where it
-│                   shows; page-chrome: the page's sticky/fixed chrome
-│                   cache, kept current from mutations while a toolbar
-│                   shows), and the one shared fullscreen viewer (viewer:
+│                   shows, clear of the page's sticky and fixed elements),
+│                   and the one shared fullscreen viewer (viewer:
 │                   `dialog.media-viewer`, layout committed at rest and
 │                   exposed as `data-zoom-state`). Surfaces pass in what they
 │                   know; zoom/ imports nothing from preview/, chat/ or
