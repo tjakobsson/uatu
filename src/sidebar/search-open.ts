@@ -62,9 +62,11 @@ export async function openSearchResult(
 
   // Rule A: this is a user navigation, so Follow turns off and history gets an
   // entry, exactly as a tree click would.
-  await applyUserRowClick(target.documentId);
+  // A load that did not land may leave an older render on screen, where this
+  // hit's ordinal can point at a different occurrence. Reveal nothing then.
+  const presented = await applyUserRowClick(target.documentId);
 
-  if (matchText.length === 0) {
+  if (!presented || matchText.length === 0) {
     return;
   }
 
