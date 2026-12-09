@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { parseHTML } from "linkedom";
 
+import { sessionBasePath } from "../session-contract/paths";
 import { HUB_STATE_EVENT, hubReturnBar, hubReturnKey, mountHubReturn } from "./hub-return";
 
 const key = hubReturnKey("alice");
@@ -13,7 +14,7 @@ async function mounted(stored: unknown, workspaces: unknown[]) {
     fetch: async () => Response.json({ workspaces }),
   });
   // Resolves once the Hub's state has answered and the control rendered.
-  await mountHubReturn(document as unknown as Document, window as unknown as Window, key, HUB_STATE_EVENT);
+  await mountHubReturn(document as unknown as Document, window as unknown as Window, key, HUB_STATE_EVENT, sessionBasePath);
   return [...document.querySelectorAll("[data-hub-return]")] as unknown as HTMLElement[];
 }
 
@@ -41,7 +42,7 @@ test("the newest read wins: a state read before the one on screen is dropped, wh
     fetch: async () => Response.json({ workspaces: [{ id: "atlas", running: true }] }),
   });
   const before = performance.now();
-  await mountHubReturn(document as unknown as Document, window as unknown as Window, key, HUB_STATE_EVENT);
+  await mountHubReturn(document as unknown as Document, window as unknown as Window, key, HUB_STATE_EVENT, sessionBasePath);
   const stopped = () => !(document.querySelector("[data-hub-return-stopped]") as unknown as HTMLElement).hidden;
   const announce = (requestedAt: number, running: boolean) => window.dispatchEvent(new window.CustomEvent(HUB_STATE_EVENT, {
     detail: { requestedAt, state: { workspaces: [{ id: "atlas", running }] } },

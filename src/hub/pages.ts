@@ -8,13 +8,12 @@
 
 import logoAssetPath from "../assets/uatu-logo.svg" with { type: "file" };
 
-import { Buffer } from "node:buffer";
-
 import { escapeHtml } from "../shared/html";
+import { sessionBasePath } from "../session-contract/paths";
 import { PWA_ICON_VERSION } from "../pwa/icons";
 import { worktreeDialogScript } from "../shell/worktree-dialog";
 import { createDashboardGroups, dashboardGroupsStyle } from "./dashboard-groups";
-import { HUB_STATE_EVENT, hubReturnBar, hubReturnKey, hubReturnStyle, mountHubReturn } from "./hub-return";
+import { HUB_STATE_EVENT, hubReturnBar, hubReturnKey, hubReturnStyle, hubUserScope, mountHubReturn } from "./hub-return";
 import { agentAccountsPaneStyle, createAgentAccountsPane } from "./agent-accounts-pane";
 import { createPersonalChatPreferencesPane } from "./personal-chat-preferences-pane";
 import { LOCAL_CREDENTIAL_ASSIGNMENT_WARNING, SCP_REMOTE_PATTERN } from "./credential-presentation";
@@ -467,7 +466,7 @@ function authenticatedChrome(current: AuthenticatedPage, user?: string): string 
   ${link("settings", "/settings", "Settings")}
   <form class="sign-out" method="post" action="/logout"><button type="submit">Sign out</button></form>
 </nav>${notificationsScript(current)}${user === undefined ? "" : `
-<script type="module">(${mountHubReturn.toString()})(document, window, ${JSON.stringify(hubReturnKey(user))}, ${JSON.stringify(HUB_STATE_EVENT)});</script>`}`;
+<script type="module">(${mountHubReturn.toString()})(document, window, ${JSON.stringify(hubReturnKey(user))}, ${JSON.stringify(HUB_STATE_EVENT)}, ${sessionBasePath.toString()});</script>`}`;
 }
 
 /** Shared server-rendered Hub shell; callers supply trusted presentation markup. */
@@ -511,7 +510,7 @@ export function loginPage(options: { error?: string; next?: string } = {}): stri
 // credential, device, and folder state stays current without a reload.
 function authenticatedPage(pageName: AuthenticatedPage, authenticatedUser: string): string {
   const sharedUidWarning = escapeHtml(LOCAL_CREDENTIAL_ASSIGNMENT_WARNING);
-  const sharedUidDismissalKey = JSON.stringify(`uatu.hub.notice.shared-uid-v1:${Buffer.from(authenticatedUser).toString("base64url")}`);
+  const sharedUidDismissalKey = JSON.stringify(`uatu.hub.notice.shared-uid-v1:${hubUserScope(authenticatedUser)}`);
   const sharedUidAdvisory = `<p class="advisory" data-shared-uid-warning><span>${sharedUidWarning}</span><button type="button" data-dismiss-shared-uid>Dismiss</button></p>`;
   const addFolder = `<section class="pane">
   <div class="pane-header"><h2>Add workspace</h2><span id="browse-path" class="pane-meta"></span></div>
@@ -1928,6 +1927,10 @@ async function refresh(force) {
           // checkout's title link was therefore never actually defused;
           // fix the selector so it is.
           const title = node.querySelector(".row-title a"); if (title) title.removeAttribute("href");
+        }
+        // Retry refresh is the shared rule's, as in the switcher's row menus;
+        // the warning above is this row's own.
+        if (allowed.refresh) {
           const retry = el("button", null, "Retry refresh"); retry.onclick = () => refresh(true); actions.append(retry);
         }
         if (w.parentId) {
