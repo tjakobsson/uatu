@@ -53,6 +53,23 @@ test("non-Markdown code views show line numbers; Markdown fenced blocks do not",
   await expect(codeLines).toHaveCount(3);
   await expect(codeLines.nth(0)).toHaveAttribute("data-ln", "1");
   await expect(codeLines.nth(2)).toHaveAttribute("data-ln", "3");
+  // The gutter must not give each line its own render layer: a positioned
+  // line (or positioned ::before number) is one WebKit layer per source line,
+  // and an 11k-line file then made every keystroke on the page take ~300 ms in
+  // Safari and UatuCode Desktop.
+  const positioning = await codeLines.first().evaluate(line => ({
+    line: getComputedStyle(line).position,
+    number: getComputedStyle(line, "::before").position,
+  }));
+  expect(positioning).toEqual({ line: "static", number: "static" });
+  // The number still sits in the gutter, left of the code's first character.
+  const geometry = await codeLines.first().evaluate(line => {
+    const text = document.createRange();
+    text.selectNodeContents(line);
+    const padding = parseFloat(getComputedStyle(line).paddingLeft);
+    return { codeStart: text.getBoundingClientRect().left - line.getBoundingClientRect().left, padding };
+  });
+  expect(Math.abs(geometry.codeStart - geometry.padding)).toBeLessThan(1);
 
   // Markdown view: fenced block has NO per-line gutter
   await openTreeFile(page, "with-code.md");
