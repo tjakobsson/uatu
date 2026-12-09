@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { srcsetCandidateUrls } from "./srcset";
+import { srcsetCandidates } from "./srcset";
 
 // What the HTML srcset parsing algorithm leaves as eligible candidates: a URL
 // (which may hold commas; it ends at whitespace, and trailing commas end the
@@ -43,7 +43,7 @@ describe("srcset candidates", () => {
   ];
   for (const [srcset, urls] of cases) {
     test(JSON.stringify(srcset), () => {
-      expect(srcsetCandidateUrls(srcset)).toEqual(urls);
+      expect(srcsetCandidates(srcset).map(candidate => candidate.url)).toEqual(urls);
     });
   }
 });

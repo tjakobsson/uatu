@@ -2421,11 +2421,11 @@ picked (`openOnceSourcePicked`), as soon as `currentSrc` names it
 (`awaitPick`, which also confirms an open viewer's replacement); a pick that
 fails opens on the candidate the browser names, failed as it is, and nothing
 when it names none (a pick settled for one selection says nothing once the
-picture selects again, the viewport's width and the device pixel ratio
-counting as part of the selection; where the browser names nothing new and
-nothing loads within 500 ms, the image it shows is taken as the pick if the
-current selection may pick it, `PICK_SETTLE_MS` in
-`preview/responsive-pick.ts`); the open is cancelled once the Preview is no longer the surface in front
+picture selects again, the viewport's width and height and the device pixel
+ratio counting as part of the selection; no density choice is predicted:
+where the browser names nothing new and nothing loads within 500 ms, the
+image it shows is taken as the pick if the current selection may pick it,
+`PICK_SETTLE_MS` in `preview/responsive-pick.ts`); the open is cancelled once the Preview is no longer the surface in front
 (`previewIsFrontSurface` in `shell/front-surface.ts`, the shell's one answer
 with its change event: another touch tab, the terminal fullscreen or the
 notification chat on desktop, another modal dialog open, the Preview inert,
@@ -2443,7 +2443,8 @@ dialog's height less the safe areas and, while a caption shows, the
 caption's band (its margin, one line, the gap below), with
 the toolbar's padding, gaps and border giving way to what is left, so root
 font, insets and view height are one calculation; and media a touch zoomed shows fit and expand,
-not the zoom steps, while nothing hovers it, on any device. A compact
+not the zoom steps, while nothing hovers it and keyboard focus is not inside
+it, on any device (the steps stay while either is). A compact
 toolbar's place counts as fitting it only with its controls at full size. A step
 that cannot change the scale (zoom out at the minimum), from a control, a
 key or the wheel, changes nothing (`zoomStepAt`): it does not apply the pan

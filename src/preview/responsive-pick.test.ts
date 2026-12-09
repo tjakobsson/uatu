@@ -59,28 +59,41 @@ afterEach(() => {
 });
 
 describe("the pick a responsive image's browser names", () => {
-  test("a switch between two <source>s that pick one URL alike is no new pick to wait for: the URL shown is it", () => {
+  test("a switch between two <source>s that pick one URL alike is taken once the settle bound passes, not predicted at once", () => {
     matches = { "(min-width: 600px)": true, "(max-width: 599px)": false };
     const { window, image, set } = page('<picture><source media="(min-width: 600px)" srcset="./shared.png"><source media="(max-width: 599px)" srcset="./shared.png 1x, ./shared.png 2x"><img src="./a.png" alt=""></picture>');
     window.devicePixelRatio = 2;
     set("currentSrc", `${BASE}shared.png`);
     notePickSettled(image);
     // Narrower: the other <source> matches; it picks the same URL, so no load
-    // follows and the browser goes on naming it.
+    // follows and the browser goes on naming it. Browsers choose densities
+    // their own ways, so nothing is predicted: the bound takes it.
     matches = { "(min-width: 600px)": false, "(max-width: 599px)": true };
+    expect(namedPick(image)).toBe("");
+    let picked = 0;
+    awaitPick(image, new AbortController().signal, () => true, () => { picked += 1; });
+    expect(picked).toBe(0);
+    elapse();
+    expect(picked).toBe(1);
     expect(namedPick(image)).toBe(`${BASE}shared.png`);
   });
 
-  test("a new selection that offers the old pick among others still waits where it would pick another at this density", () => {
+  test("a new selection that offers the old pick among others is not taken at once at any density; a new pick named in time is", () => {
     const { window, image, set } = page('<picture><source srcset="./small.png 1x"><img src="./a.png" alt=""></picture>');
     set("currentSrc", `${BASE}small.png`);
     notePickSettled(image);
     image.parentElement!.querySelector("source")!.setAttribute("srcset", "./small.png 1x, ./large.png 2x");
+    for (const ratio of [2, 1]) {
+      window.devicePixelRatio = ratio;
+      expect(namedPick(image)).toBe("");
+    }
     window.devicePixelRatio = 2;
-    expect(namedPick(image)).toBe("");
-    // At 1x the new selection could pick nothing but the URL shown.
-    window.devicePixelRatio = 1;
-    expect(namedPick(image)).toBe(`${BASE}small.png`);
+    let picked = 0;
+    awaitPick(image, new AbortController().signal, () => true, () => { picked += 1; });
+    set("currentSrc", `${BASE}large.png`);
+    nextFrame();
+    expect(picked).toBe(1);
+    expect(namedPick(image)).toBe(`${BASE}large.png`);
   });
 
   test("a new selection described by width is not judged by density: the old pick still waits", () => {

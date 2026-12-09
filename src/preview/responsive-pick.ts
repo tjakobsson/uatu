@@ -217,17 +217,17 @@ function settledForCurrentSelection(image: HTMLImageElement): boolean {
 // resize), the browser can still report the previous pick while the new one
 // loads: that names nothing yet, even where the new selection offers the
 // same URL (`small.png 1x` in both, a 2x display picking the new 2x
-// candidate), unless that URL is the only one the new selection could pick
-// at the display's density (two <source>s picking one URL alike: no load
-// follows, the pick is already shown). Empty for none; any other image's
+// candidate). Which candidate a browser takes at a density is its own
+// choice (Blink's geometric mean, a cached copy preferred), so it is never
+// predicted: a selection the browser answers with the image already shown
+// (two <source>s picking one URL alike, no load following) is taken by the
+// settle bound alone (see awaitPick). Empty for none; any other image's
 // `currentSrc` as is.
 export function namedPick(image: HTMLImageElement): string {
   const current = image.currentSrc;
   if (!current || !pictureOf(image)) return current;
   const settled = settledPicks.get(image);
-  if (settled && settled.src === current && !samePickSelection(settled.selection, pickSelection(image))) {
-    return onlyPickAtDensity(image) === current ? current : "";
-  }
+  if (settled && settled.src === current && !samePickSelection(settled.selection, pickSelection(image))) return "";
   return selectionMayPick(image, current) ? current : "";
 }
 
@@ -237,29 +237,6 @@ export function namedPick(image: HTMLImageElement): string {
 function selectionMayPick(image: HTMLImageElement, url: string): boolean {
   const { selections, fallback } = possibleSelections(image);
   return selections.some(candidates => candidates.some(candidate => candidate.url === url)) || (fallback && showsPreviewPlaceholder(image));
-}
-
-// The one URL the image's current selection could pick at the display's
-// density, resolved, where the page can tell: every selection it may make
-// (possibleSelections) picks it. Null where any of them could pick another,
-// or picks by width (which only `sizes` and the layout turn into a density).
-function onlyPickAtDensity(image: HTMLImageElement): string | null {
-  const ratio = image.ownerDocument.defaultView?.devicePixelRatio || 1;
-  const picks = possibleSelections(image).selections.map(candidates => pickAtDensity(candidates, ratio));
-  const first = picks[0] ?? null;
-  return first !== null && picks.every(pick => pick === first) ? first : null;
-}
-
-// The candidate a selection picks at `ratio` device pixels per CSS pixel:
-// the least dense one at least that dense, else the densest; null where
-// some candidate is described by width. One URL offered alone is picked
-// whatever its descriptor.
-function pickAtDensity(resolved: Candidate[], ratio: number): string | null {
-  if (resolved.length === 0) return null;
-  if (resolved.every(candidate => candidate.url === resolved[0]!.url)) return resolved[0]!.url;
-  if (resolved.some(candidate => candidate.density === null)) return null;
-  const byDensity = [...resolved].sort((a, b) => a.density! - b.density!);
-  return (byDensity.find(candidate => candidate.density! >= ratio) ?? byDensity[byDensity.length - 1]!).url;
 }
 
 // Wait for the browser to pick a responsive image's source: `picked` runs

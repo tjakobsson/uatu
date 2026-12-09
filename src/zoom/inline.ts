@@ -1243,14 +1243,29 @@ class InlineController implements InlineZoom {
     this.containerWatch = null;
   }
 
+  // Whether the compact toolbar shows, by the condition the stylesheet shows
+  // it on (styles.css, the `.media-zoom-toolbar` visibility rules): media not
+  // small, and hovered or holding focus where the primary pointer hovers,
+  // holding keyboard focus anywhere, zoomed by touch, or zoomed at all where
+  // the primary pointer does not hover. A mouse-zoomed toolbar the pointer
+  // and focus have left is hidden, and asks for no placement.
   private toolbarShows(): boolean {
-    if (!this.frame.isConnected || !this.frame.classList.contains(COMPACT_CLASS)) return false;
-    if (this.zoomed) return true;
-    try {
-      return this.frame.matches(":hover") || this.frame.matches(":focus-within");
-    } catch {
-      return false;
-    }
+    if (!this.frame.isConnected || this.small || !this.frame.classList.contains(COMPACT_CLASS)) return false;
+    const matches = (selector: string) => {
+      try {
+        return this.frame.matches(selector);
+      } catch {
+        return false;
+      }
+    };
+    if (matches(":has(:focus-visible)")) return true;
+    if (this.zoomed && this.frame.classList.contains(TOUCH_ZOOMED_CLASS)) return true;
+    const view = this.frame.ownerDocument.defaultView;
+    // Without matchMedia (no layout to ask), the primary pointer is taken not
+    // to hover: zoomed media then shows its toolbar.
+    const hovers = typeof view?.matchMedia === "function" && view.matchMedia("(hover: hover)").matches;
+    if (!hovers) return this.zoomed;
+    return matches(":hover") || matches(":focus-within");
   }
 }
 

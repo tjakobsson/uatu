@@ -332,7 +332,7 @@ function attachPreviewMediaZoom(container: ParentNode): void {
     const candidate = imageCandidate(image);
     if (candidate) candidates.push(candidate);
   }
-  const loaded = candidates.map(attachImage);
+  const loadChecks = candidates.map(attachImage);
   const root = previewRoot();
   if (!root) return;
   assignImageIdentities(root);
@@ -340,7 +340,7 @@ function attachPreviewMediaZoom(container: ParentNode): void {
   if (viewer?.identity && !matched.has(viewer.identity)) orphanViewer();
   syncPreviewViewer();
   // Images already loaded (from the cache) get no load event to wait for.
-  for (const checkAlreadyLoaded of loaded) checkAlreadyLoaded();
+  for (const checkAlreadyLoaded of loadChecks) checkAlreadyLoaded();
 }
 
 // Point an open viewer on a preview image at that image's current copy: its

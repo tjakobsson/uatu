@@ -363,12 +363,16 @@ function pointerEventsOf(element: Element): string | undefined {
   return element.ownerDocument.defaultView?.getComputedStyle?.(element)?.pointerEvents;
 }
 
+// Down the stack of hits at a point: chrome that paints nothing where it is
+// hit (undrawn, or a transparent wrapper's unpainted area: paintsAtHit) is
+// looked through, as the hit test itself does (probe), and the first hit
+// that paints decides: this chrome above, or the media's own frame or
+// anything else of the page above it.
 function paintsAboveAt(host: HTMLElement, chrome: Element, stack: Element[]): boolean {
   for (const hit of stack) {
-    if (chrome.contains(hit)) return true;
-    if (host.contains(hit)) return false;
     const holding = chromeHolding(host, hit);
-    if (holding && !isDrawn(holding)) continue;
+    if (holding && !paintsAtHit(holding, hit)) continue;
+    if (chrome.contains(hit)) return true;
     return false;
   }
   return false;
@@ -378,28 +382,64 @@ function paintsAboveAt(host: HTMLElement, chrome: Element, stack: Element[]): bo
 // client coordinates: the first row, from the top of the visible box or the
 // frame, whichever is lower, that nothing covers, whether or not a toolbar
 // fits below it (where none fits whole, the placement ranks by what shows).
-// Exact where the cover is page chrome with a box (a sticky header): its own
-// bottom edge. Otherwise found by bisecting the boundary of the hit test, to
-// within VISIBLE_TOP_PRECISION: a cover is a band across the top, so every
-// row below the first clear one is clear too. With every row covered, the
-// top of the part.
-function visibleTop(frame: HTMLElement, rect: DOMRect, visible: Box): number {
+// Two readings of what covers a row, the lower edge winning until both agree:
+// where the page's chrome paints (paintedCoverEdge: a sticky header the
+// pointer passes through, which no hit test meets, included), and the hit
+// test (hitTestEdge: a cover with no box of its own). With every row
+// covered, the top of the part.
+function visibleTop(frame: HTMLElement, toolbar: HTMLElement, chrome: Element[], rect: DOMRect, visible: Box): number {
   const start = Math.max(rect.top, visible.top);
   const end = Math.min(rect.top + rect.height, visible.bottom);
   const x = rect.left + rect.width / 2;
+  if (end - start <= 2 * EDGE_PROBE) return start;
+  let top = start;
+  for (;;) {
+    const next = Math.max(paintedCoverEdge(frame, toolbar, chrome, x, top), hitTestEdge(frame, x, top, end));
+    if (next >= end) return start;
+    if (next <= top) return top;
+    top = next;
+  }
+}
+
+// Below `from`, the first row of column `x` that no chrome painting above the
+// toolbar covers, by where each piece paints (paintedParts), however many
+// covers lie edge to edge.
+function paintedCoverEdge(host: HTMLElement, toolbar: HTMLElement, chrome: Element[], x: number, from: number): number {
+  let top = from;
+  for (let moved = true; moved;) {
+    moved = false;
+    for (const element of chrome) {
+      for (const { part, box } of paintedParts(element)) {
+        const row = top + EDGE_PROBE;
+        if (box.left > x || box.right < x || box.top > row || box.bottom <= row) continue;
+        if (!paintsAbove(host, toolbar, element, part, { left: x - EDGE_PROBE, right: x + EDGE_PROBE, top: row - EDGE_PROBE, bottom: row + EDGE_PROBE })) continue;
+        top = box.bottom;
+        moved = true;
+      }
+    }
+  }
+  return top;
+}
+
+// Below `from`, the first row of column `x` the hit test finds clear, `end`
+// where none is. Exact where the cover is page chrome with a box (a sticky
+// header): its own bottom edge. Otherwise found by bisecting the boundary of
+// the hit test, to within VISIBLE_TOP_PRECISION: a cover is a band across
+// the top, so every row below the first clear one is clear too.
+function hitTestEdge(frame: HTMLElement, x: number, from: number, end: number): number {
   const clear = (y: number) => probe(frame, x, y + EDGE_PROBE).clear;
-  if (end - start <= 2 * EDGE_PROBE || clear(start)) return start;
+  if (end - from <= 2 * EDGE_PROBE || clear(from)) return from;
   // The bottom of where the cover paints in this column.
-  const cover = probe(frame, x, start + EDGE_PROBE).cover;
+  const cover = probe(frame, x, from + EDGE_PROBE).cover;
   const bottoms = cover ? paintedBoxes(cover).filter(box => box.left <= x && box.right >= x).map(box => box.bottom) : [];
   const edge = bottoms.length > 0 ? Math.max(...bottoms) : undefined;
-  if (edge !== undefined && edge > start && edge < end && clear(edge)) return edge;
+  if (edge !== undefined && edge > from && edge < end && clear(edge)) return edge;
   // Bisected on the points themselves, so the row returned starts at or
   // below the cover's edge: `covered` is a covered point, `uncovered` a clear one.
   const clearAt = (y: number) => probe(frame, x, y).clear;
-  let covered = start + EDGE_PROBE;
+  let covered = from + EDGE_PROBE;
   let uncovered = end - EDGE_PROBE;
-  if (!clearAt(uncovered)) return start;
+  if (!clearAt(uncovered)) return end;
   while (uncovered - covered > VISIBLE_TOP_PRECISION) {
     const middle = (covered + uncovered) / 2;
     if (clearAt(middle)) uncovered = middle;
@@ -533,7 +573,7 @@ export function placeCompactToolbar(host: HTMLElement, toolbar: HTMLElement | nu
   // A 4px gap below the top of the part in view, where there is room for
   // it: what is left there gives it up rather than the place.
   const topFor = (layout: ToolbarLayout) => {
-    const top = visibleTop(host, frame, visible);
+    const top = visibleTop(host, toolbar, chrome, frame, visible);
     const end = Math.min(frame.top + frame.height, visible.bottom) - layout.height;
     return top + clamp(end - top, 0, 4);
   };

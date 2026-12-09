@@ -1013,6 +1013,28 @@ E2E fixtures go through `/__e2e/reset` extras, as in
 - [x] 52.8 `notePickOutcome` shares the observe/admit decision;
   `aboveBelowLayout`, `besideRightLayout`, `besideLeftLayout`.
 
+## 53. Forty-sixth review fixes
+
+- [x] 53.1 No density prediction: `onlyPickAtDensity` removed; an unchanged
+  `currentSrc` after a selection change is taken only by the 500 ms settle
+  bound, where `selectionMayPick` allows it (round 42's tests now expect
+  the bound).
+- [x] 53.2 `visibleTop` takes the lower of the painted cover edge
+  (`paintedCoverEdge`) and the hit-test edge (`hitTestEdge`).
+- [x] 53.3 `paintsAboveAt` looks through chrome that paints nothing where
+  hit (`paintsAtHit`).
+- [x] 53.4 `toolbarShows` follows the stylesheet's condition.
+- [x] 53.5 A column-capped fluid SVG preview's content already equals the
+  unframed layout (744px in a 746px column at 1280×900, stretched with its
+  border inside); pinned by an e2e test, no CSS change.
+- [x] 53.6 ARCHITECTURE: viewport height among the pick inputs; the zoom
+  steps stay while focus is inside.
+- [x] 53.7 Shared setup for the two waiting-picture tests; the srcset
+  URL-only export dropped; `loadChecks`. The two hidden-step CSS blocks stay
+  (one sits under `@media (hover: none)`, the other applies everywhere, and
+  CSS cannot share one declaration block across that without style queries
+  or a JavaScript marker).
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with

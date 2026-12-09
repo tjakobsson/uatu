@@ -690,6 +690,16 @@ shows chrome by), skips changes inside placement hosts, lets go at once of
 watches whose toolbar no longer shows, and places the shown ones again once
 a frame (`placeIfShown`); with none shown it asks for no frame. One
 predicate (`isChromePosition`, sticky or fixed) decides what is chrome.
+The first uncovered row of the media's visible part (`visibleTop`) takes the
+lower of two edges until both agree: where the page's chrome paints
+(`paintedCoverEdge`, a header the pointer passes through included) and the
+hit test (`hitTestEdge`). Down a point's stack of hits, chrome that paints
+nothing where hit is looked through in the paint order too
+(`paintsAboveAt`). A toolbar counts as shown (`toolbarShows`) by the
+condition the stylesheet shows it on: hovered or holding focus where the
+primary pointer hovers, holding keyboard focus anywhere, zoomed by touch,
+or zoomed at all where the pointer does not hover; a mouse-zoomed toolbar
+hover and focus have left asks for no placement.
 The observer also takes character data, so a fixed banner whose text alone
 grows re-places a shown toolbar. `stacksAbove` treats every element that
 makes a stacking context by the CSS rules (`createsStackingContext`: a
@@ -971,9 +981,11 @@ names no pick of the new one even where the new candidates include it. A
 `possibleSelections`, or
 the loader's placeholder where it may be the fallback), since after a
 resize the browser can still report the previous pick while the new one
-loads, unless it is the only URL the new selection could pick at the
-display's density (`onlyPickAtDensity`: two `<source>`s picking one URL
-alike load nothing again). The fallback's own source joins its `srcset`
+loads. Which candidate a browser takes at a density is its own choice
+(Blink weighs densities by geometric mean and prefers a cached copy), so it
+is never predicted: an unchanged `currentSrc` after a selection change (two
+`<source>`s picking one URL alike, which loads nothing again) is taken only
+by the settle bound below. The fallback's own source joins its `srcset`
 as a `1x` candidate only as the HTML rules add it (no width descriptors,
 no `1x` of its own). Where the browser answers a new selection with the image already shown,
 nothing loads and nothing new is named, so `awaitPick` takes the image shown

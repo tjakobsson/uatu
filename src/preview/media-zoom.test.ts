@@ -1056,15 +1056,20 @@ describe("an open viewer across a re-render", () => {
     });
   });
 
-  test("a responsive image still waiting to open does not open once another image has opened the viewer, nor after it was closed", () => {
+  // A slow picture activated before its source is picked, waiting, beside
+  // another image ready to open.
+  function slowPictureWaiting(): void {
     mount(newSession(), [
       '<p><picture><source srcset="./wide.png" media="(min-width: 1px)"><img src="./a.png" alt="slow" width="400" height="300"></picture></p>',
       '<p><img src="./b.png" alt="other"></p>',
     ].join(""));
     layOutAll();
     load("other");
-    // The slow picture is activated; it waits for its source.
     pressEnter("slow");
+  }
+
+  test("a responsive image still waiting to open does not open once another image has opened the viewer, nor after it was closed", () => {
+    slowPictureWaiting();
     expect(viewerOpen()).toBe(false);
     // Another image is opened meanwhile.
     pressEnter("other");
@@ -1082,13 +1087,7 @@ describe("an open viewer across a re-render", () => {
   });
 
   test("a responsive image still waiting to open does not open once the viewer has opened and closed in between", () => {
-    mount(newSession(), [
-      '<p><picture><source srcset="./wide.png" media="(min-width: 1px)"><img src="./a.png" alt="slow" width="400" height="300"></picture></p>',
-      '<p><img src="./b.png" alt="other"></p>',
-    ].join(""));
-    layOutAll();
-    load("other");
-    pressEnter("slow");
+    slowPictureWaiting();
     // Something opens the viewer and the reader dismisses it, all before the
     // slow picture's source arrives: what it asked for is stale.
     pressEnter("other");

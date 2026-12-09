@@ -1,20 +1,16 @@
-// The URLs of a `srcset`'s eligible image candidates, in order, after the
-// HTML standard's srcset parsing algorithm ("parse a srcset attribute"): a
-// URL runs to the next whitespace and may hold commas, a trailing comma ends
-// its candidate with no descriptors, and descriptors are split on whitespace
+// A `srcset`'s eligible image candidates, in order, after the HTML
+// standard's srcset parsing algorithm ("parse a srcset attribute"): a URL
+// runs to the next whitespace and may hold commas, a trailing comma ends its
+// candidate with no descriptors, and descriptors are split on whitespace
 // outside parentheses until a comma. A candidate is eligible with no
 // descriptor, one positive integer width (`480w`), or one positive density
 // (`2x`); any other descriptor drops that candidate, and only that one.
 // Height descriptors and sizes are not this module's concern: a candidate
 // that has one is dropped, as a picture with no usable candidate stays plain.
-export function srcsetCandidateUrls(srcset: string): string[] {
-  return srcsetCandidates(srcset).map(candidate => candidate.url);
-}
-
-// A srcset's eligible candidates (see srcsetCandidateUrls) with what each
-// declares: its density (`2x`; one with no descriptor is `1x`), or its width
-// (`480w`), which only `sizes` and the layout turn into a density; and the
-// descriptor as written (null for none), to write the candidate out again.
+// Each comes with what it declares: its density (`2x`; one with no
+// descriptor is `1x`), or its width (`480w`), which only `sizes` and the
+// layout turn into a density; and the descriptor as written (null for
+// none), to write the candidate out again.
 export type SrcsetCandidate = { url: string; density: number | null; width: number | null; descriptor: string | null };
 export function srcsetCandidates(srcset: string): SrcsetCandidate[] {
   const urls: SrcsetCandidate[] = [];

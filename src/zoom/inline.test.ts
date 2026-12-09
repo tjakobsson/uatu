@@ -1325,18 +1325,20 @@ describe("inline controls for narrow media", () => {
 
   // Narrow media taller than the view, beside which its toolbar goes, under
   // a sticky header `header` px tall in a window `height` px tall.
-  function besideUnderHeader(header: number, height: number, frameBottom: number, headerHasBox = true) {
+  function besideUnderHeader(header: number, height: number, frameBottom: number, headerHasBox = true, pointerEvents = "auto") {
     const { window, document } = dom('<header id="bar"></header><p><img id="i" alt="Tall" src="a.png"></p>');
     window.innerWidth = 700;
     window.innerHeight = height;
     const bar = document.getElementById("bar")!;
     if (headerHasBox) placeAt(bar, 0, 0, 700, header);
+    // A header the pointer passes through is never what the hit test meets.
+    const hitsBar = pointerEvents !== "none";
     (document as any).elementFromPoint = (x: number, y: number) =>
-      x < 0 || y < 0 || x > 700 || y > height ? null : y < header ? bar : document.body;
-    window.getComputedStyle = (element: Element) => ({
-      position: element === bar ? "sticky" : "static",
-      getPropertyValue: (name: string) => (name === "position" && element === bar ? "sticky" : ""),
-    });
+      x < 0 || y < 0 || x > 700 || y > height ? null : hitsBar && y < header ? bar : document.body;
+    window.getComputedStyle = (element: Element) => {
+      const style: Record<string, string> = element === bar ? { position: "sticky", pointerEvents, zIndex: "10" } : { position: "static" };
+      return { ...style, getPropertyValue: (name: string) => style[name] ?? "" };
+    };
     const image = document.getElementById("i") as HTMLImageElement;
     const frame = createInlineFrame(image, image);
     placeAt(frame, 150, -500, 100, frameBottom + 500);
@@ -1353,6 +1355,13 @@ describe("inline controls for narrow media", () => {
     const frame = besideUnderHeader(51, 103, 103);
     expect(frame.classList.contains("has-toolbar-beside")).toBe(true);
     // From 51, with the 4px gap that stretch has room for: 555px down the frame.
+    expect(frame.style.getPropertyValue("--media-zoom-toolbar-top")).toBe("555px");
+  });
+
+  test("beside media, a drawn sticky header the pointer passes through still pushes the toolbar below it", () => {
+    // The hit test never meets the header; where it paints does the work.
+    const frame = besideUnderHeader(51, 103, 103, true, "none");
+    expect(frame.classList.contains("has-toolbar-beside")).toBe(true);
     expect(frame.style.getPropertyValue("--media-zoom-toolbar-top")).toBe("555px");
   });
 
@@ -1734,6 +1743,40 @@ describe("inline controls for narrow media", () => {
     });
   }
 
+  test("a transparent sticky wrapper over a thin painted bar is looked through in the paint order too: the bar still covers", () => {
+    // A transparent sticky wrapper (it takes the pointer, paints nothing)
+    // over the place above the media (150–340 × 102–150), and beneath it a
+    // fixed 4px bar across that place at 110–114, between the sample rows.
+    const { window, document } = dom('<div id="wrap"></div><aside id="bar"></aside><p id="p"><img id="i" alt="Narrow" src="a.png"></p>');
+    window.innerWidth = 400;
+    window.innerHeight = 600;
+    const wrap = document.getElementById("wrap")!;
+    const bar = document.getElementById("bar")!;
+    const paragraph = document.getElementById("p")!;
+    placeAt(wrap, 100, 90, 300, 70);
+    placeAt(bar, 100, 110, 300, 4);
+    const inWrap = (x: number, y: number) => x >= 100 && x <= 400 && y >= 90 && y <= 160;
+    const inBar = (x: number, y: number) => x >= 100 && x <= 400 && y >= 110 && y <= 114;
+    const outside = (x: number, y: number) => x < 0 || y < 0 || x > 400 || y > 600;
+    (document as any).elementFromPoint = (x: number, y: number) => (outside(x, y) ? null : inWrap(x, y) ? wrap : inBar(x, y) ? bar : paragraph);
+    (document as any).elementsFromPoint = (x: number, y: number) =>
+      outside(x, y) ? [] : [...(inWrap(x, y) ? [wrap] : []), ...(inBar(x, y) ? [bar] : []), paragraph, document.body, document.documentElement];
+    const plain = { position: "static", visibility: "visible", opacity: "1", backgroundColor: "rgba(0, 0, 0, 0)", backgroundImage: "none", borderTopWidth: "0px", borderRightWidth: "0px", borderBottomWidth: "0px", borderLeftWidth: "0px", boxShadow: "none", outlineStyle: "none", pointerEvents: "auto", content: "none" };
+    const style = (element: Element): Record<string, string> =>
+      element === wrap ? { ...plain, position: "sticky" }
+        : element === bar ? { ...plain, position: "fixed", backgroundColor: "rgb(200, 0, 0)" }
+        : plain;
+    window.getComputedStyle = (element: Element) => ({ ...style(element), getPropertyValue: (name: string) => style(element)[name] ?? "" });
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    placeAt(frame, 150, 150, 100, 100);
+    placeAt(image, 150, 150, 100, 100);
+    wrappingToolbar(frame, 150, 102);
+    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    frame.dispatchEvent(event(window, "focusin"));
+    expect(frame.classList.contains("has-toolbar-below")).toBe(true);
+  });
+
   for (const { zIndex, covers } of [{ zIndex: "10", covers: true }, { zIndex: "-1", covers: false }]) test(`an opaque fixed overlay the pointer passes through covers by its stacking: above the toolbar it covers, behind it it does not (z-index ${zIndex})`, () => {
     // A fixed overlay over the place above the media, drawn, with
     // pointer-events: none: neither hit test lists it.
@@ -1931,6 +1974,42 @@ describe("inline controls for narrow media", () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(frames()).toBe(0);
+  });
+
+  test("a mouse-zoomed toolbar hidden once hover and focus have left is not shown: a page change asks for no frame", async () => {
+    // A pointer that hovers: the toolbar shows on hover or focus only, as the
+    // CSS says. linkedom's window writes through to the global object, so the
+    // stub is put back after.
+    const saved = Object.getOwnPropertyDescriptor(globalThis, "matchMedia");
+    Object.defineProperty(globalThis, "matchMedia", { configurable: true, writable: true, value: (query: string) => ({ matches: query === "(hover: hover)" }) });
+    try {
+      const { window, document, nextFrame, frames } = dom('<p><img id="i" alt="Narrow" src="a.png"></p>');
+      window.innerWidth = 400;
+      window.innerHeight = 600;
+      (document as any).elementFromPoint = (x: number, y: number) => (x < 0 || y < 0 || x > 400 || y > 600 ? null : document.body);
+      const image = document.getElementById("i") as HTMLImageElement;
+      const frame = createInlineFrame(image, image);
+      placeAt(frame, 150, 150, 100, 100);
+      placeAt(image, 150, 150, 100, 100);
+      wrappingToolbar(frame, 150, 102);
+      for (const [key, value] of Object.entries({ naturalWidth: 400, naturalHeight: 400, complete: true, clientWidth: 100, getClientRects: () => [{}] })) Object.defineProperty(image, key, { configurable: true, value });
+      attachInlineZoom(frame, { kind: "raster", open: () => {} });
+      // Zoomed by the mouse; the pointer and focus have left since (linkedom
+      // matches neither :hover nor :focus-within).
+      control(frame, "Zoom in").click();
+      for (let i = 0; i < 3; i += 1) {
+        await Promise.resolve();
+        nextFrame();
+      }
+      expect(frame.classList.contains("is-zoomed")).toBe(true);
+      document.body.setAttribute("data-other", "x");
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(frames()).toBe(0);
+    } finally {
+      if (saved) Object.defineProperty(globalThis, "matchMedia", saved);
+      else delete (globalThis as Record<string, unknown>).matchMedia;
+    }
   });
 
   test("a sticky header over a single pixel of the place above is enough to send the toolbar below", () => {
