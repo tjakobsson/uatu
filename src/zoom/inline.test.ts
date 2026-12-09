@@ -1673,6 +1673,37 @@ describe("inline controls for narrow media", () => {
     expect(frame.classList.contains("has-toolbar-below")).toBe(true);
   });
 
+  for (const [property, value] of [["transform", "translateZ(0px)"], ["opacity", "0.99"]] as const) {
+    test(`a stacking context the media sits in (${property}) is a layer of its own: a fixed overlay the pointer passes through, earlier in the page and with no z-index, is beneath it`, () => {
+      // The overlay comes first in the page; the media's column comes after
+      // and makes a stacking context (z-index auto, so level 0), which paints
+      // above the earlier overlay at the same level.
+      const { window, document } = dom('<aside id="overlay"></aside><div id="column"><p id="p"><img id="i" alt="Narrow" src="a.png"></p></div>');
+      window.innerWidth = 400;
+      window.innerHeight = 600;
+      const overlay = document.getElementById("overlay")!;
+      const column = document.getElementById("column")!;
+      const paragraph = document.getElementById("p")!;
+      placeAt(overlay, 100, 90, 300, 70);
+      const outside = (x: number, y: number) => x < 0 || y < 0 || x > 400 || y > 600;
+      (document as any).elementFromPoint = (x: number, y: number) => (outside(x, y) ? null : paragraph);
+      (document as any).elementsFromPoint = (x: number, y: number) => (outside(x, y) ? [] : [paragraph, document.body, document.documentElement]);
+      const style = (element: Element): Record<string, string> =>
+        element === overlay ? { position: "fixed", visibility: "visible", opacity: "1", pointerEvents: "none" }
+          : element === column ? { position: "static", visibility: "visible", opacity: "1", [property]: value }
+          : { position: "static", visibility: "visible", opacity: "1" };
+      window.getComputedStyle = (element: Element) => ({ ...style(element), getPropertyValue: (name: string) => style(element)[name] ?? "" });
+      const image = document.getElementById("i") as HTMLImageElement;
+      const frame = createInlineFrame(image, image);
+      placeAt(frame, 150, 150, 100, 100);
+      placeAt(image, 150, 150, 100, 100);
+      wrappingToolbar(frame, 150, 102);
+      attachInlineZoom(frame, { kind: "raster", open: () => {} });
+      frame.dispatchEvent(event(window, "focusin"));
+      expect(frame.classList.contains("has-toolbar-below")).toBe(false);
+    });
+  }
+
   for (const { zIndex, covers } of [{ zIndex: "10", covers: true }, { zIndex: "-1", covers: false }]) test(`an opaque fixed overlay the pointer passes through covers by its stacking: above the toolbar it covers, behind it it does not (z-index ${zIndex})`, () => {
     // A fixed overlay over the place above the media, drawn, with
     // pointer-events: none: neither hit test lists it.
@@ -1778,6 +1809,57 @@ describe("inline controls for narrow media", () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(frames()).toBe(0);
+  });
+
+  test("a fixed banner whose text alone changes (character data) moves a shown toolbar on the next frame", () => {
+    const { window, document, nextFrame } = dom('<aside id="banner">notice</aside><p><img id="i" alt="Narrow" src="a.png"></p>');
+    // Records delivered only as each observer's options ask, as a browser
+    // does (linkedom reports a text change as childList whatever the
+    // options): its observers are noted as they observe, and fed by hand.
+    const observers: { callback: MutationCallback; options: MutationObserverInit }[] = [];
+    const proto = window.MutationObserver.prototype;
+    const observe = proto.observe;
+    proto.observe = function (this: { callback: MutationCallback }, target: Node, options: MutationObserverInit) {
+      observers.push({ callback: this.callback, options });
+      return observe.call(this, target, options);
+    };
+    try {
+      const mutate = (record: Partial<MutationRecord>) => {
+        for (const { callback, options } of observers) {
+          if (record.type === "characterData" && !options.characterData) continue;
+          callback([record as MutationRecord], {} as MutationObserver);
+        }
+      };
+      window.innerWidth = 400;
+      window.innerHeight = 600;
+      const banner = document.getElementById("banner")!;
+      let tall = false;
+      // Fixed at the top: one line high, or, once its text has grown, down over
+      // the place above the media (150–340 × 102–150).
+      Object.defineProperty(banner, "getBoundingClientRect", { configurable: true, value: () => clientRect(0, 0, 400, tall ? 140 : 20) });
+      (document as any).elementFromPoint = (x: number, y: number) =>
+        x < 0 || y < 0 || x > 400 || y > 600 ? null : y <= (tall ? 140 : 20) ? banner : document.body;
+      window.getComputedStyle = (element: Element) => ({
+        position: element === banner ? "fixed" : "static",
+        getPropertyValue: (name: string) => (name === "position" && element === banner ? "fixed" : ""),
+      });
+      const image = document.getElementById("i") as HTMLImageElement;
+      const frame = createInlineFrame(image, image);
+      placeAt(frame, 150, 150, 100, 100);
+      placeAt(image, 150, 150, 100, 100);
+      wrappingToolbar(frame, 150, 102);
+      for (const [key, value] of Object.entries({ naturalWidth: 400, naturalHeight: 400, complete: true, clientWidth: 100, getClientRects: () => [{}] })) Object.defineProperty(image, key, { configurable: true, value });
+      attachInlineZoom(frame, { kind: "raster", open: () => {} });
+      control(frame, "Zoom in").click();
+      nextFrame();
+      expect(frame.classList.contains("has-toolbar-below")).toBe(false);
+      tall = true;
+      mutate({ type: "characterData", target: banner.firstChild! });
+      nextFrame();
+      expect(frame.classList.contains("has-toolbar-below")).toBe(true);
+    } finally {
+      proto.observe = observe;
+    }
   });
 
   test("a sticky header over a single pixel of the place above is enough to send the toolbar below", () => {

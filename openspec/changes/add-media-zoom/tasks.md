@@ -971,6 +971,26 @@ E2E fixtures go through `/__e2e/reset` extras, as in
 - [x] 50.5 `contentBox` uses `withoutEdges`; `zoomStepFactor` in
   `actions.ts` for both surfaces.
 
+## 51. Forty-fourth review fixes
+
+- [x] 51.1 The 500 ms bound settles only a shown URL the current selection
+  may pick (`selectionMayPick`); otherwise the wait, a retry's too, goes on.
+- [x] 51.2 The chrome observer takes character data.
+- [x] 51.3 `stacksAbove` recognises every stacking context the CSS rules
+  make (`createsStackingContext`), conservative where styles are unreadable.
+- [x] 51.4 A `<source>` of a type the browser rejects is passed over, by a
+  cached probe of the browser's own selection (`typeSupport`).
+- [x] 51.5 An element's observed load or error (`observePickOutcome`) is
+  apart from its admission as the selection's settled pick
+  (`admitPickOutcome`, presented or on adoption).
+- [x] 51.6 Rendering keeps `<source>` `sizes`/`type` and `<img>`
+  `srcset`/`sizes`, with per-candidate srcset URL checks
+  (`sanitizeSrcsets`); `srcset.ts` moves to `shared/`.
+- [x] 51.7 README (chat attachment thumbnails are viewer-only) and
+  ARCHITECTURE (`wheelDeltaToPixels`, the 500 ms fallback).
+- [x] 51.8 Candidates carry their resolved URL and descriptor; `stopChild`
+  in `tests/e2e/process-fixtures.ts`; the two trailing blank lines fixed.
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with

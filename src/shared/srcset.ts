@@ -13,8 +13,9 @@ export function srcsetCandidateUrls(srcset: string): string[] {
 
 // A srcset's eligible candidates (see srcsetCandidateUrls) with what each
 // declares: its density (`2x`; one with no descriptor is `1x`), or its width
-// (`480w`), which only `sizes` and the layout turn into a density.
-export type SrcsetCandidate = { url: string; density: number | null; width: number | null };
+// (`480w`), which only `sizes` and the layout turn into a density; and the
+// descriptor as written (null for none), to write the candidate out again.
+export type SrcsetCandidate = { url: string; density: number | null; width: number | null; descriptor: string | null };
 export function srcsetCandidates(srcset: string): SrcsetCandidate[] {
   const urls: SrcsetCandidate[] = [];
   let position = 0;
@@ -28,7 +29,7 @@ export function srcsetCandidates(srcset: string): SrcsetCandidate[] {
     let url = srcset.slice(start, position);
     if (url.endsWith(",")) {
       url = url.replace(/,+$/, "");
-      if (url) urls.push({ url, density: 1, width: null });
+      if (url) urls.push({ url, density: 1, width: null, descriptor: null });
       continue;
     }
     const descriptors = readDescriptors();
@@ -64,9 +65,9 @@ export function srcsetCandidates(srcset: string): SrcsetCandidate[] {
 }
 
 function described(url: string, descriptor: string | undefined): SrcsetCandidate {
-  if (descriptor === undefined) return { url, density: 1, width: null };
+  if (descriptor === undefined) return { url, density: 1, width: null, descriptor: null };
   const value = Number(descriptor.slice(0, -1));
-  return descriptor.endsWith("w") ? { url, density: null, width: value } : { url, density: value, width: null };
+  return descriptor.endsWith("w") ? { url, density: null, width: value, descriptor } : { url, density: value, width: null, descriptor };
 }
 
 function eligible(descriptors: string[]): boolean {

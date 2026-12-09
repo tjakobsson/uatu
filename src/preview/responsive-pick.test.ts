@@ -1,7 +1,13 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { parseHTML } from "linkedom";
 
-import { awaitPick, namedPick, notePickSettled } from "./responsive-pick";
+import { admitPickOutcome, awaitPick, namedPick, observePickOutcome } from "./responsive-pick";
+
+// A load or error the surface owns: observed and admitted.
+function notePickSettled(image: HTMLImageElement): void {
+  observePickOutcome(image);
+  admitPickOutcome(image);
+}
 
 const BASE = "http://127.0.0.1:4711/docs/";
 
@@ -87,6 +93,31 @@ describe("the pick a responsive image's browser names", () => {
   });
 });
 
+describe("a <source> of a type the browser rejects", () => {
+  test("is passed over, as the browser passes over it: edits to it are no new selection", () => {
+    const { document, image, set } = page('<picture><source type="image/x-exotic" srcset="./exotic.png"><source srcset="./real.png"><img src="./a.png" alt=""></picture>');
+    // The browser's own answer, through the module's probe image.
+    const probes: HTMLImageElement[] = [];
+    const create = document.createElement.bind(document);
+    (document as any).createElement = (tag: string) => {
+      const element = create(tag);
+      if (tag === "img") probes.push(element as unknown as HTMLImageElement);
+      return element;
+    };
+    set("currentSrc", `${BASE}real.png`);
+    notePickSettled(image);
+    // Asked once; it answers that it took the fallback, not the <source>.
+    expect(probes).toHaveLength(1);
+    Object.defineProperty(probes[0]!, "currentSrc", { configurable: true, value: "data:,uatu-type-probe-fallback" });
+    probes[0]!.dispatchEvent(new (document.defaultView as any).Event("error"));
+    notePickSettled(image);
+    // The rejected <source> changes: the browser's selection does not.
+    image.parentElement!.querySelector("source")!.setAttribute("srcset", "./exotic-2.png");
+    expect(namedPick(image)).toBe(`${BASE}real.png`);
+    expect(probes).toHaveLength(1);
+  });
+});
+
 describe("a selection by width", () => {
   // A <picture> picking by width, settled on small.png in a 400px viewport.
   function widthPicture() {
@@ -133,6 +164,27 @@ describe("a selection by width", () => {
 });
 
 describe("waiting for a pick", () => {
+  test("the bound takes the image shown only where the current selection could pick it: an old URL outside it is still waited past, a retry included", () => {
+    const { image, set } = page('<picture><source srcset="./small.png 1x"><img src="./a.png" alt=""></picture>');
+    set("currentSrc", `${BASE}small.png`);
+    notePickSettled(image);
+    // The source is edited to one that does not offer small.png: the browser
+    // must load other.png, still showing small.png meanwhile.
+    image.parentElement!.querySelector("source")!.setAttribute("srcset", "./other.png 1x");
+    let picked = 0;
+    awaitPick(image, new AbortController().signal, () => true, () => { picked += 1; });
+    elapse();
+    expect(picked).toBe(0);
+    // A retry (another activation) waits too, rather than ending at once.
+    let retried = 0;
+    awaitPick(image, new AbortController().signal, () => true, () => { retried += 1; });
+    expect(retried).toBe(0);
+    set("currentSrc", `${BASE}other.png`);
+    nextFrame();
+    expect(picked + retried).toBe(2);
+    expect(namedPick(image)).toBe(`${BASE}other.png`);
+  });
+
   test("a pick that never comes is looked for only while the caller still wants it", () => {
     const { image } = page('<picture><source srcset="./wide.png"><img src="./a.png" alt=""></picture>');
     let wanted = true;

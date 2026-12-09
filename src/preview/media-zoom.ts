@@ -52,7 +52,7 @@ import {
 import type { Size } from "../zoom/transform";
 import { openMediaViewer, viewerLifecycleGeneration, type MediaViewerSession, type ViewerDescriptor } from "../zoom/viewer";
 import { onFrontSurfaceChange, previewIsFrontSurface } from "../shell/front-surface";
-import { awaitPick, hasUsableSource, namedPick, notePickSettled, pictureCandidate, pictureOf, resolvedUrl, sourcesBefore } from "./responsive-pick";
+import { admitPickOutcome, awaitPick, hasUsableSource, namedPick, observePickOutcome, pictureCandidate, pictureOf, resolvedUrl, sourcesBefore } from "./responsive-pick";
 import { observePreviewSvgImages, previewImageSource, showsPreviewPlaceholder } from "./svg-images";
 
 const carry = createZoomCarry();
@@ -175,7 +175,13 @@ export function adoptPreviewMedia(): void {
   // not presented, which their controllers did not take in: they measure
   // again at fit (small media, fluid sizing) before any load is caught up.
   for (const zoom of shownControllers(root)) zoom.relayout();
-  for (const image of framedImages(root)) if (presents(image)) framedImageRecords.get(image)?.checkLoaded?.();
+  for (const image of framedImages(root)) {
+    if (!presents(image)) continue;
+    // What its images observed while not presented (a pick that failed
+    // fires no error again) is theirs now.
+    admitPickOutcome(image);
+    framedImageRecords.get(image)?.checkLoaded?.();
+  }
 }
 
 // Every controller on screen goes back to fit, including an image's that has
@@ -591,9 +597,11 @@ function attachImage({ image, activator, verticalAlign, float }: ImageCandidate)
   // `syncPreviewViewer`, which waits for a load only for a responsive image.)
   const loaded = () => {
     if (!image.isConnected || image.naturalWidth === 0) return;
-    // Noted presented or not (see notePickSettled): adoptPreviewMedia
-    // catches up loads only, and an error does not fire again.
-    notePickSettled(image);
+    // Observed by the element whether or not its body is presented (an
+    // error does not fire again when it is); admitted as its selection's
+    // settled pick only while presented (here, or on adoption).
+    observePickOutcome(image);
+    if (presents(image)) admitPickOutcome(image);
     // The browser picked the fallback, and that holds the placeholder. A
     // <source> it picked is real even while the fallback holds one.
     // A load in a body no longer presented (an earlier revision's, another
@@ -621,8 +629,9 @@ function attachImage({ image, activator, verticalAlign, float }: ImageCandidate)
   // syncPreviewViewer); a source that fails instead ends that wait: the
   // viewer keeps what it shows, at fit, as for any replacement that fails.
   image.addEventListener("error", () => {
-    // Presented or not (see `loaded`).
-    notePickSettled(image);
+    // As for a load (see `loaded`).
+    observePickOutcome(image);
+    if (presents(image)) admitPickOutcome(image);
     if (pictureOf(image) && presents(image) && viewer?.identity === identity()) viewer.session.cancelReplacementAndFit();
   }, { signal: listening.signal });
   const ifLoaded = () => {

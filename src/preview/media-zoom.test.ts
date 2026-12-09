@@ -1029,6 +1029,15 @@ describe("an open viewer across a re-render", () => {
     }
   });
 
+  test("a rendered picture's <img> srcset reaches the preview: a fallback candidate the browser picked opens at once", () => withViewportMedia({ "(max-width: 1px)": false }, () => {
+    mount(newSession(), renderMarkdownToHtml('<picture><source media="(max-width: 1px)" srcset="./tiny.png"><img src="./a.png" srcset="./a-2x.png 2x" alt="dense fallback" width="400" height="300"></picture>\n').html);
+    layOutAll();
+    load("dense fallback", `${BASE}a-2x.png`);
+    pressEnter("dense fallback");
+    expect(viewerOpen()).toBe(true);
+    expect(document.querySelector(".media-viewer-stage img")!.getAttribute("src")).toBe(`${BASE}a-2x.png`);
+  }));
+
   test("a responsive image whose pick fails opens on the candidate that failed, and nothing when the browser names none", () => {
     recordingImages(created => {
       mount(newSession(), [

@@ -11,7 +11,7 @@ import path from "node:path";
 
 import { E2E_FIXTURE_ROOT } from "./config";
 import { waitForPortsFree, workerServerPort } from "./ports";
-import { stopChild } from "./real-cli";
+import { stopChild } from "./process-fixtures";
 import { treeRow } from "./tree-helpers";
 
 // The worker workspaces live in `.e2e/`, a git-ignored directory INSIDE the

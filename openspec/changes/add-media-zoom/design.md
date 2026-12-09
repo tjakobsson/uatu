@@ -594,7 +594,7 @@ chrome's real bands (`chromeBands`), also where fit ignores them
 (`fitBandsOf`, more than half the height). An image is media only with a
 usable source: its own, or for a `<picture>` whose fallback has none, a
 candidate one of its `<source>` elements offers, read by the HTML srcset
-parsing algorithm (`src/preview/srcset.ts`: a URL may hold commas, and a
+parsing algorithm (`src/shared/srcset.ts`: a URL may hold commas, and a
 candidate is eligible with no descriptor or one finite positive `w` or
 `x`), from a `<source>` whose `media` matches, as the browser picks. An
 edit that changes only an image's alt text renames the viewer's copy in
@@ -689,7 +689,15 @@ cache's observer takes every attribute (a `data-*` state the page's CSS
 shows chrome by), skips changes inside placement hosts, lets go at once of
 watches whose toolbar no longer shows, and places the shown ones again once
 a frame (`placeIfShown`); with none shown it asks for no frame. One
-predicate (`isChromePosition`, sticky or fixed) decides what is chrome. Whole means whole within floating-point noise
+predicate (`isChromePosition`, sticky or fixed) decides what is chrome.
+The observer also takes character data, so a fixed banner whose text alone
+grows re-places a shown toolbar. `stacksAbove` treats every element that
+makes a stacking context by the CSS rules (`createsStackingContext`: a
+z-index on a positioned or flex/grid item, fixed or sticky, opacity below 1,
+transform, filter, perspective, clip-path, mask, blend mode, isolation,
+layout or paint containment, `will-change` naming one) as a layer at its
+z-index (auto as 0), and counts chrome as above where a style cannot be
+read. Whole means whole within floating-point noise
 (`WHOLE_EPSILON`, 1e-6): no clipped fraction of a pixel, controls at
 exactly full size. Overlapping covers count once. Only a real
 difference in pixels ranks (1e-6 is a tie); a tie goes to the larger share
@@ -959,12 +967,25 @@ alike load nothing again). The selection includes what turns widths and
 densities into a pick: the viewport's width and the device pixel ratio.
 Where the browser answers a new selection with the image already shown,
 nothing loads and nothing new is named, so `awaitPick` takes the image shown
-as the pick after `PICK_SETTLE_MS` (500 ms): a browser that picks another
+as the pick after `PICK_SETTLE_MS` (500 ms), if the current selection may
+pick it (`selectionMayPick`; an old URL it no longer offers is never
+recorded, so a retry still waits): a browser that picks another
 URL fetches it at once, and on a local session names it well within that,
 while a selection it answers with the same image would otherwise never
 open. A wait for a pick is bounded by its caller
 (`awaitPick`'s `wanted`: the viewer's lifecycle, the activation's frame).
-The pick logic lives in `preview/responsive-pick.ts`. One enumeration
+The pick logic lives in `preview/responsive-pick.ts`. A `<source>` of a type the browser rejects is passed over by the browser's
+own answer (`typeSupport`: a detached `<picture>` probe per type, read
+from the `currentSrc` its image names); unanswered, the `<source>` counts
+as one the browser may take. A load or an error is observed by the element
+always (`observePickOutcome`) and admitted as its selection's settled pick
+only while the surface owns it (`admitPickOutcome`: presented, or on
+adoption). Candidates carry their resolved URL with their descriptor.
+Rendering keeps a responsive image's selection attributes (`<source>`
+`sizes` and `type`, `<img>` `srcset` and `sizes`), each `srcset` candidate
+held to a relative or http(s) URL (`sanitizeSrcsets`, in
+`render/markdown.ts`, for documents, AsciiDoc and chat); the parser is
+`shared/srcset.ts`. One enumeration
 (`matchingSources`) gives the sources the browser
 may select from, each with its usable candidates, passing over a `srcset`
 that offers none; `matchedSource` stops at the first, `selectionCandidates`

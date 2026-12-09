@@ -112,16 +112,18 @@ function pageChrome(document: Document): Element[] {
         if (recheckQueued) return;
         const watches = shownWatches.get(document);
         for (const watch of Array.from(watches ?? [])) if (!watch.shows()) watch.unwatch();
-        if (!watches?.size) return;
+        const frame = document.defaultView?.requestAnimationFrame;
+        if (!watches?.size || typeof frame !== "function") return;
         recheckQueued = true;
-        requestAnimationFrame(() => {
+        frame.call(document.defaultView, () => {
           recheckQueued = false;
           for (const watch of Array.from(watches)) watch.placeIfShown();
         });
       })
         // Every attribute: the page's CSS can show chrome on any of them (a
-        // `data-*` state), not only on a class, a style or `hidden`.
-        .observe(document.documentElement, { subtree: true, childList: true, attributes: true });
+        // `data-*` state), not only on a class, a style or `hidden`. And
+        // character data: a fixed banner's text alone can grow it.
+        .observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
       entry.watched = true;
     }
   }
@@ -305,19 +307,20 @@ function stacksAbove(element: Element, other: Element): boolean | null {
     while (node.parentElement !== common) node = node.parentElement!;
     return node;
   };
-  const level = (from: Element): number => {
+  const level = (from: Element): number | null => {
     let found = FLOW_LEVEL;
     for (let node: Element | null = from; node && node !== common; node = node.parentElement) {
       const style = node.ownerDocument.defaultView?.getComputedStyle?.(node);
-      const position = style?.position ?? "static";
-      if (position === "static") continue;
-      const z = Number.parseInt(style?.zIndex ?? "", 10);
-      if (Number.isFinite(z) || position === "fixed" || position === "sticky") found = Number.isFinite(z) ? z : 0;
-      else if (found === FLOW_LEVEL) found = 0;
+      if (!style) return null;
+      const position = style.position ?? "static";
+      const z = Number.parseInt(style.zIndex ?? "", 10);
+      if (createsStackingContext(node, style, position, z)) found = Number.isFinite(z) ? z : 0;
+      else if (position !== "static" && found === FLOW_LEVEL) found = 0;
     }
     return found;
   };
   const [mine, theirs] = [level(element), level(other)];
+  if (mine === null || theirs === null) return null;
   if (mine !== theirs) return mine > theirs;
   const [a, b] = [branch(element), branch(other)];
   return Boolean(b.compareDocumentPosition(a) & 4 /* Node.DOCUMENT_POSITION_FOLLOWING */);
@@ -326,6 +329,28 @@ function stacksAbove(element: Element, other: Element): boolean | null {
 // In-flow content paints below the positioned layer (z-index 0 or auto) and
 // above negative z-indexes.
 const FLOW_LEVEL = -0.5;
+
+// Whether an element makes a stacking context, by the CSS rules: positioned
+// with a z-index, fixed or sticky, a flex or grid item with a z-index, or
+// any of the properties that make one whatever the position (opacity below
+// 1, a transform, filter, perspective, clip-path, mask, a blend mode,
+// isolation, containment of layout or paint, or will-change naming one).
+// Its z-index, auto counting as 0, is then its level (see stacksAbove).
+function createsStackingContext(node: Element, style: CSSStyleDeclaration, position: string, z: number): boolean {
+  if (position === "fixed" || position === "sticky") return true;
+  if (Number.isFinite(z)) {
+    if (position !== "static") return true;
+    const parent = node.parentElement && node.ownerDocument.defaultView?.getComputedStyle?.(node.parentElement)?.display;
+    if (parent && /(^|\s|-)(flex|grid)$/.test(parent)) return true;
+  }
+  const set = (value: string | undefined, none = "none") => value !== undefined && value !== "" && value !== none;
+  if (style.opacity !== undefined && style.opacity !== "" && Number.parseFloat(style.opacity) < 1) return true;
+  if (set(style.transform) || set(style.filter) || set(style.perspective) || set(style.clipPath)) return true;
+  if (set(style.mask) || set(style.maskImage) || set(style.backdropFilter)) return true;
+  if (set(style.mixBlendMode, "normal") || style.isolation === "isolate") return true;
+  if (/\b(layout|paint|strict|content)\b/.test(style.contain ?? "")) return true;
+  return /\b(transform|opacity|filter|perspective|clip-path|mask|isolation|mix-blend-mode|z-index|position)\b/.test(style.willChange ?? "");
+}
 
 function pointerEventsOf(element: Element): string | undefined {
   return element.ownerDocument.defaultView?.getComputedStyle?.(element)?.pointerEvents;

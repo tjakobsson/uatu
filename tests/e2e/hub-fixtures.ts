@@ -15,7 +15,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 
 import type { HubE2EInfo, HubE2EWorkspace } from "./hub-server";
 import { HUB_PORTS_PER_WORKER, hubPortBlock, waitForPortsFree } from "./ports";
-import { stopChild } from "./real-cli";
+import { stopChild } from "./process-fixtures";
 
 const READY_PREFIX = "uatu-e2e-hub ";
 const RESET_PREFIX = "uatu-e2e-hub-reset ";
@@ -380,4 +380,3 @@ async function withTimeout<T>(promise: Promise<T>, ms: number, message: string):
     clearTimeout(timer);
   }
 }
-

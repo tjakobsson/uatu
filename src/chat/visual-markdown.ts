@@ -6,7 +6,7 @@ import { frontmatter, frontmatterHtml } from "micromark-extension-frontmatter";
 import { gfm, gfmHtml } from "micromark-extension-gfm";
 
 import { markExternalAnchors } from "../render/external-links";
-import { highlightCodeBlocks, markdownSanitizeSchema } from "../render/markdown";
+import { highlightCodeBlocks, markdownSanitizeSchema, sanitizeSrcsets } from "../render/markdown";
 import { MARKDOWN_CODE_ATTRIBUTE } from "../shared/code-copy";
 import { measureChatWork } from "./performance";
 import type { ChatVisualInput } from "./visual-types";
@@ -104,6 +104,7 @@ function prepareUncached(source: string, key: string, presentation: boolean): Ca
     attributeOrigins(unsafe, false);
   }
   const tree = sanitize(unsafe, markdownSanitizeSchema);
+  sanitizeSrcsets(tree);
   if (presentation) markExternalAnchors(tree);
   const visuals: ChatVisualInput[] = [];
   const provisionalSvgClosures = new Set<number>();

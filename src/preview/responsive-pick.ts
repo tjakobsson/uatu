@@ -6,7 +6,7 @@
 // as the pick of the selection the picture has now. Preview-local: the
 // Preview's media zoom (media-zoom.ts) opens and follows the viewer by it.
 
-import { srcsetCandidates, type SrcsetCandidate } from "./srcset";
+import { srcsetCandidates, type SrcsetCandidate } from "../shared/srcset";
 import { previewImageSource, showsPreviewPlaceholder } from "./svg-images";
 
 export function pictureOf(image: HTMLImageElement): HTMLElement | null {
@@ -41,7 +41,7 @@ export function resolvedUrl(source: string, base: string): string | null {
 // order: what the image shows until the browser reports its pick, when its
 // fallback has no source of its own. As the browser picks, a <source> whose
 // `media` does not match is passed over, and candidates are read as the
-// browser reads them (srcsetCandidateUrls).
+// browser reads them (srcsetCandidates), resolved.
 export function pictureCandidate(image: HTMLImageElement): string | null {
   return matchingSources(image)[0]?.candidates[0]?.url ?? null;
 }
@@ -52,21 +52,63 @@ function matchedSource(image: HTMLImageElement): Element | null {
   return matchingSources(image)[0]?.source ?? null;
 }
 
+// A candidate with its URL resolved against the image's base, carried with
+// the descriptor it was offered with.
+type Candidate = SrcsetCandidate;
+function resolvedCandidates(candidates: SrcsetCandidate[], base: string): Candidate[] {
+  return candidates
+    .map(candidate => ({ ...candidate, url: resolvedUrl(candidate.url, base) }))
+    .filter((candidate): candidate is Candidate => candidate.url !== null);
+}
+
 // A <picture>'s <source> elements the browser may select from now, in
-// order, each with its usable candidates: those whose `media` matches and
-// whose `srcset` offers at least one candidate, as the browser's "update the
+// order, each with its usable candidates, resolved: those whose `media`
+// matches, whose `srcset` offers at least one candidate, and whose `type`
+// the browser does not reject (typeSupport), as the browser's "update the
 // source set" passes over the others. Where the search stops is each
-// caller's own (matchedSource: the first; possibleSelections: the first with
-// no `type`).
-function matchingSources(image: HTMLImageElement): { source: Element; candidates: SrcsetCandidate[] }[] {
+// caller's own (matchedSource: the first; possibleSelections: the first the
+// browser surely takes).
+function matchingSources(image: HTMLImageElement): { source: Element; candidates: Candidate[]; type: boolean | null }[] {
   if (!pictureOf(image)) return [];
-  const matching: { source: Element; candidates: SrcsetCandidate[] }[] = [];
+  const matching: { source: Element; candidates: Candidate[]; type: boolean | null }[] = [];
   for (const source of sourcesBefore(image)) {
     if (!source.hasAttribute("srcset") || !mediaMatches(source.getAttribute("media"))) continue;
-    const candidates = srcsetCandidates(source.getAttribute("srcset") ?? "").filter(candidate => resolvedUrl(candidate.url, image.baseURI) !== null);
-    if (candidates.length > 0) matching.push({ source, candidates });
+    const type = source.getAttribute("type");
+    const supported = type === null || !type.trim() ? true : typeSupport(image.ownerDocument, type.trim());
+    if (supported === false) continue;
+    const candidates = resolvedCandidates(srcsetCandidates(source.getAttribute("srcset") ?? ""), image.baseURI);
+    if (candidates.length > 0) matching.push({ source, candidates, type: supported });
   }
   return matching;
+}
+
+// Whether the browser supports an image `type`, as its own selection does:
+// asked once per type and document, of a detached <picture> whose <source>
+// of that type offers one URL and whose <img> another; the URL the image
+// then names (`currentSrc`, by the time its load or error fires) says which
+// it took. Null until it has answered (or where it cannot: no such browser),
+// which callers treat as the type the browser might take.
+const typeAnswers = new WeakMap<Document, Map<string, boolean | null>>();
+function typeSupport(document: Document, type: string): boolean | null {
+  let answers = typeAnswers.get(document);
+  if (!answers) typeAnswers.set(document, (answers = new Map()));
+  if (answers.has(type)) return answers.get(type)!;
+  answers.set(type, null);
+  const picture = document.createElement("picture");
+  const source = document.createElement("source");
+  const probe = document.createElement("img");
+  const offered = "data:,uatu-type-probe-source";
+  source.setAttribute("type", type);
+  source.setAttribute("srcset", offered);
+  probe.setAttribute("src", "data:,uatu-type-probe-fallback");
+  const answer = () => {
+    const named = probe.currentSrc;
+    if (named) answers.set(type, named === offered);
+  };
+  probe.addEventListener("load", answer, { once: true });
+  probe.addEventListener("error", answer, { once: true });
+  picture.append(source, probe);
+  return null;
 }
 
 // Whether a <source>'s `media` condition holds now: no condition always
@@ -79,20 +121,21 @@ function mediaMatches(media: string | null): boolean {
 }
 
 // The selections the browser may make now, each as the candidates it picks
-// from. It takes the first <source> whose `media` matches and whose `type` it
-// supports; which types it supports the page cannot tell, so every matching
-// <source> up to the first with no `type` (supported whatever the browser)
+// from, resolved. It takes the first <source> whose `media` matches and
+// whose `type` it supports (matchingSources passes over a type it rejects);
+// a type it has not answered for yet may be taken or not, so every matching
+// <source> up to the first it surely takes (no `type`, or one it supports)
 // may be the one, and the <img>'s own `srcset` candidates and its source
 // (`1x`, the one it holds, a placeholder included, and its real one) only
 // when no such <source> stops the search before it.
-function possibleSelections(image: HTMLImageElement): { selections: SrcsetCandidate[][]; fallback: boolean } {
-  const selections: SrcsetCandidate[][] = [];
-  for (const { source, candidates } of matchingSources(image)) {
+function possibleSelections(image: HTMLImageElement): { selections: Candidate[][]; fallback: boolean } {
+  const selections: Candidate[][] = [];
+  for (const { candidates, type } of matchingSources(image)) {
     selections.push(candidates);
-    if (!source.hasAttribute("type")) return { selections, fallback: false };
+    if (type === true) return { selections, fallback: false };
   }
-  const own = [image.getAttribute("src") ?? "", previewImageSource(image)].map(url => ({ url, density: 1, width: null }));
-  selections.push([...srcsetCandidates(image.getAttribute("srcset") ?? ""), ...own]);
+  const own = [image.getAttribute("src") ?? "", previewImageSource(image)].map(url => ({ url, density: 1, width: null, descriptor: null }));
+  selections.push(resolvedCandidates([...srcsetCandidates(image.getAttribute("srcset") ?? ""), ...own], image.baseURI));
   return { selections, fallback: true };
 }
 
@@ -124,17 +167,34 @@ function samePickSelection(a: PickSelection, b: PickSelection): boolean {
 }
 
 // The selection whose pick the page has seen end in a load or an error, with
-// the `currentSrc` the browser named then (see notePickSettled). It is that
-// selection's only: once the browser selects again (a <source> changed,
-// another one matching), the new pick is still to come, and that
-// `currentSrc`, still reported, is no pick of the new selection unless the
-// new selection could pick nothing else (see namedPick).
-const settledPicks = new WeakMap<HTMLImageElement, { selection: PickSelection; src: string }>();
+// the `currentSrc` the browser named then, admitted for the surface that
+// owns the image (see admitPickOutcome). It is that selection's only: once
+// the browser selects again (a <source> changed, another one matching), the
+// new pick is still to come, and that `currentSrc`, still reported, is no
+// pick of the new selection unless the new selection could pick nothing
+// else (see namedPick).
+type PickOutcome = { selection: PickSelection; src: string };
+const settledPicks = new WeakMap<HTMLImageElement, PickOutcome>();
 
-// A load or an error of the image: its current selection's pick has settled.
-// Kept whether or not the surface presents the image: it is that image's own
-// fact, and an error does not fire again when it is presented again.
-export function notePickSettled(image: HTMLImageElement): void {
+// What the element itself has seen: its last load or error, with the
+// selection it came for, recorded always, presented or not (an error does
+// not fire again when its body is presented again). Only the surface's
+// ownership check admits it to the settled picks a wait reads.
+const observedOutcomes = new WeakMap<HTMLImageElement, PickOutcome>();
+
+// A load or an error of the image, as it happens.
+export function observePickOutcome(image: HTMLImageElement): void {
+  observedOutcomes.set(image, { selection: pickSelection(image), src: image.currentSrc });
+}
+
+// The surface owns the image now (presents it): what it observed counts as
+// its selection's settled pick.
+export function admitPickOutcome(image: HTMLImageElement): void {
+  const observed = observedOutcomes.get(image);
+  if (observed) settledPicks.set(image, observed);
+}
+
+function notePickSettled(image: HTMLImageElement): void {
   settledPicks.set(image, { selection: pickSelection(image), src: image.currentSrc });
 }
 
@@ -162,9 +222,15 @@ export function namedPick(image: HTMLImageElement): string {
   if (settled && settled.src === current && !samePickSelection(settled.selection, pickSelection(image))) {
     return onlyPickAtDensity(image) === current ? current : "";
   }
+  return selectionMayPick(image, current) ? current : "";
+}
+
+// Whether `url` is one the image's current selection may pick: one of its
+// candidates, or the visibility loader's placeholder where it may be the
+// fallback.
+function selectionMayPick(image: HTMLImageElement, url: string): boolean {
   const { selections, fallback } = possibleSelections(image);
-  const urls = new Set(selections.flat().map(candidate => resolvedUrl(candidate.url, image.baseURI)));
-  return urls.has(current) || (fallback && showsPreviewPlaceholder(image)) ? current : "";
+  return selections.some(candidates => candidates.some(candidate => candidate.url === url)) || (fallback && showsPreviewPlaceholder(image));
 }
 
 // The one URL the image's current selection could pick at the display's
@@ -173,7 +239,7 @@ export function namedPick(image: HTMLImageElement): string {
 // or picks by width (which only `sizes` and the layout turn into a density).
 function onlyPickAtDensity(image: HTMLImageElement): string | null {
   const ratio = image.ownerDocument.defaultView?.devicePixelRatio || 1;
-  const picks = possibleSelections(image).selections.map(candidates => pickAtDensity(candidates, ratio, image.baseURI));
+  const picks = possibleSelections(image).selections.map(candidates => pickAtDensity(candidates, ratio));
   const first = picks[0] ?? null;
   return first !== null && picks.every(pick => pick === first) ? first : null;
 }
@@ -182,10 +248,7 @@ function onlyPickAtDensity(image: HTMLImageElement): string | null {
 // the least dense one at least that dense, else the densest; null where
 // some candidate is described by width. One URL offered alone is picked
 // whatever its descriptor.
-function pickAtDensity(candidates: SrcsetCandidate[], ratio: number, base: string): string | null {
-  const resolved = candidates
-    .map(candidate => ({ ...candidate, url: resolvedUrl(candidate.url, base) }))
-    .filter((candidate): candidate is SrcsetCandidate => candidate.url !== null);
+function pickAtDensity(resolved: Candidate[], ratio: number): string | null {
   if (resolved.length === 0) return null;
   if (resolved.every(candidate => candidate.url === resolved[0]!.url)) return resolved[0]!.url;
   if (resolved.some(candidate => candidate.density === null)) return null;
@@ -207,9 +270,12 @@ function pickAtDensity(candidates: SrcsetCandidate[], ratio: number, base: strin
 // never resolves is not looked for forever; `picked` then never runs.
 // A new selection the browser answers with the image it already shows
 // loads nothing and names nothing new: nothing would end the wait. So once
-// PICK_SETTLE_MS has passed with an image shown (`currentSrc`) and no new
-// pick named, the image shown is taken as the pick (notePickSettled):
-// showing the image the browser displays beats never opening.
+// PICK_SETTLE_MS has passed with an image shown (`currentSrc`) that the
+// current selection may pick, and no new pick named, the image shown is
+// taken as the pick (notePickSettled): showing the image the browser
+// displays beats never opening. An image the current selection cannot pick
+// (an old URL it no longer offers) is no pick: it is not recorded, and the
+// wait goes on for the load or error, a pick named, or `wanted` saying no.
 export function awaitPick(image: HTMLImageElement, signal: AbortSignal, wanted: () => boolean, picked: () => void): void {
   if (signal.aborted) return;
   if (namedPick(image) || settledForCurrentSelection(image)) {
@@ -226,7 +292,8 @@ export function awaitPick(image: HTMLImageElement, signal: AbortSignal, wanted: 
   image.addEventListener("load", once, { signal: waiting.signal });
   image.addEventListener("error", once, { signal: waiting.signal });
   const settle = setTimeout(() => {
-    if (waiting.signal.aborted || !wanted() || !image.currentSrc) return;
+    const shown = image.currentSrc;
+    if (waiting.signal.aborted || !wanted() || !shown || !selectionMayPick(image, shown)) return;
     notePickSettled(image);
     if (namedPick(image)) once();
   }, PICK_SETTLE_MS);
@@ -254,4 +321,3 @@ const PICK_SETTLE_MS = 500;
 export function hasUsableSource(image: HTMLImageElement): boolean {
   return resolvedUrl(previewImageSource(image), image.baseURI) !== null || pictureCandidate(image) !== null;
 }
-

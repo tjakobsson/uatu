@@ -1561,6 +1561,35 @@ test.describe("inline zoom on desktop", () => {
     await expectControlsBeside(frame, ["Zoom in"]);
   });
 
+  test("a fixed banner whose text grows over a shown toolbar moves it, with no scroll and no element added", async ({ page }) => {
+    await openTreeFile(page, "long-square.md");
+    const frame = page.locator('#preview .media-zoom-frame:has(> .media-zoom-clip > img[alt="square"])');
+    await expectLaidOut(frame);
+    await frame.locator(".media-zoom-activator").focus();
+    await page.keyboard.press("Shift");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Shift+Tab");
+    const toolbar = frame.locator(".media-zoom-toolbar");
+    await expect(toolbar).toBeVisible();
+    const above = (await toolbar.boundingBox())!;
+    expect(above.y).toBeLessThan((await frame.boundingBox())!.y);
+    // A fixed one-line banner at the top of the window, clear of the toolbar.
+    await page.evaluate(() => {
+      const banner = document.createElement("div");
+      banner.id = "e2e-banner";
+      banner.style.cssText = "position: fixed; inset: 0 0 auto 0; z-index: 1000; background: #c00; color: #fff; font: 20px/20px monospace; white-space: pre";
+      banner.append(document.createTextNode("notice"));
+      document.body.append(banner);
+    });
+    await afterAnimationFrames(page);
+    expect((await toolbar.boundingBox())!.y).toBeCloseTo(above.y, 0);
+    // Only its text changes (character data), and it grows over the toolbar.
+    await page.evaluate(lines => {
+      (document.getElementById("e2e-banner")!.firstChild as Text).data = Array.from({ length: lines }, () => "notice").join("\n");
+    }, Math.ceil((above.y + above.height) / 20) + 1);
+    await expect.poll(async () => (await toolbar.boundingBox())!.y >= (await frame.boundingBox())!.y + (await frame.boundingBox())!.height - 0.5).toBe(true);
+  });
+
   // Hover applies before any pointer event reaches the page, so media found
   // small only on hover would flash its toolbar (and could take a click on it)
   // for the length of the toolbar's hide transition.

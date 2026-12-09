@@ -178,6 +178,8 @@ Zoomable media narrower than 200 CSS pixels SHALL show its inline toolbar outsid
 - **THEN** it goes to the place showing the most of it in square pixels: its box within the visible area, less the union of all page chrome over it that is drawn (a sticky or fixed element, wherever it lies, even between the points the page is sampled at; one hidden or fully transparent covers nothing, whether listed as the page's chrome or met by a sampled hit test, and is looked through: what lies beneath it decides, also for media in a pane that scrolls on its own; chrome painted behind the page's content, such as a lower z-index, covers nothing either; chrome covers where it paints, its absolutely or fixed placed parts included, such as a bar a zero-height sticky slot holds, and whether it paints above is judged over all of where it meets the place, not at one point; a wrapper that paints nothing of its own (no background, border, shadow or text), such as the chat's full-width date separator, covers only where what it holds paints, such as its date pill; drawn chrome the hit test cannot see, with `pointer-events: none`, counts by its stacking against the toolbar's, and as painting above only where that cannot be told; a hit on a wrapper's unpainted area is looked through; the visible area's clipping edges are read to the fraction of a pixel they are laid out at)
 - **AND** page chrome that appears over a toolbar already shown, with nothing scrolling, moves it on the next frame, whatever change of the page shows it (an element added, any attribute such as a `data-*` state the page's CSS keys on), once a frame however many changes land in it; while no toolbar shows, the page changing asks for no frame
 - **AND** chrome that paints only through a `::before` or `::after` counts as painting its own box
+- **AND** a change of chrome's text alone (character data) that grows it over a shown toolbar moves the toolbar too
+- **AND** paint order follows every stacking context the CSS rules make (a transform, opacity below 1, a filter, isolation, containment, `will-change` and the like, not only a z-index on a positioned element), and where it cannot be told, chrome counts as painting above
 - **AND** any real difference in square pixels ranks, however small; only an exact tie goes to the place showing the larger share of the toolbar, then to the one whose rows squeeze its controls less
 
 #### Scenario: Beside tall media, a toolbar wraps to fit one side
@@ -676,7 +678,8 @@ For raster media, the viewer SHALL offer a "1:1 actual pixels" action that shows
 - **AND** a `<source>` whose `srcset` offers no usable candidate (empty, or every candidate malformed) is passed over, as the browser passes over it
 - **AND** the pick an earlier selection settled on, still reported, is no pick of a new selection even where that selection offers the same URL (a `1x` candidate in both, on a 2x display): a new pick is a different `currentSrc`, or one a load or error has settled since, or the only URL the new selection could pick at the display's density (two `<source>`s picking one URL alike, which loads nothing again)
 - **AND** a change of the viewport's width or of the device pixel ratio is a new selection as well, since they turn `sizes`, widths and densities into a pick
-- **AND** where the browser names no new pick and nothing loads within half a second of waiting, the image it shows is taken as the pick, so an activation or an open viewer's replacement never waits forever on a selection the browser answered with the image already shown
+- **AND** where the browser names no new pick and nothing loads within half a second of waiting, the image it shows is taken as the pick if the current selection may pick it, so an activation or an open viewer's replacement never waits forever on a selection the browser answered with the image already shown; an old image the current selection no longer offers is never taken, and the wait, a retry's included, goes on for the new pick
+- **AND** a `<source>` of a type the browser does not support is passed over, as the browser passes over it, by the browser's own answer; until it has answered, the `<source>` may be the one
 - **AND** a wait for a pick that never comes ends with the viewer's lifecycle (it opens or closes) or the activation's frame going, and is not looked for after that
 - **AND** a pick the browser names counts only when it belongs to the current selection, one of the URLs that selection may pick from: after a resize to a slow source, the previous pick the browser still reports names nothing, and an activation waits for the new one
 - **AND** a pick counts as made only when the browser names it or the page has seen it load or fail, never because the image reports itself complete (Firefox does so for an `<img>` with no source of its own while its `<picture>` is still picking)
@@ -750,6 +753,11 @@ When the shown file changes on disk and the preview re-renders, inline zoom and 
 - **THEN** it keeps its zoom: neither the placeholder's intrinsic size nor the box it lays the image out in counts as a shape; only sizes from a real source are compared, and with none known nothing is
 - **AND** the zoom keeps the last shape its real source had while the placeholder shows, through any refit then, so a real source of another shape loading later resets it to fit
 - **AND** a shape is the media's content box, its border and padding left out: a bordered image rewritten at another size in the same proportions keeps its zoom
+
+#### Scenario: A rendered responsive image keeps what the browser picks it by
+- **WHEN** a document's `<picture>` gives a `<source>` `sizes` and `type`, and its `<img>` a `srcset` and `sizes`
+- **THEN** rendering keeps them, so the preview reads the same selection the browser makes
+- **AND** each `srcset` candidate is held to what an image `src` may name (a relative URL, or http or https); any other is dropped
 
 #### Scenario: A source's identity is its URL as written, less its revision
 - **WHEN** two images differ only in how their query is written (a space as `%20` in one, as `+` in the other), each carrying a revision

@@ -2413,14 +2413,19 @@ keeps a backdrop tap from closing it and from pairing with the next one
 `gesture*` events), like the wheel anywhere in the dialog except over a
 caption or toolbar scrolling its own overflow (where a plain wheel scrolls
 it; Ctrl+wheel still zooms), zooms the media rather than the page. A wheel's
-distance is read in pixels whatever unit it scrolls in (`wheelPixels`: 16px
-a line, the viewport's height a page). A `<picture>` activated before the
+distance is read in pixels whatever unit it scrolls in
+(`wheelDeltaToPixels` in `shared/wheel.ts`, shared with the terminal: 16px
+a line here, the viewport's height a page). A `<picture>` activated before the
 browser has picked its source opens the viewer once it has, on what it
 picked (`openOnceSourcePicked`), as soon as `currentSrc` names it
 (`awaitPick`, which also confirms an open viewer's replacement); a pick that
 fails opens on the candidate the browser names, failed as it is, and nothing
-when it names none (a pick settled for one selection, `settledPick`, says
-nothing once the picture selects again); the open is cancelled once the Preview is no longer the surface in front
+when it names none (a pick settled for one selection says nothing once the
+picture selects again, the viewport's width and the device pixel ratio
+counting as part of the selection; where the browser names nothing new and
+nothing loads within 500 ms, the image it shows is taken as the pick if the
+current selection may pick it, `PICK_SETTLE_MS` in
+`preview/responsive-pick.ts`); the open is cancelled once the Preview is no longer the surface in front
 (`previewIsFrontSurface` in `shell/front-surface.ts`, the shell's one answer
 with its change event: another touch tab, the terminal fullscreen or the
 notification chat on desktop, another modal dialog open, the Preview inert,
