@@ -342,10 +342,10 @@ export type TokenUsage = {
   // (OpenCode does, per message). Not a token component: token sums leave
   // it out, and absent means unpriced, which is not the same as free.
   costUsd?: number;
-  // `costUsd` is Uatu's list-price figure for a step OpenCode reported as
-  // costing 0 (opencode/v2/list-prices.ts), so it is not in OpenCode's own
-  // session total.
-  listPriced?: true;
+  // `costUsd` is, or includes, a list-price estimate: Uatu's figure for a
+  // step OpenCode reported as costing 0 (opencode/v2/list-prices.ts), not a
+  // billed amount, and not in OpenCode's own session total. Readouts mark it.
+  costEstimated?: true;
 };
 
 export type AssistantMessageItem = TimelineItemBase & {
@@ -398,7 +398,7 @@ export type SubagentLine = {
 /** Latest child execution and cumulative child-session cost, not task or parent cost.
  * Null means unreported/incomplete; a reported zero remains zero. USD is the SDK unit.
  */
-export type WorkerSessionReport = { model?: string; effort: string | null; costUsd: number | null };
+export type WorkerSessionReport = { model?: string; effort: string | null; costUsd: number | null; costEstimated?: true };
 
 export type ToolItem = TimelineItemBase & {
   type: "tool";

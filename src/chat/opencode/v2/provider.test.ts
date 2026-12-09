@@ -13253,16 +13253,14 @@ test("usage read before the list-price catalog arrives is priced and republished
     expect(carrier(events.find(event => carrier(event, "msg_live"))!, "msg_live")!.usage?.costUsd).toBe(0);
     release();
     await prices.settled();
-    await until(() => events.filter(event => event.assistantUsage?.usage.listPriced).length >= 2);
-    const republished = events.filter(event => event.assistantUsage?.usage.listPriced);
+    await until(() => events.filter(event => event.assistantUsage?.usage.costEstimated).length >= 2);
+    const republished = events.filter(event => event.assistantUsage?.usage.costEstimated);
     expect(republished.map(event => event.assistantUsage!.messageId).sort()).toEqual(["msg_live", "msg_read"]);
     for (const event of republished) {
       const id = event.assistantUsage!.messageId;
       expect(event.conversationId).toBe("ses_spend");
       expect(event.assistantUsage!.usage.costUsd).toBeCloseTo(listed, 12);
-      expect(carrier(event, id)).toMatchObject({ type: "assistant_message", markdown: "", model: { providerId: "openai", modelId: "listed" }, usage: { costUsd: event.assistantUsage!.usage.costUsd } });
-      // The marker stays with the launcher's accounting; the published carrier never carries it.
-      expect(carrier(event, id)!.usage).not.toHaveProperty("listPriced");
+      expect(carrier(event, id)).toMatchObject({ type: "assistant_message", markdown: "", model: { providerId: "openai", modelId: "listed" }, usage: { costUsd: event.assistantUsage!.usage.costUsd, costEstimated: true } });
     }
     // Neither a reported price nor an unlisted model is republished, and nothing is republished twice.
     expect(events.some(event => event.assistantUsage?.messageId === "msg_paid" || event.assistantUsage?.messageId === "msg_unlisted")).toBe(false);
@@ -13306,11 +13304,11 @@ test("only visible usage is republished, and a revert retires what was remembere
     await until(() => events.some(event => event.conversationId === "ses_fenced" && event.revertLifecycle === "committed"));
     release();
     await prices.settled();
-    await until(() => events.some(event => event.assistantUsage?.usage.listPriced));
+    await until(() => events.some(event => event.assistantUsage?.usage.costEstimated));
     // Let any further republished events drain before asserting none followed.
     frame("session.revert.cleared", { sessionID: "ses_other" });
     await until(() => events.some(event => event.conversationId === "ses_other"));
-    expect(events.filter(event => event.assistantUsage?.usage.listPriced).map(event => event.assistantUsage!.messageId)).toEqual(["msg_visible"]);
+    expect(events.filter(event => event.assistantUsage?.usage.costEstimated).map(event => event.assistantUsage!.messageId)).toEqual(["msg_visible"]);
   } finally { controller.abort(); await pump; await provider.dispose(); }
 }, 10_000);
 
@@ -13345,8 +13343,8 @@ test("usage outside the requested page but in the complete visible history is re
     expect(page.completeItems?.some(item => item.id === "usage:msg_older")).toBe(true);
     release();
     await prices.settled();
-    await until(() => events.filter(event => event.assistantUsage?.usage.listPriced).length >= 2);
-    expect(events.filter(event => event.assistantUsage?.usage.listPriced).map(event => event.assistantUsage!.messageId).sort()).toEqual(["msg_newer", "msg_older"]);
+    await until(() => events.filter(event => event.assistantUsage?.usage.costEstimated).length >= 2);
+    expect(events.filter(event => event.assistantUsage?.usage.costEstimated).map(event => event.assistantUsage!.messageId).sort()).toEqual(["msg_newer", "msg_older"]);
   } finally { controller.abort(); await pump; await provider.dispose(); }
 }, 10_000);
 
@@ -13395,13 +13393,13 @@ test("republishing runs in small batches, and a quiet stream still drains every 
     // A timer queued while the first batch publishes stands in for socket I/O:
     // it must get its turn before the next batch.
     let publishedWhenTimerRan: number | undefined;
-    const republished = () => events.filter(event => event.assistantUsage?.usage.listPriced).length;
+    const republished = () => events.filter(event => event.assistantUsage?.usage.costEstimated).length;
     const firstBatch = until(() => republished() >= 1).then(() => { setTimeout(() => { publishedWhenTimerRan = republished(); }, 0); });
     second.release();
     await firstBatch;
     await until(() => republished() >= 40);
     expect(publishedWhenTimerRan).toBeLessThanOrEqual(16);
-    expect(new Set(events.filter(event => event.assistantUsage?.usage.listPriced).map(event => event.assistantUsage!.messageId)).size).toBe(40);
+    expect(new Set(events.filter(event => event.assistantUsage?.usage.costEstimated).map(event => event.assistantUsage!.messageId)).size).toBe(40);
   } finally { controller.abort(); await pump; await provider.dispose(); }
 }, 10_000);
 
@@ -13495,7 +13493,7 @@ test("a queued zero that OpenCode then reports with a real price is never republ
     await prices.settled();
     frame("session.revert.cleared", { sessionID: "ses_marker" });
     await until(() => events.some(event => event.conversationId === "ses_marker"));
-    expect(events.some(event => event.assistantUsage?.usage.listPriced)).toBe(false);
+    expect(events.some(event => event.assistantUsage?.usage.costEstimated)).toBe(false);
   } finally { controller.abort(); await pump; await provider.dispose(); }
 }, 10_000);
 

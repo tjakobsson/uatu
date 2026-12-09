@@ -8,7 +8,7 @@ export type WorkerMessageModel = { model: string; createdAt: number; effort?: st
  * The steps OpenCode reported as costing 0 and Uatu priced at list prices
  * (`opencode/v2/list-prices.ts`) are not in that aggregate, so they are added
  * to it: OpenCode's figure stands. `listed` holds those steps' figures for the
- * session's lifetime (`listPricedSteps`). Before any step has ended (`ended`)
+ * session's lifetime (`estimatedSteps`). Before any step has ended (`ended`)
  * OpenCode's total is 0 for every model, so it states no cost yet rather than
  * an unpriced one.
  */
@@ -17,7 +17,9 @@ export function workerSessionReport(costUsd: number | null | undefined, models: 
   for (const [id, value] of models ?? []) {
     if (!latest || value.createdAt > latest.value.createdAt || value.createdAt === latest.value.createdAt && id > latest.id) latest = { id, value };
   }
-  return { ...(latest ? { model: latest.value.model } : {}), effort: latest?.value.effort ?? null, costUsd: costUsd === 0 && !ended ? null : sessionCost(costUsd, listed) };
+  const cost = costUsd === 0 && !ended ? null : sessionCost(costUsd, listed);
+  const estimated = cost !== null && [...listed?.values() ?? []].some(figure => figure > 0);
+  return { ...(latest ? { model: latest.value.model } : {}), effort: latest?.value.effort ?? null, costUsd: cost, ...(estimated ? { costEstimated: true as const } : {}) };
 }
 
 /**
@@ -28,11 +30,11 @@ export function workerSessionReport(costUsd: number | null | undefined, models: 
  * leaves it no list price. A step that leaves the usage, as a revert removes
  * it, stays counted, as OpenCode's own total keeps reverted spend.
  */
-export function listPricedSteps(previous: ReadonlyMap<string, number> | undefined, steps: ReadonlyMap<string, TokenUsage>): Map<string, number> {
+export function estimatedSteps(previous: ReadonlyMap<string, number> | undefined, steps: ReadonlyMap<string, TokenUsage>): Map<string, number> {
   const listed = new Map(previous);
   for (const [messageId, usage] of steps) {
     // A visible step follows its current read, as the receipt does.
-    if (usage.listPriced && usage.costUsd !== undefined) listed.set(messageId, usage.costUsd);
+    if (usage.costEstimated && usage.costUsd !== undefined) listed.set(messageId, usage.costUsd);
     else listed.delete(messageId);
   }
   return listed;
@@ -45,9 +47,9 @@ function sessionCost(costUsd: number | null | undefined, listed: ReadonlyMap<str
   return total;
 }
 
-/** A dash for an unreported or unpriced session; the label says which. */
-export function formatWorkerCost(costUsd: number | null | undefined): string {
+/** A dash for an unreported or unpriced session; the label says which. `≈` marks an estimate. */
+export function formatWorkerCost(costUsd: number | null | undefined, estimated?: boolean): string {
   if (!hasPrice(costUsd)) return "—";
-  if (costUsd < 0.0001) return "<$0.0001";
-  return `$${costUsd.toFixed(costUsd < 0.01 ? 4 : 2)}`;
+  const figure = costUsd < 0.0001 ? "<$0.0001" : "$" + costUsd.toFixed(costUsd < 0.01 ? 4 : 2);
+  return (estimated ? "≈ " : "") + figure;
 }

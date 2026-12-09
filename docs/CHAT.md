@@ -97,9 +97,12 @@ region rather than displacing the message field or primary actions.
 **Cost on a subscription (OpenCode 2.x).** Signed in with a ChatGPT plan,
 OpenCode reports a cost of zero for the models the plan covers. Chat then
 computes what each such step would cost at pay-per-token list prices and shows
-that figure like any other cost: on the composer's usage chip, in the
-conversation receipt and on background worker rows. Claude Code does the same
-on a Pro/Max plan, where the CLI computes the figure. Neither is a bill.
+that figure as an estimate, `≈ $0.0036`, labeled a list-price estimate for
+assistive technology and on hover: on the composer's usage chip, in the
+conversation receipt and its totals, on subagent task rows and on background
+worker rows. Any total that includes an estimate reads as one too. It is not
+money spent: the plan covers the usage. The wire marks such a figure with
+`costEstimated` (workspace API revision 40).
 
 - **Prices.** They come from the model catalog OpenCode itself reads,
   `https://models.opencode.ai/experimental/v2.0/api.json`. The workspace server

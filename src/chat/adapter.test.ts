@@ -63,15 +63,15 @@ test("a repriced carrier that lands during a history read reaches that read's re
   const carrier = (id: string, usage: import("./types").TokenUsage) => ({ id: `usage:${id}`, type: "assistant_message" as const, createdAt: 1, markdown: "", usage, model: { providerId: "openai", modelId: "listed" } });
   const fence = projection.beginHistoryRead();
   // Neither carrier is shown yet: the read is what will publish them.
-  expect(projection.stashRepriced(carrier("page", { input: 10, costUsd: 0.01, listPriced: true }))).toBe(true);
-  expect(projection.stashRepriced(carrier("off-page", { input: 10, costUsd: 0.02, listPriced: true }))).toBe(true);
-  expect(projection.stashRepriced(carrier("paid", { input: 10, costUsd: 0.03, listPriced: true }))).toBe(true);
+  expect(projection.stashRepriced(carrier("page", { input: 10, costUsd: 0.01, costEstimated: true }))).toBe(true);
+  expect(projection.stashRepriced(carrier("off-page", { input: 10, costUsd: 0.02, costEstimated: true }))).toBe(true);
+  expect(projection.stashRepriced(carrier("paid", { input: 10, costUsd: 0.03, costEstimated: true }))).toBe(true);
   const merged = fence.merge([carrier("page", { input: 10, costUsd: 0 }), carrier("paid", { input: 10, costUsd: 0.5 })]);
   // The page's zero takes the price; the off-page carrier stays out; a real cost is never replaced.
   expect(merged.map(item => [item.id, (item as import("./types").AssistantMessageItem).usage?.costUsd])).toEqual([["usage:page", 0.01], ["usage:paid", 0.5]]);
   fence.release();
   // With no read in flight there is nothing to hold it for.
-  expect(projection.stashRepriced(carrier("later", { input: 10, costUsd: 0.01, listPriced: true }))).toBe(false);
+  expect(projection.stashRepriced(carrier("later", { input: 10, costUsd: 0.01, costEstimated: true }))).toBe(false);
 });
 
 test("weak native text-start evidence preserves only the established timestamp, not stale message/model/usage fields", () => {
@@ -3806,7 +3806,7 @@ test("a repriced publication replaces only a zero, including one still buffered,
   const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory });
   // A coalescing window, so a native zero is still buffered when its reprice lands right behind it.
   const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 50, historyReadTimeoutMs: 10_000 });
-  const usage = { input: 1200, output: 100, reasoning: 20, cacheRead: 0, cacheWrite: 0, costUsd: 0.0036, listPriced: true as const };
+  const usage = { input: 1200, output: 100, reasoning: 20, cacheRead: 0, cacheWrite: 0, costUsd: 0.0036, costEstimated: true as const };
   const model = { providerId: "openai", modelId: "Subscription Fixture" };
   // Reprices as the provider republishes them, injected right after the next step's end.
   let reprice: ((ended: { conversationId: string; messageId: string }) => string) | undefined;
@@ -3845,7 +3845,7 @@ test("a repriced publication replaces only a zero, including one still buffered,
       reprice = () => zero;
       fake.workerReport(session.id, "Other", "high", undefined, "openai");
       await waitUntil(() => repricesApplied > applied, 5_000);
-      const read = (cost: number) => ({ id: `usage:${zero}`, type: "assistant_message" as const, createdAt: 1, markdown: "", usage: { ...usage, listPriced: undefined, costUsd: cost }, model });
+      const read = (cost: number) => ({ id: `usage:${zero}`, type: "assistant_message" as const, createdAt: 1, markdown: "", usage: { ...usage, costEstimated: undefined, costUsd: cost }, model });
       expect((fence.merge([read(0)])[0] as import("./types").AssistantMessageItem).usage?.costUsd).toBe(0.0036);
       expect((fence.merge([read(0.5)])[0] as import("./types").AssistantMessageItem).usage?.costUsd).toBe(0.5);
     } finally { fence.release(); }
@@ -3862,7 +3862,7 @@ test("a repriced publication replaces only a zero, including one still buffered,
     await waitUntil(() => carried, 5_000);
     await adapter.history(session.id);
     expect(carrier(paid)?.usage).toMatchObject({ costUsd: 0.5 });
-    expect(carrier(paid)?.usage?.listPriced).toBeUndefined();
+    expect(carrier(paid)?.usage?.costEstimated).toBeUndefined();
   } finally { await adapter.dispose(); await fake.stop(); }
 });
 
@@ -3871,7 +3871,7 @@ test("a repriced child step never pairs a prompt: it reprices spend, not which t
   const fake = startOpenCodeV2Fake({ directory });
   const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory });
   const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0, historyReadTimeoutMs: 10_000 });
-  const usage = { input: 1200, output: 100, reasoning: 20, cacheRead: 0, cacheWrite: 0, costUsd: 0.0036, listPriced: true as const };
+  const usage = { input: 1200, output: 100, reasoning: 20, cacheRead: 0, cacheWrite: 0, costUsd: 0.0036, costEstimated: true as const };
   let reprice: { conversationId: string; messageId: string } | undefined;
   const events = provider.events.bind(provider);
   provider.events = async function* (signal) {

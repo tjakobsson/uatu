@@ -70,7 +70,7 @@ export function remember<T>(map: Map<string, T>, key: string, value: T): void {
  */
 export function tokensToUsage(value: unknown, cost?: unknown): TokenUsage | undefined {
   const usage: TokenUsage = {};
-  const put = (key: Exclude<keyof TokenUsage, "listPriced">, raw: unknown) => {
+  const put = (key: Exclude<keyof TokenUsage, "costEstimated">, raw: unknown) => {
     if (typeof raw === "number" && Number.isFinite(raw) && raw >= 0) usage[key] = raw;
   };
   if (value && typeof value === "object" && !Array.isArray(value)) {
@@ -612,15 +612,9 @@ export function usageUpsert(itemId: string, createdAt: number, usage: TokenUsage
   return { kind: "upsert", item: usageCarrier(itemId, createdAt, usage, model, agent) };
 }
 
-/**
- * A message's usage carrier, the timeline item every OpenCode stack mints for
- * it. The one place usage leaves for the wire: `listPriced` stays internal to
- * the session server (the provider's accounting and the worker's session
- * cost), since the published `TokenUsage` contract has no such field.
- */
+/** A message's usage carrier, the timeline item every OpenCode stack mints for it. */
 export function usageCarrier(itemId: string, createdAt: number, usage: TokenUsage, model?: { providerId: string; modelId: string }, agent?: string): AssistantMessageItem {
-  const { listPriced: _internal, ...published } = usage;
-  return { id: itemId, type: "assistant_message", createdAt, markdown: "", usage: published, ...(model ? { model } : {}), ...(agent ? { agent } : {}) };
+  return { id: itemId, type: "assistant_message", createdAt, markdown: "", usage, ...(model ? { model } : {}), ...(agent ? { agent } : {}) };
 }
 
 // V2 user messages echo `files: [{uri, mime, name}]` with the `file:` uri we

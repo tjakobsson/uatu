@@ -7,7 +7,7 @@
 import { subagentSpend, type ConversationModelTotals, type ConversationTotals, type ReceiptAmount } from "./conversation-totals";
 import { subagentLabel, type SubagentEntry } from "./timeline-renderer";
 import type { ConversationItem } from "./types";
-import { formatTokens, formatUsd, hasPrice } from "./usage";
+import { ESTIMATE_LABEL, formatCost, formatTokens, hasPrice } from "./usage";
 
 /** How the receipt is itemized. The same total, three ways. */
 export type ReceiptView = "agents" | "types" | "models";
@@ -76,7 +76,7 @@ function amountCells(document: Document, amount: ReceiptAmount, dash: boolean): 
   return [
     [formatTokens(amount.input + amount.cacheRead + amount.cacheWrite), `${amount.input.toLocaleString()} input · ${amount.cacheRead.toLocaleString()} cache read · ${amount.cacheWrite.toLocaleString()} cache write`],
     [formatTokens(amount.output), `${amount.output.toLocaleString()} output`],
-    [priced ? formatUsd(amount.costUsd ?? 0) : "—", priced ? "" : "No price reported"],
+    [priced ? formatCost(amount.costUsd ?? 0, amount.costEstimated) : "—", priced ? (amount.costEstimated ? ESTIMATE_LABEL : "") : "No price reported"],
   ].map(([text, title]) => {
     const cell = document.createElement("td");
     cell.textContent = text!;
@@ -129,8 +129,8 @@ function receiptRows(totals: ConversationTotals, view: ReceiptView, modelName: M
 export function subagentTranscriptTitle(entries: readonly SubagentEntry[], items: readonly ConversationItem[], conversationId: string): string {
   const entry = entries.find(candidate => candidate.conversationId === conversationId);
   if (!entry) return "Subagent";
-  const spent = subagentSpend(items, conversationId)?.costUsd;
-  return hasPrice(spent) ? `${subagentLabel(entry)} · ${formatUsd(spent)}` : subagentLabel(entry);
+  const spend = subagentSpend(items, conversationId);
+  return hasPrice(spend?.costUsd) ? subagentLabel(entry) + " · " + formatCost(spend.costUsd, spend.costEstimated) : subagentLabel(entry);
 }
 
 /**

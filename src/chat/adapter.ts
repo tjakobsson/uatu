@@ -21,7 +21,7 @@ import { OPENCODE_TEXT_START_FALLBACK, type OpenCodeTextStart } from "./opencode
 import { CHAT_REPEAT_CONTINUES, CHAT_STATUS_REPEAT, CHAT_TURN, CHAT_TURN_CONTINUES, isTerminalStatus, withRetainedReplyFacts, type ChatStatusLiveness, type ChatTurnIdentity, type ChatTurnToken } from "./turn-liveness";
 import type { ChatActionContext, NoticeItem, AutomaticBackgroundOutcome, AutomaticBackgroundFeedback, WorkerActivity } from "./types";
 import { hasVerifiedBlockingWork } from "./blocking-work";
-import { listPricedSteps, workerSessionReport, type WorkerMessageModel } from "./worker-session";
+import { estimatedSteps, workerSessionReport, type WorkerMessageModel } from "./worker-session";
 import { unverifyWorkerTask, workerExecutionClockRuns, workerState } from "./worker-state";
 import type {
   BackgroundTaskOutput,
@@ -999,7 +999,7 @@ export class ChatAdapter {
   private readonly completeAttributions = new Map<string, number>();
   private readonly childSessionCosts = new Map<string, { costUsd: number | null; highest: number; sequence: number }>();
   // A child's list-priced step figures by message (worker-session.ts
-  // `listPricedSteps`), kept like the native total: a revert that rebuilds
+  // `estimatedSteps`), kept like the native total: a revert that rebuilds
   // `childUsage` does not take them off the worker's session cost.
   private readonly childListPriced = new Map<string, Map<string, number>>();
   private eventCoalescer: ProviderUpdateCoalescer | null = null;
@@ -5081,7 +5081,7 @@ export class ChatAdapter {
       owned.allocationOwner = this.attributionEpochs.get(key);
     }
     this.bankAttribution(this.childUsage, key, owned);
-    const listed = listPricedSteps(this.childListPriced.get(key), usage);
+    const listed = estimatedSteps(this.childListPriced.get(key), usage);
     if (listed.size > 0 || this.childListPriced.has(key)) this.bankAttribution(this.childListPriced, key, listed);
   }
 
@@ -5201,7 +5201,7 @@ export class ChatAdapter {
     }
     // A repriced step only replaces a counted step's zero (or earlier list price), never a real cost.
     const counted = repriced ? this.childUsage.get(key)?.get(reported?.messageId ?? "") : undefined;
-    if (reported !== undefined && !(repriced && !(counted && (counted.costUsd === 0 || counted.listPriced)))) {
+    if (reported !== undefined && !(repriced && !(counted && (counted.costUsd === 0 || counted.costEstimated)))) {
       // Keyed by the provider's message id, not by the part the usage
       // decorated: a message can produce several text parts, and its tokens
       // are cumulative for the message. Banking them per part would count one
@@ -8119,7 +8119,7 @@ function sameAttribution(row: ToolItem, attribution: RowAttribution): boolean {
 }
 
 function sameWorkerSession(left: ToolItem["workerSession"], right: ToolItem["workerSession"]): boolean {
-  return left?.model === right?.model && left?.effort === right?.effort && left?.costUsd === right?.costUsd;
+  return left?.model === right?.model && left?.effort === right?.effort && left?.costUsd === right?.costUsd && left?.costEstimated === right?.costEstimated;
 }
 
 /** Whether the row states something the attribution no longer does — which an upsert's merge would keep. */
@@ -8154,6 +8154,7 @@ function sumUsage(byMessage: Map<string, TokenUsage> | undefined): TokenUsage | 
       if (value !== undefined) total[key] = (total[key] ?? 0) + value;
     }
     if (usage.costUsd !== undefined) total.costUsd = (total.costUsd ?? 0) + usage.costUsd;
+    if (usage.costEstimated) total.costEstimated = true;
   }
   return Object.keys(total).length > 0 ? total : undefined;
 }

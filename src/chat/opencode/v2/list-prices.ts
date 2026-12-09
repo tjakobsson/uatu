@@ -234,7 +234,7 @@ export class ListPrices {
     this.warm();
     const rates = table && ratesFor(table, model!.providerId, model!.modelId);
     const costUsd = rates ? stepCost(rates, usage) : 0;
-    return costUsd > 0 ? { ...usage, costUsd, listPriced: true } : usage;
+    return costUsd > 0 ? { ...usage, costUsd, costEstimated: true } : usage;
   }
 }
 

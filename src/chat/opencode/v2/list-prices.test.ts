@@ -94,7 +94,7 @@ describe("ListPrices", () => {
     const priced = prices.price(usage, SOL);
     expect(priced.costUsd).toBeCloseTo((1_000_000 * 4 + 150_000 * 15 + 200_000 * 0.2) / 1e6, 12);
     // Marked, so a session total can add it to what OpenCode reported.
-    expect(priced.listPriced).toBe(true);
+    expect(priced.costEstimated).toBe(true);
   });
 
   test("another provider's zero neither starts a catalog load nor is priced", () => {

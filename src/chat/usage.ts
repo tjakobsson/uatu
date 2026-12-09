@@ -42,6 +42,14 @@ export function formatUsd(value: number): string {
   return value.toLocaleString(undefined, { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: value > 0 && value < 0.1 ? 4 : 2 });
 }
 
+/** Said of a figure that is, or includes, a list-price estimate. */
+export const ESTIMATE_LABEL = "List-price estimate";
+
+/** A cost as the readouts show it: `≈` marks a figure that is, or includes, a list-price estimate. */
+export function formatCost(value: number, estimated?: boolean): string {
+  return (estimated ? "≈ " : "") + formatUsd(value);
+}
+
 /**
  * Token counts at a glance: `840`, `12.4k`, `1.2M`, `1.0B`. The exact figure is always
  * one hover or one expansion away (the title attribute and the breakdown), so

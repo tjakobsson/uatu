@@ -276,12 +276,13 @@ for (const width of [320, 390, 1280]) for (const colorScheme of ["light", "dark"
       // A zero on a model the (fake) list-price catalog prices is that list price:
       // 1,200 input at $2 and 120 output and reasoning at $10 per million tokens.
       await control(request, { op: "workerReport", childId: worker.childId, usedModel: "Subscription Fixture", providerId: "openai", usedEffort: "high", costUsd: 0 });
-      await expect(row.locator(".chat-worker-cost")).toHaveText("$0.0036");
-      await expect(row.locator(".chat-worker-cost")).toHaveAttribute("aria-label", "Cumulative subagent session cost: 0.0036 USD");
+      // A list-price figure reads as an estimate, not money spent.
+      await expect(row.locator(".chat-worker-cost")).toHaveText("≈ $0.0036");
+      await expect(row.locator(".chat-worker-cost")).toHaveAttribute("aria-label", "Cumulative subagent session cost: 0.0036 USD, list-price estimate");
       await control(request, { op: "workerReport", childId: worker.childId, usedModel: "Fixture Model", usedEffort: "medium", costUsd: 0.0012 });
       await expect(row.locator(".chat-worker-effort")).toHaveText("medium");
-      // OpenCode's own $0.0012 plus the list-priced $0.0036 step, as the receipt counts them.
-      await expect(row.locator(".chat-worker-cost")).toHaveText("$0.0048");
+      // OpenCode's own $0.0012 plus the list-priced $0.0036 step, as the receipt counts them: still an estimate.
+      await expect(row.locator(".chat-worker-cost")).toHaveText("≈ $0.0048");
       await expect(row.locator(".chat-worker-tokens")).not.toHaveText("—");
       const bounds = await row.evaluate(node => {
         const parts = [node, ...node.querySelectorAll(".chat-worker-inspect, .chat-worker-model, .chat-worker-tokens, .chat-worker-cost, .chat-task-stop")];

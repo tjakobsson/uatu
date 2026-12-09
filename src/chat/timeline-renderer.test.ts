@@ -3088,6 +3088,9 @@ describe("tool output is streamed live and bounded when finished", () => {
     expect(host.querySelector('[data-chat-item-id="tool:ag"] .chat-activity-subject')!.textContent).toBe("explore · Review renderer");
     renderer.render(host, projectionWith([agent({ input: 10, costUsd: 0.13 })]), new Set());
     expect(host.querySelector('[data-chat-item-id="tool:ag"] .chat-activity-subject')!.textContent).toBe("explore · Review renderer · $0.13");
+    // A list-price estimate reads as one (#591).
+    renderer.render(host, projectionWith([agent({ input: 10, costUsd: 0.13, costEstimated: true })]), new Set());
+    expect(host.querySelector('[data-chat-item-id="tool:ag"] .chat-activity-subject')!.textContent).toBe("explore · Review renderer · ≈ $0.13");
   });
 
   test("each task's row states that task's own cost: a reused subagent's rows differ, and a launcher's row leaves out what it launched", () => {

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { listPricedSteps, workerSessionReport, formatWorkerCost, type WorkerMessageModel } from "./worker-session";
+import { estimatedSteps, workerSessionReport, formatWorkerCost, type WorkerMessageModel } from "./worker-session";
 
 test("only an authoritative aggregate prices a session, preserving zero and rejecting malformed totals", () => {
   const models = new Map([["a", { model: "one", createdAt: 1, effort: "high" }]]);
@@ -11,30 +11,38 @@ test("only an authoritative aggregate prices a session, preserving zero and reje
 
 test("the session cost is OpenCode's total plus the steps Uatu priced at list prices; a reported total is never lowered (#591)", () => {
   const models = new Map([["a", { model: "one", createdAt: 1 }]]);
-  const steps = new Map([["a", { input: 10, costUsd: 0.003, listPriced: true as const }], ["b", { input: 10, costUsd: 0 }], ["c", { input: 10 }], ["d", { input: 10, costUsd: 0.001, listPriced: true as const }], ["e", { input: 10, costUsd: 0.002 }]]);
-  const listed = listPricedSteps(undefined, steps);
+  const steps = new Map([["a", { input: 10, costUsd: 0.003, costEstimated: true as const }], ["b", { input: 10, costUsd: 0 }], ["c", { input: 10 }], ["d", { input: 10, costUsd: 0.001, costEstimated: true as const }], ["e", { input: 10, costUsd: 0.002 }]]);
+  const listed = estimatedSteps(undefined, steps);
   expect(workerSessionReport(0, models, listed).costUsd).toBeCloseTo(0.004, 12);
   // OpenCode's own figure for the priced step is already in its total.
   expect(workerSessionReport(0.05, models, listed).costUsd).toBeCloseTo(0.054, 12);
   expect(workerSessionReport(undefined, models, listed).costUsd).toBeNull();
-  expect(workerSessionReport(0, models, listPricedSteps(undefined, new Map([["b", { input: 10, costUsd: 0 }], ["e", { input: 10, costUsd: 0.002 }]]))).costUsd).toBe(0);
+  expect(workerSessionReport(0, models, estimatedSteps(undefined, new Map([["b", { input: 10, costUsd: 0 }], ["e", { input: 10, costUsd: 0.002 }]]))).costUsd).toBe(0);
 });
 
 test("list-priced steps outlive a revert, like OpenCode's own total; visible steps follow their current read (#591)", () => {
-  const before = listPricedSteps(undefined, new Map([["a", { input: 10, costUsd: 0.003, listPriced: true as const }], ["b", { input: 10, costUsd: 0.001, listPriced: true as const }]]));
+  const before = estimatedSteps(undefined, new Map([["a", { input: 10, costUsd: 0.003, costEstimated: true as const }], ["b", { input: 10, costUsd: 0.001, costEstimated: true as const }]]));
   // A revert rebuilds the visible steps without "b"; its spend stays counted.
-  const after = listPricedSteps(before, new Map([["a", { input: 10, costUsd: 0.003, listPriced: true as const }]]));
+  const after = estimatedSteps(before, new Map([["a", { input: 10, costUsd: 0.003, costEstimated: true as const }]]));
   expect(workerSessionReport(0, undefined, after).costUsd).toBeCloseTo(0.004, 12);
   // A step later reported with OpenCode's own price is no longer a list price.
-  const repriced = listPricedSteps(after, new Map([["a", { input: 10, costUsd: 0.002 }]]));
+  const repriced = estimatedSteps(after, new Map([["a", { input: 10, costUsd: 0.002 }]]));
   expect([...repriced]).toEqual([["b", 0.001]]);
   // A visible step follows its current read, as the receipt does: read again with
   // OpenCode's zero (the catalog unavailable or expired), it is unpriced in both.
   // Only a step that left the visible usage (a revert) keeps its figure.
-  expect([...listPricedSteps(after, new Map([["a", { input: 10, costUsd: 0 }]]))]).toEqual([["b", 0.001]]);
+  expect([...estimatedSteps(after, new Map([["a", { input: 10, costUsd: 0 }]]))]).toEqual([["b", 0.001]]);
   // A catalog with a new rate reprices a visible step in both views.
-  expect([...listPricedSteps(after, new Map([["a", { input: 10, costUsd: 0.002, listPriced: true as const }]]))]).toEqual([["a", 0.002], ["b", 0.001]]);
+  expect([...estimatedSteps(after, new Map([["a", { input: 10, costUsd: 0.002, costEstimated: true as const }]]))]).toEqual([["a", 0.002], ["b", 0.001]]);
   expect(before.size).toBe(2);
+});
+
+test("a session cost that includes list-priced steps is marked an estimate and reads as one (#591)", () => {
+  const models = new Map([["a", { model: "one", createdAt: 1 }]]);
+  expect(workerSessionReport(0.0012, models, new Map([["s", 0.0036]]))).toMatchObject({ costUsd: 0.0048, costEstimated: true });
+  expect(workerSessionReport(0.0012, models, new Map())).not.toHaveProperty("costEstimated");
+  expect(formatWorkerCost(0.0048, true)).toBe("≈ $0.0048");
+  expect(formatWorkerCost(0.0048)).toBe("$0.0048");
 });
 
 test("a session with no ended step has no cost yet, not an unpriced zero (#591)", () => {

@@ -47,7 +47,7 @@ describe("API contract structure", () => {
   test("admission uncertainty remains optional, closed, and restricted to unconfirmed entries", async () => {
     const { parseQueuedMessages } = await import("../src/chat/validation");
     const { WORKSPACE_API_REVISION, HUB_API_REVISION, BUNDLED_WEB_REVISION } = await import("../src/shared/version");
-    expect([WORKSPACE_API_REVISION, HUB_API_REVISION, BUNDLED_WEB_REVISION]).toEqual([39, 15, 5]);
+    expect([WORKSPACE_API_REVISION, HUB_API_REVISION, BUNDLED_WEB_REVISION]).toEqual([40, 15, 6]);
     const spec = await readYaml<{ components: { schemas: Record<string, object> } }>("api/openapi.yaml");
     const schema = spec.components.schemas.QueuedMessage as { properties: Record<string, object> };
     const validate = createAjv().compile(schemaForAjv(schema, spec.components.schemas));
@@ -92,7 +92,7 @@ describe("API contract structure", () => {
     expect(previous(legacy)).toBe(true);
     expect(previous(unmanaged)).toBe(false);
   });
-  test("a list-priced OpenCode usage carrier fits the published closed TokenUsage schema (#591)", async () => {
+  test("a list-priced OpenCode usage carrier is marked an estimate and fits the published closed TokenUsage schema (#591)", async () => {
     const { parseConversationItem } = await import("../src/chat/validation");
     const { ListPrices, priceTable } = await import("../src/chat/opencode/v2/list-prices");
     const { createOpenCodeV2Memory, createOpenCodeV2Normalizer, normalizeStoredMessage } = await import("../src/chat/opencode/v2/normalization");
@@ -112,11 +112,17 @@ describe("API contract structure", () => {
       .filter(item => item.id === "usage:h");
     expect([...live, ...stored]).toHaveLength(2);
     for (const carrier of [...live, ...stored]) {
-      // Priced at the list price, and nothing beyond the published fields on the wire.
+      // Priced at the list price and marked an estimate, in the published fields.
+      expect((carrier as { usage?: { costUsd?: number; costEstimated?: boolean } }).usage).toMatchObject({ costEstimated: true });
       expect((carrier as { usage?: { costUsd?: number } }).usage?.costUsd).toBeGreaterThan(0);
       expect(validate(carrier), JSON.stringify(validate.errors)).toBe(true);
       expect(parseConversationItem(carrier)).toEqual(carrier);
     }
+    // A worker's session cost that includes list-priced steps says so too.
+    const worker = { id: "worker", type: "background_task", taskId: "worker", description: "Worker", status: "running", createdAt: 0,
+      workerSession: { model: "listed", effort: null, costUsd: 0.0036, costEstimated: true } };
+    expect(validate(worker), JSON.stringify(validate.errors)).toBe(true);
+    expect(parseConversationItem(worker)).toEqual(worker);
   });
   test("a steer-refused notice fits the closed notice schema and names its request through its id", async () => {
     const { parseConversationItem } = await import("../src/chat/validation");

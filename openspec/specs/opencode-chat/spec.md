@@ -2170,7 +2170,8 @@ Chat SHALL report provider-priced conversation cost from history and live update
 #### Scenario: OpenCode 2.x reports zero for subscription-covered usage
 - **WHEN** OpenCode 2.x reports a cost of zero for an assistant message that has tokens, as it does for models a ChatGPT plan covers
 - **THEN** Chat SHALL price that message at pay-per-token list prices from the model catalog OpenCode reads, with OpenCode's per-step arithmetic: the message's context (input plus cache read and write) choosing the long-context tier, reasoning priced as output.
-- **AND** That figure SHALL be the message's cost everywhere a reported cost is used — chip, receipt, totals, task rows and worker rows — shown as an ordinary cost, as Claude Code's own estimate on a Pro/Max plan is.
+- **AND** That figure SHALL be the message's cost everywhere a reported cost is used — chip, receipt, totals, task rows and worker rows — and SHALL read as a list-price estimate wherever it appears (for example `≈ $0.0036`, with an accessible "list-price estimate" label), never as money spent; a total that includes an estimate SHALL read as an estimate.
+- **AND** Usage that carries such a figure SHALL say so on the wire (`TokenUsage.costEstimated`, and `WorkerSessionReport.costEstimated` for a session cost that includes one).
 - **AND** Only the catalog entry for the message's exact provider and model SHALL price it; no other provider's price for the same model id SHALL be used, and a message without such an entry SHALL keep the zero.
 - **AND** Only the `openai` provider's messages SHALL be priced — the only provider OpenCode zeroes for a subscription, and one whose recorded tokens are the billed tokens; another provider's zero, and a mode or speed model id, SHALL keep the zero.
 - **AND** A nonzero cost OpenCode reports SHALL NOT be replaced.

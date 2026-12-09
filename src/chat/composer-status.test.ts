@@ -165,6 +165,7 @@ describe("rate-limit badge and plan utilization", () => {
     // A cheap turn keeps its figure rather than rounding to nothing.
     expect(sessionCostLabel({ ...session, costUsd: 0.0123 })).toBe("$0.0123 this conversation");
     expect(sessionCostLabel({ ...session, costUsd: 0 })).toBe("$0.00 this conversation");
+    expect(sessionCostLabel({ ...session, costUsd: 0.0036, costEstimated: true })).toBe("≈ $0.0036 this conversation");
   });
 
   test("a plan with rows but no base percentage is a plan, not a cost-only login", () => {

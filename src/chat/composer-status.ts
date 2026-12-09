@@ -175,13 +175,13 @@ export function planUtilizationLabel(plan: PlanUtilization): string | undefined 
   return parts.length ? parts.join(" · ") : undefined;
 }
 
-import { formatUsd } from "./usage";
+import { formatCost, formatUsd } from "./usage";
 
 export { formatUsd };
 
-/** "$1.23 this conversation": the chip's words for a login that has no windows to report. */
-export function sessionCostLabel(session: SessionTotals): string {
-  return `${formatUsd(session.costUsd)} this conversation`;
+/** "$1.23 this conversation": the chip's words for a login that has no windows to report; "≈" marks a list-price estimate. */
+export function sessionCostLabel(session: SessionTotals & { costEstimated?: true }): string {
+  return formatCost(session.costUsd, session.costEstimated) + " this conversation";
 }
 
 /**

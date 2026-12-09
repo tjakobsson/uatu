@@ -2458,7 +2458,7 @@ export class OpenCodeV2Provider implements ChatProvider {
     for (const [key] of pending) this.unpricedCarriers.delete(key);
     for (const [, { conversationId, carrier, promptId }] of pending) {
       const usage = this.listPrices.price(carrier.usage!, carrier.model);
-      if (!usage.listPriced) continue;
+      if (!usage.costEstimated) continue;
       const messageId = carrier.id.slice("usage:".length);
       yield { conversationId, eventType: "uatu.list-prices", outcome: "handled", repriced: true,
         updates: [{ kind: "upsert", item: usageCarrier(carrier.id, carrier.createdAt, usage, carrier.model, carrier.agent) }],

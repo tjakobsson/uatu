@@ -84,6 +84,19 @@ describe("conversationTotals", () => {
       .toEqual(expect.objectContaining({ costUsd: 0.5, models: [{ id: "gpt-5.6-sol", input: 6, output: 0, cacheRead: 0, cacheWrite: 0, costUsd: 0.5, agents: ["This agent"] }] }));
   });
 
+  test("a list-price estimate marks every figure it reaches, and a total that mixes it with a billed cost (#591)", () => {
+    const totals = conversationTotals([
+      carrier("billed", { input: 10, costUsd: 0.5 }, "gpt-paid"),
+      carrier("listed", { input: 10, costUsd: 0.25, costEstimated: true }, "gpt-6.1-sol", "build"),
+    ])!;
+    expect(totals).toMatchObject({ costUsd: 0.75, costEstimated: true });
+    expect(totals.receipt!.total).toMatchObject({ costUsd: 0.75, costEstimated: true });
+    expect(totals.models.find(row => row.id === "gpt-paid")).not.toHaveProperty("costEstimated");
+    expect(totals.models.find(row => row.id === "gpt-6.1-sol")).toMatchObject({ costEstimated: true });
+    expect(totals.receipt!.lines.find(line => line.agent === "build")).toMatchObject({ costEstimated: true });
+    expect(conversationTotals([carrier("billed", { input: 10, costUsd: 0.5 }, "gpt-paid")])).not.toHaveProperty("costEstimated");
+  });
+
   test("a carrier without a model still counts, under an unknown row", () => {
     expect(conversationTotals([carrier("a", { input: 5, costUsd: 0.5 })])?.models).toEqual([{ id: "unknown", input: 5, output: 0, cacheRead: 0, cacheWrite: 0, costUsd: 0.5, agents: ["This agent"] }]);
   });
