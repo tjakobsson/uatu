@@ -49,7 +49,7 @@ function renderVisual(input: ChatVisualInput, options: ChatMarkdownOptions, plai
   if (input.kind === "svg" && !input.complete) message = options.streaming ? "Generating image…" : "SVG block is unfinished.";
   if (refusedCount) message = `At most ${VISUAL_MAX_COUNT} images can be displayed per message.`;
   const image = ready && !refusedCount && plain
-    ? `<img src="${escapeHtml(src)}" alt="${escapeHtml(input.alt)}" loading="lazy" decoding="async"><span class="chat-visual-fallback" role="status" hidden>Could not display ${escapeHtml(input.alt || "image")}.${reference ? ` ${reference}` : ""}</span>`
+    ? `<img class="chat-visual-plain" src="${escapeHtml(src)}" alt="${escapeHtml(input.alt)}" loading="lazy" decoding="async"><span class="chat-visual-fallback" role="status" hidden>Could not display ${escapeHtml(input.alt || "image")}.${reference ? ` ${reference}` : ""}</span>`
     : ready && !refusedCount
     // Framed for inline zoom: the button stays the one named activator, and
     // the zoom toolbar is its sibling, never inside it (visual-ui.ts binds it).

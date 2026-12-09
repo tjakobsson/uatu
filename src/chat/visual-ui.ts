@@ -136,7 +136,7 @@ export function decorateChatVisuals(root: HTMLElement): void {
     }
     // A framed image, or a plain one (inside a disclosure's summary, which
     // offers no zoom).
-    const image = visual.querySelector<HTMLImageElement>(".chat-visual-enlarge img, .chat-visual-preview > img");
+    const image = visual.querySelector<HTMLImageElement>(".chat-visual-enlarge img, .chat-visual-plain");
     if (image) {
       if (image.closest(".chat-visual-enlarge")) bindVisualZoom(visual, image);
       const failed = () => {

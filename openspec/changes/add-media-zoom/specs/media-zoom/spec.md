@@ -354,6 +354,7 @@ An image inside a link that also holds other content, such as text other than wh
 - **WHEN** a document puts an image inside a `<details>` element's `<summary>`
 - **THEN** the image shows no inline zoom controls and the viewer does not open from it
 - **AND** activating it opens or closes the disclosure
+- **AND** in chat, a captured image there is plain the same way, and capped to the message's width as a framed one is, so a wide screenshot does not overflow the disclosure
 
 #### Scenario: A captioned linked image follows its link
 - **WHEN** a document contains a link holding an image and caption text, and the user clicks the image

@@ -11053,7 +11053,10 @@ html[data-ui-mode="touch"] .chat-surface[data-chat-rail] .chat-timeline {
   cursor: zoom-in;
 }
 
-.chat-visual-enlarge img {
+/* A plain image (inside a disclosure's summary, with no zoom) is capped to
+   the message's width as a framed one is. */
+.chat-visual-enlarge img,
+.chat-visual-plain {
   display: block;
   width: auto;
   height: auto;

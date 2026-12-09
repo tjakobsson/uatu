@@ -1244,6 +1244,8 @@ E2E fixtures go through `/__e2e/reset` extras, as in
   (`ownWrite`); an authored change inside the frame is the page's.
 - [x] 64.6 The trailing-rescan test drives its timer by hand.
 - [x] 64.7 `Placement` holds only the host and the chrome boxes.
+- [x] 64.8 A plain chat image inside a `<summary>` shares the framed image's
+  width cap (`chat-visual-plain`).
 
 ## Workflow follow-up
 

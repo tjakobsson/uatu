@@ -190,9 +190,20 @@ describe("chat Markdown security", () => {
     const image = summary.querySelector("img")!;
     expect(image.getAttribute("alt")).toBe("Shot");
     expect(summary.querySelector(".media-zoom-frame, button")).toBeNull();
+    // Capped to the message's width as a framed image is, so a wide
+    // screenshot does not overflow the disclosure.
+    expect(image.classList.contains("chat-visual-plain")).toBe(true);
     // An image outside the summary is framed as ever.
     expect(document.querySelectorAll(".media-zoom-frame")).toHaveLength(1);
     expect(document.querySelector(".media-zoom-frame img")!.getAttribute("alt")).toBe("Outside");
+  });
+
+  test("a plain image shares the framed image's sizing cap: one rule caps both to the message's width", async () => {
+    const css = (await Bun.file(new URL("../styles.css", import.meta.url)).text()).replace(/\/\*[\s\S]*?\*\//g, "");
+    const rule = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].find(([, selectors]) => selectors!.split(",").map(selector => selector.trim()).includes(".chat-visual-enlarge img"));
+    expect(rule).toBeDefined();
+    expect(rule![1]!.split(",").map(selector => selector.trim())).toContain(".chat-visual-plain");
+    expect(rule![2]).toMatch(/max-width:\s*100%/);
   });
 
   test("incomplete SVG has a generating placeholder and copyable inert source", () => {
