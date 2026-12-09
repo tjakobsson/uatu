@@ -130,7 +130,8 @@ export function subagentTranscriptTitle(entries: readonly SubagentEntry[], items
   const entry = entries.find(candidate => candidate.conversationId === conversationId);
   if (!entry) return "Subagent";
   const spend = subagentSpend(items, conversationId);
-  return hasPrice(spend?.costUsd) ? subagentLabel(entry) + " · " + formatCost(spend.costUsd, spend.costEstimated) : subagentLabel(entry);
+  if (!hasPrice(spend?.costUsd)) return subagentLabel(entry);
+  return subagentLabel(entry) + " · " + formatCost(spend.costUsd, spend.costEstimated) + (spend.costEstimated ? ", " + ESTIMATE_LABEL.toLowerCase() : "");
 }
 
 /**
