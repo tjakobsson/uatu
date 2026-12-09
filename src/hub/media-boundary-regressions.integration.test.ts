@@ -177,7 +177,7 @@ describe("media boundary preserves the other Hub protocols", () => {
     // fetch; that fetch must not be handled as the refused upgrade's URL.
     // Never forwarded: the browser retries on a fresh connection.
     const host = `127.0.0.1:${hub.port}`;
-    await expectRefusedUpgradeNotReused({ port: hub.port!, status: 401, wait: check => waitFor(check, "refused upgrade"),
+    await expectRefusedUpgradeNotReused({ port: hub.port!, status: 401,
       upgrade: signedOutTerminalHandshake(origin),
       nextRequest: `GET /s/project/api/state HTTP/1.1\r\nHost: ${host}\r\nCookie: ${cookie}\r\n\r\n` });
   });

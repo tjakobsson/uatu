@@ -57,13 +57,13 @@ const isFieldValueText = (text: string) => {
 };
 /** Checks one field line byte by byte, whether it is stored (a header
  * line) or streamed (a chunked body's trailer line): a token name directly
- * before the colon, then only field-value bytes. `byte` returns false from
+ * before the colon, then only field-value bytes. `feedByte` returns false from
  * the first byte that breaks the rule; `complete` says whether the line seen
  * so far is a whole, well-formed field line. */
 const createFieldLineCheck = () => {
   let part: "name" | "value" = "name", nameBytes = 0, ok = true;
   return {
-    byte(byte: number): boolean {
+    feedByte(byte: number): boolean {
       if (!ok) return false;
       if (part === "value") ok = isFieldValueByte(byte);
       else if (byte === 0x3a && nameBytes > 0) part = "value";
@@ -79,7 +79,7 @@ const createFieldLineCheck = () => {
  * refusal's Connection rewrite all use this one rule (createFieldLineCheck). */
 export const isWellFormedFieldLine = (line: string) => {
   const check = createFieldLineCheck();
-  for (let i = 0; i < line.length; i++) if (!check.byte(line.charCodeAt(i))) return false;
+  for (let i = 0; i < line.length; i++) if (!check.feedByte(line.charCodeAt(i))) return false;
   return check.complete;
 };
 /** Whether a line is a well-formed continuation (obs-fold): SP or HTAB, then
@@ -232,7 +232,7 @@ function chunkedBodyEnd(): BodyFramingTracker {
     })();
     if (next === "unframed") state = "unframed"; else sizePart = next;
   };
-  const trailerByte = (byte: number) => { if (!trailerLine.byte(byte)) state = "unframed"; };
+  const trailerByte = (byte: number) => { if (!trailerLine.feedByte(byte)) state = "unframed"; };
   return { get done() { return state === "done"; }, get framed() { return state !== "unframed"; }, feed: data => {
     let i = 0;
     while (i < data.length && state !== "done") {
