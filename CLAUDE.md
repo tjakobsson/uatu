@@ -121,7 +121,9 @@ src/
 │                   (inline zoom and the viewer for preview images and
 │                   diagrams, and the zoom session that carries them across
 │                   edits of the shown file), srcset (a `<source>`'s
-│                   eligible candidates, by the HTML parsing rules), anchors,
+│                   eligible candidates, by the HTML parsing rules),
+│                   responsive-pick (a responsive image's source selection
+│                   and the pick the viewer waits for), anchors,
 │                   image/binary fallbacks,
 │                   metadata card, code-block decorations
 ├── media/          page-local controller (one source/generation/captured order),
@@ -233,7 +235,8 @@ src/
                     (a watched file's URL without its revision, shared by
                     the preview's SVG loader and zoom's media identity),
                     while-inert (runs a step with an element inert, then
-                    restores its original state)
+                    restores its original state), wheel (wheel deltas in
+                    pixels, shared by the terminal and the media viewer)
 ```
 
 Outside `src/`: `desktop/macos/` is **UatuCode Desktop**, the SwiftUI macOS
