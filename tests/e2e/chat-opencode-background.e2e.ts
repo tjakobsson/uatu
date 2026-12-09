@@ -505,6 +505,8 @@ for (const engine of ["chromium", "webkit"] as const) test(`reported caption kee
       await expect(row.locator(".chat-worker-cost")).toHaveText("$0.0012");
       await expect(meta).toHaveText(`${agent} · Reported 19:43`);
       await expect(meta).toHaveAttribute("title", `${agent} · Reported 19:43 · finished`);
+      // desktop-viewport writes the shell width in a requestAnimationFrame after resize; read the dock only once it has.
+      await expect.poll(() => page.evaluate(() => document.documentElement.style.getPropertyValue("--desktop-visual-width"))).toBe(`${scene.width}px`);
       const workWidth = await work.evaluate(node => node.clientWidth);
       if (scene.wide) {
         expect(workWidth).toBeGreaterThanOrEqual(40 * scene.font);

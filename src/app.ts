@@ -20,7 +20,7 @@ import { initFilesPaneFilterControls } from "./sidebar/files-filter";
 import { initMediaDock } from "./media/dock";
 import { mediaPlayer } from "./media/controller";
 import { initFollowToggle, setFollowEnabled, syncFollowToggle } from "./shell/follow";
-import { setBeforeMediaPreviewAudition } from "./media/preview";
+import { onPreviewAudition } from "./media/preview";
 import { initActiveSurfaceTracking } from "./find/active-surface";
 import { initFindBar } from "./find/find-bar";
 import { initFindShortcuts, registerProjectSearch } from "./find/shortcut";
@@ -101,11 +101,6 @@ initUiMode();
 initDesktopViewport();
 initTabBar();
 initMediaDock();
-// Auditioning from the preview card stops Follow, as it does from Files.
-setBeforeMediaPreviewAudition(() => {
-  setFollowEnabled(false);
-  syncFollowToggle();
-});
 // A cached page can return with its JS heap intact. End the audition before
 // page departure so pageshow/foreground recovery cannot restore playback.
 window.addEventListener("pagehide", () => mediaPlayer.close());
@@ -127,6 +122,7 @@ startCommitAgeTicker();
 initChangeOverviewClickHandler();
 initFilesPaneFilterControls();
 initFollowToggle();
+onPreviewAudition(() => { setFollowEnabled(false); syncFollowToggle(); });
 installAnchorHandlers();
 initPreviewMediaZoom();
 initViewModeControls();

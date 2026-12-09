@@ -497,6 +497,11 @@
               <code id="preview-path">Waiting for viewable files</code>
               <span id="preview-type" class="preview-type" hidden></span>
               <span id="preview-updated" class="preview-updated" hidden>Updated</span>
+              <span id="preview-reload-status" class="sr-only" role="status"></span>
+              <span id="preview-reload-notice" class="preview-reload-notice" hidden>
+                <span class="preview-reload-message"></span>
+                <button type="button" class="preview-reload-retry" aria-label="Retry loading this file" hidden>Retry</button>
+              </span>
             </div>
             <div id="file-facts-strip" class="file-facts-strip" hidden></div>
           </div>
@@ -881,6 +886,10 @@
             <!-- Images staged for the next message: removable thumbnails,
                  uploaded at attach time and referenced by id at send. -->
             <div id="chat-attachments" class="chat-attachments" role="list" aria-label="Pending attachments" hidden></div>
+            <!-- Touch's compact composer shows the staged images as a count;
+                 tapping it ends editing so the keyboard closes and the
+                 removable thumbnails return. -->
+            <button id="chat-attachment-count" class="chat-attachment-count" type="button" title="Show attachments" hidden></button>
             <textarea id="chat-input" rows="1" placeholder="Send a message…" aria-describedby="chat-composer-error" aria-controls="chat-command-menu" aria-expanded="false" aria-autocomplete="list"></textarea>
             <div id="chat-composer-notices" class="chat-composer-notices" role="region" aria-label="Composer feedback and errors; scroll for all messages" tabindex="0">
               <p id="chat-configuration-scope" class="chat-queue-discovery" role="note" hidden><span>Steers keep the active turn’s settings. Changes apply to queued or new turns.</span></p>
@@ -934,8 +943,10 @@
                 <button id="chat-stop" class="chat-stop-button" type="button" aria-label="Stop response" title="Stop response" disabled>Stop</button>
               </span>
               <!-- Chips the login reports beside the status: plan utilization
-                   and a standing rate limit. Their own row under the actions,
-                   present only while one of them has something to say. -->
+                   and a standing rate limit. Their own row under the actions
+                   on desktop; in touch mode the summary is a narrow two-line
+                   pill on the action row. Present only while one of them has
+                   something to say. -->
               <span id="chat-composer-chips" class="chat-composer-chips" hidden>
                 <!-- The plan summary is the readout's own summary element:
                      activating "Session 9% · Week 25%" opens every window

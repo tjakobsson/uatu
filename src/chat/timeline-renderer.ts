@@ -378,9 +378,11 @@ export class TimelineRenderer {
     }
     if (awaitingNode) ordered.push(awaitingNode);
 
-    const liveIds = new Set(projection.items.map(item => item.id));
+    // Keep only nodes that still have a visible row. A remove and an empty
+    // upsert can both arrive between paints; the id is still in the projection
+    // then, but its old DOM node would be left after the ordered rows.
     for (const [id, entry] of this.entries) {
-      if (!liveIds.has(id)) {
+      if (!nodes.has(id)) {
         this.shellPresentations.get(this.conversationId!)?.delete(id);
         this.shells.get(id)?.dispose();
         this.shells.delete(id);

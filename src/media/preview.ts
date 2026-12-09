@@ -9,16 +9,10 @@ import { documentIndex } from "../shell/document-state";
 import "./preview.css";
 
 let unsubscribe: (() => void) | null = null;
-// What Play does before the audition starts (app.ts: turn Follow off). It is
-// injected because importing shell/follow here would put the shell, sidebar
-// and shell/events underneath preview/mount.ts, which imports this module.
-// Bun's dev runtime hands a module still evaluating up such a cycle to its
-// importers as null, so module-scope reads of it crash the dev bundle
-// (tests/e2e/dev-bundle.e2e.ts).
-let beforeAudition: () => void = () => {};
-export function setBeforeMediaPreviewAudition(run: () => void): void {
-  beforeAudition = run;
-}
+// Play turns Follow off. The shell supplies that step: importing shell/follow
+// here would close an import cycle through preview/mount (see preview.test.ts).
+let beforeAudition = () => {};
+export function onPreviewAudition(handler: () => void): void { beforeAudition = handler; }
 export function releaseMediaPreview(): void {
   if (!unsubscribe) return;
   unsubscribe(); unsubscribe = null;
