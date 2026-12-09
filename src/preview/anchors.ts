@@ -205,7 +205,7 @@ export function initCrossDocAnchorHandler() {
     setFollowEnabled(false);
     setSelectedId(doc.id, "navigation");
     setPreviewMode({ kind: "document" });
-    pushSelection(doc.id, doc.relativePath);
+    pushSelection(doc.id, doc.relativePath, resolved.hash);
     syncFollowToggle();
     renderSidebar();
     void loadDocument(doc.id).then(() => {

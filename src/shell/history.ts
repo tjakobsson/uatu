@@ -42,13 +42,15 @@ export function buildDocumentPath(relativePath: string): string {
 
 // Push a new history entry for a user-initiated selection change. No-op when
 // the URL already matches the target — clicking the currently active doc
-// must not grow the back stack.
-export function pushSelection(documentId: string, relativePath: string) {
+// must not grow the back stack. `hash` is the fragment the selection lands
+// on (a cross-document link's `#section`), kept in the entry so Back,
+// Forward and the Hub's remembered location return to it.
+export function pushSelection(documentId: string, relativePath: string, hash = "") {
   const url = buildDocumentPath(relativePath);
-  if (window.location.pathname === url) {
+  if (window.location.pathname === url && (hash === "" || window.location.hash === hash)) {
     return;
   }
-  window.history.pushState({ documentId }, "", carryNotificationTarget(url, window.location.search));
+  window.history.pushState({ documentId }, "", carryNotificationTarget(url + hash, window.location.search));
   rememberHubLocation();
 }
 

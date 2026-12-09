@@ -244,6 +244,38 @@ test.describe("desktop", () => {
     }
   });
 
+  test("a link into another document's section is remembered with its fragment, and Back lands on that section", async ({ hub, hubContext }) => {
+    const atlas = hub.workspaces.find(workspace => workspace.id === "atlas")!;
+    const source = path.join(atlas.path, "LINKS.md");
+    // AsciiDoc gives its sections ids (`_later`, prefixed `user-content-`).
+    const target = path.join(atlas.path, "TARGET.adoc");
+    const filler = Array.from({ length: 80 }, (_, index) => `Paragraph ${index + 1} before the section.`).join("\n\n");
+    await writeFile(source, "# Links\n\nRead [the later section](TARGET.adoc#_later).\n");
+    await writeFile(target, `= Target\n\n${filler}\n\n== Later\n\nThe section the link names.\n`);
+    const section = (page: Page) => page.locator("#preview h2[id='user-content-_later']");
+    try {
+      const page = await hubContext.newPage();
+      await openSession(hub, page, "/s/atlas/LINKS.md");
+      await expect(page.locator("#preview-path")).toHaveText("LINKS.md");
+      await page.locator("#preview").getByRole("link", { name: "the later section" }).click();
+      await expect(page.locator("#preview-path")).toHaveText("TARGET.adoc");
+      await expect(section(page)).toBeInViewport();
+      // The in-app move carries the fragment, and so does what is remembered.
+      await expect(page).toHaveURL(`${hub.origin}/s/atlas/TARGET.adoc#_later`);
+      const settings = await hubContext.newPage();
+      await settings.goto(`${hub.origin}/settings`);
+      await expect(back(settings)).toHaveAccessibleName("Back to atlas · TARGET.adoc");
+      await expect(back(settings)).toHaveAttribute("href", "/s/atlas/TARGET.adoc#_later");
+      await back(settings).click();
+      await expect(settings).toHaveURL(`${hub.origin}/s/atlas/TARGET.adoc#_later`);
+      await expect(settings.locator("#preview-path")).toHaveText("TARGET.adoc");
+      await expect(section(settings)).toBeInViewport();
+    } finally {
+      await rm(source, { force: true });
+      await rm(target, { force: true });
+    }
+  });
+
   test("a terminal credential left in the URL is never remembered", async ({ hub, hubContext }) => {
     const page = await hubContext.newPage();
     // The terminal hoists `t` out of the URL into sessionStorage; when that
