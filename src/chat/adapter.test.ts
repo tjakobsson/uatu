@@ -12169,7 +12169,8 @@ describe("pending permission recovery", () => {
     const report = (conversationId: string, cost: number) => provider.eventQueue.push({ normalized: { conversationId, updates: [], eventType: "session.usage.updated", outcome: "handled", sessionCostUsd: cost } } as never);
     report("parent", 999); // parent's receipt is never the child's cost
     report("child", 0);
-    await waitUntil(() => rows().every(row => row.workerSession?.costUsd === 0));
+    // A zero total before any child step has ended is not a cost yet (#591).
+    await waitUntil(() => rows().every(row => row.workerSession !== undefined && row.workerSession.costUsd === null));
     report("child", 0.3);
     report("child", 0.8); // includes cost not recoverable from visible message history
     report("child", 0.8); // replay is replacement, not +0.8
