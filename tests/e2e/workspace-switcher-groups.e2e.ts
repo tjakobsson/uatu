@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import type { Page } from "@playwright/test";
 
-import { expect, openHubMenu, test, type HubE2EInfo } from "./hub-fixtures";
+import { expect, forgetHubWorkspace, openWorkspaceSwitcher, registerHubFolder, test, type HubE2EInfo } from "./hub-fixtures";
 
 test.use({ hubWorktrees: true, hubWorkspaces: ["atlas"], viewport: { width: 1440, height: 1000 } });
 
@@ -36,20 +36,13 @@ async function openAtlas(hub: HubE2EInfo, page: Page): Promise<void> {
 // `plain`. Returns its id and a cleanup that forgets and removes it.
 async function registerFolder(page: Page, options: { plain: boolean }): Promise<{ id: string; forget: () => Promise<void> }> {
   const folder = await mkdtemp(path.join(os.tmpdir(), options.plain ? "uatu-e2e-plain-" : "uatu-e2e-repository-"));
-  const id = await page.evaluate(async folder => {
-    const answer = await fetch("/api/hub/workspaces", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ path: folder, init: true, start: false }),
-    });
-    return (await answer.json() as { id: string }).id;
-  }, folder);
+  const id = await registerHubFolder(page, folder);
   // Registration made it a repository; without its .git it is a plain folder.
   if (options.plain) await rm(path.join(folder, ".git"), { recursive: true, force: true });
   return {
     id,
     forget: async () => {
-      expect(await page.evaluate(async id => (await fetch(`/api/hub/workspaces/${encodeURIComponent(id)}/forget`, { method: "POST" })).ok, id)).toBe(true);
+      await forgetHubWorkspace(page, id);
       await rm(folder, { recursive: true, force: true });
     },
   };
@@ -60,7 +53,7 @@ test("one repository and a plain folder have no headings", async ({ hub, hubCont
   await openAtlas(hub, page);
   const folder = await registerFolder(page, { plain: true });
   try {
-    await openHubMenu(page);
+    await openWorkspaceSwitcher(page);
     await expect(checkouts(page).locator("[role=option]")).toHaveCount(2);
     await expect(checkouts(page).locator(`[data-workspace-id="${folder.id}"]`)).toHaveCount(1);
     await expect(checkouts(page).locator(".switcher-repo-group")).toHaveCount(0);
@@ -73,7 +66,7 @@ test("one repository and a plain folder have no headings", async ({ hub, hubCont
 test("a second repository registered or forgotten while the switcher is open keeps every row's node", async ({ hub, hubContext }) => {
   const page = await hubContext.newPage();
   await openAtlas(hub, page);
-  await openHubMenu(page);
+  await openWorkspaceSwitcher(page);
   const row = checkouts(page).locator('[data-workspace-id="feature-alpha"]');
   await expect(row).toHaveCount(1);
   await expect(checkouts(page)).not.toHaveClass(/is-grouped/);

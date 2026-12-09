@@ -3,13 +3,13 @@
 // and the Hub's pages offer to go back there in a bar pinned to the top of
 // the viewport: a compact pill on desktop, a full-width 44px row on phones.
 
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { Locator, Page } from "@playwright/test";
 
 import { captureScreenshot } from "./evidence";
-import { expect, openHubMenu, signIn, test, type HubE2EInfo } from "./hub-fixtures";
+import { expect, forgetHubWorkspace, openWorkspaceSwitcher, registerHubFolder, signIn, test, type HubE2EInfo } from "./hub-fixtures";
 import { centreMiss, expectTouchTarget, focusedElement, tapCentre } from "./touch-target-helpers";
 import { openTreeFile } from "./tree-helpers";
 
@@ -33,7 +33,7 @@ async function openNotes(hub: HubE2EInfo, page: Page): Promise<string> {
 
 // Leaves the session the way a reader does: the switcher's footer.
 async function leaveThroughFooter(page: Page, link: "Hub dashboard" | "Settings", tap = false): Promise<void> {
-  await openHubMenu(page, { tap });
+  await openWorkspaceSwitcher(page, { tap });
   const footerLink = page.locator("#switcher-footer").getByRole("link", { name: link });
   if (tap) await tapCentre(page, footerLink);
   else await footerLink.click();
@@ -74,14 +74,7 @@ async function expectAnchoredBelowBar(page: Page): Promise<void> {
 // restarts). Returns its id.
 async function registerFolder(hub: HubE2EInfo, page: Page, folder: string): Promise<string> {
   await page.goto(`${hub.origin}/`);
-  const id = await page.evaluate(async folder => {
-    const answer = await fetch("/api/hub/workspaces", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ path: folder, init: true, start: false }),
-    });
-    return (await answer.json() as { id: string }).id;
-  }, folder);
+  const id = await registerHubFolder(page, folder);
   const started = await page.evaluate(async id => (await fetch(`/api/hub/sessions/${encodeURIComponent(id)}/start`, { method: "POST" })).ok, id);
   expect(started).toBe(true);
   return id;
@@ -206,10 +199,10 @@ test.describe("desktop", () => {
     // event) shows when the tab comes back into view. (Settings' own state
     // refreshes may show it sooner; the test does not wait to rule that out.)
     await setVisibility(settings, "hidden");
-    await settings.evaluate(href => {
+    await settings.evaluate(({ href, folder }) => {
       const key = Object.keys(localStorage).find(name => name.startsWith("uatu.hub.return-v1:"))!;
-      localStorage.setItem(key, JSON.stringify({ workspace: "atlas", label: "atlas · NOTES.md", href }));
-    }, location);
+      localStorage.setItem(key, JSON.stringify({ workspace: "atlas", path: folder, label: "atlas · NOTES.md", href }));
+    }, { href: location, folder: hub.workspaces.find(workspace => workspace.id === "atlas")!.path });
     await setVisibility(settings, "visible");
     await expect(back(settings)).toHaveAccessibleName("Back to atlas · NOTES.md");
 
@@ -393,14 +386,19 @@ test.describe("desktop", () => {
     await expectNotesRestored(hub, page, location);
   });
 
-  test("a workspace forgotten since shows no Back control", async ({ hub, hubContext }) => {
+  test("a workspace forgotten since shows no Back control, nor does another folder given its slug", async ({ hub, hubContext }) => {
     const page = await hubContext.newPage();
-    const folder = await mkdtemp(path.join(os.tmpdir(), "uatu-e2e-gone-"));
+    // Two folders with one basename: the second registration is minted the
+    // slug the first one's forget freed.
+    const parents = [await mkdtemp(path.join(os.tmpdir(), "uatu-e2e-gone-")), await mkdtemp(path.join(os.tmpdir(), "uatu-e2e-reused-"))];
+    const name = `reused-${Date.now().toString(36)}`;
+    const [first, second] = parents.map(parent => path.join(parent, name));
     try {
-      const id = await registerFolder(hub, page, folder);
+      for (const folder of [first!, second!]) await mkdir(folder);
+      const id = await registerFolder(hub, page, first!);
       await openSession(hub, page, `/s/${encodeURIComponent(id)}/`);
       await leaveThroughFooter(page, "Hub dashboard");
-      await expect(back(page)).toHaveAccessibleName(`Back to ${path.basename(folder)}`);
+      await expect(back(page)).toHaveAccessibleName(`Back to ${name}`);
 
       const forgotten = await page.evaluate(async id => {
         const stop = await fetch(`/api/hub/sessions/${encodeURIComponent(id)}/stop`, { method: "POST" });
@@ -412,8 +410,56 @@ test.describe("desktop", () => {
       await expect(page.locator(".hub-nav")).toBeVisible();
       await expect(back(page)).toHaveCount(0);
       for (const control of await controls(page).all()) await expect(control).toBeHidden();
+
+      // Another folder takes the freed slug: Back would lead into a
+      // workspace the reader never had open, so there is none.
+      expect(await registerFolder(hub, page, second!)).toBe(id);
+      await page.reload();
+      await expect(page.locator(".hub-nav")).toBeVisible();
+      await expect(back(page)).toHaveCount(0);
+      for (const control of await controls(page).all()) await expect(control).toBeHidden();
+      await page.evaluate(async id => { await fetch(`/api/hub/sessions/${encodeURIComponent(id)}/stop`, { method: "POST" }); }, id);
+      await forgetHubWorkspace(page, id);
     } finally {
-      await rm(folder, { recursive: true, force: true });
+      for (const parent of parents) await rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  test("removing the remembered workspace's folder on Add workspace hides Back without a reload", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    const parent = await mkdtemp(path.join(os.tmpdir(), "uatu-e2e-folder-"));
+    const name = `removed-${Date.now().toString(36)}`;
+    const folder = path.join(parent, name);
+    try {
+      await mkdir(folder);
+      const id = await registerFolder(hub, page, folder);
+      await openSession(hub, page, `/s/${encodeURIComponent(id)}/`);
+      // Add workspace browses the folder's parent: its listing is the real
+      // one for that path.
+      await page.route(url => url.pathname === "/api/hub/browse" && !url.searchParams.has("path"), async route => {
+        await route.fulfill({ response: await route.fetch({ url: `${hub.origin}/api/hub/browse?path=${encodeURIComponent(parent)}` }) });
+      });
+      // This test Hub serves no folder mutations: the removal stands in for
+      // the real one, which stops and unregisters the workspace in the
+      // folder, then deletes the folder.
+      await page.route(url => url.pathname === "/api/hub/folders/remove", async route => {
+        expect((await page.request.post(`/api/hub/sessions/${encodeURIComponent(id)}/stop`)).ok()).toBe(true);
+        expect((await page.request.post(`/api/hub/workspaces/${encodeURIComponent(id)}/forget`)).ok()).toBe(true);
+        await rm(folder, { recursive: true, force: true });
+        await route.fulfill({ json: { path: folder } });
+      });
+      await page.goto(`${hub.origin}/clone`);
+      await expect(back(page)).toHaveAccessibleName(`Back to ${name}`);
+      const sameDocument = await markDocument(page);
+
+      page.on("dialog", dialog => void dialog.accept());
+      await page.getByRole("button", { name: `Remove folder ${name}`, exact: true }).click();
+      await expect(page.getByRole("button", { name: `Remove folder ${name}`, exact: true })).toHaveCount(0);
+      await expect(back(page)).toHaveCount(0);
+      for (const control of await controls(page).all()) await expect(control).toBeHidden();
+      expect(await sameDocument()).toBe(true);
+    } finally {
+      await rm(parent, { recursive: true, force: true });
     }
   });
 });

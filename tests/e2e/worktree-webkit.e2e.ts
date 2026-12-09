@@ -15,7 +15,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { Page } from "@playwright/test";
 
-import { test, expect, openHubMenu } from "./hub-fixtures";
+import { test, expect, openWorkspaceSwitcher } from "./hub-fixtures";
 import { captureScreenshot } from "./evidence";
 
 const exec = promisify(execFile);
@@ -39,7 +39,7 @@ async function fork(page: Page, parentId: string, mode: string): Promise<void> {
   if (await page.locator("html").getAttribute("data-ui-mode") === "touch") {
     await page.getByRole("tab", { name: "Files", exact: true }).click();
   }
-  await openHubMenu(page);
+  await openWorkspaceSwitcher(page);
   await page.getByRole("button", { name: `New worktree in ${parentId}`, exact: true }).click();
   await page.getByRole("menuitem", { name: mode, exact: true }).click();
   await expect(page.getByRole("dialog")).toBeVisible();
@@ -112,7 +112,7 @@ test.describe("worktree dialog on an iOS-shaped WebKit", () => {
 
     await page.reload();
     await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
-    await openHubMenu(page, { tap: true });
+    await openWorkspaceSwitcher(page, { tap: true });
     const menu = page.locator("#hub-menu");
     const viewport = page.viewportSize()!;
     const lists = menu.locator(".switcher-scroll");

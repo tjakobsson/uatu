@@ -13,7 +13,7 @@ import path from "node:path";
 import type { Locator, Page, Route } from "@playwright/test";
 
 import { captureScreenshot } from "./evidence";
-import { expect, openHubMenu, test, type HubE2EInfo } from "./hub-fixtures";
+import { expect, forgetHubWorkspace, openWorkspaceSwitcher, registerHubFolder, test, type HubE2EInfo } from "./hub-fixtures";
 import { centreMiss, expectTouchTarget, focusedElement } from "./touch-target-helpers";
 
 test.use({ hubWorktrees: true, hubWorkspaces: ["atlas", "beacon"] });
@@ -51,7 +51,7 @@ const checkoutRows = (page: Page) => page.locator("#switcher-checkouts [role=opt
 const lineOne = (rows: Locator) => rows.locator(".switcher-row-line1").allInnerTexts().then(texts => texts.map(text => text.replace(/\s+/g, " ").trim()));
 
 async function openSwitcher(page: Page, options: { tap?: boolean } = {}): Promise<void> {
-  await openHubMenu(page, options);
+  await openWorkspaceSwitcher(page, options);
   await expect(checkoutRows(page)).toHaveCount(4);
 }
 
@@ -210,23 +210,16 @@ test.describe("desktop", () => {
     const page = await hubContext.newPage();
     await openAtlas(hub, page);
     const folder = await mkdtemp(path.join(os.tmpdir(), "uatu-e2e-plain-"));
-    const id = await page.evaluate(async folder => {
-      const answer = await fetch("/api/hub/workspaces", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ path: folder, init: true, start: false }),
-      });
-      return (await answer.json() as { id: string }).id;
-    }, folder);
+    const id = await registerHubFolder(page, folder);
     try {
       // Registration made it a repository; without its .git it is a plain folder.
       await rm(path.join(folder, ".git"), { recursive: true, force: true });
-      await openHubMenu(page);
+      await openWorkspaceSwitcher(page);
       const headings = page.locator("#switcher-checkouts > .switcher-repo-group > .switcher-repo-heading");
       await expect(headings).toHaveText(["atlas", "beacon", "Other folders"]);
       await expect(page.locator("#switcher-checkouts > .switcher-repo-group").last().locator(`[data-workspace-id="${id}"]`)).toHaveCount(1);
     } finally {
-      expect(await page.evaluate(async id => (await fetch(`/api/hub/workspaces/${encodeURIComponent(id)}/forget`, { method: "POST" })).ok, id)).toBe(true);
+      await forgetHubWorkspace(page, id);
       await rm(folder, { recursive: true, force: true });
     }
   });
@@ -311,17 +304,10 @@ test.describe("desktop", () => {
     const page = await hubContext.newPage();
     await openAtlas(hub, page);
     const folder = await mkdtemp(path.join(os.tmpdir(), "uatu-e2e-missing-"));
-    const id = await page.evaluate(async folder => {
-      const answer = await fetch("/api/hub/workspaces", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ path: folder, init: true, start: false }),
-      });
-      return (await answer.json() as { id: string }).id;
-    }, folder);
+    const id = await registerHubFolder(page, folder);
     await rm(folder, { recursive: true, force: true });
     try {
-      await openHubMenu(page);
+      await openWorkspaceSwitcher(page);
       const row = page.locator(`#switcher-checkouts [data-workspace-id="${id}"]`);
       await expect(row.locator(".hub-menu-state")).toHaveText("Missing folder");
       await expect(row).toHaveAttribute("aria-disabled", "true");
@@ -332,7 +318,7 @@ test.describe("desktop", () => {
       await expect(menu(page)).toBeVisible();
       expect(page.url()).toBe(here);
     } finally {
-      expect(await page.evaluate(async id => (await fetch(`/api/hub/workspaces/${encodeURIComponent(id)}/forget`, { method: "POST" })).ok, id)).toBe(true);
+      await forgetHubWorkspace(page, id);
     }
   });
 
@@ -482,6 +468,56 @@ test.describe("desktop", () => {
     await expect(page.locator("#search-query")).toBeFocused();
   });
 
+  test("UatuCode Desktop's ⌘G through the host bridge leaves a find bar behind the switcher alone", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    const atlas = hub.workspaces.find(workspace => workspace.id === "atlas")!;
+    const file = path.join(atlas.path, "FINDING.md");
+    await writeFile(file, "# Finding\n\nneedle one\n\nneedle two\n\nneedle three\n");
+    try {
+      await page.goto(`${hub.origin}/s/atlas/FINDING.md`);
+      await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
+      await expect(page.locator("#preview-path")).toHaveText("FINDING.md");
+      await page.evaluate(() => window.__uatuFind!.open());
+      await page.locator("#find-query").fill("needle");
+      const status = page.locator("#find-status");
+      await expect(status).toHaveText(/^1 of 3/);
+      // The host calls step() and reads nothing back: the status right after
+      // the call says whether it moved.
+      const stepped = () => page.evaluate(() => {
+        window.__uatuFind!.step(1);
+        return document.querySelector("#find-status")!.textContent ?? "";
+      });
+      await openWorkspaceSwitcher(page);
+      expect(await stepped()).toMatch(/^1 of 3/);
+      await expect(menu(page)).toBeVisible();
+      // Closed, the switcher no longer holds it.
+      await page.keyboard.press("Escape");
+      await expect(menu(page)).toBeHidden();
+      expect(await stepped()).toMatch(/^2 of 3/);
+    } finally {
+      await rm(file, { force: true });
+    }
+  });
+
+  test("opening the switcher closes a popover left open behind it, so nothing sits above the dialog", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    const trigger = page.locator(".files-options-trigger");
+    const options = page.locator("#files-options-popover");
+    await trigger.click();
+    await expect(options).toBeVisible();
+    // From the keyboard, so no press outside dismisses the popover first.
+    await page.locator("#hub-toggle").focus();
+    await page.keyboard.press("Enter");
+    await expect(menu(page)).toBeVisible();
+    await expect(options).toBeHidden();
+    expect(await options.evaluate(element => element.matches(":popover-open"))).toBe(false);
+    await expect(trigger).toHaveAttribute("aria-expanded", "false");
+    // What sits at the dialog's centre is the dialog.
+    const box = (await menu(page).boundingBox())!;
+    expect(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest("#hub-menu") !== null, { x: box.x + box.width / 2, y: box.y + box.height / 2 })).toBe(true);
+  });
+
   test("Escape closes the switcher and nothing behind it: an open Outline stays open", async ({ hub, hubContext }) => {
     const page = await hubContext.newPage();
     const atlas = hub.workspaces.find(workspace => workspace.id === "atlas")!;
@@ -493,7 +529,7 @@ test.describe("desktop", () => {
       const outline = page.locator("#outline-toggle");
       await outline.click();
       await expect(outline).toHaveAttribute("aria-pressed", "true");
-      await openHubMenu(page);
+      await openWorkspaceSwitcher(page);
       await page.keyboard.press("Escape");
       await expect(menu(page)).toBeHidden();
       await expect(page.locator("#hub-toggle")).toBeFocused();
@@ -608,6 +644,32 @@ test.describe("narrow desktop window", () => {
 
 test.describe("touch", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+
+  test("a long branch on a row's line 2 is cut, and its state word stays whole", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    const folder = await mkdtemp(path.join(os.tmpdir(), "uatu-e2e-long-"));
+    const id = await registerHubFolder(page, folder);
+    const branch = "feature/a-very-long-branch-name-that-fills-the-whole-second-line-of-the-row";
+    execFileSync("git", ["-C", folder, "symbolic-ref", "HEAD", `refs/heads/${branch}`]);
+    try {
+      await openWorkspaceSwitcher(page, { tap: true });
+      const row = page.locator(`#switcher-checkouts [data-workspace-id="${id}"]`);
+      await expect(row.locator(".switcher-fact")).toHaveText(branch);
+      await expect(row.locator(".hub-menu-state")).toHaveText("Stopped");
+      const fit = await row.evaluate(element => {
+        const line = element.querySelector<HTMLElement>(".switcher-row-line2")!.getBoundingClientRect();
+        const fact = element.querySelector<HTMLElement>(".switcher-fact")!;
+        const state = element.querySelector<HTMLElement>(".hub-menu-state")!;
+        const box = state.getBoundingClientRect();
+        return { stateInside: box.left >= line.left && box.right <= line.right + 0.5, stateWhole: state.scrollWidth <= state.clientWidth, factCut: fact.scrollWidth > fact.clientWidth };
+      });
+      expect(fit).toEqual({ stateInside: true, stateWhole: true, factCut: true });
+    } finally {
+      await forgetHubWorkspace(page, id);
+      await rm(folder, { recursive: true, force: true });
+    }
+  });
 
   test("the fifth button, outside the tablist, opens the sheet; every row is tall and taken at its centre", async ({ hub, hubContext }, testInfo) => {
     const page = await hubContext.newPage();
@@ -835,6 +897,54 @@ test.describe("touch landscape", () => {
       await expectTouchTarget(control, (await control.getAttribute("aria-label")) ?? (await control.innerText()).trim().slice(0, 24), { width: 0, height: 44 });
     }
     await captureScreenshot(page, testInfo, "switcher-touch-landscape");
+  });
+
+  test("with the keyboard up the sheet fits the short visible viewport: the list ends above the keyboard, its last row reachable", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    // Chromium shows no software keyboard: the visual viewport stands in.
+    await page.addInitScript(() => Object.defineProperty(window, "visualViewport", { configurable: true, value: Object.assign(new EventTarget(), { height: 390, width: 844, offsetTop: 0, offsetLeft: 0, scale: 1 }) }));
+    await openAtlas(hub, page);
+    await openSwitcher(page, { tap: true });
+    const sheet = menu(page);
+    await expect(page.locator("#switcher-status")).toBeVisible();
+    await search(page).tap();
+    const setVisual = (visual: { height: number; offsetTop: number }) => page.evaluate(visual => {
+      Object.assign(window.visualViewport!, visual);
+      window.visualViewport!.dispatchEvent(new Event("resize"));
+    }, visual);
+    const shown = () => page.evaluate(() => {
+      const panel = document.querySelector<HTMLElement>("#hub-menu")!;
+      const rows = panel.querySelectorAll<HTMLElement>("#switcher-checkouts [role=option]");
+      const last = rows[rows.length - 1]!;
+      last.scrollIntoView({ block: "end" });
+      const bottom = (element: Element) => Math.round(element.getBoundingClientRect().bottom);
+      return {
+        sheet: bottom(panel),
+        list: bottom(panel.querySelector(".switcher-scroll")!),
+        search: bottom(panel.querySelector("#switcher-search")!),
+        lastRow: bottom(last),
+        sheetScrolls: panel.scrollHeight > panel.clientHeight + 1,
+      };
+    });
+
+    // A landscape keyboard leaves 170px: the status card and footer fold
+    // away, and nothing the sheet holds reaches under the keyboard.
+    await setVisual({ height: 170, offsetTop: 0 });
+    await expect(sheet).toHaveAttribute("data-short", "");
+    await expect(page.locator("#switcher-status")).toBeHidden();
+    await expect(page.locator("#switcher-footer")).toBeHidden();
+    const short = await shown();
+    expect(short.sheet).toBeLessThanOrEqual(170);
+    expect(short.list).toBeLessThanOrEqual(170);
+    expect(short.search).toBeLessThanOrEqual(170);
+    expect(short.lastRow).toBeLessThanOrEqual(170);
+    expect(short.sheetScrolls).toBe(false);
+    await expect(search(page)).toBeFocused();
+    // The keyboard closes: everything comes back.
+    await setVisual({ height: 390, offsetTop: 0 });
+    await expect(sheet).not.toHaveAttribute("data-short", "");
+    await expect(page.locator("#switcher-status")).toBeVisible();
+    await expect.poll(async () => (await shown()).sheet).toBe(390);
   });
 });
 

@@ -5,7 +5,7 @@ import { workspacePath } from "./config";
 import { openTreeFile, revealTreeRow, treeRow } from "./tree-helpers";
 import { showGitLogPane, standardBeforeEach } from "./fixtures";
 import { captureScreenshot } from "./evidence";
-import { diffNumberColumn } from "./touch-target-helpers";
+import { diffNumberColumn } from "./diff-helpers";
 
 test.beforeEach(async ({ page, request }) => {
   await standardBeforeEach(page, request);

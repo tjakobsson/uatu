@@ -16,7 +16,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { captureScreenshot, saveEvidence } from "./evidence";
-import { expect, openHubMenu, openSessionTab, test, type HubE2EInfo, type HubE2EWorkspace } from "./hub-fixtures";
+import { expect, openWorkspaceSwitcher, openSessionTab, test, type HubE2EInfo, type HubE2EWorkspace } from "./hub-fixtures";
 import { openTerminal, paneHost, typeInTerminal, waitForShell } from "./terminal-helpers";
 import { RECOVERY_BUDGET_MS, RECOVERY_MAX_DELAY_MS } from "../../src/terminal/recovery";
 import type { BrowserContext, Page, TestInfo } from "@playwright/test";
@@ -177,7 +177,7 @@ async function expectTerminalRestored(page: Page, paneCount: number): Promise<vo
 
 async function openSwitcher(page: Page): Promise<void> {
   await expect(page.locator("#hub-control")).toBeVisible();
-  await openHubMenu(page);
+  await openWorkspaceSwitcher(page);
 }
 
 function menuEntry(page: Page, workspaceId: string) {

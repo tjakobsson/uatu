@@ -11,7 +11,8 @@ import { expect, test } from "./fixtures";
 import { openTreeFile, treeRow } from "./tree-helpers";
 import { expectStageTransform, readStageTransform } from "./transform-helpers";
 import { afterAnimationFrames } from "./sync-helpers";
-import { centreMiss, diffNumberColumn } from "./touch-target-helpers";
+import { diffNumberColumn } from "./diff-helpers";
+import { centreMiss } from "./touch-target-helpers";
 
 function readStoredValue(page: import("@playwright/test").Page, suffix: string): Promise<string | null> {
   return page.evaluate(s => {

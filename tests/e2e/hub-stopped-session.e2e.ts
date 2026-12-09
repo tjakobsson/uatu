@@ -15,7 +15,7 @@ import type { BrowserContext, Page, TestInfo } from "@playwright/test";
 
 import { openChatPanel } from "./chat-helpers";
 import { captureScreenshot } from "./evidence";
-import { childChatControl, expect, openHubMenu, test, type HubE2EInfo, type HubE2EWorkspace } from "./hub-fixtures";
+import { childChatControl, expect, openWorkspaceSwitcher, test, type HubE2EInfo, type HubE2EWorkspace } from "./hub-fixtures";
 import { treeRow } from "./tree-helpers";
 
 test.use({ hubWorkspaces: ["alpha", "beta"] });
@@ -162,7 +162,7 @@ test.describe("desktop", () => {
     await stopSession(hub, page, "alpha");
     await expectStopped(page);
 
-    await openHubMenu(page);
+    await openWorkspaceSwitcher(page);
     const menu = page.locator("#hub-menu");
     // The current workspace is the status card, never a row.
     await expect(menu.locator('.hub-menu-item[href="/s/alpha/"]')).toHaveCount(0);

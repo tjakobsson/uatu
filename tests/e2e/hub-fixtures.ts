@@ -330,13 +330,36 @@ export async function openSessionTab(context: BrowserContext, workspace: HubE2EW
   return page;
 }
 
+// Registers `folder` with the page's Hub, stopped; the Hub makes it a Git
+// repository (`init`). Returns the workspace id. The page must be on the
+// Hub's origin.
+export async function registerHubFolder(page: Page, folder: string): Promise<string> {
+  const answer = await page.evaluate(async folder => {
+    const response = await fetch("/api/hub/workspaces", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ path: folder, init: true, start: false }),
+    });
+    return { status: response.status, body: await response.json() as { id?: unknown } };
+  }, folder);
+  expect(answer.status, JSON.stringify(answer.body)).toBe(200);
+  expect(typeof answer.body.id, JSON.stringify(answer.body)).toBe("string");
+  return answer.body.id as string;
+}
+
+// Forgets a workspace registerHubFolder registered; its files stay.
+export async function forgetHubWorkspace(page: Page, id: string): Promise<void> {
+  const ok = await page.evaluate(async id => (await fetch(`/api/hub/workspaces/${encodeURIComponent(id)}/forget`, { method: "POST" })).ok, id);
+  expect(ok).toBe(true);
+}
+
 // Opens the workspace switcher and waits until it has settled. Opening
 // renders the menu at once and refreshes the hub list in the background,
 // re-rendering on the answer; acting on an entry before that answer races
 // the re-render. `tap` opens it the way a touch user does.
 // Opens the workspace switcher from its face: the sidebar chip on desktop,
 // the tab bar's switcher button in touch mode.
-export async function openHubMenu(page: Page, options: { tap?: boolean } = {}): Promise<void> {
+export async function openWorkspaceSwitcher(page: Page, options: { tap?: boolean } = {}): Promise<void> {
   const menu = page.locator("#hub-menu");
   if (await menu.isVisible()) return;
   const touch = (await page.locator("html").getAttribute("data-ui-mode")) === "touch";

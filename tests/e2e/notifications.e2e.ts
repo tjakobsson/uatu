@@ -3,7 +3,7 @@ import { mkdir, mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { captureScreenshot } from "./evidence";
-import { childChatControl, expect, test } from "./hub-fixtures";
+import { childChatControl, expect, registerHubFolder, test } from "./hub-fixtures";
 
 test.use({ hubWorkspaces: ["alpha", "beta"] });
 
@@ -256,11 +256,7 @@ test("all workspaces is a standing rule that outlives reload and a later-registe
   // A workspace registered afterwards is covered by the rule, not appended to the selection.
   const folder = path.join(await mkdtemp(path.join(tmpdir(), "uatu-e2e-notify-")), "gamma");
   await mkdir(folder);
-  const created = await page.evaluate(async target => {
-    const response = await fetch("/api/hub/workspaces", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ path: target, init: true, start: false }) });
-    return { status: response.status, body: await response.json() as { id?: string } };
-  }, folder);
-  expect(created).toMatchObject({ status: 200, body: { id: "gamma" } });
+  expect(await registerHubFolder(page, folder)).toBe("gamma");
   const state = await page.evaluate(async () => {
     const response = await fetch(`/api/hub/notifications?device=${encodeURIComponent(localStorage.getItem("uatu:push-device")!)}`);
     return await response.json() as { device: { allWorkspaces: boolean; workspaceIds: string[]; active: boolean } };

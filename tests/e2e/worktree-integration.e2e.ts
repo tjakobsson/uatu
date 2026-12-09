@@ -3,7 +3,7 @@ import { promisify } from "node:util";
 import { writeFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import type { Page } from "@playwright/test";
-import { test, expect, openEventSources, openHubMenu } from "./hub-fixtures";
+import { test, expect, openEventSources, openWorkspaceSwitcher } from "./hub-fixtures";
 import { captureScreenshot, saveEvidence } from "./evidence";
 import { clickFollowChip } from "./fixtures";
 
@@ -45,7 +45,7 @@ async function picker(page: Page) {
   // Already open: the switcher covers the tab bar on touch.
   if (await page.locator("#hub-menu").isVisible()) return;
   await surface(page, "Files");
-  await openHubMenu(page);
+  await openWorkspaceSwitcher(page);
 }
 async function chat(page: Page, id: string, body: Record<string, unknown>) {
   const response = await page.request.post(`/s/${id}/__e2e/chat`, { data: body });

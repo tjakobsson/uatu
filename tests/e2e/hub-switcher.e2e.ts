@@ -14,7 +14,7 @@
 import { QUIET_BEFORE_NOTICE_MS } from "../../src/shell/attention-notice";
 import { openChatPanel } from "./chat-helpers";
 import { evidencePath, recordEvidence } from "./evidence";
-import { childChatControl, expect, openHubMenu, openSessionTab, test, type HubE2EInfo, type HubE2EWorkspace } from "./hub-fixtures";
+import { childChatControl, expect, openWorkspaceSwitcher, openSessionTab, test, type HubE2EInfo, type HubE2EWorkspace } from "./hub-fixtures";
 import type { BrowserContext, Page, TestInfo } from "@playwright/test";
 
 
@@ -116,10 +116,6 @@ async function chipHeight(page: Page): Promise<number> {
   return box?.height ?? 0;
 }
 
-async function openMenu(page: Page): Promise<void> {
-  await openHubMenu(page);
-}
-
 async function closeMenu(page: Page): Promise<void> {
   await page.keyboard.press("Escape");
   await expect(page.locator("#hub-menu")).toBeHidden();
@@ -136,8 +132,8 @@ async function expectMenuState(page: Page, id: string, text: string, tone: strin
   await expect(menuState(page, id)).toHaveClass(new RegExp(`is-${tone}`));
 }
 
-async function openMenuAndExpectStates(page: Page): Promise<void> {
-  await openMenu(page);
+async function openSwitcherAndExpectStates(page: Page): Promise<void> {
+  await openWorkspaceSwitcher(page);
   const menu = page.locator("#hub-menu");
   // These workspaces are plain folders: no `.git` directory, no parent, so no
   // repository family and no branch to name: the face and the status card
@@ -206,7 +202,7 @@ test.describe("desktop", () => {
     await shot(page, testInfo, "after-switcher-desktop-chip-awaiting");
     await shot(page, testInfo, "after-switcher-desktop-chip-awaiting-closeup", await switcherClip(page));
 
-    await openMenuAndExpectStates(page);
+    await openSwitcherAndExpectStates(page);
     await shot(page, testInfo, "after-switcher-desktop-menu");
     await shot(page, testInfo, "after-switcher-desktop-menu-closeup", await switcherClip(page));
     await closeMenu(page);
@@ -218,13 +214,37 @@ test.describe("desktop", () => {
     await expectFinished(page, staged);
     await shot(page, testInfo, "after-switcher-desktop-chip-finished");
     await shot(page, testInfo, "after-switcher-desktop-chip-finished-closeup", await switcherClip(page));
-    await openMenu(page);
+    await openWorkspaceSwitcher(page);
     await expectMenuState(page, "gamma", "Finished", "finished");
     await shot(page, testInfo, "after-switcher-desktop-menu-finished-closeup", await switcherClip(page));
     await closeMenu(page);
     // Both count pills must sit inside the label's line box: a taller badge
     // would shift every sidebar row below the chip each time a state changes.
     expect(Math.abs((await chipHeight(page)) - badgedHeight)).toBeLessThan(0.5);
+  });
+
+  test("with the sidebar collapsed, the rail's glyph carries the same badge and says it in words", async ({ hub, hubContext }) => {
+    const staged = await stageActivity(hub, hubContext);
+    const page = await openSessionTab(hubContext, hub.workspaces[0]!);
+    await expectStaged(page);
+    await page.locator("#sidebar-collapse").click();
+    await expect(page.locator(".app-shell")).toHaveClass(/is-sidebar-collapsed/);
+    const rail = page.locator("#rail-switcher");
+    const badge = rail.locator(".hub-activity-badge");
+    await expect(badge).toBeVisible();
+    await expect(badge).toHaveClass(/is-awaiting/);
+    await expect(badge).toHaveText("1");
+    await expect(rail).toHaveAccessibleName(/1 workspace awaiting your reply/);
+    // On the glyph's corner, inside the rail button.
+    const railBox = (await rail.boundingBox())!;
+    const badgeBox = (await badge.boundingBox())!;
+    expect(badgeBox.x + badgeBox.width / 2).toBeGreaterThan(railBox.x);
+    expect(badgeBox.x + badgeBox.width / 2).toBeLessThan(railBox.x + railBox.width);
+    // It follows the facts: answered, the count gives way to the working dot.
+    await answerQuestion(staged);
+    await expect(badge).toHaveClass(/is-working/);
+    await expect(badge).toHaveText("");
+    await expect(rail).toHaveAccessibleName(/Agents working in 1 workspace/);
   });
 
   test("a workspace holding only a backgrounded task still reads working, and reads finished once it is gone", async ({ hub, hubContext }, testInfo) => {
@@ -241,14 +261,14 @@ test.describe("desktop", () => {
     await expect(badge).toHaveClass(/is-working/);
     await expect(badge).toHaveText("");
     await expect(page.locator("#hub-toggle")).toHaveAttribute("title", /Agents working in 1 workspace/);
-    await openMenu(page);
+    await openWorkspaceSwitcher(page);
     await expectMenuState(page, "gamma", "Working", "working");
     await shot(page, testInfo, "after-switcher-desktop-menu-background-closeup", await switcherClip(page));
     await closeMenu(page);
 
     // The background work is gone and no turn runs: now it is finished.
     await expectFinished(page, staged);
-    await openMenu(page);
+    await openWorkspaceSwitcher(page);
     await expectMenuState(page, "gamma", "Finished", "finished");
     await closeMenu(page);
   });
@@ -265,7 +285,7 @@ test.describe("desktop", () => {
     await expect(badge).toHaveClass(/is-awaiting/);
     await expect(badge).toHaveText("1");
     await expect(page.locator("#hub-toggle")).toHaveAttribute("title", /1 workspace awaiting your reply/);
-    await openMenu(page);
+    await openWorkspaceSwitcher(page);
     await expectMenuState(page, "beta", "Awaiting you", "awaiting");
     await expectMenuState(page, "gamma", "Finished", "finished");
     await shot(page, testInfo, "after-switcher-desktop-menu-awaiting-over-finished-closeup", await switcherClip(page));
@@ -301,7 +321,7 @@ test.describe("desktop", () => {
     // switcher lists the others), which is the moment it would acknowledge
     // if it were going to: it posts in the same activity update.
     await expect(gammaPage.locator("#connection-state .connection-label")).toHaveText("Connected");
-    await openMenu(gammaPage);
+    await openWorkspaceSwitcher(gammaPage);
     await expect(gammaPage.locator('#hub-menu .hub-menu-item[href="/s/alpha/"]')).toHaveCount(1);
     await closeMenu(gammaPage);
     expect(acknowledgements).toEqual([]);
@@ -314,7 +334,7 @@ test.describe("desktop", () => {
     const badge = page.locator("#hub-activity-badge");
     await expect(badge).toBeHidden();
     await expect(page.locator("#hub-toggle")).not.toHaveAttribute("title", /awaiting|working|finished/);
-    await openMenu(page);
+    await openWorkspaceSwitcher(page);
     // Running and idle needs no word: the row's state column is gone.
     await expect(menuState(page, "gamma")).toHaveCount(0);
     await shot(page, testInfo, "after-switcher-desktop-menu-viewed-closeup", await switcherClip(page));
@@ -343,7 +363,7 @@ test.describe("phone", () => {
     await expectStaged(page);
     await shot(page, testInfo, "after-switcher-phone-chip-awaiting");
 
-    await openMenuAndExpectStates(page);
+    await openSwitcherAndExpectStates(page);
     await shot(page, testInfo, "after-switcher-phone-menu");
     await closeMenu(page);
 
@@ -352,10 +372,36 @@ test.describe("phone", () => {
 
     await expectFinished(page, staged);
     await shot(page, testInfo, "after-switcher-phone-chip-finished");
-    await openMenu(page);
+    await openWorkspaceSwitcher(page);
     await expectMenuState(page, "gamma", "Finished", "finished");
     await shot(page, testInfo, "after-switcher-phone-menu-finished");
     await closeMenu(page);
+  });
+});
+
+test.describe("phone in landscape", () => {
+  test.use({ viewport: { width: 844, height: 390 }, hasTouch: true, isMobile: true });
+
+  test("the slim bar's button keeps the glyph, the checkout's name and the attention count on one line", async ({ hub, hubContext }) => {
+    const staged = await stageActivity(hub, hubContext);
+    const page = await openSessionTab(hubContext, hub.workspaces[0]!);
+    await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "touch");
+    await expectStaged(page);
+    const button = page.locator("#switcher-button");
+    const centres = await button.evaluate(element => {
+      const centre = (selector: string) => {
+        const box = element.querySelector(selector)!.getBoundingClientRect();
+        return { y: (box.top + box.bottom) / 2, left: box.left, right: box.right, visible: box.width > 0 && box.height > 0 };
+      };
+      return { glyph: centre(".switcher-glyph"), name: centre(".touch-switcher-name"), badge: centre(".hub-activity-badge") };
+    });
+    expect(centres.badge.visible).toBe(true);
+    expect(Math.abs(centres.badge.y - centres.name.y)).toBeLessThanOrEqual(4);
+    expect(Math.abs(centres.glyph.y - centres.name.y)).toBeLessThanOrEqual(4);
+    // In reading order: glyph, name, count.
+    expect(centres.glyph.right).toBeLessThanOrEqual(centres.name.left + 1);
+    expect(centres.name.right).toBeLessThanOrEqual(centres.badge.left + 1);
+    await answerQuestion(staged);
   });
 });
 
@@ -463,7 +509,7 @@ test.describe("in-app notice for questions elsewhere", () => {
       const busy = (await childChatControl(hub.workspaces.find(entry => entry.id === "gamma")!, { action: "seed", title: "Finishing", items: [] })) as { conversation: { id: string } };
       const gamma = hub.workspaces.find(entry => entry.id === "gamma")!;
       await childChatControl(gamma, { action: "status", conversationId: busy.conversation.id, status: "running" });
-      await openMenu(page);
+      await openWorkspaceSwitcher(page);
       await expectMenuState(page, "gamma", "Working", "working");
       await childChatControl(gamma, { action: "status", conversationId: busy.conversation.id, status: "completed" });
       await expectMenuState(page, "gamma", "Finished", "finished");
