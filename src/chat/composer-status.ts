@@ -249,6 +249,79 @@ export function planUtilizationLevel(plan: PlanUtilization): "warning" | "normal
   return windows.some(window => window?.utilization !== undefined && window.utilization >= PLAN_WARNING_UTILIZATION) ? "warning" : "normal";
 }
 
+/** Touch's usage pill turns amber here and red at the danger mark. */
+export const PLAN_PILL_WARNING = 75;
+export const PLAN_PILL_DANGER = 90;
+
+export type UsageBand = "normal" | "warning" | "danger";
+
+/**
+ * The most-used reported window (the readout's own rows, so the pill never
+ * disagrees with what opening it shows), its label and colour band. Absent
+ * where no window carries a figure.
+ */
+export function planMeter(plan: PlanUtilization, level?: PlanChip["level"]): { key: string; utilization: number; label: string; band: UsageBand } | undefined {
+  const measured = planReadoutRows(plan).filter(row => row.utilization !== undefined);
+  if (!measured.length) return undefined;
+  const top = measured.reduce((most, row) => row.utilization! > most.utilization! ? row : most);
+  // The band reads the figure itself; only what is shown is rounded, so
+  // 74.5% is not amber. A warning standing is at least amber.
+  const exact = Math.max(0, Math.min(100, top.utilization!));
+  const utilization = Math.round(exact);
+  return { key: top.key, utilization, label: `${top.label} ${utilization}%`, band: usageBand(exact, level) };
+}
+
+function usageBand(exact: number | undefined, level?: PlanChip["level"]): UsageBand {
+  const figure = exact ?? 0;
+  return level === "rejected" || figure >= PLAN_PILL_DANGER ? "danger" : level === "warning" || figure >= PLAN_PILL_WARNING ? "warning" : "normal";
+}
+
+// The pill's first line: the window's short name.
+const PILL_WINDOW_NAMES: Record<string, string> = {
+  session: "5h", week: "Week", "week-opus": "Opus", "week-sonnet": "Sonnet", "week-oauth-apps": "Apps", "extra-usage": "Extra",
+};
+
+/**
+ * Touch's two-line usage pill: the most-used window's short name over its
+ * figure; "Limit" over the reset for a standing without figures; "Cost"
+ * over the amount for a conversation without plan windows.
+ */
+export function usagePill(report: Pick<ContextReportItem, "plan" | "session"> | undefined, standing: RateLimitStanding | undefined, level: PlanChip["level"], now = Date.now()): { name: string; value: string; band: UsageBand } | undefined {
+  const plan = report?.plan;
+  const meter = plan && planHasRows(plan) ? planMeter(plan, level) : undefined;
+  if (meter) {
+    const row = planReadoutRows(plan!).find(candidate => candidate.key === meter.key)!;
+    return { name: pillWindowName(row), value: `${meter.utilization}%`, band: meter.band };
+  }
+  if (standing) return { name: "Limit", value: standing.resetsAt === undefined ? (standing.level === "rejected" ? "Hit" : "Near") : resetClock(standing.resetsAt, now), band: usageBand(undefined, level) };
+  // A window the login reported without a figure is still the plan: the pill
+  // names it over "?", as the readout's row does, rather than the cost.
+  const unmeasured = plan && planHasRows(plan) ? planReadoutRows(plan)[0] : undefined;
+  if (unmeasured) return { name: pillWindowName(unmeasured), value: "?", band: usageBand(undefined, level) };
+  if (report?.session) return { name: "Cost", value: formatUsd(report.session.costUsd), band: "normal" };
+  return undefined;
+}
+
+function pillWindowName(row: Pick<PlanReadoutRow, "key" | "label">): string {
+  return PILL_WINDOW_NAMES[row.key] ?? (row.key.startsWith("week-model-") ? row.label.replace(/^Week · /, "") : row.label);
+}
+
+/**
+ * Touch's accessible name for the pill: what it shows first ("Plan usage:
+ * Fable 83%"), then any standing with its reset, then the other windows.
+ * Desktop keeps the chip's own words.
+ */
+export function usagePillLabel(pill: { name: string; value: string }, report: Pick<ContextReportItem, "plan" | "session"> | undefined, standing: RateLimitStanding | undefined): string {
+  if (pill.name === "Limit" && standing) return `Limit: ${rateLimitBadgeLabel(standing)}`;
+  if (pill.name === "Cost" && report?.session) return `Conversation cost: ${sessionCostLabel(report.session)}`;
+  const shown = `${pill.name} ${pill.value}`;
+  // The other windows, as the readout lists them (per-model ones included).
+  const meter = report?.plan ? planMeter(report.plan) : undefined;
+  const others = report?.plan ? planReadoutRows(report.plan).filter(row => row.utilization !== undefined && row.key !== meter?.key)
+    .map(row => `${row.label} ${Math.round(Math.max(0, Math.min(100, row.utilization!)))}%`) : [];
+  return [`Plan usage: ${shown}`, ...(standing ? [rateLimitBadgeLabel(standing)] : []), ...others].join(" · ");
+}
+
 export type PlanReadoutRow = {
   key: string;
   label: string;

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { composerRoutineState, latestPlanUtilization, latestRateLimit, planChip, planHasRows, planName, planReadoutRows, planSummaryLabel, planUtilizationLabel, planUtilizationLevel, rateLimitBadgeLabel, sessionCostLabel, sessionTotalsTitle, standingClearedSentence, standingSentence } from "./composer-status";
+import { composerRoutineState, latestPlanUtilization, planMeter, usagePill, usagePillLabel, latestRateLimit, planChip, planHasRows, planName, planReadoutRows, planSummaryLabel, planUtilizationLabel, planUtilizationLevel, rateLimitBadgeLabel, sessionCostLabel, sessionTotalsTitle, standingClearedSentence, standingSentence } from "./composer-status";
 import { relativeReset } from "./dates";
 import { isRateLimitStanding, PLAN_WARNING_UTILIZATION, RATE_LIMIT_ITEM_ID, type ConversationItem, type ScheduledWakeupItem } from "./types";
 import type { RateLimitStanding } from "./composer-status";
@@ -330,5 +330,75 @@ describe("usage read failure", () => {
     expect(usageReadFailureLabel("timeout", "Claude Code")).toBe("timed out");
     expect(usageReadFailureLabel("no-live-session", "Claude Code")).toBe("no session is running");
     expect(usageReadFailureLabel("network", "Claude Code")).toBe("the workspace did not answer");
+  });
+});
+
+describe("touch plan usage meter and pill", () => {
+  test("fills to the most-used window and bands at 75% and 90%", () => {
+    expect(planMeter({ fiveHour: { utilization: 12 }, sevenDay: { utilization: 39 } })).toEqual({ key: "week", utilization: 39, label: "Week 39%", band: "normal" });
+    expect(planMeter({ fiveHour: { utilization: 50 } })?.band).toBe("normal");
+    expect(planMeter({ fiveHour: { utilization: 75 } })?.band).toBe("warning");
+    expect(planMeter({ sevenDay: { utilization: 80 } })?.band).toBe("warning");
+    expect(planMeter({ sevenDay: { utilization: 90 } })?.band).toBe("danger");
+    expect(planMeter({ sevenDayOpus: { utilization: 95 }, fiveHour: { utilization: 10 } })).toMatchObject({ utilization: 95, band: "danger" });
+    // Clamped to the track; a rejected standing is red whatever the figure.
+    expect(planMeter({ fiveHour: { utilization: 130 } })?.utilization).toBe(100);
+    expect(planMeter({ fiveHour: { utilization: 20 } }, "rejected")?.band).toBe("danger");
+  });
+
+  test("bands on the unrounded figure and rounds only what it shows", () => {
+    expect(planMeter({ fiveHour: { utilization: 74.5 } })).toEqual({ key: "session", utilization: 75, label: "Session 75%", band: "normal" });
+    expect(planMeter({ fiveHour: { utilization: 74.9 } })?.band).toBe("normal");
+    expect(planMeter({ fiveHour: { utilization: 89.5 } })).toEqual({ key: "session", utilization: 90, label: "Session 90%", band: "warning" });
+    expect(planMeter({ fiveHour: { utilization: 90 } })?.band).toBe("danger");
+  });
+
+  test("a warning standing raises the band to at least amber", () => {
+    expect(planMeter({ sevenDay: { utilization: 25 } }, "warning")?.band).toBe("warning");
+    expect(planMeter({ sevenDay: { utilization: 95 } }, "warning")?.band).toBe("danger");
+  });
+
+  test("the pill names the most-used window over its figure, cost, or a standing's reset", () => {
+    const now = Date.UTC(2026, 10, 25, 10, 0);
+    expect(usagePill({ plan: { fiveHour: { utilization: 12 }, sevenDay: { utilization: 39 } } }, undefined, "normal")).toEqual({ name: "Week", value: "39%", band: "normal" });
+    expect(usagePill({ plan: { fiveHour: { utilization: 82 }, sevenDay: { utilization: 39 } } }, undefined, "warning")).toEqual({ name: "5h", value: "82%", band: "warning" });
+    expect(usagePill({ plan: { modelScoped: [{ label: "Fable", utilization: 95 }] } }, undefined, "normal")).toEqual({ name: "Fable", value: "95%", band: "danger" });
+    expect(usagePill({ session: { costUsd: 1.234 } as never }, undefined, "normal")).toMatchObject({ name: "Cost", band: "normal" });
+    const resetsAt = now + 3_600_000;
+    expect(usagePill(undefined, { message: "Near", level: "warning", resetsAt } as never, "warning", now)).toMatchObject({ name: "Limit", band: "warning" });
+    expect(usagePill(undefined, { message: "Hit", level: "rejected", resetsAt } as never, "rejected", now)).toMatchObject({ name: "Limit", band: "danger" });
+    expect(usagePill(undefined, undefined, "normal")).toBeUndefined();
+  });
+
+  test("a plan window without a figure reads as that window, not the cost", () => {
+    const pill = usagePill({ plan: { sevenDay: { resetsAt: 1 } }, session: { costUsd: 1.5 } as never }, undefined, "normal");
+    expect(pill).toEqual({ name: "Week", value: "?", band: "normal" });
+  });
+
+  test("the touch name starts with what the pill shows, then the standing and the other windows", () => {
+    const plan = { fiveHour: { utilization: 9 }, sevenDay: { utilization: 25 }, modelScoped: [{ label: "Fable", utilization: 83 }] };
+    const pill = usagePill({ plan }, undefined, "normal")!;
+    expect(pill).toMatchObject({ name: "Fable", value: "83%" });
+    expect(usagePillLabel(pill, { plan }, undefined)).toBe("Plan usage: Fable 83% · Session 9% · Week 25%");
+    const resetsAt = Date.now() + 3_600_000;
+    const rejected = { message: "Rate limit reached.", level: "rejected", resetsAt } as RateLimitStanding;
+    const limited = usagePill({ plan }, rejected, "rejected")!;
+    const label = usagePillLabel(limited, { plan }, rejected);
+    expect(label.startsWith("Plan usage: Fable 83% · Rate limited · resets ")).toBe(true);
+    const only = usagePill(undefined, rejected, "rejected")!;
+    expect(usagePillLabel(only, undefined, rejected).startsWith("Limit: Rate limited · resets ")).toBe(true);
+    const cost = usagePill({ session: { costUsd: 1.5 } as never }, undefined, "normal")!;
+    expect(usagePillLabel(cost, { session: { costUsd: 1.5 } as never }, undefined)).toBe("Conversation cost: $1.50 this conversation");
+  });
+
+  test("the touch name lists the other windows the readout lists, per-model ones included", () => {
+    const plan = { fiveHour: { utilization: 9 }, sevenDay: { utilization: 77 }, modelScoped: [{ label: "Fable", utilization: 5 }] };
+    const pill = usagePill({ plan }, undefined, "normal")!;
+    expect(usagePillLabel(pill, { plan }, undefined)).toBe("Plan usage: Week 77% · Session 9% · Week · Fable 5%");
+  });
+
+  test("is absent where the plan reports no figure", () => {
+    expect(planMeter({})).toBeUndefined();
+    expect(planMeter({ fiveHour: { resetsAt: 1 } })).toBeUndefined();
   });
 });
