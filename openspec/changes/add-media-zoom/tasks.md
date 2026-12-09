@@ -916,6 +916,23 @@ E2E fixtures go through `/__e2e/reset` extras, as in
 - [x] 47.5 `docs/CHAT.md`: the viewer's wheel, trackpad pinch and the
   overflowing caption or toolbar exception.
 
+## 48. Forty-first review fixes
+
+- [x] 48.1 The viewer's swap keeps the last known copy box and shape when
+  the new copy's are unknown.
+- [x] 48.2 `settledPick` keeps the `currentSrc` it settled on; after a new
+  selection that value names no pick, even where the new candidates include
+  it.
+- [x] 48.3 Chrome paints through its outermost painting parts
+  (`paintsOwnBox`): a transparent wrapper (the chat date separator) covers
+  only where its pill paints.
+- [x] 48.4 The wrap decision uses `WHOLE_EPSILON`.
+- [x] 48.5 A drawn part with `pointer-events: none` counts as painting above.
+- [x] 48.6 `docs/CHAT.md`: a trackpad pinch is Ctrl+wheel in Chromium and
+  Firefox, WebKit gesture events in Safari.
+- [x] 48.7 One `resolvedUrl`; one `measuredImage`; `pageChrome` with no
+  parameter (`placementHosts`); `watchScroll` dropped; `scorePlacement`.
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with

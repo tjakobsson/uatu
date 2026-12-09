@@ -76,13 +76,15 @@ const diagramZoom = new WeakMap<HTMLElement, InlineZoom>();
 //   pan, Fit: `readerChoseZoom`) is theirs, loaded or not, and is what is
 //   carried (see previewMedia);
 // - `settledPick`, the selection (PickSelection) whose pick the page has
-//   seen end in a load or an error (see awaitPick), unset before either. It
-//   is that selection's only: once the browser selects again (a <source>
-//   changed, another one matching), the new pick is still to come;
+//   seen end in a load or an error (see awaitPick), with the `currentSrc`
+//   the browser named then; unset before either. It is that selection's
+//   only: once the browser selects again (a <source> changed, another one
+//   matching), the new pick is still to come, and that `currentSrc`, still
+//   reported, is no pick of the new selection (see namedPick);
 // - `checkLoaded`, its check for a load it has already finished;
 // - `detach`, which undoes what attachImage did (its listeners, its float)
 //   for an image unframed again, the record going with it.
-type FramedImageRecord = { identity?: string; hasLoadedRealSource: boolean; settledPick?: PickSelection; checkLoaded?: () => void; detach?: () => void };
+type FramedImageRecord = { identity?: string; hasLoadedRealSource: boolean; settledPick?: { selection: PickSelection; src: string }; checkLoaded?: () => void; detach?: () => void };
 const framedImageRecords = new WeakMap<HTMLImageElement, FramedImageRecord>();
 
 function recordOf(image: HTMLImageElement): FramedImageRecord {
@@ -223,7 +225,7 @@ function disposeShownZoom(root: HTMLElement): void {
 // unframed as it gains or loses a usable source (reconcilePicture).
 function watchPicture(image: HTMLImageElement): void {
   const picture = pictureOf(image);
-  if (!picture || usableUrl(previewImageSource(image), image.baseURI)) return;
+  if (!picture || resolvedUrl(previewImageSource(image), image.baseURI) !== null) return;
   const listening = new AbortController();
   const reconcile = () => reconcilePicture(image);
   image.addEventListener("load", reconcile, { signal: listening.signal });
@@ -525,16 +527,19 @@ function activatorFor(image: HTMLImageElement): HTMLElement | null {
 // The image's own source, or, in a <picture>, any candidate its <source>
 // elements offer (the browser can show one even with no fallback source).
 function hasUsableSource(image: HTMLImageElement): boolean {
-  return usableUrl(previewImageSource(image), image.baseURI) || pictureCandidate(image) !== null;
+  return resolvedUrl(previewImageSource(image), image.baseURI) !== null || pictureCandidate(image) !== null;
 }
 
-function usableUrl(source: string, base: string): boolean {
-  if (!source.trim()) return false;
+// A source as the browser resolves it against `base`: its absolute URL, or
+// null for none (empty, or no URL at all). The one resolver for whether a
+// source is usable and for what it names.
+function resolvedUrl(source: string, base: string): string | null {
+  const trimmed = source.trim();
+  if (!trimmed) return null;
   try {
-    new URL(source.trim(), base);
-    return true;
+    return new URL(trimmed, base).href;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -564,7 +569,7 @@ function matchingSources(image: HTMLImageElement): { source: Element; urls: stri
   const matching: { source: Element; urls: string[] }[] = [];
   for (const source of sourcesBefore(image)) {
     if (!source.hasAttribute("srcset") || !mediaMatches(source.getAttribute("media"))) continue;
-    const urls = srcsetCandidateUrls(source.getAttribute("srcset") ?? "").filter(url => usableUrl(url, image.baseURI));
+    const urls = srcsetCandidateUrls(source.getAttribute("srcset") ?? "").filter(url => resolvedUrl(url, image.baseURI) !== null);
     if (urls.length > 0) matching.push({ source, urls });
   }
   return matching;
@@ -623,6 +628,13 @@ function samePickSelection(a: PickSelection, b: PickSelection): boolean {
 function namedPick(image: HTMLImageElement): string {
   const current = image.currentSrc;
   if (!current || !pictureOf(image)) return current;
+  // The pick an earlier selection settled on, still reported, names nothing
+  // for a new selection, even one that offers the same URL (`small.png 1x`
+  // in both, a 2x display picking the new 2x candidate): a new pick is a
+  // `currentSrc` that differs from it, or one a load or error has settled
+  // since (settledPick, then of this selection).
+  const settled = framedImageRecords.get(image)?.settledPick;
+  if (settled && settled.src === current && !samePickSelection(settled.selection, pickSelection(image))) return "";
   const { urls, fallback } = selectionCandidates(image);
   return urls.has(current) || (fallback && showsPreviewPlaceholder(image)) ? current : "";
 }
@@ -645,14 +657,8 @@ function selectionCandidates(image: HTMLImageElement): { urls: Set<string>; fall
     }
   }
   if (reachesFallback) urls.push(...srcsetCandidateUrls(image.getAttribute("srcset") ?? ""), image.getAttribute("src") ?? "", previewImageSource(image));
-  const resolved = new Set<string>();
-  for (const url of urls) {
-    try {
-      if (url.trim()) resolved.add(new URL(url.trim(), image.baseURI).href);
-    } catch {
-      // Not a URL: nothing the browser could pick.
-    }
-  }
+  // What is no URL at all is nothing the browser could pick.
+  const resolved = new Set(urls.map(url => resolvedUrl(url, image.baseURI)).filter((url): url is string => url !== null));
   return { urls: resolved, fallback: reachesFallback };
 }
 
@@ -676,7 +682,7 @@ function shownSource(image: HTMLImageElement): string {
   const named = namedPick(image);
   if (pictureOf(image) && named && named !== image.src && !showsPreviewPlaceholder(image)) return named;
   const own = previewImageSource(image);
-  return usableUrl(own, image.baseURI) ? own : pictureCandidate(image) ?? own;
+  return resolvedUrl(own, image.baseURI) !== null ? own : pictureCandidate(image) ?? own;
 }
 
 // An image to frame, with the layout it had before it was wrapped.
@@ -732,7 +738,7 @@ function attachImage({ image, activator, verticalAlign, float }: ImageCandidate)
     // shares, and an error does not fire again when its body is presented
     // again (adoptPreviewMedia catches up loads only). The record goes with
     // these listeners (detach).
-    record.settledPick = pickSelection(image);
+    record.settledPick = { selection: pickSelection(image), src: image.currentSrc };
     // The browser picked the fallback, and that holds the placeholder. A
     // <source> it picked is real even while the fallback holds one.
     // A load in a body no longer presented (an earlier revision's, another
@@ -761,7 +767,7 @@ function attachImage({ image, activator, verticalAlign, float }: ImageCandidate)
   // viewer keeps what it shows, at fit, as for any replacement that fails.
   image.addEventListener("error", () => {
     // Presented or not (see `loaded`).
-    record.settledPick = pickSelection(image);
+    record.settledPick = { selection: pickSelection(image), src: image.currentSrc };
     if (pictureOf(image) && presents(image) && viewer?.identity === identity()) viewer.session.cancelReplacementAndFit();
   }, { signal: listening.signal });
   const ifLoaded = () => {
@@ -833,7 +839,7 @@ function awaitPick(image: HTMLImageElement, signal: AbortSignal, picked: () => v
     picked();
   };
   const settled = framedImageRecords.get(image)?.settledPick;
-  if (namedPick(image) || (settled && samePickSelection(settled, pickSelection(image)))) {
+  if (namedPick(image) || (settled && samePickSelection(settled.selection, pickSelection(image)))) {
     once();
     return;
   }

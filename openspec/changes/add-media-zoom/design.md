@@ -663,8 +663,16 @@ point of a larger cover does not hide the rest of it. A cover is measured
 where it paints (`paintedBoxes`: its own box and those of its absolutely or
 fixed placed descendants, found with the page's chrome in one pass and
 cached with it), so a zero-height sticky slot's absolutely placed bar (the
-Find bar) covers. One predicate (`isChromePosition`, sticky or fixed)
-decides what is chrome. Whole means whole within floating-point noise
+Find bar) covers. The parts are the outermost elements in the chrome that
+paint their own box (`paintsOwnBox`: a background, border, shadow,
+outline, text of their own or replaced content; what a style does not
+report counts as painting), so a transparent wrapper (the chat's date
+separator row) stands for nothing and only its date pill covers. A part
+the hit test cannot see (`pointer-events: none`) is taken to paint above.
+The wrap decision uses the same exact rule as the whole fit. The page's
+chrome cache ignores changes inside any host it places a toolbar for
+(`placementHosts`), a fixed contract with no parameter. One predicate
+(`isChromePosition`, sticky or fixed) decides what is chrome. Whole means whole within floating-point noise
 (`WHOLE_EPSILON`, 1e-6): no clipped fraction of a pixel, controls at
 exactly full size. Overlapping covers count once. Only a real
 difference in pixels ranks (1e-6 is a tie); a tie goes to the larger share
@@ -913,7 +921,9 @@ observer, as linkedom drops the root's attribute records when one observer
 takes both). A settled pick (`settledPick`) belongs to the selection it
 settled (`PickSelection`: the matched <source> element itself with its
 `srcset`, `sizes`, `type` and `media`, and the <img>'s `srcset`, `sizes` and
-source); once the picture selects again, the new pick is waited for. A
+source); once the picture selects again, the new pick is waited for, and
+the `currentSrc` the old selection settled on (kept with `settledPick`)
+names no pick of the new one even where the new candidates include it. A
 `currentSrc` names a pick only when it belongs to the current selection
 (`namedPick`: one of the URLs it may pick from, `selectionCandidates`, or
 the loader's placeholder where it may be the fallback), since after a
@@ -926,7 +936,10 @@ written whether or not the body is presented: it is that image's own fact,
 and an error does not fire again when the body is presented again. The
 viewer's carry compares the content's known shape only (`ShownContent.shape`:
 an image's intrinsic size, a diagram's viewBox or drawn size), never the
-fallback or default size its `base` stands in with. While the
+fallback or default size its `base` stands in with. A swap never lets an
+unknown copy box or shape overwrite the last known one, so the first real
+measurement is judged against it (`measuredImage` gives an image's
+natural, base and shape for an open and a replacement alike). While the
 placeholder shows, the box it lays the image out in is no shape either: an
 SVG sized by one authored dimension takes the other from the placeholder.
 The zoom keeps the last real shape (`InlineZoomState.realBox` and

@@ -750,10 +750,7 @@ function openViewer(internals: ViewerInternals, descriptor: ViewerDescriptor, op
     const image = stageImage(descriptor.alt);
     const settle = () => {
       if (generation !== internals.contentGeneration) return;
-      const natural = naturalSize(image);
-      internals.content.natural = natural;
-      internals.content.base = imageBase(natural, descriptor);
-      internals.content.shape = natural;
+      Object.assign(internals.content, measuredImage(image, descriptor));
       fitOnNextFrame(internals, generation);
     };
     image.addEventListener("load", settle, { once: true });
@@ -1003,20 +1000,22 @@ function replaceContent(
     else pending.settle = settle;
   };
   image.addEventListener("load", () => whenConfirmed(() => {
-    const natural = naturalSize(image);
     const { copy } = pending;
     internals.pending = null;
-    swapContent(internals, { element: image, content: { kind: copy.kind, base: imageBase(natural, copy), natural, src: copy.src, copyBox: copy.carryBox ?? null, shape: natural } });
+    swapContent(internals, { element: image, content: { kind: copy.kind, src: copy.src, copyBox: copy.carryBox ?? null, ...measuredImage(image, copy) } });
   }), { once: true });
   // A source that fails to load leaves the content shown, at fit.
   image.addEventListener("error", () => whenConfirmed(() => abandonReplacement(internals)), { once: true });
   image.src = descriptor.src;
 }
 
-// The unscaled size an image is shown at: its intrinsic size, else the size
-// the surface laid it out at (an SVG with only a viewBox), else a default.
-function imageBase(natural: Size | null, descriptor: { fallbackSize?: Size }): Size {
-  return natural ?? descriptor.fallbackSize ?? DEFAULT_SIZE;
+// What a settled image is measured as, for an open and a replacement alike:
+// its intrinsic size (`natural`, also its known `shape`), and the unscaled
+// size it is shown at (`base`): that intrinsic size, else the size the
+// surface laid it out at (an SVG with only a viewBox), else a default.
+function measuredImage(image: HTMLImageElement, descriptor: { fallbackSize?: Size }): { natural: Size | null; base: Size; shape: Size | null } {
+  const natural = naturalSize(image);
+  return { natural, base: natural ?? descriptor.fallbackSize ?? DEFAULT_SIZE, shape: natural };
 }
 
 // An image for the stage. The caller sets its source after adding its
@@ -1054,10 +1053,15 @@ function swapContent(internals: ViewerInternals, { element, content }: StageCont
     && zoomCarriesTo({ box: internals.content.copyBox ?? null, intrinsic: internals.content.shape ?? null }, { box: content.copyBox ?? null, intrinsic: content.shape ?? null });
   const { tx, ty, scale } = internals.transform;
   internals.rest.reset();
-  // What was on the stage, still loading or not, is replaced.
+  // What was on the stage, still loading or not, is replaced. What the new
+  // copy leaves unknown (its box on the page, not measured yet; its shape)
+  // keeps the last known one, which the first real measurement is then
+  // judged against: unknown never overwrites known.
+  const lastBox = internals.content.copyBox ?? null;
+  const lastShape = internals.content.shape ?? null;
   internals.contentGeneration += 1;
   internals.stage.replaceChildren(element);
-  internals.content = content;
+  internals.content = { ...content, copyBox: content.copyBox ?? lastBox, shape: content.shape ?? lastShape };
   setKind(internals, content.kind);
   syncToolbar(internals);
   if (keep) {

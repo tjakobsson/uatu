@@ -1006,6 +1006,29 @@ describe("an open viewer across a re-render", () => {
     });
   }
 
+  test("a pick the previous selection made, still reported, is no pick of a new selection that also offers it: on a 2x display the activation waits", () => {
+    const ratio = Object.getOwnPropertyDescriptor(window, "devicePixelRatio");
+    Object.defineProperty(window, "devicePixelRatio", { configurable: true, value: 2 });
+    try {
+      mount(newSession(), '<p><picture><source srcset="./small.png 1x" media="(min-width: 1px)"><img src="./a.png" alt="dense" width="400" height="300"></picture></p>');
+      layOutAll();
+      const image = load("dense", `${BASE}small.png`);
+      // The source gains a 2x candidate: the browser selects again and, on a
+      // 2x display, picks it, still reporting small.png meanwhile.
+      frameOf("dense").querySelector("source")!.setAttribute("srcset", "./small.png 1x, ./large.png 2x");
+      pressEnter("dense");
+      nextFrame();
+      expect(viewerOpen()).toBe(false);
+      Object.defineProperty(image, "currentSrc", { configurable: true, value: `${BASE}large.png` });
+      nextFrame();
+      expect(viewerOpen()).toBe(true);
+      expect(document.querySelector(".media-viewer-stage img")!.getAttribute("src")).toBe(`${BASE}large.png`);
+    } finally {
+      if (ratio) Object.defineProperty(window, "devicePixelRatio", ratio);
+      else delete (window as any).devicePixelRatio;
+    }
+  });
+
   test("a responsive image whose pick fails opens on the candidate that failed, and nothing when the browser names none", () => {
     recordingImages(created => {
       mount(newSession(), [

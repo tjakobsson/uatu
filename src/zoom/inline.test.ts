@@ -1515,6 +1515,66 @@ describe("inline controls for narrow media", () => {
     expect(frame.classList.contains("has-toolbar-below")).toBe(true);
   });
 
+  test("a sticky row that paints nothing of its own (the chat's date separator) covers only where its date pill paints", () => {
+    // The separator row spans the window at 90–118, transparent and passed
+    // through by the pointer; its pill at 20–80 × 95–113 is all that paints.
+    // The place above the media (150–340 × 102–150) meets the row, not the pill.
+    const { window, document } = dom('<div class="chat-day-separator" id="sep"><time id="pill">Today</time></div><p id="p"><img id="i" alt="Narrow" src="a.png"></p>');
+    window.innerWidth = 400;
+    window.innerHeight = 600;
+    const separator = document.getElementById("sep")!;
+    const pill = document.getElementById("pill")!;
+    const paragraph = document.getElementById("p")!;
+    placeAt(separator, 0, 90, 400, 28);
+    placeAt(pill, 20, 95, 60, 18);
+    const inPill = (x: number, y: number) => x >= 20 && x <= 80 && y >= 95 && y <= 113;
+    const outside = (x: number, y: number) => x < 0 || y < 0 || x > 400 || y > 600;
+    // No stack of hits to read (an engine without elementsFromPoint): only
+    // what the row paints can decide.
+    (document as any).elementFromPoint = (x: number, y: number) => (outside(x, y) ? null : inPill(x, y) ? pill : paragraph);
+    const plain = { position: "static", visibility: "visible", opacity: "1", backgroundColor: "rgba(0, 0, 0, 0)", backgroundImage: "none", borderTopWidth: "0px", borderRightWidth: "0px", borderBottomWidth: "0px", borderLeftWidth: "0px", boxShadow: "none", outlineStyle: "none", pointerEvents: "auto" };
+    const style = (element: Element): Record<string, string> =>
+      element === separator ? { ...plain, position: "sticky", pointerEvents: "none" }
+        : element === pill ? { ...plain, backgroundColor: "rgb(250, 250, 250)", borderTopWidth: "1px", borderTopStyle: "solid", boxShadow: "rgba(0, 0, 0, 0.1) 0px 1px 4px 0px" }
+        : plain;
+    window.getComputedStyle = (element: Element) => ({ ...style(element), getPropertyValue: (name: string) => style(element)[name] ?? "" });
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    placeAt(frame, 150, 150, 100, 100);
+    placeAt(image, 150, 150, 100, 100);
+    wrappingToolbar(frame, 150, 102);
+    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    frame.dispatchEvent(event(window, "focusin"));
+    // Above: nothing paints there.
+    expect(frame.classList.contains("has-toolbar-below")).toBe(false);
+    expect(frame.classList.contains("has-toolbar-beside")).toBe(false);
+  });
+
+  test("an opaque fixed overlay the pointer passes through still covers: the hit test cannot see it, so it is taken to paint above", () => {
+    // A fixed overlay over the place above the media, drawn, with
+    // pointer-events: none: neither hit test lists it.
+    const { window, document } = dom('<aside id="overlay"></aside><p id="p"><img id="i" alt="Narrow" src="a.png"></p>');
+    window.innerWidth = 400;
+    window.innerHeight = 600;
+    const overlay = document.getElementById("overlay")!;
+    const paragraph = document.getElementById("p")!;
+    placeAt(overlay, 100, 90, 300, 70);
+    const outside = (x: number, y: number) => x < 0 || y < 0 || x > 400 || y > 600;
+    (document as any).elementFromPoint = (x: number, y: number) => (outside(x, y) ? null : paragraph);
+    (document as any).elementsFromPoint = (x: number, y: number) => (outside(x, y) ? [] : [paragraph, document.body, document.documentElement]);
+    const style = (element: Element): Record<string, string> =>
+      element === overlay ? { position: "fixed", visibility: "visible", opacity: "1", pointerEvents: "none" } : { position: "static", visibility: "visible", opacity: "1" };
+    window.getComputedStyle = (element: Element) => ({ ...style(element), getPropertyValue: (name: string) => style(element)[name] ?? "" });
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    placeAt(frame, 150, 150, 100, 100);
+    placeAt(image, 150, 150, 100, 100);
+    wrappingToolbar(frame, 150, 102);
+    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    frame.dispatchEvent(event(window, "focusin"));
+    expect(frame.classList.contains("has-toolbar-below")).toBe(true);
+  });
+
   test("a sticky header over a single pixel of the place above is enough to send the toolbar below", () => {
     const { window, document } = dom('<header id="bar"></header><p><img id="i" alt="Narrow" src="a.png"></p>');
     window.innerWidth = 400;
@@ -1710,6 +1770,50 @@ describe("inline controls for narrow media", () => {
     // side, at full size.
     expect(frame.classList.contains("has-toolbar-wrapped")).toBe(false);
     expect(frame.style.getPropertyValue("--media-zoom-toolbar-left")).toBe("-190px");
+  });
+
+  test("beside tall media, a side a fraction of a pixel too narrow for one row wraps the toolbar to fit, by the same exact rule as a whole fit", () => {
+    const { window, document } = dom('<p><img id="i" alt="Tall" src="a.png"></p>');
+    window.innerWidth = 400;
+    window.innerHeight = 600;
+    (document as any).elementFromPoint = (x: number, y: number) => (x >= 0 && y >= 0 && x <= 400 && y <= 600 ? document.body : null);
+    const image = document.getElementById("i") as HTMLImageElement;
+    const frame = createInlineFrame(image, image);
+    // 160px wide at x 189.7–349.7: 50.3px of room on the right, which would
+    // squeeze the controls, and 189.7 on the left, 0.3px short of the 190px
+    // toolbar in one row.
+    placeAt(frame, 189.7, -500, 160, 2000);
+    placeAt(image, 189.7, -500, 160, 2000);
+    // Four 44px controls and 14px of padding, in rows as wide as given; a row
+    // narrower than one control squeezes it, as a flex item with no minimum.
+    const toolbar = frame.querySelector<HTMLElement>(".media-zoom-toolbar")!;
+    const given = () => Number.parseFloat(frame.style.getPropertyValue("--media-zoom-toolbar-width")) || Infinity;
+    Object.defineProperty(toolbar, "getBoundingClientRect", {
+      configurable: true,
+      value: () => {
+        const perRow = Math.max(1, Math.min(4, Math.floor((given() - 14) / 44)));
+        const width = Math.min(given(), perRow * 44 + 14);
+        const height = Math.ceil(4 / perRow) * 48;
+        return { left: 0, top: 0, x: 0, y: 0, right: width, bottom: height, width, height };
+      },
+    });
+    for (const button of Array.from(toolbar.querySelectorAll("button"))) {
+      Object.defineProperty(button, "getClientRects", { configurable: true, value: () => [{}] });
+      Object.defineProperty(button, "getBoundingClientRect", {
+        configurable: true,
+        value: () => {
+          const width = Math.min(44, given() - 14);
+          return { left: 0, top: 0, x: 0, y: 0, right: width, bottom: 44, width, height: 44 };
+        },
+      });
+    }
+    attachInlineZoom(frame, { kind: "raster", open: () => {} });
+    frame.dispatchEvent(event(window, "focusin"));
+    expect(frame.classList.contains("has-toolbar-beside")).toBe(true);
+    // The left side, the toolbar wrapped to its room (three controls a row),
+    // whole and at full size.
+    expect(frame.classList.contains("has-toolbar-wrapped")).toBe(true);
+    expect(frame.style.getPropertyValue("--media-zoom-toolbar-left")).toBe("-146px");
   });
 
   test("a touch-zoomed toolbar is placed again when hover leaves and the zoom steps hide again", () => {

@@ -726,6 +726,25 @@ describe("a viewer session across re-renders", () => {
     session.close();
   });
 
+  test("a copy whose box is unknown keeps the last known one: a later measurement that is small media is judged against it", () => {
+    runFrames();
+    const images = recordImages();
+    const session = h.viewer.openMediaViewer({ kind: "svg-image", src: "http://localhost/a.svg", fallbackSize: { width: 400, height: 300 }, carryBox: { width: 400, height: 300 } }, {});
+    sizeViewport();
+    finishLoading(images[0]!, 0, 0);
+    press("Fit to screen");
+    const fitted = state();
+    press("Zoom in");
+    // The file changes; its copy is not measured yet (off-screen): the zoom carries.
+    session.replace({ kind: "svg-image", src: "http://localhost/b.svg", fallbackSize: { width: 400, height: 300 } });
+    finishLoading(images[1]!, 0, 0);
+    expect(state()).not.toEqual(fitted);
+    // The copy is measured at last, and is now small media: shown at fit.
+    session.replace({ kind: "svg-image", src: "http://localhost/b.svg", fallbackSize: { width: 80, height: 60 }, carryBox: { width: 80, height: 60 } });
+    expect(state()).toEqual(fitted);
+    session.close();
+  });
+
   test("a replacement still loading, confirmed by a newer copy, settles with that copy's size", () => {
     runFrames();
     const images = recordImages();

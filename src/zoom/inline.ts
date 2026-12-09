@@ -511,7 +511,9 @@ class InlineController implements InlineZoom {
     // goes, and again as the page scrolls while it shows.
     const showing = () => {
       this.shownControlsChanged();
-      this.watchScroll();
+      // Watched from here on; the watch lets itself go at the first scroll
+      // once the toolbar does not show (one that is not compact never does).
+      this.scrollWatch.watch();
     };
     on(frame, "pointerenter", showing);
     on(frame, "focusin", showing);
@@ -789,7 +791,7 @@ class InlineController implements InlineZoom {
     // just become compact while it shows (hovered or focused) is kept placed
     // from here on, as one compact when it showed is.
     this.placeToolbar();
-    if (this.toolbarShows()) this.watchScroll();
+    if (this.toolbarShows()) this.scrollWatch.watch();
     this.syncTouchAction();
     this.noteOwnBox();
   }
@@ -798,7 +800,7 @@ class InlineController implements InlineZoom {
   // placeCompactToolbar); a toolbar that is not compact is cleared.
   private placeToolbar(): void {
     const compact = this.frame.classList.contains(COMPACT_CLASS);
-    placeCompactToolbar(this.frame, compact ? childWithClass(this.frame, TOOLBAR_CLASS) : null, () => this.mediaBox(), `.${FRAME_CLASS}`);
+    placeCompactToolbar(this.frame, compact ? childWithClass(this.frame, TOOLBAR_CLASS) : null, () => this.mediaBox());
   }
 
   // See InlineZoomOptions.showsRealSource.
@@ -1081,7 +1083,7 @@ class InlineController implements InlineZoom {
     this.watchContainer();
     // Touch shows the toolbar once zoomed.
     this.placeToolbar();
-    this.watchScroll();
+    this.scrollWatch.watch();
   }
 
   private setStageSize(box: Size, scale: number): void {
@@ -1227,11 +1229,6 @@ class InlineController implements InlineZoom {
   private unwatchContainer(): void {
     this.containerWatch?.observer.disconnect();
     this.containerWatch = null;
-  }
-
-  // Keep a compact toolbar placed while it shows (see ToolbarScrollWatch).
-  private watchScroll(): void {
-    if (this.frame.classList.contains(COMPACT_CLASS)) this.scrollWatch.watch();
   }
 
   private toolbarShows(): boolean {

@@ -1082,8 +1082,8 @@ inside the visible area, so they do not hide it; only where no place beside
 it is in view either (an image taller than the view, in a column with no
 room on either side) do they sit over the top of its visible part. The wheel
 keeps its browser default over an inline image: it scrolls the conversation,
-and a trackpad pinch (Ctrl+wheel) does what it does elsewhere on the page;
-neither zooms the image. On touch, pinch the image to zoom it rather
+and a trackpad pinch does what it does elsewhere on the page; neither zooms
+the image. On touch, pinch the image to zoom it rather
 than the page, and drag one finger to pan it once zoomed; a drag that reaches
 the image's top or bottom edge goes on scrolling the conversation. That
 scroll is your own, as any other is: scrolling up that way pauses following
@@ -1104,10 +1104,11 @@ image. The viewer shows the attachment's name, or a visual's alt text, as a
 caption across the top, exactly as given. It opens at fit, clear of the caption and the
 toolbar, unless together they would take more than half its height (a phone
 held landscape), where the image is fitted larger beneath them. It pans by
-drag and zooms with the wheel, a trackpad pinch (which the browser sends as
-Ctrl+wheel) and a touch pinch. Over a caption or toolbar too long for its
-space, a plain wheel scrolls that instead, while a trackpad pinch there still
-zooms the image. It also supports double-click or double-tap
+drag and zooms with the wheel, a trackpad pinch and a touch pinch. A
+trackpad pinch reaches the viewer as Ctrl+wheel in Chromium and Firefox, and
+as WebKit gesture events in Safari; the viewer zooms with either. Over a
+caption or toolbar too long for its space, a plain wheel scrolls that
+instead, while a trackpad pinch there still zooms the image. It also supports double-click or double-tap
 on the image or the empty area around it to fit, its toolbar, which shows the zoom level relative to fit, the
 `+`, `-`, `0` and `f` keys (with Ctrl, Cmd or Alt they stay the
 browser's), and the arrow keys to pan (Shift for a larger
