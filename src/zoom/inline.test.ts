@@ -2178,8 +2178,8 @@ describe("inline controls for narrow media", () => {
     expect(placements).toBe(afterResize);
   });
 
-  test("a zoomed toolbar whose surface a tab switch hides is no longer shown: the switch lets its watch, and the page observer, go", async () => {
-    const { window, document, nextFrame } = dom('<div id="tab"><p><img id="i" alt="Narrow" src="a.png"></p></div>');
+  test("a zoomed toolbar whose surface a tab switch hides lets its watch go, and resumes tracking on return at the same width", async () => {
+    const { window, document, nextFrame, resize } = dom('<div id="tab"><p><img id="i" alt="Narrow" src="a.png"></p></div>');
     window.innerWidth = 400;
     window.innerHeight = 600;
     (document as any).elementFromPoint = (x: number, y: number) => (x < 0 || y < 0 || x > 400 || y > 600 ? null : document.body);
@@ -2204,6 +2204,16 @@ describe("inline controls for narrow media", () => {
       await Promise.resolve();
       await Promise.resolve();
       expect(observing.count).toBe(0);
+      // Returning to the tab at the same width restores the watch so scrolls reposition the toolbar.
+      tab.removeAttribute("hidden");
+      resize(frame);
+      nextFrame();
+      expect(observing.count).toBe(1);
+      placeAt(frame, 150, 10, 100, 100);
+      placeAt(image, 150, 10, 100, 100);
+      document.dispatchEvent(new window.Event("scroll"));
+      nextFrame();
+      expect(frame.classList.contains("has-toolbar-below")).toBe(true);
     } finally {
       restore();
     }

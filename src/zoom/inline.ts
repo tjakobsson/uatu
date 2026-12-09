@@ -768,9 +768,14 @@ class InlineController implements InlineZoom {
       // Any change of the frame's or its container's size, a height-only one
       // too, moves what a shown compact toolbar has room for. At fit,
       // `measure()` places the toolbar directly; while zoomed, `measure()`
-      // returns early and the watch queues one placement for the next frame.
-      if (this.zoomed) this.scrollWatch.request();
-      else this.measure();
+      // returns early, so re-sync the watch (e.g. after a tab round trip at
+      // the same width) and queue one placement for the next frame.
+      if (this.zoomed) {
+        this.syncWatch();
+        this.scrollWatch.request();
+      } else {
+        this.measure();
+      }
       if (this.pending && !this.zoomed) {
         this.nextFrame(() => {
           const state = this.pending;

@@ -1282,6 +1282,12 @@ E2E fixtures go through `/__e2e/reset` extras, as in
   image inside `<details><summary>`, and `docs/CHAT.md`, `ARCHITECTURE.md`,
   `design.md`, and `spec.md` synced.
 
+## 67. Sixtieth review fix
+
+- [x] 67.1 `watchSize()` re-syncs the page watch (`this.syncWatch()`) when
+  zoomed so a compact toolbar resumes scroll and chrome tracking after a tab
+  round trip at the same width.
+
 ## Workflow follow-up
 
 - At PR time, assemble screenshots by running the relevant suites with
