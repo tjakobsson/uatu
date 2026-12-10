@@ -3904,6 +3904,85 @@ test("a repriced child step never pairs a prompt: it reprices spend, not which t
   } finally { await adapter.dispose(); await fake.stop(); }
 });
 
+test("evicted worker cache preserves estimate provenance only when reusing prior cost (#591)", async () => {
+  const directory = process.cwd();
+  const fake = startOpenCodeV2Fake({ directory });
+  const prices = new ListPrices(async () => ({
+    table: priceTable({ openai: { id: "openai", models: { sub: { id: "sub", cost: { text: { input: { price: 2 }, output: { price: 10 } } } } } } }),
+  }));
+  await prices.warm();
+  const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory, listPrices: prices });
+  let failChildren = false;
+  const childIds = new Set<string>();
+  const list = provider.listMessages.bind(provider);
+  provider.listMessages = async (id, options) => {
+    if (failChildren && childIds.has(id)) throw new Error("synthetic child outage");
+    return list(id, options);
+  };
+  const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0, historyReadTimeoutMs: 10_000 });
+  const internals = adapter as unknown as {
+    childSessionCosts: Map<string, { costUsd: number | null; highest: number; sequence: number }>;
+    childListPriced: Map<string, Map<string, number>>;
+    childModels: Map<string, Map<string, unknown>>;
+    childUsage: Map<string, Map<string, unknown>>;
+    childPrompts: Map<string, Map<string, string>>;
+    childTranscripts: Map<string, unknown>;
+    completeAttributions: Map<string, number>;
+    attributionEpochs: Map<string, unknown>;
+    attributionArrivals: Map<string, Map<string, number>>;
+  };
+  try {
+    const session = await provider.createSession("Evicted worker cost provenance");
+    const estimated = fake.launchWorker(session.id, true);
+    const native = fake.launchWorker(session.id, true);
+    const replaced = fake.launchWorker(session.id, true);
+    for (const worker of [estimated, native, replaced]) childIds.add(worker.childId);
+    fake.settleWorker(estimated.childId, "completed", "Done");
+    fake.workerReport(estimated.childId, "sub", "high", 0, "openai");
+    fake.settleWorker(native.childId, "completed", "Done");
+    fake.workerReport(native.childId, "paid", "low", 0.05, "fixture");
+    fake.settleWorker(replaced.childId, "completed", "Done");
+    fake.workerReport(replaced.childId, "sub", "medium", 0, "openai");
+    fake.step(session.id);
+
+    await adapter.history(session.id);
+    const initial = await adapter.history(session.id);
+    const workerOf = (items: ConversationItem[], childId: string) =>
+      items.find(item => item.type === "background_task" && item.childConversationId === childId) as BackgroundTaskItem | undefined;
+    expect(workerOf(initial.items, estimated.childId)?.workerSession).toEqual({ model: "sub", effort: "high", costUsd: 0.0036, costEstimated: true });
+    expect(workerOf(initial.items, native.childId)?.workerSession).toEqual({ model: "paid", effort: "low", costUsd: 0.05 });
+    expect(workerOf(initial.items, replaced.childId)?.workerSession).toEqual({ model: "sub", effort: "medium", costUsd: 0.0036, costEstimated: true });
+
+    // Evict all cached accounting for these workers so the covered refresh
+    // sees empty caches and a failing child read.
+    for (const childId of childIds) {
+      const key = `${session.id}\0${childId}`;
+      for (const map of [
+        internals.childSessionCosts,
+        internals.childListPriced,
+        internals.childModels,
+        internals.childUsage,
+        internals.childPrompts,
+        internals.childTranscripts,
+        internals.completeAttributions,
+        internals.attributionEpochs,
+        internals.attributionArrivals,
+      ]) map.delete(key);
+    }
+    // Give `replaced` a cached native session cost without list-priced steps
+    // so `!priorCost` runs and must not inherit `prior.workerSession.costEstimated`.
+    internals.childSessionCosts.set(`${session.id}\0${replaced.childId}`, { costUsd: 0.05, highest: 0.05, sequence: 1 });
+    failChildren = true;
+
+    const refreshed = await adapter.history(session.id);
+    expect(workerOf(refreshed.items, estimated.childId)?.workerSession).toEqual({ model: "sub", effort: "high", costUsd: 0.0036, costEstimated: true });
+    expect(workerOf(refreshed.items, native.childId)?.workerSession).toEqual({ model: "paid", effort: "low", costUsd: 0.05 });
+    expect(workerOf(refreshed.items, native.childId)?.workerSession?.costEstimated).toBeUndefined();
+    expect(workerOf(refreshed.items, replaced.childId)?.workerSession).toEqual({ model: "sub", effort: "medium", costUsd: 0.05 });
+    expect(workerOf(refreshed.items, replaced.childId)?.workerSession?.costEstimated).toBeUndefined();
+  } finally { await adapter.dispose(); await fake.stop(); }
+});
+
 test("real V2 reconnect refreshes child model effort and cost without reusing the previous generation", async () => {
   const directory = process.cwd();
   const fake = startOpenCodeV2Fake({ directory });

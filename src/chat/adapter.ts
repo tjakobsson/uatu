@@ -1515,9 +1515,11 @@ export class ChatAdapter {
             // copy result usage, summary, activity, visibility or Stop proof.
             const report = item.workerSession ?? workerSessionReport(this.childSessionCosts.get(key)?.costUsd, this.childModels.get(key), this.childListPriced.get(key), (this.childUsage.get(key)?.size ?? 0) > 0);
             const priorModel = report.model === undefined && !this.childModels.has(key) && prior.workerSession.model !== undefined;
+            const priorCost = report.costUsd == null && !this.childSessionCosts.has(key);
             items[index] = { ...item, workerSession: { ...report,
               ...(priorModel ? { model: prior.workerSession.model, effort: prior.workerSession.effort } : {}),
-              costUsd: report.costUsd == null && !this.childSessionCosts.has(key) ? prior.workerSession.costUsd : report.costUsd,
+              costUsd: priorCost ? prior.workerSession.costUsd : report.costUsd,
+              ...(priorCost && prior.workerSession.costEstimated ? { costEstimated: true as const } : {}),
             } };
           }
           continue;
