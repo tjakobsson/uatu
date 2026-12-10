@@ -1,3 +1,5 @@
+import { withoutRevision } from "../shared/revision-url";
+
 // An SVG loaded through <img> has its own animation timeline. CSS hiding and
 // native lazy loading do not release an already loaded image. Keep the real
 // source only while it intersects the viewport and the page is visible.
@@ -17,10 +19,17 @@ const knownDimensions = new Map<string, { width: number; height: number }>();
 const MAX_KNOWN_DIMENSIONS = 256;
 let stopObserving: (() => void) | null = null;
 
+// The placeholder carries a marker of its own, ahead of its size, so it is
+// told from a real SVG data URL encoded the same way (a `<picture>` source).
+const PLACEHOLDER_MARKER = "data-uatu-svg-placeholder";
+
 function placeholder(width: number, height: number): string {
-  return `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"/>`)}`;
+  return `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" ${PLACEHOLDER_MARKER}="" width="${width}" height="${height}"/>`)}`;
 }
 
+// The loader's own policy, by the path as written: zoom's kind test
+// (`imageKind`) reads an encoded name (`figure%2Esvg`) as the server does,
+// but loading stays as it was.
 function isSvgSource(source: string): boolean {
   if (/^data:image\/svg\+xml[;,]/i.test(source)) return true;
   try {
@@ -30,10 +39,9 @@ function isSvgSource(source: string): boolean {
   }
 }
 
+// Revisions of one file share a key, so they share remembered dimensions.
 function dimensionsKey(source: string): string {
-  const url = new URL(source, document.baseURI);
-  url.searchParams.delete("revision");
-  return url.href;
+  return withoutRevision(source, document.baseURI);
 }
 
 // Parse before mounting. Even a detached div with innerHTML fetches images;
@@ -60,6 +68,17 @@ export function preparePreviewHtml(html: string): DocumentFragment {
 
 export function previewImageSource(image: HTMLImageElement): string {
   return images.get(image)?.source ?? image.getAttribute("src") ?? "";
+}
+
+// The shape every placeholder has, whatever its size: up to and including
+// its marker.
+const PLACEHOLDER_PREFIX = placeholder(0, 0).slice(0, placeholder(0, 0).indexOf("width"));
+
+// Whether what the image shows (`currentSrc`) is this loader's placeholder,
+// not a real source. It can be while the real source is already set and
+// still loading (the image just came into view), so `src` does not tell.
+export function showsPreviewPlaceholder(image: HTMLImageElement): boolean {
+  return images.has(image) && Boolean(image.currentSrc?.startsWith(PLACEHOLDER_PREFIX));
 }
 
 // Revision changes must update the saved source without reactivating a hidden

@@ -6,7 +6,7 @@ import {
   type VisualViewportMetrics,
 } from "./visual-viewport";
 
-function stubViewport(initialHeight: number, initialOffsetTop = 0) {
+function stubViewport(initialHeight: number, initialOffsetTop = 0, rest: Partial<Pick<VisualViewportLike, "width" | "offsetLeft" | "scale">> = {}) {
   const listeners = new Map<string, Set<() => void>>();
   const fire = (type: string) => {
     for (const listener of listeners.get(type) ?? []) listener();
@@ -18,6 +18,7 @@ function stubViewport(initialHeight: number, initialOffsetTop = 0) {
   } = {
     height: initialHeight,
     offsetTop: initialOffsetTop,
+    ...rest,
     addEventListener(type, listener) {
       if (!listeners.has(type)) listeners.set(type, new Set());
       listeners.get(type)!.add(listener);
@@ -96,6 +97,18 @@ describe("createVisualViewportSizer", () => {
     sizer.detach();
     expect(seen).toEqual([{ height: 700, offsetTop: 0 }, null]);
     expect(sizer.isAttached()).toBe(false);
+  });
+
+  test("a real visual viewport's whole rectangle and scale go with each update", () => {
+    const viewport = stubViewport(600, 20, { width: 400, offsetLeft: 10, scale: 2 });
+    const seen: Array<VisualViewportMetrics | null> = [];
+    const sizer = createVisualViewportSizer({ viewport, onMetrics: m => seen.push(m) });
+    sizer.attach();
+    viewport.pan(90);
+    expect(seen).toStrictEqual([
+      { height: 600, offsetTop: 20, width: 400, offsetLeft: 10, scale: 2 },
+      { height: 600, offsetTop: 90, width: 400, offsetLeft: 10, scale: 2 },
+    ]);
   });
 
   test("a missing visualViewport (older browsers) is a no-op", () => {

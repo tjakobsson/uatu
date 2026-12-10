@@ -2800,7 +2800,9 @@ Attached images SHALL appear as workspace-served thumbnails in timeline, optimis
 
 #### Scenario: A thumbnail opens the image full size in place
 - **WHEN** the user activates an attachment thumbnail, wherever it renders
-- **THEN** the image presents full size within the surface, dismissible by Escape or a click
+- **THEN** the image opens at fit in the shared fullscreen media viewer, where it can be zoomed and panned
+- **AND** the attachment's name is shown as a caption, as inert text, exactly as given: its spaces kept, a carriage return or CRLF in it kept as it is rather than read as a line feed, and a long name wrapped in full rather than cut short
+- **AND** the viewer is dismissible by Escape, its close control, or a click on the empty backdrop, and a drag or a click on the image does not dismiss it
 - **AND** no navigation leaves the conversation
 
 #### Scenario: Replay restores attachment presentation

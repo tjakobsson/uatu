@@ -28,7 +28,11 @@ src/
 │                   the root (provider/types/adapter/agents/replay/
 │                   receipts/client/validation/timeline-renderer/ui;
 │                   ansi renders tool output as terminal text against the
-│                   terminal's palette; conversation-totals folds priced
+│                   terminal's palette; media-viewer opens attachments and
+│                   visuals in zoom/'s shared viewer behind the blob:/same-
+│                   origin source guard; attachment-view is the one contract
+│                   for the attributes that let an attachment open in it;
+│                   conversation-totals folds priced
 │                   usage carriers and task rows into the cost receipt, which
 │                   receipt-view itemizes by agent, type, or model;
 │                   task-inspection drives the running-task drill-down —
@@ -106,16 +110,46 @@ src/
 │                   hub-nav's picker and the Hub dashboard) + worktree-live
 │                   (its `worktrees` live-invalidation subscription),
 │                   attention-notice (the in-page "needs your answer"
-│                   notice for other workspaces) — the app-wide chrome and
+│                   notice for other workspaces), front-surface (whether
+│                   the Preview is the surface in front, and its change
+│                   event) — the app-wide chrome and
 │                   the appState singleton
 ├── preview/        the right pane — mounting rendered HTML, view-mode
 │                   chooser, layout (split/stacked), diff view,
 │                   svg-images (visibility-bound image loading and suspension),
-│                   mermaid trigger, anchors, image/binary fallbacks,
+│                   mermaid (theme, lazy-render re-observation), media-zoom
+│                   (inline zoom and the viewer for preview images and
+│                   diagrams, and the zoom session that carries them across
+│                   edits of the shown file),
+│                   responsive-pick (a responsive image's source selection
+│                   and the pick the viewer waits for), anchors,
+│                   image/binary fallbacks,
 │                   metadata card, code-block decorations
 ├── media/          page-local controller (one source/generation/captured order),
 │                   paused preview presentation, persistent dock, and measured
 │                   viewport reservation; playback never enters personal state
+├── zoom/           media zoom for the preview and chat — the engine
+│                   (transform: fit, clamp, anchored zoom, the viewer's
+│                   keep-visible and inline cover pan bounds, actual pixels;
+│                   gestures: the pan/pinch/tap/double-tap state machine fed
+│                   by Pointer or Touch events; motion: the intent-to-
+│                   transform step, keyboard pan and the commit-at-rest
+│                   protocol both surfaces share; announce: the polite live
+│                   region for zoom-level changes; wheel: the viewer's wheel
+│                   deltas in pixels; actions: the toolbar
+│                   actions and their names, shared by both toolbars), the media descriptor
+│                   (media: kind, identity, link, small-media test), the
+│                   inline controller (inline: a frame holding the clip,
+│                   which holds the activator, and the toolbar beside the
+│                   clip, never inside it; no wheel listener, touch-action by zoom
+│                   state; the zoom carry that matches re-rendered media;
+│                   toolbar-placement puts its compact toolbar where it
+│                   shows, clear of the page's sticky and fixed elements),
+│                   and the one shared fullscreen viewer (viewer:
+│                   `dialog.media-viewer`, layout committed at rest and
+│                   exposed as `data-zoom-state`). Surfaces pass in what they
+│                   know; zoom/ imports nothing from preview/, chat/ or
+│                   shell/ (boundary.test.ts), so zoom is never persisted
 ├── sidebar/        the left pane — tree-view, recent-model/recent-view
 │                   (incremental disk-write projection and windowed list),
 │                   ignored-visibility (Files options), panes
@@ -198,7 +232,15 @@ src/
                     + worktree-branches (the worktree wire DTOs/errors and
                     branch/destination rules shared by client and Hub),
                     document-updates (versioned snapshots/patches and the
-                    keyed reducer used by Hub and browser)
+                    keyed reducer used by Hub and browser), revision-url
+                    (a watched file's URL without its revision, shared by
+                    the preview's SVG loader and zoom's media identity),
+                    while-inert (runs a step with an element inert, then
+                    restores its original state),
+                    srcset (a srcset's candidates by the HTML parsing rules,
+                    shared by the preview's pick and render/'s sanitizer),
+                    link-click (whether a link click carries a modifier,
+                    shared by inline zoom and the preview's anchors)
 ```
 
 Outside `src/`: `desktop/macos/` is **UatuCode Desktop**, the SwiftUI macOS
