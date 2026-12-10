@@ -34,6 +34,7 @@ import {
   attachInlineZoom,
   createInlineFrame,
   createZoomCarry,
+  findLayoutContainer,
   FRAME_CLASS,
   releaseInlineFrame,
   inlineZoomOf,
@@ -310,31 +311,44 @@ export function mountPreviewMedia(replace: () => ParentNode): void {
 }
 
 // Attach inline zoom to every image in a freshly mounted container. Call it
-// after `preparePreviewHtml` and `observePreviewSvgImages`. Styles are read for
-// every image before any is wrapped, so the batch costs one style pass.
-// An image to frame, with what framing it needs read now: its activator, and
-// its alignment, from computed styles, which are live, so read before any
-// wrapping (a batch reads every image's before it wraps any: one style
-// pass). Null for an image that is not zoomable here.
-function imageCandidate(image: HTMLImageElement): ImageCandidate | null {
+// after `preparePreviewHtml` and `observePreviewSvgImages`. Every style read
+// runs across all candidates before any frame is inserted (one style pass),
+// then all frames are wrapped (writes only), then controllers attach without
+// forcing a layout per image.
+function imageCandidate(image: HTMLImageElement, displayCache?: Map<Element, string>): ImageCandidate | null {
   const activator = activatorFor(image);
   if (!activator) return null;
-  const { verticalAlign, float } = getComputedStyle(image);
-  return { image, activator, verticalAlign, float };
+  const style = getComputedStyle(image);
+  const declaredWidth = image.getAttribute("width")?.trim() ?? "";
+  const fluidMargins = declaredWidth.endsWith("%")
+    ? { left: Number.parseFloat(style.marginLeft) || 0, right: Number.parseFloat(style.marginRight) || 0 }
+    : undefined;
+  return {
+    image,
+    activator,
+    verticalAlign: style.verticalAlign,
+    float: style.float,
+    layoutContainer: findLayoutContainer(activator, displayCache),
+    fluidMargins,
+  };
 }
 
 function attachPreviewMediaZoom(container: ParentNode): void {
   mountGeneration += 1;
   presentedBody = container;
   mountedBody = container;
+  // Pass 1 (reads only): read styles and layout containers before any DOM mutation.
+  const displayCache = new Map<Element, string>();
   const candidates: ImageCandidate[] = [];
   for (const image of Array.from(container.querySelectorAll<HTMLImageElement>("img"))) {
     watchPicture(image);
-    // Each read before any is wrapped (see imageCandidate).
-    const candidate = imageCandidate(image);
+    const candidate = imageCandidate(image, displayCache);
     if (candidate) candidates.push(candidate);
   }
-  const loadChecks = candidates.map(attachImage);
+  // Pass 2 (writes only): wrap every candidate, then wire controllers with
+  // pre-read layout info so mounting N cached images never forces N layouts.
+  const wrapped = candidates.map(wrapImage);
+  const loadChecks = wrapped.map(wireImage);
   const root = previewRoot();
   if (!root) return;
   assignImageIdentities(root);
@@ -558,11 +572,27 @@ function bestKnownSource(image: HTMLImageElement): string {
   return resolvedUrl(own, image.baseURI) !== null ? own : pictureCandidate(image) ?? own;
 }
 
-// An image to frame, with the layout it had before it was wrapped.
-type ImageCandidate = { image: HTMLImageElement; activator: HTMLElement; verticalAlign: string; float: string };
+// An image to frame, with every style/layout value pre-read before wrapping.
+type ImageCandidate = {
+  image: HTMLImageElement;
+  activator: HTMLElement;
+  verticalAlign: string;
+  float: string;
+  layoutContainer: Element | null;
+  fluidMargins?: { left: number; right: number };
+};
 
-// Frame one image and wire its zoom; returns its load handler.
-function attachImage({ image, activator, verticalAlign, float }: ImageCandidate): () => void {
+type WrappedImage = {
+  image: HTMLImageElement;
+  frame: HTMLElement;
+  listening: AbortController;
+  record: FramedImageRecord;
+  layoutContainer: Element | null;
+  fluidMargins?: { left: number; right: number };
+};
+
+// Pure DOM write pass: wrap one image's activator in its zoom frame.
+function wrapImage({ image, activator, verticalAlign, float, layoutContainer, fluidMargins }: ImageCandidate): WrappedImage {
   const frame = createInlineFrame(activator, image);
   // What attaching changes on the image, undone if it is unframed again.
   const listening = new AbortController();
@@ -579,6 +609,12 @@ function attachImage({ image, activator, verticalAlign, float }: ImageCandidate)
     frame.style.float = float;
     image.style.float = "none";
   }
+  return { image, frame, listening, record, layoutContainer, fluidMargins };
+}
+
+// Wire inline zoom and load/error listeners for a wrapped image; returns its
+// already-loaded check.
+function wireImage({ image, frame, listening, record, layoutContainer, fluidMargins }: WrappedImage): () => void {
   const identity = () => identityOf(image);
   const zoom = attachInlineZoom(frame, {
     // Read when needed: a <picture> picks its source only as it loads.
@@ -600,6 +636,8 @@ function attachImage({ image, activator, verticalAlign, float }: ImageCandidate)
     },
     // The image file preview caps the image at a share of the view's height.
     fitFollowsViewHeight: frame.closest(".image-preview") !== null,
+    layoutContainer,
+    fluidMargins,
   });
 
   // Each load of the real source (not the off-screen SVG placeholder) is a new
@@ -651,6 +689,10 @@ function attachImage({ image, activator, verticalAlign, float }: ImageCandidate)
   };
   record.checkLoaded = ifLoaded;
   return ifLoaded;
+}
+
+function attachImage(candidate: ImageCandidate): () => void {
+  return wireImage(wrapImage(candidate));
 }
 
 // A load or an error of a framed image: observed by the element whether or

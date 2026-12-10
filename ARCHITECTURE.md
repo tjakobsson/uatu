@@ -2137,8 +2137,7 @@ being where the searched text always exists.
 
 Images, SVGs, Mermaid diagrams and chat media zoom and pan the same way
 everywhere because one folder owns the behaviour and the surfaces only plug
-into it. The contract is `openspec/specs/media-zoom/spec.md` (until the change
-is archived, `openspec/changes/add-media-zoom/specs/media-zoom/spec.md`).
+into it. The contract is `openspec/specs/media-zoom/spec.md`.
 
 **Engine and adapter seam.** `src/zoom/` holds the engine — pure transform
 math in `transform.ts` (clamp, anchored zoom, fit, the viewer's keep-visible
@@ -2347,7 +2346,9 @@ actual pixels"). A changed file only a `<source>` names is not refreshed
 live (see the `?revision=` paragraph above).
 Every fresh mount of zoomable preview content goes through
 `mountPreviewMedia` (save, replace, then the visibility loader and inline
-zoom); the other paths are a body replaced by content with nothing to zoom
+zoom, which splits image setup into a style-read pass and a DOM-write pass
+and shares one per-document `ResizeObserver` with a read-then-write pass so
+large image galleries avoid per-image forced layouts); the other paths are a body replaced by content with nothing to zoom
 (`releasePreviewZoom`) and a body kept for a file selected again
 (`adoptPreviewMedia`). Chat visuals keep their zoom
 across streamed text because the retained visual node keeps its frame: it is

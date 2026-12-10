@@ -1790,4 +1790,68 @@ describe("selecting another file", () => {
     load("file");
     expect(scaleOf(frameOf("file"))).toBeCloseTo(1.25, 9);
   });
+
+  test("mounting a batch of cached images separates style reads from DOM writes and performs zero layout reads during construction", () => {
+    const key = newSession();
+    const observed = new Set<Element>();
+    let batchCallback: ResizeObserverCallback | null = null;
+    (window as any).ResizeObserver = class {
+      constructor(cb: ResizeObserverCallback) { batchCallback = cb; }
+      observe(target: Element) { observed.add(target); }
+      unobserve(target: Element) { observed.delete(target); }
+      disconnect() { observed.clear(); }
+    };
+    const origGetComputedStyle = globalThis.getComputedStyle;
+    let firstWriteSeen = false;
+    let readsAfterWrite = 0;
+    let layoutReadsDuringMount = 0;
+    try {
+      globalThis.getComputedStyle = ((el: Element) => {
+        if (firstWriteSeen) readsAfterWrite += 1;
+        return origGetComputedStyle(el);
+      }) as typeof getComputedStyle;
+      (window as any).getComputedStyle = globalThis.getComputedStyle;
+
+      const html = Array.from({ length: 20 }, (_, i) =>
+        i === 0 ? `<p><img src="./a.png" alt="img-${i}" width="50%"></p>` : `<p><img src="./a.png" alt="img-${i}"></p>`,
+      ).join("");
+
+      beginPreviewZoom(key);
+      mountPreviewMedia(() => {
+        preview.innerHTML = html;
+        const images = Array.from(preview.querySelectorAll<HTMLImageElement>("img"));
+        for (const img of images) {
+          Object.defineProperty(img, "complete", { configurable: true, value: true });
+          Object.defineProperty(img, "naturalWidth", { configurable: true, value: 220 });
+          Object.defineProperty(img, "naturalHeight", { configurable: true, value: 140 });
+          Object.defineProperty(img, "getClientRects", {
+            configurable: true,
+            value: () => { layoutReadsDuringMount += 1; return [{ width: 220, height: 140 }]; },
+          });
+          Object.defineProperty(img, "clientWidth", {
+            configurable: true,
+            get: () => { layoutReadsDuringMount += 1; return 220; },
+          });
+          const origReplaceWith = img.replaceWith.bind(img);
+          img.replaceWith = (...nodes: (string | Node)[]) => {
+            firstWriteSeen = true;
+            return origReplaceWith(...nodes);
+          };
+        }
+        return preview;
+      });
+
+      expect(firstWriteSeen).toBe(true);
+      expect(readsAfterWrite).toBe(0);
+      expect(layoutReadsDuringMount).toBe(0);
+      // Percentage-width image already received its fluid class without a post-write read.
+      expect(frameOf("img-0").classList.contains("is-fluid")).toBe(true);
+      expect(batchCallback).not.toBeNull();
+      expect(observed.size).toBeGreaterThan(0);
+    } finally {
+      globalThis.getComputedStyle = origGetComputedStyle;
+      (window as any).getComputedStyle = origGetComputedStyle;
+      (window as any).ResizeObserver = undefined;
+    }
+  });
 });

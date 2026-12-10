@@ -132,6 +132,11 @@ export type InlineZoomOptions = {
   // pixelation), as the surface itself changes no zoom state for it.
   // Omitted, every load is.
   loadBelongs?: () => boolean;
+  // Pre-read layout container (from `findLayoutContainer`) and side margins
+  // for percentage-width images, so a batch mount can read every image's
+  // styles before any DOM write and avoid interleaving writes with reads.
+  layoutContainer?: Element | null;
+  fluidMargins?: { left: number; right: number };
 };
 
 // A zoom away from fit, with the fit box it was taken against and the media's
@@ -408,17 +413,100 @@ function inlineStatus(document: Document): HTMLElement {
 
 
 
-// The box whose width lays out the frame: its nearest ancestor that has a
+// The box whose width lays out `element`: its nearest ancestor that has a
 // box of its own. An inline parent (an image inside `*emphasis*`) or a
 // `display: contents` one has none to observe: its size never changes, while
-// the block around it still narrows the media.
-function layoutContainer(frame: Element): Element | null {
-  const view = frame.ownerDocument.defaultView;
-  for (let node = frame.parentElement; node; node = node.parentElement) {
-    const display = view?.getComputedStyle?.(node).getPropertyValue("display") ?? "";
+// the block around it still narrows the media. An optional `displayCache`
+// lets a batch mount read each shared ancestor's computed display once.
+export function findLayoutContainer(element: Element, displayCache?: Map<Element, string>): Element | null {
+  const view = element.ownerDocument.defaultView;
+  for (let node = element.parentElement; node; node = node.parentElement) {
+    let display = displayCache?.get(node);
+    if (display === undefined) {
+      display = view?.getComputedStyle?.(node).getPropertyValue("display") ?? "";
+      displayCache?.set(node, display);
+    }
     if (display !== "inline" && display !== "contents") return node;
   }
   return null;
+}
+
+function layoutContainer(frame: Element): Element | null {
+  return findLayoutContainer(frame);
+}
+
+// One ResizeObserver per document (per observer constructor, so test doubles
+// installed on a document get their own), shared across every inline frame
+// watching its fit size. All entries delivered in one batch run a read pass
+// (`contentBox`) before any controller writes classes or styles, so mounting
+// or resizing many images costs one layout instead of one per image.
+type SharedSizeObserver = {
+  ctor: typeof ResizeObserver;
+  observer: ResizeObserver;
+  targets: Map<Element, Set<InlineController>>;
+};
+const sharedSizeObservers = new WeakMap<Document, SharedSizeObserver>();
+
+function sharedSizeObserver(doc: Document, Observer: typeof ResizeObserver): SharedSizeObserver {
+  const existing = sharedSizeObservers.get(doc);
+  if (existing && existing.ctor === Observer) return existing;
+  const targets = new Map<Element, Set<InlineController>>();
+  const observer = new Observer(entries => {
+    const affected = new Set<InlineController>();
+    if (!entries || entries.length === 0) {
+      for (const listeners of targets.values()) for (const controller of listeners) affected.add(controller);
+    } else {
+      for (const entry of entries) {
+        const listeners = targets.get(entry.target);
+        if (listeners) for (const controller of listeners) affected.add(controller);
+      }
+    }
+    const ready: InlineController[] = [];
+    for (const controller of affected) {
+      if (controller.prepareSizeNotification()) ready.push(controller);
+    }
+    // Pass 1 (reads only): measure every non-zoomed stage before any write.
+    const measured = new Map<InlineController, Size>();
+    for (const controller of ready) {
+      const box = controller.readFitContentBox();
+      if (box) measured.set(controller, box);
+    }
+    // Pass 2 (writes): apply classifications, toolbar placement, and follow-ups.
+    for (const controller of ready) {
+      controller.finishSizeNotification(measured.get(controller) ?? null);
+    }
+  });
+  const shared: SharedSizeObserver = { ctor: Observer, observer, targets };
+  sharedSizeObservers.set(doc, shared);
+  return shared;
+}
+
+function observeSharedSize(doc: Document, Observer: typeof ResizeObserver, target: Element, controller: InlineController): void {
+  const shared = sharedSizeObserver(doc, Observer);
+  let listeners = shared.targets.get(target);
+  const first = !listeners;
+  if (!listeners) {
+    listeners = new Set();
+    shared.targets.set(target, listeners);
+  }
+  listeners.add(controller);
+  if (first) shared.observer.observe(target);
+}
+
+function unobserveSharedSize(doc: Document, target: Element, controller: InlineController): void {
+  const shared = sharedSizeObservers.get(doc);
+  if (!shared) return;
+  const listeners = shared.targets.get(target);
+  if (!listeners) return;
+  listeners.delete(controller);
+  if (listeners.size === 0) {
+    shared.targets.delete(target);
+    shared.observer.unobserve?.(target);
+  }
+  if (shared.targets.size === 0) {
+    shared.observer.disconnect();
+    sharedSizeObservers.delete(doc);
+  }
 }
 
 
@@ -472,7 +560,10 @@ class InlineController implements InlineZoom {
   private touchOwned = false;
   // How far the page has scrolled for the current touch pan (see handOffScroll).
   private scrolledOverflow = 0;
-  private sizeWatch: ResizeObserver | null = null;
+  private watchedSizeTargets: Element[] | null = null;
+  // Whether compact placement classes/properties have been written to `frame`
+  // and need clearing if the media stops being compact.
+  private hasCompactPlacement = false;
   // The bitmap a responsive image's picked candidate has (see bitmapSize).
   private bitmap: { source: string; width: number; height: number } | null = null;
   private containerWatch: { observer: ResizeObserver; width: number | null } | null = null;
@@ -513,7 +604,12 @@ class InlineController implements InlineZoom {
     writeZoomState(this.frame, this.current);
     this.syncControls();
     this.syncTouchAction();
-    this.syncFluid();
+    const hasResizeObserver = Boolean(frame.ownerDocument.defaultView?.ResizeObserver);
+    // Percentage widths can be applied without a layout read (using pre-read
+    // margins when a batch mount supplied them). Collapsed viewBox-only SVGs
+    // need a layout read, which waits for the initial ResizeObserver pass when
+    // one is available so batch mounts never force a layout per image.
+    this.syncFluid(options.fluidMargins, !hasResizeObserver);
     // The status region is in the page before it first speaks: some screen
     // readers miss a change made to a region as it is inserted.
     inlineStatus(frame.ownerDocument);
@@ -651,12 +747,12 @@ class InlineController implements InlineZoom {
     return this.chosenByReader;
   }
 
-  ownBox(): Size | null {
+  ownBox(measured?: Size): Size | null {
     if (!this.showsRealSource()) return null;
     if (this.stage.tagName === "IMG" && !naturalSize(this.stage as HTMLImageElement)) return null;
     const { width, height } = this.zoomed && this.box
       ? withoutEdges(this.box, this.edges)
-      : contentBox(this.stage);
+      : measured ?? contentBox(this.stage);
     return width > 0 && height > 0 ? { width, height } : null;
   }
 
@@ -665,8 +761,8 @@ class InlineController implements InlineZoom {
   // or no longer small: that is the one rule's own threshold (zoomCarriesTo),
   // however slight the change.
   private lastOwnBox: Size | null = null;
-  private noteOwnBox(): void {
-    const now = this.ownBox();
+  private noteOwnBox(measured?: Size): void {
+    const now = this.ownBox(measured);
     const last = this.lastOwnBox;
     const jitter = now && last && isSmallMedia(now) === isSmallMedia(last)
       && Math.abs(now.width - last.width) < 0.5 && Math.abs(now.height - last.height) < 0.5;
@@ -690,6 +786,10 @@ class InlineController implements InlineZoom {
   restore(state: InlineZoomState): boolean {
     this.endGesture();
     this.reset();
+    // A carried zoom restored synchronously before the first ResizeObserver
+    // delivery (e.g. a cached viewBox-only SVG on re-render) needs its fluid
+    // frame before reading `mediaBox()`.
+    if (!this.frame.classList.contains("is-fluid")) this.syncFluid();
     const { width, height } = this.mediaBox();
     const box = { width, height };
     // Not laid out (a hidden tab): nothing to judge the shape by yet. The zoom
@@ -735,8 +835,11 @@ class InlineController implements InlineZoom {
     this.disposed = true;
     this.listening.abort();
     this.rest.reset();
-    this.sizeWatch?.disconnect();
-    this.sizeWatch = null;
+    if (this.watchedSizeTargets) {
+      const doc = this.frame.ownerDocument;
+      for (const target of this.watchedSizeTargets) unobserveSharedSize(doc, target, this);
+      this.watchedSizeTargets = null;
+    }
     this.unwatchContainer();
     this.scrollWatch.unwatch();
   }
@@ -758,46 +861,62 @@ class InlineController implements InlineZoom {
   // frame that collapsed has an empty box both hidden and shown, so only its
   // container's box changes when it is shown.
   private watchSize(): void {
-    const Observer = this.frame.ownerDocument.defaultView?.ResizeObserver;
+    const doc = this.frame.ownerDocument;
+    const Observer = doc.defaultView?.ResizeObserver;
     if (!Observer) return;
-    // The first notification, delivered on observe, is the first measurement.
-    // Fluid sizing resizes the frame, so it waits for the next frame: resizing
-    // an observed element inside its own notification makes the browser
-    // report a ResizeObserver loop.
-    this.sizeWatch = new Observer(this.guardCallback(() => {
-      // Any change of the frame's or its container's size, a height-only one
-      // too, moves what a shown compact toolbar has room for. At fit,
-      // `measure()` places the toolbar directly; while zoomed, `measure()`
-      // returns early, so re-sync the watch (e.g. after a tab round trip at
-      // the same width) and queue one placement for the next frame.
-      if (this.zoomed) {
-        this.syncWatch();
-        this.scrollWatch.request();
-      } else {
-        this.measure();
-      }
-      if (this.pending && !this.zoomed) {
-        this.nextFrame(() => {
-          const state = this.pending;
-          const { width, height } = this.mediaBox();
-          if (state && width > 0 && height > 0) this.restore(state);
-        });
-      }
-      if (this.frame.classList.contains("is-fluid")) return;
+    const container = this.options.layoutContainer !== undefined ? this.options.layoutContainer : layoutContainer(this.frame);
+    const targets: Element[] = [this.frame];
+    if (container && container !== this.frame) targets.push(container);
+    this.watchedSizeTargets = targets;
+    for (const target of targets) observeSharedSize(doc, Observer, target, this);
+  }
+
+  /** @internal Called by the shared per-document ResizeObserver before its read pass. */
+  prepareSizeNotification(): boolean {
+    return !this.disposeIfDetached() && this.active;
+  }
+
+  /** @internal Pass 1 (read only) of a shared ResizeObserver batch. */
+  readFitContentBox(): Size | null {
+    return this.zoomed ? null : contentBox(this.stage);
+  }
+
+  /** @internal Pass 2 (write) of a shared ResizeObserver batch. */
+  finishSizeNotification(measured: Size | null): void {
+    // Any change of the frame's or its container's size, a height-only one
+    // too, moves what a shown compact toolbar has room for. At fit,
+    // `applyMeasured()` places the toolbar directly; while zoomed,
+    // re-sync the watch (e.g. after a tab round trip at the same width) and
+    // queue one placement for the next frame.
+    if (this.zoomed) {
+      this.syncWatch();
+      this.scrollWatch.request();
+    } else if (measured) {
+      this.applyMeasured(measured);
+    }
+    if (this.pending && !this.zoomed) {
       this.nextFrame(() => {
-        if (this.sizeWatch && !this.frame.classList.contains("is-fluid")) this.syncFluid();
+        const state = this.pending;
+        const { width, height } = this.mediaBox();
+        if (state && width > 0 && height > 0) this.restore(state);
       });
-    }));
-    this.sizeWatch.observe(this.frame);
-    const container = layoutContainer(this.frame);
-    if (container) this.sizeWatch.observe(container);
+    }
+    // Only collapsed non-fluid frames (viewBox-only SVGs whose width is 0)
+    // need the deferred fluid-layout check; normal laid-out images skip it.
+    if (this.frame.classList.contains("is-fluid") || (measured && measured.width > 0)) return;
+    this.nextFrame(() => {
+      if (this.watchedSizeTargets && !this.frame.classList.contains("is-fluid")) this.syncFluid();
+    });
   }
 
   // The media itself is measured, not the frame, which also holds any margins
   // the media has (an image's `hspace`).
   private measure(): void {
     if (this.zoomed) return;
-    const box = contentBox(this.stage);
+    this.applyMeasured(contentBox(this.stage));
+  }
+
+  private applyMeasured(box: Size): void {
     this.small = isSmallMedia(box);
     this.frame.classList.toggle(SMALL_CLASS, this.small);
     this.frame.classList.toggle(COMPACT_CLASS, box.width < COMPACT_MEDIA_PX);
@@ -807,7 +926,7 @@ class InlineController implements InlineZoom {
     // from here on, as one compact when it showed is.
     this.syncToolbarPlacement();
     this.syncTouchAction();
-    this.noteOwnBox();
+    this.noteOwnBox(box);
   }
 
   // Sync the page watch before placing synchronously, so a shown toolbar's
@@ -819,9 +938,12 @@ class InlineController implements InlineZoom {
   }
 
   // Place a compact toolbar where the reader can see all of it (see
-  // placeCompactToolbar); a toolbar that is not compact is cleared.
+  // placeCompactToolbar); a toolbar that is not compact is cleared only when
+  // compact placement styles/classes were previously written.
   private placeToolbar(): void {
     const compact = this.frame.classList.contains(COMPACT_CLASS);
+    if (!compact && !this.hasCompactPlacement) return;
+    this.hasCompactPlacement = compact;
     placeCompactToolbar(this.frame, compact ? childWithClass(this.frame, TOOLBAR_CLASS) : null, () => this.mediaBox(), this.toolbarShows());
   }
 
@@ -851,18 +973,20 @@ class InlineController implements InlineZoom {
   //   caps the media's height narrow it to match (the file preview). Checked on
   //   every load, since a placeholder or a new revision can change the answer,
   //   and on a resize while not fluid (see watchSize).
-  private syncFluid(): void {
+  private syncFluid(preReadMargins?: { left: number; right: number }, checkCollapsed = true): void {
     if (this.zoomed || this.stage.tagName !== "IMG") return;
     const image = this.stage as HTMLImageElement;
-    this.frame.classList.remove("is-fluid", FLUID_PERCENT_CLASS);
-    this.frame.style.removeProperty("--media-zoom-ratio");
-    this.frame.style.removeProperty("--media-zoom-fluid-width");
-    this.frame.style.removeProperty("margin-left");
-    this.frame.style.removeProperty("margin-right");
+    if (this.frame.classList.contains("is-fluid")) {
+      this.frame.classList.remove("is-fluid", FLUID_PERCENT_CLASS);
+      this.frame.style.removeProperty("--media-zoom-ratio");
+      this.frame.style.removeProperty("--media-zoom-fluid-width");
+      this.frame.style.removeProperty("margin-left");
+      this.frame.style.removeProperty("margin-right");
+    }
     const declared = image.getAttribute("width")?.trim() ?? "";
     if (declared.endsWith("%")) {
       // Read before the frame is fluid, when the image still has them.
-      const { left, right } = margins(image);
+      const { left, right } = preReadMargins ?? margins(image);
       // One reading of the attribute, as HTML trims it (`50% `): the
       // stylesheet keys on this class, never on the raw attribute.
       this.frame.classList.add("is-fluid", FLUID_PERCENT_CLASS);
@@ -871,6 +995,7 @@ class InlineController implements InlineZoom {
       this.frame.style.marginRight = `${right}px`;
       return;
     }
+    if (!checkCollapsed) return;
     // Unrendered (no client rects), or laid out with a width: nothing to fix.
     if (!image.complete || image.naturalWidth === 0 || image.getClientRects().length === 0 || image.clientWidth > 0) return;
     this.frame.classList.add("is-fluid");
@@ -879,13 +1004,10 @@ class InlineController implements InlineZoom {
   }
 
   private syncTouchAction(): void {
-    if (this.zoomed) {
-      this.frame.style.touchAction = "none";
-    } else if (this.small) {
-      this.frame.style.removeProperty("touch-action");
-    } else {
-      this.frame.style.touchAction = TOUCH_AT_FIT;
-    }
+    const next = this.zoomed ? "none" : this.small ? "" : TOUCH_AT_FIT;
+    if (this.frame.style.touchAction === next) return;
+    if (next) this.frame.style.touchAction = next;
+    else this.frame.style.removeProperty("touch-action");
   }
 
   private onToolbarClick(event: Event): void {
