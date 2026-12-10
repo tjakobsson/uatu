@@ -303,6 +303,12 @@ describe("catalogLoader follows OpenCode's own catalog settings", () => {
       writeFileSync(file, JSON.stringify(CATALOG));
       const loaded = await catalogLoader({ OPENCODE_MODELS_PATH: file, OPENCODE_DISABLE_MODELS_FETCH: "1" }, refuse)!(undefined);
       expect(loaded !== "unchanged" && ratesFor(loaded.table, "openai", "gpt-6.1-sol") !== undefined).toBe(true);
+      // A relative OPENCODE_MODELS_PATH resolves against the OpenCode workspace directory, not the Hub's cwd.
+      const relative = await catalogLoader({ OPENCODE_MODELS_PATH: "models.json", OPENCODE_DISABLE_MODELS_FETCH: "1" }, refuse, directory)!(undefined);
+      expect(relative !== "unchanged" && ratesFor(relative.table, "openai", "gpt-6.1-sol") !== undefined).toBe(true);
+      // An absolute path keeps its own target even when a workspace cwd is supplied.
+      const absolute = await catalogLoader({ OPENCODE_MODELS_PATH: file, OPENCODE_DISABLE_MODELS_FETCH: "1" }, refuse, "/nonexistent-workspace")!(undefined);
+      expect(absolute !== "unchanged" && ratesFor(absolute.table, "openai", "gpt-6.1-sol") !== undefined).toBe(true);
     } finally { rmSync(directory, { recursive: true, force: true }); }
   });
 });

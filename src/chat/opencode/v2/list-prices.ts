@@ -24,6 +24,8 @@
 // (`OPENCODE_MODELS_URL`, `OPENCODE_MODELS_PATH`,
 // `OPENCODE_DISABLE_MODELS_FETCH`; packages/cli/src/server-process.ts).
 
+import path from "node:path";
+
 import type { TokenUsage } from "../../types";
 import { totalTokens } from "../../usage";
 
@@ -242,9 +244,12 @@ export class ListPrices {
 export type Pricer = { price(usage: TokenUsage, model: ModelRef | undefined): TokenUsage };
 
 /** Loads the catalog the way OpenCode's settings say to; undefined when they disable it. */
-export function catalogLoader(env: NodeJS.ProcessEnv = process.env, fetchImpl: (url: string, init: RequestInit) => Promise<Response> = fetch): CatalogLoad | undefined {
+export function catalogLoader(env: NodeJS.ProcessEnv = process.env, fetchImpl: (url: string, init: RequestInit) => Promise<Response> = fetch, cwd?: string): CatalogLoad | undefined {
   const file = env.OPENCODE_MODELS_PATH;
-  if (file) return async () => ({ table: priceTable(await Bun.file(file).json()) });
+  if (file) {
+    const resolved = cwd ? path.resolve(cwd, file) : file;
+    return async () => ({ table: priceTable(await Bun.file(resolved).json()) });
+  }
   const disabled = env.OPENCODE_DISABLE_MODELS_FETCH;
   if (disabled === "1" || disabled?.toLowerCase() === "true") return undefined;
   const url = `${env.OPENCODE_MODELS_URL || DEFAULT_SOURCE}${CATALOG_PATH}`;
@@ -258,9 +263,16 @@ export function catalogLoader(env: NodeJS.ProcessEnv = process.env, fetchImpl: (
   };
 }
 
-let shared: ListPrices | undefined;
+const shared = new Map<string, ListPrices>();
 
 /** The process's list prices, from OpenCode's catalog settings in its environment. */
-export function sharedListPrices(): ListPrices {
-  return shared ??= new ListPrices(catalogLoader());
+export function sharedListPrices(cwd?: string): ListPrices {
+  const file = process.env.OPENCODE_MODELS_PATH;
+  const cacheKey = file ? (cwd ? path.resolve(cwd, file) : path.resolve(file)) : "";
+  let prices = shared.get(cacheKey);
+  if (!prices) {
+    prices = new ListPrices(catalogLoader(process.env, fetch, cwd));
+    shared.set(cacheKey, prices);
+  }
+  return prices;
 }

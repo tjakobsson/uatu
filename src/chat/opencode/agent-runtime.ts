@@ -14,7 +14,7 @@ export type OpenCodeProviderFactory = (options: { endpoint: string; password: st
 export type OpenCodeProviderFactories = Partial<Record<OpenCodeGeneration, OpenCodeProviderFactory>>;
 
 /** The real 2.x stack. 2.x reports a zero cost for subscription-covered models; it prices those at list prices. */
-export const createListPricedOpenCodeV2Provider: OpenCodeProviderFactory = options => createOpenCodeV2Provider({ ...options, listPrices: sharedListPrices() });
+export const createListPricedOpenCodeV2Provider: OpenCodeProviderFactory = options => createOpenCodeV2Provider({ ...options, listPrices: sharedListPrices(options.directory) });
 
 const DEFAULT_PROVIDER_FACTORIES: Record<OpenCodeGeneration, OpenCodeProviderFactory> = {
   1: createOpenCodeV1Provider,
