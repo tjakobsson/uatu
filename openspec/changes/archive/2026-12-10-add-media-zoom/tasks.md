@@ -191,7 +191,7 @@ E2E fixtures go through `/__e2e/reset` extras, as in
   CI's `e2e` legs 1 and 2 and the `perf` job passed on the PR. A local
   `bun run test:e2e:no-perf` run had pre-existing failures outside this
   change, so CI is the record for the whole suite.
-- [ ] 6.5 Check pinch at fit, one-finger scrolling, and the viewer close
+- [x] 6.5 Check pinch at fit, one-finger scrolling, and the viewer close
   control by hand on a real iPhone and iPad in Safari, in a tab and as an
   installed PWA. Record the device, OS and result in the PR, because
   emulation does not reproduce Safari's gesture handling. Check the viewer's
@@ -1287,6 +1287,15 @@ E2E fixtures go through `/__e2e/reset` extras, as in
 - [x] 67.1 `watchSize()` re-syncs the page watch (`this.syncWatch()`) when
   zoomed so a compact toolbar resumes scroll and chrome tracking after a tab
   round trip at the same width.
+
+## 68. Maintainer review fixes
+
+- [x] 68.1 Split `attachPreviewMediaZoom` into a read pass (`imageCandidate`
+  with memoized `findLayoutContainer` and percentage-width margins) and a
+  write pass (`wrapImage` → `wireImage`), deferred non-percentage `syncFluid`
+  layout reads when `ResizeObserver` is available, and shared one
+  per-document `ResizeObserver` with a read-then-write pass so re-rendering a
+  150-image cached gallery runs ~3 layouts instead of ~153.
 
 ## Workflow follow-up
 
