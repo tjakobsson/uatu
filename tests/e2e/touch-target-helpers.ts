@@ -55,4 +55,3 @@ export async function tapCentre(page: Page, target: Locator): Promise<void> {
   expect(box, "the control is on screen").not.toBeNull();
   await page.touchscreen.tap(box!.x + box!.width / 2, box!.y + box!.height / 2);
 }
-

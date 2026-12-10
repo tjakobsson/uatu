@@ -3,10 +3,14 @@
 // and the Hub's pages offer to go back there in a bar pinned to the top of
 // the viewport: a compact pill on desktop, a full-width 44px row on phones.
 
+import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import type { Locator, Page } from "@playwright/test";
+
+const execFileAsync = promisify(execFile);
 
 import { captureScreenshot } from "./evidence";
 import { expect, forgetHubWorkspace, openWorkspaceSwitcher, registerHubFolder, signIn, test, type HubE2EInfo } from "./hub-fixtures";
@@ -17,6 +21,15 @@ test.use({ hubWorktrees: true, hubWorkspaces: ["atlas", "beacon"], hubSecondUser
 
 const back = (page: Page): Locator => page.getByRole("link", { name: /^Back to / });
 const controls = (page: Page): Locator => page.locator("[data-hub-return]");
+
+// Waits for the Back control's initial /api/hub/state read to settle before
+// checking absence, so an assertion never passes on the initial hidden markup.
+async function expectNoBack(page: Page): Promise<void> {
+  await expect(controls(page)).toHaveCount(1);
+  await expect(controls(page).first()).toHaveAttribute("data-hub-return-ready", "true");
+  for (const control of await controls(page).all()) await expect(control).toBeHidden();
+  await expect(back(page)).toHaveCount(0);
+}
 
 async function openSession(hub: HubE2EInfo, page: Page, location: string): Promise<void> {
   await page.goto(`${hub.origin}${location}`);
@@ -154,9 +167,7 @@ test.describe("desktop", () => {
     for (const pagePath of ["/", "/clone", "/settings"]) {
       await page.goto(`${hub.origin}${pagePath}`);
       await expect(page.locator(".hub-nav")).toBeVisible();
-      await expect(controls(page)).toHaveCount(1);
-      for (const control of await controls(page).all()) await expect(control).toBeHidden();
-      await expect(back(page)).toHaveCount(0);
+      await expectNoBack(page);
     }
   });
 
@@ -356,8 +367,7 @@ test.describe("desktop", () => {
     await signOut(page);
     await signIn(page, { ...hub, user: hub.otherUser! });
     await expect(page.locator(".hub-nav")).toBeVisible();
-    await expect(back(page)).toHaveCount(0);
-    for (const control of await controls(page).all()) await expect(control).toBeHidden();
+    await expectNoBack(page);
     await openSession(hub, page, "/s/beacon/");
     await leaveThroughFooter(page, "Hub dashboard");
     await expect(back(page)).toHaveAccessibleName("Back to beacon · NOTES.md");
@@ -408,21 +418,97 @@ test.describe("desktop", () => {
       expect(forgotten).toBe(true);
       await page.reload();
       await expect(page.locator(".hub-nav")).toBeVisible();
-      await expect(back(page)).toHaveCount(0);
-      for (const control of await controls(page).all()) await expect(control).toBeHidden();
+      await expectNoBack(page);
 
       // Another folder takes the freed slug: Back would lead into a
       // workspace the reader never had open, so there is none.
       expect(await registerFolder(hub, page, second!)).toBe(id);
       await page.reload();
       await expect(page.locator(".hub-nav")).toBeVisible();
-      await expect(back(page)).toHaveCount(0);
-      for (const control of await controls(page).all()) await expect(control).toBeHidden();
+      await expectNoBack(page);
       await page.evaluate(async id => { await fetch(`/api/hub/sessions/${encodeURIComponent(id)}/stop`, { method: "POST" }); }, id);
       await forgetHubWorkspace(page, id);
     } finally {
       for (const parent of parents) await rm(parent, { recursive: true, force: true });
     }
+  });
+
+  test("a stale tab whose slug was reused for another folder never overwrites Back with the replacement", async ({ hub, hubContext }) => {
+    const staleTab = await hubContext.newPage();
+    const otherTab = await hubContext.newPage();
+    const name = `stale-${Date.now().toString(36)}`;
+    const parents = await Promise.all([1, 2].map(i => mkdtemp(path.join(os.tmpdir(), `uatu-e2e-stale-${i}-`))));
+    const [first, second] = parents.map(parent => path.join(parent, name));
+    try {
+      for (const folder of [first!, second!]) await mkdir(folder);
+      await writeFile(path.join(first!, "NOTES.adoc"), "= First\n\nRead <<_section,Jump>>.\n\n== Section\n\nContent.\n");
+      const id = await registerFolder(hub, otherTab, first!);
+      await openSession(hub, staleTab, `/s/${encodeURIComponent(id)}/NOTES.adoc`);
+      await expect(staleTab.locator("#preview-path")).toHaveText("NOTES.adoc");
+      const sameDoc = await markDocument(staleTab);
+
+      // Another tab forgets the first registration and gives its slug to a
+      // different folder (left stopped so the stale tab keeps its rendered
+      // document on screen).
+      const forgotten = await otherTab.evaluate(async id => {
+        const stop = await fetch(`/api/hub/sessions/${encodeURIComponent(id)}/stop`, { method: "POST" });
+        const forget = await fetch(`/api/hub/workspaces/${encodeURIComponent(id)}/forget`, { method: "POST" });
+        return stop.ok && forget.ok;
+      }, id);
+      expect(forgotten).toBe(true);
+      await otherTab.goto(`${hub.origin}/`);
+      expect(await registerHubFolder(otherTab, second!)).toBe(id);
+
+      // Opening the switcher in the stale tab refreshes its workspace list
+      // with the replacement, then following an already-rendered heading link
+      // triggers setSessionUrl / rememberHubLocation in-app.
+      const refreshed = staleTab.waitForResponse(res => res.url().endsWith("/api/hub/state") && res.ok());
+      await openWorkspaceSwitcher(staleTab);
+      await refreshed;
+      await staleTab.keyboard.press("Escape");
+      await staleTab.locator("#preview").getByRole("link", { name: "Jump", exact: true }).click();
+      await expect(staleTab).toHaveURL(/NOTES\.adoc#.*_section$/);
+      expect(await sameDoc()).toBe(true);
+
+      await otherTab.goto(`${hub.origin}/`);
+      await expect(otherTab.locator(".hub-nav")).toBeVisible();
+      await expectNoBack(otherTab);
+      await forgetHubWorkspace(otherTab, id);
+    } finally {
+      await staleTab.close();
+      await otherTab.close();
+      for (const parent of parents) await rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  test("opening a stopped workspace directly updates Back before navigating to the dashboard", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    const stopped = await page.request.post(`${hub.origin}/api/hub/sessions/beacon/stop`);
+    expect(stopped.ok()).toBe(true);
+    try {
+      await page.goto(`${hub.origin}/s/beacon/NOTES.md`);
+      await expect(page.locator("#stopped-start")).toBeVisible();
+      await page.getByRole("link", { name: "Dashboard", exact: true }).click();
+      await expect(page).toHaveURL(/\/$/);
+      await expect(back(page)).toHaveAccessibleName("Back to beacon · NOTES.md (stopped)");
+      await expect(back(page)).toHaveAttribute("href", "/s/beacon/NOTES.md");
+    } finally {
+      await page.request.post(`${hub.origin}/api/hub/sessions/beacon/start`);
+    }
+  });
+
+  test("a valid session URL without a trailing slash (commit query) is remembered and restored by Back", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    const atlas = hub.workspaces.find(workspace => workspace.id === "atlas")!;
+    const sha = (await execFileAsync("git", ["-C", atlas.path, "rev-parse", "HEAD"])).stdout.trim();
+    expect(sha).toMatch(/^[0-9a-f]{7,}$/);
+    const slashless = `/s/atlas?repository=atlas&commit=${encodeURIComponent(sha)}`;
+    await openSession(hub, page, slashless);
+    await leaveThroughFooter(page, "Hub dashboard");
+    await expect(back(page)).toHaveAccessibleName(`Back to atlas · commit ${sha.slice(0, 7)}`);
+    await expect(back(page)).toHaveAttribute("href", slashless);
+    await back(page).click();
+    await expect(page).toHaveURL(new RegExp(`/s/atlas\\?repository=atlas&commit=${sha}`));
   });
 
   test("removing the remembered workspace's folder on Add workspace hides Back without a reload", async ({ hub, hubContext }) => {

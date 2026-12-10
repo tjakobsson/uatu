@@ -3,7 +3,7 @@
 // repository, never for a plain folder), and rows kept as the same nodes
 // while the list flips between flat and grouped.
 
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { Page } from "@playwright/test";
@@ -94,5 +94,35 @@ test("a second repository registered or forgotten while the switcher is open kee
     expect(await sameNode()).toBe(true);
   } finally {
     if (!forgotten) await repository.forget();
+  }
+});
+
+test("registering a second repository with the same name keeps the existing row's clickable link element", async ({ hub, hubContext }) => {
+  const page = await hubContext.newPage();
+  await openAtlas(hub, page);
+  const parents = await Promise.all([1, 2].map(i => mkdtemp(path.join(os.tmpdir(), `uatu-e2e-dup-${i}-`))));
+  const sharedName = `mirror-${Date.now().toString(36)}`;
+  const [firstFolder, secondFolder] = parents.map(parent => path.join(parent, sharedName));
+  let firstId: string | null = null;
+  let secondId: string | null = null;
+  try {
+    for (const folder of [firstFolder!, secondFolder!]) await mkdir(folder);
+    firstId = await registerHubFolder(page, firstFolder!);
+    await openWorkspaceSwitcher(page);
+    const link = checkouts(page).locator(`[data-workspace-id="${firstId}"]`);
+    await expect(link).toHaveCount(1);
+    await link.evaluate(element => { (element as HTMLElement & { e2eLinkMark?: boolean }).e2eLinkMark = true; });
+
+    // A second repository with the same name adds disambiguating path detail
+    // to the first row: its clickable <a> node must still be updated in place.
+    secondId = await registerHubFolder(page, secondFolder!);
+    await page.evaluate(() => window.dispatchEvent(new Event("uatu:worktrees-changed")));
+    await expect(checkouts(page).locator(`[data-workspace-id="${secondId}"]`)).toHaveCount(1);
+    await expect(link).toContainText(sharedName);
+    expect(await link.evaluate(element => (element as HTMLElement & { e2eLinkMark?: boolean }).e2eLinkMark === true)).toBe(true);
+  } finally {
+    if (secondId) await forgetHubWorkspace(page, secondId);
+    if (firstId) await forgetHubWorkspace(page, firstId);
+    for (const parent of parents) await rm(parent, { recursive: true, force: true });
   }
 });

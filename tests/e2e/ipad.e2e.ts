@@ -152,6 +152,52 @@ test.describe("iPad touch mode", () => {
     await expect(page.locator("#touch-tab-bar")).toBeVisible();
   });
 
+  test("in desktop mode on a coarse pointer, dragging a collapsed pane header does not resize it while double-tap still expands it", async ({ page, request }) => {
+    await request.post("/__e2e/reset", { data: { git: true } });
+    await page.goto("/");
+    await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
+    await page.locator("#touch-tab-files").click();
+    await page.locator("#ui-mode-toggle").click();
+    await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "desktop");
+
+    // Show Git Log beneath Files, then collapse it.
+    await page.locator("#panels-toggle").click();
+    const gitLogToggle = page.locator('#panels-menu input[value="git-log"]');
+    if (!(await gitLogToggle.isChecked())) await gitLogToggle.check();
+    await page.locator("#panels-toggle").click();
+    const gitLog = page.locator('[data-pane-id="git-log"]');
+    const files = page.locator('[data-pane-id="files"]');
+    await expect(gitLog).toBeVisible();
+    await gitLog.locator("[data-pane-collapse]").click();
+    await expect(gitLog).toHaveClass(/is-collapsed/);
+
+    const filesBefore = (await files.boundingBox())!.height;
+    const header = gitLog.locator(".pane-header");
+    const box = (await header.boundingBox())!;
+    const cx = box.x + box.width / 2;
+    const cy = box.y + box.height / 2;
+
+    // Drag the collapsed header upward by 120px: it must stay collapsed with
+    // no inline flex basis and must not shrink Files.
+    await header.evaluate((el, coords) => {
+      el.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerId: 1, clientX: coords.cx, clientY: coords.cy, pointerType: "touch" }));
+      el.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 1, clientX: coords.cx, clientY: coords.cy - 120, pointerType: "touch" }));
+      el.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 1, clientX: coords.cx, clientY: coords.cy - 120, pointerType: "touch" }));
+    }, { cx, cy });
+    await expect(gitLog).toHaveClass(/is-collapsed/);
+    expect(await gitLog.evaluate(el => (el as HTMLElement).style.flex)).toBe("");
+    expect(Math.abs((await files.boundingBox())!.height - filesBefore)).toBeLessThanOrEqual(2);
+
+    // Double-tapping the collapsed header still expands the pane.
+    await header.evaluate((el, coords) => {
+      for (let tap = 0; tap < 2; tap += 1) {
+        el.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerId: 1, clientX: coords.cx, clientY: coords.cy, pointerType: "touch" }));
+        el.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 1, clientX: coords.cx, clientY: coords.cy, pointerType: "touch" }));
+      }
+    }, { cx, cy });
+    await expect(gitLog).not.toHaveClass(/is-collapsed/);
+  });
+
   test("mode flips restore the terminal's stored dock and display", async ({ page, request }) => {
     const tokenResp = await request.get("/__e2e/terminal-token");
     const tokenBody = await tokenResp.json();

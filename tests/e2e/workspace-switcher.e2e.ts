@@ -246,16 +246,16 @@ test.describe("desktop", () => {
     }
   });
 
-  test("a live refresh that rebuilds the highlighted row keeps it the combobox's active row", async ({ hub, hubContext }) => {
+  test("a live refresh that updates the highlighted row keeps its node and keeps it the combobox's active row", async ({ hub, hubContext }) => {
     const page = await hubContext.newPage();
     await openAtlas(hub, page);
-    // The Hub's answers move feature/alpha's path once asked to, which
-    // rebuilds its row.
+    // The Hub's answers rename feature/alpha's branch once asked to, which
+    // updates its row in place.
     let moved = false;
     await page.route(url => url.pathname === "/api/hub/state", async route => {
       const answer = await route.fetch();
-      const state = await answer.json() as { workspaces: { id: string; path: string }[] };
-      if (moved) for (const workspace of state.workspaces) if (workspace.id === "feature-alpha") workspace.path = `${workspace.path}-moved`;
+      const state = await answer.json() as { workspaces: { id: string; branch?: string }[] };
+      if (moved) for (const workspace of state.workspaces) if (workspace.id === "feature-alpha") workspace.branch = "feature/alpha-renamed";
       await route.fulfill({ response: answer, json: state });
     });
     await openSwitcher(page);
@@ -267,7 +267,8 @@ test.describe("desktop", () => {
     const read = page.waitForResponse(response => new URL(response.url()).pathname === "/api/hub/state");
     await page.evaluate(() => window.dispatchEvent(new Event("uatu:worktrees-changed")));
     await read;
-    await expect.poll(() => active.evaluate(element => (element as HTMLElement & { marked?: boolean }).marked === true)).toBe(false);
+    await expect(active).toContainText("feature/alpha-renamed");
+    expect(await active.evaluate(element => (element as HTMLElement & { marked?: boolean }).marked === true)).toBe(true);
     await expect(search(page)).toHaveAttribute("aria-activedescendant", "switcher-checkout-feature-alpha");
     await expect(active).toHaveAttribute("aria-selected", "true");
     await expect(search(page)).toBeFocused();
@@ -947,4 +948,3 @@ test.describe("touch landscape", () => {
     await expect.poll(async () => (await shown()).sheet).toBe(390);
   });
 });
-

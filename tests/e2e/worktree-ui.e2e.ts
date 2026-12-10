@@ -1399,6 +1399,44 @@ test.describe("the switcher's row actions", () => {
       expect(errors).toEqual([]);
       await page.close();
     });
+
+    test("filtering a row out after a live refresh closes its open action menu and keeps focus inside the switcher", async ({ hub, hubContext }) => {
+      test.setTimeout(90_000);
+      const page = await hubContext.newPage();
+      const errors: string[] = [];
+      page.on("pageerror", error => errors.push(error.message));
+      await page.goto(`${hub.origin}/s/${parentId}/`);
+      await ready(page);
+      const branch = unique("filtered");
+      const child = await worktree(page, parentId, branch);
+      try {
+        await openWorkspaceSwitcher(page);
+        const searchInput = switcher(page).locator("#switcher-search");
+        await searchInput.fill("Stopped");
+        const button = more(page, branch);
+        await expect(button).toBeVisible();
+        await button.click();
+        const menu = actions(page, branch);
+        await expect(menu.getByRole("menuitem")).toHaveText(["Delete worktree", "Remove from Uatu"]);
+
+        // Starting the checkout elsewhere removes it from the "Stopped"
+        // search results while its menu is still open.
+        expect((await page.request.post(`/api/hub/sessions/${encodeURIComponent(child.workspaceId)}/start`)).ok()).toBe(true);
+        await expect(row(page, child.workspaceId)).toHaveCount(0);
+        await expect(menu).toHaveCount(0);
+        await expect(switcher(page)).toBeVisible();
+        // Focus stayed inside the switcher dialog (never dropped to body).
+        const insideSwitcher = await page.evaluate(() => {
+          const panel = document.querySelector("#hub-menu");
+          return Boolean(panel && document.activeElement && panel.contains(document.activeElement));
+        });
+        expect(insideSwitcher).toBe(true);
+      } finally {
+        await page.request.post(`/api/hub/sessions/${encodeURIComponent(child.workspaceId)}/stop`);
+      }
+      expect(errors).toEqual([]);
+      await page.close();
+    });
   });
 
   test.describe("touch", () => {
