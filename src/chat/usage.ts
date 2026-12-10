@@ -98,7 +98,7 @@ export function mergeAssistantMessage(current: AssistantMessageItem, incoming: A
 
 // A restated cost brings its own provenance: an estimate label does not
 // outlive the figure it described. A sparse update without a cost keeps both.
-function mergedUsage(current: TokenUsage | undefined, incoming: TokenUsage | undefined): TokenUsage {
+export function mergedUsage(current: TokenUsage | undefined, incoming: TokenUsage | undefined): TokenUsage {
   if (incoming?.costUsd === undefined) return { ...current, ...incoming };
   const { costEstimated: _previous, ...kept } = current ?? {};
   return { ...kept, ...incoming };

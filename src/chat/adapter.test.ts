@@ -74,6 +74,19 @@ test("a repriced carrier that lands during a history read reaches that read's re
   expect(projection.stashRepriced(carrier("later", { input: 10, costUsd: 0.01, costEstimated: true }))).toBe(false);
 });
 
+test("merging a tool row clears costEstimated when a native cost replaces an estimate (#591)", () => {
+  const projection = new ConversationProjection(new ConversationReplay("g", "c", 100_000));
+  const base: ToolItem = { id: "tool:sub", type: "tool", createdAt: 1, name: "subagent", status: "running", childConversationId: "child" };
+  projection.apply({ kind: "upsert", item: { ...base, usage: { input: 100, costUsd: 0.0036, costEstimated: true } } });
+  // A sparse tool part update without cost keeps the estimate provenance.
+  projection.apply({ kind: "upsert", item: { ...base, status: "completed", output: "Done" } });
+  expect((projection.get("tool:sub") as ToolItem).usage).toEqual({ input: 100, costUsd: 0.0036, costEstimated: true });
+  // Restating costUsd with a native cost clears the stale estimate label.
+  projection.apply({ kind: "upsert", item: { ...base, status: "completed", usage: { input: 100, costUsd: 0.004 } } });
+  expect((projection.get("tool:sub") as ToolItem).usage).toEqual({ input: 100, costUsd: 0.004 });
+  expect((projection.get("tool:sub") as ToolItem).usage?.costEstimated).toBeUndefined();
+});
+
 test("weak native text-start evidence preserves only the established timestamp, not stale message/model/usage fields", () => {
   const projection = new ConversationProjection(new ConversationReplay("g", "c", 100_000));
   projection.seed([{ id: "part:reply:text:0", type: "assistant_message", createdAt: 10, markdown: "Before", model: { providerId: "fixture", modelId: "old" }, usage: { input: 100 } }]);
