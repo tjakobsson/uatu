@@ -1855,14 +1855,14 @@ describe("the Checkouts rows in the switcher", () => {
     expect(page.list.children.length).toBe(shown.length);
     expect([...page.list.children].every((node, index) => node === shown[index])).toBe(true);
 
-    // A changed workspace re-renders only its own entry.
+    // A changed workspace updates its link in place without replacing the node.
     page.workspaces[1] = { ...page.workspaces[1]!, path: "/src/twin-moved" };
     page.toggle.dispatchEvent(new page.window.Event("click", { bubbles: true }));
     expect(page.menu.hidden).toBe(true);
     page.open();
     await waitFor(() => page.entry("twin").textContent?.includes("twin-moved") === true);
     expect(page.entry("twin").textContent).toContain("…/twin-moved");
-    expect(page.entry("twin") === twin).toBe(false);
+    expect(page.entry("twin") === twin).toBe(true);
     expect(page.entry("cold") === cold).toBe(true);
     expect(page.list.children.length).toBe(shown.length);
   });
@@ -1912,11 +1912,12 @@ describe("the Checkouts rows in the switcher", () => {
     const twin = page.entry("twin");
     const cold = page.entry("cold");
     const dashboard = page.menu.querySelector('a[href="/"]');
-    // Cold starts running and moves up among the running rows, above twin.
+    // Cold starts running and moves up among the running rows, above twin,
+    // keeping its link node intact so a press on it is not lost.
     page.workspaces[2] = { ...page.workspaces[2]!, running: true };
     await refresh(page, () => !page.entry("cold").textContent?.includes("Stopped"));
     expect(rowOrder(page.menu)).toEqual(["cold", "twin"]);
-    expect(page.entry("cold") === cold).toBe(false);
+    expect(page.entry("cold") === cold).toBe(true);
     expect(page.entry("twin") === twin).toBe(true);
     expect(page.menu.querySelector('a[href="/"]') === dashboard).toBe(true);
   });

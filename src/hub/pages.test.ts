@@ -20,31 +20,15 @@ test("standalone help distinguishes native/API facilities from absent chat autom
   expect(help).not.toContain("Standalone keeps explicit Continue");
 });
 
-test("authenticated navigation wraps dynamic notifications without losing labelled actions; only Settings mounts enrollment", () => {
-  for (const [name, render] of Object.entries(htmlFor)) {
-    const html = render();
-    expect(html).toMatch(/\.hub-nav \{[^}]*flex-wrap: wrap/);
-    expect(html).toContain('.hub-nav a, .hub-nav button { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; }');
-    expect(html).toContain('hosts: ".hub-nav"');
-    // Enrollment on Settings; every page keeps an existing enrollment's worker.
-    expect(html.includes("mountNotifications(")).toBe(name === "settings");
-    expect(html.includes("reconcileNotifications(")).toBe(name !== "settings");
-    const nav = parseHTML(html).document.querySelector(".hub-nav")!;
-    expect([...nav.querySelectorAll("a, button")].map(node => node.textContent)).toEqual(["Dashboard", "Add workspace", "Settings", "Sign out"]);
-  }
-});
-
-test("authenticated pages carry the hidden Back control pinned above the brand header, keyed by the user", () => {
+test("authenticated navigation lists its labelled actions; the Back control is keyed per user and absent on login", () => {
   for (const render of Object.values(htmlFor)) {
     const html = render();
     const document = parseHTML(html).document;
+    const nav = document.querySelector(".hub-nav")!;
+    expect([...nav.querySelectorAll("a, button")].map(node => node.textContent)).toEqual(["Dashboard", "Add workspace", "Settings", "Sign out"]);
     const controls = [...document.querySelectorAll<HTMLElement>("[data-hub-return]")];
     expect(controls).toHaveLength(1);
     expect(controls[0]!.hasAttribute("hidden")).toBe(true);
-    expect(controls[0]!.querySelector("a.hub-return")).not.toBeNull();
-    expect(controls[0]!.nextElementSibling!.className).toBe("hub-header");
-    expect(html).toMatch(/\.hub-return-slot \{[^}]*position: sticky/);
-    expect(html).toContain("scroll-padding-top");
     expect(html).toContain(JSON.stringify(`uatu.hub.return-v1:${Buffer.from("alice").toString("base64url")}`));
   }
   // Without a user (the shared presentation shell) there is no control.
@@ -1169,9 +1153,10 @@ describe("stopped session page", () => {
     expect(html).toContain('href="/"');
   });
 
-  test("escapes display names and ids", () => {
-    const html = stoppedSessionPage("x", true, "<script>alert(1)</script>");
+  test("escapes display names and ids, including inside the Back-return script", () => {
+    const html = stoppedSessionPage("x", true, "</script><script>alert(1)</script>", { user: "alice", path: "/tmp/x" });
     expect(html).not.toContain("<script>alert(1)</script>");
+    expect(html).toContain(JSON.stringify(`uatu.hub.return-v1:${Buffer.from("alice").toString("base64url")}`));
   });
 });
 

@@ -1730,7 +1730,13 @@ export function createHubFetchHandler(deps: HubDeps) {
       }
       const running = sessions.get(workspaceId);
       if (!running) {
-        return htmlResponse(stoppedSessionPage(workspaceId, registry.byId(workspaceId) !== undefined, registry.byId(workspaceId)?.displayName), 503);
+        const registered = registry.byId(workspaceId);
+        return htmlResponse(stoppedSessionPage(
+          workspaceId,
+          registered !== undefined,
+          registered?.displayName,
+          registered ? { user: session.user, path: registered.path } : undefined,
+        ), 503);
       }
       if (request.headers.get("upgrade")?.toLowerCase() === "websocket") {
         return upgradeToBridge(request, server, running);

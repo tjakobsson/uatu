@@ -79,14 +79,26 @@ export const hubReturnStyle = `
 export function mountHubReturn(doc: Document, win: Window, key: string, stateEvent: string, sessionBase: (workspaceId: string) => string): Promise<void> {
   const slots = [...doc.querySelectorAll<HTMLElement>("[data-hub-return]")];
   if (slots.length === 0) return Promise.resolve();
-  const hide = () => { for (const slot of slots) slot.hidden = true; };
+  const hide = () => {
+    for (const slot of slots) {
+      slot.hidden = true;
+      slot.dataset.hubReturnReady = "true";
+    }
+  };
   const remembered = (): HubReturnLocation | null => {
     let value: unknown = null;
     try { value = JSON.parse(win.localStorage.getItem(key) || "null"); } catch { return null; }
     const record = value as { workspace?: unknown; path?: unknown; label?: unknown; href?: unknown } | null;
     if (!record || typeof record.workspace !== "string" || typeof record.path !== "string" || typeof record.label !== "string" || typeof record.href !== "string") return null;
-    // Only ever a path into that workspace's session on this origin.
-    if (record.path === "" || record.label === "" || !record.href.startsWith(sessionBase(encodeURIComponent(record.workspace)))) return null;
+    // Only ever a path into that workspace's session on this origin, with or
+    // without a trailing slash (e.g. /s/atlas?commit=…).
+    const base = sessionBase(encodeURIComponent(record.workspace));
+    const prefix = base.endsWith("/") ? base.slice(0, -1) : base;
+    const validHref = record.href === prefix
+      || record.href.startsWith(`${prefix}/`)
+      || record.href.startsWith(`${prefix}?`)
+      || record.href.startsWith(`${prefix}#`);
+    if (record.path === "" || record.label === "" || !validHref) return null;
     return { workspace: record.workspace, path: record.path, label: record.label, href: record.href };
   };
   const show = (state: unknown) => {
@@ -108,6 +120,7 @@ export function mountHubReturn(doc: Document, win: Window, key: string, stateEve
       link.setAttribute("aria-label", name);
       link.title = name;
       slot.hidden = false;
+      slot.dataset.hubReturnReady = "true";
     }
   };
   // One freshness rule for both readers, the bar's own and the page's
@@ -139,4 +152,49 @@ export function mountHubReturn(doc: Document, win: Window, key: string, stateEve
   // Back in view: a write this tab did not hear of while hidden shows now.
   doc.addEventListener("visibilitychange", () => { if (doc.visibilityState === "visible") void render(); });
   return render();
+}
+
+// Inlined into the stopped-session page with toString(): self-contained, no
+// imports. Records this stopped workspace's location while the page is shown,
+// matching shell/hub-return.ts so navigating from a stopped session page to
+// Dashboard or Configure remembers where the reader came from.
+export function recordStoppedHubReturn(
+  doc: Document,
+  win: Window,
+  key: string,
+  workspace: string,
+  folder: string,
+  name: string,
+  basePath: string,
+): void {
+  if (!folder) return;
+  const prefix = basePath.endsWith("/") ? basePath.slice(0, -1) : basePath;
+  const write = () => {
+    if (doc.visibilityState !== "visible") return;
+    let url: URL;
+    try { url = new URL(win.location.href); } catch { return; }
+    const commit = url.searchParams.get("commit");
+    let detail: string | null = null;
+    if (commit) {
+      detail = `commit ${commit.slice(0, 7)}`;
+    } else if (url.pathname.startsWith(`${prefix}/`)) {
+      const tail = url.pathname.slice(prefix.length + 1);
+      if (tail) {
+        try { detail = decodeURIComponent(tail); } catch { detail = tail; }
+      }
+    }
+    const clean = new URL(url.href);
+    clean.searchParams.delete("t");
+    const location: HubReturnLocation = {
+      workspace,
+      path: folder,
+      label: detail ? `${name} · ${detail}` : name,
+      href: `${clean.pathname}${clean.search}${clean.hash}`,
+    };
+    try { win.localStorage.setItem(key, JSON.stringify(location)); } catch {}
+  };
+  write();
+  win.addEventListener("pageshow", write);
+  win.addEventListener("pagehide", write);
+  doc.addEventListener("visibilitychange", write);
 }

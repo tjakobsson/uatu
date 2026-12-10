@@ -163,7 +163,7 @@ export function initSidebarPanes() {
     resizer.addEventListener("pointerdown", event => {
       const paneId = resizer.dataset.paneResizer as PaneId | undefined;
       const pane = paneId ? document.querySelector<HTMLElement>(`[data-pane-id="${paneId}"]`) : null;
-      if (!paneId || !isPaneId(paneId) || !pane) {
+      if (!paneId || !isPaneId(paneId) || !pane || paneCollapsed(paneId)) {
         return;
       }
       // The last visible pane has no pane below it: it trades with the pane
@@ -223,9 +223,10 @@ export function initSidebarPanes() {
         if (!pane || !paneId || !isPaneId(paneId)) {
           return;
         }
-        // The topmost visible pane has no boundary above it to drag, but
-        // its header still takes the double-tap.
-        const prevPane = previousVisiblePane(paneId);
+        // The topmost visible pane has no boundary above it to drag, and a
+        // collapsed pane has no body to resize, but its header still takes the
+        // double-tap.
+        const prevPane = paneCollapsed(paneId) ? null : previousVisiblePane(paneId);
         const prevPaneId = prevPane?.dataset.paneId as PaneId | undefined;
         const drag = prevPane && prevPaneId && isPaneId(prevPaneId)
           ? startBoundaryDrag(prevPane, pane)

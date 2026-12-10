@@ -671,14 +671,15 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
     anchor: HTMLElement,
     returnFocus: HTMLElement = anchor,
   ): HTMLElement {
-    const items: { label: string; view: "create" | "discover"; mode?: "new" | "existing" }[] = [
-      { label: "New branch / worktree", view: "create", mode: "new" },
-      { label: "Existing branch", view: "create", mode: "existing" },
-      { label: "Register worktree…", view: "discover" },
+    const items: { id: string; label: string; view: "create" | "discover"; mode?: "new" | "existing" }[] = [
+      { id: "create-new", label: "New branch / worktree", view: "create", mode: "new" },
+      { id: "create-existing", label: "Existing branch", view: "create", mode: "existing" },
+      { id: "discover", label: "Register worktree…", view: "discover" },
     ];
     return openWorktreeMenu({
       label: "Create worktree",
       items: items.map(item => ({
+        id: item.id,
         label: item.label,
         choose: () => {
           options.onChoose?.();
@@ -702,9 +703,10 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
   function openWorktreeMenu(
     options: {
       label: string;
-      items: { label: string; danger?: boolean; choose: () => void }[];
-      onOpen?: (menu: HTMLElement, setItems: (items: { label: string; danger?: boolean; choose: () => void }[]) => void) => void;
+      items: { id?: string; label: string; danger?: boolean; choose: () => void }[];
+      onOpen?: (menu: HTMLElement, setItems: (items: { id?: string; label: string; danger?: boolean; choose: () => void }[]) => void) => void;
       container?: HTMLElement;
+      restoreFocus?: (anchor: HTMLElement) => void;
     },
     anchor: HTMLElement,
   ): HTMLElement {
@@ -714,18 +716,21 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
     menu.style.cssText = "position:fixed;z-index:2000;width:232px;padding:6px;border:1px solid var(--border-medium,#888);border-radius:10px;background:var(--surface,#fff);color:var(--text-strong,inherit);box-shadow:0 8px 32px #0003;font:14px system-ui";
     anchor.setAttribute("aria-expanded", "true");
     const controller = new AbortController();
-    const close = (restore = false) => { controller.abort(); menu.remove(); anchor.setAttribute("aria-expanded", "false"); if (restore) anchor.focus(); };
-    const itemButton = (item: { label: string; danger?: boolean; choose: () => void }, existing?: HTMLButtonElement): HTMLButtonElement => {
+    const restoreAnchorFocus = options.restoreFocus ?? (target => target.focus());
+    const close = (restore = false) => { controller.abort(); menu.remove(); anchor.setAttribute("aria-expanded", "false"); if (restore) restoreAnchorFocus(anchor); };
+    const itemKey = (item: { id?: string; label: string }) => item.id ?? item.label;
+    const itemButton = (item: { id?: string; label: string; danger?: boolean; choose: () => void }, existing?: HTMLButtonElement): HTMLButtonElement => {
       let button = existing;
       if (!button) {
         button = document.createElement("button");
         button.type = "button";
         button.setAttribute("role", "menuitem");
-        button.textContent = item.label;
         const shown = button;
         button.addEventListener("focus", () => shown.style.background = "var(--surface-hover,#8882)");
         button.addEventListener("blur", () => shown.style.background = "transparent");
       }
+      button.dataset.menuItemId = itemKey(item);
+      if (button.textContent !== item.label) button.textContent = item.label;
       button.style.cssText = `display:block;text-align:left;width:100%;min-height:44px;padding:10px;border:0;border-radius:6px;background:${button === document.activeElement ? "var(--surface-hover,#8882)" : "transparent"};color:${item.danger ? "var(--danger,#cf222e)" : "inherit"};font:inherit;cursor:pointer`;
       button.onclick = () => {
         close();
@@ -734,12 +739,12 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
       return button;
     };
     for (const item of options.items) menu.append(itemButton(item));
-    const setItems = (items: { label: string; danger?: boolean; choose: () => void }[]) => {
+    const setItems = (items: { id?: string; label: string; danger?: boolean; choose: () => void }[]) => {
       if (!menu.isConnected) return;
       const hadFocus = menu.contains(document.activeElement);
       if (items.length === 0) { close(hadFocus); return; }
-      const shown = new Map([...menu.querySelectorAll<HTMLButtonElement>("button")].map(button => [button.textContent ?? "", button]));
-      const next = items.map(item => itemButton(item, shown.get(item.label)));
+      const shown = new Map([...menu.querySelectorAll<HTMLButtonElement>("button")].map(button => [button.dataset.menuItemId ?? button.textContent ?? "", button]));
+      const next = items.map(item => itemButton(item, shown.get(itemKey(item))));
       for (const button of shown.values()) if (!next.includes(button)) button.remove();
       // Kept items stay where they are; only new ones are placed, so the
       // focused item is never detached.

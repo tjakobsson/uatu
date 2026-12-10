@@ -13,7 +13,7 @@ import { sessionBasePath } from "../session-contract/paths";
 import { PWA_ICON_VERSION } from "../pwa/icons";
 import { worktreeDialogScript } from "../shell/worktree-dialog";
 import { createDashboardGroups, dashboardGroupsStyle } from "./dashboard-groups";
-import { HUB_STATE_EVENT, hubReturnBar, hubReturnKey, hubReturnStyle, hubUserScope, mountHubReturn } from "./hub-return";
+import { HUB_STATE_EVENT, hubReturnBar, hubReturnKey, hubReturnStyle, hubUserScope, mountHubReturn, recordStoppedHubReturn } from "./hub-return";
 import { agentAccountsPaneStyle, createAgentAccountsPane } from "./agent-accounts-pane";
 import { createPersonalChatPreferencesPane } from "./personal-chat-preferences-pane";
 import { LOCAL_CREDENTIAL_ASSIGNMENT_WARNING, SCP_REMOTE_PATTERN } from "./credential-presentation";
@@ -2876,11 +2876,21 @@ export function settingsPage(authenticatedUser: string): string {
   return authenticatedPage("settings", authenticatedUser);
 }
 
-export function stoppedSessionPage(workspaceId: string, registered: boolean, displayName?: string): string {
-  const label = escapeHtml(displayName || workspaceId);
+export function stoppedSessionPage(
+  workspaceId: string,
+  registered: boolean,
+  displayName?: string,
+  returnContext?: { user: string; path: string },
+): string {
+  const name = displayName || workspaceId;
+  const label = escapeHtml(name);
   const detail = registered
     ? `The session for <strong>${label}</strong> is not running.`
     : `No workspace <strong>${escapeHtml(workspaceId)}</strong> is registered on this hub.`;
+  const jsonInScript = (value: unknown) => JSON.stringify(value).replaceAll("<", "\\u003c");
+  const recordReturn = registered && returnContext
+    ? `\n  <script type="module">(${recordStoppedHubReturn.toString()})(document, window, ${jsonInScript(hubReturnKey(returnContext.user))}, ${jsonInScript(workspaceId)}, ${jsonInScript(returnContext.path)}, ${jsonInScript(name)}, ${jsonInScript(sessionBasePath(encodeURIComponent(workspaceId)))});</script>`
+    : "";
   // A registered stopped workspace offers Start and Configure directly
   // instead of dead-ending on a link back to the dashboard.
   const actions = registered
@@ -2916,7 +2926,7 @@ export function stoppedSessionPage(workspaceId: string, registered: boolean, dis
         button.textContent = "Start";
       }
     };
-  </script>`
+  </script>${recordReturn}`
     : `<p class="empty"><a href="/">Back to the dashboard</a></p>`;
   return page(
     "UatuCode Hub — session unavailable",
