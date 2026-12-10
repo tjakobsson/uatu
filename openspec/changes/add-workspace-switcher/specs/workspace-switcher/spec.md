@@ -82,7 +82,7 @@ Activating the switcher SHALL open one labelled modal dialog titled `Switch`: a 
 - **AND** the current repository's group comes first, the others follow by name, and folders outside any repository come last under `Other folders`; within a group the rows keep their two lines and their order by who needs you, and no row repeats its repository on line 2
 - **AND** the current checkout's repository counts even without another row of its own, so a list of only `beacon`'s checkouts still has its heading
 - **AND** folders outside any repository never count as a repository, so one repository and a plain folder have no headings
-- **AND** when a repository registered or forgotten turns the list from flat to grouped or back while the switcher is open, every row stays the same element, so a press on it is not lost
+- **AND** when a Hub list refresh (such as another repository being registered or forgotten, or a same-name repository adding path detail) turns the list from flat to grouped or back while the switcher is open, every row and its clickable link stay the same element, so a press on it is not lost
 - **AND** typing `beacon` in the search lists that repository's checkouts under their heading
 
 #### Scenario: Repositories that share a name
@@ -119,7 +119,7 @@ Beside each Checkouts row, a More actions button SHALL offer what the Hub's stat
 - **AND** ArrowDown and ArrowUp move and wrap, Home and End jump, and Escape or Tab closes the menu onto the button, with the switcher still open
 - **AND** the button is one Tab stop in the dialog, and on touch the button and each item are at least 44px square
 - **AND** Delete worktree and Remove from Uatu open the Hub's own confirmation dialogs over the switcher; Cancel changes nothing and gives focus back to the button, and a confirmed one removes the row and leaves focus where the dialog starts it
-- **AND** a live refresh, the checkout starting included, keeps the button and an open menu, whose items follow what the checkout now allows: a stopped worktree that starts while its menu is open keeps only `Delete worktree`, and an item no longer allowed when chosen opens nothing
+- **AND** a live refresh, the checkout starting included, keeps the button and an open menu, whose items follow what the checkout now allows: a stopped worktree that starts while its menu is open keeps only `Delete worktree`, and an item no longer allowed when chosen opens nothing; if the refresh removes the row from the rendered list (such as no longer matching the search), the menu closes and focus stays inside the switcher
 - **AND** a refresh that renames the row (a branch switched or a display name changed) relabels the button and the open menu in place, so Escape or Tab still closes the menu onto the button
 
 #### Scenario: Retrying a missing checkout
@@ -138,6 +138,8 @@ While a Hub-served workspace page is shown, it SHALL remember its location for t
 - **WHEN** the page is shown or comes back into view, moves within the app (Back and Forward included), or is left while in view
 - **THEN** it writes its current location
 - **AND** it never writes as it is hidden, so a page going into a background tab does not overwrite the one coming to the front, whichever event comes first; nothing is written outside a Hub
+- **AND** it stays bound to the registration that served the page: if another tab forgets it and reuses its slug for a different folder, later refreshes on the stale tab never overwrite Back with the replacement
+- **AND** opening a stopped registered workspace directly also remembers its location while shown, and valid session URLs without a trailing slash (such as `/s/atlas?commit=<sha>`) are accepted too
 
 #### Scenario: An open Hub page follows the remembered location
 - **WHEN** Settings, the dashboard or Add workspace is already open in one tab and another tab remembers a new location
