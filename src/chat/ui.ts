@@ -2628,7 +2628,8 @@ export function initChat(api = new ChatApiClient()): void {
     // desktop the chip's words, touch the indicator's ("Plan usage: Fable
     // 83%"); either adds a standing with its reset where its words omit it.
     const standingName = standing && chip.kind !== "rate-limit" ? ` · ${rateLimitBadgeLabel(standing)}` : "";
-    const desktopLabel = chip.kind === "rate-limit" ? chip.text : `${chip.kind === "plan" ? "Plan usage" : "Conversation cost"}: ${chip.text}${standingName}`;
+    const estimateName = chip.kind === "cost" && totals?.costEstimated ? ` · ${ESTIMATE_LABEL.toLowerCase()}` : "";
+    const desktopLabel = chip.kind === "rate-limit" ? chip.text : `${chip.kind === "plan" ? "Plan usage" : "Conversation cost"}: ${chip.text}${estimateName}${standingName}`;
     const pill = usagePill(summary, standing, chip.level);
     planUsageSummary.dataset.labelDesktop = desktopLabel;
     planUsageSummary.dataset.labelTouch = pill ? usagePillLabel(pill, summary, standing) : desktopLabel;
@@ -2651,7 +2652,7 @@ export function initChat(api = new ChatApiClient()): void {
     // Folded totals are a fresh object per fold, so they are keyed by what
     // they say: a restated carrier that moved the cost repaints, one that
     // did not is a no-op.
-    const totalsKey = totals ? JSON.stringify([totals.costUsd, totals.models, totals.receipt?.lines]) : undefined;
+    const totalsKey = totals ? JSON.stringify([totals.costUsd, totals.costEstimated, totals.models, totals.receipt?.lines]) : undefined;
     if (report === paintedPlanReport && totalsKey === paintedTotalsKey && sameStanding) return;
     paintedPlanReport = report;
     paintedTotalsKey = totalsKey;

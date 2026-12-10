@@ -5909,6 +5909,67 @@ describe("chat cost receipt", () => {
       second.window.dispatchEvent(new Event("pagehide"));
     }
   });
+
+  test("usage chip and touch pill label list-price estimates and repaint when replaced by native cost (#591)", async () => {
+    const { document, window } = parseHTML(html);
+    installDomGlobals(document, window);
+    document.documentElement.setAttribute("data-ui-mode", "desktop");
+    document.documentElement.setAttribute("data-chat-panel", "open");
+    const select = document.querySelector<HTMLSelectElement>("#chat-conversation-select")!;
+    let selected = "";
+    Object.defineProperty(select, "value", { configurable: true, get: () => selected, set: value => { selected = String(value); } });
+    let handlers: Parameters<ChatApiClient["stream"]>[2] | undefined;
+    const cursorAt = (sequence: number) => btoa(JSON.stringify({ v: 1, g: "g", s: sequence }));
+    const estimatedCarrier = { id: "usage:m1", type: "assistant_message" as const, createdAt: 1, markdown: "", agent: "build", model: { providerId: "openai", modelId: "sub" }, usage: { input: 100, output: 50, costUsd: 0.0036, costEstimated: true as const } };
+    const api = {
+      status: async () => ([{ agent: { id: "test", name: "Test", login: TEST_LOGIN }, availability: { state: "ready", version: "test", agent: { id: "test", name: "Test", capabilities: ["context"] } } }]),
+      conversations: async () => [conversation("est")],
+      commands: async () => [],
+      snapshot: async (id: string) => ({ ...snapshot(id), cursor: cursorAt(1), items: [estimatedCarrier] }),
+      stream: (_id: string, _cursor: string | undefined, next: Parameters<ChatApiClient["stream"]>[2]) => { handlers = next; return { close() {} }; },
+      inventoryStream: () => ({ close() {} }),
+      attachmentUrl: (id: string) => `/api/chat/attachments/${id}`,
+    } as unknown as ChatApiClient;
+    try {
+      const { initChat } = await import(`./ui.ts?estimate-chip-label=${Date.now()}`);
+      initChat(api);
+      const summary = document.querySelector<HTMLElement>("#chat-plan-usage-summary")!;
+      await waitUntil(() => summary.textContent === "≈ $0.0036 this conversation" && Boolean(handlers), () => `summary ${summary.textContent}`);
+      expect(summary.dataset.pillName).toBe("Cost");
+      expect(summary.dataset.pillValue).toBe("≈ $0.0036");
+      expect(summary.dataset.labelDesktop).toBe("Conversation cost: ≈ $0.0036 this conversation · list-price estimate");
+      expect(summary.getAttribute("aria-label")).toBe("Conversation cost: ≈ $0.0036 this conversation · list-price estimate");
+      expect(summary.dataset.labelTouch).toBe("Conversation cost: ≈ $0.0036 this conversation · list-price estimate");
+      expect(summary.title).toContain("list-price estimate");
+
+      document.documentElement.setAttribute("data-active-tab", "chat");
+      document.documentElement.setAttribute("data-ui-mode", "touch");
+      await waitUntil(() => summary.getAttribute("aria-label") === summary.dataset.labelTouch);
+      expect(summary.getAttribute("aria-label")).toBe("Conversation cost: ≈ $0.0036 this conversation · list-price estimate");
+
+      // Restating the exact same dollar figure as a native cost drops the estimate label everywhere.
+      handlers!.event({
+        type: "item.upsert",
+        generation: "g",
+        sequence: 2,
+        conversationId: "est",
+        item: { ...estimatedCarrier, usage: { input: 100, output: 50, costUsd: 0.0036 } },
+      }, cursorAt(2));
+      await waitUntil(() => summary.textContent === "$0.0036 this conversation", () => `summary ${summary.textContent}`);
+      expect(summary.dataset.pillValue).toBe("$0.0036");
+      expect(summary.dataset.labelDesktop).toBe("Conversation cost: $0.0036 this conversation");
+      expect(summary.dataset.labelTouch).toBe("Conversation cost: $0.0036 this conversation");
+      expect(summary.getAttribute("aria-label")).toBe("Conversation cost: $0.0036 this conversation");
+      expect(summary.title).not.toContain("list-price estimate");
+
+      document.documentElement.setAttribute("data-ui-mode", "desktop");
+      await waitUntil(() => summary.getAttribute("aria-label") === summary.dataset.labelDesktop);
+      expect(summary.getAttribute("aria-label")).toBe("Conversation cost: $0.0036 this conversation");
+    } finally {
+      await Bun.sleep(20);
+      window.dispatchEvent(new Event("pagehide"));
+    }
+  });
 });
 
 describe("plan usage on demand", () => {
