@@ -491,15 +491,8 @@ export function createWatchSession(entries: WatchEntry[], initialFollow: boolean
     return promise;
   }
 
-  // The file at `id` if it is a real file reached through real directories
-  // inside the root: no symlinked component and no realpath escape.
-  async function containedFile(entry: WatchEntry, id: string): Promise<Stats | null> {
+  function containedFile(entry: WatchEntry, id: string): Promise<Stats | null> {
     const base = entry.kind === "dir" ? entry.absolutePath : entry.parentDir;
-    const realBase = await realpath(base).catch(() => null);
-    const realFile = await realpath(id).catch(() => null);
-    if (!realBase || !realFile) return null;
-    const contained = path.relative(realBase, realFile);
-    if (contained === ".." || contained.startsWith(`..${path.sep}`) || path.isAbsolute(contained)) return null;
     return statContainedFile(base, id).catch(() => null);
   }
 

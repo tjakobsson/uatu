@@ -290,6 +290,11 @@ describe("documentErrorStatus", () => {
     await symlink(outside, path.dirname(filePath));
 
     expect(await statusOf(renderDocument(roots, filePath))).toBe(404);
+    if (process.getuid?.() !== 0) {
+      // Outside permissions must not turn a missing document into a 403.
+      await chmod(path.join(outside, "in.md"), 0o000);
+      expect(await statusOf(renderDocument(roots, filePath))).toBe(404);
+    }
   });
 
   test("a document that became a link itself is not found", async () => {

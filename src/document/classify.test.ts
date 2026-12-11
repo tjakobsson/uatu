@@ -120,13 +120,13 @@ describe("classifyFile below a watch root", () => {
     expect(await classifyFile(filePath, undefined, path.dirname(filePath))).toBe("text");
   });
 
-  test("refuses to sniff a file reached through a link instead of classifying it", async () => {
+  test.each(["secret.weirdtype", "missing.weirdtype"])("refuses a directory link before sniffing %s", async name => {
     const outsidePath = await makeTempFile("secret.weirdtype", "\0binary\0");
     const root = await mkdtemp(path.join(os.tmpdir(), "uatu-classify-root-"));
     tempDirectories.push(root);
     const linked = path.join(root, "docs");
     await symlink(path.dirname(outsidePath), linked);
-    const failure = await classifyFile(path.join(linked, "secret.weirdtype"), undefined, root)
+    const failure = await classifyFile(path.join(linked, name), undefined, root)
       .then(() => null, (error: unknown) => error);
     expect(isUncontained(failure)).toBe(true);
   });

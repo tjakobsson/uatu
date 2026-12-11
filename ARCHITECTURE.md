@@ -805,9 +805,10 @@ Chokidar's poller (`fs.watchFile`) follows links. `document/contained-file.ts`
 checks those writes, render, file facts, the diff's worktree side, project
 search, unknown-type sniffing, and untracked line counts. A configured
 directory root may itself be a symlink. Below it, no path segment may be a
-link, and the target must be a regular file. Reads open the file without
-following a final link, check that the walked path names the opened file,
-and read from that handle. A refusal behaves like a missing file: the index
+link, and the target must be a regular file. Reads check each component
+before opening the normalized path without following a final link. If an
+atomic save changed the file's identity, a second walk must match the open
+handle before any read. A refusal behaves like a missing file: the index
 drops the path, `/api/document` answers a final 404, and search skips the
 file. Static fallback serving checks real-path containment separately, which
 also allows an in-root directory link.

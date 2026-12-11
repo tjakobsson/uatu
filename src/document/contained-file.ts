@@ -41,11 +41,11 @@ function segmentsBelow(rootPath: string, target: string): string[] {
   return relative.split(path.sep);
 }
 
-// The lstat of `target`, proven to be a regular file reached from `rootPath`
-// without crossing a link. Missing paths reject with their own fs error
-// (ENOENT, ENOTDIR); a link anywhere below the root, or a target that is not
-// a regular file, rejects with `UNCONTAINED`.
-export async function statContainedFile(rootPath: string, target: string): Promise<Stats> {
+// Return the exact path we walked. Opening the raw input instead could give
+// `..` a different meaning if the preceding component were a link.
+// The walk is not atomic: an ancestor can change between successive lstats.
+// Node does not expose a directory-relative open with beneath-root semantics.
+async function walkContainedFile(rootPath: string, target: string) {
   let current = rootPath;
   let stats: Stats | undefined;
   for (const segment of segmentsBelow(rootPath, target)) {
@@ -54,30 +54,30 @@ export async function statContainedFile(rootPath: string, target: string): Promi
     if (stats.isSymbolicLink()) throw new UncontainedFileError(target);
   }
   if (!stats?.isFile()) throw new UncontainedFileError(target);
-  return stats;
+  return { filePath: current, stats };
+}
+
+// Missing paths keep their fs error; links and non-files are UNCONTAINED.
+export async function statContainedFile(rootPath: string, target: string): Promise<Stats> {
+  return (await walkContainedFile(rootPath, target)).stats;
 }
 
 // Not following a final link, and not blocking on a FIFO that was swapped in.
 // Neither flag exists on Windows, which uatu does not serve from.
 const OPEN_FLAGS = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
 
-// An open handle on `target` that is proven to be the file the link-free path
-// names. The file is opened first and checked second: after the open, the
-// path is walked (no link below the root, a regular file at the end) and the
-// walked file's identity must equal the handle's. Reading from the handle
-// therefore reads the contained file even if the path changes afterwards.
-//
-// The remaining window is inside the walk: segments are checked one lstat at
-// a time, so a directory that is a real directory for its own lstat and a
-// link for the next one could pass. That takes two renames landing between
-// two consecutive syscalls, and still requires the opened file to be the one
-// the swapped path then names. Node has no `openat`/`O_BENEATH` to close it.
+function sameFile(a: Stats, b: Stats): boolean {
+  return a.dev === b.dev && a.ino === b.ino;
+}
+
+// Check every component before open: O_NOFOLLOW only guards the last one.
+// An atomic save can replace the file between the walk and open. Accept the
+// replacement only if a fresh walk names the file we actually opened.
 export async function openContainedFile(rootPath: string, target: string): Promise<{ handle: fs.FileHandle; stats: Stats }> {
-  // Reject an escaping or root-equal target before touching the filesystem.
-  segmentsBelow(rootPath, target);
+  const { filePath, stats: before } = await walkContainedFile(rootPath, target);
   let handle: fs.FileHandle;
   try {
-    handle = await fs.open(target, OPEN_FLAGS);
+    handle = await fs.open(filePath, OPEN_FLAGS);
   } catch (error) {
     // O_NOFOLLOW on a final link fails with ELOOP (EMLINK on FreeBSD).
     if (["ELOOP", "EMLINK"].includes((error as NodeJS.ErrnoException).code ?? "")) throw new UncontainedFileError(target);
@@ -85,8 +85,10 @@ export async function openContainedFile(rootPath: string, target: string): Promi
   }
   try {
     const opened = await handle.stat();
-    const walked = await statContainedFile(rootPath, target);
-    if (!opened.isFile() || opened.dev !== walked.dev || opened.ino !== walked.ino) throw new UncontainedFileError(target);
+    if (!opened.isFile()) throw new UncontainedFileError(target);
+    if (!sameFile(opened, before) && !sameFile(opened, await statContainedFile(rootPath, filePath))) {
+      throw new UncontainedFileError(target);
+    }
     return { handle, stats: opened };
   } catch (error) {
     await handle.close().catch(() => undefined);

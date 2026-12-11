@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { Stats } from "node:fs";
-import { lstat, mkdir, mkdtemp, rm, stat as followStat, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, rename, rm, stat as followStat, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { FileIndex, type FileIndexBatch, type FileIndexOptions } from "./file-index";
@@ -231,7 +231,7 @@ describe("observer metadata for a file outside the root", () => {
   // A real root holding `docs/in.md`, indexed by discovery, and an outside
   // directory whose files a polling observer would describe after `docs`
   // becomes a link to it (`fs.watchFile` follows links).
-  async function linkedAway() {
+  async function linkedAway(moveOriginal = false) {
     const root = await mkdtemp(path.join(os.tmpdir(), "uatu-index-root-"));
     const outside = await mkdtemp(path.join(os.tmpdir(), "uatu-index-outside-"));
     tempDirectories.push(root, outside);
@@ -251,8 +251,14 @@ describe("observer metadata for a file outside the root", () => {
     index.markReady();
     await index.idle();
     expect(index.documents.has(id)).toBe(true);
-    await rm(path.dirname(id), { recursive: true });
-    await symlink(outside, path.dirname(id));
+    if (moveOriginal) {
+      const moved = path.join(outside, "moved");
+      await rename(path.dirname(id), moved);
+      await symlink(moved, path.dirname(id));
+    } else {
+      await rm(path.dirname(id), { recursive: true });
+      await symlink(outside, path.dirname(id));
+    }
     return { root, outside, id, index, batches, sniffs: () => sniffs };
   }
 
@@ -262,6 +268,31 @@ describe("observer metadata for a file outside the root", () => {
     await index.idle();
     expect(index.documents.has(id)).toBe(false);
     expect(batches.at(-1)?.removals).toEqual([{ rootId: index.entry.absolutePath, id }]);
+  });
+
+  test("a live add rechecks containment even when the moved file's fingerprint is unchanged", async () => {
+    const { id, index } = await linkedAway(true);
+    const stats = await followStat(id);
+    expect(stats).toMatchObject(index.fingerprint(id, index.documents.get(id)!.revision)!);
+    index.observe("add", id, stats);
+    await index.idle();
+    expect(index.documents.has(id)).toBe(false);
+  });
+
+  test("a duplicate live add keeps the revision and active transfers after revalidation", async () => {
+    const invalidated: string[] = [];
+    const { index } = fixture({ onInvalidate: id => invalidated.push(id) });
+    const id = "/docs/clip.mp4";
+    index.observe("add", id, stat());
+    index.markReady();
+    await index.idle();
+    const original = index.documents.get(id)!;
+    invalidated.length = 0;
+    index.observe("add", id, stat());
+    index.observe("add", id, stat());
+    await index.idle();
+    expect(index.documents.get(id)).toBe(original);
+    expect(invalidated).toEqual([]);
   });
 
   test("a live add through the link is neither indexed nor sniffed", async () => {

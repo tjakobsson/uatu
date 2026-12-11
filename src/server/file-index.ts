@@ -24,7 +24,7 @@ export const IGNORED_LANE_PATCH_LIMIT = 1024;
 // render reaches Recent; at most this many per root, newest first.
 export const IGNORED_WINDOW_LIMIT = 2000;
 
-type Job = { id: string; stats?: Stats; order: number; live: boolean; attempts: number };
+type Job = { id: string; stats?: Stats; order: number; live: boolean; attempts: number; duplicate?: FileFingerprint };
 export type FileIndexBatch = {
   followCandidates?: { id: string; order: number }[];
   upserts: RevisionedDocument[];
@@ -264,12 +264,19 @@ export class FileIndex {
     // The same state discovered twice (a listed level is admitted directly
     // and then read by the watcher) is not a new revision. A change report is
     // an edit; ctime still separates an equal-mtime save.
-    if (event === "add" && stats && !this.current.has(id)) {
+    const live = !priority && (event === "change" || this.ready);
+    let duplicate: FileFingerprint | undefined;
+    if (event === "add" && stats) {
       const known = this.fingerprints.get(id);
       const doc = this.documents.get(id) ?? this.pending.get(id)?.doc ?? this.lanePending.get(id)?.doc;
-      if (known && doc?.revision === known.revision && sameFileFingerprint(known.value, fileFingerprint(stats))) return;
+      if (known && doc?.revision === known.revision && sameFileFingerprint(known.value, stats)) {
+        if (!live) return;
+        // A poller can report the same inode through a new directory link.
+        // Keep active transfers until the queued path check settles.
+        duplicate = known.value;
+      }
     }
-    if (["add", "change", "unlink", "unlinkDir"].includes(event)) {
+    if (!duplicate && ["add", "change", "unlink", "unlinkDir"].includes(event)) {
       this.fingerprints.delete(id);
       this.options.onInvalidate?.(id, event === "unlinkDir");
     }
@@ -287,7 +294,7 @@ export class FileIndex {
     if (event !== "add" && event !== "change") return;
     this.cancelRetry(id);
     this.current.set(id, order);
-    const job: Job = { id, stats, order, live: !priority && (event === "change" || this.ready), attempts: 0 };
+    const job: Job = { id, stats, order, live, attempts: 0, duplicate };
     this.track(id, true);
     if (priority && stats && classifyFileName(path.basename(id)) !== null) {
       this.run(job);
@@ -597,6 +604,12 @@ export class FileIndex {
       const valid = () => !this.stopped && this.current.get(job.id) === job.order;
       if (!valid()) return;
       if (!stats.isFile() || !this.policy.accepts(job.id, stats)) { this.remove(job.id, job.order); return; }
+      if (job.duplicate) {
+        if (sameFileFingerprint(job.duplicate, stats)) return;
+        job.duplicate = undefined;
+        this.fingerprints.delete(job.id);
+        this.options.onInvalidate?.(job.id, false);
+      }
       const name = path.basename(job.id);
       this.options.onWork?.("classify");
       const kind = classifyFileName(name) ?? await (this.options.classify ?? classifyFile)(job.id, name, this.rootPath);

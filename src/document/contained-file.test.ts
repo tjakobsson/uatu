@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { promises as fs } from "node:fs";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -67,6 +68,37 @@ describe("contained files", () => {
     const { root } = await layout();
     await symlink(path.join(root, "docs"), path.join(root, "alias"));
     expect(isUncontained(await rejection(readContainedFile(root, path.join(root, "alias", "in.md"))))).toBe(true);
+  });
+
+  test("opens the normalized path it walked when a link is followed by ..", async () => {
+    const { root, outside } = await layout();
+    await mkdir(path.join(outside, "child"));
+    await symlink(path.join(outside, "child"), path.join(root, "docs", "link"));
+    const { text } = await readContainedFile(root, `${root}/docs/link/../in.md`);
+    expect(text).toBe("inside\n");
+  });
+
+  test.each(["atomic save", "directory link"])("rechecks a changed file identity at open: %s", async change => {
+    const { root, outside, file } = await layout();
+    const replacement = path.join(root, "replacement.md");
+    await writeFile(replacement, "saved\n");
+    const open = fs.open.bind(fs);
+    const swap = spyOn(fs, "open").mockImplementationOnce(async (...args: Parameters<typeof fs.open>) => {
+      if (change === "atomic save") {
+        await fs.rename(replacement, file);
+      } else {
+        await fs.rename(path.dirname(file), path.join(root, "old"));
+        await symlink(outside, path.dirname(file));
+      }
+      return open(...args);
+    });
+    try {
+      const read = readContainedFile(root, file);
+      if (change === "atomic save") expect((await read).text).toBe("saved\n");
+      else expect(isUncontained(await rejection(read))).toBe(true);
+    } finally {
+      swap.mockRestore();
+    }
   });
 
   test("a root given as a symlink is trusted", async () => {
