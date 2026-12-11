@@ -1,104 +1,117 @@
-// Reverse-proxy plumbing between the hub's public origin and a session
-// child's loopback endpoint. Three transports cross here:
+// Reverse-proxy plumbing between the hub's public origin and a workspace
+// session's loopback endpoint. Three transports cross here:
 //
 //   - plain HTTP: streamed request/response bodies, no buffering
 //   - SSE: same path — the response body is a stream we never accumulate
 //   - WebSocket: the hub accepts the browser-side upgrade and opens its own
-//     client socket to the child, piping messages and close codes both ways
+//     client socket to the session, piping messages and close codes both ways
 //
-// The child was spawned with --base-path /s/<id>/, so proxied paths are
+// The session was started with --base-path /s/<id>/, so proxied paths are
 // forwarded VERBATIM — no stripping. The hub is a trusted intermediary: it
 // has already authenticated the browser and validated its Origin against the
 // hub's own host, so it forwards loopback-shaped Host/Origin headers and the
-// child's localhost origin gate holds without modification (design D6).
+// session's localhost origin gate holds without modification (design D6).
 //
-// Token brokering (design D6): the child's per-session token is appended as
-// the `t` query parameter on proxied requests, so the child's terminal
-// credential checks pass without the token ever reaching a browser. The
-// child ignores `t` on routes that don't read it.
+// Addressing and trust come from the session link (src/session-contract/):
+// it builds the session URL with the Hub-held token applied as `t`, so the
+// session's credential checks pass without the token ever reaching a
+// browser, shapes the forwarded headers, and signs chat policy. What the
+// proxy does with a path is the contract's classification.
 
 import type { ServerWebSocket } from "bun";
+import { CHAT_OPERATION_RECEIPT_HEADER, HOP_BY_HOP_HEADERS } from "../session-contract/headers";
+import type { SessionLink } from "../session-contract/link";
+import { classifySessionRequest, sessionSuffix, snapshotConversationSegment } from "../session-contract/paths";
+import { CHAT_ACTION_BODY_BYTES, CHILD_POLICY_HEADER, type VerifiedChatPolicy } from "../session-contract/policy";
+import { HubOperationReceipts } from "./operation-receipts";
 
 import type { RunningSession } from "./backend";
+
+// No principal or policy crosses this degraded channel. Tokens are operation
+// identifiers only, unguessable by another Hub account or workspace caller.
+// Per-running-session keys live only in this Hub's memory, never in
+// credentials. Hub state rather than contract, so it is kept here, keyed by
+// the session's link.
+const degradedReceipts = new WeakMap<SessionLink, HubOperationReceipts>();
+function degradedReceiptState(link: SessionLink) {
+  let state = degradedReceipts.get(link);
+  if (!state) {
+    state = new HubOperationReceipts();
+    degradedReceipts.set(link, state);
+  }
+  return state;
+}
 
 // Structural subset of Bun.Server the bridge needs for the handshake.
 export type UpgradableServer = {
   upgrade(request: Request, options?: { data?: unknown }): boolean;
 };
 
-// Hop-by-hop headers never forwarded in either direction (RFC 9110 §7.6.1).
-const HOP_BY_HOP = new Set([
-  "connection",
-  "keep-alive",
-  "proxy-authenticate",
-  "proxy-authorization",
-  "te",
-  "trailer",
-  "transfer-encoding",
-  "upgrade",
-  "host",
-]);
-
-export function childOrigin(session: RunningSession): string {
-  return `http://${session.endpoint.hostname}:${session.endpoint.port}`;
-}
-
-// Headers for a request the HUB ITSELF originates against a child (the live
-// broker's upstream subscriptions): the same loopback shaping a proxied
-// browser request gets, without a browser request to copy from. The child's
-// localhost origin gate sees its own origin; identity encoding keeps the
-// child's SSE bytes as-is.
-export function childRequestHeaders(session: RunningSession): Headers {
-  const headers = new Headers();
-  headers.set("host", `${session.endpoint.hostname}:${session.endpoint.port}`);
-  headers.set("accept", "text/event-stream");
-  headers.set("accept-encoding", "identity");
-  headers.set("origin", childOrigin(session));
-  return headers;
-}
-
-// Builds the child-side URL for a proxied request: same (prefixed) path and
-// query against the loopback endpoint, with the brokered token applied.
-// Applied means OVERWRITTEN, not merely filled in: a browser-supplied `?t=`
-// is at best a stale value the SPA captured earlier and at worst arbitrary —
-// preserving it would make the child reject credentials the hub is supposed
-// to broker, stranding the user at a token prompt for a token that is never
-// exposed to them.
-export function childUrlFor(session: RunningSession, requestUrl: URL): URL {
-  const target = new URL(requestUrl.pathname + requestUrl.search, childOrigin(session));
-  if (session.token) {
-    target.searchParams.set("t", session.token);
-  }
-  return target;
-}
-
-function forwardedHeaders(request: Request, session: RunningSession): Headers {
-  const headers = new Headers();
-  for (const [name, value] of request.headers) {
-    if (HOP_BY_HOP.has(name.toLowerCase())) continue;
-    headers.set(name, value);
-  }
-  headers.set("host", `${session.endpoint.hostname}:${session.endpoint.port}`);
-  // Identity encoding from the child: the loopback hop gains nothing from
-  // compression, and an unencoded upstream body means its Content-Length
-  // stays truthful after fetch() — which we then pass through, so fronting
-  // proxies (tailscale serve, Caddy, nginx) see length-known responses
-  // instead of unknown-length chunked streams.
-  headers.set("accept-encoding", "identity");
-  // Loopback-shape the Origin so the child's localhost origin gate holds;
-  // the hub validated the caller's real Origin (when present) before
-  // proxying. Injected even when absent: browsers always send Origin on
-  // cross-origin and mutating requests, so an Origin-less request is a
-  // native client the hub has already authenticated — mirroring the
-  // WebSocket bridge, which injects the loopback Origin unconditionally.
-  headers.set("origin", childOrigin(session));
-  return headers;
-}
-
-export async function proxyHttp(request: Request, session: RunningSession): Promise<Response> {
+export async function proxyHttp(request: Request, session: RunningSession, policy?: VerifiedChatPolicy,
+  observeSnapshot?: (conversationId: string, value: unknown) => void): Promise<Response> {
+  const { link } = session;
   const requestUrl = new URL(request.url);
-  const target = childUrlFor(session, requestUrl);
+  const target = link.url(requestUrl);
   const transport = classifyProxyTransport(requestUrl.pathname);
+  const requestHeaders = link.forwardHeaders(request);
+  let requestBody: BodyInit | null = request.body;
+  let policyUnavailable = false;
+  const pathClass = classifySessionRequest(request.method, requestUrl.pathname, link.basePath);
+  const localDiscard = pathClass === "local-discard";
+  if (policy && (localDiscard || pathClass === "policy-action")) {
+    const reader = request.body?.getReader();
+    let text = "";
+    try {
+      let bytes = 0;
+      const decoder = new TextDecoder("utf-8", { fatal: true });
+      if (reader) for (;;) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        bytes += chunk.value.byteLength;
+        if (bytes > CHAT_ACTION_BODY_BYTES) return Response.json({ error: "request body is too large" }, { status: 413 });
+        text += decoder.decode(chunk.value, { stream: true });
+      }
+      text += decoder.decode();
+    } catch { return Response.json({ error: "invalid request body" }, { status: 400 }); }
+    finally { if (reader) void reader.cancel().catch(() => undefined); }
+    if (localDiscard) {
+      // Discard has no correlation echo or automatic policy. Namespace only
+      // its operation ID using the Hub-verified caller, never caller headers.
+      // Preserve malformed IDs for the child's normal closed validator.
+      let body: unknown;
+      try { body = JSON.parse(text); } catch { /* Child owns JSON refusal. */ }
+      if (body && typeof body === "object" && !Array.isArray(body) && "requestId" in body
+        && typeof body.requestId === "string" && body.requestId.length > 0 && body.requestId.length <= 512
+        && !/[\u0000-\u001f\u007f]/.test(body.requestId)) {
+        try {
+          const scoped = await degradedReceiptState(link).identify({ principal: policy.principal, method: request.method, pathname: requestUrl.pathname, requestId: body.requestId }, false);
+          text = JSON.stringify({ ...body, requestId: scoped.token });
+        } catch { return Response.json({ error: "operation receipt capacity unavailable" }, { status: 503, headers: { "cache-control": "no-store" } }); }
+      }
+    } else {
+      const envelope = link.sign({ method: request.method, pathname: requestUrl.pathname, body: text }, policy);
+      if (envelope) requestHeaders.set(CHILD_POLICY_HEADER, envelope);
+      else {
+        policyUnavailable = policy.autoBackgroundOnSteer || policy.unavailable === true;
+        // Preserve the original requestId for browser/projection correlation.
+        // Only the server-selected authenticated account selects this opaque
+        // receipt namespace. It carries no automation permission to the child.
+        let body: unknown;
+        try { body = JSON.parse(text); } catch { /* The child's closed validator owns body refusal. */ }
+        if (body && typeof body === "object" && "requestId" in body && typeof body.requestId === "string") {
+          const state = degradedReceiptState(link);
+          try {
+            const first = await state.identify({ principal: policy.principal, method: request.method, pathname: requestUrl.pathname, requestId: body.requestId }, policyUnavailable);
+            requestHeaders.set(CHAT_OPERATION_RECEIPT_HEADER, first.token);
+            policyUnavailable = first.unavailable;
+          }
+          catch { return Response.json({ error: "operation receipt capacity unavailable" }, { status: 503, headers: { "cache-control": "no-store" } }); }
+        }
+      }
+    }
+    requestBody = text;
+    requestHeaders.delete("content-length");
+  }
 
   // Downstream abandonment has to reach the child, or a phone that walked out
   // of Wi-Fi mid-stream leaves the workspace holding a subscriber forever.
@@ -132,8 +145,8 @@ export async function proxyHttp(request: Request, session: RunningSession): Prom
   try {
     upstream = await fetch(target, {
       method: request.method,
-      headers: forwardedHeaders(request, session),
-      body: request.body,
+      headers: requestHeaders,
+      body: requestBody,
       redirect: "manual",
       signal: upstreamAbort.signal,
     });
@@ -143,7 +156,54 @@ export async function proxyHttp(request: Request, session: RunningSession): Prom
   }
 
   statusCategory = statusCategoryOf(upstream.status);
-  if (upstream.status === 200 && upstream.headers.get("content-type")?.includes("text/html")) {
+  // Media must stay byte-for-byte even if a child supplies a compressible
+  // MIME type. Honor no-transform for other representations as well.
+  const noTransform = pathClass === "media"
+    || /(?:^|,)\s*no-transform\s*(?:,|$)/i.test(upstream.headers.get("cache-control") ?? "");
+  // Bounded tap on the existing response body, not a tee/background reader:
+  // observes history/initial snapshots without changing bytes or backpressure.
+  // Oversized/invalid content is simply not trusted for retirement.
+  const snapshotSegment = pathClass === "conversation-snapshot"
+    ? snapshotConversationSegment(sessionSuffix(requestUrl.pathname, link.basePath)!) : null;
+  if (observeSnapshot && snapshotSegment !== null && upstream.ok && upstream.body && upstream.headers.get("content-type")?.includes("application/json")) {
+    let conversationId: string | null = null;
+    try { conversationId = decodeURIComponent(snapshotSegment); } catch { /* Child owns malformed-route refusal. */ }
+    if (conversationId !== null) {
+      const id = conversationId; const chunks: Uint8Array[] = []; let bytes = 0; let oversized = false;
+      const tap = new TransformStream<Uint8Array, Uint8Array>({
+        transform(chunk, controller) {
+          bytes += chunk.byteLength;
+          if (bytes > 4 * 1024 * 1024 || chunks.length >= 4096) { oversized = true; chunks.length = 0; }
+          if (!oversized && chunk.byteLength) chunks.push(chunk.slice());
+          controller.enqueue(chunk);
+        },
+        flush() {
+          if (oversized) return;
+          try {
+            const data = new Uint8Array(bytes); let offset = 0;
+            for (const chunk of chunks) { data.set(chunk, offset); offset += chunk.byteLength; }
+            observeSnapshot(id, JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(data)));
+          } catch { /* Personal observation never fails chat delivery. */ }
+          finally { chunks.length = 0; }
+        },
+      });
+      upstream = new Response(upstream.body.pipeThrough(tap), { status: upstream.status, statusText: upstream.statusText, headers: upstream.headers });
+    }
+  }
+  if (policyUnavailable && upstream.ok && upstream.headers.get("content-type")?.includes("application/json")) {
+    try {
+      const value = await upstream.json();
+      const headers = new Headers(upstream.headers);
+      headers.delete("content-length");
+      headers.set("cache-control", "no-store");
+      upstream = Response.json(value && typeof value === "object" && !Array.isArray(value) && value.delivery === "steer"
+        ? { ...value, automaticBackground: "unavailable" } : value, { status: upstream.status, headers });
+    } catch {
+      finish("failed");
+      return Response.json({ error: "Steer outcome unconfirmed; refresh status without repeating it", code: "operation_outcome_unknown" }, { status: 409, headers: { "cache-control": "no-store" } });
+    }
+  }
+  if (!noTransform && upstream.status === 200 && upstream.headers.get("content-type")?.includes("text/html")) {
     upstream = new HTMLRewriter().on("head", { element(head) {
       head.prepend('<meta name="uatu-hub" content="true">', { html: true });
     } }).transform(upstream);
@@ -160,10 +220,11 @@ export async function proxyHttp(request: Request, session: RunningSession): Prom
   // describes exactly the bytes we forward, so keep it — length-known
   // responses transit fronting proxies far better than open-ended chunked
   // streams. Only an (unexpected) encoded upstream body invalidates it.
-  const upstreamEncoded = upstream.headers.has("content-encoding");
+  const upstreamEncoded = upstream.headers.has("content-encoding")
+    && upstream.headers.get("content-encoding")?.toLowerCase() !== "identity";
   for (const [name, value] of upstream.headers) {
     const lower = name.toLowerCase();
-    if (HOP_BY_HOP.has(lower)) continue;
+    if (HOP_BY_HOP_HEADERS.has(lower)) continue;
     if (lower === "content-encoding") continue;
     if (lower === "content-length" && upstreamEncoded) continue;
     headers.set(name, value);
@@ -177,6 +238,7 @@ export async function proxyHttp(request: Request, session: RunningSession): Prom
   const contentLength = Number.parseInt(headers.get("content-length") ?? "", 10);
   const smallBody = Number.isFinite(contentLength) && contentLength <= 1400;
   if (
+    !noTransform &&
     upstream.status === 200 &&
     upstream.body !== null &&
     !smallBody &&
@@ -289,16 +351,10 @@ function cancellableBody(
         }
         controller.enqueue(result.value);
       } catch {
-        // The upstream failure is recorded through the diagnostic sink, which
-        // names only the transport class and status category. The browser
-        // gets a clean end-of-stream, never the error: EventSource treats an
-        // ended stream exactly like a dropped one (onerror, then reconnect),
-        // and the search client reads a stream that ends without `done` as
-        // cut off. Erroring the stream instead would make Bun print the raw
-        // fetch error to stderr — a source excerpt plus the child URL,
-        // brokered token included — which no sink can suppress.
+        // A truncated representation is a failed transfer, never clean EOF.
+        // Do not forward the fetch error: it can contain the credentialed URL.
         finish("failed");
-        controller.close();
+        controller.error(new Error("session response interrupted"));
       }
     },
     cancel(reason) {
@@ -355,12 +411,13 @@ export class WebSocketBridge {
   private closed: { code: number; reason: string } | null = null;
 
   constructor(session: RunningSession, requestUrl: URL) {
-    const target = childUrlFor(session, requestUrl);
+    const { link } = session;
+    const target = link.url(requestUrl);
     target.protocol = "ws:";
     this.child = new WebSocket(target, {
       headers: {
         // The child's origin gate compares Origin against its own Host.
-        origin: childOrigin(session),
+        origin: link.origin,
       },
     } as unknown as string[]);
     this.child.binaryType = "arraybuffer";

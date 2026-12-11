@@ -15,6 +15,7 @@ import { PWA_ICON_VERSION } from "../pwa/icons";
 import { worktreeDialogScript } from "../shell/worktree-dialog";
 import { createDashboardGroups, dashboardGroupsStyle } from "./dashboard-groups";
 import { agentAccountsPaneStyle, createAgentAccountsPane } from "./agent-accounts-pane";
+import { createPersonalChatPreferencesPane } from "./personal-chat-preferences-pane";
 import { LOCAL_CREDENTIAL_ASSIGNMENT_WARNING, SCP_REMOTE_PATTERN } from "./credential-presentation";
 
 // Inline the brand SVG (the file ships a fixed navy fill; the dark-scheme
@@ -255,6 +256,20 @@ const SHARED_STYLE = `
   .form-stack label > input, .form-stack label > textarea, .form-stack label > select { display: block; margin-top: 0.2rem; }
   .choice-row { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; }
   .choice-row label { display: inline-flex; gap: 0.35rem; align-items: center; color: var(--text-strong); }
+  #personal-chat-preferences-form { gap: 0.4rem; }
+  #personal-chat-preferences-form p { margin: 0; }
+  #personal-chat-preferences-form .personal-chat-switch { display: flex; gap: 0.65rem; align-items: center; min-height: 44px; color: var(--text-strong); font-size: 0.85rem; cursor: pointer; }
+  #personal-chat-preferences-form .personal-chat-switch input { appearance: none; -webkit-appearance: none; flex: 0 0 44px; width: 44px; height: 44px; min-height: 44px; margin: 0; padding: 0; border: 0; border-radius: 0; background: transparent; position: relative; cursor: pointer; }
+  .personal-chat-switch input::before { content: ""; position: absolute; inset: 10px 0; border: 1px solid var(--text-subtle); border-radius: 14px; background: var(--surface-muted); }
+  .personal-chat-switch input::after { content: ""; position: absolute; width: 18px; height: 18px; top: 13px; left: 3px; border-radius: 50%; background: var(--text-strong); }
+  .personal-chat-switch input:checked::before { background: var(--accent); border-color: var(--accent); }
+  .personal-chat-switch input:checked::after { left: 23px; background: white; }
+  .personal-chat-switch input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .personal-chat-switch input:disabled { opacity: 0.5; cursor: default; }
+  .personal-chat-learn summary { display: flex; align-items: center; min-height: 44px; width: fit-content; color: var(--text-subtle); font-size: 0.75rem; cursor: pointer; }
+  .personal-chat-learn summary::before { content: "▸ "; margin-right: 0.4rem; }
+  .personal-chat-learn[open] summary::before { content: "▾ "; }
+  #personal-chat-preferences-form button { min-width: 44px; min-height: 44px; }
   .credential-create { border-top: 1px solid var(--border-soft); }
   .credential-create summary { cursor: pointer; padding: 0.6rem 1rem; font-size: 0.78rem; font-weight: 600; }
   .credential-card { border-bottom: 1px solid var(--border-soft); }
@@ -688,7 +703,18 @@ function authenticatedPage(pageName: AuthenticatedPage, authenticatedUser: strin
   <div id="agent-accounts"><p class="empty">Checking agent logins…</p></div>
 </section>
 `;
-  const settings = `${credentials}${agentAccounts}<section class="pane">
+  const personalChat = `<section class="pane" id="personal-chat-preferences-pane">
+  <div class="pane-header"><h2>Personal chat preferences</h2></div>
+  <form id="personal-chat-preferences-form" class="form-stack">
+    <label class="personal-chat-switch"><input id="personal-chat-auto-background" type="checkbox" role="switch" disabled aria-describedby="personal-chat-preferences-help" /><span>Keep workers running when I steer</span></label>
+    <p id="personal-chat-preferences-help" class="row-detail">Applies to your account on this Hub.</p>
+    <details class="personal-chat-learn"><summary>Learn more</summary><p class="row-detail">Default ON, across devices and workspaces; not other users. This does not change machine-wide agent logins or workspace defaults. After accepted steer actions (including Queue → Steer, Send now and submitted replacements), not job starts, all eligible blocking jobs, including shell commands, can continue without being stopped. Shared workspace effects are visible to other users, without changing their preferences. Native resume may cancel blockers first; backgrounding is not atomic or a guarantee of immediate delivery. Standalone has no Hub account automation or manual chat Continue control; native agent facilities and the background-work API remain available.</p></details>
+    <p id="personal-chat-preferences-status" class="row-detail" role="status">Loading…</p>
+    <p id="personal-chat-preferences-error" class="local-error" role="alert" hidden></p>
+    <div><button type="submit" class="primary" disabled>Save</button></div>
+  </form>
+</section>`;
+  const settings = `${personalChat}${credentials}${agentAccounts}<section class="pane">
   <div class="pane-header"><h2>Workspace defaults</h2></div>
   <form id="workspace-defaults-form" class="form-stack">
     <p id="workspace-defaults-status" class="row-detail" style="margin: 0;">Loading…</p>
@@ -723,6 +749,7 @@ const dashboardGroupsStyle = document.createElement("style");
 dashboardGroupsStyle.textContent = ${JSON.stringify(dashboardGroupsStyle)};
 document.head.append(dashboardGroupsStyle);
 const createAgentAccountsPane = ${createAgentAccountsPane.toString()};
+const createPersonalChatPreferencesPane = ${createPersonalChatPreferencesPane.toString()};
 const agentAccountsStyle = document.createElement("style");
 agentAccountsStyle.textContent = ${JSON.stringify(agentAccountsPaneStyle)};
 document.head.append(agentAccountsStyle);
@@ -1835,17 +1862,42 @@ async function refresh(force) {
         // the Hub's own Settings page, which the site navigation already
         // reaches; parent credentials and shared policy are managed there,
         // for every repository, as they always were.
-        const forget = actions.querySelector('[aria-label^="Remove "]');
+        let forget = actions.querySelector('[aria-label^="Remove "]');
+        // A workspace still running when its folder was deleted (its child
+        // can outlive an unlinked cwd) is a running row, which has no Remove
+        // button of its own. It is offered one: the forget route stops the
+        // workspace before unregistering it, as its dialog says.
+        if (!forget && w.availability) {
+          forget = el("button", "danger", "Remove from Uatu");
+          actions.append(forget);
+        }
         // Capability is Hub-wide, not proof that this row is a repository.
         // Docs folders must keep the ordinary unregister path, which needs
         // no Git inventory. Repository families retain the guarded dialog.
-        if (forget && (w.parentId || w.createWorktree === true || dashboardWorkspaces.some(child => child.parentId === w.id))) {
+        // So does a row whose folder is gone (#504): with no .git left the
+        // Hub cannot tell a repository from a docs folder, and either way the
+        // dialog's confirmation says that no files are changed.
+        const dependents = w.parentId ? 0 : dashboardWorkspaces.filter(child => child.parentId === w.id).length;
+        const checkout = workspaceIsCheckout(w, dashboardWorkspaces);
+        if (forget && (checkout || w.availability)) {
           forget.textContent = "Remove from Uatu";
           forget.setAttribute("aria-label", "Remove " + workspaceLabel(w) + " from Uatu");
-          forget.onclick = () => openWorktreeDialog({ ...target, view: "forget", id: w.id }, forget);
+          // What the row knows travels with it: the dialog cannot read a
+          // repository whose folder is gone, and must not offer to remove a
+          // main workspace while worktrees still inherit its settings.
+          forget.onclick = () => openWorktreeDialog({
+            ...target, view: "forget", id: w.id, label: workspaceLabel(w),
+            ...(w.availability ? { availability: w.availability } : {}),
+            ...(w.parentId ? {} : { dependents }),
+            checkout,
+          }, forget);
         }
         if (w.availability) {
-          const warning = el("p", "action-error", (w.availability === "missing" ? "Missing checkout" : "Identity conflict — path replaced") + ". Restore the original checkout externally, then retry. Nothing will be recreated.");
+          // A top-level row with no worktree and no .git left may have been
+          // a plain docs folder; it is not called a checkout.
+          const noun = checkout ? "checkout" : "folder";
+          const state = w.availability === "missing" ? "Missing " + noun : "Identity conflict — path replaced";
+          const warning = el("p", "action-error", state + ". Restore the original " + noun + " externally, then retry, or remove it from Uatu. Nothing will be recreated.");
           warning.setAttribute("role", "alert");
           // W3: appended to .row directly, the warning took width as a flex
           // item in .row's row-direction flexbox and squeezed .row-main
@@ -2718,6 +2770,7 @@ function initWorkspaceDefaults() {
 }
 function initSettingsPage() {
   initSharedUidAdvisory();
+  createPersonalChatPreferencesPane(document, window).start();
   initWorkspaceDefaults();
   const agentAccountsPane = createAgentAccountsPane();
   agentAccountsPane.start();

@@ -4,6 +4,7 @@ import type { ConversationItem } from "../../src/chat/types";
 import { chooseChatModel, installClipboardMock, openChatConfiguration, openChatPanel, readClipboardMock } from "./chat-helpers";
 import { captureScreenshot } from "./evidence";
 import { expect, test } from "./fixtures";
+import { settleScroll } from "./chat-shell-helpers";
 
 async function bootChat(page: Page, request: APIRequestContext): Promise<void> {
   await request.post("/__e2e/reset");
@@ -53,13 +54,13 @@ test.describe("desktop OpenCode chat", () => {
     await expect(configurationTrigger).toBeDisabled();
     const response = await firstResponse;
     expect(response.request().postDataJSON()).toMatchObject({ model: { providerId: "openai", modelId: "gpt-5" } });
-    expect(await response.json()).toMatchObject({ held: false, conversation: { title: "Initial prompt" } });
+    expect(await response.json()).toMatchObject({ pending: false, conversation: { title: "Initial prompt" } });
     await expect(page.locator("#chat-title")).toHaveText("Initial prompt");
     await expect(page.locator("#chat-conversation-select option:checked")).toHaveText("Initial prompt");
     await expect(configurationTrigger).toBeEnabled();
     await expect(page.locator("#chat-items")).toContainText("Initial prompt");
-    // The fixed trailing action becomes cancel while the turn is live.
-    await expect(page.locator("#chat-send")).toHaveAttribute("aria-label", "Cancel response");
+    // Send stays available; the separate Stop action is enabled while live.
+    await expect(page.locator("#chat-stop")).toBeEnabled();
     // With a turn in flight and nothing back yet, the timeline's working
     // line says so — the same line the first step will join.
     await expect(page.locator(".chat-activity-group.is-awaiting")).toBeVisible();
@@ -68,7 +69,7 @@ test.describe("desktop OpenCode chat", () => {
     await input.fill("Use the smaller approach");
     const heldResponse = page.waitForResponse(response => response.url().endsWith("/prompts"));
     await input.press("Enter");
-    expect(await (await heldResponse).json()).toMatchObject({ held: true });
+    expect(await (await heldResponse).json()).toMatchObject({ pending: true, delivery: "queue" });
     // The busy submission pins at the composer as a held message.
     await expect(page.locator("#chat-queue .is-held")).toContainText("Use the smaller approach");
 
@@ -83,7 +84,7 @@ test.describe("desktop OpenCode chat", () => {
     await expect(input).toHaveValue("draft retained across surfaces");
     await expect(configurationTrigger).toContainText("GPT-5");
 
-    await page.locator("#chat-send").click();
+    await page.locator("#chat-stop").click();
     await expect(page.locator("#chat-composer-status")).toHaveAttribute("aria-label", "Cancelled");
     await expect(page.locator("#chat-items")).toContainText("Initial prompt");
 
@@ -225,6 +226,9 @@ test.describe("desktop OpenCode chat", () => {
     await page.keyboard.press("Escape");
     await page.locator("#chat-send").click();
     await expect(page.locator("#chat-items")).toContainText("/reload now");
+    // The stream can echo the row before prompt acceptance reaches the UI.
+    // Complete only after acceptance, so this also checks its reload marker.
+    await expect(page.locator("#chat-configuration-trigger")).toBeEnabled();
     const reread = page.waitForResponse(response => response.url().includes("/chat/commands"));
     await control(request, { action: "status", conversationId: seeded.conversation.id, status: "completed" });
     await reread;
@@ -255,7 +259,7 @@ test.describe("desktop OpenCode chat", () => {
       await accepted;
     };
     await send("Start the work");
-    await expect(page.locator("#chat-send")).toHaveAttribute("aria-label", "Cancel response");
+    await expect(page.locator("#chat-stop")).toBeEnabled();
     await send("/reload");
     await expect(page.locator("#chat-queue .is-held")).toHaveCount(1);
     // The running turn ends; the held /reload is delivered and starts.
@@ -284,7 +288,7 @@ test.describe("desktop OpenCode chat", () => {
       await accepted;
     };
     await send("Start the work");
-    await expect(page.locator("#chat-send")).toHaveAttribute("aria-label", "Cancel response");
+    await expect(page.locator("#chat-stop")).toBeEnabled();
     await send("/reload");
     await send("/reload");
     await expect(page.locator("#chat-queue .is-held")).toHaveCount(2);
@@ -584,7 +588,7 @@ test.describe("desktop OpenCode chat", () => {
     // The copied state is set once the clipboard write has resolved, and it
     // clears again after a moment: assert it first, then read the clipboard.
     await expect(assistantNode.locator("[data-chat-copy='code']")).toHaveAttribute("data-state", "copied");
-    expect(await readClipboardMock(page)).toBe("const value = 1;\n");
+    expect(await readClipboardMock(page)).toBe("const value = 1;");
     const afterCopy = await assistantNode.boundingBox();
     expect(afterCopy?.width).toBeCloseTo(beforeCopy?.width ?? 0, 1);
     expect(afterCopy?.height).toBeCloseTo(beforeCopy?.height ?? 0, 1);
@@ -840,6 +844,17 @@ test.describe("desktop OpenCode chat", () => {
 });
 
 test("the chat backend starts only when the panel opens", async ({ page, request }) => {
+  // The preceding page's inventory source lingers after disconnect. Reset
+  // restarts retained broker sources, whose catalog read calls status even
+  // without a new browser request. Begin this cold-start test only after the
+  // old source is actually released, rather than resetting its counters early.
+  const inventoryState = async () => {
+    const stats = await control(request, { action: "stats" }) as { inventorySubscribers: number; pendingInventorySubscriptions: number };
+    return { active: stats.inventorySubscribers, pending: stats.pendingInventorySubscriptions };
+  };
+  const beforeRelease = await inventoryState();
+  await expect.poll(inventoryState, { message: "previous page's inventory source released before cold-start reset" }).toEqual({ active: 0, pending: 0 });
+  await test.info().attach("cold-start-isolation", { body: JSON.stringify({ beforeRelease, readyForReset: await inventoryState() }), contentType: "application/json" });
   await request.post("/__e2e/reset");
   const token = await request.get("/__e2e/terminal-token").then(response => response.json()) as { token: string };
   // Chat initializes once the workspace state has loaded and the URL
@@ -879,7 +894,7 @@ test.describe("timeline reading position", () => {
     return seeded.conversation.id;
   };
 
-  test("a small upward wheel scroll during streaming is not pulled back to the end", async ({ page, request }) => {
+  test("a small upward wheel scroll during streaming is not pulled back to the end", async ({ page, request }, testInfo) => {
     const id = await seedLong(page, request);
     const timeline = page.locator("#chat-timeline");
     await timeline.evaluate(el => { el.scrollTop = el.scrollHeight; });
@@ -888,7 +903,21 @@ test.describe("timeline reading position", () => {
     await expect(page.locator("#chat-items")).toContainText("Streaming");
     await timeline.evaluate(el => {
       (window as any).__scrollTops = [] as number[];
-      el.addEventListener("scroll", () => (window as any).__scrollTops.push(el.scrollTop));
+      (window as any).__scrollIntentTrace = [];
+      (window as any).__upwardWheelSeen = false;
+      el.addEventListener("wheel", event => {
+        (window as any).__scrollIntentTrace.push({ kind: "wheel", top: el.scrollTop, time: performance.now(), deltaY: event.deltaY, trusted: event.isTrusted });
+        if (event.isTrusted && event.deltaY < 0 && !(window as any).__upwardWheelSeen) {
+          (window as any).__upwardWheelSeen = true;
+          // Pending smooth follow before reader intent is legitimate. From
+          // this capture-phase baseline onward, every positive move counts.
+          (window as any).__scrollTops.push(el.scrollTop);
+        }
+      }, { capture: true, passive: true });
+      el.addEventListener("scroll", () => {
+        if ((window as any).__upwardWheelSeen) (window as any).__scrollTops.push(el.scrollTop);
+        (window as any).__scrollIntentTrace.push({ kind: "scroll", top: el.scrollTop, time: performance.now() });
+      });
     });
     await timeline.hover();
     // Trackpad-sized steps, each well inside the 48px near-end threshold,
@@ -904,22 +933,29 @@ test.describe("timeline reading position", () => {
       await page.waitForTimeout(30);
     }
     await streaming;
+    await expect(page.locator("#chat-items")).toContainText("word29");
+    await settleScroll(timeline);
     const tops = await page.evaluate(() => (window as any).__scrollTops as number[]);
+    await testInfo.attach("scroll-intent-ordering.json", { contentType: "application/json", body: JSON.stringify(await page.evaluate(() => (window as any).__scrollIntentTrace)) });
+    expect(await page.evaluate(() => (window as any).__upwardWheelSeen)).toBe(true);
+    expect(tops.length).toBeGreaterThan(1);
     const pulledBack = tops.filter((top, index) => index > 0 && top > tops[index - 1]! + 1);
     expect(pulledBack).toEqual([]);
     expect(await timeline.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeGreaterThan(150);
     await expect(page.locator("#chat-latest")).toBeVisible();
   });
 
-  test("sending a message returns the reader to the end", async ({ page, request }) => {
+  test("sending a message preserves a paused reading position", async ({ page, request }) => {
     await seedLong(page, request);
     const timeline = page.locator("#chat-timeline");
     await timeline.evaluate(el => { el.scrollTop = el.scrollHeight - el.clientHeight - 150; el.dispatchEvent(new Event("scroll")); });
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const readingTop = await timeline.evaluate(el => el.scrollTop);
     await page.locator("#chat-input").fill("hello there");
     await page.locator("#chat-input").press("Enter");
     await expect(page.locator("#chat-items")).toContainText("hello there");
-    await expect.poll(() => timeline.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(2);
-    await expect(page.locator("#chat-latest")).toBeHidden();
+    await expect(page.locator("#chat-latest")).toBeVisible();
+    await expect.poll(() => timeline.evaluate((el, top) => Math.abs(el.scrollTop - top), readingTop)).toBeLessThan(2);
   });
 
   test("a reading position saved just above the end survives a reload and the next update", async ({ page, request }) => {

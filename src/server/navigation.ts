@@ -84,10 +84,11 @@ export const INTERNAL_SHELL_PATH = "/__uatu/shell";
 // the base path itself and the same proxy branch already serves them.
 export const BUNDLE_ASSET_PREFIX = "/__uatu/asset";
 
-// Content-hashed bundle assets are immutable by construction — a new build
-// mints new names. Compiled binaries emit /chunk-<hash>.js-style names;
-// dev-mode Bun serves content-addressed /_bun/asset/… and /_bun/client/…
-// paths. Both are immutable by construction.
+// The bundle assets the shell references. Compiled binaries emit
+// /chunk-<hash>.js-style names: content-hashed, so a new build mints new names
+// and they are immutable by construction. Dev-mode Bun serves /_bun/asset/…
+// and /_bun/client/… paths named by source path, not content — an edited
+// stylesheet keeps its URL — so those are served no-cache and revalidate.
 export function isBundleAssetPath(pathname: string): boolean {
   return (
     /^\/[A-Za-z0-9_.-]+-[a-z0-9]{8}\.(js|css|woff2)$/.test(pathname) ||
@@ -221,6 +222,8 @@ export function createNavigationFetchHandler(deps: {
   isIndexComplete?: () => boolean;
   getEntries: () => WatchEntry[];
   getRespectGitignore: () => boolean;
+  // A served file stays in the index even if the live-write window overflows.
+  pinDocument?: (id: string) => void;
   getServer: () => { hostname?: string | undefined; port?: number | undefined };
   basePath?: string;
 }): (request: Request) => Promise<Response> {
@@ -266,7 +269,8 @@ export function createNavigationFetchHandler(deps: {
         return new Response(null, { status: 304, headers: { etag: upstreamEtag } });
       }
       if (passthrough.ok) {
-        const immutable = isBundleAssetPath(assetPathname);
+        const bundled = isBundleAssetPath(assetPathname);
+        const cacheControl = bundled && !assetPathname.startsWith("/_bun/") ? "public, max-age=31536000, immutable" : "no-cache";
         // CSS chunks carry root-absolute asset url() references (the
         // bundled font above all) that must relocate with the page.
         const contentType = passthrough.headers.get("content-type") ?? "";
@@ -274,13 +278,13 @@ export function createNavigationFetchHandler(deps: {
           const headers = new Headers(passthrough.headers);
           headers.delete("content-length");
           headers.delete("content-encoding");
-          if (immutable) headers.set("cache-control", "public, max-age=31536000, immutable");
+          if (bundled) headers.set("cache-control", cacheControl);
           return new Response(relocateCssUrls(await passthrough.text(), basePath), {
             status: passthrough.status,
             headers,
           });
         }
-        if (immutable) {
+        if (bundled) {
           // Buffered rather than streamed so the response carries a
           // real Content-Length — fronting proxies and the hub's
           // compression path treat length-known bodies far better than
@@ -288,7 +292,7 @@ export function createNavigationFetchHandler(deps: {
           // size is bounded by the binary itself.
           const body = new Uint8Array(await passthrough.arrayBuffer());
           const headers = new Headers(passthrough.headers);
-          headers.set("cache-control", "public, max-age=31536000, immutable");
+          headers.set("cache-control", cacheControl);
           headers.set("content-length", String(body.byteLength));
           return new Response(body, { status: passthrough.status, headers });
         }
@@ -362,6 +366,7 @@ export function createNavigationFetchHandler(deps: {
 
     const response = await staticFileResponse(pathname, deps.getEntries(), {
       respectGitignore: deps.getRespectGitignore(),
+      onServe: deps.pinDocument,
     });
     if (response) {
       return response;

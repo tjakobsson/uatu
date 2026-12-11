@@ -329,7 +329,11 @@ describe("Hub state-root lease", () => {
     const cases: Array<{ name: string; setup(leasePath: string): Promise<void>; message: RegExp }> = [
       {
         name: "unsafe mode",
-        setup: async leasePath => { await writeFile(leasePath, "", { mode: 0o644 }); },
+        setup: async leasePath => {
+          await writeFile(leasePath, "", { mode: 0o644 });
+          // Creation modes are masked by the process umask; this fixture must be unsafe.
+          await chmod(leasePath, 0o644);
+        },
         message: /exactly mode 0600/,
       },
       {
@@ -366,6 +370,7 @@ describe("Hub state-root lease", () => {
       await ensureStateDir(stateRoot);
       const leasePath = path.join(stateRoot, ".hub-lease");
       await fixture.setup(leasePath);
+      if (fixture.name === "unsafe mode") expect((await lstat(leasePath)).mode & 0o777).toBe(0o644);
       await expect(acquireHubStateLease(stateRoot), fixture.name).rejects.toThrow(fixture.message);
       if (fixture.name === "unsafe mode") expect((await lstat(leasePath)).mode & 0o777).toBe(0o644);
     }
@@ -401,15 +406,23 @@ describe("Hub state-root lease", () => {
 
     // Bun 1.4.0 emits macOS binaries whose signature does not match the bytes
     // written, and the arm64 kernel SIGKILLs them on exec (exit 137, no
-    // output). This helper is compiled directly rather than through
-    // scripts/build.ts, so it needs the same ad-hoc re-signing that build.ts
-    // applies to product binaries.
+    // output). Repair that signature only when needed: forcing a replacement
+    // can fail on an already valid binary. The lock assertions below still
+    // execute the compiled helper, rather than accepting verification alone.
     if (process.platform === "darwin") {
-      const signed = Bun.spawnSync(
-        ["codesign", "--force", "--sign", "-", compiledHelper],
+      const verify = () => Bun.spawnSync(
+        ["codesign", "--verify", compiledHelper],
         { stdout: "pipe", stderr: "pipe" },
       );
-      expect(signed.exitCode, signed.stderr.toString()).toBe(0);
+      if (verify().exitCode !== 0) {
+        const signed = Bun.spawnSync(
+          ["codesign", "--force", "--sign", "-", compiledHelper],
+          { stdout: "pipe", stderr: "pipe" },
+        );
+        expect(signed.exitCode, signed.stderr.toString()).toBe(0);
+      }
+      const signature = verify();
+      expect(signature.exitCode, signature.stderr.toString()).toBe(0);
     }
 
     const interpreted = spawnLeaseProcess(stateRoot);

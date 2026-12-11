@@ -6,7 +6,7 @@ import { hubUrl, isHubPage, workspaceIdFromBasePath, appBasePath } from "./share
 import { attachPopstateHandler } from "./shell/history";
 import { loadInitialState } from "./shell/boot";
 import { installAnchorHandlers } from "./preview/anchors";
-import { installMermaidTriggerHandler } from "./preview/mermaid";
+import { initPreviewMediaZoom } from "./preview/media-zoom";
 import { initViewModeControls, scheduleDiffPrewarmWhenIdle } from "./preview/view-mode";
 import { initOutline } from "./preview/outline";
 import { attachAutoStackObserver } from "./preview/layout";
@@ -17,7 +17,10 @@ import { initGitLogClickHandler, initGitLogControls } from "./sidebar/git-log";
 import { startCommitAgeTicker } from "./shell/commit-ages";
 import { initChangeOverviewClickHandler } from "./sidebar/change-overview";
 import { initFilesPaneFilterControls } from "./sidebar/files-filter";
-import { initFollowToggle } from "./shell/follow";
+import { initMediaDock } from "./media/dock";
+import { mediaPlayer } from "./media/controller";
+import { initFollowToggle, setFollowEnabled, syncFollowToggle } from "./shell/follow";
+import { onPreviewAudition } from "./media/preview";
 import { initActiveSurfaceTracking } from "./find/active-surface";
 import { initFindBar } from "./find/find-bar";
 import { initFindShortcuts, registerProjectSearch } from "./find/shortcut";
@@ -97,6 +100,10 @@ if (
 initUiMode();
 initDesktopViewport();
 initTabBar();
+initMediaDock();
+// A cached page can return with its JS heap intact. End the audition before
+// page departure so pageshow/foreground recovery cannot restore playback.
+window.addEventListener("pagehide", () => mediaPlayer.close());
 initChatPanel();
 
 initActiveSurfaceTracking();
@@ -115,8 +122,9 @@ startCommitAgeTicker();
 initChangeOverviewClickHandler();
 initFilesPaneFilterControls();
 initFollowToggle();
+onPreviewAudition(() => { setFollowEnabled(false); syncFollowToggle(); });
 installAnchorHandlers();
-installMermaidTriggerHandler();
+initPreviewMediaZoom();
 initViewModeControls();
 initOutline();
 attachAutoStackObserver();

@@ -16,16 +16,13 @@ import nerdFontsLicenseAsset from "./assets/fonts/LICENSE-nerdfonts.txt" with { 
 import fontNoticesAsset from "./assets/fonts/NOTICES.md" with { type: "file" };
 import index from "./index.html";
 import { parseCommand, serveRemovedText, usageText, versionText, type WatchOptions } from "./cli/parse";
-import { LazyChatService } from "./chat/service";
 import { MultiAgentChatService } from "./chat/agents";
-import { ClaudeProvider } from "./chat/claude/provider";
-import { ClaudeRuntime } from "./chat/claude/runtime";
+import { registeredChatAgents } from "./chat/registered-agents";
 import { selectCanonicalChatRoot } from "./chat/workspace";
 import { runHashPassword, runHub } from "./hub/main";
 import { runStoredGitCredentialHelper } from "./hub/git-credential-helper";
 import { runSshAgentSupervisor } from "./hub/credential-ssh-supervisor";
 import {
-  formatSessionUrl,
   printIndexingStatus,
   printStartupBanner,
   startSupervisedStartupHeartbeat,
@@ -34,6 +31,7 @@ import { createNavigationFetchHandler, INTERNAL_SHELL_PATH, openBrowser, spaShel
 import { findNonGitWatchEntries, resolveWatchRoots, type WatchEntry } from "./server/roots";
 import { createWatchSession } from "./server/watch-session";
 import { buildFetchFallback, buildRoutes, SERVE_IDLE_TIMEOUT_SECONDS } from "./server/routes";
+import { startMediaHttpBoundary, type MediaHttpBoundary } from "./server/media-http-boundary";
 import { DEFAULT_PORT_SCAN_LIMIT, findFreePort } from "./server/port-probe";
 import { terminalBackendAvailable } from "./terminal/backend";
 import { createTerminalServer } from "./terminal/server";
@@ -53,6 +51,10 @@ import {
 } from "./debug/metrics";
 import { setGitMetricsSink } from "./document/git-base-ref";
 import { parseWatchdogArgs, runWatchdog } from "./watchdog/main";
+import { consumeChildPolicyDescriptor } from "./session-contract/bootstrap";
+import type { readChildPolicyBootstrap } from "./session-contract/policy";
+import { formatReadyLine, resolveUatuArgv, takePolicyBootstrapFlag } from "./session-contract/spawn";
+import { mintSessionToken } from "./session-contract/token";
 
 async function main() {
   // Watchdog mode short-circuits the rest of CLI parsing — when uatu is
@@ -60,6 +62,10 @@ async function main() {
   // (chokidar, server, terminal stack) should run. parseWatchdogArgs throws
   // on malformed input, which we surface to stderr.
   const argv = Bun.argv.slice(2);
+  let childPolicy: ReturnType<typeof readChildPolicyBootstrap> | null = null;
+  if (takePolicyBootstrapFlag(argv)) {
+    childPolicy = await consumeChildPolicyDescriptor();
+  }
   if (argv[0] === "--ssh-agent-supervisor") {
     if (argv.length !== 1) {
       process.exitCode = 2;
@@ -125,7 +131,7 @@ async function main() {
       await runHashPassword();
       return;
     }
-    await runWatch(parsed.options);
+    await runWatch(parsed.options, childPolicy);
   } catch (error) {
     console.error(`uatu: ${error instanceof Error ? error.message : String(error)}`);
     process.exit(1);
@@ -134,7 +140,11 @@ async function main() {
 
 // The session child. parseCommand only routes here for the hub's spawn
 // (--exit-on-stdin-close) or a source run; users get serveRemovedText().
-async function runWatch(options: WatchOptions) {
+async function runWatch(options: WatchOptions, childPolicy: ReturnType<typeof readChildPolicyBootstrap> | null = null) {
+  if (childPolicy && childPolicy.basePath !== options.basePath) {
+    childPolicy.dispose();
+    childPolicy = null;
+  }
   // Diagnostic plumbing comes before any heavy startup work — the cache dir
   // and the metrics registry are needed by createWatchSession and by the
   // watchdog spawn. Failures in this layer must never fail the watch session.
@@ -169,6 +179,9 @@ async function runWatch(options: WatchOptions) {
   // can tell slow from hung.
   const stopStartupHeartbeat = startSupervisedStartupHeartbeat(rootEntries, options, process.stdout);
   let watchSession: ReturnType<typeof createWatchSession> | null = null;
+  // Minted here, in the serve assembly, through the session contract: the one
+  // credential the routes check and the ready line carries.
+  const sessionToken = mintSessionToken();
   let server: ReturnType<typeof Bun.serve> | null = null;
   let terminalServer: ReturnType<typeof createTerminalServer> | null = null;
   let chatService: MultiAgentChatService | null = null;
@@ -191,37 +204,9 @@ async function runWatch(options: WatchOptions) {
   const chatRoot = await selectCanonicalChatRoot(rootEntries);
 
   try {
-    // Two agents, each with its own runtime nature (D4): OpenCode as a
-    // spawned loopback server, Claude Code as probe-only with
-    // per-conversation SDK sessions. Registration order is the picker
-    // order and the server default.
-    const claudeRuntime = new ClaudeRuntime({ workspacePath: chatRoot });
     chatService = new MultiAgentChatService({
       workspacePath: chatRoot,
-      agents: [
-        {
-          descriptor: { id: "opencode", name: "OpenCode" },
-          service: new LazyChatService({ workspacePath: chatRoot, metrics }),
-        },
-        {
-          descriptor: { id: "claude", name: "Claude Code" },
-          service: new LazyChatService({
-            workspacePath: chatRoot,
-            metrics,
-            agentRuntime: {
-              status: () => Promise.resolve(claudeRuntime.peekStatus()),
-              ensure: () => claudeRuntime.ensure(),
-              restart: () => claudeRuntime.restart(),
-              dispose: async () => claudeRuntime.dispose(),
-              createProvider: () => {
-                const executable = claudeRuntime.executablePath();
-                if (!executable) return null;
-                return new ClaudeProvider({ workspacePath: chatRoot, executable });
-              },
-            },
-          }),
-        },
-      ],
+      agents: registeredChatAgents({ workspacePath: chatRoot, metrics }),
     });
     watchSession = createWatchSession(rootEntries, options.follow, {
       respectGitignore: options.respectGitignore,
@@ -241,6 +226,7 @@ async function runWatch(options: WatchOptions) {
     const navigationFetch = createNavigationFetchHandler({
       getUnscopedRoots: () => watchSession!.getUnscopedRoots(),
       ensureDocument: id => watchSession!.ensureDocument(id),
+      pinDocument: id => watchSession!.pinDocument(id),
       isIndexComplete: () => watchSession!.getDiscoveryState().status === "ready",
       getEntries: () => rootEntries,
       getRespectGitignore: () => options.respectGitignore,
@@ -250,14 +236,17 @@ async function runWatch(options: WatchOptions) {
 
     const fetchFallback = buildFetchFallback({
       getTerminalServer: () => terminalServer,
-      getTerminalToken: () => watchSession!.getTerminalToken(),
+      getTerminalToken: () => sessionToken,
       navigationFetch,
       basePath: options.basePath,
     });
 
-    server = Bun.serve({
+    let boundary: MediaHttpBoundary<ReturnType<typeof Bun.serve>> | undefined;
+    let workspaceRoutes!: ReturnType<typeof buildRoutes>;
+    const mediaPath = `${options.basePath}api/media`;
+    const inner = Bun.serve({
       hostname: "127.0.0.1",
-      port: chosenPort,
+      port: 0,
       idleTimeout: SERVE_IDLE_TIMEOUT_SECONDS,
       routes: {
         // The HTMLBundle MUST appear as a literal at this call site so
@@ -278,7 +267,7 @@ async function runWatch(options: WatchOptions) {
         ...((options.basePath === "/"
           ? { "/": { GET: () => spaShellResponse(server!) } }
           : {}) as { "/": { GET: () => Promise<Response> } }),
-        ...buildRoutes({
+        ...(workspaceRoutes = buildRoutes({
           mode: "prod",
           assets: {
             mermaid: mermaidAsset,
@@ -295,15 +284,16 @@ async function runWatch(options: WatchOptions) {
           },
           getSession: () => watchSession!,
           chatService: chatService!,
-          getWorkspaceCredential: () => watchSession!.getTerminalToken(),
+          getWorkspaceCredential: () => sessionToken,
           basePath: options.basePath,
+          childPolicy: childPolicy?.basePath === options.basePath ? childPolicy : undefined,
           manifestScope: options.manifestScope,
           metrics,
           debug: options.debug,
           getMetricsSnapshot: () => metrics.snapshot(),
-        }),
+        })),
       },
-      fetch: (request, srv) => fetchFallback(request, srv),
+      fetch: (request, srv) => fetchFallback(boundary?.normalizeRequest(request) ?? request, boundary?.server ?? srv),
       // The serve options type is an XOR (websocket required, or absent) and
       // cannot express "present iff the terminal is enabled" — and this call
       // must stay a single object literal so Bun's bundler can analyze the
@@ -324,6 +314,12 @@ async function runWatch(options: WatchOptions) {
           }
         : undefined) as WebSocketHandler<Parameters<NonNullable<typeof terminalServer>["open"]>[0]["data"]>,
     });
+    boundary = startMediaHttpBoundary({ server: inner, hostname: "127.0.0.1", port: chosenPort,
+      isMediaRequest: request => new URL(request.url).pathname === mediaPath,
+      fetch: request => (workspaceRoutes[mediaPath] as { GET(request: Request): Response | Promise<Response>; HEAD(request: Request): Response | Promise<Response> })[request.method as "GET" | "HEAD"](request),
+    });
+    server = boundary.server;
+    await boundary.ready;
   } catch (error) {
     clearIndexingStatus();
     stopStartupHeartbeat();
@@ -386,6 +382,7 @@ async function runWatch(options: WatchOptions) {
       return;
     }
     shuttingDown = true;
+    childPolicy?.dispose();
     console.error("uatu: shutting down");
 
     // The OpenCode child is detached as its own process group, so dispose it
@@ -419,8 +416,8 @@ async function runWatch(options: WatchOptions) {
   process.on("SIGTERM", shutdown);
   process.on("SIGHUP", shutdown);
 
-  // --exit-on-stdin-close: a supervising wrapper (e.g. the desktop app) holds
-  // our stdin pipe for its whole lifetime. EOF means the supervisor is gone —
+  // --exit-on-stdin-close: the Hub holds this session's stdin pipe for its
+  // whole lifetime (session contract). EOF means the Hub is gone —
   // including by crash, where no signal is ever sent — so shut down instead of
   // running orphaned. Without the flag stdin's lifetime is deliberately
   // ignored (a source run piped through `tee` must not couple).
@@ -441,13 +438,14 @@ async function runWatch(options: WatchOptions) {
     process.stdin.on("close", onStdinGone);
   }
 
-  // The child credential gates terminal and chat controls. The browser strips
+  // The session token gates terminal and chat controls. The browser strips
   // it from location on first load and promotes it to the existing HttpOnly
-  // cookie; the hub captures and brokers the same value without exposing it.
-  const url = formatSessionUrl(
+  // cookie; the hub reads it off this ready line and brokers the same value
+  // without exposing it.
+  const url = formatReadyLine(
     server.port!,
     options.basePath,
-    watchSession.getTerminalToken(),
+    sessionToken,
   );
   printStartupBanner(process.stdout);
   console.log(url);
@@ -509,12 +507,8 @@ async function runWatch(options: WatchOptions) {
       // Bun.argv[1] is the script path and we must pass it. In a compiled
       // binary, Bun.argv[1] is the first user-supplied argument and the
       // process.execPath alone is the entry point.
-      const scriptArg = typeof Bun.argv[1] === "string" && /\.(ts|js)$/.test(Bun.argv[1])
-        ? [Bun.argv[1]]
-        : [];
       const watchdogArgv = [
-        process.execPath,
-        ...scriptArg,
+        ...resolveUatuArgv(),
         "--watchdog",
         String(process.pid),
         heartbeatPath,

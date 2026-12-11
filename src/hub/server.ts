@@ -2,11 +2,12 @@
 // the /s/<id>/ proxy dispatch. Assembled as a single fetch handler so the
 // gate provably runs before anything session- or dashboard-shaped executes.
 
-import { promises as fs } from "node:fs";
+import { promises as fs, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
 import type { ServerWebSocket } from "bun";
+import { startMediaHttpBoundary, type MediaHttpBoundary } from "../server/media-http-boundary";
 
 import hubMonoFontAsset from "../assets/fonts/HackNerdFontMono-Regular.woff2" with { type: "file" };
 import hubIcon192Asset from "../assets/icon-192.png" with { type: "file" };
@@ -47,7 +48,6 @@ import { clonePage, dashboardPage, loginPage, settingsPage, stoppedSessionPage }
 import { isPathAtOrBelow, normalizeAbsolutePath, pathsOverlap, type PathReservationCoordinator } from "./path-reservations";
 import {
   bridgeWebSocketHandlers,
-  childUrlFor,
   proxyHttp,
   upgradeToBridge,
   type BridgeData,
@@ -60,17 +60,23 @@ import type { AgentAccountsApi } from "./agent-account-service";
 import { createWorktreeApi, isWorktreeApiPath, WORKTREE_API_PATH, type WorktreeStartOutcome } from "./worktree-api";
 import { assertNoRegisteredWorktreeDependents, type WorktreeService } from "./worktree-service";
 import { WorktreeReconciler } from "./worktree-reconciler";
-import { checkoutGitLink, readCheckoutHead } from "./worktree-git";
+import { checkoutGitLink, folderPresence, readCheckoutHead } from "./worktree-git";
 import { WorktreeOperationError } from "../shared/worktree-contract";
 import { LiveEndpoint } from "./live-endpoint";
 import { createHubUpstreamSource } from "./live-source";
 import { defaultWorkspaceDisplayName, validateWorkspaceDisplayName, type WorkspaceRegistry } from "./registry";
 import { OnboardingError, resolveOnboardingAssignments, type WorkspaceOnboardingCoordinator } from "./onboarding";
 import { HubPreferencesError, type HubPreferencesStore } from "./preferences";
+import { PAGE_ORIGIN_HEADER } from "../session-contract/headers";
+import { classifySessionPath, classifySessionRequest, parseSessionPath, SESSION_TERMINAL_SESSIONS_PATH } from "../session-contract/paths";
+import type { VerifiedChatPolicy } from "../session-contract/policy";
+import { PersonalChatPreferencesError, type PersonalChatPreferencesStore } from "./personal-chat-preferences";
 import type { PersonalWorkspaceStateStore } from "./personal-state";
+import type { WorkerDismissalsStore } from "./worker-dismissals";
+import { handleWorkerDismissals, readAuthoritativeWorkerEvidence, WORKER_DISMISSALS_PATH } from "./worker-dismissals-api";
+import { observeWorkerProjection } from "./worker-dismissals-observation";
 import type { ActivityMarkSink } from "./activity-marks";
 import type { SessionManager } from "./sessions";
-import { PAGE_ORIGIN_HEADER } from "../terminal/auth";
 import type { TerminalSessionInfo } from "../terminal/server";
 import { MetricsRegistry } from "../debug/metrics";
 import { LIVE_STREAM_PATH } from "../shared/live-protocol";
@@ -97,6 +103,8 @@ export type HubDeps = {
   // harness leave the broker lazy, watching from its first activity feed.
   watchActivityFromStart?: boolean;
   preferences?: HubPreferencesStore;
+  personalChatPreferences?: PersonalChatPreferencesStore;
+  workerDismissals?: WorkerDismissalsStore;
   onboarding?: WorkspaceOnboardingCoordinator;
   folderManager?: Pick<FolderManager, "create" | "rename" | "remove" | "assertNoPendingMutation">;
   reservations?: PathReservationCoordinator;
@@ -162,12 +170,7 @@ type HubServer = UpgradableServer & {
   requestIP?(request: Request): { address: string } | null;
 };
 
-const SESSION_PATH = /^\/s\/([^/]+)(\/|$)/;
 const LIVE_SUBSCRIPTIONS_PATH = /^\/api\/hub\/live\/([^/]+)\/subscriptions$/;
-// The child's per-stream SSE routes are the internal hub↔child protocol the
-// broker subscribes to; through the hub they are refused, never proxied.
-// `/api/activity` is internal too (the activity summary the broker reads).
-const REFUSED_CHILD_STREAM_SUFFIXES = /^\/api\/(events|activity|chat\/notifications\/events|chat\/conversations\/(events|[^/]+\/events))$/;
 const CREDENTIAL_PATH = "/api/hub/credentials";
 const CREDENTIAL_TOOL_PATH = "/api/hub/credential-tools";
 
@@ -505,6 +508,9 @@ export function createHubFetchHandler(deps: HubDeps) {
   // the branch from the checkout's HEAD file, and `sourceRef` only from
   // recorded creation history. `createWorktree` marks a main checkout that
   // can host worktrees (a `.git` directory) — it is the fork entry point.
+  // `availability: "missing"` marks any registration whose folder is gone,
+  // a top-level one included (#504), read with one stat and no Git. A stat
+  // that fails for any reason but ENOENT/ENOTDIR does not make it missing.
   const worktreeStateFacts = async (): Promise<Map<string, Record<string, unknown>>> => {
     const facts = new Map<string, Record<string, unknown>>();
     const service = deps.worktrees;
@@ -533,8 +539,15 @@ export function createHubFetchHandler(deps: HubDeps) {
         if (origin !== undefined) fact.sourceRef = origin;
         const availability = await service.registeredAvailability(entry.id);
         if (availability !== "present") fact.availability = availability;
-      } else if (await checkoutGitLink(entry.path) === "directory") {
-        fact.createWorktree = true;
+      } else {
+        const gitLink = await checkoutGitLink(entry.path);
+        if (gitLink === "directory") fact.createWorktree = true;
+        // Only a folder established to be gone (ENOENT/ENOTDIR) is missing.
+        // One the Hub cannot stat stays as listed, as an unreadable linked
+        // worktree does: absence was never established.
+        else if (gitLink === "none" && await folderPresence(entry.path, { follow: true }) === "missing") {
+          fact.availability = "missing";
+        }
       }
       facts.set(entry.id, fact);
     }));
@@ -551,7 +564,7 @@ export function createHubFetchHandler(deps: HubDeps) {
         let shells: Pick<TerminalSessionInfo, "attached" | "label">[] | undefined;
         if (running) {
           try {
-            const url = childUrlFor(running, new URL(`http://x/s/${entry.id}/api/terminal/sessions`));
+            const url = running.link.url(SESSION_TERMINAL_SESSIONS_PATH);
             // Bounded: a wedged child that accepts but never answers must
             // degrade to an omitted summary, not hang the whole dashboard
             // state endpoint. Two seconds is generous for a loopback call.
@@ -1597,7 +1610,7 @@ export function createHubFetchHandler(deps: HubDeps) {
     // straight past the child's own gate to an interactive shell. Browsers
     // always send Origin on WebSocket upgrades and cross-origin fetches;
     // absent Origin (same-origin GETs, non-browser clients) passes.
-    const sessionMatch = SESSION_PATH.exec(pathname);
+    const sessionMatch = parseSessionPath(pathname);
     if (sessionMatch) {
       if (!csrfOk(request, session.transport)) {
         return json(403, { error: "cross-origin request rejected" }, NO_STORE_HEADERS);
@@ -1614,11 +1627,34 @@ export function createHubFetchHandler(deps: HubDeps) {
       }
       let workspaceId: string;
       try {
-        workspaceId = decodeURIComponent(sessionMatch[1]!);
+        workspaceId = decodeURIComponent(sessionMatch.workspaceId);
       } catch {
         return json(400, { error: "malformed workspace id" });
       }
-      const suffix = pathname.slice(sessionMatch[0].endsWith("/") ? sessionMatch[0].length - 1 : sessionMatch[0].length);
+      const { suffix } = sessionMatch;
+      if (suffix === WORKER_DISMISSALS_PATH) {
+        // Shares the session route's authenticated principal and cookie-origin
+        // protection. The lifecycle lock excludes concurrent forget/restart.
+        const workspace = registry.byId(workspaceId);
+        if (!workspace) return json(404, { error: "unknown workspace" }, NO_STORE_HEADERS);
+        const admittedRunning = sessions.get(workspaceId);
+        // Parse and bound exact-action admission BEFORE waiting. The callback
+        // still holds the lifecycle lock throughout authoritative I/O and save.
+        return handleWorkerDismissals(request, {
+          user: session.user, workspaceId, store: deps.workerDismissals,
+          runExclusive: operation => sessions.runExclusive(workspaceId, async () => {
+            if (registry.byId(workspaceId) !== workspace || sessions.get(workspaceId) !== admittedRunning) throw new Error("workspace generation changed");
+            return operation();
+          }),
+          read: async conversationId => {
+            const running = sessions.get(workspaceId);
+            if (!running) throw new Error("workspace unavailable");
+            const evidence = await readAuthoritativeWorkerEvidence(running, conversationId);
+            if (sessions.get(workspaceId) !== running) throw new Error("workspace generation changed");
+            return evidence;
+          },
+        });
+      }
       if (suffix === "/api/personal-state") {
         if (!registry.byId(workspaceId)) {
           return json(404, { error: `unknown workspace: ${workspaceId}` });
@@ -1647,7 +1683,7 @@ export function createHubFetchHandler(deps: HubDeps) {
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           if (message.startsWith("unknown workspace:")) return json(404, { error: message });
-          if (/personal state|documentPath|follow|previewMode|compareTarget|filesFilter|lastPtyId|unknown/.test(message)) {
+          if (/personal state|documentPath|follow|previewMode|compareTarget|filesFilter|showIgnored|lastPtyId|unknown/.test(message)) {
             return json(400, { error: message });
           }
           return json(500, { error: "failed to persist personal state" });
@@ -1670,14 +1706,25 @@ export function createHubFetchHandler(deps: HubDeps) {
         liveBroker.acknowledgeViewed(session.user, workspaceId);
         return new Response(null, { status: 204, headers: NO_STORE_HEADERS });
       }
-      if (REFUSED_CHILD_STREAM_SUFFIXES.test(suffix)) {
-        // Gone, not proxied: no request reaches the child for these. The
+      // The session's per-stream SSE routes, and its activity summary, are
+      // internal sources the live broker subscribes to; the session contract
+      // names them and through the hub they are refused, never proxied.
+      const refusal = classifySessionPath(request.method, suffix);
+      if (refusal === "refused-stream") {
+        // Gone, not proxied: no request reaches the session for these. The
         // body names the replacement so an old client or integration knows
         // where to go.
         return json(410, {
           error: `${suffix} is not served through the hub; live updates are delivered by the brokered stream at ${LIVE_STREAM_PATH}`,
           replacement: LIVE_STREAM_PATH,
         }, NO_STORE_HEADERS);
+      }
+      // Routes only the Hub calls, on the session's own listener: the
+      // readiness proof and the account-change notice. No page uses them and
+      // nothing replaces them, so through the hub they do not exist. Answered
+      // before the running-session check, so no request reaches the session.
+      if (refusal === "refused-internal") {
+        return json(404, { error: "not found" }, NO_STORE_HEADERS);
       }
       const running = sessions.get(workspaceId);
       if (!running) {
@@ -1686,7 +1733,25 @@ export function createHubFetchHandler(deps: HubDeps) {
       if (request.headers.get("upgrade")?.toLowerCase() === "websocket") {
         return upgradeToBridge(request, server, running);
       }
-      return proxyHttp(request, running);
+      const pathClass = classifySessionRequest(request.method, url.pathname, running.link.basePath);
+      if (pathClass === "local-discard") {
+        // Identity only: discard cannot consult or apply automatic policy.
+        return proxyHttp(request, running, { principal: session.user, revision: 0, autoBackgroundOnSteer: false });
+      }
+      if (pathClass === "policy-action") {
+        let policy: VerifiedChatPolicy;
+        try {
+          const state = deps.personalChatPreferences?.get(session.user);
+          if (!state) throw new Error("personal preferences unavailable");
+          policy = { principal: session.user, revision: state.revision, autoBackgroundOnSteer: state.autoBackgroundOnSteer };
+        } catch {
+          policy = { principal: session.user, revision: 0, autoBackgroundOnSteer: false, unavailable: true };
+        }
+        return proxyHttp(request, running, policy);
+      }
+      return proxyHttp(request, running, undefined, deps.workerDismissals
+        ? (conversationId, value) => observeWorkerProjection(deps.workerDismissals!, workspaceId, conversationId, value)
+        : undefined);
     }
 
     // Dashboard + its APIs.
@@ -1698,6 +1763,34 @@ export function createHubFetchHandler(deps: HubDeps) {
     }
     if (pathname === "/settings" && request.method === "GET") {
       return htmlResponse(settingsPage(session.user));
+    }
+    if (pathname === "/api/hub/settings/chat-preferences") {
+      if (request.method !== "GET" && !csrfOk(request, session.transport)) {
+        return json(403, { error: "cross-origin request rejected" }, NO_STORE_HEADERS);
+      }
+      if (request.method !== "GET" && request.method !== "PUT") {
+        return json(405, { error: "method not allowed" }, { ...NO_STORE_HEADERS, allow: "GET, PUT" });
+      }
+      // Identity is selected exclusively from the verified session. There
+      // are no query/header selectors on this closed personal resource.
+      if (url.search !== "" || request.headers.has("x-hub-user") || request.headers.has("x-hub-account")) {
+        return json(400, { error: "personal identity selectors are not supported" }, NO_STORE_HEADERS);
+      }
+      if (!deps.personalChatPreferences) return json(503, { error: "personal chat preferences are unavailable" }, NO_STORE_HEADERS);
+      try {
+        if (request.method === "GET") return json(200, deps.personalChatPreferences.get(session.user), NO_STORE_HEADERS);
+        let input: unknown;
+        try { input = await request.json(); } catch { return json(400, { error: "invalid JSON body" }, NO_STORE_HEADERS); }
+        return json(200, await deps.personalChatPreferences.update(session.user, input), NO_STORE_HEADERS);
+      } catch (error) {
+        if (error instanceof PersonalChatPreferencesError) {
+          return json(error.code === "conflict" ? 409 : error.code === "invalid-input" ? 400 : 503, {
+            error: error.message,
+            ...(error.current ? { current: error.current } : {}),
+          }, NO_STORE_HEADERS);
+        }
+        return json(503, { error: "personal chat preferences are unavailable" }, NO_STORE_HEADERS);
+      }
     }
     // The published JSON worktree family, behind the same gate as the
     // dashboard. A cookie transport keeps the same-origin rule on every
@@ -2066,7 +2159,10 @@ export function createHubFetchHandler(deps: HubDeps) {
             await personalState.forgetWorkspace(
               workspaceId,
               () => registry.remove(workspaceId),
-              async () => { await deps.credentialApi?.metadata.removeWorkspaceAssignments(workspaceId); },
+              async () => {
+                await deps.workerDismissals?.forgetWorkspace(workspaceId);
+                await deps.credentialApi?.metadata.removeWorkspaceAssignments(workspaceId);
+              },
             );
             return "forgotten";
           });
@@ -2109,11 +2205,36 @@ function assembleLive(deps: HubDeps): { live: LiveEndpoint; liveBroker: LiveBrok
     },
     metrics,
   });
+  if (deps.workerDismissals) liveBroker.observeWorkerConversations((workspaceId, conversationId, value) => {
+    observeWorkerProjection(deps.workerDismissals!, workspaceId, conversationId, value);
+  });
+  // Installed once per endpoint/store pair, including the separately assembled
+  // production endpoint. Changed marks notify after atomic commits; storage
+  // health invalidations make personal reads report failure without touching chat.
+  if (deps.workerDismissals) bindWorkerDismissals(deps.workerDismissals, live);
   return { live, liveBroker };
 }
 
-// Starts the hub's Bun.serve with TLS when configured and the WebSocket
-// bridge handlers wired.
+const dismissalBindings = new WeakMap<LiveEndpoint, WeakSet<WorkerDismissalsStore>>();
+function bindWorkerDismissals(store: WorkerDismissalsStore, live: LiveEndpoint): void {
+  let stores = dismissalBindings.get(live);
+  if (!stores) { stores = new WeakSet(); dismissalBindings.set(live, stores); }
+  if (stores.has(store)) return;
+  stores.add(store);
+  store.subscribe((scope, notice) => live.invalidatePersonal(scope.user, scope.workspaceId, notice));
+}
+
+// Starts the public HTTP/TLS media boundary around the private Bun router
+// and its existing WebSocket bridge handlers.
+// Which requests the Hub's media boundary streams: a session's media path,
+// under any workspace prefix, as the session contract classifies it. The
+// classification is method-independent; the boundary admits only GET and
+// HEAD itself.
+export function isHubMediaRequest(request: Request): boolean {
+  const session = parseSessionPath(new URL(request.url).pathname);
+  return session !== null && classifySessionPath(request.method, session.suffix) === "media";
+}
+
 export function startHubServer(deps: HubDeps) {
   const cloneJobs = deps.cloneJobs ?? new CloneJobManager({
     processFactory: new CloneProcessAdapter({ gitCommand: deps.gitCommand }),
@@ -2127,15 +2248,14 @@ export function startHubServer(deps: HubDeps) {
   deps.notifications?.usePresence(liveBroker);
   const worktreeReconciler = assembleWorktreeReconciler(deps, liveBroker);
   const handler = createHubFetchHandler({ ...deps, cloneJobs, live, liveBroker, ...(worktreeReconciler ? { worktreeReconciler } : {}) });
-  const server = Bun.serve<BridgeData>({
-    hostname: deps.config.host,
-    port: deps.config.port,
+  let boundary: MediaHttpBoundary<ReturnType<typeof Bun.serve<BridgeData>>> | undefined;
+  const tls = deps.config.tls ? { cert: readFileSync(deps.config.tls.cert), key: readFileSync(deps.config.tls.key) } : undefined;
+  const inner = Bun.serve<BridgeData>({
+    hostname: "127.0.0.1",
+    port: 0,
     // SSE and long-lived terminal sockets must never be idle-reaped.
     idleTimeout: 0,
-    ...(deps.config.tls
-      ? { tls: { cert: Bun.file(deps.config.tls.cert), key: Bun.file(deps.config.tls.key) } }
-      : {}),
-    fetch: (request, server) => handler(request, server),
+    fetch: (request, server) => handler(boundary?.normalizeRequest(request) ?? request, boundary?.server ?? server),
     websocket: {
       open(socket: ServerWebSocket<BridgeData>) {
         bridgeWebSocketHandlers.open(socket);
@@ -2148,5 +2268,9 @@ export function startHubServer(deps: HubDeps) {
       },
     },
   });
-  return Object.assign(server, { cloneJobs, live, liveBroker, worktreeReconciler });
+  boundary = startMediaHttpBoundary({ server: inner, hostname: deps.config.host, port: deps.config.port, tls,
+    isMediaRequest: isHubMediaRequest,
+    fetch: (request, server) => handler(request, server),
+  });
+  return Object.assign(boundary.server, { ready: boundary.ready, cloneJobs, live, liveBroker, worktreeReconciler });
 }

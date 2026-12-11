@@ -4,10 +4,10 @@ import path from "node:path";
 
 import { ConversationReplay } from "../../src/chat/replay";
 import { NotificationFeed } from "../../src/chat/notification-feed";
-import { deriveConversationTitle, QueuedMessageNotHeldError, ReversibleHistoryUnsupportedError, UnknownAttachmentError, UsageUnsupportedError } from "../../src/chat/adapter";
+import { deriveConversationTitle, QueuedMessageNotHeldError, ReversibleHistoryUnsupportedError, SendNowUnavailableError, SendNowUnsupportedError, SteeringUnsupportedError, UnknownAttachmentError, UsageUnsupportedError } from "../../src/chat/adapter";
 import { createAttachmentStore } from "../../src/chat/attachment-store";
 import { ConversationInventoryBroadcaster, type ConversationInventorySubscription } from "../../src/chat/inventory-broadcaster";
-import { ReversibleHistoryTargetError } from "../../src/chat/provider";
+import { AgentLoginRequiredError, ReversibleHistoryTargetError } from "../../src/chat/provider";
 import type { WorkspaceChatService } from "../../src/chat/service";
 import { ConversationNotFoundError } from "../../src/chat/workspace";
 import { isLiveConversationStatus, type AgentUsageReport, type ChatAccountChange, type ChatLoginState, type BackgroundTaskOutput, type UsageReadMode, type UsageReadResult } from "../../src/chat/types";
@@ -24,6 +24,8 @@ import type {
   ConversationSnapshot,
   ConversationSummary,
   MessageAttachment,
+  MessageDelivery,
+  QueueChangeKind,
   ModelSelection,
   PermissionOutcome,
   QueuedMessage,
@@ -46,9 +48,14 @@ type FakeE2EChatServiceOptions = {
   // The persistent-approval sentence this fake's permission cards carry —
   // per agent, exactly as the real descriptors declare their own.
   permissionScopeNote?: string;
+  // The agent's own login command, for its login-required refusals.
+  loginCommand?: string;
   // Capabilities this fake declares beyond the shared default set (a
   // Claude-shaped fixture declares typed model ids; the OpenCode one does not).
   extraCapabilities?: ChatCapability[];
+  // The whole declaration instead of the default set, for a fixture shaped
+  // like an agent that lacks some of the defaults (Antigravity).
+  capabilities?: ChatCapability[];
 };
 
 export type UsageReadOutcome = {
@@ -66,6 +73,8 @@ export class FakeE2EChatService implements WorkspaceChatService {
   private generation = "e2e-chat-1";
   private nextId = 1;
   private readonly conversations = new Map<string, ConversationSummary>();
+  // Immediate steers sent and not yet confirmed, per conversation.
+  private readonly awaitingSteers = new Map<string, ConversationItem[]>();
   private readonly items = new Map<string, Map<string, ConversationItem>>();
   private readonly authoritativeItems = new Map<string, ConversationItem[]>();
   private readonly revertBoundaries = new Map<string, string>();
@@ -77,7 +86,7 @@ export class FakeE2EChatService implements WorkspaceChatService {
   private readonly olderItems = new Map<string, ConversationItem[]>();
   // Mirrors the real adapter's workspace-held queue: busy submissions wait
   // here, deliver on the turn's own end, pause on cancellation.
-  private readonly queues = new Map<string, QueuedMessage[]>();
+  private readonly queues = new Map<string, Array<QueuedMessage & { configuration: ConversationConfiguration }>>();
   private readonly dormant = new Set<string>();
   private nextCreatedConfiguration: ConversationConfiguration = {};
   // Conversations a subagent runs as. The real adapter keeps them out of the
@@ -114,6 +123,11 @@ export class FakeE2EChatService implements WorkspaceChatService {
   // enough of a window for a test to deterministically switch conversations
   // while the request is in flight.
   private failNextPrompt = false;
+  private refuseCreationForLogin = false;
+
+  refuseCreation(refuse: boolean): void {
+    this.refuseCreationForLogin = refuse;
+  }
   private failNextReversible: "undo" | "redo" | null = null;
   private failNextHistory = false;
   private failNextOlderHistory = false;
@@ -153,7 +167,7 @@ export class FakeE2EChatService implements WorkspaceChatService {
   }
 
   private defaultCapabilities(): ChatCapability[] {
-    return [...FakeE2EChatService.DEFAULT_CAPABILITIES, ...(this.options.extraCapabilities ?? [])];
+    return [...this.options.capabilities ?? FakeE2EChatService.DEFAULT_CAPABILITIES, ...(this.options.extraCapabilities ?? [])];
   }
 
   private static defaultModels(): ChatModel[] {
@@ -346,6 +360,8 @@ export class FakeE2EChatService implements WorkspaceChatService {
   }
 
   async createConversation(): Promise<ConversationSnapshot> {
+    // An agent that owns its login refuses creation while it has none.
+    if (this.refuseCreationForLogin) throw new AgentLoginRequiredError(`${this.agentName} is not logged in. Run ${this.options.loginCommand ?? "its login command"} where UatuCode runs and sign in.`);
     const id = `conversation-${this.nextId++}`;
     const conversation: ConversationSummary = {
       id,
@@ -362,6 +378,13 @@ export class FakeE2EChatService implements WorkspaceChatService {
     this.replay.set(id, new ConversationReplay(this.generation, id, 64 * 1024));
     this.invalidateInventory();
     return this.snapshot(id);
+  }
+
+  async workerEvidence(id: string): Promise<import("../../src/chat/worker-dismissal-evidence").WorkerEvidenceSnapshot> {
+    const { compactWorkerEvidence } = await import("../../src/chat/worker-dismissal-evidence");
+    const snapshot = await this.history(id);
+    const older = snapshot.olderCursor ? (await this.history(id, { cursor: snapshot.olderCursor })).items : [];
+    return { version: 1, conversationId: id, complete: true, entries: compactWorkerEvidence([...older, ...snapshot.items]) };
   }
 
   async history(id: string, options: { cursor?: string } = {}): Promise<ConversationSnapshot> {
@@ -398,18 +421,35 @@ export class FakeE2EChatService implements WorkspaceChatService {
     return this.attachmentStore.resolve(id);
   }
 
-  async prompt(id: string, requestId: string, text: string, model?: ModelSelection, mode?: string, variant?: string, attachments?: MessageAttachment[]): Promise<{
+  async prompt(id: string, requestId: string, text: string, model?: ModelSelection, mode?: string, variant?: string, attachments?: MessageAttachment[], delivery?: MessageDelivery): Promise<{
     messageId: string;
-    held: boolean;
+    pending: boolean;
+    delivery: MessageDelivery;
     conversation?: ConversationSummary;
     configuration: ConversationConfiguration;
+    operation?: "reload";
   }> {
     if (mode) this.promptModes.push(mode);
     if (variant) this.promptVariants.push(variant);
     const key = `prompt:${id}:${requestId}`;
-    const existing = this.receipts.get(key) as { messageId: string; held: boolean; configuration: ConversationConfiguration; conversation?: ConversationSummary } | undefined;
+    const existing = this.receipts.get(key) as { messageId: string; pending: boolean; delivery: MessageDelivery; configuration: ConversationConfiguration; conversation?: ConversationSummary } | undefined;
     if (existing) return existing;
     const conversation = this.require(id);
+    // An `immediate-steering` agent takes a busy steer into the running turn
+    // as the adapter reports it for Antigravity: answered at once as sent,
+    // with no dock entry and no configuration change, and confirmed with its
+    // row only when the turn carrying it completes (add-antigravity-chat D9).
+    if (delivery === "steer" && this.capabilities.includes("immediate-steering") && !this.capabilities.includes("steering")
+      && (conversation.status === "running" || conversation.status === "sending")
+      && !(text.startsWith("/") && (await this.commands()).some(command => text.slice(1).split(/\s/, 1)[0] === command.name))) {
+      await new Promise(resolve => setTimeout(resolve, 75));
+      const messageId = `message-${this.nextId++}`;
+      const item: ConversationItem = { id: `message:${messageId}`, type: "user_message", createdAt: Date.now(), text, requestId, ...(attachments?.length ? { attachments } : {}) };
+      this.awaitingSteers.set(id, [...this.awaitingSteers.get(id) ?? [], item]);
+      const result = { messageId, pending: false, delivery: "steer" as const, configuration: this.configurations.get(id) ?? {}, awaitingConfirmation: true as const };
+      this.receipts.set(key, result);
+      return result;
+    }
     const previousConfiguration = this.configurations.get(id) ?? {};
     const configuration: ConversationConfiguration = {
       ...previousConfiguration,
@@ -448,12 +488,17 @@ export class FakeE2EChatService implements WorkspaceChatService {
     if (JSON.stringify(previousConfiguration) !== JSON.stringify(configuration)) {
       this.replay.get(id)!.publish({ type: "conversation.configuration", configuration });
     }
+    // Tests listing the built-in reload command model its acceptance contract,
+    // not just its streamed row. Otherwise the UI correctly drops its pending
+    // reload guess as soon as this response lands, racing the test's completion.
+    const operation = /^\/reload(?:\s|$)/.test(text.trim()) && (await this.commands()).some(command => command.name === "reload" && command.kind === "command")
+      ? { operation: "reload" as const } : {};
     // A restored draft starts a replacement branch. Commit the hidden suffix
     // first, then admit this prompt before any older held messages resume.
     if (this.revertBoundaries.has(id)) {
       this.commitRevertedBranch(id);
       const messageId = this.dispatch(id, text, requestId, attachmentRefs);
-      const result = { messageId, held: false, configuration };
+      const result = { messageId, pending: false, delivery: "queue" as const, configuration, ...operation };
       this.receipts.set(key, result);
       return result;
     }
@@ -461,7 +506,7 @@ export class FakeE2EChatService implements WorkspaceChatService {
     // holds the message instead of delivering it, exactly like the adapter.
     const queue = this.queues.get(id) ?? [];
     if (conversation.status === "running" || conversation.status === "sending" || queue.length > 0) {
-      const held: QueuedMessage = { id: `held-${this.nextId++}`, text, queuedAt: Date.now(), requestId, ...(attachmentRefs.length ? { attachments: attachmentRefs } : {}) };
+      const held = { id: `held-${this.nextId++}`, text, queuedAt: Date.now(), delivery: "queue" as const, requestId, configuration: structuredClone(configuration), ...(attachmentRefs.length ? { attachments: attachmentRefs } : {}) };
       queue.push(held);
       this.queues.set(id, queue);
       this.dormant.delete(id);
@@ -469,7 +514,7 @@ export class FakeE2EChatService implements WorkspaceChatService {
       // A submission onto an idle conversation with a backlog reactivates
       // the queue, exactly like the adapter's schedule-on-hold.
       if (conversation.status !== "running" && conversation.status !== "sending") this.deliverNext(id);
-      const result = { messageId: held.id, held: true, configuration };
+      const result = { messageId: held.id, pending: true, delivery: "queue" as const, configuration };
       this.receipts.set(key, result);
       return result;
     }
@@ -479,9 +524,14 @@ export class FakeE2EChatService implements WorkspaceChatService {
       this.conversations.set(id, renamed);
     }
     const messageId = this.dispatch(id, text, requestId, attachmentRefs);
-    const result = { messageId, held: false, configuration, ...(renamed ? { conversation: renamed } : {}) };
+    const result = { messageId, pending: false, delivery: "queue" as const, configuration, ...operation, ...(renamed ? { conversation: renamed } : {}) };
     this.receipts.set(key, result);
     return result;
+  }
+
+  async discardUnconfirmedSteer(id: string, _messageId: string, _requestId: string, _uncertaintyId: string): Promise<{ discarded: true; outcomeUnconfirmed: true }> {
+    this.require(id);
+    throw new QueuedMessageNotHeldError();
   }
 
   async removeQueued(id: string, messageId: string, requestId: string): Promise<{ removed: true }> {
@@ -517,12 +567,54 @@ export class FakeE2EChatService implements WorkspaceChatService {
     if (!queue || !held) return;
     queue.shift();
     if (queue.length === 0) this.queues.delete(id);
+    this.publishConfiguration(id, structuredClone(held.configuration));
     this.dispatch(id, held.text, held.requestId, held.attachments);
     this.publishQueue(id, { kind: "delivered", messageId: held.id });
   }
 
-  private publishQueue(id: string, change: { kind: "held" | "removed" | "delivered"; messageId: string }): void {
-    this.replay.get(id)!.publish({ type: "conversation.queue", queued: structuredClone(this.queues.get(id) ?? []), change });
+  private publishQueue(id: string, change: { kind: QueueChangeKind; messageId: string }): void {
+    this.replay.get(id)!.publish({ type: "conversation.queue", queued: this.dock(id), change });
+  }
+
+  // The held queue as the wire shows it: paused while dormant or behind a
+  // staged revert, as the adapter derives it (opencode-v2-steering D3).
+  private dock(id: string): QueuedMessage[] {
+    const paused = this.dormant.has(id) || this.revertBoundaries.has(id);
+    return (this.queues.get(id) ?? []).map(({ configuration: _configuration, ...held }) => ({ ...structuredClone(held), ...(paused ? { paused: true as const } : {}) }));
+  }
+
+  // This fake never steers: it stands in for Claude Code and OpenCode 1.x,
+  // whose busy submissions always queue. The real 2.x stack is exercised
+  // end to end through the scripted OpenCode server instead (design D13).
+  async changeDelivery(id: string, _messageId: string, _requestId: string, _delivery: MessageDelivery): Promise<{ messageId: string; delivery: MessageDelivery }> {
+    this.require(id);
+    throw new SteeringUnsupportedError();
+  }
+
+  /**
+   * Send now on an agent with `send-now` but no `steering` (design D8): only
+   * while nothing runs, the chosen held message is dispatched under its own
+   * configuration ahead of the others, which stay held — and dormant, if
+   * they were.
+   */
+  async sendNow(id: string, messageId: string, requestId: string): Promise<{ messageId: string; delivery: MessageDelivery }> {
+    const key = `send-now:${id}:${requestId}`;
+    const existing = this.receipts.get(key) as { messageId: string; delivery: MessageDelivery } | undefined;
+    if (existing) return existing;
+    const conversation = this.require(id);
+    if (!this.capabilities.includes("send-now")) throw new SendNowUnsupportedError();
+    if (conversation.status === "running" || conversation.status === "sending") throw new SendNowUnavailableError();
+    const queue = this.queues.get(id) ?? [];
+    const index = queue.findIndex(held => held.id === messageId);
+    if (index < 0) throw new QueuedMessageNotHeldError();
+    const [held] = queue.splice(index, 1);
+    if (queue.length === 0) this.queues.delete(id);
+    this.publishConfiguration(id, structuredClone(held!.configuration));
+    this.dispatch(id, held!.text, held!.requestId, held!.attachments);
+    this.publishQueue(id, { kind: "delivered", messageId: held!.id });
+    const result = { messageId: held!.id, delivery: "queue" as const };
+    this.receipts.set(key, result);
+    return result;
   }
 
   async renameConversation(id: string, requestId: string, rawTitle: string): Promise<{ conversation: ConversationSummary }> {
@@ -547,6 +639,9 @@ export class FakeE2EChatService implements WorkspaceChatService {
     // Cancel pauses the queue before the status transition can deliver.
     if (this.queues.get(id)?.length) this.dormant.add(id);
     this.setStatus(id, "interrupted");
+    for (const held of this.queues.get(id) ?? []) {
+      this.publishQueue(id, { kind: "paused", messageId: held.id });
+    }
     const result = { cancelled: true } as const;
     this.receipts.set(key, result);
     return result;
@@ -735,6 +830,8 @@ export class FakeE2EChatService implements WorkspaceChatService {
   }
 
   reset(): void {
+    this.awaitingSteers.clear();
+    this.refuseCreationForLogin = false;
     this.login = undefined;
     this.accountsRevision = 0;
     this.catalogRevision = 0;
@@ -987,6 +1084,16 @@ export class FakeE2EChatService implements WorkspaceChatService {
     this.subscriptions.clear();
   }
 
+  // Exercise the production replay budget and terminal resync without a fake
+  // provider mutation or disconnect. Core adapter admission is tested separately.
+  recoverItems(id: string, updates: ConversationItem[]): void {
+    this.require(id);
+    const publish = this.replay.get(id)!.prepareBatch(updates.map(item => ({ type: "item.upsert" as const, item })));
+    for (const item of updates) this.items.get(id)!.set(item.id, item);
+    this.authoritativeItems.set(id, [...this.items.get(id)!.values()]);
+    publish();
+  }
+
   rotateGeneration(): void {
     this.disconnect();
     this.generation = `e2e-chat-${this.nextId++}`;
@@ -1183,7 +1290,7 @@ export class FakeE2EChatService implements WorkspaceChatService {
       generation: this.generation,
       cursor: this.replay.get(id)!.latestCursor(),
       items: [...this.items.get(id)!.values()],
-      queued: structuredClone(this.queues.get(id) ?? []),
+      queued: this.dock(id),
       ...(this.capabilities.includes("reversible-history")
         ? { reversibleHistory: this.reversibleState(id) }
         : {}),
@@ -1199,6 +1306,17 @@ export class FakeE2EChatService implements WorkspaceChatService {
       this.notificationFeed.publish({ type: "notification", notification: {
         id: JSON.stringify([id, "turn-completed", sourceId]), conversationId: id, sourceId, kind: "turn-completed", createdAt: Date.now(),
       } });
+    }
+    // The turn's end confirms the steers it carried; one that did not
+    // complete leaves them unconfirmed.
+    const awaiting = this.awaitingSteers.get(id);
+    if (awaiting && !isLiveConversationStatus(status)) {
+      this.awaitingSteers.delete(id);
+      if (status === "completed") for (const item of awaiting) {
+        this.authoritativeItems.get(id)!.push(item);
+        this.items.get(id)!.set(item.id, item);
+        this.replay.get(id)!.publish({ type: "item.upsert", item });
+      }
     }
     this.conversations.set(id, { ...conversation, status, updatedAt: this.nextId });
     this.replay.get(id)!.publish({ type: "conversation.status", status, ...(message ? { message } : {}) });

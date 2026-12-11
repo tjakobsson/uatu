@@ -1,10 +1,8 @@
 import { ChatAdapter, type ChatAdapterOptions, type ChatEventMetrics } from "./adapter";
+import type { ChatActionContext, AutomaticBackgroundFeedback } from "./types";
 import { NotificationFeed } from "./notification-feed";
 import { createAttachmentStore, type AttachmentStore, type StoredAttachment } from "./attachment-store";
-import { OpenCodeService, type OpenCodeGeneration, type OpenCodeServiceOptions } from "./opencode/opencode-service";
 import { ConversationInventoryBroadcaster, type ConversationInventorySubscription } from "./inventory-broadcaster";
-import { createOpenCodeV1Provider } from "./opencode/v1/provider";
-import { createOpenCodeV2Provider } from "./opencode/v2/provider";
 import type { ChatProvider } from "./provider";
 import type { ReplaySubscription } from "./replay";
 import type {
@@ -18,6 +16,7 @@ import type {
   ConversationSnapshot,
   ConversationSummary,
   MessageAttachment,
+  MessageDelivery,
   PermissionOutcome,
   ModelSelection,
   QuestionOutcome,
@@ -54,17 +53,28 @@ export interface WorkspaceChatService {
   subscribeActivity(options?: { signal?: AbortSignal }): Promise<ConversationInventorySubscription>;
   createConversation(): Promise<ConversationSnapshot>;
   history(id: string, options?: { cursor?: string; limit?: number }): Promise<ConversationSnapshot>;
+  workerEvidence?(id: string): Promise<import("./worker-dismissal-evidence").WorkerEvidenceSnapshot>;
   subscribe(id: string, options?: { cursor?: string; signal?: AbortSignal }): Promise<{
     snapshot: ConversationSnapshot;
     events: ReplaySubscription;
   }>;
-  prompt(id: string, requestId: string, text: string, model?: ModelSelection, mode?: string, variant?: string, attachments?: MessageAttachment[]): Promise<{
+  prompt(id: string, requestId: string, text: string, model?: ModelSelection, mode?: string, variant?: string, attachments?: MessageAttachment[], delivery?: MessageDelivery, context?: ChatActionContext, operationReceipt?: string): Promise<{
     messageId: string;
-    held: boolean;
+    // Accepted but not delivered yet: held by the workspace or pending with
+    // the agent, as `delivery` says (opencode-v2-steering D5).
+    pending: boolean;
+    delivery: MessageDelivery;
     configuration: ConversationConfiguration;
     conversation?: ConversationSummary;
-  }>;
+    awaitingConfirmation?: true;
+  } & AutomaticBackgroundFeedback>;
+  /** Remove a held message, or withdraw a steer from the agent (D7). */
   removeQueued(id: string, messageId: string, requestId: string): Promise<{ removed: true }>;
+  discardUnconfirmedSteer(id: string, messageId: string, requestId: string, uncertaintyId: string): Promise<{ discarded: true; outcomeUnconfirmed: true }>;
+  /** Switch a pending message between steer and queue (D7, D8). */
+  changeDelivery(id: string, messageId: string, requestId: string, delivery: MessageDelivery, context?: ChatActionContext, operationReceipt?: string): Promise<{ messageId: string; delivery: MessageDelivery } & AutomaticBackgroundFeedback>;
+  /** Send a pending message now (D8). */
+  sendNow(id: string, messageId: string, requestId: string, context?: ChatActionContext, operationReceipt?: string): Promise<{ messageId: string; delivery: MessageDelivery } & AutomaticBackgroundFeedback>;
   // The attachment store is workspace state, not agent state: uploads and
   // serving work regardless of whether the agent runtime is up.
   saveAttachment(bytes: Uint8Array): Promise<{ id: string; mimeType: string; sizeBytes: number }>;
@@ -78,6 +88,8 @@ export interface WorkspaceChatService {
   respondPermission(id: string, interactionId: string, requestId: string, outcome: PermissionOutcome, choiceId?: string): Promise<{ outcome: PermissionOutcome }>;
   respondQuestion(id: string, interactionId: string, requestId: string, outcome: QuestionOutcome): Promise<{ outcome: QuestionOutcome }>;
   stopTask(id: string, taskId: string, requestId: string): Promise<{ stopped: true }>;
+  backgroundBlockingWork?(id: string, requestId: string): Promise<{ accepted: true }>;
+  generate?(id: string, requestId: string, question: string): Promise<{ text: string }>;
   /** End a session held for its scheduled wakeups (design D5 of claude-scheduled-wakeups). */
   release(id: string, requestId: string): Promise<{ released: true }>;
   /** Cancel one scheduled wakeup, live or paused; it never fires again. */
@@ -100,8 +112,9 @@ export class ChatUnavailableError extends Error {
 
 /**
  * The lifecycle every agent runtime shares (D4). OpenCode implements it with
- * a spawned loopback server; an agent with no long-lived idle process (a
- * per-conversation runtime) implements the same surface from probes alone.
+ * a spawned loopback server (`opencode/agent-runtime.ts`); an agent with no
+ * long-lived idle process (a per-conversation runtime) implements the same
+ * surface from probes alone (`path-agent-runtime.ts`).
  */
 export interface AgentRuntime {
   /**
@@ -122,27 +135,13 @@ export interface AgentRuntime {
   createProvider(): ChatProvider | null;
 }
 
-/**
- * Builds the provider for a ready OpenCode server. Which factory runs is the
- * server's generation, decided by its readiness answer: the 1.x stack over
- * `@opencode-ai/sdk`, the 2.x stack over `@opencode/client`.
- */
-export type OpenCodeProviderFactory = (options: { endpoint: string; password: string; directory: string; generation: OpenCodeGeneration }) => ChatProvider;
-export type OpenCodeProviderFactories = Partial<Record<OpenCodeGeneration, OpenCodeProviderFactory>>;
-
-const DEFAULT_PROVIDER_FACTORIES: Record<OpenCodeGeneration, OpenCodeProviderFactory> = {
-  1: createOpenCodeV1Provider,
-  2: createOpenCodeV2Provider,
-};
-
-export type LazyChatServiceOptions = OpenCodeServiceOptions & {
-  // A complete agent stack. When present it owns lifecycle and provider
-  // construction, and the OpenCode-specific options below are unused.
-  agentRuntime?: AgentRuntime;
-  runtime?: OpenCodeService;
-  // One factory for every generation (a test double), or a factory per
-  // generation, each defaulting to the real stack for that generation.
-  createProvider?: OpenCodeProviderFactory | OpenCodeProviderFactories;
+export type LazyChatServiceOptions = {
+  workspacePath: string;
+  // The owning agent's name, for the availability messages this service
+  // writes itself once its runtime has reported ready.
+  agentName: string;
+  // The agent's complete stack: it owns lifecycle and provider construction.
+  runtime: AgentRuntime;
   createAdapter?: (options: ChatAdapterOptions) => ChatAdapter;
   // Overrides the XDG-resolved store; the e2e harness points this at a
   // temporary directory.
@@ -155,6 +154,7 @@ export type LazyChatServiceOptions = OpenCodeServiceOptions & {
 export class LazyChatService implements WorkspaceChatService {
   readonly notificationFeed = new NotificationFeed();
   private readonly runtime: AgentRuntime;
+  private readonly agentName: string;
   private readonly workspacePath: string;
   private readonly createAdapter: NonNullable<LazyChatServiceOptions["createAdapter"]>;
   private readonly attachmentStore: AttachmentStore;
@@ -172,7 +172,8 @@ export class LazyChatService implements WorkspaceChatService {
 
   constructor(options: LazyChatServiceOptions) {
     this.workspacePath = options.workspacePath;
-    this.runtime = options.agentRuntime ?? openCodeAgentRuntime(options);
+    this.runtime = options.runtime;
+    this.agentName = options.agentName;
     this.createAdapter = options.createAdapter ?? (adapterOptions => new ChatAdapter(adapterOptions));
     this.attachmentStore = options.attachmentStore ?? createAttachmentStore({ workspacePath: options.workspacePath });
     this.metrics = options.metrics;
@@ -218,12 +219,12 @@ export class LazyChatService implements WorkspaceChatService {
       // request — must not lock chat into "unavailable" for the process
       // lifetime; a genuinely incompatible server just fails the probe again.
       if (error instanceof ChatUnavailableError) {
-        return { state: "unavailable", reason: "startup-failed", message: "OpenCode is restarting; chat will retry." };
+        return { state: "unavailable", reason: "startup-failed", message: `${this.agentName} is restarting; chat will retry.` };
       }
       return {
         state: "unavailable",
         reason: "unsupported",
-        message: "The installed OpenCode version is not compatible with chat.",
+        message: `The installed ${this.agentName} version is not compatible with chat.`,
       };
     }
   }
@@ -284,13 +285,22 @@ export class LazyChatService implements WorkspaceChatService {
   async subscribeInventory(options: { signal?: AbortSignal } = {}) { return (await this.requireAdapter()).subscribeInventory(options.signal); }
   // The current adapter only, never requireAdapter(): reading activity must
   // not start the runtime. No adapter means nothing can be working or waiting.
-  async activity(): Promise<ChatActivity> { return this.adapter?.activity() ?? { working: false, awaiting: false }; }
+  async activity(): Promise<ChatActivity> { return this.adapter?.activity() ?? { working: false, awaiting: false, unresolved: false }; }
   async subscribeActivity(options: { signal?: AbortSignal } = {}) { return this.activityChanges.subscribe(options.signal); }
   async createConversation() { return (await this.requireAdapter()).createConversation(); }
   async history(id: string, options?: { cursor?: string; limit?: number }) { return (await this.requireAdapter()).history(id, options); }
+  async workerEvidence(id: string) { return (await this.requireAdapter()).workerEvidence(id); }
   async subscribe(id: string, options?: { cursor?: string; signal?: AbortSignal }) { return (await this.requireAdapter()).subscribe(id, options); }
-  async prompt(id: string, requestId: string, text: string, model?: ModelSelection, mode?: string, variant?: string, attachments?: MessageAttachment[]) { return (await this.requireAdapter()).prompt(id, requestId, text, model, mode, variant, attachments); }
+  async prompt(id: string, requestId: string, text: string, model?: ModelSelection, mode?: string, variant?: string, attachments?: MessageAttachment[], delivery?: MessageDelivery, context?: ChatActionContext, operationReceipt?: string) { return (await this.requireAdapter()).prompt(id, requestId, text, model, mode, variant, attachments, delivery, context, operationReceipt); }
   async removeQueued(id: string, messageId: string, requestId: string) { return (await this.requireAdapter()).removeQueued(id, messageId, requestId); }
+  async discardUnconfirmedSteer(id: string, messageId: string, requestId: string, uncertaintyId: string) {
+    // Local ownership outlives runtime health. Never start/rebuild an adapter
+    // to discard a record only an already-existing adapter can hold.
+    if (this.disposed || !this.adapter) throw new ChatUnavailableError();
+    return this.adapter.discardUnconfirmedSteer(id, messageId, requestId, uncertaintyId);
+  }
+  async changeDelivery(id: string, messageId: string, requestId: string, delivery: MessageDelivery, context?: ChatActionContext, operationReceipt?: string) { return (await this.requireAdapter()).changeDelivery(id, messageId, requestId, delivery, context, operationReceipt); }
+  async sendNow(id: string, messageId: string, requestId: string, context?: ChatActionContext, operationReceipt?: string) { return (await this.requireAdapter()).sendNow(id, messageId, requestId, context, operationReceipt); }
   async saveAttachment(bytes: Uint8Array) {
     const stored = await this.attachmentStore.save(bytes);
     return { id: stored.id, mimeType: stored.mimeType, sizeBytes: stored.sizeBytes };
@@ -310,6 +320,13 @@ export class LazyChatService implements WorkspaceChatService {
   }
   async stopTask(id: string, taskId: string, requestId: string) {
     return (await this.requireAdapter()).stopTask(id, taskId, requestId);
+  }
+
+  async backgroundBlockingWork(id: string, requestId: string) {
+    return (await this.requireAdapter()).backgroundBlockingWork(id, requestId);
+  }
+  async generate(id: string, requestId: string, question: string) {
+    return (await this.requireAdapter()).generate(id, requestId, question);
   }
   async release(id: string, requestId: string) {
     return (await this.requireAdapter()).release(id, requestId);
@@ -413,37 +430,4 @@ export class LazyChatService implements WorkspaceChatService {
       }
     })();
   }
-}
-
-/**
- * The OpenCode agent stack: one spawned loopback server whose connection
- * (endpoint + password) feeds the SDK provider. The connection details stay
- * below this seam — the service never sees them.
- */
-export function openCodeAgentRuntime(options: LazyChatServiceOptions): AgentRuntime {
-  const runtime = options.runtime ?? new OpenCodeService(options);
-  const factories = resolveProviderFactories(options.createProvider);
-  return {
-    status: () => Promise.resolve(runtime.peekStatus()),
-    ensure: () => runtime.status(),
-    restart: () => runtime.restart(),
-    dispose: () => runtime.dispose(),
-    createProvider: () => {
-      // The connection carries the generation its server answered with, so a
-      // restart that finds a replaced binary builds the other stack.
-      const connection = runtime.currentConnection();
-      if (!connection) return null;
-      return factories[connection.generation]({
-        endpoint: connection.endpoint,
-        password: connection.password,
-        directory: options.workspacePath,
-        generation: connection.generation,
-      });
-    },
-  };
-}
-
-export function resolveProviderFactories(override: LazyChatServiceOptions["createProvider"]): Record<OpenCodeGeneration, OpenCodeProviderFactory> {
-  if (typeof override === "function") return { 1: override, 2: override };
-  return { ...DEFAULT_PROVIDER_FACTORIES, ...(override ?? {}) };
 }

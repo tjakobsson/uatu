@@ -58,6 +58,9 @@ export type ChatCapability =
   // are listed with a stop action, settled tasks land in the timeline, and
   // the conversation presents a background-work state.
   | "background-tasks"
+  // Explicitly background every eligible blocker in the parent, including shells.
+  | "background-blocking-work"
+  | "side-generation"
   // The agent can schedule future turns for itself (a wakeup, a cron, a
   // loop) and reports them: the session is held while they are pending,
   // each is a timeline row that follows its life, a fired one starts a
@@ -65,7 +68,24 @@ export type ChatCapability =
   | "scheduled-wakeups"
   // The agent's login has plan usage that can be asked for: the workspace
   // keeps the newest report and a read can be requested on demand.
-  | "usage";
+  | "usage"
+  // The agent can take a message into its running turn at the next safe
+  // step boundary, and can withdraw or switch it before then: the composer
+  // offers steer delivery while busy, the dock shows Steer entries with
+  // their switch actions, and an undo replacement goes out as a steer.
+  // Declared by OpenCode 2.x only (opencode-v2-steering, design D2).
+  | "steering"
+  // The agent takes a message into its running turn as soon as it is sent,
+  // and cannot withdraw it afterwards: the composer steers busy ordinary text
+  // and queues on Alt/Option+Enter or the Send hold, as with `steering`, but
+  // the steer goes to the agent at once, so the dock never shows a Steer
+  // entry. Never declared together with `steering` (add-antigravity-chat D9).
+  | "immediate-steering"
+  // The agent can deliver a held message ahead of the rest of the queue:
+  // the dock offers Send now. On a `steering` agent that is the switch to
+  // steer; without it, only while the queue is dormant or the conversation
+  // is idle. Declared by OpenCode 2.x and Claude Code, not by 1.x.
+  | "send-now";
 
 // Image attachment bounds, shared by the composer (intake refusal), the
 // upload route (authoritative enforcement), and the store. 10 MiB sits
@@ -102,10 +122,16 @@ export type ChatAgent = {
   permissionScopeNote?: string;
 };
 
+// How an agent is logged in: its own login command, and whether the Hub's
+// Settings (Agent accounts) manages that login. Declared at registration, so
+// it is known in every availability state.
+export type ChatAgentLogin = { command: string; hubManaged: boolean };
+
 // The agent identity a conversation or status entry names on the wire.
-// Deliberately just identity: capabilities ride the agent's availability
-// (`ChatAvailability.agent`), which only exists once its runtime has spoken.
-export type ChatAgentDescriptor = { id: string; name: string };
+// Deliberately just identity and its declared login: capabilities ride the
+// agent's availability (`ChatAvailability.agent`), which only exists once its
+// runtime has spoken.
+export type ChatAgentDescriptor = { id: string; name: string; login: ChatAgentLogin };
 
 // One offered agent with its independently reported availability. The
 // workspace's chat status is a list of these, in presentation order; the
@@ -159,6 +185,14 @@ export type ChatAccountChange =
 // prompting is possible, and the composer lists the wakeups with a release.
 export type ConversationStatus = "idle" | "sending" | "running" | "completed" | "interrupted" | "failed" | "background" | "retrying" | "compacting" | "scheduled";
 
+/** Server-only, verified Hub context; never included in shared replay/DTOs. */
+export type ChatActionContext = Readonly<{
+  receiptScope: string;
+  automaticBackground: "on" | "off" | "unavailable";
+}>;
+export type AutomaticBackgroundOutcome = "not-needed" | "accepted" | "unavailable" | "failed" | "unknown";
+export type AutomaticBackgroundFeedback = { automaticBackground?: AutomaticBackgroundOutcome };
+
 /** A turn is in flight: the composer offers Cancel, a new prompt is held. */
 export function isLiveConversationStatus(status: ConversationStatus | undefined): boolean {
   return status === "running" || status === "sending" || status === "retrying" || status === "compacting";
@@ -167,12 +201,13 @@ export function isLiveConversationStatus(status: ConversationStatus | undefined)
 /**
  * A workspace's chat activity at a glance, for surfaces that describe the
  * workspace rather than a conversation (the hub's cross-workspace badge).
- * Exactly two facts and never an id, a title, or a count: `working` — some
+ * Three internal child-to-Hub facts, never an id, title, or count: `working` — some
  * conversation has a turn in flight (isLiveConversationStatus) or live
  * background work (`background`); `awaiting` — some permission request or
- * question waits on the user.
+ * question waits on the user; `unresolved` — background activity cannot be
+ * verified and must not manufacture a workspace-finished transition.
  */
-export type ChatActivity = { working: boolean; awaiting: boolean };
+export type ChatActivity = { working: boolean; awaiting: boolean; unresolved: boolean };
 export type ActivityStatus = "pending" | "running" | "completed" | "failed" | "cancelled";
 
 export type ModelSelection = {
@@ -312,6 +347,7 @@ export type TokenUsage = {
 export type AssistantMessageItem = TimelineItemBase & {
   type: "assistant_message";
   markdown: string;
+  visuals?: import("./visual-types").ChatVisualSnapshot[];
   completedAt?: number;
   // Message-level accounting rides a dedicated empty-markdown carrier.
   usage?: TokenUsage;
@@ -355,6 +391,11 @@ export type SubagentLine = {
   usage?: TokenUsage;
 };
 
+/** Latest child execution and cumulative child-session cost, not task or parent cost.
+ * Null means unreported/incomplete; a reported zero remains zero. USD is the SDK unit.
+ */
+export type WorkerSessionReport = { model?: string; effort: string | null; costUsd: number | null };
+
 export type ToolItem = TimelineItemBase & {
   type: "tool";
   name: string;
@@ -378,6 +419,7 @@ export type ToolItem = TimelineItemBase & {
   // spend — nothing below is added into it — so these lines are what makes
   // the conversation's receipt whole. Absent when the subagent launched none.
   descendants?: SubagentLine[];
+  workerSession?: WorkerSessionReport;
   // How long the tool has been running, from the agent's own progress
   // heartbeat, when it reports one for a tool still producing no output.
   elapsedMs?: number;
@@ -416,6 +458,9 @@ export type PermissionChoice = {
 export type PermissionRequest = TimelineItemBase & {
   type: "permission";
   requestId: string;
+  // Adapter-generation queue position, independent of transcript timestamps.
+  // Smaller positions are answered first within the owning conversation.
+  queueOrder?: number;
   // The conversation that owns this request — its own, except when a subagent's
   // request is shown in the conversation that launched it. Answers are always
   // addressed here, so one `requirePending` guard and one receipt key govern
@@ -558,6 +603,21 @@ export const RATE_LIMIT_ITEM_ID = "notice:rate-limit";
  * retired when it finishes.
  */
 export const LOGIN_FAILED_NOTICE_CODE = "login-failed";
+/**
+ * An immediate steer the agent refused after it was sent. The published
+ * notice has no field for the submission, so the item id names it:
+ * `notice:steer-refused:<requestId>` (add-antigravity-chat D9).
+ */
+export const STEER_REFUSED_NOTICE_CODE = "steer-refused";
+const STEER_REFUSED_NOTICE_PREFIX = `notice:${STEER_REFUSED_NOTICE_CODE}:`;
+export function steerRefusedNotice(requestId: string, reason: string, createdAt: number): NoticeItem {
+  return { id: `${STEER_REFUSED_NOTICE_PREFIX}${requestId}`, type: "notice", createdAt, level: "warning", code: STEER_REFUSED_NOTICE_CODE, message: reason };
+}
+/** The submission a steer-refused notice answers, or undefined for any other item. */
+export function steerRefusedRequestId(item: ConversationItem): string | undefined {
+  if (item.type !== "notice" || item.code !== STEER_REFUSED_NOTICE_CODE || !item.id.startsWith(STEER_REFUSED_NOTICE_PREFIX)) return undefined;
+  return item.id.slice(STEER_REFUSED_NOTICE_PREFIX.length) || undefined;
+}
 export const REAUTHENTICATING_NOTICE_CODE = "reauthenticating";
 
 /**
@@ -628,6 +688,11 @@ export type ContextReportItem = TimelineItemBase & {
   // Rides the same report as the plan so the two refresh together.
   session?: SessionTotals;
 };
+
+// The plan warning line, in percent of a window used: the point where the
+// rest of the window is a plan, not a margin. The chip, the readout rows,
+// and an agent's rate-limit standing all warn from here (issue #463).
+export const PLAN_WARNING_UTILIZATION = 80;
 
 export type PlanUtilizationWindow = { utilization?: number; resetsAt?: number };
 // A per-model weekly bucket the server labels itself ("Fable"); the label
@@ -727,8 +792,45 @@ export type CompactionItem = TimelineItemBase & {
  * tasks never become items; an ambient agent run with no launching tool use
  * becomes a `foreground` item (see the field).
  */
+/** Current task observation, independently of permission to stop its execution.
+ * An active session without an occurrence match is not a working task.
+ */
+export type WorkerActivity = {
+  kind: "working" | "needs-answer" | "checking" | "session-active" | "unavailable" | "ended";
+  // Provider-proven continuity from a partial launch to its qualified identity.
+  // Presentation recovery only: never a dismissal alias or Stop capability.
+  launchRef?: string;
+  observedAt?: number;
+  endedAt?: number;
+  executionId?: string;
+  // Immutable launch anchors positively proven to name this same occurrence.
+  executionAliases?: string[];
+  generation?: number;
+  reason?: string;
+  request?: { id: string; kind: "permission" | "question" };
+};
+
 export type BackgroundTaskItem = TimelineItemBase & {
   type: "background_task";
+  activity?: WorkerActivity;
+  // Presentation only. Native Stop still revalidates its private occurrence proof.
+  control?: { available: boolean; reason?: string };
+  // Known history is retained, but current execution/occurrence is unverified.
+  // Never use an uncertain row as authority for a worker stop.
+  stateUncertain?: boolean;
+  // Native observations changed during a report-free outcome read. This is
+  // deny-only dismissal evidence, never activity or Stop authority.
+  outcomeWithheld?: boolean;
+  // Structured provider notification identity; deduplicates provisional/live
+  // results against the same notification recovered with its launcher.
+  resultId?: string;
+  // Provider clock for a terminal report (Unix epoch ms), not execution end.
+  // V2 live admission and stored delivery can differ. Absent without a valid
+  // provider clock; never filled from local receipt time or a zero fallback.
+  terminalReportedAt?: number;
+  // Additional tool calls proven to share this worker occurrence. Each tool
+  // remains a separate task/cost row; this worker is counted only once.
+  toolUseIds?: string[];
   taskId: string;
   description: string;
   taskType?: string;
@@ -754,6 +856,7 @@ export type BackgroundTaskItem = TimelineItemBase & {
   // The child conversation an agent task runs as (`sub:<parent>:<agentId>`),
   // known from the start edge — what makes a running subagent openable.
   childConversationId?: string;
+  workerSession?: WorkerSessionReport;
   // A run Claude Code forked in the foreground with no launching tool use of
   // its own — the review a typed command starts (design D13). It is a run,
   // not background work: the subagents track lists it and opens it, while the
@@ -828,21 +931,48 @@ export type ConversationItem =
 
 export type InteractionRequest = PermissionRequest | QuestionRequest;
 
-// A prompt accepted while the conversation was busy, held by this workspace
-// and not yet delivered to the agent. Not a timeline item: it has no position
-// in the transcript until delivery, which is what lets it stay pinned at the
-// composer and removable. `id` is the handle removal addresses. `requestId`
-// echoes the accepting mutation's client request id so the submitting
-// client's optimistic draft retires the moment the held entry appears.
+// How a pending message reaches the agent. `queue`: held by this workspace
+// until the running turn ends, in submission order. `steer`: handed to the
+// agent at once, which keeps it until its running turn's next step boundary
+// (opencode-v2-steering, design D1). Only an agent declaring `steering`
+// accepts a steer.
+export type MessageDelivery = "steer" | "queue";
+
+// A prompt accepted while the conversation was busy and not yet delivered
+// to the agent: held by this workspace (`queue`) or pending with the agent
+// (`steer`). Not a timeline item: it has no position in the transcript until
+// delivery, which is what lets it stay pinned at the composer and removable.
+// `id` is the handle removal and switching address; for a steer it is the
+// agent's own inbox id. `requestId` echoes the accepting mutation's client
+// request id so the submitting client's optimistic draft retires the moment
+// the pending entry appears.
 export type QueuedMessage = {
   id: string;
+  // Server-owned opaque identity for this pending submission within its
+  // conversation. Preserved across delivery-handle changes, not a durable
+  // receipt or client/account identity. Older payloads may omit it.
+  submissionId?: string;
   text: string;
   queuedAt: number;
+  delivery: MessageDelivery;
+  // Present only when true: the entry is pending but nothing will deliver it
+  // on its own — a held message behind a cancellation or a staged revert, or
+  // a pending steer whose settled turn has not been superseded by a wake (D3).
+  paused?: true;
+  // Admission/resume/withdrawal may have applied. Reconcile read-only, never resend.
+  unconfirmed?: true;
+  // Server-issued only for settled unknown admission; never resume/withdrawal.
+  admissionUncertaintyId?: string;
   requestId?: string;
   // Attachment references held with the message; delivered exactly as
   // submitted, discarded with the message on removal.
   attachments?: MessageAttachment[];
 };
+
+// What a `conversation.queue` event announces about one entry. `held` and
+// `steered` are admissions; `switched` a delivery change; `paused` and
+// `resumed` the paused state changing; `removed` and `delivered` the ends.
+export type QueueChangeKind = "held" | "steered" | "removed" | "switched" | "paused" | "resumed" | "delivered";
 
 export type ConversationSnapshot = {
   conversation: ConversationSummary;
@@ -850,11 +980,18 @@ export type ConversationSnapshot = {
   generation: string;
   cursor: string;
   items: ConversationItem[];
-  // Held messages in submission order. Optional on the wire so a snapshot
+  // Pending messages in delivery order: steers first in enqueue order, then
+  // held messages in submission order. Optional on the wire so a snapshot
   // producer with no queue concept stays parseable; absent means empty.
   queued?: QueuedMessage[];
   reversibleHistory?: ReversibleHistoryState;
   olderCursor?: string;
+  // First displayable message in the provider's actual requested page, before
+  // adapter accounting backfills or concurrent native-row merging. Following
+  // olderCursor pages establishes contiguous coverage through this frontier;
+  // arbitrary rows elsewhere in items do not. Absent on older producers or
+  // pages with no displayable message. Never a replay or mutation authority.
+  historyStart?: { id: string; createdAt: number };
 };
 
 export type ConversationInventoryEvent = {
@@ -881,6 +1018,6 @@ export type ChatEvent = ChatEventBase & (
   // duplicated frames converge on the same state, and a client that missed
   // nothing pays only the few queued entries a conversation can hold. `change`
   // names what happened for announcements.
-  | { type: "conversation.queue"; queued: QueuedMessage[]; change: { kind: "held" | "removed" | "delivered"; messageId: string } }
+  | { type: "conversation.queue"; queued: QueuedMessage[]; change: { kind: QueueChangeKind; messageId: string } }
   | { type: "resync"; reason: "generation-changed" | "retention-gap" | "invalid-cursor" | "conversation-rewritten" }
 );

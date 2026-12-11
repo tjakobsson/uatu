@@ -145,6 +145,43 @@ test("activating a prose match opens the document and highlights it", async ({ p
     .toBe(1);
 });
 
+test("a search hit whose document cannot be reloaded is not revealed in the kept render", async ({ page }) => {
+  // beta.md changed on disk and its reload is failing, so the preview keeps
+  // the older render. The search answers from the new file, whose matches
+  // sit elsewhere; revealing a hit's ordinal in the old render would mark the
+  // wrong place, so nothing is marked until the file loads.
+  // The retry schedule runs in real time (about 14 s) before the click.
+  test.setTimeout(60_000);
+  await openTreeFile(page, "beta.md");
+  await expect(page.locator("#preview")).toContainText("compare-target again");
+  let failing = false;
+  await page.route("**/api/document?*", route => {
+    const id = new URL(route.request().url()).searchParams.get("id") ?? "";
+    if (failing && id.endsWith("/beta.md")) return route.fulfill({ status: 500, json: { error: "document render failed" } });
+    return route.continue();
+  });
+  failing = true;
+  await fs.writeFile(workspacePath("beta.md"), "# Beta\n\ncompare-target first.\n\nThen compare-target last.\n", "utf8");
+  // Let the retry schedule run out, so the notice reads "Retrying…" again
+  // only once the click's own load below has failed.
+  await expect(page.getByRole("button", { name: "Retry loading this file" })).toBeVisible({ timeout: 20_000 });
+
+  await openSearch(page);
+  await page.locator("#search-query").fill("compare-target");
+  const betaHit = page.locator(".search-hit").filter({ hasText: "Then compare-target last." });
+  await expect(betaHit).toBeVisible({ timeout: 10_000 });
+  await betaHit.click();
+  // The page has handled the click's failed load once the notice says it is
+  // retrying; the search's reveal would have run by then.
+  await expect(page.locator("#preview-reload-notice .preview-reload-message"))
+    .toHaveText("This file couldn't be reloaded. Retrying…");
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+  const marked = await page.evaluate(() =>
+    (CSS as unknown as { highlights: Map<string, { size: number }> }).highlights.get("uatu-find-current")?.size ?? 0);
+  expect(marked).toBe(0);
+  await expect(page.locator("#preview")).toContainText("compare-target again");
+});
+
 test("a match that exists only in source falls back to Source view", async ({ page }) => {
   // The link's URL is in the file but never rendered as text, so landing in
   // Rendered view would scroll to nothing.
@@ -246,13 +283,16 @@ test("arrow keys walk results and Enter opens the focused one", async ({ page })
   await expect(page.locator("#preview-path")).not.toHaveText("README.md");
 });
 
-test("ignored and binary files never appear in results", async ({ page, request }) => {
+test("ignored visibility controls search while exposure excludes and binaries stay out", async ({ page, request }) => {
   await request.post("/__e2e/reset", {
     data: {
+      uatuConfig: { ignore: { exclude: ["private.md"] } },
       extras: {
         ".gitignore": "secret.md\n",
         "secret.md": "compare-target is in here too\n",
         "visible.md": "compare-target is here\n",
+        "private.md": "compare-target is exposure-excluded\n",
+        "data.bin": "compare-target\0binary content",
       },
       git: true,
     },
@@ -260,7 +300,16 @@ test("ignored and binary files never appear in results", async ({ page, request 
   await page.reload();
   await openSearch(page);
   await page.locator("#search-query").fill("compare-target");
-  await expect(page.locator(".search-file")).toHaveCount(1, { timeout: 10_000 });
+  await expect(page.locator(".search-file")).toHaveCount(2, { timeout: 10_000 });
+  await expect(page.locator(".search-file-path").filter({ hasText: "secret.md" })).toHaveCount(1);
+  await expect(page.locator(".search-file-path").filter({ hasText: "visible.md" })).toHaveCount(1);
+  await expect(page.locator(".search-file-path").filter({ hasText: /private\.md|data\.bin/ })).toHaveCount(0);
+  await page.getByRole("button", { name: "Files options", exact: true }).click();
+  await page.getByRole("checkbox", { name: "Show ignored files" }).uncheck();
+  await page.getByRole("button", { name: "Files options", exact: true }).click();
+  await expect(page.locator(".search-file")).toHaveCount(0);
+  await page.locator("[data-search-rerun]").click();
+  await expect(page.locator(".search-file")).toHaveCount(1);
   await expect(page.locator(".search-file-path")).toContainText("visible.md");
 });
 

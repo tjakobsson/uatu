@@ -18,6 +18,7 @@ import { appState } from "./state";
 import { clearDocumentSelection, resumeDocumentSelection, setPreviewMode, setSelectedId, getSelectionGeneration, getSelectionActivation } from "./selection";
 import { persistPersonalWorkspaceState } from "./personal-state";
 import { revealPreviewSurface } from "./tab-bar";
+import { isFollowEligible } from "../shared/file-visibility";
 
 export { chooseSelectionForFileEvent };
 let pendingCatchUp: { generation: number; activation: number } | null = null;
@@ -90,7 +91,9 @@ export function applyChipClick(): void {
       setPreviewMode({ kind: "document" });
       return;
     }
-    const jumpTo = selectionForChipTurnOn(appState.roots, appState.selectedId);
+    // Ignored files are never a catch-up target, shown or not.
+    const eligibleRoots = appState.roots.map(root => ({ ...root, docs: root.docs.filter(isFollowEligible) }));
+    const jumpTo = selectionForChipTurnOn(eligibleRoots, appState.selectedId);
     if (jumpTo) {
       setSelectedId(jumpTo);
       setPreviewMode({ kind: "document" });
@@ -114,7 +117,7 @@ export function applyChipClick(): void {
 // one chokepoint — rather than in each caller. Doing it before the load
 // also means the reveal logic downstream (search's match jump) measures a
 // visible surface.
-export function applyUserRowClick(documentId: string): Promise<void> {
+export async function applyUserRowClick(documentId: string): Promise<boolean> {
   revealPreviewSurface();
   setFollowEnabled(false);
   setSelectedId(documentId, "navigation");
@@ -125,9 +128,12 @@ export function applyUserRowClick(documentId: string): Promise<void> {
   }
   syncFollowToggle();
   renderSidebar();
-  // Returns the load so callers that need to act on the mounted document —
-  // project search jumping to a match — can await it. Callers that don't
-  // simply ignore it, as the tree's selection handler does.
+  // Resolves once the load is done, to whether it presented the document.
+  // Callers that act on the mounted content (project search jumping to a
+  // match, a chat reference marking a line) must not act on false: the
+  // preview may be keeping an older render after a failed load. Callers that
+  // don't act on it simply ignore the result, as the tree's selection
+  // handler does.
   return loadDocument(documentId);
 }
 

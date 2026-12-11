@@ -1,9 +1,9 @@
-import { promises as fs } from "node:fs";
 import path from "node:path";
 
 import { isUncontained, openContainedFile } from "./contained-file";
 import { languageForName } from "./languages";
 import type { DocumentKind } from "../shared/types";
+import { mediaKind } from "../shared/media";
 
 const ADDITIONAL_TEXT_EXTENSIONS = new Set([
   ".txt",
@@ -152,6 +152,7 @@ function isKnownBinary(name: string): boolean {
 }
 
 export function classifyFileName(fileName: string): DocumentKind | null {
+  if (mediaKind(fileName)) return "binary";
   if (isMarkdownPath(fileName)) {
     return "markdown";
   }
@@ -171,20 +172,16 @@ export function classifyFileName(fileName: string): DocumentKind | null {
   return null;
 }
 
-// With `rootPath`, the sniff reads only a file reached from that watch root
-// without crossing a symbolic link; any other file rejects with
-// `UNCONTAINED` rather than classifying, so the index drops the path. An
-// unreadable contained file still classifies as binary.
-export async function classifyFile(absolutePath: string, name?: string, rootPath?: string): Promise<DocumentKind> {
+// A single-file root trusts its parent. Directory scans pass the watch root
+// so the sniff also checks every intervening directory.
+export async function classifyFile(absolutePath: string, name?: string, rootPath = path.dirname(absolutePath)): Promise<DocumentKind> {
   return classifyFileName(name ?? path.basename(absolutePath)) ?? await sniffBinary(absolutePath, rootPath);
 }
 
-async function sniffBinary(absolutePath: string, rootPath?: string): Promise<DocumentKind> {
+async function sniffBinary(absolutePath: string, rootPath: string): Promise<DocumentKind> {
   let handle;
   try {
-    handle = rootPath === undefined
-      ? await fs.open(absolutePath, "r")
-      : (await openContainedFile(rootPath, absolutePath)).handle;
+    ({ handle } = await openContainedFile(rootPath, absolutePath));
   } catch (error) {
     if (isUncontained(error)) throw error;
     return "binary";

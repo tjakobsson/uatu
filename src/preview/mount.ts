@@ -8,9 +8,8 @@ import { deferHiddenPreview } from "./deferred";
 import { contextualAppUrl } from "../shell/watch-context";
 import type { DocumentDiffPayload } from "./diff-view";
 import { findDocumentById } from "../shell/storage";
-import { closeMermaidViewer } from "./mermaid-viewer";
 import { renderMermaidDiagrams, replaceMermaidCodeBlocks } from "../render/preview";
-import type { FileFacts, RootGroup, ViewMode } from "../shared/types";
+import type { FileFacts, RootGroup, ViewLayout, ViewMode } from "../shared/types";
 import { appState } from "../shell/state";
 import { previewObserverRoot, previewScrollRoot } from "../shell/preview-scroll-root";
 import { renderBinaryUnavailable } from "./binary";
@@ -34,12 +33,17 @@ import {
 } from "./layout";
 import { renderImagePreview } from "./image";
 import { imageSources, refreshImageRevisions } from "./image-revision";
+import { preparePreviewHtml } from "./svg-images";
+import { beginPreviewZoom, discardPreviewZoom, mountPreviewMedia, releasePreviewZoom, syncPreviewViewer } from "./media-zoom";
 import { canEmbedImages, createEmbeddedImagesLearner, recordEmbeddedImages, type EmbeddedImagesLookup } from "./embedded-images";
 import { fetchWithinBudget } from "../shell/bounded-fetch";
 import { isViewableImageName } from "../shared/viewable-image";
+import { mediaKind } from "../shared/media";
+import { renderMediaPreview, releaseMediaPreview } from "../media/preview";
+import { documentIndex } from "../shell/document-state";
 import { currentMermaidThemeInputs } from "./mermaid";
 import { refreshOutline } from "./outline";
-import { clearUpdateSignal, syncFileFactsStrip } from "./file-facts-strip";
+import { clearUpdateSignal, signalActiveDocumentUpdated, syncFileFactsStrip } from "./file-facts-strip";
 import { attachMetadataCardToggleListener, renderMetadataCard } from "./metadata-card";
 import { syncViewToggle } from "./view-mode";
 import { getSelectedDestination, getSelectionActivation, getSelectionGeneration, setPreviewMode } from "../shell/selection";
@@ -55,6 +59,7 @@ import {
   type DocumentLoadFailure,
   type DocumentLoadTrigger,
 } from "./load-retry";
+import { createPresentedRender, fileChanged, reloadNoticeShown, setReloadNotice, type FileStamp, type PresentedRenderKey } from "./presented-render";
 
 export type RenderedDocumentAuthor = { name: string; email?: string };
 
@@ -100,6 +105,46 @@ let lastLoadedDocumentId: string | null = null;
 const documentLoadGuard = createDocumentLoadGuard(getSelectionGeneration, documentRevisionKey);
 const documentLoadRetry = createDocumentLoadRetry();
 const alwaysCurrent = () => true;
+const presentedRender = createPresentedRender(previewElement);
+// The index's view of the file the noted render shows, so a load that lands
+// after a failed reload pulses Updated only if the file itself changed.
+let presentedFile: FileStamp | null = null;
+function fileStamp(documentId: string): FileStamp | null {
+  const doc = documentIndex.find(documentId);
+  return doc ? { epoch: documentIndex.epoch, revision: doc.revision, mtimeMs: doc.mtimeMs } : null;
+}
+
+// A document render was just mounted: it is the last good render a failed
+// reload of the same document, view and layout may keep on screen. `layout`
+// is the layout that render is in, which differs from the chosen one when a
+// split falls back to a single pane.
+function notePresentedRender(documentId: string, layout: ViewLayout): void {
+  presentedRender.note({ documentId, view: appState.viewMode, layout });
+  presentedFile = fileStamp(documentId);
+  setReloadNotice("hidden");
+}
+
+// Whether a render a failed reload of `key` may keep is on screen: the render
+// noted for exactly that key, or, in a split layout, the single pane that
+// split fell back to. Either is this document on screen.
+function showsRenderFor(key: PresentedRenderKey): boolean {
+  return presentedRender.shows(key)
+    || (key.layout !== "single" && presentedRender.shows({ ...key, layout: "single" }));
+}
+
+// The reload notice's Retry button, shown once the schedule is used up:
+// one new request for the render still on screen, like selecting the file
+// again (a transient failure of it starts the schedule over). The notice says
+// "Retrying…" while that request is in flight, which takes the button away so
+// a second press cannot start a load that discards this one's answer.
+document.querySelector<HTMLButtonElement>("#preview-reload-notice .preview-reload-retry")
+  ?.addEventListener("click", () => {
+    const documentId = appState.selectedId;
+    if (documentId && showsRenderFor({ documentId, view: appState.viewMode, layout: appState.viewLayout })) {
+      setReloadNotice("retrying");
+      void loadDocument(documentId);
+    }
+  });
 
 // `DocumentDiffPayload` is imported from `./document-diff-view` (above) so
 // the client type stays in lockstep with the renderer's view of the
@@ -172,6 +217,7 @@ export function forgetDocumentCache(documentId: string): void {
 export function refreshPreviewImages(roots: RootGroup[]): void {
   if (appState.previewMode.kind !== "document") return;
   refreshImageRevisions(previewElement, appBasePath(), roots, documentRevisionKey);
+  syncPreviewViewer();
 }
 
 // Mount a fetched document payload into the preview body. Centralizes the
@@ -197,6 +243,7 @@ export async function applyDocumentPayload(
     );
   }
   if (!isCurrent()) return;
+  releaseMediaPreview();
   // Common header / title updates are payload-driven and identical across
   // single and split layouts.
   setPreviewMode({ kind: "document" });
@@ -205,7 +252,8 @@ export async function applyDocumentPayload(
   setPreviewType(payload);
   previewElement.classList.remove("empty");
   setPreviewBase(payload.path);
-  closeMermaidViewer();
+  // Re-rendering the same presentation keeps zoom; anything else drops it.
+  beginPreviewZoom({ documentId: payload.id, viewMode: appState.viewMode, layout: appState.viewLayout });
 
   // Rendered and Source share the repository/filesystem facts presentation;
   // Diff wires its comparison-specific variant in diff.ts. In split layouts
@@ -271,8 +319,15 @@ export async function renderSinglePayload(
   previewElement.classList.remove("is-split", "is-split-h", "is-split-v");
   previewElement.removeAttribute("data-auto-stack");
   const cardHtml = renderMetadataCard(payload.metadata);
-  previewElement.innerHTML = cardHtml + replaceMermaidCodeBlocks(payload.html);
-  refreshImageRevisions(previewElement, appBasePath(), appState.roots, documentRevisionKey);
+  mountPreviewMedia(() => {
+    previewElement.replaceChildren(preparePreviewHtml(cardHtml + replaceMermaidCodeBlocks(payload.html)));
+    refreshImageRevisions(previewElement, appBasePath(), appState.roots, documentRevisionKey);
+    return previewElement;
+  });
+  // A document without a split form shows this single pane in every layout;
+  // one with a split form is in the single layout only, or in a split that
+  // fell back to it (showsRenderFor lets a reload in that split keep it).
+  notePresentedRender(payload.id, documentSupportsSplit(payload) ? "single" : appState.viewLayout);
   // For markdown / asciidoc, mount the inline layout chooser above the
   // preview body so users can switch between Single / Side by side /
   // Stacked from beside the content — same pattern as the diff view's
@@ -401,11 +456,15 @@ export async function renderSplitPayloads(
   const renderedPane = document.createElement("div");
   renderedPane.className = "preview-pane preview-pane-rendered markdown-body";
   renderedPane.setAttribute("data-split-side", "rendered");
-  renderedPane.innerHTML = cardHtml + replaceMermaidCodeBlocks(renderedPayload.html);
+  renderedPane.append(preparePreviewHtml(cardHtml + replaceMermaidCodeBlocks(renderedPayload.html)));
 
   mountLayoutToolbar(true);
-  previewElement.replaceChildren(sourcePane, resizer, renderedPane);
-  refreshImageRevisions(renderedPane, appBasePath(), appState.roots, documentRevisionKey);
+  mountPreviewMedia(() => {
+    previewElement.replaceChildren(sourcePane, resizer, renderedPane);
+    refreshImageRevisions(renderedPane, appBasePath(), appState.roots, documentRevisionKey);
+    return renderedPane;
+  });
+  notePresentedRender(sourcePayload.id, appState.viewLayout);
 
   attachMetadataCardToggleListener(renderedPane);
   // Lazy install (resolves on setup, diagrams stream in) — see the
@@ -435,26 +494,37 @@ export async function renderSplitPayloads(
 // `trigger` is "retry" only from the retry schedule's own timer. Every other
 // caller (navigation, a view change, a live frame reloading the selection) is
 // a "request", and a request that fails transiently starts the schedule over.
+// Resolves to true only when this load presented the document and still owns
+// the preview, so a live reload does not announce an update that did not land
+// (a failed fetch, a load a newer one overtook, a preview not yet shown).
 export async function loadDocument(
   documentId: string,
   onPresented?: () => void,
   trigger: DocumentLoadTrigger = "request",
-) {
+): Promise<boolean> {
   const selectionGeneration = getSelectionGeneration();
   if (deferHiddenPreview(() => {
     const current = appState.selectedId;
     const same = current === documentId && selectionGeneration === getSelectionGeneration();
     if (current && appState.previewMode.kind === "document") void loadDocument(current,
       same ? onPresented : undefined, same ? trigger : "request");
-  })) return;
-  await executeLoadDocument(documentId, trigger);
+  })) return false;
+  const presented = await executeLoadDocument(documentId, trigger);
   if (selectionGeneration === getSelectionGeneration() && appState.selectedId === documentId) onPresented?.();
+  return presented;
 }
 
-async function executeLoadDocument(documentId: string, trigger: DocumentLoadTrigger) {
+// True when this load presented the document and still owns the preview.
+// False when the fetch failed (the preview shows why, or keeps the render the
+// reload failed to replace) or a newer load overtook this one.
+async function executeLoadDocument(documentId: string, trigger: DocumentLoadTrigger): Promise<boolean> {
   const requestedView = appState.viewMode;
   const requestedLayout = appState.viewLayout;
   const loadToken = documentLoadGuard.begin(documentId, requestedView, requestedLayout);
+  const renderKey: PresentedRenderKey = { documentId, view: requestedView, layout: requestedLayout };
+  // The reload notice belongs to the render it is keeping; any other load
+  // replaces that render, so the notice goes with it.
+  if (!showsRenderFor(renderKey)) setReloadNotice("hidden");
   const activation = getSelectionActivation();
   const isCurrent = () => documentLoadGuard.isCurrent(
     loadToken,
@@ -476,6 +546,10 @@ async function executeLoadDocument(documentId: string, trigger: DocumentLoadTrig
     // The update signal marks "the doc you are viewing changed on disk" —
     // it must not survive into a different document.
     clearUpdateSignal();
+    // Zoom belongs to the file it was made on: selecting another closes the
+    // viewer now, not once the new file has loaded, and a quick return to the
+    // first file, before the second mounts, finds nothing to carry back.
+    discardPreviewZoom();
     // Reset synchronously *before* fetch + innerHTML swap so the new content
     // paints at the top in a single layout pass. Doing it after the swap can
     // briefly flash the new content at the previous doc's scroll offset.
@@ -501,21 +575,28 @@ async function executeLoadDocument(documentId: string, trigger: DocumentLoadTrig
   // Skipping the /api/document fetch also avoids the misleading 4xx error
   // path that used to surface as "The selected file no longer exists."
   const doc = findDocumentById(documentId);
+  releaseMediaPreview();
   if (!doc) {
     documentLoadRetry.settle();
     renderUnavailableDocument(documentId);
-    return;
+    return true;
   }
   setPreviewMode({ kind: "document" });
   if (doc.kind === "binary") {
     documentLoadRetry.settle();
+    // An extensionless file can turn binary under the same id, replacing a
+    // render a failed reload of it was keeping.
+    setReloadNotice("hidden");
     syncFileFactsStrip({ kind: "hidden" });
-    if (isViewableImageName(doc.name)) {
+    if (mediaKind(doc.name)) {
+      releasePreviewZoom();
+      renderMediaPreview(doc, documentIndex.epoch);
+    } else if (isViewableImageName(doc.name)) {
       renderImagePreview(doc);
     } else {
       renderBinaryUnavailable(doc);
     }
-    return;
+    return true;
   }
 
   // Diff view bypasses the rendered/source pipeline entirely — it has its
@@ -525,16 +606,29 @@ async function executeLoadDocument(documentId: string, trigger: DocumentLoadTrig
     documentLoadRetry.settle();
     void learnEmbeddedImages(documentId);
     await applyDiffForActiveDocument(documentId);
-    return;
+    return true;
   }
 
   // Server-side renderDocument only understands "rendered" | "source". If
   // the viewMode is somehow "diff" we already short-circuited above; this
   // assertion narrows the param so the response stays well-typed.
   const apiView: "rendered" | "source" = appState.viewMode === "source" ? "source" : "rendered";
-  const result = await fetchDocumentPayload(documentId, apiView);
+  let result = await fetchDocumentPayload(documentId, apiView);
+  if (!isCurrent()) return false;
+  // A reload of the split on screen, or of the pane it fell back to, needs
+  // the other view too. Fetch it here, so a failure of that request keeps
+  // what is on screen and retries exactly as a failure of the first does;
+  // renderSplitForDocument then finds both views cached. With nothing of the
+  // document on screen, renderSplitForDocument fetches it and falls back to
+  // one pane as before.
+  if (result.ok && requestedLayout !== "single" && documentSupportsSplit(result.payload)
+    && showsRenderFor(renderKey)) {
+    const companion = await fetchDocumentPayload(documentId, apiView === "source" ? "rendered" : "source");
+    if (!isCurrent()) return false;
+    if (companion.ok) rememberDocumentPayload(companion.payload);
+    else result = companion;
+  }
 
-  if (!isCurrent()) return;
   if (!result.ok) {
     const { failure } = result;
     if (!isTransientDocumentFailure(failure)) {
@@ -545,7 +639,7 @@ async function executeLoadDocument(documentId: string, trigger: DocumentLoadTrig
       // selecting it again makes one new request.
       documentLoadRetry.settle();
       renderUnavailableDocument(documentId, documentFailureMessage(failure, false));
-      return;
+      return false;
     }
     // The server failed, or no complete answer arrived. Nothing else will
     // ask again, so retry while this is still the load the user is waiting on.
@@ -556,15 +650,39 @@ async function executeLoadDocument(documentId: string, trigger: DocumentLoadTrig
     }), () => {
       if (isCurrent()) void loadDocument(documentId, undefined, "retry");
     }, trigger);
+    // A reload of the render already on screen keeps it, with its outline and
+    // facts strip: the file was readable a moment ago and nothing says it is
+    // gone. The notice says whether another attempt is pending or offers
+    // Retry once the schedule is used up. The guard above already proved this
+    // load still owns the selection, view, layout and revision.
+    if (showsRenderFor(renderKey)) {
+      // Kept as the pane a split fell back to: it stands in for the split the
+      // reader chose, so the layout toolbar shows that choice, and the view
+      // chooser (hidden by a layout switch that found nothing cached) is back.
+      if (!presentedRender.shows(renderKey)) {
+        mountLayoutToolbar(true);
+        syncViewToggle({ kind: doc.kind });
+      }
+      setReloadNotice(retrying ? "retrying" : "gave-up");
+      return false;
+    }
     renderUnavailableDocument(documentId, documentFailureMessage(failure, retrying));
-    return;
+    return false;
   }
 
   const payload = result.payload;
   documentLoadRetry.settle();
+  // A notice still up here is this render's: an earlier reload failed. If the
+  // file changed since the render on screen, this load lands that change,
+  // which the live frame that started it could not announce. A re-selection
+  // of an unchanged file that failed and recovered is no update.
+  const landsFailedReload = reloadNoticeShown() && fileChanged(presentedFile, fileStamp(documentId));
   rememberDocumentPayload(payload);
   if (payload.view !== "rendered") void learnEmbeddedImages(documentId);
   await applyDocumentPayload(payload, isCurrent);
+  if (!isCurrent()) return false;
+  if (landsFailedReload) signalActiveDocumentUpdated();
+  return true;
 }
 
 // One `/api/document` request, classified (see classifyDocumentResponse).

@@ -1,7 +1,7 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 
-import { isUncontained, readContainedFile, statContainedFile } from "./contained-file";
+import { readContainedFile, statContainedFile } from "./contained-file";
 import { applyCompareTarget, compareRefForTarget, recordGitMetric, resolveCompareBase, safeGit } from "./git-base-ref";
 import { DEFAULT_COMPARE_TARGET, findDocument } from "../shared/types";
 import type { CompareBase, CompareTarget, RootGroup } from "../shared/types";
@@ -119,8 +119,8 @@ export async function getDocumentDiff(
   // A path that now crosses a symbolic link below its root names a file
   // outside it; neither git nor the worktree read may see it. A missing file
   // still diffs (the deletion shows until the index catches up).
-  const refuseUncontained = () => statContainedFile(rootPath, document.id).then(() => undefined, error => {
-    if (isUncontained(error)) throw new Error("document not found");
+  const refuseUncontained = () => statContainedFile(rootPath, document.id).catch(error => {
+    if (!["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) throw new Error("document not found");
   });
   await refuseUncontained();
   recordGitMetric("diff.requests_total");
