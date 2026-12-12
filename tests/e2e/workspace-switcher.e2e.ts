@@ -15,6 +15,7 @@ import type { Locator, Page, Route } from "@playwright/test";
 import { captureScreenshot } from "./evidence";
 import { ensureStoppedWorktree, expect, expectListboxOwnsOnlyOptions, forgetHubWorkspace, openWorkspaceSwitcher, registerHubFolder, test, type HubE2EInfo } from "./hub-fixtures";
 import { centreMiss, expectTouchTarget, focusedElement } from "./touch-target-helpers";
+import { openTreeFile } from "./tree-helpers";
 
 test.use({ hubWorktrees: true, hubWorkspaces: ["atlas", "beacon"] });
 
@@ -52,6 +53,7 @@ test.describe("desktop", () => {
     const chip = page.locator("#hub-toggle");
     await expect(chip).toHaveAccessibleName("Switch. Working in atlas, main.");
     await expect(chip).toHaveAttribute("aria-haspopup", "dialog");
+    await captureScreenshot(page, testInfo, "switcher-desktop-chip");
     await openSwitcher(page);
     await expect(chip).toHaveAttribute("aria-expanded", "true");
     await expect(menu(page)).toHaveAttribute("role", "dialog");
@@ -759,6 +761,17 @@ test.describe("desktop", () => {
   });
 });
 
+test.describe("desktop, dark", () => {
+  test.use({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
+
+  test("evidence: the switcher dialog in the dark theme", async ({ hub, hubContext }, testInfo) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    await openSwitcher(page);
+    await captureScreenshot(page, testInfo, "switcher-desktop-open-dark");
+  });
+});
+
 // A desktop-mode window as narrow as a phone: the panel, anchored at the chip
 // or the collapsed rail, stays whole inside the viewport.
 test.describe("narrow desktop window", () => {
@@ -834,6 +847,7 @@ test.describe("touch", () => {
     await expect(button).toHaveAccessibleName("Switch. Working in atlas, main.");
     await expect(page.locator("#touch-tab-bar [role=tab]")).toHaveCount(4);
     await expectTouchTarget(button, "the switcher button");
+    await captureScreenshot(page, testInfo, "switcher-touch-workspace");
     // The header dropdown is gone on touch: the button takes its place.
     await page.locator("#touch-tab-files").click();
     await expect(page.locator("#hub-control")).toBeHidden();
@@ -848,6 +862,33 @@ test.describe("touch", () => {
     }
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await captureScreenshot(page, testInfo, "switcher-touch-open");
+  });
+
+  test("evidence: the Files tab's pane accordion with its Follow menu, and a compact diff", async ({ hub, hubContext }, testInfo) => {
+    const atlas = hub.workspaces.find(workspace => workspace.id === "atlas")!;
+    const readme = path.join(atlas.path, "README.md");
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    await writeFile(readme, "# atlas main checkout\n\nCheckouts are grouped by repository.\n\n- Search filters the rows.\n- On a phone, the fifth tab opens it.\n");
+    try {
+      await page.locator("#touch-tab-files").tap();
+      await expect(page.locator('[data-pane-toggle="files"]')).toHaveAttribute("aria-expanded", "true");
+      await page.locator("#sidebar-menu-toggle").tap();
+      await expect(page.locator("#follow-toggle")).toBeVisible();
+      await captureScreenshot(page, testInfo, "switcher-touch-files-follow-menu");
+      await page.keyboard.press("Escape");
+      await expect(page.locator("#follow-toggle")).toBeHidden();
+
+      await openTreeFile(page, "README.md");
+      await expect(page.locator("#preview-path")).toHaveText("README.md");
+      await page.locator("#view-diff").tap();
+      await expect(page.locator("#view-diff")).toHaveAttribute("aria-checked", "true");
+      await expect(page.locator(".uatu-diff-host")).toBeVisible();
+      await expect(page.locator(".uatu-diff-host")).toContainText("grouped by repository");
+      await captureScreenshot(page, testInfo, "switcher-touch-diff");
+    } finally {
+      execFileSync("git", ["-C", atlas.path, "checkout", "--", "README.md"]);
+    }
   });
 
   test("the open sheet fits the visible viewport, so the software keyboard never covers its last rows", async ({ hub, hubContext }) => {
