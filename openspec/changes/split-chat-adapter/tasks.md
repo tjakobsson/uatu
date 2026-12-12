@@ -35,9 +35,9 @@ Each numbered group lands as one commit, or as a short run of commits for the ha
 
 ## 6. Background recovery
 
-- [ ] 6.1 Extract `src/chat/adapter/background-recovery.ts`: background work, recoveries, readiness and generation state, stop/release/cancel/`taskOutput`, the worker outcome-veto staging, and the live background-task and scheduled-wakeup readers that history reads use. Its timers and clock come from the coordinator's task scheduler through its context. Verify: `backgroundWork`, `unresolvedBackgroundWork` and `backgroundRecoveries` are no longer `ChatAdapter` fields
-- [ ] 6.2 Move the background-recovery tests, including `src/chat/adapter-counter-retry.test.ts` (#625), into `background-recovery.test.ts`. Verify: the moved tests pass and the originals are deleted
-- [ ] 6.3 Typecheck + `bun run test:ci` green
+- [x] 6.1 Extract `src/chat/adapter/background-recovery.ts`: background work, recoveries, readiness and generation state, stop/release/cancel/`taskOutput`, the worker outcome-veto staging, and the live background-task and scheduled-wakeup readers that history reads use. Its timers and clock come from the coordinator's task scheduler through its context. Verify: `backgroundWork`, `unresolvedBackgroundWork` and `backgroundRecoveries` are no longer `ChatAdapter` fields
+- [x] 6.2 Move the background-recovery tests, including `src/chat/adapter-counter-retry.test.ts` (#625), into `background-recovery.test.ts`. Verify: the moved tests pass and the originals are deleted
+- [x] 6.3 Typecheck + `bun run test:ci` green
 
 ## 7. Worker accounting
 

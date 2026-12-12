@@ -1,31 +1,32 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { compactWorkerEvidence, validatedWorkerDismissalSource, workerDismissalSourceStrength, workerSourceIsProtected, WORKER_EVIDENCE_LIMIT, WorkerEvidenceError, type WorkerEvidenceSnapshot } from "./worker-dismissal-evidence";
+import { compactWorkerEvidence, validatedWorkerDismissalSource, workerDismissalSourceStrength, WORKER_EVIDENCE_LIMIT, WorkerEvidenceError, type WorkerEvidenceSnapshot } from "./worker-dismissal-evidence";
 import { WORKER_DISMISSAL_ALIAS_LIMIT, workerDismissalIdentities } from "./worker-dismissal-identity";
 import type { AgentNotificationEvent } from "./notifications";
 
 import { boundedSet } from "../shared/bounded-map";
 import { ProviderUpdateCoalescer } from "./coalescer";
-import { chatNow, chatTask, chatTimeout, clearChatTimeout, type ChatTaskScheduler } from "./task-scheduler";
+import { chatTask, type ChatTaskScheduler } from "./task-scheduler";
 import { ConversationInventoryBroadcaster, type ConversationInventorySubscription } from "./inventory-broadcaster";
-import type { InboxDelta, NormalizedProviderEvent, NormalizedProviderUpdate, NormalizedSessionLifecycle, StoredMessageAccounting, ProviderHistoryPage, WorkerSourceGuard, WorkerResultFallback, WorkerRecoverySource, WorkerAssociationWatch } from "./provider";
+import type { InboxDelta, NormalizedProviderEvent, NormalizedProviderUpdate, NormalizedSessionLifecycle, StoredMessageAccounting, ProviderHistoryPage, WorkerSourceGuard, WorkerResultFallback, WorkerAssociationWatch } from "./provider";
 import { describeToolDetail } from "./tool-detail";
 import { mergeAssistantMessage, sameUsage, TOKEN_USAGE_COMPONENTS } from "./usage";
 import { InterruptNotAppliedError, OperationOutcomeUnknownError, UnsupportedVariantSelectionError, type ChatProvider, type SteerConfirmation, type ProviderAttachment, type ProviderSession } from "./provider";
 import { IdempotencyReceipts } from "./receipts";
-import { BackgroundTasksUnsupportedError, ChatQueueFullError, CommandAttachmentsError, CommandSteeringError, ConversationRenameUnsupportedError, InteractionConflictError, InvalidConversationTitleError, InvalidModelSelectionError, InvalidModeSelectionError, InvalidVariantSelectionError, QueuedMessageNotHeldError, ScheduledWakeupsUnsupportedError, SendNowUnavailableError, SendNowUnsupportedError, SideGenerationUnsupportedError, SteerAlreadyDeliveredError, SteeringUnsupportedError, SteerRefusedError, SteerWithdrawalUnconfirmedError, UnknownAttachmentError, UsageUnsupportedError } from "./adapter/errors";
+import { ChatQueueFullError, CommandAttachmentsError, CommandSteeringError, ConversationRenameUnsupportedError, InteractionConflictError, InvalidConversationTitleError, InvalidModelSelectionError, InvalidModeSelectionError, InvalidVariantSelectionError, QueuedMessageNotHeldError, SendNowUnavailableError, SendNowUnsupportedError, SideGenerationUnsupportedError, SteerAlreadyDeliveredError, SteeringUnsupportedError, SteerRefusedError, SteerWithdrawalUnconfirmedError, UnknownAttachmentError, UsageUnsupportedError } from "./adapter/errors";
 import { ConversationReplay, type ReplaySubscription } from "./replay";
 import { Interactions, type QuestionSetRead } from "./adapter/interactions";
 import { ReversibleHistory, sameReversibleHistory } from "./adapter/reversible-history";
-import { ConversationProjection, HistoryReadChangedError, LruProjectionStore, mergeInteraction, preserveClosedTurn, replacesHistoryOnlyOutcome, sameConversationItems, snapshotTurns, transferWorkerOutcomeVeto, turnEvidenceChanged, withWorkerOutcomeVeto, workerOutcomeVeto, workerRecoveryAliases, workerVetoBatch, type BufferedWorker, type ConversationProjectionStore, type WorkerWithOutcomeVeto } from "./adapter/conversation-projection";
+import { BackgroundRecovery, outcomeVetoChanged } from "./adapter/background-recovery";
+import { ConversationProjection, HistoryReadChangedError, LruProjectionStore, mergeInteraction, workerRepresentsFallback, preserveClosedTurn, replacesHistoryOnlyOutcome, sameConversationItems, snapshotTurns, turnEvidenceChanged, withWorkerOutcomeVeto, workerVetoBatch, type BufferedWorker, type ConversationProjectionStore } from "./adapter/conversation-projection";
 import { ProviderTextReconciler } from "./text-reconciler";
 import { parsePromptSlashCommand, sideQuestionOperation } from "./slash-commands";
 import { isLiveConversationStatus, steerRefusedNotice } from "./types";
 import { OPENCODE_TEXT_START_FALLBACK, type OpenCodeTextStart } from "./opencode/normalization-types";
 import { CHAT_REPEAT_CONTINUES, CHAT_STATUS_REPEAT, CHAT_TURN, CHAT_TURN_CONTINUES, isTerminalStatus, withRetainedReplyFacts, type ChatStatusLiveness, type ChatTurnIdentity, type ChatTurnToken } from "./turn-liveness";
-import type { ChatActionContext, NoticeItem, AutomaticBackgroundOutcome, AutomaticBackgroundFeedback, WorkerActivity } from "./types";
+import type { ChatActionContext, NoticeItem, AutomaticBackgroundOutcome, AutomaticBackgroundFeedback } from "./types";
 import { hasVerifiedBlockingWork } from "./blocking-work";
 import { workerSessionReport, type WorkerMessageModel } from "./worker-session";
-import { unverifyWorkerTask, workerExecutionClockRuns, workerState } from "./worker-state";
+import { unverifyWorkerTask, workerExecutionClockRuns } from "./worker-state";
 import type {
   BackgroundTaskOutput,
   BackgroundTaskItem,
@@ -61,87 +62,6 @@ class PrimarySteerOutcomeUnknownError extends OperationOutcomeUnknownError {
 // call in practice; its cursor loop is the backstop, not the plan.
 const RECONSTRUCTION_READ_LIMIT = 10_000;
 const INVENTORY_SESSION_LIMIT = 2_048;
-// Successful but unresolved evidence is not a failed read. Give each external
-// recovery cycle an initial read and two delayed probes, then await new evidence.
-const BACKGROUND_INCONCLUSIVE_READ_LIMIT = 3;
-// Unrelated native chatter may rearm an exhausted cycle only after this floor.
-// Exhaustion itself never schedules a timer. These are disposable scheduling
-// records, not worker Stop/control evidence; all states share the inventory cap.
-const BACKGROUND_EXHAUSTED_COOLDOWN_MS = 30_000;
-// Cycle-owned invocation fingerprints survive split source removals. Both
-// bounds are logical serialized payload; overflow retains a conservative gap.
-const BACKGROUND_SOURCE_KEYS = 64;
-const BACKGROUND_SOURCE_BYTES = 16 * 1024;
-// A fixed throttle, not trailing debounce: new arrivals cannot postpone this
-// deadline. Dirty reads share the same finite inconclusive-cycle budget.
-const BACKGROUND_DIRTY_RETRY_MS = 100;
-
-// Cycle-local high-water marks, never provider metadata. In particular,
-// read-side uncertainty toggles cannot turn the same evidence into progress.
-type WorkerRecoveryProgress = { startedAt: number; reportedAt: number; terminal: boolean };
-type BackgroundRecovery = {
-  dirty: boolean;
-  running: boolean;
-  failures: number;
-  inconclusiveReads: number;
-  progress: Map<string, WorkerRecoveryProgress>;
-  exhaustedAt?: number;
-  sourceProgress?: Map<string, WorkerRecoveryProgress>;
-  sourceProgressBytes?: number;
-  sourceProgressLost?: true;
-  sourceStartedAt?: number;
-  timer?: ReturnType<typeof setTimeout>;
-  checkingStarted?: true;
-  // `precheck` answers only for a row still showing this window's Checking.
-  checking?: { finish: () => void; precheck: (item: BackgroundTaskItem) => { activity?: WorkerActivity } | undefined };
-  readLifetime?: AbortController;
-};
-
-function workerRecoveryProgress(item: BackgroundTaskItem): WorkerRecoveryProgress {
-  return { startedAt: item.createdAt, reportedAt: item.status === "running" ? -Infinity : item.terminalReportedAt ?? -Infinity, terminal: item.status !== "running" };
-}
-
-function needsInconclusiveWorkerRecovery(item: ConversationItem): boolean {
-  // Counter-withheld inference awaits an external observation, not a timed
-  // outcome retry. Other uncertain rows, dirty activity sources and failed IO
-  // retain their independent recovery paths and existing budgets.
-  return item.type === "background_task" && item.status === "running" && item.stateUncertain === true && item.outcomeWithheld !== true;
-}
-
-function mergeWorkerRecoveryProgress(previous: WorkerRecoveryProgress | undefined, incoming: WorkerRecoveryProgress): WorkerRecoveryProgress {
-  if (!previous) return incoming;
-  const startedAt = Math.max(previous.startedAt, incoming.startedAt);
-  const reportedAt = Math.max(previous.reportedAt, incoming.reportedAt);
-  const terminal = previous.startedAt === startedAt && previous.terminal || incoming.startedAt === startedAt && incoming.terminal;
-  if (startedAt === previous.startedAt && reportedAt === previous.reportedAt && terminal === previous.terminal) return previous;
-  return { startedAt, reportedAt, terminal };
-}
-
-function sameWorkerExecutionAliases(left: readonly string[] | undefined, right: readonly string[] | undefined): boolean {
-  const ids = new Set(left ?? []);
-  return ids.size === new Set(right ?? []).size && (right ?? []).every(id => ids.has(id));
-}
-
-// Recovery can learn a canonical worker identity after a live placeholder.
-// Share only alias matching; snapshot and stream callers own their distinct
-// missing-worker uncertainty and publication policies.
-function indexRecoveredBackgroundTasks(tasks: readonly BackgroundTaskItem[]) {
-  const byId = new Map(tasks.map(item => [item.id, item]));
-  const results = new Map(tasks.flatMap(item => item.resultId ? [[item.resultId, item.id] as const] : []));
-  const launches = new Map(tasks.flatMap(item => [...(item.toolUseIds ?? []), ...(item.toolUseId ? [item.toolUseId] : [])].map(call => [call, item.id] as const)));
-  const successor = (known: BackgroundTaskItem): BackgroundTaskItem | undefined => {
-    const id = known.resultId && results.has(known.resultId) && results.get(known.resultId) !== known.id ? results.get(known.resultId)
-      : known.toolUseId && launches.has(known.toolUseId) && launches.get(known.toolUseId) !== known.id ? launches.get(known.toolUseId) : undefined;
-    return id === undefined ? undefined : byId.get(id);
-  };
-  return {
-    byId,
-    supersedes: (known: BackgroundTaskItem): boolean => successor(known) !== undefined,
-    /** The recovered canonical row replacing `known`, if any. */
-    successor,
-  };
-}
-
 type MessageModel = WorkerMessageModel;
 type InventorySessionMetadata = {
   inWorkspace: boolean;
@@ -394,28 +314,6 @@ export class ChatAdapter {
   // eviction); its live status makes that old response stale. Only in-flight
   // Stops retain an observer, and the admission lane permits one per session.
   private readonly stoppingTurns = new Map<string, { resumed: boolean; status?: ConversationStatus }>();
-  // Conversations holding live background work (`background` status) with no
-  // turn in flight. Kept apart from liveTurns on purpose: liveTurns gates the
-  // composer's Cancel and held prompts, and a background conversation must
-  // still accept a prompt — while the hub's activity summary, by spec, counts
-  // live background work as working.
-  // Retain the evidence source alongside the existing per-conversation fact:
-  // a stream gap must withdraw verified work even after projection eviction,
-  // without changing providers' authoritative legacy background behavior.
-  private readonly backgroundWork = new Map<string, { legacy: boolean; verified: boolean }>();
-  private readonly unresolvedBackgroundWork = new Set<string>();
-  private readonly backgroundRecoveries = new Map<string, BackgroundRecovery>();
-  // Losing disposable scheduling ownership never waives an exhausted floor.
-  // Scalars conservatively cover untracked conversations without a second
-  // per-conversation registry or any timer.
-  private backgroundRecoveryFloorUntil = 0;
-  private backgroundRecoverySourceStartedAt = -Infinity;
-  private backgroundRecoveryCount = 0;
-  private readonly backgroundPending = new Set<Promise<void>>();
-  private backgroundStreamGeneration = 0;
-  private backgroundConnected = false;
-  private backgroundReady?: Promise<void>;
-  private backgroundReadyResolve?: () => void;
   private readonly onActivityChange: (() => void) | undefined;
   private lastActivity: ChatActivity = { working: false, awaiting: false, unresolved: false };
   private readonly coalesceWindowMs: number | undefined;
@@ -434,6 +332,7 @@ export class ChatAdapter {
   private readonly promptAdmissions = new Map<string, Promise<void>>();
   private readonly reversibleHistory: ReversibleHistory;
   private readonly interactions: Interactions;
+  private readonly background: BackgroundRecovery;
   // Messages accepted while the conversation was busy, held here until the
   // turn ends. Adapter-level like liveTurns, not projection state: a held
   // message must survive projection eviction, or an LRU pass would silently
@@ -468,7 +367,6 @@ export class ChatAdapter {
   private readonly historyReadTimeoutMs: number;
   private readonly accountingReadTimeoutMs: number;
   private readonly nativeAccountingReads = new Map<string, { controller: AbortController; promise: Promise<void>; callers: number; sources: WorkerSourceRead }>();
-  private readonly automaticBackgroundTimeoutMs: number;
   private readonly steerAdmissionTimeoutMs: number;
   // Immediate steers awaiting the agent's answer, per conversation: Stop
   // does not queue behind them.
@@ -565,7 +463,6 @@ export class ChatAdapter {
     this.steerWithdrawTimeoutMs = options.steerWithdrawTimeoutMs ?? DEFAULT_STEER_WITHDRAW_TIMEOUT_MS;
     this.historyReadTimeoutMs = options.historyReadTimeoutMs ?? DEFAULT_HISTORY_READ_TIMEOUT_MS;
     this.accountingReadTimeoutMs = options.accountingReadTimeoutMs ?? 1_000;
-    this.automaticBackgroundTimeoutMs = options.automaticBackgroundTimeoutMs ?? 15_000;
     this.steerAdmissionTimeoutMs = options.steerAdmissionTimeoutMs ?? 30_000;
     this.onActivityChange = options.onActivityChange;
     this.receipts = new IdempotencyReceipts({
@@ -585,6 +482,22 @@ export class ChatAdapter {
       parentOf: conversationId => this.parentOf(conversationId),
       isChildOf: (candidate, parentId) => this.isChildOf(candidate, parentId),
       knownParent: conversationId => this.sessionParents.get(conversationId),
+      activityMayHaveChanged: () => this.activityMayHaveChanged(),
+    });
+    this.background = new BackgroundRecovery({
+      provider: this.provider,
+      projections: this.projections,
+      taskScheduler: this.taskScheduler,
+      historyReadTimeoutMs: this.historyReadTimeoutMs,
+      automaticBackgroundTimeoutMs: options.automaticBackgroundTimeoutMs ?? 15_000,
+      interactions: this.interactions,
+      receipt: (key, operation) => this.receipts.run(key, operation),
+      admit: (conversationId, operation) => this.enqueuePromptAdmission(conversationId, operation),
+      requireSession: conversationId => this.requireSession(conversationId),
+      isInWorkspace: session => this.isInWorkspace(session),
+      revertInFlight: conversationId => this.reversibleHistory.revertInFlight(conversationId),
+      stream: () => this.pumpController?.signal,
+      workerSources: signal => new WorkerSourceRead(signal),
       activityMayHaveChanged: () => this.activityMayHaveChanged(),
     });
     this.reversibleHistory = new ReversibleHistory({
@@ -784,13 +697,13 @@ export class ChatAdapter {
         await this.provider.waitForEventStream!(signal);
         // The provider resolves its barrier before yielding the handshake;
         // let the adapter record that frame's generation before capturing it.
-        if (this.provider.reconcileBackgroundTasks) await this.backgroundReady;
+        if (this.provider.reconcileBackgroundTasks) await this.background.whenReady();
         signal.throwIfAborted();
         ready = true;
         for (const [nativeId, requestId] of this.snapshotSteerCorrelations(id)) steerCorrelations.set(nativeId, requestId);
-        const generation = this.backgroundStreamGeneration;
+        const generation = this.background.generation();
         const assertCurrent = () => {
-          if (signal.aborted || this.disposed || this.pumpController !== stream || generation !== this.backgroundStreamGeneration
+          if (signal.aborted || this.disposed || this.pumpController !== stream || generation !== this.background.generation()
             || replacement?.isCurrent && !replacement.isCurrent()) throw new Error("Inbox recovery unavailable");
         };
         // A delivery whose enqueue predates this subscription has no native
@@ -1187,168 +1100,12 @@ export class ChatAdapter {
         }
       }
     }
-    // Live background work is held by the provider, not the transcript: a
-    // reopened conversation gets its running tasks from the provider's own
-    // list so the composer shows the state it is actually in (spec).
-    // V2 supplies positive evidence, not an authoritative live-only list.
-    // An omitted worker or failed read must never manufacture cancellation.
-    const nativeLiveTasks = new Set<string>();
-    const recoveredWorkerIds = new Set<string>();
-    const recoveryLaunchWitnesses = new Map<string, BackgroundTaskItem>();
-    if (this.provider.reconcileBackgroundTasks) {
-      let recovered: BackgroundTaskItem[];
-      let recoverySources: WorkerRecoverySource[] = [];
-      try {
-        if (this.pumpPromise && !this.backgroundConnected) {
-          await this.backgroundReady;
-          if (!this.backgroundConnected) throw new Error("Background stream is disconnected");
-        }
-        recovered = await this.provider.reconcileBackgroundTasks(id, coverage ? { signal: coverage.signal, onSource: source => {
-          // Capture before the shared recovery transport retires. These leases
-          // guard inbox/live associations through this read's final handoff.
-          const guard = coverage.workerSources.observe(source.workerSource);
-          recoverySources.push({ ...source, workerSource: guard ?? source.workerSource });
-        } } : undefined);
-      }
-      catch {
-        recovered = [];
-        // An unavailable read does not settle independently running work.
-        if (this.provider.waitForEventStream) for (const known of this.projection(id).items()) {
-          if (known.type === "background_task" && known.status === "running" && !known.foreground) nativeLiveTasks.add(known.id);
-        }
-      }
-      coverage?.assertCurrent();
-      coverage?.workerSources.assertCurrent();
-      if (options.workers) recovered = validatedWorkerDismissalSource(recovered) as BackgroundTaskItem[];
-      for (const source of recoverySources) {
-        for (const child of source.workerAssociationContradictions) revokedChildren.add(child);
-        fallbackRelations.push(...source.workerResultFallbacks);
-        for (const relation of source.workerResultFallbacks) positiveFallbacks.add(relation.fallback.id);
-      }
-      for (const task of recovered) recoveredWorkerIds.add(task.id);
-      for (const task of recovered) if (task.resultId) positiveReports.add(task.resultId);
-      if (this.provider.waitForEventStream) for (const task of recovered) if (task.status === "running" && !task.foreground) nativeLiveTasks.add(task.id);
-      const { byId, supersedes, successor } = indexRecoveredBackgroundTasks(recovered);
-      const currentIds = options.workers ? new Set(items.map(item => item.id)) : undefined;
-      // A current page's explicit report also replaces a retained report-free
-      // row (an inference or withheld outcome); a report-free page row never
-      // displaces a retained report. On the latest page the complete source
-      // also discharges a withheld off-page row backfilled by an earlier read.
-      const settledSources = !cursor && page.completeItems ? [...items, ...page.completeItems] : items;
-      const retainedRows = this.projection(id).items().filter(known => {
-        const discharged = known.type === "background_task" && (items.some(item => item.type === "background_task" && item.id === known.id
-          && item.resultId !== undefined && known.resultId === undefined)
-          || known.outcomeWithheld && settledSources.some(item => item.type === "background_task" && item.id === known.id
-            && item.status !== "running" && !item.stateUncertain));
-        if (discharged && !items.some(item => item.id === known.id)) revokedRows.add(known.id);
-        return !discharged;
-      }).map(known => {
-        // Rows another publication changed during this read keep the
-        // change-fenced path below.
-        if (known.type !== "background_task" || coverage?.changed(known.id)) return known;
-        // Off-page counterpart of the explicit-report discharge: on the latest
-        // page the complete source's report replaces a retained report-free row.
-        const reported = !cursor && known.resultId === undefined && !items.some(item => item.id === known.id)
-          ? page.completeItems?.find(item => item.type === "background_task" && item.id === known.id && item.resultId !== undefined)
-          : undefined;
-        if (reported) return reported;
-        // A covered running row for the same execution withdraws a retained
-        // report-free inference before indexing, even without inventory: a
-        // child revert can hide the idle the inference rested on.
-        if (!coverage) return known;
-        const source = page.workerSource && page.completeItems?.find(item => item.id === known.id);
-        return replacesHistoryOnlyOutcome(known, source) ? source as BackgroundTaskItem : known;
-      });
-      // A fresh page can discharge a prior inference veto even when the
-      // independent inventory is unavailable. Its retained counter projection
-      // still gets the final publication veto; the old fallback is not evidence
-      // against the new page's explicit report or quiet-interval inference.
-      const knownRows = options.workers ? [...items, ...retainedRows] : [...retainedRows, ...items];
-      for (const known of knownRows) {
-        if (known.type !== "background_task" || byId.has(known.id)) continue;
-        if (supersedes(known) && !coverage?.changed(known.id)) {
-          if (currentIds?.has(known.id) && workerSourceIsProtected(known)) {
-            // A weak launcher/result match cannot erase a current protected
-            // source row, even before the final non-weakening assertion runs.
-            throw new WorkerEvidenceError("unavailable", "authoritative worker source was weakened without newer evidence");
-          }
-          stageHistoryRemoval(known.id);
-          const index = items.findIndex(item => item.id === known.id);
-          if (index >= 0) items.splice(index, 1);
-          // The canonical row inherits a same-execution denial before the
-          // prior row goes; several prior rows accumulate onto one entry.
-          const canonical = successor(known);
-          if (canonical) byId.set(canonical.id, transferWorkerOutcomeVeto(known, byId.get(canonical.id)!));
-          continue;
-        }
-        // Missing/failed recovery can withdraw retained cache observations, not
-        // the current complete source's positive or nondismissible evidence.
-        byId.set(known.id, known.status === "running" && !currentIds?.has(known.id) ? unverifyWorkerTask(known) : known);
-      }
-      const coveredWorkerRows = coverage && page.workerSource && page.completeItems
-        ? new Map(page.completeItems.flatMap(item => item.type === "background_task" && item.status === "running" ? [[item.id, item] as const] : []))
-        : undefined;
-      for (const task of byId.values()) {
-        const index = items.findIndex(item => item.id === task.id);
-        const witness = recoveredWorkerIds.has(task.id) ? coveredWorkerRows?.get(task.id) : undefined;
-        // Inventory already selects this row, even when the display slice
-        // doesn't contain its covered launcher. Keep only the private witness.
-        if (witness?.activity?.launchRef) recoveryLaunchWitnesses.set(task.id, witness);
-        if (index < 0) items.push(task); else items[index] = task;
-      }
-      for (const source of recoverySources) for (const relation of source.workerResultFallbacks) {
-        if (!items.some(item => item.id === relation.fallback.id) && !items.some(item => workerRepresentsFallback(item, relation)
-          && !revokedChildren.has(relation.childConversationId))) items.push(relation.fallback);
-      }
-    }
-    const liveTasks = this.provider.reconcileBackgroundTasks ? null : await this.liveBackgroundTasks(id);
-    if (liveTasks !== null) {
-      if (options.workers) validatedWorkerDismissalSource([...items, ...liveTasks]);
-      const live = new Set(liveTasks.map(task => task.id));
-      for (const task of liveTasks) {
-        if (!items.some(item => item.id === task.id)) items.push(task);
-      }
-      // A row the provider no longer lists as live has settled or died with
-      // its process; a stale "running" row — in this page or already in the
-      // projection — would offer a Stop that errors.
-      for (let index = 0; index < items.length; index += 1) {
-        const item = items[index]!;
-        if (item.type === "background_task" && !item.foreground && item.status === "running" && !live.has(item.id)) items[index] = { ...item, status: "stopped" };
-      }
-      for (const existing of this.projection(id).items()) {
-        if (existing.type === "background_task" && !existing.foreground && existing.status === "running" && !live.has(existing.id) && !items.some(item => item.id === existing.id)) {
-          items.push({ ...existing, status: "stopped" });
-        }
-      }
-    }
-    // Pending wakeups live in the provider's session, never in the
-    // transcript (spec: a reopened conversation replays no pending row): a
-    // reader opening a conversation that is scheduled right now gets its
-    // rows from the provider's list, so the composer shows the held state.
-    const liveWakeups = await this.liveScheduledWakeups(id);
-    for (const wakeup of liveWakeups) {
-      const index = items.findIndex(item => item.id === wakeup.id);
-      if (index < 0) items.push(wakeup); else items[index] = wakeup;
-    }
-    // With no session holding them, the crons the agent rebuilds when the
-    // conversation runs again are listed as paused (D11). The conversation
-    // stays idle: nothing is held. A row this page already settled keeps
-    // its settled state.
-    if (liveWakeups.length === 0 && this.provider.listPausedWakeups) {
-      try {
-        for (const paused of await this.provider.listPausedWakeups(id)) {
-          const index = items.findIndex(item => item.id === paused.id);
-          const current = index >= 0 ? items[index] : this.projection(id).find(item => item.id === paused.id);
-          if (current?.type === "scheduled_wakeup" && (current.status === "cancelled" || current.status === "fired")) {
-            if (index < 0) items.push(current);
-            continue;
-          }
-          if (index < 0) items.push(paused); else items[index] = paused;
-        }
-      } catch {
-        // No paused list: the conversation reads as it would without one.
-      }
-    }
+    // Live background work and pending wakeups are held by the provider, not
+    // the transcript; the background stage reads them and stages recovered
+    // workers, their supersessions and outcome vetoes.
+    const backgroundStage = await this.background.stageHistory(id, { cursor, workers: !!options.workers, page, items, coverage,
+      historyRemovals, stageHistoryRemoval, revokedRows, revokedChildren, positiveReports, positiveFallbacks, fallbackRelations });
+    const { nativeLiveTasks, recoveredWorkerIds } = backgroundStage;
     // The latest page carries the steer refusals published here, which the
     // provider's history does not hold.
     if (!cursor) for (const notice of this.steerRefusals.get(id) ?? []) {
@@ -1526,34 +1283,7 @@ export class ChatAdapter {
       }));
     }
     interactionStage.reconcileFreshness(projection);
-    // The live-task snapshot above was taken before several awaits; a task
-    // that settled in the projection meanwhile keeps its settled row.
-    for (let index = 0; index < items.length; index += 1) {
-      const item = items[index]!;
-      if (item.type !== "background_task" || item.status !== "running") continue;
-      const current = projection.find(candidate => candidate.id === item.id);
-      // A covered current occurrence can withdraw a history-only outcome.
-      // Retained completion is not a parent report, and sparse upsert merging
-      // must not restore it after the provider withholds that exact inference.
-      const source = page.workerSource && page.completeItems?.find(candidate => candidate.id === item.id);
-      if (coverage && replacesHistoryOnlyOutcome(current, source)) {
-        revokedRows.add(item.id);
-        continue;
-      }
-      if (current?.type === "background_task" && current.status !== "running" && (!options.workers || coverage?.changed(item.id))) items[index] = current;
-    }
-    // Likewise the wakeup snapshot: a wakeup that fired or was cancelled
-    // during those awaits keeps that row, not the pending or paused copy read
-    // before — the copy would offer a Cancel for a wakeup that is gone. Only
-    // those two are final for an id; paused and lost are not (a resume turns
-    // a paused cron pending again), so a projection row in either state may
-    // be the older one and the snapshot's read stands.
-    for (let index = 0; index < items.length; index += 1) {
-      const item = items[index]!;
-      if (item.type !== "scheduled_wakeup" || (item.status !== "pending" && item.status !== "paused")) continue;
-      const current = projection.find(candidate => candidate.id === item.id);
-      if (current?.type === "scheduled_wakeup" && (current.status === "fired" || current.status === "cancelled")) items[index] = current;
-    }
+    backgroundStage.reconcileFreshness(projection);
     if (this.provider.waitForEventStream) {
       reconcileWorkerSource();
       // A concurrent projection publication can carry pre-counterproof lines
@@ -1647,14 +1377,7 @@ export class ChatAdapter {
           allocationCommits.push({ owner: publication.owner, floor: undefined });
         }
       }
-      // No await follows this per-outcome admission. Whole-source ownership
-      // guards still validate independently in the atomic publication below.
-      const coveredLaunchFor = (itemId: string) => {
-        const witness = recoveryLaunchWitnesses.get(itemId);
-        return witness && !coverage?.changed(itemId) && !historyRemovals.has(itemId)
-          && !visibility?.excludedItemIds.includes(itemId)
-          && !(witness.childConversationId && revokedChildren.has(witness.childConversationId)) ? witness : undefined;
-      };
+      const coveredLaunchFor = (itemId: string) => backgroundStage.coveredLaunchFor(itemId, visibility?.excludedItemIds);
       const projectWorker = (item: ConversationItem) => coverage ? coverage.workerSources.project(item)
         : item.type === "background_task" ? page.workerSource?.projectInferredOutcome?.(item) ?? item : item;
       // Evidence can change after the provider filtered its page. On the
@@ -1747,9 +1470,7 @@ export class ChatAdapter {
           // in the same validated recovery batch; recover's public equality
           // suppresses a symbol-only frame while retaining the row.
           const evidenceChanged = turnEvidenceChanged(current, item);
-          const veto = item.type === "background_task" ? (item as WorkerWithOutcomeVeto)[workerOutcomeVeto] : undefined;
-          const vetoChanged = veto !== undefined && current?.type === "background_task"
-            && JSON.stringify(veto) !== JSON.stringify((current as WorkerWithOutcomeVeto)[workerOutcomeVeto]);
+          const vetoChanged = outcomeVetoChanged(current, item);
           const publiclyEqual = !!current && sameConversationItems([current], [item]);
           if (vetoChanged && publiclyEqual && !evidenceChanged && !revokedRows.has(item.id) && !resetReports.has(item.id)) vetoOnlyRows.add(item.id);
           if (!publiclyEqual || evidenceChanged || vetoChanged || revokedRows.has(item.id) || resetReports.has(item.id)) recoveryUpdates.push({ kind: "upsert", item });
@@ -1795,15 +1516,7 @@ export class ChatAdapter {
       // evidence as the projection, without restoring unrelated sparse fields.
       else items[index] = preserveClosedTurn(projection.get(item.id), item);
     }
-    if (this.provider.reconcileBackgroundTasks) this.syncBackgroundState(id);
-    // A reopened conversation whose agent still holds live work is in the
-    // background state, not idle: the list and the status must agree.
-    if (items.some(item => item.type === "background_task" && !item.foreground && item.status === "running") && !isLiveConversationStatus(projection.status) && projection.status !== "background") {
-      projection.statusUpdate("background");
-    } else if (items.some(item => item.type === "scheduled_wakeup" && item.status === "pending") && !isLiveConversationStatus(projection.status) && projection.status !== "background" && projection.status !== "scheduled") {
-      // Likewise a session held for its wakeups is scheduled, not idle.
-      projection.statusUpdate("scheduled");
-    }
+    backgroundStage.commit(projection);
     return {
       conversation: projection.withVisualStatus({ ...(coverage?.conversation() ?? this.summary(session, projection.status)), status: projection.status }),
       configuration: coverage ? this.configurations.get(id) ?? configuration : configuration,
@@ -1860,7 +1573,7 @@ export class ChatAdapter {
    * answer on every change.
    */
   activity(): ChatActivity {
-    return { working: this.liveTurns.size > 0 || this.backgroundWork.size > 0, awaiting: this.interactions.awaiting(), unresolved: this.unresolvedBackgroundWork.size > 0 };
+    return { working: this.liveTurns.size > 0 || this.background.working(), awaiting: this.interactions.awaiting(), unresolved: this.background.unresolved() };
   }
 
   pendingNotifications() { return this.interactions.pendingNotifications(); }
@@ -1879,11 +1592,7 @@ export class ChatAdapter {
   // nothing else would ever settle its adapter-level records. If it returns,
   // its activity is re-derived from new events.
   private forgetActivity(conversationId: string): void {
-    const recovery = this.backgroundRecoveries.get(conversationId);
-    recovery?.checking?.finish();
-    recovery?.readLifetime?.abort();
-    if (recovery) clearChatTimeout(this.taskScheduler, recovery.timer);
-    this.backgroundRecoveries.delete(conversationId);
+    this.background.forgetConversation(conversationId);
     for (const [key, admission] of this.admittingSteers) if (admission.conversationId === conversationId) {
       admission.retired = true;
       this.admittingSteers.delete(key);
@@ -1891,8 +1600,6 @@ export class ChatAdapter {
     this.interactions.forgetConversation(conversationId);
     this.liveTurns.delete(conversationId);
     this.settledTurns.delete(conversationId);
-    this.backgroundWork.delete(conversationId);
-    this.unresolvedBackgroundWork.delete(conversationId);
     this.activityMayHaveChanged();
   }
 
@@ -1909,7 +1616,7 @@ export class ChatAdapter {
     if (this.pumpPromise) return this.pumpPromise;
     const controller = new AbortController();
     this.pumpController = controller;
-    if (this.provider.reconcileBackgroundTasks) this.backgroundReady = new Promise(resolve => { this.backgroundReadyResolve = resolve; });
+    this.background.streamStarting();
     this.pumpPromise = this.pump(controller.signal).finally(() => {
       // Abort on every exit, not just stopEventPump: when one merged provider
       // stream dies the other survives on this signal, and the supervisor's
@@ -1935,17 +1642,14 @@ export class ChatAdapter {
     this.interactions.dispose();
     for (const admission of this.admittingSteers.values()) admission.retired = true;
     this.admittingSteers.clear();
-    for (const recovery of this.backgroundRecoveries.values()) { clearChatTimeout(this.taskScheduler, recovery.timer); recovery.checking?.finish(); recovery.readLifetime?.abort(); }
-    this.backgroundRecoveries.clear();
-    this.backgroundRecoveryFloorUntil = 0;
-    this.backgroundRecoverySourceStartedAt = -Infinity;
+    this.background.dispose();
     this.reversibleHistory.dispose();
     this.inventory.dispose();
     // The provider's own resources retire with the adapter: live agent
     // sessions must not keep working with no event consumer left.
     if (this.provider.reconcileBackgroundTasks) {
       return this.disposalPromise = Promise.allSettled([this.stopEventPump(), this.provider.dispose?.()])
-        .then(() => Promise.allSettled(this.backgroundPending)).then(() => undefined);
+        .then(() => this.background.settled()).then(() => undefined);
     }
     return this.disposalPromise = this.stopEventPump()
       .then(() => this.provider.dispose?.())
@@ -3467,11 +3171,6 @@ export class ChatAdapter {
     return this.interactions.respondPermission(conversationId, requestId, clientRequestId, outcome, choiceId);
   }
 
-  /**
-   * Stops one of the conversation's running background tasks. The agent
-   * reports the stop as that task settling, which is what the timeline
-   * records; this only carries the request.
-   */
   /** The login's plan usage as the provider last read it; null when nothing has been read. */
   async usage(): Promise<AgentUsageReport | null> {
     if (!this.provider.usageReport || !this.provider.describe().capabilities.includes("usage")) throw new UsageUnsupportedError();
@@ -3502,27 +3201,12 @@ export class ChatAdapter {
 
   private usageRead: { mode: UsageReadMode; promise: Promise<UsageReadResult> } | null = null;
 
-  async stopTask(conversationId: string, taskId: string, clientRequestId: string): Promise<{ stopped: true }> {
-    const result = await this.receipts.run(`stop-task:${conversationId}:${taskId}:${clientRequestId}`, async () => {
-      await this.requireSession(conversationId);
-      if (!this.provider.stopTask || !this.provider.describe().capabilities.includes("background-tasks")) throw new BackgroundTasksUnsupportedError();
-      try { await this.provider.stopTask(conversationId, taskId); }
-      catch (error) { if (error instanceof OperationOutcomeUnknownError) return { unknown: true as const }; throw error; }
-      return { stopped: true as const };
-    });
-    if ("unknown" in result) throw new OperationOutcomeUnknownError();
-    return result;
+  stopTask(conversationId: string, taskId: string, clientRequestId: string): Promise<{ stopped: true }> {
+    return this.background.stopTask(conversationId, taskId, clientRequestId);
   }
 
-  async backgroundBlockingWork(conversationId: string, requestId: string): Promise<{ accepted: true }> {
-    const result = await this.receipts.run(`background:${conversationId}:${requestId}`, () => this.enqueuePromptAdmission(conversationId, async () => {
-      await this.requireSession(conversationId);
-      try { await this.backgroundBlockingWorkInternal(conversationId); }
-      catch (error) { if (error instanceof OperationOutcomeUnknownError) return { unknown: true as const }; throw error; }
-      return { accepted: true as const };
-    }));
-    if ("unknown" in result) throw new OperationOutcomeUnknownError();
-    return result;
+  backgroundBlockingWork(conversationId: string, requestId: string): Promise<{ accepted: true }> {
+    return this.background.backgroundBlockingWork(conversationId, requestId);
   }
 
   async generate(conversationId: string, _requestId: string, question: string): Promise<{ text: string }> {
@@ -3566,11 +3250,6 @@ export class ChatAdapter {
     finally { clearTimeout(timer); }
   }
 
-  private async backgroundBlockingWorkInternal(conversationId: string): Promise<void> {
-    if (!this.provider.backgroundBlockingWork || !this.agent().capabilities.includes("background-blocking-work")) throw new BackgroundTasksUnsupportedError();
-    await this.provider.backgroundBlockingWork(conversationId);
-  }
-
   // Called only after acknowledged admission/resume and its pending-state
   // commit, inside the original receipt/admission lane. No recursive lane.
   private async followAcceptedSteer<T extends object>(conversationId: string, accepted: T, context?: ChatActionContext): Promise<T & AutomaticBackgroundFeedback> {
@@ -3581,7 +3260,7 @@ export class ChatAdapter {
     let expired = false, dispatched = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<T & AutomaticBackgroundFeedback>(resolve => {
-      timer = setTimeout(() => { expired = true; resolve(outcome(dispatched ? "unknown" : "unavailable")); }, this.automaticBackgroundTimeoutMs);
+      timer = setTimeout(() => { expired = true; resolve(outcome(dispatched ? "unknown" : "unavailable")); }, this.background.automaticTimeoutMs);
     });
     const follow = (async () => {
       try { await this.requireSession(conversationId); } catch { return outcome("unavailable"); }
@@ -3615,47 +3294,23 @@ export class ChatAdapter {
       if (expired) return outcome("unavailable");
       if (!hasVerifiedBlockingWork(this.projection(conversationId).status, items)) return outcome("not-needed");
       dispatched = true;
-      try { await this.backgroundBlockingWorkInternal(conversationId); return outcome("accepted"); }
+      try { await this.background.requestBlockingWork(conversationId); return outcome("accepted"); }
       catch (error) { return outcome(error instanceof OperationOutcomeUnknownError ? "unknown" : "failed"); }
     })();
     try { return await Promise.race([follow, timeout]); }
     finally { clearTimeout(timer); }
   }
 
-  /**
-   * Release a conversation held for its scheduled wakeups (D5): the agent's
-   * session ends, its wakeups read as cancelled, and the conversation is
-   * idle. Serialized with deliveries so a held prompt the idle status
-   * releases lands in a fresh session, not the one being retired.
-   */
-  /** Cancel one wakeup, live or paused (D12): it never fires again. */
   cancelWakeup(conversationId: string, wakeupId: string, clientRequestId: string): Promise<{ cancelled: true }> {
-    return this.receipts.run(`cancel-wakeup:${conversationId}:${wakeupId}:${clientRequestId}`, async () => {
-      await this.requireSession(conversationId);
-      if (!this.provider.cancelWakeup || !this.provider.describe().capabilities.includes("scheduled-wakeups")) throw new ScheduledWakeupsUnsupportedError();
-      await this.provider.cancelWakeup(conversationId, wakeupId);
-      return { cancelled: true as const };
-    });
+    return this.background.cancelWakeup(conversationId, wakeupId, clientRequestId);
   }
 
   release(conversationId: string, clientRequestId: string): Promise<{ released: true }> {
-    return this.receipts.run(`release:${conversationId}:${clientRequestId}`, () => this.enqueuePromptAdmission(conversationId, async () => {
-      await this.requireSession(conversationId);
-      if (!this.provider.release || !this.provider.describe().capabilities.includes("scheduled-wakeups")) throw new ScheduledWakeupsUnsupportedError();
-      await this.provider.release(conversationId);
-      return { released: true as const };
-    }));
+    return this.background.release(conversationId, clientRequestId);
   }
 
-  /**
-   * The output a task has produced so far: a read, not a mutation, so no
-   * receipt. Gated like stop — only an agent with background work can be
-   * asked — and the provider decides whether this task has an output file.
-   */
-  async taskOutput(conversationId: string, taskId: string, options: { tailBytes: number }): Promise<BackgroundTaskOutput | null> {
-    await this.requireSession(conversationId);
-    if (!this.provider.taskOutput || !this.provider.describe().capabilities.includes("background-tasks")) throw new BackgroundTasksUnsupportedError();
-    return this.provider.taskOutput(conversationId, taskId, options);
+  taskOutput(conversationId: string, taskId: string, options: { tailBytes: number }): Promise<BackgroundTaskOutput | null> {
+    return this.background.taskOutput(conversationId, taskId, options);
   }
 
   respondQuestion(conversationId: string, requestId: string, clientRequestId: string, outcome: QuestionOutcome): Promise<{ outcome: QuestionOutcome }> {
@@ -4944,7 +4599,7 @@ export class ChatAdapter {
           // Reconcile their canonical views rather than publishing a hidden
           // launcher or terminal result directly from a live update.
           for (const update of updates) if (update.kind === "status") projection.apply(update);
-          const generation = this.backgroundStreamGeneration;
+          const generation = this.background.generation();
           const fence = projection.beginHistoryRead();
           try { await this.history(conversationId); }
           catch {
@@ -4952,13 +4607,13 @@ export class ChatAdapter {
               && !fence.changed(item.id) && !fence.workerChanged(item)
               ? [{ kind: "upsert" as const, item: unverifyWorkerTask(item) }] : []),
             () => !signal.aborted && !this.disposed && this.projections.get(conversationId) === projection
-              && generation === this.backgroundStreamGeneration && fence.current()
+              && generation === this.background.generation() && fence.current()
               && !this.reversibleHistory.revertInFlight(conversationId));
-            if (this.provider.reconcileBackgroundTasks) this.syncBackgroundState(conversationId);
+            if (this.provider.reconcileBackgroundTasks) this.background.sync(conversationId);
           } finally { fence.release(); }
           return;
         }
-        const workerProgress = this.observeBackgroundSource(conversationId, projection, updates);
+        const workerProgress = this.background.observeSource(conversationId, projection, updates);
         for (const update of updates) {
           const accept = acceptedRewrites.get(update);
           const before = accept && update.kind === "upsert" ? projection.get(update.item.id) : undefined;
@@ -4974,10 +4629,7 @@ export class ChatAdapter {
             if (current) projection.rememberWorkerFallbacks([current], sourceFallbacks.get(update.item)!);
           }
         }
-        const recovery = this.backgroundRecoveries.get(conversationId);
-        if (recovery) for (const id of recovery.progress.keys()) if (!projection.has(id)) recovery.progress.delete(id);
-        if (workerProgress) this.scheduleBackgroundRecovery(conversationId, true);
-        if (this.provider.reconcileBackgroundTasks) this.syncBackgroundState(conversationId);
+        this.background.flushed(conversationId, projection, workerProgress);
         // A fast subagent can start and report inside one coalescer window:
         // its usage arrives while the parent's task row is still buffered, so
         // attributeSubagent found no row to decorate and only banked the
@@ -5024,48 +4676,10 @@ export class ChatAdapter {
         if (signal.aborted) break;
         if ((this.provider.reconcileBackgroundTasks || this.provider.waitForEventStream) && normalized.eventType === "server.connected") {
           if (this.provider.waitForEventStream) this.invalidateNativeHistoryAccounting();
-          this.backgroundConnected = true;
-          this.backgroundReadyResolve?.();
-          this.backgroundReadyResolve = undefined;
-          this.backgroundStreamGeneration++;
-          this.backgroundRecoveryFloorUntil = 0;
-          this.backgroundRecoverySourceStartedAt = -Infinity;
-          for (const [id, recovery] of this.backgroundRecoveries) {
-            recovery.readLifetime?.abort();
-            recovery.checking?.finish();
-            delete recovery.checkingStarted;
-            clearChatTimeout(this.taskScheduler, recovery.timer);
-            recovery.timer = undefined;
-            recovery.failures = 0;
-            recovery.inconclusiveReads = 0;
-            delete recovery.exhaustedAt;
-            recovery.progress = this.backgroundProgressBaseline(id);
-            delete recovery.sourceProgress;
-            delete recovery.sourceProgressBytes;
-            delete recovery.sourceProgressLost;
-            delete recovery.sourceStartedAt;
-            this.seedBackgroundSource(id, recovery);
-            recovery.dirty = true;
-          }
-          this.drainBackgroundRecoveries();
-          // Only an initialized, connected provider is read. Activity itself
-          // remains memory-only and cannot start a runtime.
-          void this.runTask("stream.discovery", () => this.provider.listSessions().then(async sessions => {
-            for (const session of sessions) {
-              if (signal.aborted || this.disposed) break;
-              if (!session.parentId && await this.isInWorkspace(session)) this.scheduleBackgroundRecovery(session.id);
-            }
-          }).catch(() => undefined));
+          this.background.streamConnected(signal);
         }
         if (this.provider.waitForEventStream && normalized.eventType === "server.connected") reconcileInboxes();
-        const interactionUpdate = normalized.updates.some(update => update.kind === "upsert" && (update.item.type === "permission" || update.item.type === "question")
-          || update.kind === "remove" && /^(permission|question):/.test(update.itemId));
-        if (this.provider.reconcileBackgroundTasks && normalized.conversationId && (interactionUpdate || /^(session\.(inbox\.(enqueued|delivered)|tool\.success|message\.content\.updated|execution\.(succeeded|failed|interrupted)))$/.test(normalized.eventType))) {
-          const conversationId = normalized.conversationId;
-          void this.runTask(`event.background:${conversationId}`, () => this.requireSession(conversationId).then(session => {
-            this.scheduleBackgroundRecovery(session.parentId ?? session.id);
-          }).catch(() => undefined));
-        }
+        this.background.observeEvent(normalized);
         if (normalized.catalogsChanged) {
           this.catalogSequence += 1;
           this.inventory.invalidate();
@@ -5190,384 +4804,13 @@ export class ChatAdapter {
     } finally {
       coalescer.dispose();
       await coalescer.settled();
-      this.backgroundConnected = false;
-      this.backgroundReadyResolve?.();
-      this.backgroundReadyResolve = undefined;
-      this.backgroundStreamGeneration++;
+      this.background.streamClosed();
       if (this.provider.waitForEventStream) this.invalidateNativeHistoryAccounting();
-      for (const recovery of this.backgroundRecoveries.values()) { clearChatTimeout(this.taskScheduler, recovery.timer); recovery.timer = undefined; recovery.checking?.finish(); delete recovery.checkingStarted; }
-      if (this.provider.reconcileBackgroundTasks && !this.disposed) {
-        for (const [id, projection] of this.projections.entries()) {
-          for (const item of projection.items()) if (item.type === "background_task" && item.status === "running") projection.apply({ kind: "upsert", item: unverifyWorkerTask(item) });
-          this.trackBackgroundActivity(id, projection, projection.status);
-        }
-        for (const [id, work] of this.backgroundWork) {
-          if (!work.verified) continue;
-          this.unresolvedBackgroundWork.add(id);
-          if (work.legacy) this.backgroundWork.set(id, { legacy: true, verified: false });
-          else this.backgroundWork.delete(id);
-        }
-        this.activityMayHaveChanged();
-      }
+      this.background.withdrawStreamEvidence();
       if (this.eventCoalescer === coalescer) this.eventCoalescer = null;
     }
   }
 
-  private scheduleBackgroundRecovery(id: string, workerProgress = false): void {
-    if (this.disposed || !this.provider.reconcileBackgroundTasks) return;
-    const existing = this.backgroundRecoveries.get(id);
-    if (existing) {
-      if (existing.exhaustedAt !== undefined) {
-        if (!workerProgress && chatNow(this.taskScheduler) - existing.exhaustedAt < BACKGROUND_EXHAUSTED_COOLDOWN_MS) return;
-        delete existing.exhaustedAt;
-        existing.inconclusiveReads = 0;
-        delete existing.checkingStarted;
-      }
-      if (workerProgress) existing.inconclusiveReads = 0;
-      existing.dirty = true;
-      this.drainBackgroundRecoveries();
-      return;
-    }
-    if (!workerProgress && chatNow(this.taskScheduler) < this.backgroundRecoveryFloorUntil) return;
-    if (this.backgroundRecoveries.size >= INVENTORY_SESSION_LIMIT) {
-      // Only inactive parked records are disposable here. Active/queued/error
-      // recovery keeps its place; overflow waits for another native trigger or
-      // an explicit snapshot, which remains independent of this scheduler.
-      const oldest = [...this.backgroundRecoveries].find(([, recovery]) => recovery.exhaustedAt !== undefined && !recovery.running);
-      if (!oldest) return;
-      this.retireBackgroundRecovery(oldest[0]);
-    }
-    const recovery: BackgroundRecovery = { dirty: true, running: false, failures: 0, inconclusiveReads: 0, progress: this.backgroundProgressBaseline(id),
-      ...(chatNow(this.taskScheduler) < this.backgroundRecoveryFloorUntil ? { sourceProgressLost: true as const } : {}) };
-    this.seedBackgroundSource(id, recovery);
-    this.backgroundRecoveries.set(id, recovery);
-    this.drainBackgroundRecoveries();
-  }
-
-  private retireBackgroundRecovery(id: string): void {
-    const recovery = this.backgroundRecoveries.get(id);
-    recovery?.checking?.finish();
-    recovery?.readLifetime?.abort();
-    if (recovery?.exhaustedAt !== undefined) {
-      if (chatNow(this.taskScheduler) >= this.backgroundRecoveryFloorUntil) this.backgroundRecoverySourceStartedAt = -Infinity;
-      this.backgroundRecoveryFloorUntil = Math.max(this.backgroundRecoveryFloorUntil, recovery.exhaustedAt + BACKGROUND_EXHAUSTED_COOLDOWN_MS);
-      this.backgroundRecoverySourceStartedAt = Math.max(this.backgroundRecoverySourceStartedAt, recovery.sourceStartedAt ?? -Infinity);
-      for (const marker of recovery.progress.values()) this.backgroundRecoverySourceStartedAt = Math.max(this.backgroundRecoverySourceStartedAt, marker.startedAt);
-    }
-    this.backgroundRecoveries.delete(id);
-  }
-
-  private retainBackgroundSource(recovery: BackgroundRecovery, item: BackgroundTaskItem, marker: WorkerRecoveryProgress): void {
-    recovery.sourceStartedAt = Math.max(recovery.sourceStartedAt ?? -Infinity, marker.startedAt);
-    const retained = recovery.sourceProgress ??= new Map();
-    for (const key of [`row:${item.id}`, ...workerRecoveryAliases(item)]) {
-      const previous = retained.get(key);
-      const next = mergeWorkerRecoveryProgress(previous, marker);
-      const bytes = Buffer.byteLength(JSON.stringify([key, next]));
-      const total = (recovery.sourceProgressBytes ?? 0) - (previous ? Buffer.byteLength(JSON.stringify([key, previous])) : 0) + bytes;
-      if ((!previous && retained.size >= BACKGROUND_SOURCE_KEYS) || total > BACKGROUND_SOURCE_BYTES) { recovery.sourceProgressLost = true; continue; }
-      retained.set(key, next);
-      recovery.sourceProgressBytes = total;
-    }
-  }
-
-  private seedBackgroundSource(id: string, recovery: BackgroundRecovery): void {
-    for (const item of this.projections.get(id)?.filter(item => item.type === "background_task") ?? []) {
-      if (item.type === "background_task") this.retainBackgroundSource(recovery, item, recovery.progress.get(item.id) ?? workerRecoveryProgress(item));
-    }
-  }
-
-  // Only source/coalescer updates call this, never recovery's own results.
-  // Compare retained high-water knowledge before applying native updates, so
-  // unchanged rediscovery, uncertainty flips and alias renames are not progress.
-  private observeBackgroundSource(id: string, projection: ConversationProjection, updates: readonly NormalizedProviderUpdate[]): boolean {
-    if (!this.provider.reconcileBackgroundTasks) return false;
-    const recovery = this.backgroundRecoveries.get(id);
-    if (recovery) for (const update of updates) {
-      if (update.kind !== "remove") continue;
-      const item = projection.get(update.itemId);
-      if (item?.type === "background_task") this.retainBackgroundSource(recovery, item,
-        recovery.progress.get(item.id) ?? recovery.sourceProgress?.get(`row:${item.id}`) ?? workerRecoveryProgress(item));
-    }
-    if (!updates.some(update => update.kind === "upsert" && update.item.type === "background_task")) return false;
-    const aliases = this.backgroundProgressAliases(recovery, projection);
-    let progress = false;
-    for (const update of updates) {
-      if (update.kind === "upsert" && update.item.type === "background_task"
-        && this.recordBackgroundProgress(recovery, update.item, aliases, projection.get(update.item.id))) progress = true;
-    }
-    return progress;
-  }
-
-  private backgroundProgressAliases(recovery: BackgroundRecovery | undefined, projection: ConversationProjection): Map<string, WorkerRecoveryProgress> {
-    const lost = recovery?.sourceProgressLost || !recovery && chatNow(this.taskScheduler) < this.backgroundRecoveryFloorUntil;
-    const aliases = new Map(recovery?.sourceProgress);
-    for (const item of projection.filter(item => item.type === "background_task")) {
-      if (item.type !== "background_task") continue;
-      if (lost && item.stateUncertain && !workerRecoveryAliases(item).some(alias => recovery?.sourceProgress?.has(alias))) continue;
-      const marker = recovery?.progress.get(item.id) ?? workerRecoveryProgress(item);
-      for (const alias of workerRecoveryAliases(item)) aliases.set(alias, mergeWorkerRecoveryProgress(aliases.get(alias), marker));
-    }
-    return aliases;
-  }
-
-  // Source frames and safe reconciliation results share the same retained
-  // native high-water comparison. Read-side rediscovery cannot replenish its
-  // own budget after a source removal prunes the disposable projected marker.
-  private recordBackgroundProgress(recovery: BackgroundRecovery | undefined, item: BackgroundTaskItem, aliases: Map<string, WorkerRecoveryProgress>, current?: ConversationItem, verifiedDiscovery = false): boolean {
-    const nativeAliases = workerRecoveryAliases(item);
-    let previous = recovery?.progress.get(item.id) ?? recovery?.sourceProgress?.get(`row:${item.id}`) ?? (current?.type === "background_task" ? workerRecoveryProgress(current) : undefined);
-    for (const alias of nativeAliases) {
-      const marker = aliases.get(alias);
-      if (marker) previous = mergeWorkerRecoveryProgress(previous, marker);
-    }
-    const marker = item.stateUncertain ? previous : mergeWorkerRecoveryProgress(previous, workerRecoveryProgress(item));
-    if (!marker) return false;
-    const lost = recovery?.sourceProgressLost || !recovery && chatNow(this.taskScheduler) < this.backgroundRecoveryFloorUntil;
-    const nativeBasis = nativeAliases.some(alias => aliases.has(alias));
-    // Verified first discovery may extend a read cycle. After a retention gap,
-    // both paths require retained-native progress or a newer verified start;
-    // changing a UI row or repeating an old result is not execution progress.
-    const discovery = nativeAliases.length > 0 || verifiedDiscovery;
-    const progress = marker !== previous && Boolean(previous && (!lost || nativeBasis)
-      || discovery && (!lost || item.createdAt > (recovery?.sourceStartedAt ?? this.backgroundRecoverySourceStartedAt)));
-    recovery?.progress.set(item.id, marker);
-    if (recovery) this.retainBackgroundSource(recovery, item, marker);
-    for (const alias of nativeAliases) aliases.set(alias, mergeWorkerRecoveryProgress(aliases.get(alias), marker));
-    return progress;
-  }
-
-  private backgroundProgressBaseline(id: string): Map<string, WorkerRecoveryProgress> {
-    const progress = new Map<string, WorkerRecoveryProgress>();
-    for (const item of this.projections.get(id)?.filter(item => item.type === "background_task") ?? []) {
-      if (item.type === "background_task") progress.set(item.id, workerRecoveryProgress(item));
-    }
-    return progress;
-  }
-
-  private syncBackgroundState(id: string): void {
-    const projection = this.projection(id);
-    this.trackBackgroundActivity(id, projection, projection.status);
-    const running = projection.find(item => item.type === "background_task" && !item.foreground && item.status === "running") !== undefined;
-    if (running && !isLiveConversationStatus(projection.status) && projection.status !== "background") projection.statusUpdate("background");
-    else if (!running && projection.status === "background") projection.statusUpdate("completed", undefined, false);
-    this.activityMayHaveChanged();
-  }
-
-  private trackBackgroundActivity(id: string, projection: ConversationProjection, status: ConversationStatus): void {
-    let legacy = false, verified = false, unresolved = false, hasActivity = false;
-    for (const item of projection.filter(item => item.type === "background_task" && !item.foreground)) {
-      if (item.type !== "background_task" || item.foreground) continue;
-      if (item.activity) {
-        hasActivity = true;
-        const state = workerState(item.status, item.stateUncertain, item.activity);
-        verified ||= state === "working";
-        unresolved ||= state === "unknown";
-      } else if (this.provider.reconcileBackgroundTasks && item.status === "running") legacy = true;
-    }
-    // Providers without independent observations retain their authoritative
-    // background-status behavior; uncertainty must not turn it off globally.
-    legacy ||= status === "background" && !hasActivity;
-    if (legacy || verified) this.backgroundWork.set(id, { legacy, verified }); else this.backgroundWork.delete(id);
-    if (unresolved) this.unresolvedBackgroundWork.add(id); else this.unresolvedBackgroundWork.delete(id);
-  }
-
-  private drainBackgroundRecoveries(): void {
-    if (this.disposed || !this.backgroundConnected) return;
-    for (const [id, recovery] of this.backgroundRecoveries) {
-      if (this.backgroundRecoveryCount >= 4) break;
-      if (recovery.running || recovery.timer || recovery.exhaustedAt !== undefined) continue;
-      recovery.running = true;
-      recovery.dirty = false;
-      this.backgroundRecoveryCount++;
-      const generation = this.backgroundStreamGeneration;
-      const interactionTick = this.interactions.tick();
-      const readProjection = this.projection(id);
-      // One presentation window per admitted cycle, never per retry or paint.
-      // This is not native evidence and must not touch the read's source fences.
-      if (!recovery.checkingStarted) {
-        recovery.checkingStarted = true;
-        const checking = readProjection.items().flatMap(item => {
-          if (item.type !== "background_task" || item.status !== "running"
-            || item.activity && item.activity.kind !== "unavailable" && item.activity.kind !== "session-active"
-            || !item.activity && !item.stateUncertain) return [];
-          const next = readProjection.workerCheckingPresentation(item, { ...item.activity, kind: "checking" });
-          return next ? [{ next, before: item.activity }] : [];
-        });
-        if (checking.length) {
-          this.trackBackgroundActivity(id, readProjection, readProjection.status);
-          this.activityMayHaveChanged();
-          const finish = () => {
-            clearTimeout(timer);
-            if (recovery.checking?.finish !== finish) return;
-            delete recovery.checking;
-            // Restore the pre-check evidence: an expired window is not a result.
-            for (const { next, before } of checking) readProjection.workerCheckingPresentation(next, before && { ...before });
-          };
-          const timer = setTimeout(finish, 10_000);
-          timer.unref?.();
-          const precheck = (item: BackgroundTaskItem) => {
-            const window = checking.find(({ next }) => next.id === item.id && next.activity === item.activity);
-            return window && { activity: window.before };
-          };
-          recovery.checking = { finish, precheck };
-        }
-      }
-      const checking = recovery.checking;
-      const fence = readProjection.beginHistoryRead();
-      const lifetime = new AbortController();
-      recovery.readLifetime = lifetime;
-      const signal = AbortSignal.any([lifetime.signal, ...(this.pumpController ? [this.pumpController.signal] : [])]);
-      const workerSources = new WorkerSourceRead(signal);
-      let sourceDeadline: ReturnType<typeof setTimeout> | undefined;
-      const pending = this.runTask(`background.recovery:${id}`, () => this.requireSession(id).then(() => {
-        if (this.disposed || signal.aborted) throw new Error("Background recovery disposed");
-        return Promise.all([
-          this.provider.reconcileBackgroundTasks!(id, { signal, onSource: source => {
-            if (signal.aborted) return;
-            // Queue/ownership IO is not a retained source. Start the bounded
-            // handoff only when native evidence actually transfers its lease.
-            if (!sourceDeadline) {
-              sourceDeadline = setTimeout(() => lifetime.abort(), this.historyReadTimeoutMs);
-              sourceDeadline.unref?.();
-            }
-            workerSources.observe(source.workerSource);
-          } }),
-          this.interactions.readPending(id),
-        ]);
-      }).then(([tasks, interactions]) => {
-        if (this.disposed || this.backgroundRecoveries.get(id) !== recovery || generation !== this.backgroundStreamGeneration) return;
-        const projection = this.projection(id);
-        if (projection !== readProjection || !fence.current() || !workerSources.isCurrent() || this.reversibleHistory.revertInFlight(id)) {
-          recovery.dirty = true;
-          recovery.inconclusiveReads++;
-          recovery.progress = this.backgroundProgressBaseline(id);
-          return;
-        }
-        // A busy source does not invalidate independent facts. Read-lifetime
-        // alias fences include rows added and removed entirely during the read.
-        const safeTasks = tasks.filter(item => !fence.changed(item.id) && !fence.workerChanged(item))
-          .map(item => workerSources.project(item) as BackgroundTaskItem);
-        const progressAliases = this.backgroundProgressAliases(recovery, projection);
-        const { byId, supersedes, successor } = indexRecoveredBackgroundTasks(safeTasks);
-        const replacements = new Map<string, BackgroundTaskItem>();
-        const recoveryUpdates: Array<Extract<NormalizedProviderUpdate, { kind: "upsert" | "remove" }>> = [];
-        // Uncertain, Stop-withdrawn, on the pre-check evidence (possibly none).
-        const restorePrecheck = (item: BackgroundTaskItem, precheck: { activity?: WorkerActivity }): BackgroundTaskItem => {
-          const { activity: _unverified, ...bare } = unverifyWorkerTask(item);
-          return precheck.activity ? { ...bare, activity: { ...precheck.activity } } : bare;
-        };
-        for (const known of projection.items()) {
-          if (fence.changed(known.id)) continue;
-          if (known.type === "background_task" && supersedes(known)) {
-            recoveryUpdates.push({ kind: "remove", itemId: known.id });
-            const canonical = successor(known);
-            if (canonical) replacements.set(canonical.id, transferWorkerOutcomeVeto(known, replacements.get(canonical.id) ?? canonical));
-            continue;
-          }
-          if (workerSources.hasSources() && replacesHistoryOnlyOutcome(known, byId.get(known.id))) {
-            recoveryUpdates.push({ kind: "remove", itemId: known.id });
-            continue;
-          }
-          if (known.type === "background_task" && known.status === "running" && !byId.has(known.id)) {
-            // An omitting read is inconclusive: it ends Checking on the row's
-            // pre-check evidence, never on save-eligible Unavailable.
-            const precheck = checking?.precheck(known);
-            recoveryUpdates.push({ kind: "upsert", item: precheck ? restorePrecheck(known, precheck) : unverifyWorkerTask(known) });
-          }
-        }
-        for (const read of safeTasks) {
-          const item = replacements.get(read.id) ?? read;
-          // A returned row that is only the unverified form of the same
-          // execution is the same inconclusive result as an omission.
-          // Positive activity, an end, or another execution stays as read.
-          const known = projection.get(item.id), precheck = known?.type === "background_task" ? checking?.precheck(known) : undefined;
-          const unverifiedOnly = precheck && item.status === "running" && item.stateUncertain === true
-            && (!item.activity || item.activity.kind === "unavailable" && !item.activity.request)
-            && item.activity?.executionId === precheck.activity?.executionId
-            && sameWorkerExecutionAliases(item.activity?.executionAliases, precheck.activity?.executionAliases);
-          recoveryUpdates.push({ kind: "upsert", item: unverifiedOnly ? restorePrecheck(item, precheck) : item });
-        }
-        if (!projection.recover(recoveryUpdates, () => !this.disposed && this.backgroundRecoveries.get(id) === recovery
-          && generation === this.backgroundStreamGeneration && this.projections.get(id) === projection && fence.current()
-          && workerSources.isCurrent() && !this.reversibleHistory.revertInFlight(id))) {
-          recovery.dirty = true;
-          return;
-        }
-        // Only committed observations may consume progress. A rejected read
-        // must leave an identical successful retry eligible to extend its budget.
-        let progress = false;
-        for (const item of safeTasks) {
-          if (this.recordBackgroundProgress(recovery, item, progressAliases, undefined, true)) progress = true;
-        }
-        // At most one retained marker per projected worker row, including
-        // omitted rows kept uncertain. No growing retired-identity registry.
-        for (const id of recovery.progress.keys()) if (!projection.has(id)) recovery.progress.delete(id);
-        this.interactions.applyRecovered(id, projection, interactions, interactionTick, fence.changed);
-        this.syncBackgroundState(id);
-        recovery.failures = interactions.some(result => result.status === "rejected") ? recovery.failures + 1 : 0;
-        if (progress) recovery.inconclusiveReads = 0;
-        // A retained deny-only marker may outlive its original reason. Classify
-        // current recovered evidence before merge preserves that safety marker.
-        recovery.inconclusiveReads = recovery.dirty || projection.find(item => needsInconclusiveWorkerRecovery(byId.get(item.id) ?? item)) ? recovery.inconclusiveReads + 1 : 0;
-      }, () => {
-        if (this.disposed || this.backgroundRecoveries.get(id) !== recovery || generation !== this.backgroundStreamGeneration) return;
-        if (!workerSources.isCurrent()) {
-          recovery.dirty = true;
-          recovery.inconclusiveReads++;
-          recovery.progress = this.backgroundProgressBaseline(id);
-          return;
-        }
-        if (!readProjection.recover(readProjection.items().flatMap(known => known.type === "background_task" && known.status === "running"
-          && !fence.changed(known.id) && !fence.workerChanged(known)
-          ? [{ kind: "upsert" as const, item: unverifyWorkerTask(known) }] : []),
-        () => !this.disposed && this.backgroundRecoveries.get(id) === recovery && generation === this.backgroundStreamGeneration
-          && this.projections.get(id) === readProjection && fence.current() && workerSources.isCurrent()
-          && !this.reversibleHistory.revertInFlight(id))) recovery.dirty = true;
-        this.syncBackgroundState(id);
-        recovery.failures++;
-      }).finally(() => {
-        clearTimeout(sourceDeadline);
-        lifetime.abort();
-        if (recovery.readLifetime === lifetime) delete recovery.readLifetime;
-        checking?.finish();
-        fence.release();
-        this.backgroundPending.delete(pending);
-        this.backgroundRecoveryCount--;
-        recovery.running = false;
-        if (this.disposed) return;
-        if (this.backgroundRecoveries.get(id) !== recovery) { this.drainBackgroundRecoveries(); return; }
-        if (generation !== this.backgroundStreamGeneration) {
-          recovery.failures = 0;
-          recovery.inconclusiveReads = 0;
-          recovery.progress = this.backgroundProgressBaseline(id);
-          recovery.dirty = true;
-        }
-        if (recovery.failures) {
-          recovery.timer = chatTimeout(this.taskScheduler, `background.retry:${id}`, () => { recovery.timer = undefined; this.drainBackgroundRecoveries(); }, Math.min(30_000, 1_000 * 2 ** Math.min(5, recovery.failures - 1)));
-          recovery.timer.unref?.();
-        } else if (recovery.inconclusiveReads >= BACKGROUND_INCONCLUSIVE_READ_LIMIT) {
-          recovery.exhaustedAt = chatNow(this.taskScheduler);
-          // Remember recovered knowledge without treating the read itself as
-          // a source-progress exception or extending the exhausted budget.
-          this.seedBackgroundSource(id, recovery);
-          recovery.dirty = false;
-          // Keep parked recency for bounded eviction, with no runnable entry
-          // or self-scheduled probe until an eligible external trigger arrives.
-          this.backgroundRecoveries.delete(id);
-          this.backgroundRecoveries.set(id, recovery);
-        } else if (recovery.inconclusiveReads) {
-          recovery.timer = chatTimeout(this.taskScheduler, `background.retry:${id}`, () => { recovery.timer = undefined; this.drainBackgroundRecoveries(); }, recovery.dirty ? BACKGROUND_DIRTY_RETRY_MS : 1_000 * 2 ** (recovery.inconclusiveReads - 1));
-          recovery.timer.unref?.();
-        } else if (!recovery.dirty && generation === this.backgroundStreamGeneration) this.backgroundRecoveries.delete(id);
-        this.drainBackgroundRecoveries();
-      }));
-      this.backgroundPending.add(pending);
-    }
-  }
-
-  /** The provider's live background tasks for this conversation, as running rows. */
-  /** Null when the provider cannot list: unknown, not empty. */
   /**
    * Put each subagent's banked tally onto the row that launched it, reading
    * a child's store first where the tally is not yet squared against it.
@@ -5635,52 +4878,6 @@ export class ChatAdapter {
       if (!attribution || Object.keys(attribution).length === 0) continue;
       items[index] = { ...items[index] as ToolItem, ...attribution };
       this.rememberLauncherAccounting(id, item.childConversationId!, items[index]!, rowsByChild.get(item.childConversationId!)!.find(row => row.id === item.id)!);
-    }
-  }
-
-  private async liveScheduledWakeups(id: string): Promise<ConversationItem[]> {
-    if (!this.provider.listScheduledWakeups) return [];
-    try {
-      return (await this.provider.listScheduledWakeups())
-        .filter(wakeup => wakeup.conversationId === id)
-        .map(wakeup => ({
-          id: `wakeup:${wakeup.wakeupId}`,
-          type: "scheduled_wakeup" as const,
-          createdAt: wakeup.createdAt,
-          wakeupId: wakeup.wakeupId,
-          prompt: wakeup.prompt,
-          recurring: wakeup.recurring,
-          schedule: wakeup.schedule,
-          ...(wakeup.nextFireAt === undefined ? {} : { nextFireAt: wakeup.nextFireAt }),
-          status: "pending" as const,
-        }));
-    } catch {
-      return [];
-    }
-  }
-
-  private async liveBackgroundTasks(id: string): Promise<ConversationItem[] | null> {
-    if (!this.provider.listBackgroundTasks) return null;
-    try {
-      return (await this.provider.listBackgroundTasks())
-        .filter(task => task.conversationId === id)
-        .map(task => ({
-          id: `task:${task.taskId}`,
-          type: "background_task" as const,
-          createdAt: task.startedAt,
-          taskId: task.taskId,
-          description: task.description,
-          ...(task.taskType === undefined ? {} : { taskType: task.taskType }),
-          ...(task.toolUseId === undefined ? {} : { toolUseId: task.toolUseId }),
-          status: "running" as const,
-          ...(task.subagentType === undefined ? {} : { subagentType: task.subagentType }),
-          ...(task.prompt === undefined ? {} : { prompt: task.prompt }),
-          ...(task.usage === undefined ? {} : { usage: task.usage }),
-          ...(task.outputFile === undefined ? {} : { outputFile: task.outputFile }),
-          ...(task.childConversationId === undefined ? {} : { childConversationId: task.childConversationId }),
-        }));
-    } catch {
-      return null;
     }
   }
 
@@ -5791,7 +4988,7 @@ export class ChatAdapter {
       } else this.liveTurns.delete(id);
       // Background work still counts as working for the workspace summary,
       // through its own set so the composer rules above stay untouched.
-      this.trackBackgroundActivity(id, projection, status);
+      this.background.trackActivity(id, projection, status);
       // The conversation settling strands its pending steers (D3);
       // a live turn takes its inbox at its boundaries, so nothing is stranded
       // while one runs.
@@ -5821,7 +5018,7 @@ export class ChatAdapter {
 
   /** The store evicted `id`'s projection: drop what was kept only for it. */
   private forgetProjection(id: string): void {
-    if (this.backgroundRecoveries.get(id)?.exhaustedAt !== undefined) this.retireBackgroundRecovery(id);
+    this.background.forgetProjection(id);
     this.configurations.delete(id);
     forgetAttributions(this.attributionEpochs, id);
     forgetAttributions(this.attributionArrivals, id);
@@ -5882,12 +5079,6 @@ function sameConfiguration(left: ConversationConfiguration, right: ConversationC
     && (left.model === undefined
       ? right.model === undefined
       : right.model !== undefined && sameSelection(left.model, right.model));
-}
-
-function workerRepresentsFallback(item: ConversationItem, { resultId, childConversationId, report }: WorkerResultFallback): boolean {
-  return !!report && item.type === "background_task" && item.taskType === "agent" && !item.stateUncertain
-    && item.resultId === resultId && item.childConversationId === childConversationId
-    && item.status === report.status && item.summary === report.summary;
 }
 
 const MAX_CHILD_ATTRIBUTIONS = 512;

@@ -2218,7 +2218,7 @@ test("background reconciliation after a completed repeat ends the repeat continu
     expect((await deliveredBatch(h.replay, h.iterator)).map(event => event.type)).toEqual(["conversation.status"]);
     expect(isVisualTurnLive((await h.service.history("opencode:c")).conversation)).toBe(true);
     expect(h.files.reads).toBe(1);
-    h.projection.statusUpdate("background"); // What syncBackgroundState reports for the running worker.
+    h.projection.statusUpdate("background"); // What background recovery's sync reports for the running worker.
     expect((await deliveredBatch(h.replay, h.iterator)).map(event => event.type)).toEqual(["conversation.status", "resync"]);
     expect(h.files.reads).toBe(2);
     const reloaded = await h.service.history("opencode:c");

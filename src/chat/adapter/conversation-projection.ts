@@ -1085,3 +1085,10 @@ export class LruProjectionStore implements ConversationProjectionStore {
     return this.projections.entries();
   }
 }
+
+/** Whether a verified agent worker already presents the fallback notice's exact report. */
+export function workerRepresentsFallback(item: ConversationItem, { resultId, childConversationId, report }: WorkerResultFallback): boolean {
+  return !!report && item.type === "background_task" && item.taskType === "agent" && !item.stateUncertain
+    && item.resultId === resultId && item.childConversationId === childConversationId
+    && item.status === report.status && item.summary === report.summary;
+}
