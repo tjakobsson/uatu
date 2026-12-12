@@ -41,10 +41,10 @@ Each numbered group lands as one commit, or as a short run of commits for the ha
 
 ## 7. Worker accounting
 
-- [ ] 7.1 Extract `src/chat/adapter/worker-accounting.ts`: child usage, models, prompts and transcripts, launcher accounting, attribution epochs and reconstruction, and the attribution, launcher and transcript helpers (around `adapter.ts` :7861 onward). Verify: the `child*` and `attribution*` maps are no longer `ChatAdapter` fields
-- [ ] 7.2 Move the session-parent tree (`sessionParents`, `parentOf`, `isChildOf`) into worker accounting, and rewire interactions and the pump to query it there. Verify: interactions' context no longer takes a parent lookup from the coordinator
-- [ ] 7.3 Move the worker-accounting and attribution tests (including the #572 worker-activity regressions) into `worker-accounting.test.ts`. Verify: the moved tests pass and the originals are deleted
-- [ ] 7.4 Typecheck + `bun run test:ci` green
+- [x] 7.1 Extract `src/chat/adapter/worker-accounting.ts`: child usage, models, prompts and transcripts, launcher accounting, attribution epochs and reconstruction, and the attribution, launcher and transcript helpers (around `adapter.ts` :7861 onward). Verify: the `child*` and `attribution*` maps are no longer `ChatAdapter` fields
+- [x] 7.2 Move the session-parent tree (`sessionParents`, `parentOf`, `isChildOf`) into worker accounting, and rewire interactions and the pump to query it there. Verify: interactions' context no longer takes a parent lookup from the coordinator
+- [x] 7.3 Move the worker-accounting and attribution tests (including the #572 worker-activity regressions) into `worker-accounting.test.ts`. Verify: the moved tests pass and the originals are deleted
+- [x] 7.4 Typecheck + `bun run test:ci` green
 
 ## 8. Dock
 

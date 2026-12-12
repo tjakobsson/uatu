@@ -8,6 +8,7 @@
 
 import { InvalidPermissionChoiceError } from "./errors";
 import { HistoryReadChangedError, sameConversationItems, type ConversationProjection, type ConversationProjectionStore, type ProjectionInteractionHooks } from "./conversation-projection";
+import type { WorkerAccounting } from "./worker-accounting";
 import { PermissionQueueOrder } from "../interaction-order";
 import { AgentNotificationTracker, type AgentNotificationEvent } from "../notifications";
 import type { ChatProvider, NormalizedProviderEvent, NormalizedProviderUpdate, ProviderPermissionReply, ProviderSession } from "../provider";
@@ -63,11 +64,8 @@ export type InteractionsContext = {
   /** Joins retries of one request. */
   receipt<T>(key: string, operation: () => Promise<T>): Promise<T>;
   requireSession(conversationId: string): Promise<ProviderSession>;
-  /** Session-parent lookups, until worker accounting owns the tree (group 7). */
-  parentOf(conversationId: string): Promise<string | null>;
-  isChildOf(candidate: string, parentId: string): Promise<boolean>;
-  /** The cached parent, without a provider read. */
-  knownParent(conversationId: string): string | null | undefined;
+  /** The session-parent tree, which worker accounting owns (design D8). */
+  sessions: Pick<WorkerAccounting, "parentOf" | "isChildOf" | "knownParent">;
   /** What awaits the user may have changed. */
   activityMayHaveChanged(): void;
 };
@@ -564,7 +562,7 @@ export class Interactions {
     const pending = await this.ctx.provider.listPermissions();
     // A child-only refresh also needs its verified parent destination. Cache
     // that metadata before the accepted recovery is published synchronously.
-    if (pending.some(request => request.conversationId === id)) await this.ctx.parentOf(id).catch(() => null);
+    if (pending.some(request => request.conversationId === id)) await this.ctx.sessions.parentOf(id).catch(() => null);
     const ids = pending.map(request => `permission:${request.requestId}`);
     this.permissionQueueOrder.reconcile(ids, startedAt);
     const listed = new Set(ids);
@@ -583,7 +581,7 @@ export class Interactions {
       // launched. OpenCode does not deliver a subagent's request on the main
       // event stream, so without the parentage check the parent shows a task
       // running and no sign that anything is waiting on the user.
-      if (request.conversationId !== id && !await this.ctx.isChildOf(request.conversationId, id)) continue;
+      if (request.conversationId !== id && !await this.ctx.sessions.isChildOf(request.conversationId, id)) continue;
       const itemId = `permission:${request.requestId}`;
       // Stable createdAt for the same reason questions keep one: a fresh
       // Date.now() on every reconciliation would keep moving the card.
@@ -619,7 +617,7 @@ export class Interactions {
    * mirrored parent must offer the same request. Never reopen resolved copies. */
   syncRecoveredPermission(item: ConversationItem): void {
     if (item.type !== "permission" || item.status !== "pending" || !item.conversationId) return;
-    const parentId = this.ctx.knownParent(item.conversationId);
+    const parentId = this.ctx.sessions.knownParent(item.conversationId);
     for (const [id, projection] of this.ctx.projections.entries()) {
       // An existing mirrored request also proves the destination if the
       // parent lookup is temporarily unavailable. It does not create a view.
@@ -666,7 +664,7 @@ export class Interactions {
       // parentage rule as permissions, and for the same reason: a question
       // asked while the pump was down is otherwise invisible in the only
       // conversation the user actually has open.
-      if (request.conversationId !== id && !await this.ctx.isChildOf(request.conversationId, id)) continue;
+      if (request.conversationId !== id && !await this.ctx.sessions.isChildOf(request.conversationId, id)) continue;
       const itemId = `question:${request.requestId}`;
       // First-seen time, remembered: the provider gives no timestamp, and a
       // fresh Date.now() on every republish would keep moving the question
@@ -707,7 +705,7 @@ export class Interactions {
     let parent: string | null | undefined = parentId;
     while (parent && !scope.has(parent)) {
       scope.add(parent);
-      parent = await this.ctx.parentOf(parent);
+      parent = await this.ctx.sessions.parentOf(parent);
     }
     return scope;
   }
@@ -743,7 +741,7 @@ export class Interactions {
   private questionAuthority(read: QuestionSetRead, item: QuestionRequest): QuestionSetObservation | undefined {
     const owner = item.conversationId ?? read.conversationId;
     const owning = read.sets.get(owner);
-    const parent = owner === read.conversationId ? read.parentId : owning?.parentId ?? this.ctx.knownParent(owner);
+    const parent = owner === read.conversationId ? read.parentId : owning?.parentId ?? this.ctx.sessions.knownParent(owner);
     const applicable = [read.sets.get(read.conversationId)?.children, owning?.own, owning?.children,
       parent ? read.sets.get(parent)?.children : undefined];
     return applicable.reduce<QuestionSetObservation | undefined>((latest, fact) => fact && (!latest || fact.age > latest.age) ? fact : latest, undefined);
@@ -783,7 +781,7 @@ export class Interactions {
               for (const item of this.ctx.projections.get(owner)?.items() ?? []) {
                 if (item.type !== "question" || item.status !== "pending") continue;
                 const itemOwner = item.conversationId ?? owner;
-                const parent = source.sets.get(itemOwner)?.parentId ?? this.ctx.knownParent(itemOwner);
+                const parent = source.sets.get(itemOwner)?.parentId ?? this.ctx.sessions.knownParent(itemOwner);
                 if (itemOwner !== conversationId && parent !== conversationId) continue;
                 if (!authority(item)?.ids.has(item.id) || items.some(candidate => candidate.id === item.id)) continue;
                 items.push(item);

@@ -23,7 +23,7 @@ function isQuestionToolUpdate(update: NormalizedProviderUpdate): boolean {
 }
 
 // The module against a fake coordinator: real projections carrying the
-// module's hooks, receipts, and the coordinator's cached parent lookup. The
+// module's hooks, receipts, and worker accounting's cached parent lookup. The
 // pump, history-read and background-recovery helpers make the calls the
 // coordinator makes, in its order, and nothing else.
 function harness(provider: FakeProvider, options: { onNotification?: (event: AgentNotificationEvent) => void } = {}) {
@@ -50,9 +50,12 @@ function harness(provider: FakeProvider, options: { onNotification?: (event: Age
     onNotification: options.onNotification,
     receipt: (key, operation) => receipts.run(key, operation),
     requireSession,
-    parentOf,
-    isChildOf: async (candidate, parentId) => candidate !== parentId && (await parentOf(candidate)) === parentId,
-    knownParent: id => parents.get(id),
+    // Worker accounting's session-parent tree, as a cached lookup.
+    sessions: {
+      parentOf,
+      isChildOf: async (candidate, parentId) => candidate !== parentId && (await parentOf(candidate)) === parentId,
+      knownParent: id => parents.get(id),
+    },
     activityMayHaveChanged: () => { activityChecks++; },
   });
   store.attach({

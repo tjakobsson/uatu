@@ -135,9 +135,12 @@ function harness(provider: FakeProvider, options: HarnessOptions = {}) {
     taskScheduler: undefined,
     receipt: (key, operation) => receipts.run(key, operation),
     requireSession,
-    parentOf,
-    isChildOf: async (candidate, parentId) => candidate !== parentId && (await parentOf(candidate)) === parentId,
-    knownParent: id => parents.get(id),
+    // Worker accounting's session-parent tree, as a cached lookup.
+    sessions: {
+      parentOf,
+      isChildOf: async (candidate, parentId) => candidate !== parentId && (await parentOf(candidate)) === parentId,
+      knownParent: id => parents.get(id),
+    },
     activityMayHaveChanged,
   });
   let controller: AbortController | null = null;
