@@ -109,14 +109,17 @@ src/
 │                   bottom Files/Preview/Chat/Terminal tabs), switcher (the
 │                   workspace switcher: the tab bar's fifth button, the
 │                   desktop chip, one dialog saying where you work;
-│                   switcher-model holds its own pure rules) + hub-nav (the
+│                   switcher-model holds its own pure rules, checkout-model
+│                   and switcher-checkouts its Checkouts) + hub-nav (the
 │                   Hub's part: workspace list, live activity, and session
 │                   reconciliation) + checkout-model (pure Hub checkout
-│                   classification, naming, ordering, grouping and row rules)
-│                   + switcher-checkouts (the Checkouts rows, repository
-│                   headings, More actions menu and `+ New` DOM view) +
-│                   hub-return (remembers this page's location for the
-│                   Hub pages' Back), worktree-dialog
+│                   classification, naming, ordering, grouping, row rules,
+│                   the badge's count and activity folding)
+│                   + switcher-checkouts (the Checkouts DOM view: a listbox
+│                   of rows and repository groups only, each row's More
+│                   actions button in a layer beside it, its menu, and
+│                   `+ New`) + hub-return (remembers this page's location
+│                   for the Hub pages' Back), worktree-dialog
 │                   (the one client worktree dialog and its menus, embedded
 │                   in both the switcher's + New and row actions and the
 │                   Hub dashboard) + worktree-live
@@ -226,7 +229,9 @@ src/
 │                   notice that tells running workspaces; the pane is
 │                   `agent-accounts-pane.ts`), hub-return (the pinned
 │                   "← Back to <label>" on the dashboard, Add workspace and
-│                   Settings), pages, server, main
+│                   Settings, the stopped-session page's record of its
+│                   location, and hubUserScope: the per-user storage scope
+│                   the proxy names on session pages), pages, server, main
 ├── session-contract/  the private agreement between the Hub and a workspace
 │                   session, server-only and imported by both sides (never by
 │                   the browser bundle, never one side from the other): spawn
@@ -249,7 +254,11 @@ src/
                     branch/destination rules shared by client and Hub),
                     document-updates (versioned snapshots/patches and the
                     keyed reducer used by Hub and browser), hub-return (the
-                    Back location's storage key and record), revision-url
+                    Back location's storage key and record,
+                    createHubReturnRules: its URL, label and credential
+                    rules, and writeWhileShown: when to write it, shared by
+                    the session page and the stopped-session page),
+                    revision-url
                     (a watched file's URL without its revision, shared by
                     the preview's SVG loader and zoom's media identity),
                     while-inert (runs a step with an element inert, then
