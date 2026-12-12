@@ -433,6 +433,60 @@ test.describe("desktop", () => {
     }
   });
 
+  test("a workspace whose folder went missing on disk shows no Back control", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    const parent = await mkdtemp(path.join(os.tmpdir(), "uatu-e2e-missing-"));
+    const name = `missing-${Date.now().toString(36)}`;
+    const folder = path.join(parent, name);
+    let id: string | undefined;
+    try {
+      await mkdir(folder);
+      id = await registerFolder(hub, page, folder);
+      await openSession(hub, page, `/s/${encodeURIComponent(id)}/`);
+      await leaveThroughFooter(page, "Hub dashboard");
+      await expect(back(page)).toHaveAccessibleName(`Back to ${name}`);
+
+      // Still registered at the remembered folder, but the folder is gone.
+      expect((await page.request.post(`${hub.origin}/api/hub/sessions/${encodeURIComponent(id)}/stop`)).ok()).toBe(true);
+      await rm(folder, { recursive: true, force: true });
+      await page.reload();
+      await expect(page.locator(`.row[data-workspace="${id}"]`)).toContainText("Missing");
+      await expectNoBack(page);
+    } finally {
+      if (id) await forgetHubWorkspace(page, id);
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  test("a stopped session page going into the background never overwrites Back; back in view it remembers its location again", async ({ hub, hubContext }) => {
+    const stoppedTab = await hubContext.newPage();
+    expect((await stoppedTab.request.post(`${hub.origin}/api/hub/sessions/beacon/stop`)).ok()).toBe(true);
+    try {
+      await stoppedTab.goto(`${hub.origin}/s/beacon/NOTES.md`);
+      await expect(stoppedTab.locator("#stopped-start")).toBeVisible();
+      const settings = await hubContext.newPage();
+      await settings.goto(`${hub.origin}/settings`);
+      await expect(back(settings)).toHaveAccessibleName("Back to beacon · NOTES.md (stopped)");
+
+      // atlas in another tab is the newer location; the stopped page then
+      // going into the background writes nothing over it.
+      const atlas = await hubContext.newPage();
+      await openNotes(hub, atlas);
+      await expect(back(settings)).toHaveAccessibleName("Back to atlas · NOTES.md");
+      await setVisibility(stoppedTab, "hidden");
+      expect(await settings.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith("uatu.hub.return-v1:"))
+        .map(key => (JSON.parse(localStorage.getItem(key)!) as { href: string }).href))).toEqual(["/s/atlas/NOTES.md"]);
+      await expect(back(settings)).toHaveAccessibleName("Back to atlas · NOTES.md");
+
+      // Back at the front, the stopped page is where the reader is again.
+      await setVisibility(stoppedTab, "visible");
+      await expect(back(settings)).toHaveAccessibleName("Back to beacon · NOTES.md (stopped)");
+      await expect(back(settings)).toHaveAttribute("href", "/s/beacon/NOTES.md");
+    } finally {
+      await stoppedTab.request.post(`${hub.origin}/api/hub/sessions/beacon/start`);
+    }
+  });
+
   test("a stale tab whose slug was reused for another folder never overwrites Back with the replacement", async ({ hub, hubContext }) => {
     const staleTab = await hubContext.newPage();
     const otherTab = await hubContext.newPage();

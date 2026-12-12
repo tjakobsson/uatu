@@ -71,27 +71,22 @@ export const hubReturnStyle = `
   }
 `;
 
-// Inlined into the page with toString(): self-contained, no imports.
+// The bar's decisions, kept pure so they are unit-tested apart from the DOM.
+// Self-contained (no imports, no closure over module scope) because the Hub
+// pages inline it with toString() and hand the result to mountHubReturn.
 // `sessionBase` is the session contract's sessionBasePath
 // (src/session-contract/paths.ts), handed in by the page that inlines this,
-// so the session path is declared once. Resolves once the first render has
-// its answer.
-export function mountHubReturn(doc: Document, win: Window, key: string, stateEvent: string, sessionBase: (workspaceId: string) => string): Promise<void> {
-  const slots = [...doc.querySelectorAll<HTMLElement>("[data-hub-return]")];
-  if (slots.length === 0) return Promise.resolve();
-  const hide = () => {
-    for (const slot of slots) {
-      slot.hidden = true;
-      slot.dataset.hubReturnReady = "true";
-    }
-  };
-  const remembered = (): HubReturnLocation | null => {
+// so the session path is declared once.
+export function createHubReturnBarRules(sessionBase: (workspaceId: string) => string) {
+  // The stored record (the raw localStorage value), or null when it is
+  // absent, unreadable, incomplete, or leads anywhere but into that
+  // workspace's session on this origin, with or without a trailing slash
+  // (e.g. /s/atlas?commit=…).
+  const rememberedLocation = (raw: string | null): HubReturnLocation | null => {
     let value: unknown = null;
-    try { value = JSON.parse(win.localStorage.getItem(key) || "null"); } catch { return null; }
+    try { value = JSON.parse(raw || "null"); } catch { return null; }
     const record = value as { workspace?: unknown; path?: unknown; label?: unknown; href?: unknown } | null;
     if (!record || typeof record.workspace !== "string" || typeof record.path !== "string" || typeof record.label !== "string" || typeof record.href !== "string") return null;
-    // Only ever a path into that workspace's session on this origin, with or
-    // without a trailing slash (e.g. /s/atlas?commit=…).
     const base = sessionBase(encodeURIComponent(record.workspace));
     const prefix = base.endsWith("/") ? base.slice(0, -1) : base;
     const validHref = record.href === prefix
@@ -101,35 +96,59 @@ export function mountHubReturn(doc: Document, win: Window, key: string, stateEve
     if (record.path === "" || record.label === "" || !validHref) return null;
     return { workspace: record.workspace, path: record.path, label: record.label, href: record.href };
   };
-  const show = (state: unknown) => {
-    const location = remembered();
-    if (!location) { hide(); return; }
+
+  // What the bar offers for a remembered location against a read of
+  // `/api/hub/state`: null (hidden) when the workspace is gone from the Hub,
+  // its slug now another folder's, or its checkout missing on disk; else
+  // whether it is stopped, and the accessible name that says so.
+  const returnTarget = (location: HubReturnLocation | null, state: unknown): { stopped: boolean; name: string } | null => {
+    if (!location) return null;
     const workspaces = (state as { workspaces?: unknown } | null)?.workspaces;
     const list = Array.isArray(workspaces) ? workspaces as { id?: unknown; path?: unknown; running?: unknown; availability?: unknown }[] : [];
     const workspace = list.find(entry => entry && entry.id === location.workspace);
-    // Gone from the Hub, its slug now another folder's, or its checkout
-    // missing on disk: nothing to go back to.
-    if (!workspace || workspace.path !== location.path || workspace.availability) { hide(); return; }
+    if (!workspace || workspace.path !== location.path || workspace.availability) return null;
     const stopped = workspace.running === false;
-    const name = `Back to ${location.label}${stopped ? " (stopped)" : ""}`;
+    return { stopped, name: `Back to ${location.label}${stopped ? " (stopped)" : ""}` };
+  };
+
+  // One freshness rule for both readers, the bar's own and the page's
+  // announced ones: a state is shown only if its read was asked for no
+  // earlier than the read of the state on screen, so an older answer
+  // arriving late never undoes a newer one.
+  const isCurrentRead = (requestedAt: number, shownAt: number): boolean => requestedAt >= shownAt;
+
+  return { rememberedLocation, returnTarget, isCurrentRead };
+}
+
+export type HubReturnBarRules = ReturnType<typeof createHubReturnBarRules>;
+
+// Inlined into the page with toString(): self-contained, no imports; its
+// decisions come in as `rules` (createHubReturnBarRules, inlined the same
+// way). Resolves once the first render has its answer.
+export function mountHubReturn(doc: Document, win: Window, key: string, stateEvent: string, rules: HubReturnBarRules): Promise<void> {
+  const slots = [...doc.querySelectorAll<HTMLElement>("[data-hub-return]")];
+  if (slots.length === 0) return Promise.resolve();
+  const show = (state: unknown) => {
+    let raw: string | null = null;
+    try { raw = win.localStorage.getItem(key); } catch { raw = null; }
+    const location = rules.rememberedLocation(raw);
+    const target = rules.returnTarget(location, state);
     for (const slot of slots) {
-      const link = slot.querySelector("a")!;
-      link.href = location.href;
-      link.querySelector("[data-hub-return-label]")!.textContent = location.label;
-      (link.querySelector("[data-hub-return-stopped]") as HTMLElement).hidden = !stopped;
-      link.setAttribute("aria-label", name);
-      link.title = name;
-      slot.hidden = false;
+      if (location && target) {
+        const link = slot.querySelector("a")!;
+        link.href = location.href;
+        link.querySelector("[data-hub-return-label]")!.textContent = location.label;
+        (link.querySelector("[data-hub-return-stopped]") as HTMLElement).hidden = !target.stopped;
+        link.setAttribute("aria-label", target.name);
+        link.title = target.name;
+      }
+      slot.hidden = !(location && target);
       slot.dataset.hubReturnReady = "true";
     }
   };
-  // One freshness rule for both readers, the bar's own and the page's
-  // announced ones: a state is shown only if its read was asked for after the
-  // read of the state on screen, so an older answer arriving late never
-  // undoes a newer one.
   let shownAt = -Infinity;
   const offer = (requestedAt: number, state: unknown) => {
-    if (requestedAt < shownAt) return;
+    if (!rules.isCurrentRead(requestedAt, shownAt)) return;
     shownAt = requestedAt;
     show(state);
   };

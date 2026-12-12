@@ -14,7 +14,7 @@ import { sessionBasePath } from "../session-contract/paths";
 import { PWA_ICON_VERSION } from "../pwa/icons";
 import { worktreeDialogScript } from "../shell/worktree-dialog";
 import { createDashboardGroups, dashboardGroupsStyle } from "./dashboard-groups";
-import { HUB_STATE_EVENT, hubReturnBar, hubReturnKey, hubReturnStyle, hubUserScope, mountHubReturn, recordStoppedHubReturn } from "./hub-return";
+import { createHubReturnBarRules, HUB_STATE_EVENT, hubReturnBar, hubReturnKey, hubReturnStyle, hubUserScope, mountHubReturn, recordStoppedHubReturn } from "./hub-return";
 import { agentAccountsPaneStyle, createAgentAccountsPane } from "./agent-accounts-pane";
 import { createPersonalChatPreferencesPane } from "./personal-chat-preferences-pane";
 import { LOCAL_CREDENTIAL_ASSIGNMENT_WARNING, SCP_REMOTE_PATTERN } from "./credential-presentation";
@@ -467,7 +467,7 @@ function authenticatedChrome(current: AuthenticatedPage, user?: string): string 
   ${link("settings", "/settings", "Settings")}
   <form class="sign-out" method="post" action="/logout"><button type="submit">Sign out</button></form>
 </nav>${notificationsScript(current)}${user === undefined ? "" : `
-<script type="module">(${mountHubReturn.toString()})(document, window, ${JSON.stringify(hubReturnKey(user))}, ${JSON.stringify(HUB_STATE_EVENT)}, ${sessionBasePath.toString()});</script>`}`;
+<script type="module">(${mountHubReturn.toString()})(document, window, ${JSON.stringify(hubReturnKey(user))}, ${JSON.stringify(HUB_STATE_EVENT)}, (${createHubReturnBarRules.toString()})(${sessionBasePath.toString()}));</script>`}`;
 }
 
 /** Shared server-rendered Hub shell; callers supply trusted presentation markup. */
