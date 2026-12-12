@@ -6116,11 +6116,10 @@ export class ChatAdapter {
           normalized.updates = normalized.updates.filter(update => {
             if (update.kind !== "upsert") return true;
             const current = shown?.get(update.item.id);
-            if (current?.type === "assistant_message" && current.usage?.costUsd === 0) return true;
-            // Not shown at zero, but a history read in flight may publish it at zero (unshown,
-            // or read from an expired catalog): that read takes the price, and only over a zero.
+            // A history read in flight may publish it at zero (unshown, or read from an
+            // expired catalog) or at a real cost: that read takes the price only over a zero.
             shown?.stashRepriced(update.item);
-            return false;
+            return current?.type === "assistant_message" && current.usage?.costUsd === 0;
           });
           if (normalized.updates.length === 0 && !normalized.assistantUsage) continue;
         }
@@ -7434,7 +7433,7 @@ export class ConversationProjection {
   private replacementRevision = 0;
   private mutationRevision = 0;
 
-  /** Holds a repriced carrier not shown at zero for any history read in flight, which applies it only over a zero it publishes; false when none is. */
+  /** Holds a repriced carrier for any history read in flight, which applies it only over a zero it publishes and keeps a real cost it returns; false when none is. */
   stashRepriced(item: ConversationItem): boolean {
     for (const read of this.historyReads) read.repriced.set(item.id, item);
     return this.historyReads.size > 0;
@@ -7453,15 +7452,20 @@ export class ConversationProjection {
       conversation: () => read.conversation,
       workerChanged: (item: BackgroundTaskItem) => workerRecoveryAliases(item).some(alias => workerAliases.has(alias)),
       merge: (items: ConversationItem[]) => {
-        const merged = new Map(items.map(item => [item.id, item]));
+        const read = new Map(items.map(item => [item.id, item]));
+        const merged = new Map(read);
         for (const id of changed) {
           const current = this.timeline.get(id);
           if (current) merged.set(id, current); else merged.delete(id);
         }
-        // A list price republished during the read reaches only a zero the read publishes.
+        // A list price republished during the read reaches only a zero the read publishes;
+        // a real cost the read returns stands, even over that price already shown.
         for (const [id, item] of repriced) {
-          const published = merged.get(id);
-          if (!changed.has(id) && published?.type === "assistant_message" && published.usage?.costUsd === 0) merged.set(id, item);
+          const published = read.get(id), current = merged.get(id);
+          if (published?.type !== "assistant_message") continue;
+          if (published.usage?.costUsd === 0) { if (!changed.has(id)) merged.set(id, item); }
+          else if ((published.usage?.costUsd ?? 0) > 0 && !published.usage?.costEstimated
+            && current?.type === "assistant_message" && current.usage?.costEstimated) merged.set(id, published);
         }
         return [...merged.values()].sort((left, right) => left.createdAt - right.createdAt);
       },

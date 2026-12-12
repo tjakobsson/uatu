@@ -3862,6 +3862,24 @@ test("a repriced publication replaces only a zero, including one still buffered,
       expect((fence.merge([read(0)])[0] as import("./types").AssistantMessageItem).usage?.costUsd).toBe(0.0036);
       expect((fence.merge([read(0.5)])[0] as import("./types").AssistantMessageItem).usage?.costUsd).toBe(0.5);
     } finally { fence.release(); }
+    // A zero still shown while a read is in flight: the reprice shows at once,
+    // yet a real cost that read returns still stands, and a zero it returns is priced.
+    const zeros = () => adapter.projectionForTests(session.id).items().filter(item => item.type === "assistant_message" && item.id.startsWith("usage:") && item.usage?.costUsd === 0);
+    fake.workerReport(session.id, "Subscription Fixture", "high", 0, "openai");
+    await waitUntil(() => zeros().length === 1, 5_000);
+    const shownZero = zeros()[0]!.id.slice("usage:".length);
+    const inFlight = adapter.projectionForTests(session.id).beginHistoryRead();
+    try {
+      const applied = repricesApplied;
+      reprice = () => shownZero;
+      fake.workerReport(session.id, "Other", "high", undefined, "openai");
+      await waitUntil(() => repricesApplied > applied && carrier(shownZero)?.usage?.costUsd === 0.0036, 5_000);
+      const read = (cost: number) => ({ id: `usage:${shownZero}`, type: "assistant_message" as const, createdAt: 1, markdown: "", usage: { ...usage, costEstimated: undefined, costUsd: cost }, model });
+      const native = (inFlight.merge([read(0.5)])[0] as import("./types").AssistantMessageItem).usage;
+      expect(native?.costUsd).toBe(0.5);
+      expect(native?.costEstimated).toBeUndefined();
+      expect((inFlight.merge([read(0)])[0] as import("./types").AssistantMessageItem).usage).toMatchObject({ costUsd: 0.0036, costEstimated: true });
+    } finally { inFlight.release(); }
     // A real cost, shown, then a stale reprice for that step (carried behind a later step): the real cost stands.
     let paid = "";
     reprice = ended => (paid = ended.messageId);
