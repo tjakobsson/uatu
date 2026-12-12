@@ -109,8 +109,7 @@ src/
 │                   bottom Files/Preview/Chat/Terminal tabs), switcher (the
 │                   workspace switcher: the tab bar's fifth button, the
 │                   desktop chip, one dialog saying where you work;
-│                   switcher-model holds its own pure rules, checkout-model
-│                   and switcher-checkouts its Checkouts) + hub-nav (the
+│                   switcher-model holds its own pure rules) + hub-nav (the
 │                   Hub's part: workspace list, live activity, and session
 │                   reconciliation) + checkout-model (pure Hub checkout
 │                   classification, naming, ordering, grouping, row rules,
