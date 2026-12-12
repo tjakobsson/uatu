@@ -219,7 +219,7 @@ export class OpenCodeV2Provider implements ChatProvider {
       // `steering` and `send-now` ride the 2.x session inbox: a steer is an
       // inbox entry OpenCode delivers at the next step boundary and can
       // cancel before then (opencode-v2-steering D2).
-      capabilities: ["modes", "models", "commands", "questions", "permissions", "subagents", "variants", "context", "conversation-rename", "attachments", "reversible-history", "steering", "send-now", "background-tasks", "background-blocking-work", "side-generation"],
+      capabilities: ["modes", "models", "commands", "questions", "permissions", "subagents", "variants", "context", "context-total", "conversation-rename", "attachments", "reversible-history", "steering", "send-now", "background-tasks", "background-blocking-work", "side-generation"],
       permissionScopeNote: OPENCODE_PERMISSION_SCOPE_NOTE,
     };
   }

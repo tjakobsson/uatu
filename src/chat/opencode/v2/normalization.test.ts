@@ -893,7 +893,11 @@ describe("OpenCode 2.x normalization: compaction, switches, interrupted tools", 
     const started = normalize({ id: "evt_b", created: 1_789_999_999_000, type: "session.compaction.started", location: { directory: WORKSPACE }, data: { sessionID: "ses_c", reason: "manual", recent: "", inputID: "msg_in" } });
     const ended = normalize({ id: "evt_c", created: 1_790_000_000_000, type: "session.compaction.ended", location: { directory: WORKSPACE }, data: { sessionID: "ses_c", reason: "manual", text: "Earlier turns, summarized.", recent: "msg_x", inputID: "msg_in" } });
     expect(upserts(ended)[0]?.id).toBe(upserts(started)[0]?.id);
-    expect(upserts(ended)).toEqual([expect.objectContaining({ type: "notice", message: "Earlier turns, summarized." })]);
+    expect(upserts(ended)).toEqual([expect.objectContaining({ type: "notice", code: "context-compacted", message: "Earlier turns, summarized." })]);
+    for (const status of ["running", "failed", "completed"]) {
+      const [notice] = normalizeStoredMessage({ type: "compaction", id: "msg_in", time: { created: 1 }, status });
+      expect(notice?.type === "notice" && notice.code === "context-compacted").toBe(status === "completed");
+    }
   });
 
   test("a model switch replaces the model and carries its variant", () => {

@@ -4,6 +4,7 @@ import { createProviderEventMemory, normalizeProviderEvent, normalizeProviderMes
 import { ConversationReplay } from "../../replay";
 import { ProviderTextReconciler } from "../../text-reconciler";
 import { ConversationProjection } from "../../adapter";
+import { contextReadout } from "../../context-readout";
 import { parseConversationItem } from "../../validation";
 import { visualAdmissionIdentity } from "../../visual-identity";
 import { CHAT_STATUS_REPEAT, CHAT_TEXT_SEAL, CHAT_TURN_CONTINUES, isVisualTurnLive, type ChatStatusLiveness, type ChatTextSeal } from "../../turn-liveness";
@@ -1121,6 +1122,63 @@ describe("both OpenCode event naming generations", () => {
 });
 
 describe("compaction and revert stop the transcript from lying", () => {
+  const assistant = (id: string, created: number, input: number) => ({
+    id, sessionID: "s", role: "assistant", time: { created }, tokens: { input }, cost: 0.1,
+  });
+  const previous = assistant("a", 10, 300);
+  const summary = { ...assistant("b", 20, 350), summary: true, finish: "stop", time: { created: 20, completed: 25 } };
+  const next = assistant("c", 30, 40);
+  const compacted = { type: "session.compacted", properties: { sessionID: "s" } };
+  const updated = (info: typeof previous) => ({ type: "message.updated", properties: { info } });
+
+  test.each(["live", "stored"])("classic %s compaction clears the paid summary until the next call", path => {
+    const projection = new ConversationProjection(new ConversationReplay("g", "s", 10_000));
+    const memory = createProviderEventMemory();
+    const emit = (event: Record<string, unknown>) => {
+      for (const update of normalizeProviderEvent(event, memory).updates) projection.apply(update);
+    };
+    const add = (info: typeof previous) => {
+      const parts = info === summary ? [{ id: "p", messageID: info.id, type: "text", text: "Earlier turns" }] : [];
+      if (path === "stored") {
+        for (const item of normalizeProviderMessage({ info, parts })) projection.upsert(item);
+      } else {
+        emit(updated(info));
+        for (const part of parts) emit({ type: "message.part.updated", properties: { sessionID: "s", part, timestamp: 21 } });
+      }
+    };
+    const read = () => contextReadout(projection.items(), [], undefined, "total")?.used;
+    add(previous);
+    expect(read()).toBe(300);
+    add(summary);
+    if (path === "live") emit(compacted);
+    expect(read()).toBeUndefined();
+    expect(projection.items().filter(item => item.type === "notice")).toHaveLength(1);
+    expect(projection.items().flatMap(item => item.type === "assistant_message" && item.markdown ? [item.markdown] : [])).toEqual(["Earlier turns"]);
+    expect(projection.items().flatMap(item => item.type === "assistant_message" && item.usage ? [item.usage.costUsd] : [])).toEqual([0.1, 0.1]);
+    add(next);
+    expect(read()).toBe(40);
+  });
+
+  test("a finished classic summary without an end timestamp sorts after its own usage", () => {
+    const projection = new ConversationProjection(new ConversationReplay("g", "s", 10_000));
+    for (const item of normalizeProviderMessage({ info: { ...summary, time: { created: 20 } }, parts: [] })) projection.upsert(item);
+    expect(contextReadout(projection.items(), [], undefined, "total")).toBeUndefined();
+  });
+
+  test("classic completion without a witnessed summary still clears usage; unfinished and failed summaries do not", () => {
+    const before = normalizeProviderMessage({ info: previous, parts: [] });
+    expect(contextReadout([...before, ...items(compacted)], [], undefined, "total")).toBeUndefined();
+    for (const info of [
+      { ...summary, finish: undefined, time: { created: 20 }, tokens: { input: 0 } },
+      { ...summary, error: { name: "MessageAbortedError", data: { message: "Stopped" } }, tokens: { input: 0 } },
+      { ...summary, finish: "error", tokens: { input: 0 } },
+    ]) {
+      for (const rows of [normalizeProviderMessage({ info, parts: [] }), items(updated(info))]) {
+        expect(contextReadout([...before, ...rows], [], undefined, "total")?.used).toBe(300);
+      }
+    }
+  });
+
   function items(event: Record<string, unknown>) {
     const projection = new ConversationProjection(new ConversationReplay("g", "s", 10_000));
     for (const update of normalizeProviderEvent(event).updates) projection.apply(update);

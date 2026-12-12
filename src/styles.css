@@ -7822,21 +7822,34 @@ html[data-ui-mode="desktop"]:not(.uatu-desktop-host) .chat-composer {
 /* The breakdown floats over the timeline rather than growing the composer
    row: opening a readout must not push the composer under the reader's
    thumb. */
-.chat-context-breakdown {
+.chat-context-popover {
   position: absolute;
   left: max(1rem, calc((100% - 52rem) / 2));
   bottom: calc(100% - 0.25rem);
   z-index: 5;
-  display: grid;
-  grid-template-columns: auto auto;
-  gap: 0.15rem 0.9rem;
-  margin: 0;
+  max-width: calc(100% - 2rem);
+  max-height: 60dvh;
+  overflow: auto;
   padding: 0.6rem 0.75rem;
   border: 1px solid var(--border-medium);
   border-radius: 0.7rem;
   background: var(--surface-raised);
   box-shadow: var(--shadow, 0 8px 24px rgb(0 0 0 / 18%));
   font-size: 0.75em;
+}
+
+.chat-context-breakdown {
+  display: grid;
+  grid-template-columns: auto auto;
+  gap: 0.15rem 0.9rem;
+  margin: 0;
+}
+
+#chat-context-explanation {
+  max-width: 34ch;
+  margin: 0.5rem 0 0;
+  color: var(--text-subtle);
+  line-height: 1.4;
 }
 
 .chat-context-breakdown dt {

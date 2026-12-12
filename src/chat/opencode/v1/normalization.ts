@@ -8,6 +8,7 @@ import {
   type RecordValue,
   answeredPrompt,
   array,
+  classicCompactionNotice,
   messageAgent,
   messageModel,
   messageModelSelection,
@@ -72,6 +73,7 @@ const RENAMED: Record<string, string> = {
   "session.next.retried": "session.retry.scheduled",
   "session.next.agent.switched": "session.agent.selected",
   "session.next.model.switched": "session.model.selected",
+  "session.compacted": "session.compaction.ended",
   "permission.v2.asked": "permission.asked",
   "permission.v2.replied": "permission.replied",
   // A text delta under the compatibility name carries the same fields.
@@ -148,12 +150,24 @@ function own(event: RecordValue, data: RecordValue, context: EventContext, memor
           : { kind: "answered", answers: array(data.answers).map(stringArray) },
       } }] };
     }
+    case "session.compacted": {
+      if (!conversationId) return undefined;
+      const item = memory?.classicCompactions?.get(conversationId);
+      if (!item) return undefined; // Joined mid-stream: use the canonical event.
+      memory?.classicCompactions?.delete(conversationId);
+      return { conversationId, updates: [{ kind: "upsert", item }] };
+    }
     case "message.updated": {
       const info = record(data.info ?? data.message);
       const messageId = optionalString(info.id);
       const role = optionalString(info.role) ?? optionalString(info.type);
       if (messageId && role && memory) remember(memory.roles, messageId, role);
       const sessionId = conversationId ?? optionalString(info.sessionID);
+      if (sessionId && memory && messageId && info.summary === true) {
+        const notice = classicCompactionNotice(info);
+        if (notice) remember(memory.classicCompactions ??= new Map(), sessionId, notice);
+        else memory.classicCompactions?.delete(sessionId);
+      }
       if (messageId && role === "user" && sessionId && memory) remember(memory.prompts, sessionId, messageId);
       // Named by the event where it can be (classic `parentID`); otherwise the
       // newest prompt this session was seen to receive.

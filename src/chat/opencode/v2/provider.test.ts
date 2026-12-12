@@ -8571,7 +8571,7 @@ describe("OpenCode 2.x provider: identity and catalogs", () => {
   test("declares the capabilities the 2.x stack backs", () => {
     const { provider } = fakeOpenCode({});
     expect(provider().describe()).toMatchObject({ id: "opencode", name: "OpenCode" });
-    expect(provider().describe().capabilities).toEqual(["modes", "models", "commands", "questions", "permissions", "subagents", "variants", "context", "conversation-rename", "attachments", "reversible-history", "steering", "send-now", "background-tasks", "background-blocking-work", "side-generation"]);
+    expect(provider().describe().capabilities).toEqual(["modes", "models", "commands", "questions", "permissions", "subagents", "variants", "context", "context-total", "conversation-rename", "attachments", "reversible-history", "steering", "send-now", "background-tasks", "background-blocking-work", "side-generation"]);
     expect(provider().describe().permissionScopeNote).toContain("until OpenCode restarts");
   });
 
@@ -8625,10 +8625,9 @@ describe("OpenCode 2.x provider: identity and catalogs", () => {
       "GET /api/provider": () => scoped([{ id: "opencode", name: "OpenCode Zen", activation: "auto", package: "x" }, { id: "berget", name: "Berget", activation: "enabled", package: "y" }, { id: "openai", name: "OpenAI", activation: "enabled", package: "z" }]),
     });
     expect(await provider().listModels()).toEqual([
-      { selection: { providerId: "berget", modelId: "think" }, provider: "Berget", name: "Thinker", variants: ["high", "low"], contextLimit: 128000, contextWindow: { source: "catalog", freshness: "current" } },
-      // A stated prompt limit is the window; the total capacity rides beside it.
-      { selection: { providerId: "openai", modelId: "gpt-5.5" }, provider: "OpenAI", name: "GPT-5.5", contextLimit: 272000, contextWindow: { source: "catalog", freshness: "current", kind: "effective", capacity: 400000 } },
-      { selection: { providerId: "opencode", modelId: "flash" }, provider: "OpenCode Zen", name: "Flash", contextLimit: 200000, contextWindow: { source: "catalog", freshness: "current" }, imageInput: true },
+      { selection: { providerId: "berget", modelId: "think" }, provider: "Berget", name: "Thinker", variants: ["high", "low"], contextLimit: 128000, outputLimit: 8000, contextWindow: { source: "catalog", freshness: "current" } },
+      { selection: { providerId: "openai", modelId: "gpt-5.5" }, provider: "OpenAI", name: "GPT-5.5", contextLimit: 400000, inputLimit: 272000, outputLimit: 128000, contextWindow: { source: "catalog", freshness: "current" } },
+      { selection: { providerId: "opencode", modelId: "flash" }, provider: "OpenCode Zen", name: "Flash", contextLimit: 200000, outputLimit: 32000, contextWindow: { source: "catalog", freshness: "current" }, imageInput: true },
     ]);
   });
 

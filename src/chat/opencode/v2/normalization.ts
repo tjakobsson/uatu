@@ -815,7 +815,7 @@ export function normalizeStoredMessage(value: unknown, mintUsageCarrier = true, 
       return [];
     case "compaction":
       if (message.status === "failed") return [{ id: `notice:${id}`, type: "notice", createdAt, level: "warning", message: `Compaction failed: ${storedErrorMessage(message.error) ?? "unknown error"}` }];
-      return [{ id: `notice:${id}`, type: "notice", createdAt, level: "info", message: text(message.summary) || (message.status === "running" ? "Compacting conversation context…" : "Conversation context compacted. Earlier turns are summarized.") }];
+      return [{ id: `notice:${id}`, type: "notice", createdAt, level: "info", ...(message.status === "completed" ? { code: "context-compacted" } : {}), message: text(message.summary) || (message.status === "running" ? "Compacting conversation context…" : "Conversation context compacted. Earlier turns are summarized.") }];
     default:
       return [];
   }

@@ -6,8 +6,8 @@
 // wins — a carrier that landed after a report belongs to a later call, and a
 // report that landed after the carriers is the settled truth for the turn.
 
-import { contextTokens } from "./usage";
-import type { ChatModel, ContextWindowMetadata, ConversationItem, ModelSelection, TokenUsage } from "./types";
+import { contextTokens, totalTokens } from "./usage";
+import type { AssistantMessageItem, ChatModel, ContextWindowMetadata, ConversationItem, ModelSelection, TokenUsage } from "./types";
 
 export type ContextReadout = {
   // The item the readout was derived from; identity is what a painter
@@ -16,33 +16,61 @@ export type ContextReadout = {
   used: number;
   // The window measured against: the report's own, else the window the
   // session last stated for the model, else the catalog's figure. Absent
-  // when none is known — or when the catalog's figure is smaller than the
-  // observed occupancy, which proves it wrong for this session.
+  // when none is known or an estimate falls below the observed occupancy.
   limit?: number;
-  // 0..1 when a limit is known.
+  // Ratio when a limit is known. A total can exceed the catalog capacity.
   fraction?: number;
   model?: ModelSelection;
   window?: ContextWindowMetadata;
   rows: Array<[string, number]>;
+  explanation?: string;
 };
 
 function sameModel(left: ModelSelection, right: ModelSelection): boolean {
   return left.providerId === right.providerId && left.modelId === right.modelId;
 }
 
-export function contextReadout(items: readonly ConversationItem[], models: readonly ChatModel[], displayedModel: ModelSelection | undefined): ContextReadout | undefined {
+export function contextReadout(items: readonly ConversationItem[], models: readonly ChatModel[], displayedModel: ModelSelection | undefined, meter: "prompt" | "total" = "prompt"): ContextReadout | undefined {
   let zeroUsage: Extract<ConversationItem, { type: "assistant_message" }> | undefined;
   for (let index = items.length - 1; index >= 0; index -= 1) {
     const item = items[index]!;
     if (item.type === "context_report") return fromReport(item, items, models, displayedModel);
+    if (item.type === "notice" && item.code === "context-compacted") return undefined;
     if (item.type !== "assistant_message" || !item.usage) continue;
-    // OpenCode starts a new assistant message with an all-zero report before
-    // its real input/cache accounting arrives. Do not flash the meter to 0
-    // between turns when an earlier meaningful occupancy is still known.
+    // Keep the last known occupancy through a zeroed streaming placeholder.
+    if (meter === "total") {
+      const used = totalTokens(item.usage);
+      if (used > 0) return fromTotal(item, item.usage, used, models, displayedModel);
+      continue;
+    }
     if (!zeroUsage) zeroUsage = item;
     if (contextTokens(item.usage) > 0) return fromCarrier(item, item.usage, items, models, displayedModel);
   }
   return zeroUsage?.usage ? fromCarrier(zeroUsage, zeroUsage.usage, items, models, displayedModel) : undefined;
+}
+
+// Match the native meter's last assistant step, including the reply. Never
+// substitute a prompt limit when the model has no reported total capacity.
+function fromTotal(source: AssistantMessageItem, usage: TokenUsage, used: number, models: readonly ChatModel[], displayedModel?: ModelSelection): ContextReadout {
+  const model = source.model ?? displayedModel;
+  const catalog = model && models.find(candidate => sameModel(candidate.selection, model));
+  const limit = catalog?.contextLimit;
+  const rows: ContextReadout["rows"] = [["In context", used]];
+  if (limit !== undefined) rows.push(["Model capacity", limit]);
+  const prompt = usage.input !== undefined || usage.cacheRead !== undefined || usage.cacheWrite !== undefined ? contextTokens(usage) : undefined;
+  if (prompt !== undefined) rows.push(["Prompt with cache", prompt]);
+  if (catalog?.inputLimit !== undefined) rows.push(["Input limit", catalog.inputLimit]);
+  if (catalog?.outputLimit !== undefined) rows.push(["Output limit", catalog.outputLimit]);
+  usageRows(rows, usage);
+  const promptShare = prompt !== undefined && catalog?.inputLimit && catalog.inputLimit !== limit
+    ? `The prompt used ${Math.round(prompt / catalog.inputLimit * 100)}% of the input limit. `
+    : "";
+  return {
+    source, used, rows,
+    ...(model ? { model } : {}),
+    ...(limit !== undefined ? { limit, fraction: used / limit, window: catalog?.contextWindow } : {}),
+    explanation: `${promptShare}The meter counts the last prompt, output and reasoning. Auto-compaction can start before 100% to leave room for the next prompt and reply.`,
+  };
 }
 
 type Window = { limit: number; stated: boolean; metadata?: ContextWindowMetadata; observedAt?: number };
@@ -102,12 +130,16 @@ function fromCarrier(source: ConversationItem, usage: TokenUsage, items: readonl
   const { limit, fraction, window } = measured(used, windowFor(models, model, items, source.type === "assistant_message" ? source.contextKey : undefined));
   const rows: Array<[string, number]> = [["In context", used]];
   limitRows(rows, limit, window);
+  usageRows(rows, usage);
+  return { source, used, ...(limit === undefined ? {} : { limit, fraction: fraction!, ...(window ? { window } : {}) }), ...(model ? { model } : {}), rows };
+}
+
+function usageRows(rows: ContextReadout["rows"], usage: TokenUsage): void {
   if (usage.input !== undefined) rows.push(["Input", usage.input]);
   if (usage.cacheRead !== undefined) rows.push(["Cache read", usage.cacheRead]);
   if (usage.cacheWrite !== undefined) rows.push(["Cache write", usage.cacheWrite]);
   if (usage.reasoning !== undefined) rows.push(["Reasoning", usage.reasoning]);
   if (usage.output !== undefined) rows.push(["Output", usage.output]);
-  return { source, used, ...(limit === undefined ? {} : { limit, fraction: fraction!, ...(window ? { window } : {}) }), ...(model ? { model } : {}), rows };
 }
 
 function fromReport(source: Extract<ConversationItem, { type: "context_report" }>, items: readonly ConversationItem[], models: readonly ChatModel[], displayedModel: ModelSelection | undefined): ContextReadout {
