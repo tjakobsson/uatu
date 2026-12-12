@@ -4024,6 +4024,77 @@ test("a child read in flight keeps its own real cost over a reprice that lands m
   } finally { await adapter.dispose(); await fake.stop(); }
 });
 
+test("a parent read whose child read returns a real cost after a reprice landed reports that cost on the launcher and worker rows (#591)", async () => {
+  const directory = process.cwd();
+  const fake = startOpenCodeV2Fake({ directory });
+  const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory });
+  const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0, historyReadTimeoutMs: 10_000 });
+  const usage = { input: 1200, output: 100, reasoning: 20, cacheRead: 0, cacheWrite: 0, costUsd: 0.0036, costEstimated: true as const };
+  let reprice: { conversationId: string; messageId: string } | undefined;
+  const events = provider.events.bind(provider);
+  provider.events = async function* (signal) {
+    for await (const event of events(signal)) {
+      yield event;
+      if (event.eventType === "session.step.ended" && reprice) {
+        const { conversationId, messageId } = reprice;
+        reprice = undefined;
+        yield { conversationId, eventType: "uatu.list-prices", outcome: "handled", repriced: true, updates: [], assistantUsage: { messageId, usage } };
+      }
+    }
+  };
+  // The child's reads report OpenCode's figure for the step and the session (`stored`); a held read waits for its release first.
+  let child: { id: string; messageId?: string; stored: number; held?: Promise<void> } | undefined;
+  const list = provider.listMessages.bind(provider);
+  provider.listMessages = async (id, options) => {
+    if (child?.id !== id) return list(id, options);
+    const held = child.held;
+    if (held) { child.held = undefined; await held; }
+    const page = await list(id, options);
+    const { messageId, stored } = child;
+    return { ...page, sessionCostUsd: stored, accounting: page.accounting.map(entry => entry.messageId === messageId && entry.usage ? { ...entry, usage: { ...entry.usage, costUsd: stored } } : entry) };
+  };
+  const internals = adapter as unknown as { childUsage: Map<string, Map<string, import("./types").TokenUsage>>; completeAttributions: Map<string, number> };
+  try {
+    const session = await provider.createSession("Reprice during a parent read");
+    const bystander = await provider.createSession("Elsewhere");
+    await adapter.prompt(session.id, "initial", "Initial work");
+    const worker = fake.launchWorker(session.id, true);
+    child = { id: worker.childId, stored: 0 };
+    const pump = adapter.startEventPump();
+    try {
+      fake.workerReport(worker.childId, "Subscription Fixture", "high", 0, "openai");
+      await adapter.history(session.id);
+      const childKey = () => [...internals.childUsage.keys()].find(candidate => candidate.endsWith(worker.childId));
+      const counted = () => [...internals.childUsage.get(childKey() ?? "")?.entries() ?? []].find(([, value]) => value.costUsd === 0)?.[0];
+      await waitUntil(() => counted() !== undefined, 5_000);
+      const step = counted()!;
+      child.messageId = step;
+      const rows = () => adapter.projectionForTests(session.id).items().filter(item => (item.type === "tool" || item.type === "background_task") && item.childConversationId === worker.childId);
+      await waitUntil(() => rows().length === 2, 5_000);
+      // The parent's refresh rereads the already counted child.
+      internals.completeAttributions.clear();
+      let release!: () => void;
+      child.held = new Promise<void>(resolve => { release = resolve; });
+      const reading = adapter.history(session.id);
+      await waitUntil(() => child?.held === undefined, 5_000);
+      // Carried behind a step elsewhere: a new child step would rightly make its session total unknown.
+      reprice = { conversationId: worker.childId, messageId: step };
+      fake.workerReport(bystander.id, "Other", "high", undefined, "openai");
+      // The reprice shows on both rows while the child read is held.
+      await waitUntil(() => reprice === undefined && rows().every(row => (row as { workerSession?: { costEstimated?: true } }).workerSession?.costEstimated === true), 5_000);
+      // OpenCode's store now holds its own cost for the step.
+      child.stored = 0.5;
+      release();
+      await reading;
+      expect(internals.childUsage.get(childKey()!)?.get(step)?.costUsd).toBe(0.5);
+      for (const row of rows()) {
+        const report = (row as { workerSession?: { costUsd?: number | null; costEstimated?: true } }).workerSession;
+        expect([row.type, report?.costUsd, report?.costEstimated]).toEqual([row.type, 0.5, undefined]);
+      }
+    } finally { await adapter.stopEventPump(); await pump; }
+  } finally { await adapter.dispose(); await fake.stop(); }
+});
+
 test("evicted worker cache preserves estimate provenance only when reusing prior cost (#591)", async () => {
   const directory = process.cwd();
   const fake = startOpenCodeV2Fake({ directory });

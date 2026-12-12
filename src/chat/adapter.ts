@@ -1517,7 +1517,7 @@ export class ChatAdapter {
             // Preserve only this surviving occurrence's session metadata; any
             // current cached component or returned accounting page wins. Never
             // copy result usage, summary, activity, visibility or Stop proof.
-            const report = item.workerSession ?? workerSessionReport(this.childSessionCosts.get(key)?.costUsd, this.childModels.get(key), this.childListPriced.get(key), (this.childUsage.get(key)?.size ?? 0) > 0);
+            const report = item.workerSession ?? this.workerSessionOf(key);
             const priorModel = report.model === undefined && !this.childModels.has(key) && prior.workerSession.model !== undefined;
             const priorCost = report.costUsd == null && !this.childSessionCosts.has(key);
             items[index] = { ...item, workerSession: { ...report,
@@ -2152,6 +2152,12 @@ export class ChatAdapter {
           revokedRows.add(item.id);
           item = { ...item, status: "running", stateUncertain: item.stateUncertain || withdrawal.stateUncertain,
             ...(withdrawal.outcomeWithheld ? { outcomeWithheld: true } : {}) };
+        }
+        // A row the fence restored carries the session report from when it was
+        // last published; this read may have banked newer accounting since.
+        if (coverage.changed(item.id) && (item.type === "tool" || item.type === "background_task") && item.childConversationId) {
+          const key = attributionKey(id, item.childConversationId);
+          if (this.hasWorkerAccounting(key)) item = { ...item, workerSession: this.workerSessionOf(key) };
         }
         return this.correlateSteerMessage(id, item, coverage.steerCorrelations);
       }));
@@ -5516,6 +5522,15 @@ export class ChatAdapter {
     return !this.repricedLast(key, id) || read.costUsd === 0;
   }
 
+  /** The worker-session report that the child's banked accounting supports now. */
+  private workerSessionOf(key: string): ReturnType<typeof workerSessionReport> {
+    return workerSessionReport(this.childSessionCosts.get(key)?.costUsd, this.childModels.get(key), this.childListPriced.get(key), (this.childUsage.get(key)?.size ?? 0) > 0);
+  }
+
+  private hasWorkerAccounting(key: string): boolean {
+    return this.childSessionCosts.get(key)?.costUsd != null || Boolean(this.childUsage.get(key)?.size) || Boolean(this.childModels.get(key)?.size);
+  }
+
   private stampArrival(key: string, id: string): number {
     const arrivals = this.attributionArrivals.get(key) ?? new Map<string, number>();
     const sequence = ++this.attributionSequence;
@@ -5852,9 +5867,9 @@ export class ChatAdapter {
       && (rewriteOwner.allocationOccurrences === undefined || rewriteOwner.allocationOccurrences === occurrenceSignature(tasks))
       && rows.every(row => sameLauncherBinding(launcherBinding(row), this.accountedTask(parentId, conversationId, row)?.binding));
     const attributions = unresolved || blocked && !currentRewrite ? [] : this.rowAttributions(parentId, conversationId, tasks, sources);
-    const workerSession = workerSessionReport(this.childSessionCosts.get(key)?.costUsd, this.childModels.get(key), this.childListPriced.get(key), (this.childUsage.get(key)?.size ?? 0) > 0);
+    const workerSession = this.workerSessionOf(key);
     const backgroundUpdates: NormalizedProviderUpdate[][] = parent.filter(item => item.type === "background_task" && item.childConversationId === conversationId).flatMap(row =>
-      row.type === "background_task" && (this.childSessionCosts.get(key)?.costUsd != null || this.childUsage.get(key)?.size || this.childModels.get(key)?.size || row.workerSession) && !sameWorkerSession(row.workerSession, workerSession)
+      row.type === "background_task" && (this.hasWorkerAccounting(key) || row.workerSession) && !sameWorkerSession(row.workerSession, workerSession)
         ? [[{ kind: "upsert" as const, item: { ...row, workerSession } }]] : []);
     return [...backgroundUpdates, ...rows.flatMap((row, index) => {
       const taskIndex = partial ? tasks.findIndex(task => task.id === row.id) : index;
@@ -6797,7 +6812,7 @@ export class ChatAdapter {
       const item = items[index]!;
       if ((item.type === "tool" || item.type === "background_task") && item.childConversationId) {
         const key = attributionKey(id, item.childConversationId);
-        if (this.childSessionCosts.get(key)?.costUsd != null || this.childUsage.get(key)?.size || this.childModels.get(key)?.size || item.workerSession) items[index] = { ...item, workerSession: workerSessionReport(this.childSessionCosts.get(key)?.costUsd, this.childModels.get(key), this.childListPriced.get(key), (this.childUsage.get(key)?.size ?? 0) > 0) };
+        if (this.hasWorkerAccounting(key) || item.workerSession) items[index] = { ...item, workerSession: this.workerSessionOf(key) };
       }
       if (item.type !== "tool") continue;
       if (item.childConversationId && incomplete.has(item.childConversationId)) {

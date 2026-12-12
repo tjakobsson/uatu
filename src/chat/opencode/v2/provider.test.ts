@@ -1247,9 +1247,12 @@ test(`concurrent foreground output preserves complete shared-child attribution o
     const history = await reading;
     const next = await adapter.subscribe("ses_parent"); next.events.cancel();
     let published = next.snapshot;
+    // The live row's native presentation stands; its worker-session report
+    // follows the child's session total that this read banked.
+    const restored = freshAccounting && newer?.type === "tool" && newer.workerSession ? { ...newer, workerSession: { ...newer.workerSession, costUsd: 0.9 } } : newer;
     for (const snapshot of [history, next.snapshot]) {
       if (!foreign) expect(rows(snapshot.items).find(item => item.id === "tool:call_worker")).toMatchObject({ output: updateFirst ? "Newer first foreground output." : "First foreground result." });
-      if (!foreign && !secondOnly) expect(rows(snapshot.items).find(item => item.id === "tool:call_worker")).toEqual(newer);
+      if (!foreign && !secondOnly) expect(rows(snapshot.items).find(item => item.id === "tool:call_worker")).toEqual(restored);
       if (foreign) for (const row of rows(snapshot.items)) {
         expect(row).not.toHaveProperty("childConversationId"); expect(row).not.toHaveProperty("usage"); expect(row).not.toHaveProperty("model"); expect(row).not.toHaveProperty("workerSession");
       }
