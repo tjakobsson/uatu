@@ -56,8 +56,10 @@ export async function navigateWorkspaceFileReference(reference: WorkspaceFileRef
   // forward (revealPreviewSurface is a desktop no-op).
   revealPreviewSurface();
   if (reference.line) applyViewMode("source");
-  await applyUserRowClick(reference.document.id);
-  if (reference.line) {
+  // A load that did not land may leave an older render on screen, whose line
+  // numbers may no longer match the reference. Mark nothing then.
+  const presented = await applyUserRowClick(reference.document.id);
+  if (reference.line && presented) {
     requestAnimationFrame(() => {
       const line = document.querySelector<HTMLElement>(`#preview .uatu-cl[data-ln="${reference.line}"]`);
       line?.scrollIntoView({ block: "center" });

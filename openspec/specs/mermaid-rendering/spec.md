@@ -1,7 +1,7 @@
 # mermaid-rendering Specification
 
 ## Purpose
-Lazily render themed Mermaid blocks from Markdown and AsciiDoc with isolated error handling, cached SVG reuse, responsive inline sizing, and an accessible fullscreen pan-and-zoom viewer.
+Lazily render themed Mermaid blocks from Markdown and AsciiDoc with isolated error handling, cached SVG reuse, and responsive inline sizing (zoom and fullscreen inspection are provided by the media-zoom capability).
 ## Requirements
 ### Requirement: Render Mermaid diagrams from fenced code blocks
 The preview pane SHALL detect Markdown fenced code blocks whose info string is `mermaid` and AsciiDoc listings declared with either the `[source,mermaid]` style or the bare `[mermaid]` block style, and SHALL render those blocks as Mermaid diagrams in the browser instead of leaving them as plain code blocks.
@@ -22,7 +22,7 @@ The preview pane SHALL detect Markdown fenced code blocks whose info string is `
 - **WHEN** Mermaid emits an SVG with inline `style="max-width: <Wpx>"`
 - **THEN** the diagram SHALL render at that diagram-specific intended width capped at available preview content width, without horizontal overflow
 - **AND** the SVG SHALL be horizontally centered within the preview column
-- **AND** detailed zoom, pan, and full-canvas inspection is provided by the fullscreen viewer modal; inline preview honors Mermaid's library-chosen sizing rather than imposing uniform slot dimensions
+- **AND** at fit, inline preview honors Mermaid's library-chosen sizing rather than imposing uniform slot dimensions; detailed zoom, pan, and full-canvas inspection are provided by the media-zoom capability's inline zoom and fullscreen viewer, and inline zoom never changes the diagram's box
 
 #### Scenario: A Markdown Mermaid fenced block renders as a diagram
 - **WHEN** a selected Markdown file contains a fenced code block with the info string `mermaid`
@@ -49,105 +49,6 @@ The preview pane SHALL detect Markdown fenced code blocks whose info string is `
 - **WHEN** Mermaid's emitted intended width for a diagram is greater than the available preview content width
 - **THEN** the rendered SVG shrinks to fit within the preview content width
 - **AND** the diagram is not horizontally clipped, and its aspect ratio is preserved
-
-### Requirement: Inspect Mermaid diagrams in a fullscreen viewer
-The preview pane SHALL make every rendered Mermaid diagram openable in a fullscreen modal viewer, operable by mouse, keyboard, and touch alone.
-
-#### Scenario: Diagram activation opens a viewport-safe viewer
-- **WHEN** a rendered diagram is offered for inspection
-- **THEN** the trigger MUST be the diagram itself, presented as a button-like surface with `cursor: zoom-in` and an expand badge visible on hover or keyboard focus
-- **AND** the modal SHALL fill the entire browser viewport in width and height, sized against the actually visible viewport so controls remain inside it even when nominal viewport height exceeds the visible area
-- **AND** controls SHALL clear device safe areas in every orientation and present targets of at least 44px on coarse-pointer devices
-
-#### Scenario: Viewer navigation supports pointer, touch, toolbar, and keyboard input
-- **WHEN** the viewer is open
-- **THEN** it SHALL support single-pointer drag-to-pan, cursor-centered wheel-to-zoom, midpoint-anchored two-finger pinch-to-zoom, double-click and double-tap to fit-to-screen, an inline zoom-in / zoom-out / fit-to-screen toolbar, and `+`, `-`, and `0` or `f` (fit-to-screen) shortcuts
-- **AND** an in-progress single-pointer pan MUST NOT be disturbed by another pointer arriving or leaving; panning SHALL resume from the surviving pointer's position without displacing the diagram
-- **AND** panning SHALL be bounded to retain a portion of the diagram within the viewer in every input mode, and zoom SHALL be clamped to a bounded range
-
-#### Scenario: Viewer dismissal preserves focus and avoids accidental gesture closes
-- **WHEN** the viewer is open
-- **THEN** the modal MUST be dismissible with Escape and an explicit toolbar close control, but MUST NOT be dismissible by a pan-like gesture
-- **AND** closing MUST return focus to the trigger that opened it
-- **AND** a watched-file change MUST close the modal automatically because the trigger no longer exists in the new render
-
-#### Scenario: A rendered diagram is keyboard-focusable and announced as a button
-- **WHEN** a user tabs through the preview
-- **THEN** the rendered Mermaid diagram receives focus as a single interactive element
-- **AND** activating it with Enter or Space opens the fullscreen viewer
-
-#### Scenario: Clicking a rendered diagram opens the fullscreen viewer
-- **WHEN** a user clicks anywhere on a rendered Mermaid diagram in the preview
-- **THEN** a fullscreen modal opens containing the same diagram
-- **AND** the rest of the page is visually backgrounded behind the modal
-
-#### Scenario: Wheel-zoom centers on the cursor position
-- **WHEN** the modal is open and the user scrolls the wheel over the diagram
-- **THEN** the diagram zooms in or out
-- **AND** the point under the cursor remains anchored to the cursor position after zooming
-
-#### Scenario: Pinch-zoom anchors on the midpoint between two fingers
-- **WHEN** the modal is open and the user places two fingers on the diagram and moves them apart or together
-- **THEN** the diagram zooms in or out with the change in finger separation
-- **AND** the diagram point beneath the midpoint of the two fingers remains under that midpoint
-- **AND** the surrounding page is not zoomed by the gesture
-
-#### Scenario: Drag pans the diagram
-- **WHEN** the modal is open and the user presses a pointer button on the diagram and drags
-- **THEN** the diagram moves with the pointer
-- **AND** releasing the pointer ends the pan
-
-#### Scenario: A second finger does not disturb an in-progress pan
-- **WHEN** the user is panning with one finger and a second finger touches the surface, or lifts again afterwards
-- **THEN** the diagram does not jump at either transition
-- **AND** panning resumes from the position of the finger that remains
-
-#### Scenario: Panning cannot move the diagram entirely off-screen
-- **WHEN** the user pans repeatedly in one direction, at any zoom level
-- **THEN** part of the diagram remains visible within the viewer
-- **AND** no recovery control is required to bring it back into view
-
-#### Scenario: Double-click fits the diagram to the screen
-- **WHEN** the modal is open and the user double-clicks anywhere on the diagram
-- **THEN** the diagram returns to its initial fit-to-screen view (scaled and centered)
-
-#### Scenario: Double-tap fits the diagram to the screen
-- **WHEN** the modal is open and the user taps twice in quick succession on the diagram with a touch pointer
-- **THEN** the diagram returns to its initial fit-to-screen view (scaled and centered)
-
-#### Scenario: Toolbar controls operate the viewer
-- **WHEN** the modal is open
-- **THEN** a toolbar provides zoom in, zoom out, and fit-to-screen actions
-- **AND** activating any toolbar action updates the diagram's transform accordingly
-
-#### Scenario: Keyboard shortcuts operate the viewer
-- **WHEN** the modal is open and has keyboard focus
-- **AND** the user presses `+`, `-`, `0`, or `f`
-- **THEN** the corresponding zoom-in, zoom-out, or fit-to-screen action is applied
-
-#### Scenario: Escape closes the viewer and returns focus
-- **WHEN** the modal is open and the user presses Escape
-- **THEN** the modal closes
-- **AND** keyboard focus returns to the diagram element that opened it
-
-#### Scenario: The close control is reachable without a keyboard
-- **WHEN** the modal is open on a touch device, in either orientation, in a browser tab or an installed PWA
-- **THEN** the close control is within the visible viewport and clear of browser chrome and device safe areas
-- **AND** activating it by touch closes the modal
-
-#### Scenario: A pan gesture never dismisses the viewer
-- **WHEN** the user drags downward across the viewer with one finger, at any speed
-- **THEN** the diagram pans and the modal remains open
-
-#### Scenario: The viewer modal fills the entire browser viewport
-- **WHEN** the modal opens
-- **THEN** the modal element occupies the full window width and full window height
-
-#### Scenario: A file change while the viewer is open closes the viewer
-- **WHEN** the modal is open showing a diagram from the active file
-- **AND** the active file is modified on disk and the preview re-renders
-- **THEN** the modal closes automatically
-- **AND** the inline diagrams reflect the new file contents
 
 ### Requirement: Apply the active UI theme to Mermaid diagrams
 The Mermaid renderer SHALL be initialized with theme inputs that can be supplied by the rest of the application, including a `theme` name (one of Mermaid's supported theme names) and an optional `themeVariables` object.
@@ -192,7 +93,7 @@ The preview pane SHALL treat a Mermaid block whose source fails to parse or rend
 
 ### Requirement: Mermaid diagrams render lazily, one at a time, with rendered-SVG reuse
 
-Mermaid diagram rendering SHALL be deferred until a diagram approaches the viewport (observed with a generous ahead-of-viewport margin) instead of rendering every diagram at document mount. Diagrams that never come near the viewport MUST NOT invoke the mermaid renderer. Queueing, SVG reuse, reachability, and document ownership SHALL follow the scoped rules below.
+Mermaid diagram rendering SHALL be deferred until a diagram approaches the viewport (observed with a generous ahead-of-viewport margin) instead of rendering every diagram at document mount. Diagrams that never come near the viewport MUST NOT invoke the mermaid renderer, except the diagram an open fullscreen viewer shows, which SHALL render without waiting to approach the viewport. Queueing, SVG reuse, reachability, and document ownership SHALL follow the scoped rules below.
 
 #### Scenario: Lazy observation follows the effective scroll container in every layout
 - **WHEN** a document is mounted or its UI mode changes during the session
@@ -227,12 +128,17 @@ Mermaid diagram rendering SHALL be deferred until a diagram approaches the viewp
 
 #### Scenario: Off-screen diagrams do not render at mount
 - **WHEN** a document containing many Mermaid diagrams is mounted and most diagrams are far below the viewport
-- **THEN** only diagrams at or near the viewport render initially
-- **AND** the far-off-screen diagrams have not invoked the mermaid renderer
+- **THEN** only diagrams at or near the viewport, and the one an open fullscreen viewer shows, render initially
+- **AND** the other far-off-screen diagrams have not invoked the mermaid renderer
+
+#### Scenario: The diagram an open viewer shows renders while off-screen
+- **WHEN** the fullscreen viewer shows a document's diagram and an edit to the document moves that diagram far below the viewport
+- **THEN** that diagram renders without being scrolled to, and the viewer shows its re-render
+- **AND** the other far-off-screen diagrams remain pending placeholders
 
 #### Scenario: Off-screen diagrams stay deferred in touch mode
 - **WHEN** a document containing many Mermaid diagrams is mounted with `data-ui-mode="touch"` on the document element, where the preview shell does not scroll and the page does
-- **THEN** diagrams far below the visible screen remain pending placeholders
+- **THEN** diagrams far below the visible screen, other than one an open fullscreen viewer shows, remain pending placeholders
 - **AND** the deferral matches what the same document produces in the desktop layout
 
 #### Scenario: Scrolling reveals and renders pending diagrams

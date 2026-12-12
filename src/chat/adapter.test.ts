@@ -4,9 +4,8 @@ import { realpath, mkdir, mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-import { BackgroundTasksUnsupportedError, ChatQueueFullError, CommandAttachmentsError, CommandSteeringError, ConversationRenameUnsupportedError, deriveConversationTitle, InteractionConflictError, InvalidConversationTitleError, InvalidModeSelectionError, InvalidModelSelectionError, InvalidVariantSelectionError, ChatAdapter, parseSlashCommand, QueuedMessageNotHeldError, ReversibleHistoryUnsupportedError, ScheduledWakeupsUnsupportedError, SendNowUnavailableError, SendNowUnsupportedError, SteerAlreadyDeliveredError, SteeringUnsupportedError, SteerWithdrawalUnconfirmedError, UnknownAttachmentError, UsageUnsupportedError } from "./adapter";
+import { BackgroundTasksUnsupportedError, ChatQueueFullError, CommandAttachmentsError, CommandSteeringError, ConversationRenameUnsupportedError, deriveConversationTitle, InteractionConflictError, InvalidConversationTitleError, InvalidModeSelectionError, InvalidModelSelectionError, InvalidVariantSelectionError, ChatAdapter, parseSlashCommand, QueuedMessageNotHeldError, ReversibleHistoryUnsupportedError, ScheduledWakeupsUnsupportedError, SendNowUnavailableError, SendNowUnsupportedError, SteerAlreadyDeliveredError, SteeringUnsupportedError, SteerRefusedError, SteerWithdrawalUnconfirmedError, UnknownAttachmentError, UsageUnsupportedError } from "./adapter";
 import { createClaudeEventMemory, normalizeClaudeMessage, normalizeTranscriptEntries } from "./claude/normalization";
-import { CLAUDE_TURN, type ClaudeTextIdentity } from "./claude/normalization-types";
 import type { TranscriptEntry } from "./claude/transcript";
 import { createProviderEventMemory, normalizeProviderEvent, normalizeProviderMessage, storedMessageUsage, storedPromptId, type ProviderEvent, type ProviderMessage } from "./opencode/v1/normalization";
 import type { BackgroundTaskItem, ChatAgent, ChatActionContext } from "./types";
@@ -21,7 +20,7 @@ import type {
   ProviderSession,
   StoredMessageAccounting,
 } from "./provider";
-import { InterruptNotAppliedError, OperationOutcomeUnknownError, ReversibleHistoryTargetError, UnsupportedVariantSelectionError } from "./provider";
+import { InterruptNotAppliedError, OperationOutcomeUnknownError, ReversibleHistoryTargetError, UnsupportedVariantSelectionError, type SteerConfirmation } from "./provider";
 import type { ChatCommand, ChatEvent, ChatModel, ConversationItem, ConversationSnapshot, MessageDelivery, ToolItem, ModelSelection, ReversibleHistoryResult, ReversibleHistoryState } from "./types";
 import { ConversationNotFoundError } from "./workspace";
 import { MetricsRegistry } from "../debug/metrics";
@@ -38,12 +37,25 @@ import { activeInteractionRequests } from "./interaction-order";
 import type { LiveEnvelope } from "../shared/live-protocol";
 import { buildRoutes } from "../server/routes";
 import { ConversationProjection } from "./adapter";
+import { ChatApiClient } from "./client";
+import { Composer } from "./composer";
 import { ConversationReplay, decodeReplayCursor } from "./replay";
-import { isVisualTurnLive, OPENCODE_ALIAS_LIVE, OPENCODE_COMPLETION_ALIAS, OPENCODE_EXECUTION_LIVE, OPENCODE_STEP_LIVE, OPENCODE_TEXT_START_FALLBACK, type OpenCodeCompletionAlias, type OpenCodeExecutionIdentity, type OpenCodeStepStatus } from "./opencode/normalization-types";
+import { OPENCODE_COMPLETION_ALIAS, OPENCODE_TEXT_START_FALLBACK } from "./opencode/normalization-types";
+import { CHAT_REPEAT_CONTINUES, CHAT_STATUS_REPEAT, CHAT_TEXT_SEAL, CHAT_TURN, CHAT_TURN_CONTINUES, executionEvidence, executionLive, isReplyLive, isTextSealed, isVisualTurnLive, provisionalTurn, type ChatStatusLiveness, type ChatTextSeal, type ChatTurnIdentity } from "./turn-liveness";
+import { OPENCODE_AGENT } from "./opencode/descriptor";
+
+// A login this file's fake agents declare; the Hub does not manage it.
+const TEST_LOGIN = { command: "test-agent login", hubManaged: false };
+const TEXT_ENDED_FACT = { [CHAT_TEXT_SEAL]: "ended" as const };
 import { MultiAgentChatService } from "./agents";
 import { VisualReadError, VisualStore } from "./visual-store";
 import type { WorkspaceChatService } from "./service";
 import type { AssistantMessageItem } from "./types";
+import type { ChatTaskScheduler } from "./task-scheduler";
+import { compactWorkerEvidence, workerDismissalEvidence } from "./worker-dismissal-evidence";
+import { WORKER_DISMISSAL_ALIAS_LIMIT } from "./worker-dismissal-identity";
+import { compactWorkers } from "./compact-work";
+import { visibleWorkers, workerDismissible } from "./worker-dismissal-client";
 
 test("weak native text-start evidence preserves only the established timestamp, not stale message/model/usage fields", () => {
   const projection = new ConversationProjection(new ConversationReplay("g", "c", 100_000));
@@ -65,7 +77,7 @@ test.each(["completed", "failed", "interrupted"] as const)("ordered Claude %s se
   const history = () => normalizeTranscriptEntries(entries).items;
   projection.seed(history());
   const originals = projection.items();
-  const turn = (item: ConversationItem) => (item as ConversationItem & ClaudeTextIdentity)[CLAUDE_TURN];
+  const turn = (item: ConversationItem) => (item as ConversationItem & ChatTurnIdentity)[CHAT_TURN];
   const originalToken = turn(originals[0]!)!;
   expect(originalToken.completed).toBe(false);
   expect(turn(originals[1]!)).toBe(originalToken);
@@ -90,7 +102,7 @@ test.each(["completed", "failed", "interrupted"] as const)("ordered Claude %s se
   const prefixJson = JSON.stringify(prefix);
   emit({ type: "stream_event", event: { type: "content_block_stop", index: 0 } });
   emit({ type: "user", message: { content: "Steer, not a new execution" } });
-  projection.statusUpdate("failed", "Retryable step", true, { [OPENCODE_STEP_LIVE]: true });
+  projection.statusUpdate("failed", "Retryable step", true, { [CHAT_TURN_CONTINUES]: true });
   projection.statusUpdate("retrying");
   projection.statusUpdate("completed", undefined, false); // Synthetic status is not a native boundary.
   expect(turn(projection.get(originals[0]!.id)!)?.completed).toBe(false);
@@ -145,8 +157,8 @@ test("equal-JSON Claude recovery retains authoritative completion without an ext
   expect(JSON.stringify(terminal)).toBe(JSON.stringify(original));
   expect(projection.recover([{ kind: "upsert", item: terminal }])).toBe(true);
   expect(projection.replay.latestCursor()).toBe(cursor);
-  expect((projection.get(original.id) as ConversationItem & ClaudeTextIdentity)[CLAUDE_TURN]?.completed).toBe(true);
-  expect((original as ConversationItem & ClaudeTextIdentity)[CLAUDE_TURN]?.completed).toBe(false);
+  expect((projection.get(original.id) as ConversationItem & ChatTurnIdentity)[CHAT_TURN]?.completed).toBe(true);
+  expect((original as ConversationItem & ChatTurnIdentity)[CHAT_TURN]?.completed).toBe(false);
 });
 
 test("covered adapter history folds equal-JSON Claude completion and cannot return a later stale live token", async () => {
@@ -165,15 +177,445 @@ test("covered adapter history folds equal-JSON Claude completion and cannot retu
       parentUuid: null, isSidechain: false, parentToolUseId: null, message: {} });
     const ended = await adapter.history("metadata");
     expect(JSON.stringify(ended.items[0])).toBe(JSON.stringify(original));
-    expect((projection.get(original.id) as ConversationItem & ClaudeTextIdentity)[CLAUDE_TURN]?.completed).toBe(true);
+    expect((projection.get(original.id) as ConversationItem & ChatTurnIdentity)[CHAT_TURN]?.completed).toBe(true);
     expect(projection.replay.latestCursor()).toBe(cursor);
     entries.pop(); // An independently normalized lagging transcript must not reopen the native row.
     const stale = await adapter.history("metadata");
-    expect((stale.items[0] as ConversationItem & ClaudeTextIdentity)[CLAUDE_TURN]?.completed).toBe(true);
-    expect((projection.get(original.id) as ConversationItem & ClaudeTextIdentity)[CLAUDE_TURN]?.completed).toBe(true);
-    expect((original as ConversationItem & ClaudeTextIdentity)[CLAUDE_TURN]?.completed).toBe(false);
+    expect((stale.items[0] as ConversationItem & ChatTurnIdentity)[CHAT_TURN]?.completed).toBe(true);
+    expect((projection.get(original.id) as ConversationItem & ChatTurnIdentity)[CHAT_TURN]?.completed).toBe(true);
+    expect((original as ConversationItem & ChatTurnIdentity)[CHAT_TURN]?.completed).toBe(false);
     expect(projection.replay.latestCursor()).toBe(cursor);
   } finally { await adapter.dispose(); }
+});
+
+test("an ordered frame cannot reopen a Claude reply the projection already closed, while a new reply opens despite a sealed producer turn", () => {
+  const projection = new ConversationProjection(new ConversationReplay("g", "c", 100_000));
+  const turn = (item: ConversationItem | undefined) => (item as (ConversationItem & ChatTurnIdentity) | undefined)?.[CHAT_TURN];
+  const memory = createClaudeEventMemory();
+  const frame = (uuid: string, record: Record<string, unknown>) => normalizeClaudeMessage({ uuid, timestamp: 1, ...record }, memory, "live").updates;
+  const reply = (uuid: string) => frame(uuid, { type: "assistant", message: { id: `api-${uuid}`, content: [{ type: "text", text: "![Later](later.png)" }] } });
+  projection.statusUpdate("running");
+  const first = reply("first");
+  for (const update of first) projection.apply(update);
+  for (const update of frame("end", { type: "result", subtype: "success", is_error: false })) projection.apply(update);
+  const closed = turn(projection.get("message:first"))!;
+  expect(closed.completed).toBe(true);
+  // A late restatement of the same native row, normalized into a new producer turn.
+  const late = reply("first");
+  expect(turn(late[0]!.kind === "upsert" ? late[0]!.item : undefined)?.completed).toBe(false);
+  for (const update of late) projection.apply(update);
+  expect(turn(projection.get("message:first"))).toBe(closed);
+  // The producer may normalize a whole turn before any of it is applied.
+  const second = reply("second");
+  frame("second-end", { type: "result", subtype: "success", is_error: false });
+  expect(turn(second[0]!.kind === "upsert" ? second[0]!.item : undefined)?.completed).toBe(true);
+  for (const update of second) projection.apply(update);
+  expect(turn(projection.get("message:second"))?.completed).toBe(false);
+  expect(Object.isFrozen(turn(projection.get("message:second")))).toBe(true);
+});
+
+// Characterization for generalize-chat-agent-seam D1. Stored OpenCode 2.x
+// execution evidence is authoritative: unlike a Claude turn, which a stale row
+// cannot reopen (see above), the projection adopts it in either direction.
+// Authoritative evidence comes only from stored rows (seed, replace, recovery,
+// direct upsert). Ordered provider input never carries it, so apply ignores it.
+test("stored execution evidence is adopted in both directions by every stored-row entry point, and ignored on ordered apply", () => {
+  const projection = new ConversationProjection(new ConversationReplay("g", "c", 100_000));
+  const native = { id: "api", type: "assistant", time: { created: 1, completed: 2 }, finish: "tool-calls", content: [{ type: "text", text: "![Later](later.png)" }] };
+  const stored = (running?: boolean) => normalizeStoredMessage(native, true, undefined, prepareStoredMessage(native), running)[0]!;
+  const id = stored().id;
+  const current = () => executionLive(projection.get(id)!);
+  expect(executionLive(stored())).toBeUndefined();
+  projection.seed([stored(true)]);
+  projection.statusUpdate("running");
+  projection.statusUpdate("completed");
+  expect(current()).toBe(false);
+  const cursor = projection.replay.latestCursor();
+  for (const evidence of [true, false, true]) {
+    expect(projection.recover([{ kind: "upsert", item: stored(evidence) }])).toBe(true);
+    expect(current()).toBe(evidence);
+  }
+  for (const evidence of [false, true]) {
+    projection.seed([stored(evidence)]);
+    expect(current()).toBe(evidence);
+  }
+  // A row without evidence keeps what the projection already holds.
+  expect(projection.recover([{ kind: "upsert", item: stored() }])).toBe(true);
+  projection.seed([stored()]);
+  expect(current()).toBe(true);
+  expect(projection.replay.latestCursor()).toBe(cursor); // Equal public JSON: no frame for evidence alone.
+  for (const evidence of [false, true]) {
+    projection.apply({ kind: "upsert", item: stored(evidence) });
+    expect(current()).toBe(true); // Ignored: the projection keeps its stored evidence.
+  }
+  for (const evidence of [false, true]) {
+    projection.upsert(stored(evidence));
+    expect(current()).toBe(evidence);
+  }
+  projection.upsert(stored(false));
+  projection.apply({ kind: "upsert", item: stored(true) });
+  expect(current()).toBe(false); // Ignored in either direction.
+  projection.apply({ kind: "upsert", item: { ...stored(true), id: "fresh" } });
+  expect(executionLive(projection.get("fresh")!)).toBeUndefined(); // Even on the row it creates.
+  projection.upsert(stored(true));
+  projection.apply({ kind: "upsert", item: stored() });
+  expect(current()).toBe(true);
+  for (const evidence of [false, true]) {
+    projection.replace([stored(evidence)]);
+    expect(current()).toBe(evidence);
+  }
+  projection.replace([stored()]);
+  expect(current()).toBeUndefined(); // Replacement is not a sparse merge.
+});
+
+test("covered adapter history republishes nothing for equal-JSON execution evidence, yet adopts it in both directions", async () => {
+  const provider = Object.assign(new FakeProvider(), { waitForEventStream: async (_signal: AbortSignal) => {} });
+  provider.sessions = [fixtureSession("metadata")];
+  const native = { id: "api", type: "assistant", time: { created: 1, completed: 2 }, finish: "tool-calls", content: [{ type: "text", text: "![Later](later.png)" }] };
+  let running = true;
+  provider.listMessages = async () => ({ items: normalizeStoredMessage(native, true, undefined, prepareStoredMessage(native), running), accounting: [] });
+  const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g", coalesceWindowMs: 0 });
+  try {
+    const original = (await adapter.history("metadata")).items[0]!;
+    const projection = adapter.projectionForTests("metadata");
+    const cursor = projection.replay.latestCursor();
+    expect(executionLive(original)).toBe(true);
+    for (const evidence of [false, true, false]) {
+      running = evidence;
+      const read = (await adapter.history("metadata")).items[0]!;
+      expect(JSON.stringify(read)).toBe(JSON.stringify(original));
+      expect(executionLive(read)).toBe(evidence);
+      expect(executionLive(projection.get(original.id)!)).toBe(evidence);
+    }
+    expect(executionLive(original)).toBe(true); // Earlier snapshots keep their own evidence.
+    expect(projection.replay.latestCursor()).toBe(cursor);
+  } finally { await adapter.dispose(); }
+});
+
+// The liveness contract (D1): a reply carries one token kind for life. These
+// pin its rules at every projection entry point.
+test.each(["recover", "seed", "replace", "upsert", "apply"] as const)("%s never reopens a closed provisional turn with an open provisional or unannotated row", entry => {
+  const row: AssistantMessageItem = { id: "reply", type: "assistant_message", createdAt: 1, markdown: "![Later](later.png)" };
+  for (const [weaker, item] of Object.entries({ "open provisional": { ...row, [CHAT_TURN]: provisionalTurn() } as AssistantMessageItem, unannotated: row })) {
+    const projection = new ConversationProjection(new ConversationReplay("g", "c", 100_000));
+    projection.seed([{ ...row, [CHAT_TURN]: provisionalTurn() } as AssistantMessageItem]);
+    projection.statusUpdate("running");
+    projection.statusUpdate("completed");
+    if (entry === "recover") projection.recover([{ kind: "upsert", item }]);
+    else if (entry === "seed") projection.seed([item]);
+    else if (entry === "replace") projection.replace([item]);
+    else if (entry === "upsert") projection.upsert(item);
+    else projection.apply({ kind: "upsert", item });
+    expect([weaker, (projection.get(row.id) as ConversationItem & ChatTurnIdentity)[CHAT_TURN]]).toMatchObject([weaker, { completed: true, authority: "provisional" }]);
+    expect([weaker, isReplyLive(projection.get(row.id) as AssistantMessageItem, true)]).toEqual([weaker, false]);
+  }
+});
+
+// A repeat counts only on completed: on any other status the marker is
+// ignored and the status is processed normally (a failed or interrupted one
+// ends the turn).
+test.each(["running", "sending", "retrying", "compacting", "idle", "failed", "interrupted"] as const)("a %s status marked as a repeat is processed as an ordinary status", status => {
+  const projection = new ConversationProjection(new ConversationReplay("g", "c", 100_000));
+  projection.statusUpdate("running");
+  projection.statusUpdate("completed");
+  const frame = projection.apply({ kind: "status", status, [CHAT_STATUS_REPEAT]: true } as NormalizedProviderUpdate)!;
+  expect(frame).toMatchObject({ type: "conversation.status", status });
+  expect((frame as typeof frame & ChatStatusLiveness)[CHAT_STATUS_REPEAT]).toBeUndefined();
+  expect((frame as typeof frame & ChatStatusLiveness)[CHAT_REPEAT_CONTINUES]).toBeUndefined();
+  expect(projection.status).toBe(status);
+  const summary = projection.withVisualStatus({ id: "c", title: "c", createdAt: 1, updatedAt: 1, status });
+  expect(isVisualTurnLive(frame as Extract<ChatEvent, { type: "conversation.status" }>)).toBe(isVisualTurnLive(summary));
+});
+
+// A sparse merge treats an explicitly undefined reply fact as absent, so it
+// keeps the projection's value; only a full replacement takes the row as given.
+// The completion seal relies on completedAt, so an explicitly undefined
+// completedAt is absent in a sparse merge too (no current path writes one).
+test.each(["recover", "seed", "upsert", "apply", "replace"] as const)("%s treats an explicitly undefined completedAt as absent, unless it replaces the row", entry => {
+  const projection = new ConversationProjection(new ConversationReplay("g", "c", 100_000));
+  const row: AssistantMessageItem = { id: "reply", type: "assistant_message", createdAt: 1, markdown: "[shot]: s.png\n\n![shot]", completedAt: 2 };
+  projection.seed([{ ...row, [CHAT_TEXT_SEAL]: "completion" } as AssistantMessageItem]);
+  projection.statusUpdate("running");
+  const incoming = { ...row, completedAt: undefined, [CHAT_TEXT_SEAL]: "completion" } as AssistantMessageItem;
+  if (entry === "recover") projection.recover([{ kind: "upsert", item: incoming }]);
+  else if (entry === "seed") projection.seed([incoming]);
+  else if (entry === "upsert") projection.upsert(incoming);
+  else if (entry === "apply") projection.apply({ kind: "upsert", item: incoming });
+  else projection.replace([incoming]);
+  const kept = projection.get(row.id) as AssistantMessageItem;
+  expect(kept.completedAt).toBe(entry === "replace" ? undefined : 2);
+  expect(isTextSealed(kept)).toBe(entry !== "replace");
+});
+
+test.each(["recover", "seed", "upsert", "apply", "replace"] as const)("%s treats an explicitly undefined token or text seal as absent, unless it replaces the row", entry => {
+  const projection = new ConversationProjection(new ConversationReplay("g", "c", 100_000));
+  const row: AssistantMessageItem = { id: "reply", type: "assistant_message", createdAt: 1, markdown: "![Later](later.png)", completedAt: 2 };
+  projection.seed([{ ...row, ...executionEvidence(true), ...TEXT_ENDED_FACT } as AssistantMessageItem]);
+  projection.statusUpdate("running");
+  const incoming = { ...row, [CHAT_TURN]: undefined, [CHAT_TEXT_SEAL]: undefined } as AssistantMessageItem;
+  if (entry === "recover") projection.recover([{ kind: "upsert", item: incoming }]);
+  else if (entry === "seed") projection.seed([incoming]);
+  else if (entry === "upsert") projection.upsert(incoming);
+  else if (entry === "apply") projection.apply({ kind: "upsert", item: incoming });
+  else projection.replace([incoming]);
+  const kept = projection.get(row.id) as AssistantMessageItem & ChatTextSeal;
+  expect([executionLive(kept), kept[CHAT_TEXT_SEAL]]).toEqual(entry === "replace" ? [undefined, undefined] : [true, "ended"]);
+  expect(isReplyLive(kept, true)).toBe(entry !== "replace"); // Erased evidence would fall back to completedAt.
+});
+
+// Covered history adopts, for a row whose public JSON is unchanged, only a
+// changed turn-token state. Other in-process facts on that row (a text seal)
+// are returned by the read but not staged into the projection (inherited).
+test("covered adapter history does not stage an equal-JSON row whose only change is a text seal", async () => {
+  const provider = Object.assign(new FakeProvider(), { waitForEventStream: async (_signal: AbortSignal) => {} });
+  provider.sessions = [fixtureSession("metadata")];
+  const row: AssistantMessageItem = { id: "reply", type: "assistant_message", createdAt: 1, markdown: "![Later](later.png)" };
+  let facts: object = {};
+  provider.listMessages = async () => ({ items: [{ ...row, ...facts } as AssistantMessageItem], accounting: [] });
+  const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g", coalesceWindowMs: 0 });
+  try {
+    await adapter.history("metadata");
+    const projection = adapter.projectionForTests("metadata");
+    const cursor = projection.replay.latestCursor();
+    facts = TEXT_ENDED_FACT;
+    const read = (await adapter.history("metadata")).items.find(item => item.id === row.id) as AssistantMessageItem & ChatTextSeal;
+    expect(read[CHAT_TEXT_SEAL]).toBe("ended");
+    expect((projection.get(row.id) as AssistantMessageItem & ChatTextSeal)[CHAT_TEXT_SEAL]).toBeUndefined();
+    expect(projection.replay.latestCursor()).toBe(cursor);
+  } finally { await adapter.dispose(); }
+});
+
+// A token appearing (or a same-kind open/closed change) triggers staging; the
+// staged row then carries all its facts, its text seal included. Without this
+// an OpenCode 2.x row first seen live would lose its first execution boundary.
+test("covered adapter history stages an equal-JSON row whose first token appears, with its text seal", async () => {
+  const provider = Object.assign(new FakeProvider(), { waitForEventStream: async (_signal: AbortSignal) => {} });
+  provider.sessions = [fixtureSession("metadata")];
+  const row: AssistantMessageItem = { id: "reply", type: "assistant_message", createdAt: 1, markdown: "![Later](later.png)" };
+  let facts: object = {};
+  provider.listMessages = async () => ({ items: [{ ...row, ...facts } as AssistantMessageItem], accounting: [] });
+  const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g", coalesceWindowMs: 0 });
+  try {
+    await adapter.history("metadata");
+    const projection = adapter.projectionForTests("metadata");
+    const cursor = projection.replay.latestCursor();
+    expect(executionLive(projection.get(row.id)!)).toBeUndefined();
+    facts = { ...executionEvidence(true), ...TEXT_ENDED_FACT };
+    await adapter.history("metadata");
+    const staged = projection.get(row.id) as AssistantMessageItem & ChatTextSeal;
+    expect(executionLive(staged)).toBe(true);
+    expect(staged[CHAT_TEXT_SEAL]).toBe("ended");
+    expect(projection.replay.latestCursor()).toBe(cursor); // Equal public JSON: no frame.
+  } finally { await adapter.dispose(); }
+});
+
+// A status is a repeat or a continuation, never both: a repeat preserves the
+// turn's current liveness but never restores it.
+test("a repeat carrying a continuation after a genuine end leaves the turn finished", () => {
+  const projection = new ConversationProjection(new ConversationReplay("g", "c", 100_000));
+  const reply = { id: "reply", type: "assistant_message", createdAt: 1, markdown: "", ...executionEvidence(true) } as AssistantMessageItem;
+  projection.seed([reply]);
+  projection.statusUpdate("running");
+  projection.statusUpdate("completed");
+  const summary = () => projection.withVisualStatus({ id: "c", title: "c", createdAt: 1, updatedAt: 1, status: projection.status });
+  const repeat = projection.apply({ kind: "status", status: "completed", [CHAT_STATUS_REPEAT]: true, [CHAT_TURN_CONTINUES]: true } as NormalizedProviderUpdate)!;
+  expect((repeat as typeof repeat & ChatStatusLiveness)[CHAT_TURN_CONTINUES]).toBeUndefined(); // Ignored on a repeat.
+  expect((repeat as typeof repeat & ChatStatusLiveness)[CHAT_REPEAT_CONTINUES]).toBeUndefined();
+  expect(isVisualTurnLive(repeat as Extract<ChatEvent, { type: "conversation.status" }>)).toBe(false);
+  expect(isVisualTurnLive(summary())).toBe(false); // What a reloading client reads.
+  expect(executionLive(projection.get(reply.id)!)).toBe(false);
+});
+
+test("a failed status whose turn continues seals no reply, and a repeat after it continues the turn", () => {
+  const projection = new ConversationProjection(new ConversationReplay("g", "c", 100_000));
+  const provisional = { id: "provisional", type: "assistant_message", createdAt: 1, markdown: "", [CHAT_TURN]: provisionalTurn() } as AssistantMessageItem;
+  const authoritative = { id: "authoritative", type: "assistant_message", createdAt: 2, markdown: "", ...executionEvidence(true) } as AssistantMessageItem;
+  projection.seed([provisional, authoritative]);
+  projection.statusUpdate("running");
+  const open = () => [provisional.id, authoritative.id].map(id => executionLive(projection.get(id)!));
+  const summary = () => projection.withVisualStatus({ id: "c", title: "c", createdAt: 1, updatedAt: 1, status: projection.status });
+  // A stub agent's normalizer: a retryable failed step.
+  const phase = projection.apply({ kind: "status", status: "failed", [CHAT_TURN_CONTINUES]: true } as NormalizedProviderUpdate)!;
+  expect((phase as typeof phase & ChatStatusLiveness)[CHAT_TURN_CONTINUES]).toBe(true);
+  expect(isVisualTurnLive(phase as Extract<ChatEvent, { type: "conversation.status" }>)).toBe(true);
+  expect(isVisualTurnLive(summary())).toBe(true);
+  expect(open()).toEqual([true, true]);
+  const repeat = projection.apply(normalizeProviderEvent({ id: "alias", type: "session.idle", data: { sessionID: "c" }, [OPENCODE_COMPLETION_ALIAS]: true }).updates[0]!)!;
+  expect((repeat as typeof repeat & ChatStatusLiveness)[CHAT_REPEAT_CONTINUES]).toBe(true);
+  expect(isVisualTurnLive(summary())).toBe(true);
+  expect(open()).toEqual([true, true]);
+  const end = projection.statusUpdate("failed");
+  expect(isVisualTurnLive(end as Extract<ChatEvent, { type: "conversation.status" }>)).toBe(false);
+  expect(isVisualTurnLive(summary())).toBe(false);
+  expect(open()).toEqual([false, false]);
+});
+
+// "Turn continues" means something only on a failed status that is not a
+// repeat; on completed or interrupted it is ignored and the status ends the turn.
+test.each(["completed", "interrupted"] as const)("a %s status carrying the turn-continues flag ends the turn as usual", terminal => {
+  const projection = new ConversationProjection(new ConversationReplay("g", "c", 100_000));
+  const provisional = { id: "provisional", type: "assistant_message", createdAt: 1, markdown: "", [CHAT_TURN]: provisionalTurn() } as AssistantMessageItem;
+  const authoritative = { id: "authoritative", type: "assistant_message", createdAt: 2, markdown: "", ...executionEvidence(true) } as AssistantMessageItem;
+  projection.seed([provisional, authoritative]);
+  projection.statusUpdate("running");
+  const frame = projection.apply({ kind: "status", status: terminal, [CHAT_TURN_CONTINUES]: true } as NormalizedProviderUpdate)!;
+  expect((frame as typeof frame & ChatStatusLiveness)[CHAT_TURN_CONTINUES]).toBeUndefined();
+  expect(isVisualTurnLive(frame as Extract<ChatEvent, { type: "conversation.status" }>)).toBe(false);
+  expect(isVisualTurnLive(projection.withVisualStatus({ id: "c", title: "c", createdAt: 1, updatedAt: 1, status: terminal }))).toBe(false);
+  expect([provisional.id, authoritative.id].map(id => executionLive(projection.get(id)!))).toEqual([false, false]);
+});
+
+// A staged recovery row merges over the projected one: facts the stored row
+// omits, such as an explicit text end seen live, are kept.
+test("covered adapter history keeps a live text seal when an equal-JSON row adds its first token without one", async () => {
+  const provider = Object.assign(new FakeProvider(), { waitForEventStream: async (_signal: AbortSignal) => {} });
+  provider.sessions = [fixtureSession("metadata")];
+  const row: AssistantMessageItem = { id: "reply", type: "assistant_message", createdAt: 1, markdown: "![Later](later.png)" };
+  let facts: object = TEXT_ENDED_FACT;
+  provider.listMessages = async () => ({ items: [{ ...row, ...facts } as AssistantMessageItem], accounting: [] });
+  const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g", coalesceWindowMs: 0 });
+  try {
+    await adapter.history("metadata");
+    const projection = adapter.projectionForTests("metadata");
+    expect((projection.get(row.id) as AssistantMessageItem & ChatTextSeal)[CHAT_TEXT_SEAL]).toBe("ended");
+    facts = executionEvidence(true);
+    await adapter.history("metadata");
+    const staged = projection.get(row.id) as AssistantMessageItem & ChatTextSeal;
+    expect(executionLive(staged)).toBe(true);
+    expect(staged[CHAT_TEXT_SEAL]).toBe("ended");
+  } finally { await adapter.dispose(); }
+});
+
+// Flag precedence on a status carrying both (out of contract; the conformance
+// helper reports it as "both"): on failed the invalid repeat flag is dropped
+// first, then the continues flag is evaluated; on completed the continues flag
+// is ignored and the repeat applies.
+test("a failed status carrying both flags keeps its continuation: the repeat flag is dropped first", () => {
+  const projection = new ConversationProjection(new ConversationReplay("g", "c", 100_000));
+  const reply = { id: "reply", type: "assistant_message", createdAt: 1, markdown: "", ...executionEvidence(true) } as AssistantMessageItem;
+  projection.seed([reply]);
+  projection.statusUpdate("running");
+  const frame = projection.apply({ kind: "status", status: "failed", [CHAT_STATUS_REPEAT]: true, [CHAT_TURN_CONTINUES]: true } as NormalizedProviderUpdate)!;
+  expect((frame as typeof frame & ChatStatusLiveness)[CHAT_STATUS_REPEAT]).toBeUndefined();
+  expect((frame as typeof frame & ChatStatusLiveness)[CHAT_TURN_CONTINUES]).toBe(true);
+  expect(isVisualTurnLive(frame as Extract<ChatEvent, { type: "conversation.status" }>)).toBe(true);
+  expect(isVisualTurnLive(projection.withVisualStatus({ id: "c", title: "c", createdAt: 1, updatedAt: 1, status: "failed" }))).toBe(true); // Reload.
+  expect(executionLive(projection.get(reply.id)!)).toBe(true);
+});
+
+test("a repeated retryable failure ends the turn: the repeat marker counts only on completed", () => {
+  const projection = new ConversationProjection(new ConversationReplay("g", "c", 100_000));
+  const reply = { id: "reply", type: "assistant_message", createdAt: 1, markdown: "", ...executionEvidence(true) } as AssistantMessageItem;
+  projection.seed([reply]);
+  projection.statusUpdate("running");
+  const summary = () => projection.withVisualStatus({ id: "c", title: "c", createdAt: 1, updatedAt: 1, status: projection.status });
+  const live = (event: ChatEvent) => isVisualTurnLive(event as Extract<ChatEvent, { type: "conversation.status" }>);
+  // A stub agent's normalizer: a retryable failed step, then a restatement of it.
+  expect(live(projection.apply({ kind: "status", status: "failed", [CHAT_TURN_CONTINUES]: true } as NormalizedProviderUpdate)!)).toBe(true);
+  const repeat = projection.apply({ kind: "status", status: "failed", [CHAT_STATUS_REPEAT]: true } as NormalizedProviderUpdate)!;
+  expect((repeat as typeof repeat & ChatStatusLiveness)[CHAT_STATUS_REPEAT]).toBeUndefined();
+  expect((repeat as typeof repeat & ChatStatusLiveness)[CHAT_REPEAT_CONTINUES]).toBeUndefined();
+  expect(live(repeat)).toBe(false);
+  expect(isVisualTurnLive(summary())).toBe(false); // What a reloading client reads.
+  expect(executionLive(projection.get(reply.id)!)).toBe(false);
+});
+
+// Reply facts travel with whole items: a text update to an existing row never
+// changes them (base behaviour; facts are read from a text update only when it
+// creates the row).
+test("a later text update's reply facts are ignored, in either seal form and for either token kind", () => {
+  const projection = new ConversationProjection(new ConversationReplay("g", "c", 100_000));
+  const markdown = "[shot]: shot.png\n\n![shot]";
+  const text = (id: string, item: object, value = markdown): NormalizedProviderUpdate => ({ kind: "text", itemId: id, identity: id, mode: "cumulative", text: value,
+    item: { id, type: "assistant_message", createdAt: 1, markdown: "", ...item } as AssistantMessageItem });
+  const row = (id: string) => projection.get(id) as AssistantMessageItem & ChatTextSeal & ChatTurnIdentity;
+  projection.statusUpdate("running");
+  // One token kind per reply: a live reply offered provisional tokens, a stored one authoritative.
+  for (const [id, token] of [["live", { [CHAT_TURN]: provisionalTurn() }], ["stored", executionEvidence(false)]] as const) {
+    expect(projection.apply(text(id, {}))).toMatchObject({ type: "item.upsert", item: { markdown } });
+    for (const facts of [TEXT_ENDED_FACT, { [CHAT_TEXT_SEAL]: "completion", completedAt: 5 }, token]) {
+      expect(projection.apply(text(id, facts))).toBeUndefined(); // Unchanged text: nothing to publish.
+      expect(row(id)[CHAT_TEXT_SEAL]).toBeUndefined();
+      expect(row(id)[CHAT_TURN]).toBeUndefined();
+      expect(row(id).completedAt).toBeUndefined();
+    }
+    expect(projection.apply(text(id, TEXT_ENDED_FACT, `${markdown} more`))).toMatchObject({ type: "item.text_delta", delta: " more" });
+    expect(row(id)[CHAT_TEXT_SEAL]).toBeUndefined();
+  }
+  // The item that creates a row does carry its facts.
+  expect(projection.apply({ kind: "text", itemId: "other", identity: "other", mode: "cumulative", text: markdown, item: { id: "other", type: "assistant_message", createdAt: 2, markdown: "", ...TEXT_ENDED_FACT } as AssistantMessageItem }))
+    .toMatchObject({ type: "item.upsert" });
+  expect((projection.get("other") as AssistantMessageItem & ChatTextSeal)[CHAT_TEXT_SEAL]).toBe("ended");
+});
+
+// Inherited: a native turn footer (Claude's turn_duration, which emits no
+// updates) closes only the producer's token, so snapshot and transcript
+// evidence. The live projection holds its own frozen copy, and only an
+// ordered terminal status closes it.
+test("a turn footer closes the producer's token, while only the ordered terminal status closes the live projection", () => {
+  const projection = new ConversationProjection(new ConversationReplay("g", "c", 100_000));
+  const memory = createClaudeEventMemory();
+  const frame = (record: Record<string, unknown>) => normalizeClaudeMessage({ uuid: `f-${Math.random()}`, timestamp: 1, ...record }, memory, "live").updates;
+  const turn = (item: ConversationItem | undefined) => (item as (ConversationItem & ChatTurnIdentity) | undefined)?.[CHAT_TURN];
+  projection.statusUpdate("running");
+  const reply = frame({ type: "assistant", message: { id: "api", content: [{ type: "text", text: "![Later](later.png)" }] } });
+  const produced = reply.find(update => update.kind === "upsert" && update.item.type === "assistant_message");
+  if (produced?.kind !== "upsert") throw new Error("expected the reply");
+  for (const update of reply) projection.apply(update);
+  expect(frame({ type: "system", subtype: "turn_duration", durationMs: 5 })).toEqual([]); // The footer emits nothing.
+  expect(turn(produced.item)?.completed).toBe(true); // Producer, snapshot and transcript evidence.
+  expect(turn(projection.get(produced.item.id))?.completed).toBe(false); // The live projection is still open.
+  projection.statusUpdate("completed");
+  expect(turn(projection.get(produced.item.id))?.completed).toBe(true);
+});
+
+test("only the projection freezes authoritative evidence: producers hand it fresh tokens", () => {
+  const projection = new ConversationProjection(new ConversationReplay("g", "c", 100_000));
+  const produced = { id: "reply", type: "assistant_message", createdAt: 1, markdown: "", ...executionEvidence(true) } as AssistantMessageItem;
+  const token = (item: ConversationItem | undefined) => (item as (ConversationItem & ChatTurnIdentity) | undefined)?.[CHAT_TURN];
+  expect(Object.isFrozen(token(produced))).toBe(false);
+  projection.seed([produced]);
+  expect(Object.isFrozen(token(projection.get("reply")))).toBe(true);
+  expect(token(projection.get("reply"))).not.toBe(token(produced));
+  expect(token(projection.get("reply"))).toEqual({ completed: false, authority: "authoritative" });
+  expect(Object.isFrozen(token(produced))).toBe(false);
+});
+
+// Characterization for generalize-chat-agent-seam D1: which ordered status
+// sequences keep a turn capture-live, and which seal its retained replies.
+test.each([
+  { steps: ["running"], frame: true, snapshot: true, reply: true },
+  { steps: ["running", "repeat"], frame: true, snapshot: true, reply: true },
+  { steps: ["running", "repeat", "repeat"], frame: true, snapshot: true, reply: true },
+  { steps: ["repeat"], frame: false, snapshot: false, reply: true }, // Nothing live to continue; a repeat still never seals.
+  { steps: ["running", "completed", "repeat"], frame: false, snapshot: false, reply: false },
+  { steps: ["running", "repeat", "running", "completed"], frame: false, snapshot: false, reply: false },
+  { steps: ["running", "retryable failure"], frame: true, snapshot: true, reply: true },
+  { steps: ["running", "retryable failure", "repeat"], frame: true, snapshot: true, reply: true },
+  { steps: ["running", "retryable failure", "retrying"], frame: true, snapshot: true, reply: true },
+  { steps: ["running", "retryable failure", "failed"], frame: false, snapshot: false, reply: false },
+  { steps: ["running", "failed"], frame: false, snapshot: false, reply: false },
+  { steps: ["running", "interrupted"], frame: false, snapshot: false, reply: false },
+  { steps: ["running", "synthetic completed"], frame: false, snapshot: false, reply: true }, // Not a native boundary.
+] as const)("ordered statuses $steps: capture-live frame=$frame snapshot=$snapshot, reply still live=$reply", ({ steps, frame, snapshot, reply }) => {
+  const projection = new ConversationProjection(new ConversationReplay("g", "c", 100_000));
+  const native = { id: "api", type: "assistant", time: { created: 1, completed: 2 }, finish: "tool-calls", content: [{ type: "text", text: "![Later](later.png)" }] };
+  const stored = normalizeStoredMessage(native, true, undefined, prepareStoredMessage(native), true)[0]!;
+  projection.seed([stored]);
+  const normalizeV2 = createOpenCodeV2Normalizer("/workspace"), memory = createOpenCodeV2Memory();
+  let last: ChatEvent | undefined, sequence = 0;
+  const status = (updates: NormalizedProviderUpdate[]) => projection.apply(updates.find(update => update.kind === "status")!)!;
+  for (const step of steps) {
+    if (step === "repeat") last = status(normalizeProviderEvent({ id: `repeat-${++sequence}`, type: "session.idle", data: { sessionID: "c" }, [OPENCODE_COMPLETION_ALIAS]: true }).updates);
+    else if (step === "retryable failure") last = status(normalizeV2({ id: `step-${++sequence}`, created: sequence, type: "session.step.failed", location: { directory: "/workspace" }, data: { sessionID: "c", assistantMessageID: "api", error: { message: "Rate limited" } } }, memory).updates);
+    else if (step === "synthetic completed") last = projection.statusUpdate("completed", undefined, false);
+    else last = projection.statusUpdate(step);
+  }
+  if (last?.type !== "conversation.status") throw new Error("expected a status frame");
+  expect(isVisualTurnLive(last)).toBe(frame);
+  expect(isVisualTurnLive(projection.withVisualStatus({ id: "c", title: "c", createdAt: 1, updatedAt: 1, status: projection.status }))).toBe(snapshot);
+  expect(executionLive(projection.get(stored.id)!)).toBe(reply);
+  expect(executionLive(stored)).toBe(true); // Earlier frames keep their evidence.
 });
 
 test.each(["completed", "failed", "interrupted"] as const)("Claude producer result ahead of the adapter session await cannot seal the retained prefix before ordered %s", async terminal => {
@@ -219,9 +661,9 @@ test.each(["completed", "failed", "interrupted"] as const)("Claude producer resu
   const store = new VisualStore(process.cwd(), directory);
   store.setReader(async source => { reads[source] = (reads[source] ?? 0) + 1; if (!available) throw new VisualReadError(true); return original; });
   const service = { history: adapter.history.bind(adapter), subscribe: adapter.subscribe.bind(adapter), dispose: adapter.dispose.bind(adapter) } as unknown as WorkspaceChatService;
-  const router = new MultiAgentChatService({ workspacePath: process.cwd(), visualStore: store, agents: [{ descriptor: { id: "claude", name: "Claude" }, service }] });
+  const router = new MultiAgentChatService({ workspacePath: process.cwd(), visualStore: store, agents: [{ descriptor: { id: "claude", name: "Claude", login: TEST_LOGIN }, service }] });
   const answer = (page: { items: ConversationItem[] }, id: string) => page.items.find(item => item.id === id) as AssistantMessageItem;
-  const turn = (item: ConversationItem) => (item as ConversationItem & ClaudeTextIdentity)[CLAUDE_TURN]!;
+  const turn = (item: ConversationItem) => (item as ConversationItem & ChatTurnIdentity)[CHAT_TURN]!;
   let attached: Awaited<ReturnType<MultiAgentChatService["subscribe"]>> | undefined, restarted: MultiAgentChatService | undefined;
   try {
     await entered.promise; // Real ChatAdapter pump/requireSession barrier; no tail row has applied.
@@ -253,7 +695,7 @@ test.each(["completed", "failed", "interrupted"] as const)("Claude producer resu
     expect(turn(initial).completed).toBe(false); expect(turn(opened.item).completed).toBe(false);
     expect(initial.visuals?.map(visual => visual.status)).toEqual(["pending", "pending"]);
     const reloadStore = new VisualStore(process.cwd(), directory); reloadStore.setReader(async () => { throw new Error("must not read future bytes"); });
-    restarted = new MultiAgentChatService({ workspacePath: process.cwd(), visualStore: reloadStore, agents: [{ descriptor: { id: "claude", name: "Claude" }, service }] });
+    restarted = new MultiAgentChatService({ workspacePath: process.cwd(), visualStore: reloadStore, agents: [{ descriptor: { id: "claude", name: "Claude", login: TEST_LOGIN }, service }] });
     expect(answer(await restarted.history("claude:capture"), final.id).visuals).toEqual(final.visuals);
     expect((await restarted.resolveVisual(final.visuals![0]!.id!))?.bytes).toEqual(original);
   } finally { release.resolve(); attached?.events.cancel(); await restarted?.dispose(); await router.dispose(); await pumping.catch(() => undefined); await rm(directory, { recursive: true, force: true }); }
@@ -313,11 +755,11 @@ test.each([
     if (!available) throw new VisualReadError(true);
     return png;
   });
-  const router = new MultiAgentChatService({ workspacePath: process.cwd(), visualStore: store, agents: [{ descriptor: { id: "claude", name: "Claude" }, service }] });
+  const router = new MultiAgentChatService({ workspacePath: process.cwd(), visualStore: store, agents: [{ descriptor: { id: "claude", name: "Claude", login: TEST_LOGIN }, service }] });
   const prefix = '![Later](later.png)\r\n\r\n```svg\r\n<svg><rect width="10"';
   const close = '/></svg>\r\n```\r\n';
   const svg = '<svg><rect width="10"/></svg>\r\n';
-  const turn = (item: ConversationItem) => (item as ConversationItem & ClaudeTextIdentity)[CLAUDE_TURN]!;
+  const turn = (item: ConversationItem) => (item as ConversationItem & ChatTurnIdentity)[CHAT_TURN]!;
   const answer = (snapshot: { items: ConversationItem[] }, id: string) => {
     const item = snapshot.items.find(item => item.id === id);
     if (item?.type !== "assistant_message") throw new Error(`Missing assistant ${id}`);
@@ -422,7 +864,7 @@ test.each([
     expect((await router.resolveVisual(final.visuals![0]!.id!))?.bytes).toEqual(png);
     const reloadedStore = new VisualStore(process.cwd(), directory);
     reloadedStore.setReader(async () => { throw new Error("immutable captures must not reread future-turn bytes"); });
-    restarted = new MultiAgentChatService({ workspacePath: process.cwd(), visualStore: reloadedStore, agents: [{ descriptor: { id: "claude", name: "Claude" }, service }] });
+    restarted = new MultiAgentChatService({ workspacePath: process.cwd(), visualStore: reloadedStore, agents: [{ descriptor: { id: "claude", name: "Claude", login: TEST_LOGIN }, service }] });
     const reloaded = answer(await restarted.history("claude:capture"), final.id);
     expect(reloaded.visuals).toEqual(final.visuals);
     expect(await restarted.resolveVisual(reloaded.visuals![1]!.id!)).toEqual(capturedSvg);
@@ -482,7 +924,7 @@ test.each([
     subscribe: (id: string, options?: { cursor?: string; signal?: AbortSignal }) => adapter.subscribe(id, options),
     dispose: () => adapter.dispose(),
   } as unknown as WorkspaceChatService;
-  const router = new MultiAgentChatService({ workspacePath: process.cwd(), visualStore: store, agents: [{ descriptor: { id: "claude", name: "Claude" }, service }] });
+  const router = new MultiAgentChatService({ workspacePath: process.cwd(), visualStore: store, agents: [{ descriptor: { id: "claude", name: "Claude", login: TEST_LOGIN }, service }] });
   let subscription: Awaited<ReturnType<MultiAgentChatService["subscribe"]>> | undefined;
   let restarted: MultiAgentChatService | undefined;
   const answer = (snapshot: { items: ConversationItem[] }, id: string) => {
@@ -494,7 +936,7 @@ test.each([
     projection.statusUpdate("running");
     const seeded = await adapter.history("capture"); // No MultiAgent history/subscribe/capture yet.
     const old = answer(seeded, "old");
-    const oldToken = (old as AssistantMessageItem & ClaudeTextIdentity)[CLAUDE_TURN]!;
+    const oldToken = (old as AssistantMessageItem & ChatTurnIdentity)[CHAT_TURN]!;
     expect(oldToken.completed).toBe(false);
     expect(reads).toEqual({});
     const before = decodeReplayCursor(projection.replay.latestCursor())!;
@@ -502,7 +944,7 @@ test.each([
     expect(ended).toHaveLength(1);
     expect(ended[0]).toMatchObject({ type: "conversation.status", status: terminal, sequence: before.sequence + 1 });
     expect(oldToken.completed).toBe(false);
-    expect((projection.get(old.id) as AssistantMessageItem & ClaudeTextIdentity)[CLAUDE_TURN]?.completed).toBe(true);
+    expect((projection.get(old.id) as AssistantMessageItem & ChatTurnIdentity)[CHAT_TURN]?.completed).toBe(true);
     // New native input does not retroactively own the previous answer. Keep
     // history deliberately stale (no persisted turn_duration) on every read.
     projection.statusUpdate("running");
@@ -514,7 +956,7 @@ test.each([
     else { subscription = await router.subscribe("claude:capture"); first = subscription.snapshot; }
     const captured = answer(first, "old");
     expect(captured.visuals?.map(visual => visual.status)).toEqual(["unavailable", "ready"]);
-    expect((captured as AssistantMessageItem & ClaudeTextIdentity)[CLAUDE_TURN]?.completed).toBe(true);
+    expect((captured as AssistantMessageItem & ChatTurnIdentity)[CHAT_TURN]?.completed).toBe(true);
     expect(answer(first, "current").visuals?.map(visual => visual.status)).toEqual(["pending"]);
     expect((await router.resolveVisual(captured.visuals![1]!.id!))?.bytes).toEqual(originalBytes);
     expect(reads).toEqual({ "old-missing.png": 1, "old-ready.png": 1, "current.png": 1 });
@@ -547,7 +989,7 @@ test.each([
     expect((await router.resolveVisual(captured.visuals![1]!.id!))?.bytes).toEqual(originalBytes);
     const reloadedStore = new VisualStore(process.cwd(), directory);
     reloadedStore.setReader(async () => { throw new Error("terminal records must not reread current execution files"); });
-    restarted = new MultiAgentChatService({ workspacePath: process.cwd(), visualStore: reloadedStore, agents: [{ descriptor: { id: "claude", name: "Claude" }, service }] });
+    restarted = new MultiAgentChatService({ workspacePath: process.cwd(), visualStore: reloadedStore, agents: [{ descriptor: { id: "claude", name: "Claude", login: TEST_LOGIN }, service }] });
     const reloaded = await restarted.history("claude:capture");
     expect(answer(reloaded, "old").visuals).toEqual(captured.visuals);
     expect(answer(reloaded, "current").visuals).toEqual(answer(completed, "current").visuals);
@@ -569,7 +1011,7 @@ test.each(["succeeded", "failed", "interrupted"] as const)("ordered native execu
   const membership = storedExecutionLiveness([native]);
   projection.seed(normalizeStoredMessage(native, true, undefined, prepareStoredMessage(native), membership.get(native.id)));
   const original = projection.items()[0]!;
-  const live = (item: object) => (item as OpenCodeExecutionIdentity)[OPENCODE_EXECUTION_LIVE];
+  const live = (item: object) => executionLive(item);
   const failed = emit("session.step.failed", { assistantMessageID: "api", error: { type: "rate-limit", message: "Retry" } });
   expect(failed.some(event => event.type === "conversation.status" && event.status === "failed")).toBe(true);
   expect(live(projection.get(original.id)!)).toBe(true);
@@ -590,24 +1032,28 @@ test.each(["succeeded", "failed", "interrupted"] as const)("ordered native execu
 
 test.each(["completed", "failed", "interrupted"] as const)("source-witnessed V1 aliases preserve current execution membership until genuine %s without mutating earlier frames", terminal => {
   const projection = new ConversationProjection(new ConversationReplay("g", "c", 100_000));
-  const old: AssistantMessageItem & OpenCodeExecutionIdentity = { id: "part:old", type: "assistant_message", createdAt: 1, markdown: "![Old](old.png)", [OPENCODE_EXECUTION_LIVE]: false };
-  const current: AssistantMessageItem & OpenCodeExecutionIdentity = { id: "part:current", type: "assistant_message", createdAt: 2, markdown: "![Current](current.png)", [OPENCODE_EXECUTION_LIVE]: true };
+  const old: AssistantMessageItem & ChatTurnIdentity = { id: "part:old", type: "assistant_message", createdAt: 1, markdown: "![Old](old.png)", ...executionEvidence(false) };
+  const current: AssistantMessageItem & ChatTurnIdentity = { id: "part:current", type: "assistant_message", createdAt: 2, markdown: "![Current](current.png)", ...executionEvidence(true) };
   projection.seed([old, current]); projection.statusUpdate("running");
-  projection.statusUpdate("failed", "Retryable step", true, { [OPENCODE_STEP_LIVE]: true });
+  // Seeding freezes the producers' evidence into the projection's own rows.
+  const [retainedOld, retainedCurrent] = [projection.get(old.id)!, projection.get(current.id)!];
+  expect([executionLive(retainedOld), executionLive(retainedCurrent)]).toEqual([false, true]);
+  projection.statusUpdate("failed", "Retryable step", true, { [CHAT_TURN_CONTINUES]: true });
   const update = normalizeProviderEvent({ id: "old-idle-alias", type: "session.idle", data: { sessionID: "c" }, [OPENCODE_COMPLETION_ALIAS]: true }).updates[0]!;
   const alias = projection.apply(update)!;
   expect(JSON.parse(JSON.stringify(alias))).toMatchObject({ type: "conversation.status", status: "completed" });
-  expect((alias as typeof alias & OpenCodeCompletionAlias)[OPENCODE_ALIAS_LIVE]).toBe(true);
-  expect(projection.get(current.id)).toBe(current); // The alias must not seal a newer retained row.
+  expect((alias as typeof alias & ChatStatusLiveness)[CHAT_REPEAT_CONTINUES]).toBe(true);
+  expect(projection.get(current.id)).toBe(retainedCurrent); // The alias must not seal a newer retained row.
   const snapshot = projection.withVisualStatus({ id: "c", title: "c", createdAt: 1, updatedAt: 1, status: "completed" });
   expect(isVisualTurnLive(snapshot)).toBe(true);
   projection.statusUpdate("running");
   const ended = projection.statusUpdate(terminal);
-  expect((ended as typeof ended & OpenCodeCompletionAlias)[OPENCODE_ALIAS_LIVE]).toBeUndefined();
-  expect((projection.get(current.id) as AssistantMessageItem & OpenCodeExecutionIdentity)[OPENCODE_EXECUTION_LIVE]).toBe(false);
-  expect(projection.get(old.id)).toBe(old);
-  expect(current[OPENCODE_EXECUTION_LIVE]).toBe(true); // Earlier row/frame references remain immutable.
-  expect((alias as typeof alias & OpenCodeCompletionAlias)[OPENCODE_ALIAS_LIVE]).toBe(true);
+  expect((ended as typeof ended & ChatStatusLiveness)[CHAT_REPEAT_CONTINUES]).toBeUndefined();
+  expect(executionLive(projection.get(current.id)!)).toBe(false);
+  expect(projection.get(old.id)).toBe(retainedOld);
+  expect(executionLive(current)).toBe(true); // Earlier row/frame references remain immutable.
+  expect(executionLive(retainedCurrent)).toBe(true);
+  expect((alias as typeof alias & ChatStatusLiveness)[CHAT_REPEAT_CONTINUES]).toBe(true);
   expect(isVisualTurnLive(snapshot)).toBe(true); // No queued mutation of an older boundary.
   expect(isVisualTurnLive(projection.withVisualStatus(snapshot))).toBe(false);
 });
@@ -625,7 +1071,7 @@ test("native step-live hints are immutable on ordered status frames and adapter 
     emit("session.execution.started", {});
     const failed = emit("session.step.failed", { assistantMessageID: "m", error: { message: "Rate limited" } }).find(event => event.type === "conversation.status")!;
     expect(JSON.parse(JSON.stringify(failed))).toMatchObject({ type: "conversation.status", status: "failed", message: "Rate limited" });
-    expect((failed as typeof failed & OpenCodeStepStatus)[OPENCODE_STEP_LIVE]).toBe(true);
+    expect((failed as typeof failed & ChatStatusLiveness)[CHAT_TURN_CONTINUES]).toBe(true);
     const snapshot = await adapter.subscribe("step-live");
     snapshot.events.cancel();
     expect(snapshot.snapshot.conversation.status).toBe("failed");
@@ -635,15 +1081,15 @@ test("native step-live hints are immutable on ordered status frames and adapter 
     expect(isVisualTurnLive(history.conversation)).toBe(true);
     const terminal = emit("session.execution.failed", { error: { message: "Rate limited" } }).find(event => event.type === "conversation.status")!;
     expect(JSON.parse(JSON.stringify(terminal))).toMatchObject({ type: "conversation.status", status: "failed", message: "Rate limited" });
-    expect((terminal as typeof terminal & OpenCodeStepStatus)[OPENCODE_STEP_LIVE]).toBeUndefined();
+    expect((terminal as typeof terminal & ChatStatusLiveness)[CHAT_TURN_CONTINUES]).toBeUndefined();
     const ended = await adapter.history("step-live");
     expect(isVisualTurnLive(ended.conversation)).toBe(false);
     expect(isVisualTurnLive(history.conversation)).toBe(true);
     expect(isVisualTurnLive(snapshot.snapshot.conversation)).toBe(true);
-    expect((failed as typeof failed & OpenCodeStepStatus)[OPENCODE_STEP_LIVE]).toBe(true);
+    expect((failed as typeof failed & ChatStatusLiveness)[CHAT_TURN_CONTINUES]).toBe(true);
     expect(isVisualTurnLive(projection.withVisualStatus(history.conversation))).toBe(false); // No stale coverage hint.
     const generic = projection.statusUpdate("failed", "Unannotated terminal failure");
-    expect((generic as typeof generic & OpenCodeStepStatus)[OPENCODE_STEP_LIVE]).toBeUndefined();
+    expect((generic as typeof generic & ChatStatusLiveness)[CHAT_TURN_CONTINUES]).toBeUndefined();
     expect(isVisualTurnLive(projection.withVisualStatus(history.conversation))).toBe(false);
   } finally { await adapter.dispose(); }
 });
@@ -673,7 +1119,7 @@ test.each([
     subscribe: (id: string, options?: { cursor?: string; signal?: AbortSignal }) => adapter.subscribe(id, options),
     dispose: () => adapter.dispose(),
   } as unknown as WorkspaceChatService;
-  const router = new MultiAgentChatService({ workspacePath: process.cwd(), visualStore: store, agents: [{ descriptor: { id: "opencode", name: "OpenCode" }, service }] });
+  const router = new MultiAgentChatService({ workspacePath: process.cwd(), visualStore: store, agents: [{ descriptor: OPENCODE_AGENT, service }] });
   let frame = 0;
   const emit = (type: string, data: Record<string, unknown>) => {
     const normalized = normalize({ id: `frame-${++frame}`, type, created: frame, location: { directory: process.cwd() }, data: { sessionID: "capture", ...data } }, memory);
@@ -743,7 +1189,7 @@ test.each([
     if (created) expect((await router.resolveVisual(answer(complete).visuals![0]!.id!))?.bytes).toEqual(png);
     const restartedStore = new VisualStore(process.cwd(), directory);
     restartedStore.setReader(async () => { reads++; throw new Error("sealed captures must not reread after reload"); });
-    restarted = new MultiAgentChatService({ workspacePath: process.cwd(), visualStore: restartedStore, agents: [{ descriptor: { id: "opencode", name: "OpenCode" }, service }] });
+    restarted = new MultiAgentChatService({ workspacePath: process.cwd(), visualStore: restartedStore, agents: [{ descriptor: OPENCODE_AGENT, service }] });
     const reloaded = await restarted.history("opencode:capture");
     expect(answer(reloaded).visuals).toEqual(answer(complete).visuals);
     if (created) expect((await restarted.resolveVisual(answer(reloaded).visuals![0]!.id!))?.bytes).toEqual(png);
@@ -1247,6 +1693,603 @@ test("compact worker evidence reads a complete large source once without display
   } finally { reads.mockRestore(); await adapter.dispose(); }
 });
 
+test.each(["history", "recovery", "page-only", "ordinary", "different-execution",
+  "live-gap", "history-gap", "recovery-gap", "page-only-gap", "different-execution-gap", "different-child-gap",
+  "first-id-live", "first-id-covered", "first-id-missing-ref", "first-id-different-ref", "first-id-new-generation",
+  "first-id-missing-generation", "first-id-different-child", "first-id-unproven-ref", "first-id-then-disjoint",
+  "first-id-native-history", "first-id-native-ref-only", "first-id-native-ref-conflict", "first-id-native-prior-conflict",
+  "first-id-native-recovery", "first-id-native-recovery-disjoint", "first-id-native-fresh-denial",
+  "first-id-native-idless-same", "first-id-native-idless-other-ref", "first-id-native-idless-other-generation",
+  "known-id-native-idless-other-ref", "first-id-native-recovery-off-page",
+  "first-id-native-recovery-off-page-disjoint", "first-id-native-recovery-off-page-uncovered",
+  "first-id-native-equivalent-denial", "first-id-native-conflicting-own-denial"] as const)(
+  "covered dismissal evidence agrees with publication after a sparse worker restatement (%s)",
+  async mode => {
+    const parent = "parent", child = "child", call = "fixture";
+    const taskId = `v2:${parent}:${call}`;
+    const nativeRef = mode.includes("-native-");
+    const recoveryReplacement = mode.startsWith("first-id-native-recovery");
+    const offPage = mode.includes("-off-page");
+    const equivalentDenial = mode === "first-id-native-equivalent-denial";
+    const freshDenial = mode === "first-id-native-fresh-denial";
+    const identity = { executionId: "fixture-execution", executionAliases: ["fixture-execution"],
+      generation: mode === "first-id-native-ref-conflict" ? 2 : 1,
+      launchRef: nativeRef ? `v1:launch:1:${"a".repeat(64)}` : "fixture-launch" };
+    const firstId = mode.startsWith("first-id-");
+    const unavailable: BackgroundTaskItem = {
+      id: `task:${taskId}`, taskId, toolUseId: call, childConversationId: child, taskType: "agent",
+      type: "background_task", description: "Fixture", createdAt: 1, status: "running", stateUncertain: true,
+      activity: { ...identity, kind: "unavailable", observedAt: 2 },
+      control: { available: false, reason: "No current activity proof" },
+    };
+    let row: BackgroundTaskItem = mode === "ordinary" ? unavailable : {
+      ...unavailable, outcomeWithheld: true, control: { available: false, reason: "Earlier denial" },
+      ...(firstId ? { activity: { kind: "unavailable", observedAt: 2,
+        ...(mode !== "first-id-native-ref-only" ? { generation: mode === "first-id-native-prior-conflict" ? 2 : identity.generation } : {}),
+        ...(mode !== "first-id-unproven-ref" && !freshDenial && !equivalentDenial ? { launchRef: identity.launchRef } : {}) } } : {}),
+    };
+    let independentRecovery = true;
+    let recoveryRow: BackgroundTaskItem | undefined;
+    let pageReads = 0;
+    let recoveryReads = 0;
+    let firstPageCurrent = true;
+    const olderMessage: ConversationItem = { type: "user_message", id: "older", text: "Earlier message", createdAt: 0 };
+    const parentSession = fixtureSession(parent), childSession = { ...fixtureSession(child), parentId: parent };
+    const guard = (signal: AbortSignal, current: () => boolean = () => true): NonNullable<ProviderHistoryPage["workerSource"]> => ({
+      isCurrent: () => !signal.aborted && current(),
+      retain: owner => { signal.throwIfAborted(); return guard(owner, current); },
+    });
+    const provider = Object.assign(new FakeProvider(), {
+      waitForEventStream: async (_signal: AbortSignal) => {},
+      listSessions: async () => [], // No independent discovery.
+      getSession: async (id: string) => id === parent ? parentSession : id === child ? childSession : null,
+      listPendingInbox: async () => [],
+      listMessages: async (id: string, options: Parameters<ChatProvider["listMessages"]>[1]): Promise<ProviderHistoryPage> => {
+        if (id !== parent) return { items: [], completeItems: [], accounting: [] };
+        pageReads++;
+        const current = firstPageCurrent;
+        firstPageCurrent = true;
+        const workerSource = guard(options.signal!, () => current);
+        if (offPage && options.cursor) return {
+          items: [olderMessage], completeItems: [olderMessage, row], accounting: [], isWorkerSourceCurrent: workerSource.isCurrent,
+          ...(mode.endsWith("-uncovered") ? {} : { workerSource }),
+        };
+        return {
+          items: [row], completeItems: [row], accounting: [], workerSource, isWorkerSourceCurrent: workerSource.isCurrent,
+          workerOriginCoverage: [{ messageId: "launcher", toolUseId: call, childConversationId: child, taskType: "agent" }],
+          ...(!options.cursor ? { nextCursor: "older-fixture-page" } : {}),
+        };
+      },
+      reconcileBackgroundTasks: async (_id: string, options: Parameters<NonNullable<ChatProvider["reconcileBackgroundTasks"]>>[1]) => {
+        recoveryReads++;
+        options?.onSource?.({ workerSource: guard(options.signal!), workerAssociationContradictions: [], workerResultFallbacks: [] });
+        return independentRecovery ? [recoveryRow ?? row] : [];
+      },
+    });
+    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), coalesceWindowMs: 0 });
+    async function published() {
+      const { snapshot, events } = await adapter.subscribe(parent);
+      events.cancel();
+      return snapshot;
+    }
+    async function publishLive(item: BackgroundTaskItem) {
+      const normalized: NormalizedProviderEvent = {
+        conversationId: parent, eventType: "fixture.native", outcome: "handled", updates: [{ kind: "upsert", item }],
+      };
+      provider.eventQueue.push({ normalized } as unknown as ProviderEvent);
+      await liveEventsApplied(adapter, provider);
+      return (await published()).items;
+    }
+    const agreesWithPublication = async (snapshot: ConversationSnapshot, expected: BackgroundTaskItem) => {
+      const retained = await published();
+      expect(retained.cursor).toBe(snapshot.cursor);
+      expect(JSON.parse(JSON.stringify(snapshot.items))).toEqual([expected]);
+      expect(JSON.parse(JSON.stringify(retained.items))).toEqual([expected]);
+    };
+    try {
+      provider.eventQueue.push({ type: "server.connected", data: {} });
+      const initial = await adapter.history(parent);
+      await agreesWithPublication(initial, row);
+      if (mode === "first-id-native-conflicting-own-denial") {
+        row = { ...row, activity: { ...row.activity!, generation: 2, observedAt: 3 } };
+        const denied = await adapter.history(parent);
+        expect(JSON.parse(JSON.stringify(denied.items))).toEqual([row]);
+        const subscribed = await published();
+        expect(subscribed.cursor).toBe(denied.cursor);
+        const workers = compactWorkers(subscribed.items);
+        expect(workers).toHaveLength(1);
+        const marks = new Set([workers[0]!.id]);
+        // The standalone filter can use a device-local row mark without IDs.
+        expect(workers.filter(worker => !workerDismissible(worker) || !marks.has(worker.id))).toHaveLength(1);
+        await agreesWithPublication(denied, row);
+        expect((await adapter.workerEvidence(parent)).entries).toEqual([]);
+        await agreesWithPublication(denied, row);
+
+        // Matching the ref after correcting the generation cannot qualify
+        // continuity with the conflicting denial.
+        row = { ...unavailable, activity: { ...identity, kind: "unavailable", observedAt: 4 } };
+        const evidence = await adapter.workerEvidence(parent);
+        expect(evidence.entries).toEqual([expect.objectContaining({ executionId: identity.executionId, dismissible: true })]);
+        await agreesWithPublication(await adapter.history(parent), row);
+        row = { ...row, status: "completed", stateUncertain: false, resultId: "native-result", summary: "Finished",
+          activity: { ...identity, kind: "ended" } };
+        await agreesWithPublication(await adapter.history(parent), row);
+        return;
+      }
+      const gap = mode.endsWith("-gap");
+      const differentExecution = mode === "different-execution" || mode === "different-execution-gap";
+      const differentChild = mode === "different-child-gap";
+      const veto = firstId ? mode === "first-id-live" || mode === "first-id-covered" || mode === "first-id-missing-ref"
+        || mode === "first-id-native-history" || mode === "first-id-native-ref-only"
+        || mode === "first-id-native-recovery" || mode === "first-id-native-recovery-off-page"
+        || freshDenial || equivalentDenial || mode === "first-id-native-idless-same" || mode === "first-id-native-idless-other-generation"
+        : mode !== "ordinary" && !differentExecution && !differentChild && mode !== "known-id-native-idless-other-ref";
+      if (equivalentDenial) {
+        const sparse: BackgroundTaskItem = { ...unavailable, activity: { kind: "unavailable", launchRef: identity.launchRef, observedAt: 2 } };
+        await publishLive(sparse);
+        const inherited = await published();
+        expect(JSON.parse(JSON.stringify(inherited.items))).toEqual([{ ...sparse, outcomeWithheld: true }]);
+        // An independent denial with exactly the same wire representation.
+        row = { ...JSON.parse(JSON.stringify(inherited.items[0])), outcomeWithheld: true };
+        independentRecovery = false;
+        const before = [pageReads, recoveryReads];
+        expect((await adapter.workerEvidence(parent)).entries).toEqual([]);
+        expect([pageReads, recoveryReads]).toEqual([before[0]! + 1, before[1]! + 1]);
+        await agreesWithPublication(inherited, row); // An internal change must not advance the cursor.
+      }
+      if (gap || mode === "first-id-live" || mode === "first-id-unproven-ref") {
+        const sparse: BackgroundTaskItem = { ...unavailable, activity: { kind: "unavailable", observedAt: 3,
+          ...(mode === "first-id-unproven-ref" ? { launchRef: identity.launchRef, generation: 1 } : {}) } };
+        const [publishedSparse] = await publishLive(sparse);
+        // No old identity or Stop readiness is restored to the public row.
+        expect(JSON.parse(JSON.stringify(publishedSparse))).toEqual({ ...sparse, outcomeWithheld: true });
+      }
+      if (freshDenial || mode.includes("-idless-")) {
+        const activity: BackgroundTaskItem["activity"] = { kind: "unavailable", observedAt: 3,
+          ...(mode.endsWith("-other-generation") ? { generation: 2 }
+            : { launchRef: mode.endsWith("-other-ref") ? `v1:launch:1:${"b".repeat(64)}` : identity.launchRef }) };
+        const sparse = { ...unavailable, activity, ...(freshDenial ? { outcomeWithheld: true as const } : {}) };
+        expect(JSON.parse(JSON.stringify(await publishLive(sparse)))).toEqual(
+          [veto ? { ...sparse, outcomeWithheld: true } : sparse]);
+      }
+      if (mode === "live-gap" || mode === "different-execution-gap") {
+        const working: BackgroundTaskItem = {
+          ...unavailable, stateUncertain: false, control: { available: true },
+          activity: { ...identity, kind: "working", observedAt: 4,
+            ...(differentExecution ? { executionId: "new-execution", executionAliases: ["new-execution"] } : {}) },
+        };
+        const [publishedWorking] = await publishLive(working);
+        expect(JSON.parse(JSON.stringify(publishedWorking))).toEqual(veto ? { ...working, outcomeWithheld: true } : working);
+      }
+      independentRecovery = recoveryReplacement || mode !== "page-only" && mode !== "page-only-gap" && mode !== "first-id-covered" && !nativeRef;
+      row = { ...unavailable, activity: { ...identity, kind: "unavailable", observedAt: 3,
+        ...(differentExecution ? { executionId: "new-execution", executionAliases: ["new-execution"] } : {}),
+        ...(mode === "first-id-different-ref" ? { launchRef: "other-launch" } : {}),
+        ...(mode === "first-id-new-generation" ? { generation: 2 } : {}) },
+        ...(differentChild || mode === "first-id-different-child" ? { childConversationId: "other-child" } : {}) };
+      if (mode === "first-id-missing-ref") delete row.activity!.launchRef;
+      if (mode === "first-id-missing-generation" || mode === "first-id-native-history"
+        || mode === "first-id-native-ref-only" || mode === "first-id-native-prior-conflict" || recoveryReplacement) delete row.activity!.generation;
+      if (recoveryReplacement) {
+        const { launchRef: _ref, ...activity } = row.activity!;
+        recoveryRow = { ...row, activity: { ...activity, generation: 1, observedAt: 4,
+          ...(mode.endsWith("-disjoint") ? { executionId: "other-execution", executionAliases: ["other-execution"] } : {}) } };
+      }
+      if (mode === "first-id-live" || mode === "first-id-then-disjoint") {
+        expect(JSON.parse(JSON.stringify(await publishLive(row)))).toEqual([{ ...row, outcomeWithheld: true }]);
+        row = { ...row, activity: { ...row.activity!, observedAt: 4 } };
+        if (mode === "first-id-live") {
+          // Once qualified, the native ID is sufficient without the launch reference.
+          delete row.activity!.launchRef;
+        } else {
+          // The reference cannot bridge disjoint known IDs.
+          row.activity!.executionId = "other-execution";
+          row.activity!.executionAliases = ["other-execution"];
+        }
+      }
+      const publishedSource = recoveryRow ?? row;
+      // An uncovered page cannot bind the veto, but the unresolved recovery
+      // row stays visible until there is affirmative counterproof.
+      const protectedRow = veto || mode === "first-id-native-recovery-off-page-uncovered" || mode === "first-id-unproven-ref";
+      const expected = protectedRow ? { ...publishedSource, outcomeWithheld: true } : publishedSource;
+      if (offPage) {
+        expect(initial.olderCursor).toBeDefined();
+        if (veto) firstPageCurrent = false; // A stale first attempt must not publish its witness.
+        const before = [pageReads, recoveryReads];
+        const older = await adapter.history(parent, { cursor: initial.olderCursor });
+        expect([pageReads, recoveryReads]).toEqual([before[0]! + (veto ? 2 : 1), before[1]! + 1]);
+        expect(older.olderCursor).toBeUndefined();
+        const retained = await published();
+        expect(retained.cursor).toBe(older.cursor);
+        expect(JSON.parse(JSON.stringify(older.items))).toEqual([olderMessage, expected]);
+        expect(JSON.parse(JSON.stringify(retained.items))).toEqual([olderMessage, expected]);
+        expect(compactWorkerEvidence(older.items)).toEqual([expect.objectContaining({
+          executionId: publishedSource.activity!.executionId, active: false, dismissible: !protectedRow,
+        })]);
+        if (mode === "first-id-native-recovery-off-page-uncovered") {
+          const differentLaunch = { ...publishedSource, activity: { ...publishedSource.activity!, launchRef: `v1:launch:1:${"b".repeat(64)}` } };
+          expect(JSON.parse(JSON.stringify(await publishLive(differentLaunch)))).toEqual([olderMessage, differentLaunch]);
+        }
+        return;
+      }
+      if (mode === "history" || mode === "history-gap") await agreesWithPublication(await adapter.history(parent), expected);
+      const evidence = await adapter.workerEvidence(parent);
+      expect(evidence.entries).toEqual([expect.objectContaining({
+        executionId: publishedSource.activity!.executionId, active: false, dismissible: !protectedRow,
+      })]);
+      expect(row).not.toHaveProperty("outcomeWithheld");
+      independentRecovery = true;
+      const latest = await adapter.history(parent);
+      await agreesWithPublication(latest, expected);
+      expect(latest.olderCursor).toBe(initial.olderCursor);
+      if (mode === "first-id-unproven-ref") {
+        const another = { ...row, activity: { kind: "unavailable" as const, executionId: "other-execution", generation: 1, launchRef: "other-launch" } };
+        // Two unproved observations didn't qualify either launch or bind the
+        // original denial to the first ID.
+        expect(JSON.parse(JSON.stringify(await publishLive(another)))).toEqual([{ ...another, outcomeWithheld: true }]);
+      }
+      if (!veto) return;
+
+      const older = await adapter.history(parent, { cursor: latest.olderCursor });
+      await agreesWithPublication(older, expected);
+      expect(older.olderCursor).toBeUndefined();
+
+      // Fresh same-execution terminal evidence clears the veto even from an
+      // older cursor; an unavailable first attempt cannot publish or clear it.
+      firstPageCurrent = false;
+      independentRecovery = false;
+      recoveryRow = undefined;
+      row = { ...row, status: "completed", stateUncertain: false,
+        activity: { ...identity, kind: "ended", observedAt: 4, endedAt: 4 }, resultId: "native-result", summary: "Done" };
+      const readsBefore = [pageReads, recoveryReads];
+      const terminal = await adapter.history(parent, { cursor: latest.olderCursor });
+      expect([pageReads, recoveryReads]).toEqual([readsBefore[0]! + 2, readsBefore[1]! + 1]);
+      expect(terminal.olderCursor).toBeUndefined();
+      await agreesWithPublication(terminal, row);
+      expect((await adapter.workerEvidence(parent)).entries).toEqual([expect.objectContaining({
+        executionId: identity.executionId, active: false, dismissible: true,
+      })]);
+    } finally { await adapter.dispose(); }
+  },
+);
+
+test.each(["matching", "three-folds", "different-ref", "no-ref", "disjoint-id", "different-generation",
+  "different-child", "terminal", "remove", "aliases-overlap", "aliases-return", "aliases-return-replaced",
+  "aliases-replaced", "aliases-other-child", "aliases-terminal",
+  "generation-advance", "generation-old-gap", "generation-replay", "generation-conflict", "generation-invalid-ids",
+  "learn-ref-conflict", "learn-ref-missing", "learn-ref-known", "learn-ref-idless",
+  "generation-old-gap-disjoint", "generation-old-gap-terminal", "generation-old-gap-remove",
+  "generation-new-gap", "generation-new-gap-continued", "generation-new-gap-distinct-launch", "generation-new-gap-conflict",
+  "generation-new-gap-disjoint", "generation-new-gap-same-generation-ref",
+  "generation-new-gap-held", "generation-new-gap-ordinary",
+  "generation-new-gap-launch-only-held", "generation-new-gap-unanchored-held",
+  "generation-new-gap-launch-only-unproven", "generation-new-gap-launch-only-terminal",
+  "generation-new-gap-first-id-missing", "generation-new-gap-first-id-unanchored",
+  "generation-new-gap-first-id-ref", "generation-new-gap-first-id-conflict", "generation-new-gap-first-id-malformed",
+  "generation-new-gap-first-id-counterproof", "generation-new-gap-first-id-original-witness",
+  "generation-new-gap-first-id-known-disjoint",
+  "launch-gap", "launch-gap-repeated", "launch-gap-wrong-ref", "launch-gap-conflict", "launch-gap-wrong-child",
+  "launch-gap-held", "launch-gap-confirmed-sparse", "launch-gap-contradicted-sparse",
+  "launch-gap-unanchored-held", "launch-gap-unanchored-replaced",
+  "own-denial-fresh", "own-denial-inherited", "own-denial-missing", "own-denial-invalid", "own-denial-continuous"] as const)(
+  "live dismissal evidence is invariant to batching (%s)", async scenario => {
+  const parent = "parent", child = "child", taskId = `v2:${parent}:fixture`;
+  const executionId = "fixture-execution", launchRef = `v1:launch:1:${"a".repeat(64)}`;
+  const generation = scenario.startsWith("generation-");
+  const aliases = scenario.startsWith("aliases-");
+  const learnRef = scenario.startsWith("learn-ref-");
+  const ownDenial = scenario.startsWith("own-denial-");
+  const oldGap = scenario.startsWith("generation-old-gap");
+  const newGap = scenario.startsWith("generation-new-gap");
+  const heldReconnect = newGap && scenario.endsWith("-held") || scenario === "generation-new-gap-ordinary";
+  const firstIdGap = scenario.includes("-first-id-");
+  const idlessInitial = scenario.includes("launch-only") || scenario === "generation-new-gap-unanchored-held"
+    || firstIdGap && !scenario.endsWith("-known-disjoint");
+  const initiallyWithheld = scenario !== "generation-new-gap-ordinary";
+  const launchGap = scenario.startsWith("launch-gap");
+  const unanchored = scenario.startsWith("launch-gap-unanchored");
+  const endsWithSparse = scenario.endsWith("-held") || scenario.endsWith("-sparse") || unanchored;
+  const remove = scenario === "remove" || scenario === "generation-old-gap-remove";
+  const settles = scenario.endsWith("terminal");
+  const otherRef = `v1:launch:1:${"b".repeat(64)}`;
+  const initialGeneration = generation ? 2 : 1;
+  const returnsAlias = scenario.startsWith("aliases-return");
+  const nextExecution = aliases && !returnsAlias || scenario.endsWith("-disjoint") && (oldGap || newGap) || ownDenial && scenario !== "own-denial-continuous"
+    ? "qualified-alias" : executionId;
+  const initial: BackgroundTaskItem = {
+    id: `task:${taskId}`, taskId, type: "background_task", childConversationId: child, taskType: "agent", createdAt: 1,
+    description: "Fixture", status: "running", stateUncertain: true, ...(initiallyWithheld ? { outcomeWithheld: true as const } : {}),
+    control: { available: false }, activity: { kind: "unavailable", ...(unanchored ? {} : { generation: initialGeneration }),
+      ...(unanchored || scenario === "generation-new-gap-unanchored-held" || scenario.endsWith("-first-id-unanchored")
+        || learnRef && scenario !== "learn-ref-known" || ownDenial && scenario !== "own-denial-continuous"
+        ? {} : { launchRef: generation ? launchRef.replace(":1:", ":2:") : launchRef }),
+      ...(!idlessInitial && (aliases || generation || learnRef || ownDenial) ? { executionId } : {}) },
+  };
+  const { outcomeWithheld: _withheld, ...restatement } = initial;
+  const originalWitness = scenario.endsWith("-original-witness");
+  const finalGeneration = (scenario === "generation-advance" || oldGap || newGap) && !originalWitness ? 3 : initialGeneration;
+  const sparse: BackgroundTaskItem = { ...restatement, activity: { kind: "unavailable", generation: finalGeneration, observedAt: 4,
+    ...(!heldReconnect ? { executionId: nextExecution } : {}),
+    ...(scenario === "generation-new-gap-launch-only-unproven" ? { launchRef: otherRef.replace(":1:", ":3:") }
+      : originalWitness ? { launchRef: initial.activity!.launchRef } : {}),
+    ...(launchGap && !endsWithSparse ? { launchRef } : {}),
+    ...(ownDenial ? { launchRef: scenario === "own-denial-continuous" ? launchRef : otherRef } : {}) } };
+  const overlapAlias = returnsAlias ? "qualified-alias" : nextExecution;
+  const enriched: BackgroundTaskItem = { ...sparse, activity: { ...sparse.activity!, launchRef, observedAt: 2,
+    ...(aliases ? { executionId: overlapAlias, executionAliases: [executionId, overlapAlias] } : {}) } };
+  const upsert = (item: BackgroundTaskItem): NormalizedProviderUpdate => ({ kind: "upsert", item });
+  const terminal: BackgroundTaskItem = { ...sparse, status: "stopped", stateUncertain: false, resultId: "native-result", summary: "Stopped",
+    activity: { ...sparse.activity!, kind: "ended", endedAt: 3 } };
+  const inputs: NormalizedProviderUpdate[] = [
+    upsert(firstIdGap ? { ...restatement, activity: { kind: "unavailable", generation: scenario.endsWith("-counterproof") ? 2 : 3,
+      executionId: scenario.endsWith("-known-disjoint") ? "different-execution" : executionId, observedAt: 2,
+      ...(scenario.endsWith("-counterproof") ? { launchRef: otherRef.replace(":1:", ":2:") }
+        : scenario.endsWith("-first-id-ref") ? { launchRef: otherRef.replace(":1:", ":3:") }
+        : scenario.endsWith("-first-id-malformed") ? { launchRef: "v1:launch:3:not-a-digest" }
+        : scenario.endsWith("-first-id-conflict") ? { launchRef: initial.activity!.launchRef } : {}),
+    } } : launchGap ? { ...restatement, activity: { kind: "unavailable", generation: 1, executionId, observedAt: 2 } }
+      : newGap ? { ...restatement, activity: { kind: "unavailable", generation: scenario.endsWith("-same-generation-ref") ? 2 : 3, observedAt: 2,
+      ...(scenario === "generation-new-gap-distinct-launch" || scenario === "generation-new-gap-disjoint" || scenario.includes("launch-only")
+        ? { launchRef: otherRef.replace(":1:", ":3:") }
+        : scenario.endsWith("-same-generation-ref") ? { launchRef: otherRef.replace(":1:", ":2:") }
+        : scenario === "generation-new-gap-conflict" ? { launchRef: initial.activity!.launchRef } : {}),
+    } } : ownDenial ? { ...restatement,
+      ...(scenario === "own-denial-inherited" ? {} : { outcomeWithheld: true as const }),
+      activity: { kind: "unavailable", generation: 1, observedAt: 2,
+        ...(scenario === "own-denial-missing" ? {} : { launchRef: scenario === "own-denial-invalid"
+          ? otherRef.replace(":1:", ":2:") : scenario === "own-denial-continuous" ? launchRef : otherRef }),
+      } } : scenario === "learn-ref-known" || scenario === "learn-ref-idless" ? { ...enriched, activity: {
+      kind: "unavailable", observedAt: 2, generation: 1, launchRef: scenario === "learn-ref-known" ? otherRef : launchRef,
+      ...(scenario === "learn-ref-known" ? { executionId } : {}),
+    } } : generation ? { ...enriched, activity: { ...sparse.activity!, executionId, observedAt: 2, generation: scenario === "generation-replay" ? 1 : 3,
+      ...(scenario === "generation-conflict" ? { launchRef: initial.activity!.launchRef } : {}),
+      ...(scenario === "generation-invalid-ids" ? { executionAliases: ["not-the-primary"] } : {}) } }
+      : scenario === "aliases-replaced" ? { ...enriched, activity: { ...sparse.activity!, executionId: "disjoint" } }
+      : scenario === "aliases-other-child" ? { ...enriched, childConversationId: "other-child" }
+      : scenario === "different-ref" ? { ...enriched, activity: { ...enriched.activity!, launchRef: `v1:launch:1:${"b".repeat(64)}` } }
+      : scenario === "no-ref" ? { ...sparse, activity: { ...sparse.activity!, observedAt: 2 } } : enriched),
+    ...launchGap && scenario !== "launch-gap" && !scenario.endsWith("-held") ? [upsert({
+      ...restatement, ...(scenario === "launch-gap-wrong-child" || scenario === "launch-gap-unanchored-replaced" ? { childConversationId: "other-child" } : {}),
+      activity: { kind: "unavailable", generation: 1, executionId, observedAt: 3,
+        ...(scenario === "launch-gap-wrong-ref" || scenario === "launch-gap-contradicted-sparse" ? { launchRef: otherRef }
+          : scenario === "launch-gap-confirmed-sparse" ? { launchRef }
+          : scenario === "launch-gap-conflict" ? { launchRef: launchRef.replace(":1:", ":2:") } : {}),
+      },
+    })] : newGap ? (scenario === "generation-new-gap-continued"
+      ? [upsert({ ...restatement, activity: { kind: "unavailable", observedAt: 3 } })] : [])
+      : learnRef ? [upsert({ ...restatement, activity: { kind: "unavailable", generation: 1, observedAt: 3,
+      ...(scenario === "learn-ref-known" ? { launchRef } : scenario === "learn-ref-missing" ? {} : { launchRef: otherRef }),
+    } })] : generation ? [upsert({ ...restatement, activity: { kind: "unavailable", observedAt: 3,
+      generation: oldGap ? 2 : finalGeneration } })]
+      : scenario === "three-folds" ? [upsert({ ...sparse, activity: { ...sparse.activity!, observedAt: 3 } })]
+      : scenario === "disjoint-id" ? [upsert({ ...enriched, activity: { ...enriched.activity!, executionId: "other-execution" } })]
+      : scenario === "different-generation" ? [upsert({ ...restatement, activity: { kind: "unavailable", generation: 2 } })]
+      : scenario === "different-child" ? [upsert({ ...enriched, childConversationId: "other-child" })]
+      : settles ? [upsert(terminal)]
+      : remove ? [{ kind: "remove" as const, itemId: initial.id }] : [],
+    ...(oldGap || newGap) && settles ? [upsert(terminal)] : oldGap && remove ? [{ kind: "remove" as const, itemId: initial.id }] : [],
+    ...returnsAlias ? [upsert({ ...sparse, activity: { ...sparse.activity!, observedAt: 3, executionId: overlapAlias } }),
+      ...scenario.endsWith("-replaced") ? [upsert({ ...sparse, activity: { ...sparse.activity!, executionId: "different-execution" } })] : []] : [],
+    upsert(sparse),
+  ];
+  const protectedFinal = scenario === "launch-gap" || scenario === "launch-gap-repeated" || scenario.endsWith("-held")
+    || scenario === "launch-gap-confirmed-sparse" || firstIdGap
+      && !scenario.endsWith("-conflict") && !scenario.endsWith("-malformed")
+      && !scenario.endsWith("-counterproof") && !scenario.endsWith("-known-disjoint");
+  const expectStandaloneVisibility = (items: readonly ConversationItem[], visible: boolean) => {
+    const workers = compactWorkers(items);
+    expect(workers).toHaveLength(1);
+    expect(workers[0]!.activity?.executionId).toBeUndefined();
+    const dismissed = new Set([workers[0]!.id]); // Existing device-local row mark.
+    // Pure reproduction of ui.ts's standalone fallback, not a browser E2E.
+    expect(workers.filter(worker => !workerDismissible(worker)
+      || !(dismissed.has(worker.id) || worker.references.some(id => dismissed.has(id))))).toHaveLength(visible ? 1 : 0);
+  };
+  const run = async (batch: boolean) => {
+    const provider = new FakeProvider();
+    provider.sessions = [fixtureSession(parent), { ...fixtureSession(child), parentId: parent }];
+    let window: (() => void) | undefined, finished: Promise<unknown> | undefined;
+    let flushes = 0, consumed: (() => void) | undefined;
+    const scheduler: ChatTaskScheduler = {
+      async run(name, work) {
+        const result = Promise.resolve(work());
+        if (name.startsWith("stream.event:fixture.")) void result.then(consumed);
+        if (name === `coalescer.flush:${parent}`) { flushes++; finished = result; }
+        return result;
+      },
+      setTimeout(name, callback) {
+        expect(name).toBe("coalescer.window");
+        expect(window).toBeUndefined();
+        window = callback;
+        return 1 as unknown as ReturnType<typeof setTimeout>;
+      },
+      clearTimeout() { window = undefined; },
+    };
+    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), taskScheduler: scheduler });
+    const pump = adapter.startEventPump();
+    const send = (update: NormalizedProviderUpdate) => new Promise<void>(resolve => {
+      consumed = resolve;
+      const normalized: NormalizedProviderEvent = { conversationId: parent, eventType: "fixture.worker", outcome: "handled", updates: [structuredClone(update)] };
+      provider.eventQueue.push({ normalized } as unknown as ProviderEvent);
+    });
+    const read = async () => {
+      const { snapshot, events } = await adapter.subscribe(parent);
+      events.cancel();
+      return snapshot;
+    };
+    const flush = async () => {
+      expect(window).toBeDefined();
+      const callback = window!;
+      window = undefined;
+      finished = undefined;
+      callback();
+      await Promise.resolve(); // The actual coalescer hands the flush to the scheduler.
+      if (finished) await finished;
+    };
+    try {
+      await send(upsert(initial));
+      await flush();
+      const before = await read();
+      expect(JSON.parse(JSON.stringify(before.items))).toEqual([initial]);
+      expect(compactWorkerEvidence(before.items)).toEqual(!idlessInitial && (aliases || generation || learnRef || ownDenial)
+        ? [expect.objectContaining({ executionId, active: false, dismissible: !initiallyWithheld })] : []);
+      for (const update of inputs) {
+        await send(update);
+        if (!batch && update.kind !== "remove") {
+          await flush();
+          if (update.kind === "upsert" && ((oldGap || scenario === "different-generation") && update === inputs[1]
+            || newGap && !firstIdGap && update === inputs[0] || scenario === "generation-new-gap-continued" && update === inputs[1])) {
+            const replay = await read();
+            const protectedRow = initiallyWithheld && scenario !== "generation-new-gap-conflict" && !scenario.endsWith("-same-generation-ref");
+            expectStandaloneVisibility(replay.items, protectedRow);
+            expect(JSON.parse(JSON.stringify(replay.items))).toEqual(
+              [protectedRow ? { ...update.item, outcomeWithheld: true } : update.item]);
+            expect(compactWorkerEvidence(replay.items)).toEqual([]);
+          }
+          if ((launchGap || firstIdGap) && update.kind === "upsert" && update !== inputs.at(-1)) {
+            const unproven = await read();
+            const shownId = update.item.type === "background_task" ? update.item.activity!.executionId! : executionId;
+            const protectedRow = firstIdGap ? protectedFinal
+              : update === inputs[0] || scenario === "launch-gap-repeated" || scenario === "launch-gap-confirmed-sparse";
+            const workers = compactWorkers(unproven.items);
+            expect(compactWorkerEvidence(unproven.items)).toEqual([expect.objectContaining({
+              executionId: shownId, active: false, dismissible: !protectedRow,
+            })]);
+            expect(visibleWorkers(workers, new Set([shownId]))).toHaveLength(protectedRow ? 1 : 0);
+            expect(JSON.parse(JSON.stringify(unproven.items))).toEqual(
+              [protectedRow ? { ...update.item, outcomeWithheld: true } : update.item]);
+          }
+          if (returnsAlias && update.kind === "upsert" && update.item.type === "background_task" && update !== inputs.at(-1)) {
+            const overlap = await read();
+            const activity = update.item.activity!;
+            const replacement = activity.executionId === "different-execution";
+            expect(JSON.parse(JSON.stringify(overlap.items))).toEqual([replacement ? update.item : { ...update.item, outcomeWithheld: true }]);
+            expect(compactWorkerEvidence(overlap.items)).toEqual(
+              [activity.executionId!, ...(activity.executionAliases ?? []).filter(id => id !== activity.executionId)].map(id =>
+                expect.objectContaining({ executionId: id, active: false, dismissible: replacement })));
+          }
+        }
+      }
+      if (batch) {
+        if (!remove) expect((await read()).cursor).toBe(before.cursor);
+        await flush();
+      }
+      expect(flushes).toBe(batch ? (remove ? 3 : 2) : 1 + inputs.length);
+      const final = await read();
+      expect(final.cursor).not.toBe(before.cursor);
+      expect(final.items).toHaveLength(1);
+      if (heldReconnect) expectStandaloneVisibility(final.items, initiallyWithheld);
+      if (launchGap || firstIdGap) expect(visibleWorkers(compactWorkers(final.items), new Set([nextExecution]))).toHaveLength(protectedFinal ? 1 : 0);
+      return { items: JSON.parse(JSON.stringify(final.items)), evidence: compactWorkerEvidence(final.items) };
+    } finally { await adapter.dispose(); await pump; }
+  };
+  const expected = scenario === "matching" || scenario === "three-folds" || scenario === "aliases-overlap"
+    || scenario === "aliases-return"
+    || scenario === "different-generation"
+    || generation && !oldGap && !newGap || scenario === "generation-old-gap"
+    || scenario === "generation-new-gap" || scenario === "generation-new-gap-continued" || scenario === "generation-new-gap-distinct-launch"
+    // A reference from the new stream still doesn't settle continuity with
+    // the original ID-less denial, so this row remains protected, not bound.
+    || scenario === "generation-new-gap-launch-only-unproven"
+    || learnRef && scenario !== "learn-ref-conflict" || protectedFinal
+    || scenario === "no-ref"
+    || scenario === "own-denial-fresh" || scenario === "own-denial-continuous";
+  const final = settles
+    ? { ...sparse, status: "stopped", resultId: terminal.resultId, summary: terminal.summary }
+    : expected ? { ...sparse, outcomeWithheld: true } : sparse;
+  const separate = await run(false);
+  expect(separate.items).toEqual([final]);
+  expect(separate.evidence).toEqual(heldReconnect ? [] : [expect.objectContaining({ executionId: nextExecution, active: false, dismissible: !expected })]);
+  expect(await run(true)).toEqual(separate);
+});
+
+for (const saturates of [false, true]) test(`a vetoed execution's remembered aliases are bounded and fail closed at saturation (saturates: ${saturates})`, () => {
+  const projection = new ConversationProjection(new ConversationReplay("g", "c", 100_000));
+  const withheld: BackgroundTaskItem = { id: "task:v2:parent:fixture", taskId: "v2:parent:fixture", type: "background_task",
+    childConversationId: "child", taskType: "agent", createdAt: 1, description: "Fixture", status: "running", stateUncertain: true,
+    outcomeWithheld: true, control: { available: false }, activity: { kind: "unavailable", generation: 1, executionId: "execution:0" } };
+  const { outcomeWithheld: _withheld, ...row } = withheld;
+  const restate = (executionId: string, executionAliases?: string[]) => {
+    projection.apply({ kind: "upsert", item: { ...row, activity: { kind: "unavailable", generation: 1, executionId,
+      ...(executionAliases ? { executionAliases } : {}) } } });
+    const item = projection.get(row.id) as BackgroundTaskItem;
+    const evidence = compactWorkerEvidence([item]);
+    expect(evidence.map(entry => entry.executionId)).toContain(executionId);
+    expect(evidence.every(entry => entry.dismissible === (item.outcomeWithheld !== true))).toBe(true);
+    return item.outcomeWithheld === true;
+  };
+  projection.apply({ kind: "upsert", item: withheld });
+  // Two overlapping cohorts prove LIMIT aliases, or one past it.
+  const first = Array.from({ length: saturates ? WORKER_DISMISSAL_ALIAS_LIMIT : WORKER_DISMISSAL_ALIAS_LIMIT - 1 }, (_, i) => `execution:${i}`);
+  expect(restate("execution:0", first)).toBe(true);
+  expect(restate("unrecorded", ["execution:0", "unrecorded"])).toBe(true);
+  // Partial restatements of either cohort stay vetoed: remembered, or unprovably disjoint at saturation.
+  expect(restate("unrecorded")).toBe(true);
+  expect(restate("execution:1")).toBe(true);
+  // Below the bound a disjoint execution is proven different; at saturation it is not.
+  expect(restate("different-execution")).toBe(saturates);
+  // Fresh terminal evidence still discharges a saturated veto.
+  projection.apply({ kind: "upsert", item: { ...row, status: "stopped", stateUncertain: false, resultId: "native-result", summary: "Stopped",
+    activity: { kind: "ended", generation: 1, executionId: "different-execution", endedAt: 2 } } });
+  expect(projection.get(row.id)).not.toHaveProperty("outcomeWithheld");
+});
+
+for (const saturates of [false, true]) test(`a fresh denial overlapping a remembered execution keeps the proven alias union (saturates: ${saturates})`, () => {
+  const projection = new ConversationProjection(new ConversationReplay("g", "c", 100_000));
+  // Bound to [A, B], or to a cohort which the fresh alias pushes past the bound.
+  const first = Array.from({ length: saturates ? WORKER_DISMISSAL_ALIAS_LIMIT : 2 }, (_, i) => `execution:${i}`);
+  const withheld: BackgroundTaskItem = { id: "task:v2:parent:fixture", taskId: "v2:parent:fixture", type: "background_task",
+    childConversationId: "child", taskType: "agent", createdAt: 1, description: "Fixture", status: "running", stateUncertain: true,
+    outcomeWithheld: true, control: { available: false }, activity: { kind: "unavailable", generation: 1, executionId: "execution:0", executionAliases: first } };
+  const { outcomeWithheld: _withheld, ...row } = withheld;
+  const restate = (executionId: string, childConversationId = "child") => {
+    projection.apply({ kind: "upsert", item: { ...row, childConversationId, activity: { kind: "unavailable", generation: 1, executionId } } });
+    return (projection.get(row.id) as BackgroundTaskItem).outcomeWithheld === true;
+  };
+  projection.apply({ kind: "upsert", item: withheld });
+  // A later recovery withholds the same execution afresh, exposing [B, C].
+  projection.apply({ kind: "upsert", item: { ...withheld, activity: { kind: "unavailable", generation: 1, executionId: "fresh", executionAliases: ["execution:1", "fresh"] } } });
+  expect(restate("execution:0")).toBe(true);
+  expect(restate("fresh")).toBe(true);
+  expect(restate("different-execution")).toBe(saturates);
+  if (saturates) return;
+  // A fresh denial never adopts a disjoint or different-scope binding.
+  projection.apply({ kind: "upsert", item: withheld });
+  projection.apply({ kind: "upsert", item: { ...withheld, activity: { kind: "unavailable", generation: 1, executionId: "disjoint", executionAliases: ["disjoint", "other"] } } });
+  expect(restate("execution:0")).toBe(false);
+  projection.apply({ kind: "upsert", item: withheld });
+  projection.apply({ kind: "upsert", item: { ...withheld, childConversationId: "other-child", activity: { kind: "unavailable", generation: 1, executionId: "fresh", executionAliases: ["execution:1", "fresh"] } } });
+  expect(restate("execution:0", "other-child")).toBe(false);
+});
+
+test("a fresh same-scope denial keeps a saturated veto even when it exposes only an alias that never fit", () => {
+  const projection = new ConversationProjection(new ConversationReplay("g", "c", 100_000));
+  const first = Array.from({ length: WORKER_DISMISSAL_ALIAS_LIMIT }, (_, i) => `execution:${i}`);
+  const withheld: BackgroundTaskItem = { id: "task:v2:parent:fixture", taskId: "v2:parent:fixture", type: "background_task",
+    childConversationId: "child", taskType: "agent", createdAt: 1, description: "Fixture", status: "running", stateUncertain: true,
+    outcomeWithheld: true, control: { available: false }, activity: { kind: "unavailable", generation: 1, executionId: "execution:0", executionAliases: first } };
+  const { outcomeWithheld: _withheld, ...row } = withheld;
+  const restate = (executionId: string, childConversationId = "child") => {
+    projection.apply({ kind: "upsert", item: { ...row, childConversationId, activity: { kind: "unavailable", generation: 1, executionId } } });
+    return (projection.get(row.id) as BackgroundTaskItem).outcomeWithheld === true;
+  };
+  const deny = (executionId: string, childConversationId = "child") => projection.apply({ kind: "upsert",
+    item: { ...withheld, childConversationId, activity: { kind: "unavailable", generation: 1, executionId } } });
+  projection.apply({ kind: "upsert", item: withheld });
+  // One alias past the bound saturates the veto; "unrecorded" never fits.
+  projection.apply({ kind: "upsert", item: { ...row, activity: { kind: "unavailable", generation: 1, executionId: "unrecorded", executionAliases: ["execution:0", "unrecorded"] } } });
+  expect((projection.get(row.id) as BackgroundTaskItem).outcomeWithheld).toBe(true);
+  // The next source withholds the same execution afresh, exposing only that alias.
+  deny("unrecorded");
+  expect(restate("execution:1")).toBe(true);
+  expect(restate("execution:0")).toBe(true);
+  expect(restate("different-execution")).toBe(true);
+  // A different-scope denial still builds its own binding.
+  deny("unrecorded", "other-child");
+  expect(restate("unrecorded", "other-child")).toBe(true);
+  expect(restate("execution:0", "other-child")).toBe(false);
+});
+
 test("compact worker evidence retains the real V2 covered-source owner for long history and large output", async () => {
   const directory = process.cwd(), fake = startOpenCodeV2Fake({ directory });
   const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory });
@@ -1591,17 +2634,31 @@ describe("production recovery Checking presentation", () => {
     activity: { kind: "unavailable", executionId: "execution:checking", executionAliases: ["launch:checking"], generation: 7, observedAt: 1234 },
     control: { available: false, reason: "No current proof" } };
 
-  test("a hanging real read publishes Checking, expires despite unrelated updates, and accepts a late current result", async () => {
+  for (const startup of ["normal", "held-session"] as const)
+  test(`a hanging real read publishes Checking, expires despite unrelated updates, and accepts a late current result${startup === "held-session" ? " (held session lookup)" : ""}`, async () => {
     const provider = new FakeProvider(); provider.sessions = [fixtureSession("session")];
+    let sessionEntered!: () => void, releaseSession!: () => void, readEntered!: () => void;
+    const sessionPending = new Promise<void>(resolve => { sessionEntered = resolve; }), sessionGate = new Promise<void>(resolve => { releaseSession = resolve; });
+    const reading = new Promise<void>(resolve => { readEntered = resolve; });
+    const getSession = provider.getSession.bind(provider);
+    if (startup === "held-session") provider.getSession = async id => { sessionEntered(); await sessionGate; return getSession(id); };
     let release!: () => void, reads = 0;
     const gate = new Promise<void>(resolve => { release = resolve; });
     const working: BackgroundTaskItem = { ...unavailable, stateUncertain: false, activity: { ...unavailable.activity!, kind: "working", observedAt: 2345 } };
-    Object.assign(provider, { reconcileBackgroundTasks: async () => { reads++; await gate; return [working]; } });
+    Object.assign(provider, { reconcileBackgroundTasks: async () => { reads++; readEntered(); await gate; return [working]; } });
     const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g", coalesceWindowMs: 0 });
     const projection = adapter.projectionForTests("session"); projection.upsert(unavailable);
     jest.useFakeTimers(); const pump = adapter.startEventPump();
     try {
-      provider.eventQueue.push({ type: "server.connected", data: {} }); await flushRecoveryIo();
+      provider.eventQueue.push({ type: "server.connected", data: {} });
+      if (startup === "held-session") {
+        await sessionPending;
+        // Unrelated IO completions cannot prove recovery passed session lookup
+        // and workspace confinement. Keep that startup order deterministic.
+        await flushRecoveryIo(); expect(reads).toBe(0);
+        releaseSession();
+      }
+      await reading;
       expect(reads).toBe(1);
       expect(projection.get(unavailable.id)).toMatchObject({ activity: { ...unavailable.activity!, kind: "checking" }, control: unavailable.control });
       const activityBefore = adapter.activity();
@@ -1617,7 +2674,7 @@ describe("production recovery Checking presentation", () => {
       expect(reads).toBe(1); // Presentation expiry did not invalidate its read fence.
       expect(provider.prompts).toEqual([]); expect(provider.interrupts).toEqual([]);
       expect(provider.permissionReplies).toEqual([]); expect(provider.questionReplies).toEqual([]);
-    } finally { release(); await adapter.dispose(); await pump; jest.useRealTimers(); }
+    } finally { releaseSession(); release(); await adapter.dispose(); await pump; jest.useRealTimers(); }
   });
 
   for (const result of ["failed", "inconclusive"] as const) test(`${result} read ends Checking without resetting on retry reads`, async () => {
@@ -1644,6 +2701,107 @@ describe("production recovery Checking presentation", () => {
       expect(projection.get(unavailable.id)).toMatchObject({ activity: unavailable.activity });
       jest.advanceTimersByTime(2000); await flushRecoveryIo(); expect(reads).toBe(3);
       expect(projection.get(unavailable.id)).toMatchObject({ activity: unavailable.activity });
+      expect(provider.prompts).toEqual([]); expect(provider.interrupts).toEqual([]);
+    } finally { release(); await adapter.dispose(); await pump; jest.useRealTimers(); }
+  });
+
+  // An omitting read counts as inconclusive; it proves nothing about the row's execution.
+  for (const before of ["session-active", "unavailable"] as const) test(`an inconclusive read omitting a Checking ${before} row restores its pre-check evidence`, async () => {
+    const original: BackgroundTaskItem = before === "unavailable" ? unavailable
+      : { ...unavailable, activity: { ...unavailable.activity!, kind: "session-active", executionAliases: ["execution:checking", "launch:checking"] } };
+    const provider = new FakeProvider(); provider.sessions = [fixtureSession("session")];
+    let release!: () => void, readEntered!: () => void, reads = 0;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const reading = new Promise<void>(resolve => { readEntered = resolve; });
+    Object.assign(provider, { reconcileBackgroundTasks: async () => { reads++; readEntered(); await gate; return []; } });
+    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g", coalesceWindowMs: 0 });
+    const projection = adapter.projectionForTests("session"); projection.upsert(original);
+    const eligible = workerDismissalEvidence(original)?.dismissible ?? false;
+    jest.useFakeTimers(); const pump = adapter.startEventPump();
+    try {
+      provider.eventQueue.push({ type: "server.connected", data: {} });
+      await reading; expect(reads).toBe(1);
+      expect(projection.get(original.id)).toMatchObject({ activity: { kind: "checking" } });
+      release(); await flushRecoveryIo();
+      const settled = projection.get(original.id) as BackgroundTaskItem;
+      expect(settled.activity).toEqual(original.activity);
+      expect(settled).toMatchObject({ stateUncertain: true, control: { available: false } });
+      expect(workerDismissalEvidence(settled)?.dismissible ?? false).toBe(eligible);
+      expect(provider.prompts).toEqual([]); expect(provider.interrupts).toEqual([]);
+    } finally { release(); await adapter.dispose(); await pump; jest.useRealTimers(); }
+  });
+
+  // OpenCode 2.x answers a failed active-inventory request with the same row,
+  // now `unavailable` + uncertain (V2 readBackgroundTasks: `confirmed` false).
+  // That read is inconclusive and must end Checking like an omitting read.
+  for (const incoming of ["same execution unverified", "new execution", "working"] as const) test(`an inconclusive read returning a Checking session-active row as ${incoming}`, async () => {
+    const original: BackgroundTaskItem = { ...unavailable, activity: { ...unavailable.activity!, kind: "session-active", executionAliases: ["execution:checking", "launch:checking"], launchRef: "launch-ref" } };
+    expect(workerDismissalEvidence(original)?.dismissible ?? false).toBe(false);
+    const unverified: BackgroundTaskItem = { ...original, stateUncertain: true, control: { available: false, reason: "Worker control is unverified" },
+      activity: { kind: "unavailable", executionId: "execution:checking", executionAliases: ["execution:checking", "launch:checking"], generation: 8, observedAt: 1234 } };
+    // The non-vacuous control: the read's own shape is save-eligible.
+    expect(workerDismissalEvidence(unverified)?.dismissible).toBe(true);
+    const read: BackgroundTaskItem = incoming === "same execution unverified" ? unverified
+      : incoming === "new execution" ? { ...unverified, activity: { ...unverified.activity!, executionId: "execution:next", executionAliases: ["execution:next"] } }
+        : { ...original, stateUncertain: false, activity: { ...original.activity!, kind: "working", observedAt: 2345 } };
+    const provider = new FakeProvider(); provider.sessions = [fixtureSession("session")];
+    let release!: () => void, readEntered!: () => void, reads = 0;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const reading = new Promise<void>(resolve => { readEntered = resolve; });
+    Object.assign(provider, { reconcileBackgroundTasks: async () => { reads++; readEntered(); await gate; return [structuredClone(read)]; } });
+    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g", coalesceWindowMs: 0 });
+    const projection = adapter.projectionForTests("session"); projection.upsert(original);
+    jest.useFakeTimers(); const pump = adapter.startEventPump();
+    try {
+      provider.eventQueue.push({ type: "server.connected", data: {} });
+      await reading; expect(reads).toBe(1);
+      expect(projection.get(original.id)).toMatchObject({ activity: { kind: "checking" } });
+      release(); await flushRecoveryIo();
+      const settled = projection.get(original.id) as BackgroundTaskItem;
+      if (incoming === "same execution unverified") {
+        expect(settled.activity).toEqual(original.activity);
+        expect(settled).toMatchObject({ stateUncertain: true, control: { available: false } });
+        expect(workerDismissalEvidence(settled)?.dismissible ?? false).toBe(false);
+      } else expect(settled.activity).toEqual(read.activity);
+      // The read stays inconclusive: an uncertain row schedules its retry.
+      jest.advanceTimersByTime(1000); await flushRecoveryIo();
+      expect(reads).toBe(incoming === "working" ? 1 : 2);
+      expect(provider.prompts).toEqual([]); expect(provider.interrupts).toEqual([]);
+    } finally { release(); await adapter.dispose(); await pump; jest.useRealTimers(); }
+  });
+
+  // Checking is presentation only: an expired window restores the evidence the
+  // row had before the check and never grants saved-dismissal eligibility.
+  for (const before of ["session-active", "no activity"] as const) test(`an expired Checking window restores ${before} without making the row save-eligible`, async () => {
+    const { activity: _activity, ...bare } = unavailable;
+    // Valid aliases (they include the primary) give the row authoritative identity.
+    const busy: BackgroundTaskItem = { ...unavailable, activity: { ...unavailable.activity!, kind: "session-active", executionAliases: ["execution:checking", "launch:checking"] } };
+    const original: BackgroundTaskItem = before === "session-active" ? busy : bare;
+    expect(workerDismissalEvidence(original)?.dismissible ?? false).toBe(false);
+    // The non-vacuous control: the same execution as `unavailable` may be saved.
+    if (before === "session-active") expect(workerDismissalEvidence({ ...busy, activity: { ...busy.activity!, kind: "unavailable" } })?.dismissible).toBe(true);
+    const provider = new FakeProvider(); provider.sessions = [fixtureSession("session")];
+    let release!: () => void, readEntered!: () => void, reads = 0;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const reading = new Promise<void>(resolve => { readEntered = resolve; });
+    // The late read reports the same evidence; an omitted row would be a read result, not expiry.
+    Object.assign(provider, { reconcileBackgroundTasks: async () => { reads++; readEntered(); await gate; return [original]; } });
+    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g", coalesceWindowMs: 0 });
+    const projection = adapter.projectionForTests("session"); projection.upsert(original);
+    jest.useFakeTimers(); const pump = adapter.startEventPump();
+    try {
+      provider.eventQueue.push({ type: "server.connected", data: {} });
+      await reading; expect(reads).toBe(1);
+      expect(projection.get(original.id)).toMatchObject({ activity: { kind: "checking" } });
+      jest.advanceTimersByTime(10_000); await flushRecoveryIo();
+      const expired = projection.get(original.id) as BackgroundTaskItem;
+      expect(expired.activity).toEqual(original.activity);
+      expect(workerDismissalEvidence(expired)?.dismissible ?? false).toBe(false);
+      expect(reads).toBe(1);
+      release(); await flushRecoveryIo();
+      const settled = projection.get(original.id) as BackgroundTaskItem;
+      expect(settled.activity).toEqual(original.activity);
+      expect(workerDismissalEvidence(settled)?.dismissible ?? false).toBe(false);
       expect(provider.prompts).toEqual([]); expect(provider.interrupts).toEqual([]);
     } finally { release(); await adapter.dispose(); await pump; jest.useRealTimers(); }
   });
@@ -4902,6 +6060,14 @@ async function flushRecoveryIo(): Promise<void> {
   for (let turn = 0; turn < 32; turn++) await realpath(process.cwd());
 }
 
+// Wait for the owned recovery boundary, not a fixed number of unrelated IO
+// completions. Fake deadlines stay frozen, so an inherited retry timer cannot
+// satisfy this condition by elapsing while workspace confinement settles.
+async function flushRecoveryIoUntil(predicate: () => boolean): Promise<void> {
+  for (let turn = 0; turn < 1_000 && !predicate(); turn++) await realpath(process.cwd());
+  expect(predicate()).toBe(true);
+}
+
 async function admissionsApplied(adapter: ChatAdapter): Promise<void> {
   const admissions = (adapter as unknown as { promptAdmissions: Map<string, Promise<void>> }).promptAdmissions;
   await Promise.all([...admissions.values()]);
@@ -7178,6 +8344,73 @@ describe("prompt, abort, permission, and question mutations", () => {
       expect(adapter.projectionForTests("session").items().filter(item => item.type === "background_task")).toEqual([canonical]);
     } finally { await adapter.dispose(); await pump; }
   });
+  // Recovery can discover an earlier launcher for a withheld worker: the
+  // canonical row id changes while its aliases still name the prior execution.
+  // The prior row's denial must move to that row, never to another execution.
+  for (const path of ["snapshot", "stream"] as const) for (const recovered of ["overlap", "disjoint", "other-child", "terminal", "cohorts", "cohorts-unqualified", "retained-canonical"] as const) test(`${path} alias supersession carries a withheld veto to the canonical row (${recovered})`, async () => {
+    // Connected, so history and worker evidence take the covered read.
+    const provider = Object.assign(new FakeProvider(), { waitForEventStream: async (_signal: AbortSignal) => {} });
+    provider.sessions = [fixtureSession("session")];
+    const cohorts = recovered.startsWith("cohorts");
+    // Retained canonical: the canonical row is already withheld as [A,B]; a
+    // withheld [C,D] predecessor folds into it as [A,C]; B alone restates it.
+    const retainedCanonical = recovered === "retained-canonical";
+    const prior: BackgroundTaskItem = { id: "task:joined", type: "background_task", taskId: "joined", toolUseId: "joined", childConversationId: "child",
+      taskType: "agent", createdAt: 2, description: "Worker", status: "running", stateUncertain: true, outcomeWithheld: true,
+      control: { available: false }, activity: retainedCanonical
+        ? { kind: "unavailable", generation: 1, executionId: "execution-c", executionAliases: ["execution-c", "execution-d"] }
+        : { kind: "unavailable", generation: 1, executionId: "execution-b", ...(cohorts ? { executionAliases: ["execution-b", "execution-c"] } : {}) } };
+    // Cohorts: two withheld predecessors, [B,C] and [D,E], recovered as one
+    // canonical [B,D] row and later restated by E alone. Unqualified: the
+    // canonical row names only B, so the second cohort proves nothing.
+    const second: BackgroundTaskItem = { ...prior, id: "task:second", taskId: "second", toolUseId: "second", createdAt: 3,
+      activity: { kind: "unavailable", generation: 1, executionId: "execution-d", executionAliases: ["execution-d", "execution-e"] } };
+    const canonical: BackgroundTaskItem = { ...prior, id: "task:first", taskId: "first", toolUseId: "first", createdAt: 1,
+      toolUseIds: cohorts ? ["first", "joined", "second"] : ["first", "joined"],
+      ...(recovered === "other-child" ? { childConversationId: "other-child" } : {}),
+      activity: cohorts ? { kind: "unavailable", generation: 1, executionId: "execution-b",
+        executionAliases: recovered === "cohorts" ? ["execution-b", "execution-d"] : ["execution-b"] }
+        : { kind: "unavailable", generation: 1, executionId: "execution-a",
+          executionAliases: recovered === "disjoint" ? ["execution-a"] : retainedCanonical ? ["execution-a", "execution-c"] : ["execution-a", "execution-b"] } };
+    delete canonical.outcomeWithheld;
+    const withheldCanonical: BackgroundTaskItem = { ...canonical, outcomeWithheld: true,
+      activity: { kind: "unavailable", generation: 1, executionId: "execution-a", executionAliases: ["execution-a", "execution-b"] } };
+    let current: BackgroundTaskItem = recovered === "terminal" ? { ...canonical, status: "failed", stateUncertain: false, resultId: "result", summary: "Failed",
+      activity: { ...canonical.activity!, kind: "ended", endedAt: 3 } } : canonical;
+    // The snapshot path keeps stream recovery empty until the covered history
+    // read starts, so that read itself performs the supersession.
+    let reads = 0, recovering = path === "stream";
+    Object.assign(provider, { reconcileBackgroundTasks: async () => { reads++; return recovering ? [structuredClone(current)] : []; } });
+    provider.listMessages = async () => ({ items: [structuredClone(current)], completeItems: [structuredClone(current)], accounting: [] });
+    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g" });
+    adapter.projectionForTests("session").apply({ kind: "upsert", item: prior });
+    if (cohorts) adapter.projectionForTests("session").apply({ kind: "upsert", item: second });
+    if (retainedCanonical) adapter.projectionForTests("session").apply({ kind: "upsert", item: withheldCanonical });
+    const pump = adapter.startEventPump();
+    let vetoed = recovered === "overlap" || cohorts || retainedCanonical;
+    const expectVeto = async () => {
+      const workers = (await adapter.history("session")).items.filter((item): item is BackgroundTaskItem => item.type === "background_task");
+      expect(workers.map(item => item.id)).toEqual([canonical.id]);
+      expect(workers[0]!.outcomeWithheld).toBe(vetoed ? true : undefined);
+      expect((adapter.projectionForTests("session").get(canonical.id) as BackgroundTaskItem).outcomeWithheld).toBe(vetoed ? true : undefined);
+      const evidence = (await adapter.workerEvidence("session")).entries;
+      expect(evidence.length).toBeGreaterThan(0);
+      for (const entry of evidence) expect(entry.dismissible).toBe(!vetoed);
+    };
+    try {
+      provider.eventQueue.push({ type: "server.connected", data: {} });
+      if (path === "stream") await waitUntil(() => !adapter.projectionForTests("session").has(prior.id));
+      else { await waitUntil(() => reads >= 1); recovering = true; }
+      await expectVeto();
+      if (cohorts || retainedCanonical) {
+        // A partial restatement naming only one remembered alias: the second
+        // predecessor's E, or the canonical row's own B.
+        current = { ...canonical, activity: { kind: "unavailable", generation: 1, executionId: retainedCanonical ? "execution-b" : "execution-e" } };
+        vetoed = recovered !== "cohorts-unqualified";
+        await expectVeto();
+      }
+    } finally { await adapter.dispose(); await pump; }
+  });
   for (const evict of [false, true]) test(`idle-parent snapshot recovers an out-of-page worker and its pending result${evict ? " after projection eviction" : ""}`, async () => {
     const provider = new FakeProvider();
     provider.sessions = [fixtureSession("session"), fixtureSession("other")];
@@ -8224,6 +9457,29 @@ describe("prompt, abort, permission, and question mutations", () => {
     }
   });
 
+  test("connected generation rearms after owned workspace IO without advancing fake deadlines", async () => {
+    const provider = new FakeProvider(); provider.sessions = [fixtureSession("session")];
+    let reads = 0, classifications = 0, entered = false, releaseRead!: () => void, releaseScope!: () => void;
+    const readGate = new Promise<void>(resolve => { releaseRead = resolve; }), scopeGate = new Promise<void>(resolve => { releaseScope = resolve; });
+    Object.assign(provider, { reconcileBackgroundTasks: async () => {
+      if (++reads === 1) await readGate;
+      return [{ id: "task:unknown", type: "background_task", taskId: "unknown", description: "Unknown", createdAt: 1, status: "running", stateUncertain: true }];
+    } });
+    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g", coalesceWindowMs: 0 });
+    const scope = adapter as unknown as { requireSession(id: string): Promise<unknown> };
+    const requireSession = scope.requireSession.bind(adapter);
+    scope.requireSession = async id => { if (++classifications === 2) { entered = true; await scopeGate; } return requireSession(id); };
+    const pump = adapter.startEventPump();
+    try {
+      provider.eventQueue.push({ type: "server.connected", data: {} }); await waitUntil(() => reads === 1);
+      jest.useFakeTimers(); releaseRead(); await flushRecoveryIo();
+      provider.eventQueue.push({ type: "server.connected", data: {} }); await flushRecoveryIoUntil(() => entered);
+      await flushRecoveryIo(); expect(reads).toBe(1); // Unrelated IO turns cannot authorize this held read.
+      releaseScope(); await flushRecoveryIoUntil(() => reads === 2);
+      expect(reads).toBe(2); // No fake timer was advanced to admit the new generation.
+    } finally { releaseRead(); releaseScope(); await adapter.dispose(); await pump; jest.useRealTimers(); }
+  });
+
   test("a new connected generation immediately rearms the inconclusive cycle instead of inheriting its old timer", async () => {
     const provider = new FakeProvider();
     provider.sessions = [fixtureSession("session")];
@@ -8241,7 +9497,7 @@ describe("prompt, abort, permission, and question mutations", () => {
       await waitUntil(() => reads === 1);
       jest.useFakeTimers(); release(); await flushRecoveryIo();
       provider.eventQueue.push({ type: "server.connected", data: {} });
-      await flushRecoveryIo();
+      await flushRecoveryIoUntil(() => reads === 2);
       expect(reads).toBe(2);
       for (let retry = 0; retry < 5; retry++) { jest.advanceTimersByTime(30_000); await flushRecoveryIo(); }
       expect(reads).toBe(4);
@@ -15199,5 +16455,371 @@ describe("steering (opencode-v2-steering)", () => {
     watch.stop();
     await adapter.dispose();
     await plain.adapter.dispose();
+  });
+});
+
+describe("immediate steering (add-antigravity-chat D9)", () => {
+  // A fake shaped like Antigravity: it takes a second prompt into the running
+  // turn at once, keeps no inbox, and reports the turn's end once, after the
+  // steered part. It declares `immediate-steering` and `send-now`, never
+  // `steering`.
+  function immediate(options: { steerAdmissionTimeoutMs?: number } = {}) {
+    const provider = new FakeProvider();
+    provider.agent = { ...provider.agent, capabilities: [...provider.agent.capabilities, "immediate-steering", "send-now"] };
+    provider.sessions = [fixtureSession("session")];
+    let n = 0;
+    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g", id: () => `id-${++n}`, coalesceWindowMs: 1, steerAdmissionTimeoutMs: options.steerAdmissionTimeoutMs });
+    const steer = (requestId: string, text: string) => adapter.prompt("session", requestId, text, undefined, undefined, undefined, undefined, "steer");
+    const queue = (requestId: string, text: string) => adapter.prompt("session", requestId, text, undefined, undefined, undefined, undefined, "queue");
+    const status = (value: "running" | "completed" | "interrupted") => provider.eventQueue.push({ normalized: { conversationId: "session", updates: [{ kind: "status", status: value }], outcome: "handled", eventType: `status.${value}` } });
+    // The live timeline: history() rereads the fake's (empty) stored pages.
+    const userRows = async () => adapter.projectionForTests("session").items().filter(item => item.type === "user_message");
+    return { provider, adapter, steer, queue, status, userRows };
+  }
+
+  test("a busy steer goes to the provider at once, with no dock entry and no configuration", async () => {
+    const { adapter, provider, steer, userRows } = immediate();
+    try {
+      adapter.projectionForTests("session").statusUpdate("running");
+      const steered = await steer("r-s", "and also this");
+      expect(steered).toEqual(expect.objectContaining({ pending: false, delivery: "steer", messageId: "id-1" }));
+      expect(provider.prompts).toEqual([expect.objectContaining({ id: "id-1", text: "and also this", delivery: "steer" })]);
+      expect(provider.prompts[0]!.model).toBeUndefined();
+      expect(provider.prompts[0]!.mode).toBeUndefined();
+      const history = await adapter.history("session");
+      expect(history.queued ?? []).toEqual([]);
+      expect(history.conversation.status).toBe("running");
+      expect((await userRows()).map(item => item.id)).toEqual(["message:id-1"]);
+    } finally { await adapter.dispose(); }
+  });
+
+  test("the provider's own row for an accepted steer does not duplicate it", async () => {
+    const { adapter, provider, steer, userRows } = immediate();
+    const pump = adapter.startEventPump(); void pump.catch(() => undefined);
+    try {
+      adapter.projectionForTests("session").statusUpdate("running");
+      const steered = await steer("r-s", "steer once");
+      provider.eventQueue.push({ normalized: { conversationId: "session", updates: [{ kind: "upsert", item: { id: `message:${steered.messageId}`, type: "user_message", createdAt: 5, text: "steer once" } }], outcome: "handled", eventType: "user_message_chunk" } });
+      await liveEventsApplied(adapter, provider);
+      expect((await userRows()).map(item => [item.id, item.type === "user_message" && item.text])).toEqual([[`message:${steered.messageId}`, "steer once"]]);
+    } finally { await adapter.dispose(); }
+  });
+
+  for (const order of ["acceptance first", "provider row first"] as const) test(`an accepted steer keeps the provider's timeline position (${order})`, async () => {
+    const { adapter, provider, steer, userRows } = immediate();
+    const pump = adapter.startEventPump(); void pump.catch(() => undefined);
+    try {
+      adapter.projectionForTests("session").statusUpdate("running");
+      const row = { id: "message:native-steer", type: "user_message" as const, createdAt: 5, text: "steer" };
+      const reply = { id: "message:reply", type: "assistant_message" as const, createdAt: 6, markdown: "Reply to the steer" };
+      const publish = (...items: ConversationItem[]) => provider.eventQueue.push({ normalized: { conversationId: "session", updates: items.map(item => ({ kind: "upsert" as const, item })), outcome: "handled", eventType: "update" } });
+      provider.prompt = async () => {
+        if (order === "provider row first") { publish(row, reply); await liveEventsApplied(adapter, provider); }
+        return { messageId: "native-steer", ...(order === "acceptance first" ? { createdAt: 5 } : {}) };
+      };
+      await steer("r-s", "steer");
+      if (order === "acceptance first") { publish(row, reply); await liveEventsApplied(adapter, provider); }
+      expect(await userRows()).toEqual([expect.objectContaining({ id: "message:native-steer", createdAt: 5, requestId: "r-s" })]);
+      const ids = adapter.projectionForTests("session").items().map(item => item.id);
+      expect(ids.indexOf("message:native-steer")).toBeLessThan(ids.indexOf("message:reply"));
+    } finally { await adapter.dispose(); }
+  });
+
+  test("held messages wait for the carried turn's end, not for the steer", async () => {
+    const { adapter, provider, steer, queue, status } = immediate();
+    const pump = adapter.startEventPump(); void pump.catch(() => undefined);
+    try {
+      adapter.projectionForTests("session").statusUpdate("running");
+      const held = await queue("r-q", "after the turn");
+      expect(held).toEqual(expect.objectContaining({ pending: true, delivery: "queue" }));
+      await steer("r-s", "into the turn");
+      expect(provider.prompts.map(prompt => [prompt.text, prompt.delivery])).toEqual([["into the turn", "steer"]]);
+      expect(((await adapter.history("session")).queued ?? []).map(entry => [entry.text, entry.delivery])).toEqual([["after the turn", "queue"]]);
+      status("completed");
+      await waitUntil(() => provider.prompts.length === 2);
+      expect(provider.prompts[1]).toEqual(expect.objectContaining({ text: "after the turn", delivery: "queue" }));
+    } finally { await adapter.dispose(); }
+  });
+
+  test("a refused steer publishes nothing and leaves the turn running", async () => {
+    const { adapter, provider, steer, userRows } = immediate();
+    try {
+      adapter.projectionForTests("session").statusUpdate("running");
+      provider.prompt = async () => { throw new Error("agy refused the prompt"); };
+      const refusal = steer("r-s", "refused");
+      await expect(refusal).rejects.toBeInstanceOf(SteerRefusedError);
+      await expect(refusal).rejects.toThrow("agy refused the prompt");
+      expect(await userRows()).toEqual([]);
+      expect((await adapter.history("session")).conversation.status).toBe("running");
+      expect((await adapter.history("session")).queued ?? []).toEqual([]);
+    } finally { await adapter.dispose(); }
+  });
+
+  test("a definite refusal crosses the route as a 409 with the agent's reason, and the composer restores the draft", async () => {
+    const { adapter, provider } = immediate();
+    adapter.projectionForTests("session").statusUpdate("running");
+    provider.prompt = async () => { throw new Error("Antigravity finished its turn before the steer was sent"); };
+    const asset = "src/assets/uatu-logo.svg";
+    const routes = buildRoutes({ mode: "prod", assets: { mermaid: asset, logo: asset, icon192: asset, icon512: asset, manifest: asset,
+      fonts: { hackMono: asset, hackLicense: asset, nerdFontsLicense: asset, notices: asset } },
+    getSession: () => { throw new Error("Unexpected document access"); }, chatService: adapter as never,
+    getWorkspaceCredential: () => "fixture-only", debug: false, getMetricsSnapshot: () => ({}) });
+    const child = Bun.serve({ hostname: "127.0.0.1", port: 0, idleTimeout: 0, routes });
+    const statuses: number[] = [];
+    const client = new ChatApiClient(async (input, init) => {
+      const url = new URL(String(input), child.url);
+      url.searchParams.set("t", "fixture-only");
+      const response = await fetch(url, { ...init, headers: { ...init?.headers as Record<string, string>, origin: url.origin } });
+      statuses.push(response.status);
+      return response;
+    });
+    let browser = projectionFromSnapshot(await adapter.history("session"));
+    const texts = new Map<string, string>();
+    const errors: Array<string | null> = [];
+    const composer = new Composer({
+      selected: () => "session", read: () => browser, write: value => { browser = value; }, epoch: () => 0, cancelling: () => false,
+      declares: capability => capability !== "steering", commands: () => [], commandsAvailable: () => true, reloadCommands: async () => true,
+      agentId: () => "fake", refreshCommands: () => {}, configuration: () => ({ value: {}, stage: undefined }), consumeConfiguration: () => {},
+      imageSupport: () => ({ supported: true }), refresh: async () => true,
+    }, client, { read: id => texts.get(id) ?? "", write: (id, text) => { texts.set(id, text); } }, {
+      changed: () => {}, error: message => { errors.push(message); }, note: () => {}, announce: () => {}, accepted: () => {}, heldByHold: () => {},
+    }, { create: () => "blob:preview", release: () => {}, id: () => "request-1" });
+    try {
+      composer.edit("Steer that the agent refuses");
+      await composer.submit();
+      expect(statuses).toEqual([409]);
+      expect(texts.get("session")).toBe("Steer that the agent refuses");
+      expect(browser.acceptedDrafts).toEqual([]);
+      expect(errors.findLast(message => message !== null)).toBe("Antigravity finished its turn before the steer was sent. Draft restored.");
+      expect(adapter.projectionForTests("session").items().filter(item => item.type === "user_message")).toEqual([]);
+    } finally { composer.dispose(); child.stop(true); await adapter.dispose(); }
+  });
+
+  test("an unknown admission is retained by its receipt and never resent", async () => {
+    const { adapter, provider, steer, userRows } = immediate({ steerAdmissionTimeoutMs: 20 });
+    try {
+      adapter.projectionForTests("session").statusUpdate("running");
+      let calls = 0;
+      provider.prompt = () => { calls++; return new Promise(() => undefined); };
+      await expect(steer("r-s", "maybe delivered")).rejects.toBeInstanceOf(OperationOutcomeUnknownError);
+      await expect(steer("r-s", "maybe delivered")).rejects.toBeInstanceOf(OperationOutcomeUnknownError);
+      expect(calls).toBe(1);
+      expect(await userRows()).toEqual([]);
+    } finally { await adapter.dispose(); }
+  });
+
+  for (const order of ["acceptance before the provider's row", "provider's row before the acceptance"] as const) test(`a late acceptance ties the request to its message without resending (${order})`, async () => {
+    const { adapter, provider, steer, userRows } = immediate({ steerAdmissionTimeoutMs: 20 });
+    const pump = adapter.startEventPump(); void pump.catch(() => undefined);
+    try {
+      adapter.projectionForTests("session").statusUpdate("running");
+      let calls = 0;
+      let accept!: (value: { messageId: string; createdAt: number }) => void;
+      provider.prompt = () => { calls++; return new Promise(resolve => { accept = resolve; }); };
+      await expect(steer("r-late", "late steer")).rejects.toBeInstanceOf(OperationOutcomeUnknownError);
+      // The submitting client holds an unconfirmed draft for the request.
+      let browser = addAcceptedDraft(projectionFromSnapshot(await adapter.history("session")), { requestId: "r-late", messageId: "pending:r-late", text: "late steer", unconfirmed: true });
+      const { events } = await adapter.subscribe("session", { cursor: browser.cursor });
+      const row = { id: "message:native-late", type: "user_message" as const, createdAt: 7, text: "late steer" };
+      const publishRow = async () => {
+        provider.eventQueue.push({ normalized: { conversationId: "session", updates: [{ kind: "upsert", item: row }], outcome: "handled", eventType: "update" } });
+        await liveEventsApplied(adapter, provider);
+      };
+      if (order === "provider's row before the acceptance") await publishRow();
+      accept({ messageId: "native-late", createdAt: 7 });
+      await waitUntil(() => adapter.projectionForTests("session").get("message:native-late")?.type === "user_message"
+        && (adapter.projectionForTests("session").get("message:native-late") as { requestId?: string }).requestId === "r-late");
+      if (order === "acceptance before the provider's row") await publishRow();
+      expect(await userRows()).toEqual([expect.objectContaining({ id: "message:native-late", createdAt: 7, requestId: "r-late" })]);
+      const iterator = events[Symbol.asyncIterator]();
+      const deadline = Date.now() + 2_000;
+      while (browser.acceptedDrafts.length > 0 && Date.now() < deadline) {
+        const next = await Promise.race([iterator.next(), Bun.sleep(100).then(() => null)]);
+        if (!next || next.done) continue;
+        browser = applyChatEvent(browser, next.value).projection;
+      }
+      expect(browser.acceptedDrafts).toEqual([]);
+      expect(browser.items.filter(item => item.type === "user_message")).toEqual([expect.objectContaining({ id: "message:native-late", requestId: "r-late" })]);
+      expect(calls).toBe(1);
+      events.cancel();
+    } finally { await adapter.dispose(); }
+  });
+
+  for (const late of ["refused confirmation", "rejection"] as const) test(`a late admission settles like a timely one: a ${late} records no row, only the refusal`, async () => {
+    const { adapter, provider, steer, userRows } = immediate({ steerAdmissionTimeoutMs: 20 });
+    try {
+      adapter.projectionForTests("session").statusUpdate("running");
+      let admit!: (value: { messageId: string; createdAt: number; confirmation: Promise<SteerConfirmation> }) => void, fail!: (error: Error) => void;
+      let refuse!: (value: SteerConfirmation) => void;
+      provider.prompt = () => new Promise((resolve, reject) => { admit = resolve; fail = reject; });
+      await expect(steer("r-late", "late steer")).rejects.toBeInstanceOf(OperationOutcomeUnknownError);
+      if (late === "rejection") fail(new Error("agy did not take it"));
+      else {
+        // Sent late, and refused later still.
+        admit({ messageId: "native-late", createdAt: 7, confirmation: new Promise(resolve => { refuse = resolve; }) });
+        await Bun.sleep(0);
+        expect(await userRows()).toEqual([]);
+        refuse({ outcome: "refused", reason: "agy did not take it" });
+      }
+      await waitUntil(() => adapter.projectionForTests("session").get("notice:steer-refused:r-late") !== undefined);
+      expect(adapter.projectionForTests("session").get("notice:steer-refused:r-late")).toEqual(expect.objectContaining({ code: "steer-refused", message: "agy did not take it" }));
+      expect(await userRows()).toEqual([]);
+    } finally { await adapter.dispose(); }
+  });
+
+  test("a refusal settled while no one watched comes back in the conversation's snapshot", async () => {
+    const { adapter, provider, steer } = immediate();
+    try {
+      adapter.projectionForTests("session").statusUpdate("running");
+      let refuse!: (confirmation: SteerConfirmation) => void;
+      provider.prompt = async () => ({ messageId: "provisional", createdAt: 5, confirmation: new Promise<SteerConfirmation>(resolve => { refuse = resolve; }) });
+      expect(await steer("r-away", "refused while away")).toEqual(expect.objectContaining({ awaitingConfirmation: true }));
+      refuse({ outcome: "refused", reason: "agy did not take it" });
+      await Bun.sleep(0);
+      // The browser reopens the conversation from a snapshot, not the live stream.
+      const snapshot = await adapter.history("session");
+      expect(snapshot.items.find(item => item.id === "notice:steer-refused:r-away")).toEqual(expect.objectContaining({ code: "steer-refused", message: "agy did not take it" }));
+    } finally { await adapter.dispose(); }
+  });
+
+  test("commands queue, an idle backlog holds, and an idle conversation dispatches whatever the delivery", async () => {
+    const { adapter, provider, steer } = immediate();
+    try {
+      adapter.projectionForTests("session").statusUpdate("running");
+      expect(await steer("r-c", "/review focus")).toEqual(expect.objectContaining({ pending: true, delivery: "queue" }));
+      expect(provider.prompts).toEqual([]);
+      await adapter.abort("session", "stop");
+      // Dormant after Stop: a steer joins the back of the held queue rather
+      // than overtaking it, because there is no running turn to join.
+      expect(await steer("r-d", "after stop")).toEqual(expect.objectContaining({ delivery: "queue" }));
+      expect(provider.prompts.every(prompt => prompt.delivery === "queue")).toBe(true);
+      const idle = immediate();
+      try {
+        expect(await idle.steer("r-i", "go")).toEqual(expect.objectContaining({ pending: false, delivery: "queue" }));
+        expect(idle.provider.prompts).toEqual([expect.objectContaining({ text: "go", delivery: "queue" })]);
+      } finally { await idle.adapter.dispose(); }
+    } finally { await adapter.dispose(); }
+  });
+
+  test("an explicit steer with attachments is held in the queue, not steered", async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), "uatu-immediate-attachment-"));
+    const image = path.join(directory, "pixel.png");
+    await Bun.write(image, new Uint8Array([137, 80, 78, 71]));
+    const provider = new FakeProvider();
+    provider.agent = { ...provider.agent, capabilities: [...provider.agent.capabilities, "immediate-steering", "send-now", "attachments"] };
+    provider.sessions = [fixtureSession("session")];
+    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g", coalesceWindowMs: 1,
+      resolveAttachment: async id => id === "att-1" ? { id, mimeType: "image/png", sizeBytes: 4, absolutePath: image } as never : null });
+    try {
+      adapter.projectionForTests("session").statusUpdate("running");
+      const accepted = await adapter.prompt("session", "r-image", "Look at this", undefined, undefined, undefined, [{ id: "att-1", name: "pixel.png", mimeType: "image/png" }], "steer");
+      expect(accepted).toEqual(expect.objectContaining({ pending: true, delivery: "queue" }));
+      expect(provider.prompts).toEqual([]);
+      expect(((await adapter.history("session")).queued ?? []).map(entry => [entry.text, entry.delivery, entry.attachments?.length])).toEqual([["Look at this", "queue", 1]]);
+    } finally { await adapter.dispose(); await rm(directory, { recursive: true, force: true }); }
+  });
+
+  test("a carried turn sends no completion notification and keeps the workspace working until it ends", async () => {
+    const provider = new FakeProvider();
+    provider.agent = { ...provider.agent, capabilities: [...provider.agent.capabilities, "immediate-steering", "send-now"] };
+    provider.sessions = [fixtureSession("session")];
+    const notifications: AgentNotificationEvent[] = [];
+    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g", coalesceWindowMs: 1, onNotification: event => notifications.push(event) });
+    const pump = adapter.startEventPump(); void pump.catch(() => undefined);
+    const turn = (status: "running" | "completed", phase: "started" | "completed") => provider.eventQueue.push({ normalized: {
+      conversationId: "session", updates: [{ kind: "status", status }], outcome: "handled", eventType: `turn.${phase}`,
+      notificationTurns: [{ sourceId: "turn-1", phase, createdAt: Date.now() }],
+    } });
+    const completions = () => notifications.filter(event => event.type === "notification" && event.notification.kind === "turn-completed");
+    try {
+      await adapter.history("session");
+      turn("running", "started");
+      await liveEventsApplied(adapter, provider);
+      expect(adapter.activity().working).toBe(true);
+      const held = await adapter.prompt("session", "r-q", "after the turn", undefined, undefined, undefined, undefined, "queue");
+      await adapter.prompt("session", "r-s", "into the turn", undefined, undefined, undefined, undefined, "steer");
+      // The provider reports nothing for the earlier prompt's end, so the
+      // steered turn is still the same running turn once every event the
+      // provider sent has been applied.
+      await liveEventsApplied(adapter, provider);
+      expect(completions()).toEqual([]);
+      expect(adapter.activity().working).toBe(true);
+      expect(((await adapter.history("session")).queued ?? []).map(entry => entry.id)).toEqual([held.messageId]);
+      turn("completed", "completed");
+      await waitUntil(() => completions().length === 1);
+      await waitUntil(() => provider.prompts.length === 2);
+      expect(provider.prompts.map(prompt => [prompt.text, prompt.delivery])).toEqual([["into the turn", "steer"], ["after the turn", "queue"]]);
+    } finally { await adapter.dispose(); }
+  });
+
+  test("Stop goes ahead of a steer the agent has not answered, and the steer then settles", async () => {
+    const { adapter, provider, steer, queue } = immediate({ steerAdmissionTimeoutMs: 10_000 });
+    try {
+      adapter.projectionForTests("session").statusUpdate("running");
+      // Both prompts are pending with the agent: the turn's own, and the
+      // steer, which the agent answers only when the turn ends.
+      let settleSteer!: (outcome: "refused" | "unknown") => void;
+      let steerSent!: () => void;
+      const sent = new Promise<void>(resolve => { steerSent = resolve; });
+      provider.prompt = () => new Promise((_, reject) => {
+        settleSteer = outcome => reject(outcome === "unknown" ? new OperationOutcomeUnknownError() : new Error("agy did not take it"));
+        steerSent();
+      });
+      provider.interrupt = async sessionId => { provider.interrupts.push(sessionId); };
+      const held = await queue("r-q", "held");
+      const steering = steer("r-s", "into the turn");
+      void steering.catch(() => undefined);
+      await sent;
+      // Stop answers while the steer is still unanswered: it is not held
+      // behind the steer's admission (which would never settle here).
+      expect(await adapter.abort("session", "stop")).toEqual({ cancelled: true });
+      expect(provider.interrupts).toEqual(["session"]);
+      settleSteer("unknown");
+      await expect(steering).rejects.toBeInstanceOf(OperationOutcomeUnknownError);
+      // Stop's queue pause still holds the held message.
+      expect(((await adapter.history("session")).queued ?? []).map(entry => [entry.id, entry.paused])).toEqual([[held.messageId, true]]);
+    } finally { await adapter.dispose(); }
+  });
+
+  test("a steer the agent confirms later frees the conversation at once: follow-ups queue, a second steer is sent, and each settles", async () => {
+    const { adapter, provider, steer, queue, userRows } = immediate();
+    const pump = adapter.startEventPump(); void pump.catch(() => undefined);
+    try {
+      adapter.projectionForTests("session").statusUpdate("running");
+      const confirmations: Array<(confirmation: SteerConfirmation) => void> = [];
+      const accept = provider.prompt.bind(provider);
+      provider.prompt = async (sessionId, input) => {
+        const sent = await accept(sessionId, input);
+        if (input.delivery !== "steer") return sent;
+        return { ...sent, createdAt: 5, confirmation: new Promise<SteerConfirmation>(resolve => confirmations.push(resolve)) };
+      };
+      const first = await steer("r-1", "first steer");
+      expect(first).toEqual(expect.objectContaining({ pending: false, delivery: "steer", awaitingConfirmation: true }));
+      expect(await userRows()).toEqual([]);
+      // The lane is free: a follow-up queues, editable, and a second steer goes out.
+      const held = await queue("r-q", "after the turn");
+      expect(held).toEqual(expect.objectContaining({ pending: true, delivery: "queue" }));
+      expect(((await adapter.history("session")).queued ?? []).map(entry => [entry.text, entry.unconfirmed ?? false])).toEqual([["after the turn", false]]);
+      const second = await steer("r-2", "second steer");
+      expect(second).toEqual(expect.objectContaining({ awaitingConfirmation: true }));
+      expect(provider.prompts.filter(prompt => prompt.delivery === "steer").map(prompt => prompt.text)).toEqual(["first steer", "second steer"]);
+      confirmations[0]!({ outcome: "accepted", messageId: first.messageId, createdAt: 5 });
+      confirmations[1]!({ outcome: "refused", reason: "agy did not take it" });
+      await waitUntil(() => adapter.projectionForTests("session").items().some(item => item.type === "notice"));
+      expect(await userRows()).toEqual([expect.objectContaining({ id: `message:${first.messageId}`, requestId: "r-1", text: "first steer" })]);
+      expect(adapter.projectionForTests("session").items().find(item => item.type === "notice")).toEqual(expect.objectContaining({ id: "notice:steer-refused:r-2", code: "steer-refused", message: "agy did not take it" }));
+      // A retry of the same request is the cached answer, never a resend.
+      expect(await steer("r-1", "first steer")).toEqual(expect.objectContaining({ awaitingConfirmation: true }));
+      expect(provider.prompts.filter(prompt => prompt.delivery === "steer")).toHaveLength(2);
+    } finally { await adapter.dispose(); }
+  });
+
+  test("Send now keeps the rule for agents without steering", async () => {
+    const { adapter, queue } = immediate();
+    try {
+      adapter.projectionForTests("session").statusUpdate("running");
+      const held = await queue("r-q", "held");
+      await expect(adapter.sendNow("session", held.messageId, "send-now")).rejects.toBeInstanceOf(SendNowUnavailableError);
+    } finally { await adapter.dispose(); }
   });
 });

@@ -33,7 +33,9 @@ lifetime stdin/stdout) first requires the child's non-secret readiness marker;
 old/non-consuming children receive no secret. Early CLI initialization consumes
 and closes it before runtime/tool startup. The listening child answers a bounded,
 domain-separated challenge at its base-path internal proof endpoint. Only a
-verified proof installs signing authority in a backend-private WeakMap. Missing,
+verified proof gives the session link its signing authority, held in the link's
+closure (`session-contract/link.ts`); Hub code can ask the link to sign but
+cannot read the key. Missing,
 invalid or timed-out bootstrap/proof leaves explicit unavailable trust, including
 with a null terminal token; workspace credentials never seed this authority.
 Stop/exit/replacement withdraws trust and clears key buffers. Source and compiled
@@ -100,7 +102,9 @@ coverage, not a cached browser projection. Transcript text and tool output never
 enter the compact evidence response. Legacy incomplete sources retain a bounded
 fallback and fail closed on exhaustion. See
 [the dismissal protocol guide](api/guides/worker-dismissals.md) for bounds,
-failure behavior and remaining provider-read costs.
+failure behavior and remaining provider-read costs, and
+[dismissal read architecture](docs/worker-dismissal-read-architecture.md) for
+storage ownership, evidence deadlines and browser-cache recovery.
 
 ## The 30-second map
 
@@ -290,14 +294,31 @@ src/
 │                         conversation ids, per-agent status, merged
 │                         inventory), client transport + validation, the
 │                         timeline renderer, the browser Composer workflow
-│                         (composer.ts), and its DOM presentation (ui.ts).
-│                         Agent-specific code lives below the seam:
+│                         (composer.ts), its DOM presentation (ui.ts), and
+│                         media-viewer.ts (attachments and visuals into
+│                         zoom/'s shared viewer, behind the blob:/same-origin
+│                         source guard), plus the shared runtime parts: the
+│                         lazy service (service.ts), the runtime for agents
+│                         found on PATH (path-agent-runtime.ts), child-process
+│                         stopping and output capture (managed-process.ts),
+│                         the agent-neutral facts each normalizer writes so
+│                         image capture knows when a reply's text is final
+│                         and its turn has ended (turn-liveness.ts), the
+│                         holder for the permission and question requests
+│                         an agent waits on through callbacks
+│                         (pending-interactions.ts), and the async queue
+│                         behind a provider's events() (push-queue.ts).
+│                         Agent-specific code lives below the seam, each
+│                         stack with a descriptor.ts (the agent's id, name
+│                         and declared login, which cli.ts registers and the
+│                         Hub's Agent accounts read):
 │                         chat/opencode/ (loopback server runtime that
-│                         decides the spawned server's generation; v1/ and
+│                         decides the spawned server's generation, and
+│                         agent-runtime.ts, its chat-service runtime; v1/ and
 │                         v2/ hold one provider + normalization mapper per
 │                         OpenCode generation over a shared normalization
 │                         core — see "OpenCode generations") and chat/claude/
-│                         (probe-only runtime, per-conversation Claude
+│                         (its PATH runtime configuration, per-conversation Claude
 │                         Agent SDK sessions, native-transcript reader,
 │                         model catalog (control-channel probe, manifest fallback), its own normalization)
 ├── shell/                App-wide chrome and the appState singleton: boot,
@@ -307,8 +328,23 @@ src/
 │                         capability, connection chip, PWA registration
 ├── preview/              The right pane — every renderer that mounts HTML
 │                         into #preview: rendered / source / diff views,
-│                         layout chooser, mermaid, anchors, image/binary
-│                         fallbacks, metadata card, code-block decorations
+│                         layout chooser, mermaid, media-zoom (inline zoom
+│                         and the viewer wired to preview images and
+│                         diagrams, kept across edits of the shown file),
+│                         anchors, image/binary fallbacks,
+│                         metadata card, code-block decorations
+├── zoom/                 Media zoom shared by the preview and chat: the
+│                         engine (transform.ts — fit, clamp, anchored zoom,
+│                         keep-visible and cover pan bounds, actual pixels;
+│                         gestures.ts — pan/pinch/tap state machine over
+│                         plain points from Pointer or Touch events;
+│                         motion.ts — intents to transforms, arrow-key pan,
+│                         commit at rest), the
+│                         media descriptor (media.ts), zoom-level
+│                         announcements (announce.ts), the inline
+│                         controller (inline.ts), and the one shared
+│                         fullscreen viewer (viewer.ts). Imports nothing from
+│                         preview/, chat/ or shell/ (boundary.test.ts)
 ├── sidebar/              The left pane — sidebar shell, pane visibility/
 │                         sizing, the @pierre/trees-backed Files tree,
 │                         Change Overview, Git Log, Files-pane filter
@@ -339,6 +375,14 @@ src/
 │                         cookie, rate limit, CSRF), dashboard pages, server
 │                         assembly, process wiring, Agent accounts
 │                         (agent-account-*.ts: the machine's agent logins)
+├── session-contract/     The private agreement between the Hub and a
+│                         workspace session, imported by both and never by
+│                         the browser: spawn shape and ready line (spawn.ts),
+│                         fd-3 policy bootstrap and readiness proof
+│                         (bootstrap.ts), chat-policy signing (policy.ts),
+│                         base path, internal paths and path classification
+│                         (paths.ts), hop headers (headers.ts), the session
+│                         token (token.ts), and the session link (link.ts)
 ├── watchdog/             Heartbeat-driven hang recovery — spawned sibling
 │                         subprocess + forensic dump bundle
 ├── debug/                Observability — XDG-cache path resolution +
@@ -411,7 +455,8 @@ server-side directory browser or the API — there is no workspaces root;
 `backend` field reserved for a future container/VM backend), starts one
 loopback-bound session child per workspace through
 the `SessionBackend` interface (`hub/backend.ts`: URL on stdout, held stdin
-as orphan backstop, SIGTERM), and
+as orphan backstop, SIGTERM), which yields a **session link** for each
+running session, and
 reverse-proxies HTTP and WebSockets under `/s/<id>/` from a single
 TLS-terminating, login-gated port (`hub/proxy.ts`, `hub/auth.ts`,
 `hub/server.ts`). Authentication is a server-side session store in the hub's
@@ -435,6 +480,31 @@ than about the workspace, so the hub answers them itself, behind the same
 Origin check as any other session-path write. Live
 updates do not go through the proxy; [Live delivery](#live-delivery) covers
 them.
+
+What the Hub and a workspace session agree on privately is the **session
+contract**, declared once in `src/session-contract/` and imported by both
+sides (never by the browser bundle; session code does not import `src/hub/`
+for it). It covers the spawn shape (`sessionServeArgv`, stdin/stdout/stderr
+as pipes, descriptor 3 as a private socket), the ready line
+(`http://127.0.0.1:<port><basePath>?t=<token>`, one formatter and one
+parser), exit when stdin closes, the fd-3 policy bootstrap and readiness
+proof, chat-policy signing, the headers that cross the hop (the
+`x-uatu-hub-*` strip rule, operation receipt, replay resync, page origin),
+the `/s/<id>/` base path, and every internal session path. The session
+mints its token in the serve assembly (`mintSessionToken`), not in the
+document watcher. A backend start yields a **session link**
+(`session-contract/link.ts`), and Hub code addresses and trusts a running
+session only through it: `link.url()` builds the session URL with the
+Hub-held token applied as `t`, `link.requestHeaders()` and
+`link.forwardHeaders()` shape the loopback `Host` and `Origin`, and
+`link.sign()` signs chat policy while policy trust is ready.
+`classifySessionPath(method, suffix)` decides what the Hub does with a
+session path from the method and path alone: refuse a per-stream source
+with 410, refuse an internal route that only the Hub calls (the readiness
+proof and the account-change notice) with 404, forward a discard with a Hub-scoped operation id, sign a policy
+action, tap a conversation snapshot, pass media untransformed, or forward.
+`src/session-contract/session.integration.test.ts` starts one real session
+and checks each of these expectations against it.
 
 The hub also owns Git worktrees: a linked checkout is a child workspace of
 the main one it forks from, sharing its Git objects and repository
@@ -685,7 +755,7 @@ Failure paths:
 - File no longer resolves to a readable file (the id is not indexed, or the read fails with `ENOENT`, `ENOTDIR`, `EISDIR`, `ELOOP` or `ENAMETOOLONG`) → Routes returns 404 `{ error: "document not found" }`, unlogged → `preview/mount.ts` shows the "may have been removed or excluded" notice without retrying. The `document` topic re-fetches when the file comes back.
 - File cannot be read (`EACCES`, `EPERM`) → Routes returns 403 `{ error: "document not readable" }`, unlogged → `preview/mount.ts` shows the permission notice without retrying. A `chmod` is not reliably reported by the watcher, so the notice asks the user to select the file again, which makes one request.
 - File is binary → Session throws `"document is binary"` → Routes returns 415 → `preview/binary.ts` or `preview/image.ts` renders the appropriate fallback (image for `.png` / `.jpg` / etc., a "not viewable" notice otherwise).
-- Anything else (a renderer that throws, `EMFILE`, `ENFILE`, `EAGAIN`, `EBUSY`, `EIO`, an unrecognized error) → Routes returns 500 `{ error: "document render failed" }` and logs the document and cause (`documentErrorStatus` in `server/render-dispatch.ts`) → `preview/mount.ts` says the file couldn't be loaded and retries on its bounded schedule (`preview/load-retry.ts`).
+- Anything else (a renderer that throws, `EMFILE`, `ENFILE`, `EAGAIN`, `EBUSY`, `EIO`, an unrecognized error) → Routes returns 500 `{ error: "document render failed" }` and logs the document and cause (`documentErrorStatus` in `server/render-dispatch.ts`) → `preview/mount.ts` says the file couldn't be loaded and retries on its bounded schedule (`preview/load-retry.ts`). When the failed load is a reload of the render already on screen (same document, view and layout, tracked by `preview/presented-render.ts`), that render, its outline and its facts strip stay in place and a header chip says "This file couldn't be reloaded. Retrying…" while retries remain. A reload of a split on screen, or of the pane it fell back to, fetches the other view before mounting, so a failure of either request keeps what is on screen and retries. A split that fell back to one pane is tracked as a single-pane render, and a failed load in that split layout keeps it too. Once the schedule is used up the chip stays with a Retry button that makes one new request, as selecting the file again would; the chip says "Retrying…" without the button while that request is in flight. A final 4xx (404 gone, 403 not readable, 415 not viewable) still replaces the render with its notice: the server has said the old content no longer stands.
 
 On the client, `preview/load-retry.ts` classifies each failed load as a `DocumentLoadFailure`: no complete answer (`fetch()` threw, or an OK answer's body stream broke), any 5xx, and a 408 or 429 (a proxy's timeout or rate limit; `Retry-After` is not read) are transient and retried; every other 4xx, and an OK answer whose body does not parse as a document payload, is final. `classifyDocumentResponse` turns a status and body text (or `null` when the body read threw) into a failure; a non-JSON error body (a proxy's HTML page) or a non-OK body that broke mid-read yields no tag, so it is classified by status alone (`mount.ts` reads the body in its own `try` after `fetch()` resolves, so a 404 whose body breaks stays final). `documentFailureMessage` picks the notice; the permission text requires both the 403 and the `document not readable` tag (`DOCUMENT_NOT_READABLE_ERROR` in `shared/document-errors.ts`, imported by both `server/routes.ts` and `load-retry.ts` so the two sides cannot drift), so another 403 gets the generic "select it again" notice.
 
@@ -725,10 +795,23 @@ the configured root, then rechecks the directory's type and identity after
 the awaited validation. Stale directory generations and closed observers
 discard pending handoffs. The configured root and its ancestors remain trusted;
 these metadata checks are not atomic containment for concurrent filesystem
-replacement or later content reads (the broader read-time containment work is
-separate). Checks use one-shot timers per reported state, with at most 16 paths
-checked concurrently across batches, not periodic whole-tree rescans. A path
+replacement or later content reads. Checks use one-shot timers per reported
+state, with at most 16 paths checked concurrently across batches, not
+periodic whole-tree rescans. A path
 replaced during validation is scheduled for another check.
+
+The index reuses discovery stats but checks live writes again because
+Chokidar's poller (`fs.watchFile`) follows links. `document/contained-file.ts`
+checks those writes, render, file facts, the diff's worktree side, project
+search, unknown-type sniffing, and untracked line counts. A configured
+directory root may itself be a symlink. Below it, no path segment may be a
+link, and the target must be a regular file. Reads check each component
+before opening the normalized path without following a final link. If an
+atomic save changed the file's identity, a second walk must match the open
+handle before any read. A refusal behaves like a missing file: the index
+drops the path, `/api/document` answers a final 404, and search skips the
+file. Static fallback serving checks real-path containment separately, which
+also allows an in-root directory link.
 
 A native rename notification may name only the temporary source. The observer
 coalesces those notifications into a shallow metadata check of the containing
@@ -863,7 +946,7 @@ The four authoritative rules of the `follow-mode` capability — defined in `ope
 - **Rule C** (file event + follow on): selection moves to the changed file when the preview can show it — a document, or an image it renders inline (`isFollowableFile` in `src/shared/types.ts`, used by the server's `changedId` nomination in `src/server/file-index.ts` and by the client). Other binaries are ignored. The exception is an image embedded in the document on screen: its change keeps the selection and the embedded image refreshes in place. The embedded images come from the document's rendered payload (`src/preview/embedded-images.ts`), never from the live preview DOM, so the exception holds in Rendered, Source, Diff, and split views; a document shown only as Source or Diff has its rendered payload looked up once per revision for this. What a document embeds is known only for its current revision; until then an image change is held, not guessed (`imageChangeOutcome` in `src/shell/follow-rules.ts` answers select, stay, or defer). `src/shell/image-follow.ts` holds that one decision and settles it when the lookup answers — embedded stays, otherwise, or if the lookup fails or goes unanswered for 10 s, the image is followed — but only while Follow is on and the selection, user activation, Follow switches, and the document's revision are unchanged; any newer file change cancels it. All three selection paths in `events.ts` (incremental patch, full frame, reconcile) apply it through one helper, `followableChange`.
 - **Rule D** (file event + follow off): selection unchanged; if the changed file equals the current selection, the preview reloads in place; otherwise just the tree refreshes.
 
-Images in the preview — an opened image or one embedded in a rendered document — that resolve to a watched file carry that file's change revision as a `?revision=` query (`documentRevisionKey`, applied by `src/preview/image-revision.ts`), updated in place on mount and on every applied state update. A browser reuses an already-decoded image for an unchanged URL whatever the cache headers say, so this is what makes a changed image show its new content without re-rendering the document around it; the static-file fallback matches on the path and ignores the query. An image Follow switched to is an ordinary destination afterwards: reload, workspace-root resume, and Back restore it (`boot.ts`, `history.ts` accept any `isFollowableFile`).
+Images in the preview — an opened image or one embedded in a rendered document — that resolve to a watched file carry that file's change revision as a `?revision=` query (`documentRevisionKey`, applied by `src/preview/image-revision.ts` to an `<img>`'s `src`), updated in place on mount and on every applied state update. A browser reuses an already-decoded image for an unchanged URL whatever the cache headers say, so this is what makes a changed image show its new content without re-rendering the document around it; the static-file fallback matches on the path and ignores the query. A `<source>`'s `srcset` carries no revision, so a responsive image whose changed file only a `<source>` names is not refreshed live (the document-watch-index `srcset`/`<picture>` exclusion). An image Follow switched to is an ordinary destination afterwards: reload, workspace-root resume, and Back restore it (`boot.ts`, `history.ts` accept any `isFollowableFile`).
 
 ## Chat surface
 
@@ -881,6 +964,28 @@ The chat surface speaks one timeline model for every agent (`src/chat/types.ts`)
 | `context_window` | A limit-only observation, scoped by model and execution `contextKey`, with source and freshness. Replayed and recovered as data, never a row or an occupancy sample. | Context meter |
 | `compaction` | Where the agent compacted its context, with before/after figures | Timeline marker |
 | `turn_status`, `notice` | A turn's outcome; warnings and errors. A `notice.code` (`rate-limit-*`, `refusal-fallback`) drives the composer's badge. `login-failed` marks a turn that failed on the agent's login and renders with the way to log in; `reauthenticating` is the one item an agent occupies while it signs in again. | Timeline, composer |
+
+**Pending interactions**
+
+OpenCode holds its permission and question requests on its own server, and its providers relay replies and lists to it. An agent that asks through a callback it waits on instead (Claude Code's `canUseTool`, `onElicitation` and `onUserDialog`) leaves the provider to hold the request. `PendingInteractions` (`src/chat/pending-interactions.ts`) does that for any provider. Antigravity's ACP permission requests use it the same way. `await` registers a request, emits `interaction.requested` and resolves with the agent's result. A request settles once: by the user's answer, by its cancellation trigger, or by `abandon(conversationId, reason)`. The trigger is an `AbortSignal` or a subscribe function that returns an unsubscribe. It is observed only after registration, so a trigger that has already fired (an aborted signal, or a subscribe function returning `"cancelled"`) settles the request at once, and that request is never announced. An unanswered end emits `interaction.abandoned` with the card resolved as rejected. An answer emits nothing, because the adapter publishes the resolutions it brokered. A request registered again under the same key (a redelivery) supersedes the original, newest wins: once the new request is announced, the original settles quietly through its own abandoned result and emits nothing, because an abandoned card would reject the id the new request shows. Requests are keyed by conversation, kind and request id, and the holder's operations are serialized: a mutating call that agent code makes back into the holder mid-operation (from a mapper, an unsubscribe or a subscribe function) runs after that operation, before it returns, while reads (`require`, `list`) answer at once from the current state. Replies go through `answer(conversationId, requestId, kind, map)`, which claims the request, calls the agent's mapping inside the operation, and returns a promise for that answer's own outcome; a mapping that refuses the answer leaves the request pending and rejects that promise. When no such request is pending, `require` throws `no pending <kind> <id> for this conversation` and `answer` returns a promise rejected with it (`tryAnswer` reports the same outcome synchronously, for a reply that must know it in the same turn); the adapter's `requirePending` guard runs first. `list(kind)` serves reconnect recovery, every conversation's requests at once. Cards must be plain data (plain objects and arrays of strings, numbers, booleans and null, with no accessors at any depth); registration copies a card while checking it, refuses anything else, and the holder reads only its private copy afterwards. Callers get fresh copies, and `require` and answer mappers get a fresh frozen handle, never the holder's own state. It carries each request's agent-specific detail without reading it. Claude Code's detail is the tool input, its permission suggestions and the answer and rejection mappings, and the Claude Code provider keeps the rest: building the cards, the allow and deny results, the session-scoped "always" filter, and plan approval with its mode switch after the request settles. Cleanup is per session: each session records the registrations it made (by token), and its retirement, end or failure, a revert's close, and workspace shutdown abandon only those, so when two queries for one conversation race, another running query's cards stay answerable. A provider's `events()` stream reads from a `PushQueue` (`src/chat/push-queue.ts`). An aborted subscriber only detaches its reads, so the supervised pump's next subscription keeps every event pushed meanwhile; dispose alone closes the queue. Claude Code's prompt input is one too: `offer` reports whether a read took a value before the queue closed, which is how a revert's replacement, or a prompt during the shutdown grace, is acknowledged only once the SDK has taken it.
+
+**Image-capture liveness**
+
+Image capture needs to know whether a reply's text is final and whether its turn can still create a missing file. Each normalizer answers with agent-neutral, in-process Symbol annotations from `src/chat/turn-liveness.ts`. They survive spreads and are dropped by JSON, so none is on the wire. Shared code (`agents.ts`, `adapter.ts`) reads only these:
+
+- `CHAT_TEXT_SEAL` on a reply: `"ended"` for an explicit text end (OpenCode; Antigravity when the next non-text update or the prompt's end seals a reply), `"completion"` when the reply's `completedAt` seals its text but not its turn (Claude Code text blocks). A reply with neither never treats a completion time as sealing its text.
+- `CHAT_TURN` on a reply: a sealable turn token. A `provisional` token (`provisionalTurn()`, Claude Code's and Antigravity's live turns) may be closed by its producer ahead of queued frames, so ordered projection ignores that and waits for the in-order status. An `authoritative` token (`executionEvidence()`, OpenCode 2.x stored execution boundaries and Antigravity's replayed rows) is adopted from stored rows in either direction, and ignored on ordered `apply`. Without a token the reply is live while the conversation streams, unless it has a completion time that is not text-only.
+- `CHAT_TURN_CONTINUES` on a failed status that is not a repeat: the failure does not end the turn, so it seals no reply and finalizes no capture. OpenCode writes it on a retryable failed step; on any other status it is ignored. `CHAT_STATUS_REPEAT` on a completed status: it restates one already ordered (a 1.x idle alias), so it neither seals a newer turn's replies nor finalizes their captures; on any other status it is ignored. It scopes visual liveness only: the public status still reaches the adapter's lifecycle handling (live-turn tracking, settlement, held-message delivery), as at base.
+
+The liveness contract is an obligation on each normalizer, checked by its conformance test (`tests/fixtures/liveness-conformance.ts`):
+
+1. Reply facts (the text seal with the `completedAt` it relies on, and the turn token) change only on an item upsert or the item that creates a row, never on a later text update (which may carry only the row's own token object); a producer closes a shared token in place only at a turn boundary (a terminal status or a turn footer). A footer closes only the producer's token, and so snapshot and transcript evidence; the live projection keeps its own frozen copy, which only an ordered terminal status seals, so every agent must emit an ordered terminal status to end a turn for live subscribers.
+2. A reply carries one token kind for life: provisional (live producer turns) or authoritative (stored history rows only), never both, and no live item carries an authoritative token. This is a normalizer obligation only; how the adapter handles a reply that mixes kinds is out of contract and unspecified (it keeps base behaviour), and nothing may rely on it.
+3. A status is a repeat or a continuation, never both; the repeat flag appears only on a completed status, and the continues flag only on a failed one.
+
+The projection applies these rules after the update coalescer merges a window: within one window a later text update's item is merged over the buffered one by the projection's own sparse rule (`withRetainedReplyFacts` in `turn-liveness.ts`), so facts it carries reach a row that window creates and facts it omits keep the buffered values; an upsert for the row buffered in between is a barrier for reply facts only (text seal, `completedAt`, turn token): the later item still replaces the earlier one as at base, keeping the earlier entry's facts or none. That is the coalescer's whole guarantee; two inherited orderings still depend on the window: consecutive upserts for a row in one window fold together, so a text delta between them sees the later upsert's facts (Claude Code's block start, delta and block stop in one window publish the row already completed), and a later text still merges into the earlier entry across an upsert. Outside the contract the adapter deterministically ignores, never throwing, exactly these: a text update's facts for an existing row; an authoritative token on ordered `apply` input (treated as no token); an open provisional or unannotated row reopening a closed provisional token; a `CHAT_STATUS_REPEAT` flag on any status other than completed (stripped, the status processed normally); and `CHAT_TURN_CONTINUES` on any status other than failed, a completed repeat included (stripped, the status or repeat applies as usual). The flag invalid for a status is dropped first, then the other is evaluated: on `failed` the repeat flag is dropped and `CHAT_TURN_CONTINUES` is honoured (so both flags keep the turn live, the repeat flag alone ends it); on `completed` the continues flag is dropped and the repeat applies; on `interrupted` both are dropped. Mixing token kinds on one reply is not on that list and not accepted either: its handling is unspecified (rule 2). Every other input is within the contract.
+
+The projection in `adapter.ts` is the only place that freezes, copies, seals, preserves or compares tokens: snapshots capture a frozen copy with their text and cursor, ordered terminal statuses replace open rows with closed ones, an open provisional or unannotated row never reopens a closed provisional token at any entry point, and covered-history recovery stages an equal-JSON row only when its turn token appears or changes open/closed state (same kind); a staged row is merged over the projected one (as every sparse merge is, with a token, text seal or `completedAt` written as an explicit undefined counting as absent), so facts it carries (a text seal included) replace the projected ones and facts it omits (such as a text seal seen live) are kept, while a text-seal-only change is returned by that read but not staged. It also derives `CHAT_REPEAT_CONTINUES`, the continuation a repeat leaves on a turn that was still live, as its own state, for a completed status, in the live stream and in the snapshots a reloading client reads. Inherited from base: background reconciliation can end that continuation, since the `background` status reported for a still-running worker is not live. `isVisualTurnLive` reads `CHAT_TURN_CONTINUES` and that continuation, never the repeat flag, so an idle alias after a genuine end does not make the turn live again. The live subscription router keeps a capture it has finished; a later row with open evidence does not reopen it. Capture identity is agent-neutral (`src/chat/visual-identity.ts`): admission is shared per `<agentId>:message:<id>`, and `CHAT_TEXT_BLOCKS` makes a capture relative to its native text block. Stored captures are keyed by hashes of these strings, so a shipped agent's identities never change.
 
 **Composer ownership**
 
@@ -1046,6 +1151,31 @@ updates and replaces them from `inbox.list` on attach/reconnect. Only native
 delivery puts a steer in the transcript. One bound covers both owners:
 20 messages / 256 KiB, with steers listed before the held queue.
 
+An agent declaring `immediate-steering` instead of `steering`
+(`add-antigravity-chat` D9) has no inbox and no Steer entries. A busy steer goes
+straight to `provider.prompt` with `delivery: "steer"` and no configuration,
+under the steer admission bound. A provider that knows the outcome at once
+answers it there: acceptance puts the user row in, and any rejection other
+than `OperationOutcomeUnknownError` is a definite refusal (`SteerRefusedError`,
+answered as a 409 `steer-refused` carrying the agent's reason) that publishes
+nothing, so the composer restores the draft. A provider that learns the
+outcome later (Antigravity, whose steer is confirmed only by its own prompt's
+answer) returns a confirmation promise: the adapter answers the client
+`awaitingConfirmation` and frees the admission lane at once, and the client
+keeps the steer as an unconfirmed draft. When the confirmation settles,
+acceptance puts the row in, carrying the request id, which settles the draft;
+a refusal upserts the notice `notice:steer-refused:<requestId>` (code
+`steer-refused`, the agent's reason as its message), which returns the draft
+to the composer; an unknown outcome leaves the draft unconfirmed. An admission
+that answers after the steer admission bound goes through the same
+settlement. The composer keeps refusals it has seen until the draft they name
+is settled, so a refusal before the receipt, or one read from history when
+the conversation is shown again, still restores the draft. It also remembers
+each request whose row it has seen, so a confirmed steer stays settled
+whether its row comes before or after the receipt, and when a reopen's newest
+page no longer holds that row. Nothing is ever resent. The provider reports the turn's end once, after the steered
+part, so held messages still wait for the carried turn.
+
 Paused held messages reflect dormancy/revert. Pending steers stay paused after
 an idle/interrupted/completed transition until a later wake supersedes it.
 Settlement identity, not wall time, fences delayed wake acknowledgements.
@@ -1080,6 +1210,10 @@ Touch work tracks share `#chat-work-dock`, bounded by `--chat-visual-height`
 independent Workers/Pending content scrollers separate from the transcript.
 Desktop queue height uses 40% of the measured panel height, not a fixed rem
 estimate of the viewport.
+Expanded fine-pointer desktop cards instead share the measured remaining space:
+the transcript prefers half, bounded to 200–420px. Measured work/action floors
+and short-window emergency behavior still take precedence. Comfortable/touch
+allocation is unchanged; cards retain independent scrolling and visible headers.
 Short visual bands compact the header/composer; keyboard/short-landscape mode
 keeps both cards available with compact chrome. The outer surface normally
 cannot scroll; only physically insufficient bands allow native scrolling to
@@ -1089,12 +1223,133 @@ Hardware-keyboard editing retains the bottom safe inset without doubling it
 under a software keyboard. Touch Stop parent with worker records confirms its
 scope; detached workers remain running. Expanded work tracks hide the prompt rail so
 it cannot cover Stop targets. Transcript anchoring remains with its coordinated
-scroll owner; sending a prompt deliberately requests latest, remote dock growth
-preserves the reading anchor.
+scroll owner; sending a prompt and remote dock growth preserve a paused reader's
+anchor rather than requesting latest. Deliberate downward arrival within 48 CSS
+pixels of the bottom (including the boundary), or the latest-content control,
+resumes timeline following. Upward input still pauses immediately; restoration,
+layout clamps and unchanged scroll echoes do not impersonate reader arrival.
+Shell output keeps its independent approximately-bottom resumption policy.
 Dock growth reserves its final bounded height and reveals the added area over
 160ms; reduced motion applies it immediately. Reserving layout avoids racing
 animated scroll clamps with prompt echo removal; the coordinated scroll owner
 preserves transcript position across the single geometry change.
+
+Chat scrolling is tested at three seams: the coordinated scroll owner's
+public interface (controlled frames and geometry), the rendered chat UI
+(submission and view-state wiring), and browser E2E (real layout and motion).
+Shared transcript geometry supplies a coarse item anchor plus an optional
+opaque markdown-content key and offset, so growth inside one long message does
+not move unchanged text being read. A fine key can identify a UTF-16 character
+within a block; current text nodes and Range geometry are resolved afresh so a
+paragraph can rewrap without losing the first visible text line. Browsers without
+usable caret/Range geometry fall back to the block anchor. Legacy item-only anchors
+remain valid; missing or ambiguous content keys fall back to the item rather than guessing
+at a repeated paragraph. An appended paragraph can retain its character anchor
+when exactly one current region matches the complete old-prefix fingerprint;
+rewrites and ambiguous matches still fall back without persisting raw text.
+Nested shell viewports keep their independent owners.
+Genuine reader movement captures a fresh reading point; correction echoes retain
+the previous point so repeated width changes cannot silently select another line.
+When a reader is paused and no answer hold or navigation restore is active,
+activating a disclosure summary selects its row before layout changes, even
+if a passive correction is already queued. A renderer-generated toggle
+cannot take that priority.
+Native keyboard and accessibility focus navigation remains authoritative; a
+focused button alone does not establish a temporary handoff. A focus transition
+can place several ancestor scrollports; each retires smooth catch-up only for
+its own actual reveal, with range clamps excluded. The observation expires at
+the next correction frame or newer reader input.
+Request-pill jumps retain their logical target until queued rendering finishes,
+then center the current card through the owner without a second native scroll.
+Disclosures focus their summary so Tab can reach the request's controls.
+Passive same-view snapshots retain that logical
+jump for revalidation against the refreshed transcript, not its old DOM target
+or animation. Removal, departure and newer reader choices
+cancel that one-shot navigation instead of focusing a stale card.
+Render-owned loss of request focus may transfer to the replacement card; a
+subsequent focus choice invalidates that proof rather than being overwritten.
+Reading geometry excludes descendants hidden by closed disclosure groups, even
+when content-visibility supplies nonzero placeholder boxes. A closed row's own
+summary remains eligible; offscreen retained rows are not discarded merely
+because the browser skips their rendering work.
+Loaded ordinary assistant messages use normal layout, so already available text
+keeps real geometry as it enters the viewport. Activity rows/groups retain
+content-visibility skipping, and closed tool bodies remain deferred. There is no
+scripted nearby-row warmup or size cache. This trades some initial layout work
+for stable long-history text; browser regressions measure body readiness and
+same-word offsets, not physical-device pixel paint.
+For a freshly installed parent or child view without a saved reading anchor,
+the UI renders the transcript before letting its existing scroll owner perform
+initial instant placement on the following animation frame. This avoids the
+observed startup rollback after same-frame placement; it is one cancellable
+placement, not a retry. Hiding cancels queued work without discarding the
+same view's unconsumed instant placement. Reopening or replacing its snapshot
+uses current geometry. Departure and newer reader input clear that intent.
+The owner stages navigation restoration until an actual transcript render.
+Its existing input classification makes newer reader choices, including Latest,
+supersede that restoration; layout-only callbacks cannot manufacture a choice.
+Departure captures reading state under the displayed projection's conversation
+ID, falling back to the outgoing selection only while no projection is installed.
+Creation retains that selection locally before publishing the incoming ID for
+inventory reconciliation, so a pending outgoing snapshot also keeps its own state.
+Durable capture prefers pending placement over incidental live geometry and
+preserves the original reading intent beneath a temporary answer hold. UI keeps
+per-view identity and storage, not a second pending-placement state machine.
+After answer blur, passive same-view snapshots preserve the live reading position
+and retain the separate durable anchor for later departure; cancelling snapshot
+work is not itself a request to return to that earlier anchor.
+Empty loading renders retain placement through hide/reopen, resize and departure
+before a read completes. Header Back and browser Back share the finishing capture
+path. Legacy stored anchors retain their shape; a finite-offset variant preserves
+unanchored pauses without confusing them with following.
+Saved reading-anchor restoration and ordinary updates keep their same-frame
+render/correction transaction; focused answer holds retain their existing owner.
+When browser hit testing is usable, geometry resolves the first viewport row,
+the retained row and any explicitly activated row directly instead of measuring
+all loaded history. Unavailable or unusable hit testing retains the full-scan
+fallback; Markdown and character anchors use the same geometry in either path.
+Following measures only scroll extents, not transcript items or markdown blocks.
+Native history scrolling classifies movement from extents before taking at most
+one semantic measurement for that event. Continuous upward touch movement captures
+pause intent once per owned gesture phase; actual native scroll events still
+refresh the reading point. New layout work, corrections, direction changes and
+renewed gestures invalidate that reuse, so it cannot suppress a new interruption.
+Following uses bounded, interruptible movement rather than repeatedly restarting
+native smooth scrolling. Reduced motion disables animation; initial presentation
+and saved-position restoration are direct. Each conversation/task view retains
+its own reading anchor and follow intent within the client session.
+Native bottom settling remains browser-owned: follow frames do not clamp an
+elastic excursion or round an idle subpixel arrival to the exact bottom.
+Rebound alone does not pause following; deliberate upward input still does.
+Initial placement, control reveals and requested instant placement remain direct.
+
+Run the focused unit/UI and browser checks with:
+
+```sh
+bun test src/chat/anchor.test.ts src/chat/coordinated-scroll.test.ts \
+  src/chat/ui.test.ts src/chat/shell-output.test.ts src/chat/shell-output-window.test.ts
+bun run test:e2e:perf -- tests/e2e/chat-scroll-contract.e2e.ts \
+  tests/e2e/chat-history-scroll.e2e.ts tests/e2e/chat-follow-stability.e2e.ts \
+  tests/e2e/chat-sync-scroll.e2e.ts tests/e2e/chat-text-preparation.e2e.ts
+```
+
+The contract suite measures actual intermediate positions,
+monotonic following, live catch-up after the last layout update against a loose
+guard, and reading-anchor drift within 2px. The 300ms catch-up limit is enforced
+on controlled frame clocks in `coordinated-scroll.test.ts` and
+`shell-output.test.ts`, because live rAF samples include renderer scheduling
+jitter. The existing stability
+suites additionally guard the single automatic position writer per frame and
+layout-work budgets. Tests tagged `@perf` run in the existing isolated CI perf
+project; frame traces and failure diagnostics are attached to the test report.
+Control-handoff tests make preparatory navigation explicit before recording the
+reading-position baseline, so revealing an offscreen control is not mistaken for
+movement caused by the handoff itself.
+Synthetic fixtures make regression checks repeatable without paid model calls;
+read-only real-session inspection is supplementary, not a deterministic CI
+guarantee or proof about every device's frame rate.
+History-work cases bound row measurements in real browser layout; synthetic touch
+and elastic-position tests do not reproduce physical iPhone Safari inertia.
 
 A Claude Code conversation's session lifetime (`src/chat/claude/provider.ts`) follows the work, not the first result: the SDK session is retired on a turn's result only when no accepted prompt is pending, no unprompted follow-up is in flight, and the background set (`background_tasks_changed`, ambient tasks excluded) is empty. While the set is non-empty the conversation reports `background`. When a backgrounded task settles the CLI starts a follow-up turn by itself (see the D9 spike in the change's design notes); the provider reports that turn as running and completed like any other. A set that empties with no follow-up returns the conversation to idle after a short grace window. Scheduled wakeups from `ScheduleWakeup`, `CronCreate`, and `/loop` hold the session the same way. The SDK sends no stream message for them, so the provider registers a `Stop` hook and level-sets the session's wakeups from its `session_crons`. The hook fires before the turn's `result`, so the set is current when retirement is decided. A result with wakeups pending and no background work reports `scheduled`. With both, `background` wins. A fired wakeup's turn reaches the host only as a `UserPromptSubmit` hook, with no `user` message on the stream, so the provider mints that turn's opening `user_message` itself, with `origin: "wakeup"`. It attributes the turn by the hook's `source`, or by the prompt matching a pending wakeup while no accepted prompt is outstanding. A cron missing from the next `Stop` fired if a turn was attributed to it. Otherwise the agent cancelled it. Resuming a session makes the CLI rebuild its `CronCreate` crons from the transcript, while a `ScheduleWakeup` never outlives its process. So when the stream ends or the workspace shuts down, a pending `ScheduleWakeup` is marked lost and a `CronCreate` cron paused. The provider tells them apart by the `CronCreate` result's `id` and the `ScheduleWakeup` call's prompt. The provider enforces a cancel itself, because the SDK has no call that deletes a cron. Cancelled ids live per conversation in its durable state, never hold a session, and have their fires answered with `decision: "block"` at the `UserPromptSubmit` hook. The `init`, `informational`, and `result` frames a blocked fire produces are swallowed. The per-wakeup cancel is `POST /api/chat/conversations/:id/wakeups/:wakeupId/cancel`. Release, `POST /api/chat/conversations/:id/release`, cancels every wakeup and retires the session. A conversation opened without a live session lists its paused crons, derived from the transcript by `transcriptCrons()` in `src/chat/claude/transcript.ts`: `CronCreate` results minus `CronDelete`d ids, fired or lapsed one-shots, and crons past the 7-day expiry. Nothing starts a session to keep a schedule running. Conversation titles follow the transcript's own entries: a user rename (`custom-title`) outranks Claude Code's generated title (`ai-title`), which outranks the first prompt.
 
@@ -1111,6 +1366,25 @@ Running background work is inspectable, not merely stoppable. The query asks for
 A run that streams nothing is followed from its transcript on disk. Claude Code writes every forked run's `agent-<id>.jsonl` as the run works (it appears within about a second and a half and grows with each record), and a `sub:` child's snapshot is already read from that file, so following it needs no new server path. While a drill-down is open on a run that is still running and whose stream has carried no record or text for about two seconds, `SilentRunFollower` (`chat/task-inspection.ts`) re-reads the child's snapshot every couple of seconds, and `refreshFromSnapshot` (`chat/projection.ts`) folds each page into the open projection in place: the page's items win where both hold one, older items the reader paged in stay, a page older than what the live stream has already applied is refused, and an identical read repaints nothing. A live record puts the clock back to a full quiet period — a status change does not, since it is not the run speaking — so a run that streams never trips it; one rule covers the typed command, which never streams, and is a harmless fallback for any run whose stream stalls. The settle needs care, because a silent run's last records (its closing thought, then the review itself) reach an open view only through a read made after it. A run that settles after speaking on its stream ends the follow, since its last word came that way; one that settles silent gets a read at once and one more a refresh period later, a bounded guard against a transcript flushed just behind the announcement. After that a settled run is never polled, and a hidden page defers a read rather than spending it. Tailing the file in the provider and emitting its records as events would be more machinery for a view only an open drill-down needs, with no gain over a snapshot that already dedupes by item id.
 
 What each agent's SDK declares that the timeline does not handle is recorded, not guessed: `bun run coverage:agents` (`scripts/agent-coverage.ts`) reads the installed SDKs' declaration files and runs every message type, block or part type, and tool name through the normalizers above and `describeToolDetail` (`src/chat/tool-detail.ts`), rendering the body of the [Agent SDK coverage dashboard](https://github.com/tjakobsson/uatu/issues/480), which `.github/workflows/agent-coverage.yml` publishes after every push to `main`. A hidden marker in that body records the published vocabulary, so the next run can comment on what a bump added or removed; nothing is committed. The normalizers report what they skip so the probe can observe it: an unrecognized event (`chat.event.unrecognized.<type>`, a Claude system subtype as `system.<subtype>`) and an unread content block or part inside a recognized event (`skippedBlocks`, counted as `chat.block.unrecognized.<type>`). The hand-kept inputs are the annotations modules `src/chat/claude/sdk-coverage.ts` and `src/chat/opencode/sdk-coverage.ts` (ignore reasons, behavior-missing flags, Claude tool wire names). `scripts/agent-coverage.test.ts` builds both reports from the installed SDKs, so a dependency bump fails CI only when an axis can no longer be read or an annotation goes stale, never because a version moved.
+
+### Agent runtimes
+
+Each registered agent is one `LazyChatService` (`src/chat/service.ts`) over that agent's `AgentRuntime`, passed explicitly with the agent's name. `registeredChatAgents()` (`src/chat/registered-agents.ts`, which `cli.ts` registers) lists OpenCode, Claude Code and Antigravity in picker order, the first being the server default, each with its descriptor (`ChatAgentDescriptor`: id, name and declared `login: { command, hubManaged }`), one constant in the agent's own folder (`src/chat/opencode/descriptor.ts`, `src/chat/claude/descriptor.ts`, `src/chat/antigravity/descriptor.ts`). Antigravity's login is `agy`'s own and not Hub-managed. The descriptor reaches the browser on every conversation summary and in the agent's chat status whatever its availability, so login guidance is known before the agent starts. The service knows no agent: it starts the runtime only for conversation-scoped work, builds the adapter once the runtime reports ready, and probes the provider with `listModels()` before trusting it. The two messages it writes itself name the owning agent: "<name> is restarting; chat will retry." when a ready runtime has no provider to give, and "The installed <name> version is not compatible with chat." when the provider fails that probe.
+
+There are two runtime kinds:
+
+- **A long-lived server.** OpenCode's `OpenCodeService` spawns and health-probes `opencode serve`; `openCodeAgentRuntime` (`src/chat/opencode/agent-runtime.ts`) holds its options and builds the provider for the generation the server answered with (see "OpenCode generations").
+- **An executable found on `PATH`, with no idle process.** `PathAgentRuntime` (`src/chat/path-agent-runtime.ts`) is configured by a binary name, a display name, probe arguments (`--version` by default), a version parser and, optionally, message overrides. Availability is executable discovery (`executable.ts`; the first match is probed, the rest are reported as shadowed in diagnostics) and one coalesced probe. The probe answers within 10 s of starting its child: a child still running then is sent SIGKILL and reported as a timeout, and output pipes a descendant still holds open are released, keeping what was read (the first 16 KiB of each, through `BoundedTextCapture`'s start retention, so the version line survives a long answer); a child that had already exited keeps its exit code. The probe runs as a process-group leader, and once it has answered its group is ended in the background (SIGTERM, a 500 ms grace, SIGKILL), so no helper it started outlives it. Its states are idle, starting, ready and unavailable (not installed or failed to start), with `endpoint: null` in diagnostics. `restart()` waits for a probe in flight, then probes again. Claude Code's `ClaudeRuntime` (`src/chat/claude/runtime.ts`) and Antigravity's `AntigravityRuntime` (`src/chat/antigravity/runtime.ts`, `agy --version`) are its configurations, and `pathAgentRuntime(runtime, createProvider)` turns one into an `AgentRuntime` whose provider gets the executable the probe found. The Hub's Agent accounts use `ClaudeRuntime` directly.
+
+A runtime that owns a long-lived child process (OpenCode's server, a per-conversation stdio child) stops it through `ManagedProcess` (`src/chat/managed-process.ts`): SIGTERM to the child's process group (the child itself on Windows), a grace period, then SIGKILL, joined by every caller. By default the child itself decides: SIGKILL follows only if it is still running after the grace, and termination finishes once its captured stderr has drained. That is OpenCode's mode. A per-conversation stdio child that starts its own workers opts into `escalation: "group"`: SIGKILL goes to the whole group if any member is still alive after the grace, even once the child has exited, and the waits for its exit and for the capture are each bounded by the grace, so termination ends within three grace periods; a capture still open then is released (`BoundedTextCapture.release()` cancels its read, freeing the pipe and keeping what it collected). Group escalation is POSIX-only: on Windows both modes signal only the direct child, as today. `BoundedTextCapture` keeps the last bytes of a stream for diagnostics and takes an optional scrubber; OpenCode's redacts its server password, both literally and in its Basic credential form. Spawning stays with each runtime, so stdio choices are its own: OpenCode ignores stdin, and a stdio child may pipe it. The version probe `PathAgentRuntime` runs (Claude Code's included) is not one of these: it SIGKILLs its own short-lived child directly 10 s after starting it and answers then, releasing output pipes a descendant still holds (`add-antigravity-chat` gives the probe this hard answer deadline).
+
+### Antigravity over ACP
+
+Antigravity (`src/chat/antigravity/`) speaks the Agent Client Protocol v1 to the installed `agy` (`agy acp`) through `@agentclientprotocol/sdk`. `connection.ts` owns one process and its connection: the client advertises no file-system or terminal capability, `session/update` is registered with a raw parser so the normalizer sees kinds the SDK does not know (and counts them), and `session/request_permission` goes to the provider. `AcpProcess.spawn()` hands the process to its owner before `initialize` answers; the provider keeps it until `settled`, after the process and its process group are gone, so `dispose()` ends a child stuck in `initialize` or `session/list`, and a leader that exits on its own has its group reaped through `ManagedProcess` group escalation. Closing ends stdin first (agy leaves within about 200 ms), then escalates; `STDIN_CLOSE_GRACE_MS` plus three `TERM_GRACE_MS` stay under the Hub's `SIGTERM_GRACE_MS`, which a test holds.
+
+`provider.ts` runs one process per live conversation (a turn running, a permission open, or a history read or prompt being prepared, counted as holds) and releases it after five idle minutes; listing uses a short-lived process. Every call agy must answer before a turn can run (`initialize`, `session/list`, `session/new`, `session/load`, and the model, thinking-level and mode changes) has the provider's setup deadline; a change left unanswered retires the conversation's process, so the next submission or Stop starts afresh. Before every `session/load` the id needs positive evidence from a fresh `session/list`, since agy answers a load of an unknown id and fails the next prompt; the listing follows agy's cursors to the end within the listing deadline, a listing that cannot finish fails as unavailable rather than vouching for anything, and a finished listing evicts cached ids it no longer holds, apart from sessions created here that agy does not list yet. History is a per-conversation store: `session/load` replay is collected into its own buffer and committed only when the load succeeds, then `transcript.ts` adds what replay omits from agy's transcript (`~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript.jsonl`, read-only, at most 16 MiB read through one handle): for each user turn whose words match the request agy recorded (and, once words prove the transcript, each image-only turn recorded without words at the same position; a conversation of image-only turns matches a transcript whose requests are all wordless, as many and at the same positions), file-read output and denials matched by tool order, and a usage carrier; a turn without that identity keeps its replayed rows. Any transcript it cannot vouch for leaves replay as it is. A -32000 (login missing) from `session/new`, or from a read with no transcript, is `AgentLoginRequiredError` (`src/chat/provider.ts`), which the route answers as a 409 `agent-login-required` with how to log in, and the picker then rereads the agent's status so its login notice shows. When a load fails with agy's -32000, a listed conversation is read from the transcript alone; without one the read fails and the login notice stands. While the login is missing every read is the transcript alone: between turns it replaces the store and releases the process, so a read after the login returns loads afresh; during a turn it is built beside the store, so the turn's own rows keep streaming. The store is no copy of uatu's own: releasing a conversation's process drops it, and the next read loads again. Live updates extend the same store, which history pages serve.
+
+Ids are positional because agy sends none: the k-th user message is `<session>.u<k>`, replies and thoughts after it `<session>.a<k>.<j>` and `.r<k>.<j>`, tools are agy's tool call ids, and visual capture identities are `antigravity:message:<id>`. A live turn shares one provisional turn token, closed at its end; replay rows carry closed authoritative tokens and sealed text. A steer is a further `session/prompt` in the running turn (`immediate-steering`): only the steer's own answer is evidence about it, because agy ends the earlier prompt with an ordinary `end_turn`. The provider answers a steer at once with a `confirmation` promise; the adapter answers the client `awaitingConfirmation` and releases the admission lane, so follow-ups queue and further steers go out while it waits, and the client keeps the steer as an unconfirmed draft. A result other than `cancelled` accepts it, and its row then appears where agy took it in. Sending moves nothing in the stream: the steer takes the next user position only when the prompt before it answers, which is when agy takes it in, so what agy streams from then on is numbered after it as replay numbers it, and a steer refused before that leaves the running reply and later ids untouched (one refused after being taken in, with nothing numbered after it, gives its position back). Until acceptance the provider's answer names a provisional message id; the confirmation names the row's own, and its time, which is when agy took the steer in: no earlier than any row before it, and every row streamed afterwards is stamped later, so a client that orders rows by time puts the steer where history has it. An error answer before agy streamed anything for the steer is a definite refusal (an error after it began answering keeps the steer's row and fails the turn, a -32000 with the login notice), which the adapter publishes as a `steer-refused` notice naming the request so the client returns the draft, and the prompt before it carries the turn again, its end reported as it came; a `cancelled` result or the connection ending leaves the outcome unknown. The end of a prompt a steer superseded publishes nothing, so the turn ends once. Permissions use `PendingInteractions`: the card offers agy's allow-once options as choices plus Reject, names the call when agy gives no file locations, and cancel or exit abandons it with ACP's `cancelled` outcome. Models come from config options (a model family plus `thought_level`), with levels from the legacy ids that extend a family; without config options a choice is applied by selecting the legacy id through agy's `session/set_model`. The chosen model, level and mode are applied again after every load. `usage_update` feeds the context report, which stays after the usage carriers (they sum a turn's prompts, and the context readout takes the newest), live and on reopen, and each prompt's unstable `usage` adds into the turn's carrier (an input agy took, the opening prompt or an accepted steer, whose own prompt reports none takes the transcript's tokens for the same request instead, never both), which `pricing.ts` prices from the generated `prices.ts` (models.dev snapshot, `scripts/update-antigravity-prices.ts`). The coverage report reads ACP's vocabulary from the SDK's `schema/v1/schema.json` and exported method lists (`sdk-coverage.ts` explains the methods it leaves unused).
 
 ### OpenCode generations
 
@@ -1161,19 +1435,387 @@ window, not an exact job start: `time.ran` precedes permission approval, while
 accepted-running tool success (`time.completed`, or its native success-event
 clock) bounds admission from above. Input-content order can differ from call
 order. Aliases require complete child history placing both windows wholly within
-one interval, with distinct native start coordinates. A boundary strictly between
-the incoming window and every prior alias's window preserves that separate
-occurrence for later aliases, rather than superseding it by content position.
+one interval, with distinct native start coordinates. A boundary strictly after
+one complete window and before another invocation's native start preserves their
+separate occurrences, rather than superseding by content position. Excluding the
+later invocation does not require its acceptance clock and does not prove aliasing.
 Missing, tied, reversed or boundary-straddling windows cannot supply this proof.
 This history-only exception preserves parent transcript order; live supersession
 and retained control revocations are unchanged.
 
-An idle boundary alone never completes a worker. Explicit reports remain readable
-when their occurrence is ambiguous; in particular, a report before or tied to a
+Activity recovery is independent of Stop authorization. A fresh, complete,
+workspace-owned agent transcript plus active-session inventory can verify the
+single unambiguous running occurrence after any stream reconnect. Finished
+occurrences do not compete with that current run; ambiguous running occurrences
+still do. Missing child history, foreign ownership, a later idle boundary,
+or retained live contradictions still withhold Working. Shells retain their
+cold-start generation fence because their history cannot reconstruct equivalent
+execution intervals. None of these activity reads restores revoked Stop proof.
+Before granting history-only Working, recovery also consults the existing scoped
+execution ledger, even when no launcher was retained. An observed end at or after
+the admission window's lower bound, or a later distinct execution starting beyond
+its upper bound, vetoes attribution of active-session membership to that launch.
+Scoped native boundaries observed before the first child ownership read are kept
+in the bounded pre-ownership store described below, outside the shared budget
+until the child becomes a worker, without admitting a parent/child association.
+A committed child revert cannot erase this already processed counterproof.
+An ordinary reconnect keeps it; only replacing a saturated ledger discards it.
+The old row becomes activity-unavailable with no invented outcome/end clock or
+new Stop authority; its execution clock does not restart. Boundaries before a
+new admission, unrelated/foreign events, a first execution starting after
+background admission, and exact start replays do not create that veto. This is a
+read of the existing bounded ledger and its pre-ownership store, not another
+observation cache or buffer.
+Distinct-start counterproof keeps the greatest observed native start clock (or
+an unknown-clock veto) in one scalar inside the existing ledger record. An older
+start replay may not erase that negative evidence or revive the old execution;
+the scalar never supplies a positive start, end, outcome or Stop timestamp.
+Outcome/activity attribution retains up to 128 distinct native start-proof
+digests with their clocks per child in that same byte-budgeted record. Full
+proof identity includes native ID, clock, durable coordinates and semantic
+fingerprint: equal clocks alone do not make two proofs a replay. Replays coalesce;
+exceeding the cap
+leaves a sticky attribution-only unknown rather than discarding an intervening
+start. A later start beyond an outcome cannot erase an earlier start inside
+its interval. Start comparisons use the candidate admission's preceding scoped
+observed/transcript end, not the globally earliest start. The first start in
+that interval remains compatible with admission, including a delayed first
+start; multiple distinct starts in the candidate interval veto uniqueness even
+inside the admission window, before launcher acceptance returns. Without an
+enclosing boundary, starts before this admission alone do not compete with it;
+the existing scalar remains conservative. Unknown clocks and caps fail closed.
+Transcript interval context is veto-only: it never enters live execution,
+ownership or Stop ledgers. Cold read leases retain only one interval lower-bound
+scalar per scoped child. Admission clocks are required to compare scoped observed
+start/end counterproof, not as an additional positive activity prerequisite when
+no such counterproof exists. Fresh owned history plus active inventory can still
+establish cold activity in that case; it does not establish Stop readiness.
+Unknown observed starts and retention gaps remain conservative.
+A captured activity source that merely read a prior typed idle does not gain a
+blanket execution-event fence for the new admission. Historical outcomes use
+the separate session-counter publication rule below. Aggregate ledger saturation
+still withholds inferred outcomes, not independently covered control/history recovery.
+
+Exact retained start proofs, including nonconsecutive replays, coalesce without a live
+occurrence or pending binding. Changed identity, clock or payload is not replay;
+deduplication grants no ownership, new occurrence or Stop authority. Capped
+proof digests remain deny-only through ledger retirement; no native proof bodies
+or additional event log are retained for multiplicity.
+
+Cold Working also requires absence of competing unclassified same-child agent
+invocations in the complete parent history, including hidden calls. Requested
+child identity is deny-only and never authorizes child IO, a worker row or Stop;
+reported child identity takes precedence. Calls disjoint before the candidate's
+preceding child end do not compete. Exact launcher restatement is not another
+invocation. An ambiguous active child can remain session-active, not Working.
+
+**Report-free outcome publication.** `opencode/v2/session-changes.ts` maintains
+one change counter per observed session. A source captures the parent counter
+before its first native request and each child counter before that child's first
+ownership/history request. Complete history, session-record, inbox and active
+membership facets initialize without a bump; subsequent differing observations
+advance the counter. New or changed native stream deltas advance it too.
+Identical already-known observations do not. This rule uses observation order:
+even a differing older or ownerless response can withhold inference, without
+gaining authority to replace a newer cache value.
+
+At final synchronous publication, the optional source-guard operation
+`projectInferredOutcome` compares the parent and child counters for each
+report-free inferred terminal row. Mismatch projects only that row as Unresolved
+(`status: "running"`, `stateUncertain: true`, `outcomeWithheld: true`) and
+nondismissible. It does not fail the parent read or trigger an automatic retry.
+The adapter repeats this per-item projection at publication. `isCurrent` and
+`retain` continue to own the separate ownership, activity and bounded-lifetime
+contract; explicit parent reports and independently verified activity/Stop do
+not derive authority from the counter.
+
+Parent history can finish while children stream, but historical inference
+requires an unchanged observation window. Even ordinary new output can withhold
+an otherwise unchanged old idle outcome. This deliberately conservative rule
+replaces selective outcome counterproof and transfer/retry machinery. The store
+keeps digests only: four complete facets and at most 256 delta facets per
+session, with a normal 8192-session capacity plus live read pins. Pins prevent
+eviction from resetting a consumer's counter; release ends their lifetime.
+
+Covered same-execution Ended activity without a result also withdraws an older
+report-free inferred outcome. It preserves the native end clock and legitimate
+dismissibility unless `outcomeWithheld: true` independently forbids dismissal;
+it creates no result, running clock or Stop authority. Sparse updates cannot
+erase the withheld-outcome barrier. A fresh authoritative terminal result can
+replace or clear it, including when the previous activity was Unavailable or Ended.
+
+**Native-history reuse has one qualification owner.** The OpenCode-v2-local
+`opencode/v2/native-history.ts` module owns complete native transcript reads and
+the inbox/record observations that qualify their pending and installed reuse.
+Its interface hides mutable qualification metadata. The unchanged shared
+`HistoryReuse` helper supplies bounded storage, coalescing and cancellation;
+other providers retain their existing helper contract. Worker attribution,
+observation counters, activity, ownership, Stop and dismissal authority remain
+outside the module.
+
+Relevant contradictory native observations can deny reuse even when their
+requests began earlier. They cannot replace raw history as newer truth, grant
+report authority or start IO. An installed parent entry compares inbox reports
+against its actual native launcher/report scope: unrelated, prelaunch and
+already-covered reports remain quiet. Pending entries lack that scope, so a
+positive parent-scoped response or overflow can conservatively retire their
+installation slot without creating a worker outcome. Existing healthy waiters
+still finish; a later independent reader may load current native history.
+Exact terminal replay identities, like starts, remain in the same serialized,
+aggregate-budgeted execution ledger across negative-only retirement. Up to 128
+distinct terminal identities per session are recognized; overflow makes that
+session's own ends unknown, which is sticky and withholds its activity, outcome
+inference and Stop basis without touching other sessions. Live retention keeps
+one tally of distinct end identities, proof keys plus the clocks of ends without
+a proof, so ends with and without proofs share the one 128-end cap. The cap keeps
+per-session memory bounded, and reaching it fails closed. A complete-history
+fold keeps every transcript end. Both ledgers record execution boundaries only for a
+known or possible worker: a verified parent, an observed birth with a parent, a
+task, or retained boundary evidence (a start alone never makes one). A
+top-level conversation's turns and a read-only session lookup add nothing to
+either ledger. Any other session's boundaries go to a pre-ownership store
+outside both budgets, kept in the ledger's own per-session form: distinct start
+proofs and clocks, end clocks and terminal identities, each up to 128 before
+that session's own starts or ends become unknown. A live boundary without a
+usable native proof is kept as an unknown start or end count for Stop admission
+only, so it still withholds a later Stop basis as main's control turn note did,
+without changing activity or outcome inference. Cold-recovery and replay
+queries read the store for a session the ledger does not hold, so task 5.30's
+vetoes, distinct-start counting and retired-start binding behave as if the
+boundaries were in the ledger. When the session becomes a worker, live or by a
+history reconciliation's ownership verification, its evidence moves into the
+ledger and counts against the shared budget from then on; that move asserts no
+ownership. The
+control ledger does not note those turns. Stop admission instead applies the
+store's counts and latest proofs as main applied its turn notes: a consumed or
+historical proof is skipped, any other revokes, and an unknown count leaves
+admission unresolved. The store holds at most 4,096 sessions and 1 MiB of
+serialized payload. Over the byte cap, the least recently active full session is
+compacted to a marker whose ends and start clocks are unknown, a few hundred
+bytes that stay exact, fail-closed evidence for that session; a full session
+costs about 1.5 KB after one turn and up to about 32 KB at 128 turns. Compaction
+also comes first at the session-count limit. Only a marker is ever dropped,
+oldest first, and only when compaction cannot bring the store within its caps. A drop sets a sticky loss
+flag: any agent worker without a birth observed in the current subscription has
+unknown ends and starts, across ordinary reconnects, until the ledger is
+replaced after saturation. Workers born live and shells, which have no execution
+boundaries, are unaffected. A parentless owned record, from a lookup or a
+listing, proves a session top-level and removes it from the store without loss.
+The store retires with the ledger, survives an ordinary reconnect, and is
+replaced only with the ledger.
+Replaying an
+earlier observed terminal after a later one cannot revoke a current lease or
+bind that proof to a new occurrence.
+
+Qualification belongs to the cache entry before any worker consumer exists.
+Record visibility and native transcript contradictions affect pending as well
+as installed eligibility; retired native replies are still observations, not
+permission to install over a replacement. Entering staging can retain complete
+raw history, while changed/cleared staging may represent removed content and
+deny reuse. Older contradictory replies remain deny-only and never replace a
+newer visibility baseline. Equal and disjoint observations preserve reuse.
+Metadata follows entry lifetime rather than a separate session ledger; eviction,
+generation invalidation and disposal retain their existing storage behavior.
+
+A reload can itself change an observation counter. For example, an old Succeeded
+reply may deny a cached Failed transcript; the independent Failed reload crosses
+the captured counter window and therefore withholds. A separately initiated
+quiet read can then recover Failed. Cache qualification does not move captures,
+invent native payloads or automatically retry to obtain that result. See
+`docs/adr/0001-native-history-reuse-qualification.md` for the accepted trade-off.
+
+Stream retirement strips the existing worker ledger down to negative execution
+continuity instead of discarding it. Scoped end boundaries, start-clock vetoes,
+unknown-clock/retention gaps and exact execution replay tombstones survive across
+subscriptions of the same provider. Ownership, births, tasks, invocations,
+requests, outcomes and occurrence/pending bindings do not survive. Replay proof
+identity is deny-only and cannot supply activity, execution timestamps or Stop
+witnesses for a new generation. Current history/inventory can still establish
+unrelated or compatible new-admission cold activity without borrowing live proof.
+Retained starts are explicitly retired and excluded from positive unbound-start
+admission when a launcher is restated on a later subscription. Exact old-start
+replay stays negative; a distinct current-subscription start remains eligible for
+ordinary activity binding, without restoring Stop across the observation gap.
+The same entry/byte accounting includes the retained control ledger; apart from
+the bounded pre-ownership store above, no second counterproof cache is created. Aggregate saturation stays fail-closed for the
+rest of that subscription and the disconnected gap after it; the next
+subscription replaces a saturated ledger with a fresh one, and scoped recovery
+reads supply authority from then on. The observation gap also ends the control
+ledger's projection-loss latch: a worker born after the gap can gain Stop again,
+while a pre-gap worker stays unavailable. This replaces task 5.54's sticky
+saturation, as the maintainer's review of PR #625 requested. Disconnected reads
+consult the stripped ledger too. Provider disposal releases
+it; workspace/provider instances never share it.
+
+Cold activity publication has a separate native active-inventory dependency.
+After parent history declares its bounded child scope, recovery starts the
+existing active-inventory read and retains only one ordered membership bit per
+scoped child on the existing source lease. A newer inactive observation marks
+only dependent cold activity unavailable and revokes an already returned cold
+activity lease. Request order protects newer evidence from older overlapping
+responses; cancellation is checked before observation. Unchanged membership,
+other-child changes and independently live controls do not borrow this cold
+authority. No global inventory snapshot, extra read, outcome or Stop proof is
+retained. Starting inventory after scope declaration trades some read
+parallelism for bounded pending-read counterproof without a workspace-wide buffer.
+
+Pending notifications are folded after stored messages, not necessarily in their
+native chronological order. During complete-history recovery, a dated report
+cannot invalidate an occurrence whose launch begins after that report. It may
+settle its eligible earlier occurrence; undated reports remain conservative.
+Covered Running/session-active evidence can withdraw a report-free historical
+completion under the same row/task/type/child and proven execution-alias checks
+as Working evidence. Session-active does not restart an execution clock, grant
+Stop, or remain dismissible as a terminal outcome. Explicit reports and changed
+executions retain their precedence and identity boundaries.
+
+A bare idle boundary alone never completes a worker.
+Exact terminal-event replay is recognized from its retained native proof even
+without a retained worker occurrence. ID, clock, durable metadata and semantic
+payload must still match. Replay grants no ownership/outcome/Stop authority and
+cannot settle a newly admitted occurrence. Missing proof retention after saturation
+does not suppress a potentially new boundary; recovery remains conservative.
+
+Native child idle records
+with an explicit `succeeded`, `failed` or `interrupted` outcome can recover the
+corresponding terminal status when a parent notification is missing. This requires
+complete scoped child history and exactly one occurrence whose entire admission
+window lies after the previous idle and before this first enclosing idle.
+Missing-clock, tied, straddling and already-terminal competing occurrences still
+block attribution. Unknown outcomes remain boundaries only. This history-only
+fold also uses scoped observed execution ends that survive transcript reverts
+as veto-only interval boundaries. Matching observed/transcript clocks are not
+counted twice, while duplicate transcript clocks remain ambiguous. An earlier
+observed end or a distinct start separating the admission from a later outcome
+vetoes that outcome; a matching unique terminal can still settle its admission.
+An undated observed end leaves a sticky unknown-clock veto in the existing
+budgeted ledger record. These extra boundaries and retention gaps apply inside
+outcome inference only, not the shared control/admission or visibility fold.
+They cannot suppress compatible ended activity or independently covered Stop
+recovery after unrelated projection saturation. None of these retained events supplies a positive
+outcome, report timestamp or Stop proof, and explicit parent reports retain
+precedence. This history-only attribution counts the complete native parent's
+competing occurrences even when
+a staged parent revert hides their rows. Prefix visibility cannot turn an
+ambiguous child outcome into a terminal result; launches proven to belong to
+separate child intervals or other children do not compete for that outcome.
+Foreground subagent invocations also supply negative interval evidence for the
+same owned child, without becoming worker rows or outcome targets. Pending or
+running calls that only request that independently owned child are veto-only
+evidence too: they establish no ownership, requested-child reads, rows or
+controls, and a reported accepted child takes precedence over requested intent.
+The complete parent history supplies these vetoes even for hidden invocations.
+Publication then applies the session-counter rule above, rather than selectively
+revalidating individual inferred outcomes.
+Stored parent report clocks describe delivery, not the child's execution end.
+A report delivered after multiple runs cannot be assigned by excluding all but
+the latest admission. Otherwise ambiguous reused-child correlation requires a
+unique exact match to a terminal child response within an unambiguous owned
+execution interval. Missing or duplicate matches remain uncorrelated; matching
+descriptions, aggregate child success and delivery order supply no identity.
+The adapter also retracts an already cached history-only completion when the
+covered complete source returns the same qualified execution as unresolved.
+That replacement clears stale terminal fields instead of merging them back.
+It also accepts covered Working/Needs-answer evidence after a committed child
+revert removes an inferred end, restoring running state, progress and the
+execution clock. Missing Stop proof does not negate that activity authority.
+Explicit parent reports and terminal updates received during the read retain
+their existing precedence; an unguarded provider or ambiguous identity supplies
+no such replacement authority.
+Automatic scheduler admission uses that same exact-execution, report-free
+replacement predicate under its source and row-change fences, rather than
+allowing sparse upsert merging to retain a revoked inferred completion.
+This fallback invents neither result text nor a parent result ID. A fresh scoped
+child record supplies outcome visibility: only typed outcomes in the visible
+prefix can settle work. A staged suffix is not positive evidence; clearing it
+restores eligibility, while committing removes it. Complete stored boundaries
+still supply conservative admission/control vetoes. Unavailable ownership or
+visibility withholds inference. The counter projection governs inferred-outcome
+publication; native request ordering still protects the separate activity guards,
+while relevant contradictory observations can deny raw-history reuse regardless
+of request start order. Existing ownership, stream-generation and Stop fences
+remain required. See [Worker dismissal reads](docs/worker-dismissal-read-architecture.md)
+for the bounded counter contract and Hub/browser persistence boundary.
+When a returned result still relies on history-only activity, its source also
+retains that publication dependency. A later owned terminal event or ordered
+child-history or parent-launch counterproof revokes the returned guard, including while an
+automatic recovery awaits interactions. Before return, deny-only activity
+withdrawal still permits fresh outcome folding; retained live occurrences keep
+their independent current-lifecycle projection and Stop rules.
+That activity dependency also covers a distinct execution start with no observed
+end. Its existing child slot retains the exact immutable cold occurrence, so
+processed starts are checked against the same admission predicate as a fresh
+recovery, not every launcher ever seen for that child. Before return, a
+contradicting start withdraws Working without blanket control-read invalidation;
+after return it revokes the activity lease through scheduler admission. First
+late starts, exact replays, text noise and unrelated/foreign events do not create
+this veto. The slot keeps its existing read lease/deadline and child scope; no
+event log, global cache or new positive/Stop authority is introduced.
+When fresh covered evidence withdraws a published report-free outcome, the
+adapter matches intersecting proven execution alias sets, not just their sorted
+primary IDs. Row/task/type/child checks and explicit-report precedence remain
+required. This identity match cannot supply a Stop basis.
+If a compatible retained alias cohort grows while an older row is awaiting
+publication, the older row stays inspectable with activity unavailable. Neither
+activity nor Stop projection borrows the newer cohort's valid basis.
+Native-read and SSE parent-launch counterproof protect returned cold activity.
+A source with already observed launch
+counterproof cannot acquire new history-only activity publication authority.
+The parent-launch baseline is registered before the first child ownership await.
+Each read owns its baseline from native parent-history consumption through its
+visible/full folds and publication; an overlapping older response cannot assign
+facts to a newer read, even when transcript transport is shared.
+An overlapping response that abstains is not promoted to a new native
+counterproof baseline against later reuse of the newer observation. Direct
+child-history owners retain their own ordered observations for the same rule.
+Launcher events received before that initial response are buffered on the read and compared when
+its inventory becomes known. The deny-only buffer coalesces exact replays and is
+limited to 256 facts / 64 KiB of serialized UTF-16 evidence; saturation withholds
+dependent history authority rather than granting ownership or Stop authority.
+Changes observed there remain deny-only until activity authority is used:
+unverified launch intent grants neither ownership, child reads nor Stop,
+and collecting counterproof alone does not invalidate unrelated control reads.
+Activity-only child observation also remains continuous before return, including
+the final parent lookup. Ordered idle counterproof is retained during that
+window without blanket invalidation of prepublication Stop reads; acquiring
+history-only activity authority checks the retained counterproof.
+The cold native-read dependency is registered when the fold captures Working,
+before that final lookup, but capture is not publication. A newer inactive
+inventory downgrade cannot hide ordered child-history counterproof by removing
+the row from the later Working scan. A stream boundary received before return
+instead withdraws pending Working and retires that pending capture without
+blanket-invalidating the control read. The final visibility fold may consume
+the actual outcome under its own source. Already-published activity still
+revokes on a relevant stream boundary; that publication fence is not relaxed.
+After return, the same change revokes the retained publication dependency.
+Staged-parent visibility rereads own an additional bounded source lease, since
+their visible/full-history folds can first consume an outcome after the inventory
+source is captured. That lease is published to source observers and checked
+alongside inventory authority before returning the reconciled workers.
+Automatic background recovery retains those same sources while its concurrent
+permission and question reads finish, and validates them again at projection
+admission. One cycle owner uses the covered-history deadline (25 seconds by
+default), starting when native source evidence transfers rather than during
+queue/ownership IO; completion, error, cancellation, reconnect and retirement
+release its leases. Cancelled transports still drain before another read takes
+their scheduler slot. Identical pending-notice enqueue replays are checked by
+normalized content, not delivery clocks; changed payloads and delivery/removal
+still revoke the source. Superseded evidence cannot publish activity or consume
+recovery progress. Report-free outcomes also pass the final counter projection;
+compatible output can proceed without preserving historical outcome inference.
+
+Explicit reports remain readable when their occurrence is ambiguous; in particular, a report before or tied to a
 known accepted-running success cannot settle that launch, and an ambiguous
 admission window cannot justify report assignment. A unique explicit report may
 still settle a legacy launch without a recorded acceptance clock, but missing
-clocks never prove aliasing. An old result cannot settle a newer run.
+clocks never prove aliasing. An old result cannot settle a newer run, and an
+aggregate successor name cannot select an arbitrary worker.
+For complete-history subagent reports, `historicalReportSeparated` excludes an
+older admission only when two distinct native end boundaries at or before the
+report prove its whole window lies before the earlier boundary. One end alone
+cannot distinguish a delayed older report. A missing first report therefore
+need not make a later uniquely attributable run uncertain; unknown, tied,
+straddling or overlapping intervals still abstain.
 
 Live projection correlation and control evidence share a bound of 8,192 entries /
 4 MiB of conservative serialized UTF-16 payload, not a heap guarantee.
@@ -1182,8 +1824,9 @@ aggregate, including sixteen-guard / 128 KiB admission headroom.
 The byte ledger serializes only inserted or changed entries, subtracts their
 cached sizes on replacement/removal, and includes JSON escaping and collection
 overhead; unrelated events do not rescan retained history. Projection saturation
-discards disposable correlation records and latches read-only recovery, without
-clearing retained control proof or known revocations. Healthy retained targets
+discards disposable correlation records and latches read-only recovery until the
+next observation gap, without clearing retained control proof or known
+revocations. The control cohort's own capacity closure stays sticky. Healthy retained targets
 can remain controllable without reconnect. Missing, revoked or overflowed proof
 uses the existing uncertain state and withholds Stop consistently in live,
 history and reconciliation results. Target-specific unavailable stubs prevent
@@ -1303,7 +1946,7 @@ focused surviving worker/action rather than leaving keyboard focus on the body.
 See [Chat's limitations](docs/CHAT.md#background-workers-opencode-v2)
 and the pinned source evidence in `opencode-v2-background-work/design.md`.
 
-OpenCode 1.x and 2.x have different server APIs, and a workspace has whichever one its `opencode` on `PATH` is. `src/chat/opencode/opencode-service.ts` spawns `opencode serve` the same way for both (loopback, random port, one password under both `OPENCODE_PASSWORD` and `OPENCODE_SERVER_PASSWORD`) and decides the generation from the readiness answer, never from `--version` text or the binary's path: each probe cycle asks `GET /api/info` (2.x: `{ version, pid, urls }`) and then `GET /global/health` (1.x: `{ healthy, version }`), and the first well-formed body decides. A 2.x server answers every path it does not know — including the 1.x health path — with its web UI's HTML page and a 200, which is why a successful status alone is never readiness. The decision is fixed for that server's lifetime and carried on `OpenCodeConnection.generation`; `openCodeAgentRuntime` in `src/chat/service.ts` picks the provider from it, and a restart decides again, so a replaced binary is served by its own generation without a workspace restart. The reported version is bare semver for both (`1.18.31`, `2.0.13`), so the generation is legible from the status object without a new field.
+OpenCode 1.x and 2.x have different server APIs, and a workspace has whichever one its `opencode` on `PATH` is. `src/chat/opencode/opencode-service.ts` spawns `opencode serve` the same way for both (loopback, random port, one password under both `OPENCODE_PASSWORD` and `OPENCODE_SERVER_PASSWORD`) and decides the generation from the readiness answer, never from `--version` text or the binary's path: each probe cycle asks `GET /api/info` (2.x: `{ version, pid, urls }`) and then `GET /global/health` (1.x: `{ healthy, version }`), and the first well-formed body decides. A 2.x server answers every path it does not know — including the 1.x health path — with its web UI's HTML page and a 200, which is why a successful status alone is never readiness. The decision is fixed for that server's lifetime and carried on `OpenCodeConnection.generation`; `openCodeAgentRuntime` in `src/chat/opencode/agent-runtime.ts` picks the provider from it, and a restart decides again, so a replaced binary is served by its own generation without a workspace restart. The reported version is bare semver for both (`1.18.31`, `2.0.13`), so the generation is legible from the status object without a new field.
 
 The two stacks live under `src/chat/opencode/v1/` (`@opencode-ai/sdk`'s `/v2` client — the 1.x SDK's second client, nothing to do with OpenCode 2) and `src/chat/opencode/v2/` (`@opencode/client`, all routes under `/api/…`, events on `/api/event`). They share a normalization core at `src/chat/opencode/normalization.ts`: 2.x's session event vocabulary is 1.18's `session.next.*` generation with the `next.` segment dropped, so the text/reasoning/tool/step/shell/revert/compaction state machines are one implementation keyed by the 2.x names, and each generation contributes a mapper for what it alone has — 1.x its cumulative `message.*` records and `question.*` family, 2.x its `session.execution.*` turn lifecycle, `session.usage.updated`, `form.*` (presented as structured questions, one per field), and `session.message.content.updated` restatements. Every 2.x call is scoped with `location: { directory }`, and events carrying another directory's `location` are dropped before mapping.
 
@@ -1337,7 +1980,7 @@ bun test src/chat/opencode/real-opencode.integration.test.ts
 
 ### Agent accounts
 
-The Hub's Settings page manages the machine's agent logins: OpenCode's providers and Claude Code's account. Logins are written where each agent keeps them (OpenCode's store, Claude Code's login), so they apply to every workspace, every Hub user, and the agents' own tools on the machine; the Hub keeps no secret of its own, and no response carries one. The capability is `openspec/specs/agent-accounts/`.
+The Hub's Settings page manages the machine's agent logins: OpenCode's providers and Claude Code's account. Those are the agents whose descriptors declare `login.hubManaged: true`; `ACCOUNT_AGENTS` (`agent-account-service.ts`) lists them explicitly and takes each name and login command from the descriptor, so chat and the Hub share one copy of each command. Logins are written where each agent keeps them (OpenCode's store, Claude Code's login), so they apply to every workspace, every Hub user, and the agents' own tools on the machine; the Hub keeps no secret of its own, and no response carries one. The capability is `openspec/specs/agent-accounts/`.
 
 Agent runtimes otherwise exist only inside running workspaces, and a login has to work with none running, so the Hub starts its own (`src/hub/agent-account-runtime.ts`): an `opencode serve` through the same `OpenCodeService` a workspace uses, in a Hub-owned working directory with the workspaces' environment, and Claude Code's executable for short-lived SDK sessions. They start on the first request and stop after five idle minutes, never while a login is pending. One adapter per agent and generation (`agent-account-opencode-v1.ts`, `agent-account-opencode-v2.ts`, `agent-account-claude.ts`, behind `agent-account-adapter.ts`) turns each agent's interface into one model (`agent-account-types.ts`): providers with their login methods and form fields (`agent-account-fields.ts` normalizes 1.x prompts and 2.x forms), saved credentials, and Claude's account.
 
@@ -1347,7 +1990,7 @@ Agent runtimes otherwise exist only inside running workspaces, and a login has t
 
 `agent-account-service.ts` owns attempts. A started login is finished one of three ways (`agent-account-redirect.ts` classifies it): a device code approved on the provider's site, a code pasted back, or, for a browser login that redirects to a loopback listener on the Hub machine, the address the browser landed on. That address is requested by the Hub only when it is `http:` on a loopback host with the attempt's own callback port and path, once, following no redirect. A secret submitted (key, code, address) is scrubbed from any agent message that echoes it.
 
-A change reaches running workspaces through the internal child route `POST /api/chat/accounts-changed` (`agent-account-propagation.ts`), sent to every running session; the Hub runs one agent's changes one at a time and finishes notifying before the next. The workspace replays a removal or switch on its own agent server (1.x `auth.remove`, 2.x `credential.remove`/`activate`), which changes nothing on disk and updates that server's memory without a restart, re-reads Claude's login, bumps the agent's `accountsRevision`, and ticks the inventory. A page re-reads `/api/chat/status` on every inventory tick and re-reads an agent's catalogs when its revision moved. Ready availability also carries `login` (`ok`, `missing`, `unknown`); a missing one shows a notice above the composer and in the model picker, linked to `/settings#agent-accounts/<agent>` in a Hub-served session (`src/chat/login-action.ts`) and naming the agent's login command elsewhere.
+A change reaches running workspaces through the internal child route `POST /api/chat/accounts-changed` (`agent-account-propagation.ts`), sent to every running session over its session link (a browser asking for that route through the Hub gets a 404); the Hub runs one agent's changes one at a time and finishes notifying before the next. The workspace replays a removal or switch on its own agent server (1.x `auth.remove`, 2.x `credential.remove`/`activate`), which changes nothing on disk and updates that server's memory without a restart, re-reads Claude's login, bumps the agent's `accountsRevision`, and ticks the inventory. A page re-reads `/api/chat/status` on every inventory tick and re-reads an agent's catalogs when its revision moved. Ready availability also carries `login` (`ok`, `missing`, `unknown`); a missing one shows a notice above the composer, in the model picker and on a `login-failed` row. `src/chat/login-action.ts` builds it from the agent's declared login: a link to `/settings#agent-accounts/<agent>` only on a Hub-served page (the proxy's `uatu-hub` marker, `isHubPage()`, not the base path's shape) and only for a Hub-managed login, and otherwise the agent's own login command.
 
 The Settings pane is `src/hub/agent-accounts-pane.ts`, inlined into the page the way `dashboard-groups.ts` is. The e2e Hub runs the real service over fake runtimes (`tests/e2e/agent-accounts-fake.ts`, `UATU_E2E_HUB_AGENT_ACCOUNTS`); `src/hub/agent-account-real-opencode.integration.test.ts` (`UATU_REAL_OPENCODE`) and the Agent accounts case in `src/chat/claude/real-claude.integration.test.ts` (`UATU_REAL_CLAUDE`) run against the installed agents in throwaway homes.
 
@@ -1503,6 +2146,380 @@ rendered DOM. So the result lands in whatever view the reader is already using
 and falls back to Source only when the match cannot be found there — Source
 being where the searched text always exists.
 
+## Media zoom
+
+Images, SVGs, Mermaid diagrams and chat media zoom and pan the same way
+everywhere because one folder owns the behaviour and the surfaces only plug
+into it. The contract is `openspec/specs/media-zoom/spec.md`.
+
+**Engine and adapter seam.** `src/zoom/` holds the engine — pure transform
+math in `transform.ts` (clamp, anchored zoom, fit, the viewer's keep-visible
+pan bound and the inline cover bound, actual pixels), the pointer state
+machine in `gestures.ts`, fed plain points from Pointer or Touch events, and
+`motion.ts`, which both surfaces use to turn pan and pinch intents and arrow
+keys into transforms and to commit at rest, keeping their own bounds and taps —
+plus the media descriptor (`media.ts`), the polite zoom-level announcements
+(`announce.ts`), the inline controller (`inline.ts`) and the one shared
+fullscreen viewer (`viewer.ts`). It imports nothing from
+`preview/`, `chat/` or `shell/`; `src/zoom/boundary.test.ts` enforces that.
+Surfaces pass in what only they know: the real image source (the preview's
+`previewImageSource`, never the off-screen SVG placeholder), the link around
+the media, where focus returns, and for chat a `blob:`/same-origin source
+guard and a caption (the attachment's name). Focus returns from the viewer to
+the opener, or for framed media to its activator and on to expand when expand
+opened it (`viewerFocusReturn`, `inline.ts`), since a hidden toolbar control
+cannot take focus first. The adapters are `src/preview/media-zoom.ts` (document images, the
+image file preview, Mermaid as it renders), `src/chat/visual-ui.ts` (inline
+zoom on assistant visuals) and `src/chat/media-viewer.ts` (chat's way into the
+viewer).
+
+Inline zoom stays inside the media's at-fit box: a frame takes the media's
+layout, so nothing around it moves, and is held at that box while zoomed. The
+media sits in a clip inside the frame (`display: contents` at fit, the frame's
+box once zoomed), and the toolbar beside the clip is never clipped: on media
+narrower than 200 CSS px (`COMPACT_MEDIA_PX`) it sits outside the frame
+(where exactly, and the scroll watch that keeps it there, is
+`zoom/toolbar-placement.ts`; the inline controller says when),
+above it or, where that space is out of view (a sticky header, the top of the
+scroller), below it, moved left as far as it would otherwise run past the
+visible area (a right-aligned image), the visible area being the viewport
+cut to every ancestor that clips its overflow (an AsciiDoc admonition), and
+placed again on each scroll, page or pinch-zoomed visual viewport, while it shows; media running past both edges of the view gets it beside it at the
+top of the part in view, wrapped to that side's room where it needs to be,
+or over that top as a last resort; each place is taken only if the
+toolbar's whole measured box fits the visible area, in that order, and
+where none does the one showing the most visible square pixels of it (the
+box within the visible area, less the union of the page chrome boxes over
+it), a tie going to the larger share of it, then to the controls less
+squeezed (`betterPlacement`, `visiblePixels`). Page chrome is bounded: the
+rendered sticky and fixed elements, each covering its border box cut to the
+visible area, with the browser's hit test at the sample points as a second
+check; no paint beyond the box and no paint order is read (known limits:
+shadows, outlines and pseudo-elements beyond the box, restyles with no DOM
+change until the next scroll, resize or mutation, and chrome painted beneath
+the content counting as covering). The list is read with one pass over the
+page when stale (and reused while unchanged, or while a rescan is throttled);
+a toolbar is watched exactly while the surface owns the media and the toolbar
+shows, and then
+scrolls, resizes and any page mutation (other than changes to the frame's own
+`class`, `style`, `data-zoom-state`, and `data-zoom-pending` attributes, or
+anything inside its toolbar, `ownWrite`) mark the list stale and
+re-place it through its one frame queue, and a page that keeps changing (a
+streaming chat reply) is read at most every 250 ms; while none shows,
+nothing is observed and hidden placements neither scan page chrome nor
+hit-test the page (`pageChrome`, `observeChrome`). It
+registers no `wheel` listener, so it never holds up a scroll. Touch gets a
+pinch through `touch-action: pan-x pan-y` at fit plus a non-passive listener
+that claims a second finger, and `touch-action: none` once zoomed; media a
+touch zoomed shows fit and expand even where the primary pointer hovers (a
+touchscreen laptop, `is-touch-zoomed`, kept through a width change and a
+re-render). A
+one-finger pan that reaches the media's top or bottom edge scrolls the page
+with the rest of its movement, counting only what the page really moved
+(`panOverflow`, `motion.ts`); so does a finger left on the media after a
+pinch back to fit, which the browser will not take back mid-gesture. Arrow keys pan
+focused zoomed media and keep their default at fit; chat's transcript takes
+neither a key nor a touch move the media consumed as the reader scrolling,
+so following continues (`coordinated-scroll.ts`). The scroll a pan hands on
+at the edge goes through the surface's `scrollForReader` where it gives one:
+chat's passes it to the transcript's coordinated scroll owner
+(`readerScrollBy`), which stays its one position writer, active or not, and
+counts it as the reader's movement (upward pauses following, arrival near
+the bottom resumes it), never as placement the way `revealBy` does; only a
+scroller with no owner scrolls itself. A preview that changes
+width (a sidebar drag, a rotation, a window resize) lays zoomed media out at
+fit again and keeps its zoom against the new fit box, the same level with
+the same media point centred, unless its shape changed (a hidden container,
+of zero width, changes nothing, and a zoom carried to a copy not yet laid out
+waits for its box); the image file preview, which caps the image at 75vh,
+also lays it out again when the window's height changes
+(`fitFollowsViewHeight`); the width watched is
+the nearest ancestor with a box of its own, since an inline parent (an image
+in `*emphasis*`) never reports one. Zoomed, the
+media's margins (an image's `hspace`) move from inside the frame onto it, so
+the frame clips to the media's own box and its outer box stays put; a fluid
+frame (a percentage-width image) holds the image's side margins at fit too,
+so its outer box is the bare image's. Media under
+96 CSS px on a side (the media's own box, not its frame's margins) gets no
+inline controls, only the viewer; a frame counts as small until its
+controller has measured it. Chat attachment thumbnails are
+viewer-only at any size (they preview a larger image) and get no frame. An image that shares its link
+with other content stays a plain link, unframed. `imageKind` (`media.ts`)
+decides raster against vector (an image inside a disclosure's
+`<summary>`, the one interactive element besides a link that sanitizing
+keeps, is left plain like one in a link with other content, and so is a
+server-side image map, `ismap` in a link, whose native click carries the
+point clicked and which `anchors.ts` leaves to the browser; a Mermaid
+syntax-error drawing gets no viewer trigger and no zoom; `src/render/`
+only draws and sizes a diagram and reports every outcome to `media-zoom.ts`,
+which makes the viewer button with its frame, for a body the preview
+presents, and treats an error drawing or no drawing as the diagram gone: its
+carried inline zoom is dropped and an open viewer stays on the last valid
+drawing, at fit): only an image whose URL names a raster
+extension (or a raster `data:` URL) is raster; any other, of whatever origin,
+is treated as vector, so it gets no "1:1 actual pixels" or pixelation. Chat
+is the documented exception: its URLs (`blob:` previews, extensionless
+serving routes) name no format, so it passes the kind from the MIME type it
+recorded for the attachment or the captured visual (`chatMediaKind`,
+`src/chat/media-viewer.ts`, through `isRasterMimeType` in `media.ts`,
+whose one table of raster formats, every JPEG extension, JPEG XL, TIFF,
+HEIC/HEIF and the `.cur` icon included, also gives
+the raster extensions), unknown being vector. A responsive image's own
+bitmap is measured only for raster media zoomed past fit, so zooming never
+loads an SVG again. The inline controller has one gate
+(`guardCallback`, reading `InlineZoomOptions.active`): every entry point of its own,
+each event listener (Enter and Space included), both ResizeObservers, every
+deferred frame, the scroll listener's placement, the bitmap probe's load and
+the commit timer, runs through it, and while the frame is out of the
+document (it is released then) or the surface does not present the media,
+writes nothing to the frame and calls nothing on the surface; only
+the surface's own commands (`fit`, `restore`, `relayout`, `dispose`) are
+not gated, and disposal is terminal (its abort signal removes every element
+listener; adopting a kept body makes each retained controller measure again
+with `relayout`). A frame taken out of the document releases its observers
+and listeners at their next call; chat does not wait for that: it disposes
+the zoom of every visual it discards there and then (`releaseChatVisuals`,
+for a re-render's unused visual, a removed or rebuilt entry and a reset
+timeline), so a conversation switch leaves nothing watching its visuals.
+
+**Zoom session and identity.** Preview zoom lives for one session: the
+selected document, view mode and layout. A watched-file edit re-renders the
+same session, so `media-zoom.ts` saves each media's zoom before the body is
+replaced and restores it once the new copy knows its size (an image's load, a
+diagram's render; an image still on its placeholder or loading keeps what
+was saved for it). Images match by resolved URL without its `revision`
+(removed as text, every other byte kept; the revision refresh sets it as
+text too, so the identity sees the query as authored)
+parameter and by the link they open, copies of one image by their order
+among those copies (`occurrenceIdentities`); a responsive image matches by
+every `<source>` before its `<img>`, the ones the browser considers. Diagrams match by position, and a changed diagram
+count resets them all. A changed shape (beyond 1%: the aspect ratio of the
+media's content box at fit, its border and padding left out, or an image's
+intrinsic one, which a fixed `width` and `height` hide from the box)
+resets to fit, while the pan carried scales with the border box the media is
+laid out at (`InlineZoomState.box`; the shape is `content`), and so does a copy now under the small-media size. An
+intrinsic size is known only from a real source (`showsRealSource`: the
+preview's off-screen SVG placeholder is none), nor is a box laid out around
+a stand-in a shape: the zoom keeps the last real one (`InlineZoomState.realBox`
+and `intrinsic`), which a stand-in never overwrites, and none known compares
+nothing. What the reader chose on a copy before its first load (a zoom, a
+pan, Fit: `readerChoseZoom`, tracked apart from being zoomed) supersedes
+the zoom carried to it and is what the next edit carries. A body
+about to be replaced has its controllers disposed once their zoom is saved,
+or without saving (`releasePreviewZoom`) when a binary notice, commit, diff,
+empty state or media player replaces it. A diagram a theme change queued to
+render again in place keeps the zoom its last frame had, for an edit that
+comes first. An open viewer
+follows its media to the new copy even when that copy is off-screen: it loads
+an image's real source itself (`syncPreviewViewer`, after a mount or an
+in-place revision refresh), and its diagram is queued for rendering without
+waiting to come near the viewport, in the same first-in, first-out queue as
+the rest (`setMermaidSkipViewportDeferral`). When the media is gone it stays on what it
+shows, at fit, without its "Open link". Each viewer load is owned by
+what it would show: the latest replacement request wins (one for the source
+already shown included), and losing the media abandons only a pending
+replacement, never the content the open is still loading. Any other
+session closes the viewer and drops all zoom, and so does selecting another
+file, at once, before that file has loaded
+(`executeLoadDocument`). Such a close is the preview's, not the reader's: no
+focus goes back to the media (Follow never moves focus), and the preview is
+inert while the dialog closes, so the browser's own focus return cannot land
+on its media (`closePreviewViewer`); only the reader's dismissal returns
+focus. Preview media state has one owner, the body the last mount attached
+while its session is presented (`presents`): zoom markup (a diagram's frame
+is added by `media-zoom.ts` when it renders, not by `src/render/`), zoom
+input, the carry, the viewer, image loads and diagram renders act only
+inside it, so a late load or render of an
+earlier revision, or of another file's body while the next one loads, does
+nothing, and until the next file mounts the old body's media neither zooms
+nor opens the viewer (`InlineZoomOptions.active`). The one thing a load or
+an error leaves behind outside the presented body is element-local: the
+image observes it (`observePickOutcome`, always, since an error does not
+fire again), and it is admitted to that selection's settled pick only while
+the body is presented, or on adoption (`admitPickOutcome`, through
+`notePickOutcome`); an outcome for a URL the current selection does not
+offer is stale and recorded nowhere (an error then fails nothing, a load
+changes no zoom state; for an image not in a `<picture>`, any URL but its
+current source or the loader's placeholder), and a wait
+for a pick ends only on an outcome that settles the current selection. A responsive image is framed as its whole `<picture>`, and the viewer
+shows the source the browser picked (`currentSrc`), following a new copy
+once its pick is named or settled for its current selection
+(`preview/responsive-pick.ts`: `namedPick`, which records each pick it
+names with its selection, so one named before it loaded is no pick of the
+next selection either; `awaitPick`; never on
+`complete` alone) rather than requesting its fallback, and never a
+placeholder: a picture showing its SVG fallback's placeholder gets the
+fallback's real source (`showsPreviewPlaceholder`, which knows the
+placeholder by a marker of its own, never by the shape any SVG `data:` URL
+shares); a `<picture>` with no fallback source is media only while a
+`<source>` matching its `media` offers a usable candidate, and is framed or
+unframed (`releaseInlineFrame`) as resizes change that (`watchPicture`); a new source the
+viewer swaps in brings its own format's actions (a picked SVG drops "1:1
+actual pixels"). A changed file only a `<source>` names is not refreshed
+live (see the `?revision=` paragraph above).
+Every fresh mount of zoomable preview content goes through
+`mountPreviewMedia` (save, replace, then the visibility loader and inline
+zoom, which splits image setup into a style-read pass and a DOM-write pass
+and shares one per-document `ResizeObserver` with a read-then-write pass so
+large image galleries avoid per-image forced layouts); the other paths are a body replaced by content with nothing to zoom
+(`releasePreviewZoom`) and a body kept for a file selected again
+(`adoptPreviewMedia`). Chat visuals keep their zoom
+across streamed text because the retained visual node keeps its frame: it is
+matched by its occurrence in the reply (`data-visual-occurrence`), its captured image kept only while its snapshot (`data-visual-key`), its state, and its mode (`data-visual-plain`: plain in a `<summary>` or framed) are the same (`reconcileChatVisuals`). Zoom is never persisted:
+no `appState`, storage or URL.
+
+**Commit at rest.** While input runs, the stage moves only through
+`transform`. About 120 ms (`COMMIT_DELAY_MS`) after input stops, the stage is
+laid out at its scaled size with only a `translate()` left, so SVG and Mermaid
+are redrawn sharp at the displayed scale. The committed state is
+`data-zoom-state` (on the viewer's stage, and on the inline frame relative to
+fit), with `data-zoom-pending` marking a commit still to come; tests read
+those instead of parsing `style.transform`. Raster media renders
+`image-rendering: pixelated` only once the reader has zoomed it in past fit
+and its pixels are then enlarged past native size on either axis (`rasterEnlarged` in
+`media.ts`, for both surfaces); at fit it is smoothed, even when fitting
+enlarges it. Inline, a visual-viewport resize (a page pinch) re-decides it
+while zoomed, and what counts is the media's content: the scaled box less
+its unscaled border and padding (the image file preview's border).
+
+**Viewer details.** Fit keeps the media between the caption and the toolbar
+(`fitBandsOf`), unless together they would take more than half its height (a
+short landscape phone), where the media is fitted larger beneath them, and panning keeps at least 96 CSS px of it in view on each axis, or all of it or of the stretch where that is less, in the largest stretch of the view's height the caption and the toolbar leave uncovered (`panArea`, also where fit ignores them), never only behind them
+(`PAN_KEEP_VISIBLE`, `boundKeepVisible`); in a very short view the toolbar
+takes at most three fifths of the height between its and the caption's
+margins (never less than a row) and the caption at most a third (never more
+than the toolbar leaves, never less than one full line), each scrolling
+inside itself past that share; where that minimum does not fit, the
+toolbar's bottom margin gives way, down to nothing, and past that the
+toolbar stays in view over the caption
+(`is-overflowing`, which also lets a plain wheel scroll it); a drag that
+starts on the toolbar between its controls pans, like one from the backdrop
+(the tracker's `chrome` target, also the caption's; an overflowing caption
+is a tab stop whose scroll keys scroll it, and a mouse drag from it pans;
+on an overflowing toolbar or caption a touch press that is the only one
+down waits 8 px for its direction: mostly vertical, it is that element's
+scroll and never reaches the tracker, otherwise it pans from where it began;
+a second touch, anywhere, makes every waiting touch part of the gesture, so
+two fingers pinch, while one the browser has already taken for the chrome's
+scroll stays the chrome's; such a press is part of the gesture state, which
+`endGesture` clears);
+the area the margin is kept in is the largest stretch of the view's height
+the caption and toolbar leave uncovered (`panArea`: between them, or above
+the caption or below the toolbar where those are larger), capped to that
+stretch, so some media always shows outside the chrome (the whole view only
+where the chrome covers all of it); the toolbar's bottom margin gives way in
+a very short view, never the safe-area inset below it, and a fit is bounded by the
+bands it fitted between, so a short view's centred fit is never pushed; the media has an edge and a shadow so it never melts
+into the backdrop. Zoom levels are relative to fit, inline and in the
+viewer: the viewer's toolbar shows the level, zoom in and out are
+`aria-disabled` (still focusable) at their limits, and a level a control or a
+key sets is announced through a polite status region (`announce.ts`; inline
+uses one region on `<body>`, outside every Find surface, mounted empty with
+the first controller, since some screen readers miss a change to a region
+inserted with it), never a gesture. A
+backdrop tap closes only once it has settled (no second press within
+`DOUBLE_TAP_MAX_GAP_MS`, the window mouse clicks also pair in, rather than
+the native `dblclick`, measured from the first release to the second press), so a double-click or double-tap on the media or
+the backdrop fits; the toolbar's controls are controls, so pressing one twice
+runs it twice. The
+viewport cancels every `touchend`, so the click a closing tap would end in
+never reaches the page. Closing, Escape included (the dialog's `cancel`,
+taken through the close control's path), tears the open down at once rather
+than on the dialog's queued `close` event, which would otherwise clear a viewer
+opened again in between. While open, the viewer owns the keyboard: a
+capture listener on the window, ahead of every page-level shortcut (the
+document capture listeners of the terminal and Find included), acts on the
+keys it consumes and stops every key there, defaults left to the browser.
+Closing to follow Open link returns no focus: the
+navigation places it (`afterClose(focusReturned)` tells the surface), and the
+element that had focus before `showModal()` is made inert for the close, so
+the browser's own dialog focus return passes over it too.
+Opened by a click or a tap, the close control the viewer focuses on
+opening shows no ring until a key is pressed in the viewer
+(`data-pointer-opened`; focus restored on close is the page's own and keeps
+its usual ring), judged by the activation
+itself (`viaKeyboard`: a key, or a click with no pointer detail), passed by
+the surface, and otherwise by the focus the viewer was opened from, read
+before `showModal()` moves it. The zoom
+level holds its place in the toolbar before the first fit writes it, and
+fitted media fits again whenever the toolbar or the caption changes size (a
+toolbar wrapping into a second row), so outside that exception the toolbar
+never covers it; zoomed media keeps its scale then and shows its level
+against the new fit (`fitChanged`). A press on the caption's text is a target of its own in
+the gesture tracker (`chrome`, as is the toolbar between its controls): it never dismisses and pairs with no other
+tap, so it never fits. Any further press in the viewer, a toolbar control's too,
+keeps a backdrop tap from closing it and from pairing with the next one
+(`forgetTap` for a press the tracker does not see), and a Safari trackpad pinch (WebKit
+`gesture*` events), like the wheel anywhere in the dialog except over a
+caption or toolbar scrolling its own overflow (where a plain wheel scrolls
+it; Ctrl+wheel still zooms), zooms the media rather than the page. A wheel's
+distance is read in pixels whatever unit it scrolls in
+(`wheelDeltaToPixels` in `zoom/wheel.ts`, `deltaMode` read before `deltaY`
+as Firefox needs: 16px a line, the viewport's height a page; the terminal keeps
+its own conversion, unchanged). A `<picture>` activated before the
+browser has picked its source opens the viewer once it has, on what it
+picked (`openOnceSourcePicked`), as soon as `currentSrc` names it
+(`awaitPick`, which also confirms an open viewer's replacement); a pick that
+fails opens on the candidate the browser names, failed as it is, and nothing
+when it names none (a pick settled for one selection says nothing once the
+picture selects again, the viewport's width and height and the device pixel
+ratio counting as part of the selection; no density choice is predicted:
+where the browser names nothing new and nothing loads within 500 ms, the
+image it shows is taken as the pick if the current selection may pick it,
+`PICK_SETTLE_MS` in `preview/responsive-pick.ts`); the open is cancelled once the Preview is no longer the surface in front
+(`previewIsFrontSurface` in `shell/front-surface.ts`, the shell's one answer
+with its change event: another touch tab, the terminal fullscreen or the
+notification chat on desktop, another modal open (a modal `<dialog>` or a
+rendered `aria-modal` element such as the terminal's confirmation), the Preview inert,
+the page hidden; an open modal removed from the page uncovers it, which is
+announced too); at most one such open waits, and it acts
+only if the viewer has neither opened nor closed since (`viewerLifecycleGeneration`)
+and the picture is still in the frame it was activated from (releasing that
+frame cancels it). A replacement the viewer keeps across a
+`retarget` waits for a copy to confirm its source before it is shown.
+Chat lets go of the zoom of every visual it discards (`releaseChatVisuals`:
+a re-render's unused visual, a removed or rebuilt entry, a reset timeline),
+since a controller otherwise lets go only at its next event. Coarse-pointer controls are never under
+44px: one size rule, `clamp(floor, row room, ideal)`, the row room being the
+dialog's height less the safe areas and, while a caption shows, the
+caption's band (its margin, one line, the gap below), with
+the toolbar's padding, gaps and border giving way to what is left, so root
+font, insets and view height are one calculation; and media a touch zoomed shows fit and expand,
+not the zoom steps, while nothing hovers it and keyboard focus is not inside
+it, on any device (the steps stay while either is). A compact
+toolbar's place counts as fitting it only with its controls at full size. A step
+that cannot change the scale (zoom out at the minimum), from a control, a
+key or the wheel, changes nothing (`zoomStepAt`): it does not apply the pan
+bound again, so the media does not move, and it leaves fitted media
+fitted, and the zoom keys with Ctrl, Cmd or Alt stay the browser's. Both toolbars draw one
+CSS icon per action from `data-zoom-action`.
+Device pixels are counted as `devicePixelRatio` times the page's pinch zoom
+(`devicePixelScale` in `media.ts`), for pixelation and "1:1 actual pixels"
+alike; the viewer's zoom range always reaches down to the actual-pixels
+scale. When the viewer's viewport changes size (a rotation, a resize), fitted
+media fits again and zoomed media keeps its scale within the pan bound; a
+relative zoom from a scale the new range no longer holds never moves against
+its direction (`zoomAt`, `pinchTransform`). A tap's slop is 12 px for a
+finger and 4 px for a mouse (`movedPastSlop`, shared by the tracker and
+every toolbar control: each acts on a settled click only, judged by its
+own pointer's press, which a drag past the slop or a second pointer
+physically down meanwhile (`pointersDown`, not the tracker's baseline; a
+finger the browser took for scrolling counts until no touch is left)
+unsettles, and a drag that starts on one pans), so a slow, short mouse drag never
+dismisses. A release counts as the press's last move (the
+tracker's `up`), so a drag ends where it is released and a flick reported
+only by its release still pans. Whatever changes the inline controls shown
+(a touch zoom marking `is-touch-zoomed`, through `setTouchZoomed`) places a
+compact toolbar again for them. In the viewer every command that sets the
+transform from outside a gesture owns ending the active gesture, first
+thing, before any early return for media with no size: `fitToViewport`,
+`zoomByStep`, `showActualPixels`, `swapContent`, a key pan and a viewport
+change (`fitChanged`); `apply` itself ends none. The inline controller ends
+it in `fit` (the preview's discard), `restore` and its own "now" `apply`.
+Content opened, closed or cleared ends it through `endGesture`, so no
+caller can leave a gesture measuring from a stale baseline. The caption shows the name the surface gives,
+unchanged: spaces kept (`pre-wrap`), a long name wrapped in full.
+
 ## How to extend
 
 ### Add a new sidebar pane
@@ -1525,6 +2542,7 @@ being where the searched text always exists.
 1. Add the route to `src/server/routes.ts` inside the `buildRoutes(deps)` function. Use `deps` for anything the handler needs (the watch session, the metrics snapshot, e2e helpers, etc.) — do not reach into module-level state from inside the handler.
 2. If the route is prod-only or e2e-only, place it inside the appropriate `mode === "prod"` / `mode === "e2e"` branch and add the required dep to the corresponding `ProdRouteDeps` / `E2ERouteDeps` shape.
 3. Both `src/cli.ts` and `tests/e2e/server.ts` will pick up the new route automatically — they each `Bun.serve({ routes: buildRoutes(...) })`.
+4. If only the Hub calls the route (an internal path), declare its path as a constant in `src/session-contract/paths.ts`, add it to `INTERNAL_SESSION_PATHS`, key the route with `p(THAT_CONSTANT)` instead of a literal, and have the Hub reach it through the session link (`link.url(THAT_CONSTANT)`). If browsers must not reach it through the Hub, give it a refused class in `classifySessionPath`. `api/route-coverage.test.ts` fails a contract-keyed route that the contract's list or `api/exclusions.yaml` does not cover, and `src/session-contract/session.integration.test.ts` requests every listed path from a real workspace session.
 
 ### Break the client/server API contract
 
@@ -1555,14 +2573,28 @@ one that matches what actually broke.
 
 1. Pick the right feature file under `tests/e2e/` (look at the existing file names — they mirror the `src/` folder taxonomy). If your test doesn't fit any existing file, create a new one named after the feature.
 2. Import the shared setup: `import { standardBeforeEach } from "./fixtures";`.
+   It boots whichever UI mode the project's device gives (desktop, or touch,
+   where it passes through the Files tab and lands on Preview). Two kinds of
+   suite are the exception. Chat tests (`chat-*.e2e.ts`):
+   `standardBeforeEach` opens the file-tree page without the chat
+   token, so each chat file uses its own tokenized chat setup instead. And
+   suites that test what only the real CLI serves (`base-path.e2e.ts`, the
+   relocated production bundle; `dev-bundle.e2e.ts`, Bun's dev bundle): they
+   own a `uatu serve` child run from source through `tests/e2e/real-cli.ts`,
+   which says which bundle it serves, and import from `@playwright/test`
+   directly instead of the worker fixture. A test that also needs the
+   terminal composes the shared setup: `standardBeforeEach`, then
+   `authorizeTerminal` (`tests/e2e/terminal-helpers.ts`), since the reset
+   ends an earlier authorization.
 3. The harness reset (`/__e2e/reset`) is in `tests/e2e/config.ts`; the workspace fixture lives at `testdata/watch-docs/`.
+4. Chat specs drive fake agents through `POST /__e2e/chat` (`handleE2EChat` in `tests/e2e/server.ts`). The harness lists its fakes once, in `E2E_FAKE_AGENTS`, each registered under the agent's shared descriptor (`src/chat/<agent>/descriptor.ts`). One rule covers every id field (a top-level `conversationId`, a `usageRead`'s `outcome.conversationId`, a `usageReport`'s `report.conversationId`, and the addressable ids of items in the fields a control reads, `seed`'s `items` and `older`, `item`'s `item` and `recoverItems`' `items` (any other item field is left untouched), which are the fields `ADDRESSABLE_ITEM_ID_FIELDS` in `src/chat/agents.ts` lists and production's `mapAddressableItemIds` maps: a permission or question's `conversationId`, a tool or background task's `childConversationId`; opaque payloads are left alone): ids must be strings, a leading segment that names a registered agent is a qualifier (`<agentId>:<providerId>`), and any other id, such as `sub:s1:worker`, is a raw provider id. A registered prefix with no provider id after it (`opencode:`) is rejected with 400, and so is a qualifier that disagrees with the selected agent. A control's agent is chosen in this order: its `agent` field, which must name a registered id (any other value, `null` included, is rejected with 400); else the qualifier of the top-level `conversationId`; else that of the usage id; else the first fake. This unknown-prefix guard covers only those owner-selecting ids (the top-level and usage ids): only when none of them names an owner is one with a colon but no registered qualifier, such as `claud:conversation-1`, rejected with 400 rather than sent to the first fake, and a raw top-level id such as `sub:s1:worker` beside a qualified usage id goes to the usage id's owner. Nested item ids never select the fake, so an unregistered prefix there is always a raw provider id. A registered agent id is therefore a reserved leading segment: a raw fixture id that starts with one is read as that agent's qualifier. On a top-level id with no `agent` it selects that agent; it is rejected only when an owner selected independently (by `agent`, by another id's qualifier, or for a nested item id by the control's selected agent) is a different agent; and when it names the selected agent it is stripped as the qualifier. The remedy for such a prefix collision is to send the fixture id fully qualified with its owning agent (`sub:sub:s1:worker` for a raw `sub:s1:worker` under a fake registered as `sub`); the harness then strips exactly one qualifier. The harness strips qualifiers before the fake sees them, except that a `usageReport`'s report is stored and served exactly as supplied, and returns snapshots, summaries and events through production's own wire mappers (`qualifyAgentSnapshot`, `qualifyAgentSummary` and `qualifyAgentEvent` in `src/chat/agents.ts`), so a control qualifies exactly the ids the chat routes do. Every control acts on that selected fake, and every conversation it returns is qualified with that agent; only `stats`' `usageReads` lists the reads of all fakes. `{ action: "agents", count: n }` offers the first `n` fakes (`n` an integer from 1 to the number of fakes, otherwise 400); the second is the `claude-fixture` fake, registered as `claude`, and the third the `antigravity-fixture` fake, registered as `antigravity` with Antigravity's own declaration. `{ action: "agents", stack: "opencode-v2" }` instead swaps in the real OpenCode 2.x stack over a scripted fake server (the only stack; any other `stack`, `null` included, is a 400, and a `count` beside it may only be 1); its `{ action: "opencode", op }` controls (`launchWorker`, `settleWorker` and the rest) go straight to that scripted server, ignore `agent` (even an invalid one), and work in bare session ids (a qualified `conversationId` is stripped first, and an empty one such as `opencode:`, or one another registered agent owns such as `claude:…`, is rejected with 400). To give specs another agent, append a fake to the list.
 
 ## Run and test
 
 ```bash
 bun run dev               # dev hub on :4702 with testdata/watch-docs (user dev / dev)
 bun test                  # unit + integration suite (~18s)
-bun run test:e2e          # Playwright (~5min, workers: 1, serial)
+bun run test:e2e          # Playwright (one worker per core up to 8; UATU_TEST_WORKERS overrides)
 bun run build             # compile single-file dist/uatu binary
 bun run check:licenses    # audit npm dependencies
 bun run bench:render      # informational render baseline

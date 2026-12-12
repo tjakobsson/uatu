@@ -6,13 +6,14 @@ import { frontmatter, frontmatterHtml } from "micromark-extension-frontmatter";
 import { gfm, gfmHtml } from "micromark-extension-gfm";
 
 import { markExternalAnchors } from "../render/external-links";
-import { highlightCodeBlocks, markdownSanitizeSchema } from "../render/markdown";
+import { highlightCodeBlocks, markdownSanitizeSchema, sanitizeSrcsets } from "../render/markdown";
+import { MARKDOWN_CODE_ATTRIBUTE } from "../shared/code-copy";
 import { measureChatWork } from "./performance";
 import type { ChatVisualInput } from "./visual-types";
 
 type HtmlNode = ReturnType<typeof fromHtml>["children"][number];
 type MarkdownEvent = ReturnType<typeof postprocess>[number];
-type Origin = { offset: number; complete?: boolean; svg?: { source: string; complete: boolean; provisional?: boolean } };
+type Origin = { offset: number; complete?: boolean; codeBlock?: boolean; svg?: { source: string; complete: boolean; provisional?: boolean } };
 declare module "micromark-util-types" {
   interface TokenTypeMap { chatVisualOrigin: "chatVisualOrigin" }
 }
@@ -103,10 +104,14 @@ function prepareUncached(source: string, key: string, presentation: boolean): Ca
     attributeOrigins(unsafe, false);
   }
   const tree = sanitize(unsafe, markdownSanitizeSchema);
+  sanitizeSrcsets(tree);
   if (presentation) markExternalAnchors(tree);
   const visuals: ChatVisualInput[] = [];
   const provisionalSvgClosures = new Set<number>();
-  const visit = (parent: { children: HtmlNode[] }) => {
+  // `inSummary`: inside a disclosure's <summary>, where an image stays plain
+  // (no zoom frame, no enlarge control): activating it toggles the
+  // disclosure, as in the preview.
+  const visit = (parent: { children: HtmlNode[] }, inSummary = false) => {
     parent.children = parent.children.map(node => {
       if (node.type !== "element") return node;
       let input: Omit<ChatVisualInput, "index"> | undefined;
@@ -131,9 +136,10 @@ function prepareUncached(source: string, key: string, presentation: boolean): Ca
           const code = node.children.length === 1 && node.children[0]?.type === "element" && node.children[0].tagName === "code"
             ? node.children[0] : node;
           code.children = [{ type: "text", value: code.children.map(child => child.type === "text" ? child.value : toHtml(child)).join("") }];
+          if (origin?.codeBlock) node.properties[MARKDOWN_CODE_ATTRIBUTE] = true;
           return node;
         }
-        visit(node);
+        visit(node, inSummary || node.tagName === "summary");
         // Linked images open in the in-chat viewer, never navigate away from
         // the conversation through a wrapping Markdown link.
         if (presentation && node.tagName === "a" && node.children.some(containsVisual)) {
@@ -147,7 +153,7 @@ function prepareUncached(source: string, key: string, presentation: boolean): Ca
       if (origin?.svg?.provisional) provisionalSvgClosures.add(index);
       // Replace every img before HTML reaches a DOM. Even a failed or not-yet
       // captured reference must never trigger a request to the original URL.
-      return { type: "element", tagName: "span", properties: { "data-uatu-visual": String(index) }, children: [] };
+      return { type: "element", tagName: "span", properties: { "data-uatu-visual": String(index), ...(inSummary ? { "data-uatu-plain": "" } : {}) }, children: [] };
     });
   };
   if (tree.type === "root") visit(tree);
@@ -243,7 +249,7 @@ function visualSyntax(source: string): { html: string; attribute: string; origin
       // ordinary source (e.g. ```label inside SVG text). Its line ending or
       // authoritative text completion, not this transient parse, seals it.
       const provisional = block.closingEnd !== undefined && /^[\t ]*$/.test(source.slice(block.closingEnd));
-      fenceOrigins.set(wrappers.get(token)!, { offset: block.offset, ...(block.svg ? { svg: {
+      fenceOrigins.set(wrappers.get(token)!, { offset: block.offset, codeBlock: true, ...(block.svg ? { svg: {
         source: block.parts.join(""), complete: block.fences === 2 && !provisional, ...(provisional ? { provisional: true } : {}),
       } } : {}) });
       block = undefined;
@@ -332,6 +338,7 @@ function visualSyntax(source: string): { html: string; attribute: string; origin
           const provisionalReference = unfinishedDefinition || following === "" || following === "(" || following === "[";
           if (position !== -1) html = annotate(html, position + tag.length + 1, fenceOrigins.get(token) ?? {
             offset: original.start.offset!,
+            ...(original.type === "codeIndented" ? { codeBlock: true } : {}),
             ...(original.type === "image" ? { complete: inlineImages.has(original) || !provisionalReference } : {}),
           });
         }

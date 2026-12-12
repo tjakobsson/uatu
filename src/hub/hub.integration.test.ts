@@ -7,6 +7,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { createECDH, randomBytes } from "node:crypto";
+import { testRunningSession } from "../../tests/contracts/session-link";
 import { NotificationStore } from "./notification-store";
 import { HubNotifications } from "./notifications";
 import { promises as nodeFs } from "node:fs";
@@ -911,7 +912,7 @@ describe("hub end to end", () => {
     }
   });
 
-  test("bundle chunks are gzipped, immutable-cached, and revalidate as 304 through the hub", async () => {
+  test("bundle chunks are gzipped, cached by their bundle kind, and revalidate as 304 through the hub", async () => {
     const shell = await fetch(`${origin}/s/myproject/`, { headers: { cookie, accept: "text/html" } });
     const html = await shell.text();
     const chunkPath = /src="(\/s\/myproject\/[^"]+\.js)"/.exec(html)?.[1];
@@ -924,7 +925,9 @@ describe("hub end to end", () => {
     } as RequestInit);
     expect(compressed.status).toBe(200);
     expect(compressed.headers.get("content-encoding")).toBe("gzip");
-    expect(compressed.headers.get("cache-control") ?? "").toContain("immutable");
+    // Compiled /chunk-<hash> names are content-hashed and immutable; a source
+    // run's dev-mode /_bun/ names follow the file path, so they revalidate.
+    expect(compressed.headers.get("cache-control")).toBe(chunkPath!.includes("/_bun/") ? "no-cache" : "public, max-age=31536000, immutable");
     const wireBytes = (await compressed.arrayBuffer()).byteLength;
 
     const identity = await fetch(`${origin}${chunkPath}`, { headers: { cookie } });
@@ -1818,15 +1821,11 @@ describe("hub end to end", () => {
     const backend: SessionBackend = {
       async start(entry): Promise<RunningSession> {
         spawned.push(entry.id);
-        return {
+        return testRunningSession({
           workspaceId: entry.id,
-          instanceId: crypto.randomUUID(), policyTrust: "unavailable",
-          basePath: `/s/${entry.id}/`,
-          endpoint: { hostname: "127.0.0.1", port: 1 },
+          port: 1,
           token: null,
-          exited: new Promise<number | null>(() => undefined),
-          stop: async () => undefined,
-        };
+        });
       },
     };
     const localSessions = new SessionManager(localRegistry, { local: backend }, EMPTY_CREDENTIAL_CONTEXT_RESOLVER);
@@ -3416,10 +3415,11 @@ describe("hub end to end", () => {
         entries: [{ executionId: "contract-execution", signature: "contract-terminal", active: false, dismissible: true }],
       });
     } });
-    const manager = new SessionManager(ownRegistry, { local: { start: async () => ({
-      workspaceId: "contract-workers", instanceId: "contract", policyTrust: "unavailable", basePath: "/s/contract-workers/",
-      endpoint: { hostname: "127.0.0.1", port: child.port! }, token: "contract-token",
-      exited: new Promise<number | null>(() => {}), stop: async () => {},
+    const manager = new SessionManager(ownRegistry, { local: { start: async () => testRunningSession({
+      workspaceId: "contract-workers",
+      basePath: "/s/contract-workers/",
+      port: child.port!,
+      token: "contract-token",
     }) } }, EMPTY_CREDENTIAL_CONTEXT_RESOLVER);
     let hub: ReturnType<typeof startHubServer> | undefined;
     try {

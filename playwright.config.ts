@@ -1,4 +1,5 @@
 import { defineConfig, devices } from "@playwright/test";
+import { testWorkers } from "./scripts/test-workers";
 
 // Per-worker servers are spawned by the `serverPort` fixture in
 // `tests/e2e/fixtures.ts`; the global `webServer` config is intentionally
@@ -30,8 +31,8 @@ const LEG_ONE_FILES = [
   "chat-steering", "chat-touch", "chat-unavailable", "code-blocks",
   "diff-view", "git-log", "identity", "ipad-desktop-viewport", "ipad",
   "media-browsing", "media-layout", "media-navigation", "media-playback", "media-workflow",
-  "metadata-card", "mobile", "notification-layout", "notification-presence",
-  "notifications", "outline-presentation", "preview-renderers",
+  "media-zoom", "metadata-card", "mobile", "notification-layout",
+  "notification-presence", "notifications", "outline-presentation", "preview-renderers",
   "project-search", "pwa", "recent-files", "terminal-clipboard", "terminal-font",
   "terminal-session-manager", "terminal-switcher", "terminal", "theme",
   "touch-scroll", "view-and-layout",
@@ -49,7 +50,11 @@ export default defineConfig({
   testDir: "./tests/e2e",
   testMatch: "**/*.e2e.ts",
   fullyParallel: true,
-  workers: 4,
+  // One worker per available core, capped; UATU_TEST_WORKERS overrides
+  // (scripts/test-workers.ts). The global setup checks that the ports for
+  // the resolved count fit (tests/e2e/ports.ts).
+  workers: testWorkers(),
+  globalSetup: "./tests/e2e/global-setup.ts",
   // CI re-runs failed tests up to twice so parallel-worker flakes don't
   // block PRs; real regressions still fail consistently. Locally `retries:
   // 0` keeps tests strict so flakes surface immediately. The per-project

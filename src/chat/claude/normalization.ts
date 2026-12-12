@@ -1,10 +1,11 @@
 import { boundedSet } from "../../shared/bounded-map";
 import { measureChatWork } from "../performance";
 import { claudeWindowAnswer } from "./context-window";
-import { CLAUDE_TEXT_BLOCKS, CLAUDE_TURN, claudeTextBlockId, type ClaudeTextBlock, type ClaudeTurn } from "./normalization-types";
-import { nativeVisualMessageIdentity } from "../visual-identity";
+import { claudeTextBlockId } from "./normalization-types";
+import { CHAT_TEXT_SEAL, CHAT_TURN, provisionalTurn, type ChatTurnToken } from "../turn-liveness";
+import { CHAT_TEXT_BLOCKS, nativeVisualMessageIdentity, type ChatTextBlock } from "../visual-identity";
 import type { NormalizedProviderEvent, NormalizedProviderUpdate } from "../provider";
-import { LOGIN_FAILED_NOTICE_CODE as LOGIN_FAILED_CODE, RATE_LIMIT_ITEM_ID, REAUTHENTICATING_NOTICE_CODE as REAUTHENTICATING_CODE, type BackgroundTaskUsage, type ContextReportItem, type ConversationItem, type MessageAttachment, type ModelSelection, type StructuredQuestion, type TokenUsage } from "../types";
+import { LOGIN_FAILED_NOTICE_CODE as LOGIN_FAILED_CODE, PLAN_WARNING_UTILIZATION, RATE_LIMIT_ITEM_ID, REAUTHENTICATING_NOTICE_CODE as REAUTHENTICATING_CODE, type BackgroundTaskUsage, type ContextReportItem, type ConversationItem, type MessageAttachment, type ModelSelection, type StructuredQuestion, type TokenUsage } from "../types";
 import { foldCommandMarkup, parseTaskNotification, readsAsTaskNotification, readsAsWakeupPrompt, scheduledWakeupPrompt, type TranscriptEntry } from "./transcript";
 
 type RecordValue = Record<string, unknown>;
@@ -53,11 +54,9 @@ export type ClaudeEventMemory = {
   // housekeeping, but not background work either, so they are kept apart
   // from `tasks`: nothing that reads the background set can see them.
   ambientRuns: Map<string, AmbientRunMemory>;
-  // Partial-message streams by API message id: which content block index
-  // holds text (from content_block_start), and how many of those the
-  // completed per-block assistant messages have consumed, so the completed
-  // block replaces exactly the streamed item it grew in (D10).
-  streams: Map<string, { createdAt: number; textBlocks: number[]; consumed: number }>;
+  // Partial-message streams by API message id: the wire indexes of text
+  // blocks, in text ordinal order. textCounts tracks how many are complete.
+  streams: Map<string, { createdAt: number; textBlocks: number[] }>;
   // Native completion and transcript frames each carry one API content block.
   // Counting only text blocks reproduces the stream's text ordinal on reload,
   // even though thinking/tool blocks occupy other wire indexes. Frame UUIDs
@@ -71,7 +70,7 @@ export type ClaudeEventMemory = {
   currentStream?: string;
   // Text-block completion is not an agent-turn boundary. All rows of the
   // actual turn share this internal token, sealed by result/turn_duration.
-  visualTurn?: ClaudeTurn;
+  visualTurn?: ChatTurnToken;
   // A named working state the turn is in (retrying, compacting); cleared —
   // with a `running` status — by the next message that shows the turn moved.
   transient?: "retrying" | "compacting";
@@ -511,34 +510,42 @@ function normalizeMessage(
     const resumed = resumeAfterTransient(memory);
     if (event.type === "message_start") {
       const messageId = typeof asRecord(event.message).id === "string" ? asRecord(event.message).id as string : "";
-      if (messageId) boundedSet(memory.streams, messageId, { createdAt: envelope.createdAt, textBlocks: [], consumed: 0 }, MEMORY_LIMIT);
+      if (messageId && !memory.streams.has(messageId)) boundedSet(memory.streams, messageId, { createdAt: envelope.createdAt, textBlocks: [] }, MEMORY_LIMIT);
       memory.currentStream = messageId || undefined;
       return { ...base, outcome: resumed.length ? "handled" : "ignored", updates: resumed };
     }
-    const stream = memory.currentStream ? memory.streams.get(memory.currentStream) : undefined;
+    const messageId = memory.currentStream;
+    const stream = messageId ? memory.streams.get(messageId) : undefined;
     const index = typeof event.index === "number" ? event.index : undefined;
-    if (!stream || index === undefined) return { ...base, outcome: resumed.length ? "handled" : "ignored", updates: resumed };
-    const itemId = `message:stream:${memory.currentStream}:${index}`;
-    if (event.type === "content_block_start" && asRecord(event.content_block).type === "text") {
-      stream.textBlocks.push(index);
-      return { ...base, outcome: "handled", updates: [...resumed, { kind: "upsert", item: { id: itemId, type: "assistant_message", createdAt: envelope.createdAt, markdown: "", ...streamTextIdentity(memory.currentStream!, stream, index), ...visualTurnIdentity(memory) } }] };
+    if (!messageId || !stream || index === undefined) return { ...base, outcome: resumed.length ? "handled" : "ignored", updates: resumed };
+    const itemId = `message:stream:${messageId}:${index}`;
+    const completed = memory.textCounts.get(messageId) ?? 0;
+    let ordinal = stream.textBlocks.indexOf(index);
+    if (event.type === "content_block_start" && asRecord(event.content_block).type === "text" && ordinal === -1) {
+      ordinal = stream.textBlocks.push(index) - 1;
+      if (ordinal >= completed) {
+        return { ...base, outcome: "handled", updates: [...resumed, { kind: "upsert", item: { id: itemId, type: "assistant_message", createdAt: envelope.createdAt, markdown: "", ...streamTextIdentity(messageId, ordinal), ...visualTurnIdentity(memory) } }] };
+      }
     }
-    if (event.type === "content_block_delta" && asRecord(event.delta).type === "text_delta" && typeof asRecord(event.delta).text === "string" && stream.textBlocks.includes(index)) {
+    // The full assistant frame may arrive before the last deltas or the
+    // block stop. Neither may bring back the provisional row it replaced.
+    if (ordinal === -1 || ordinal < completed) return { ...base, outcome: resumed.length ? "handled" : "ignored", updates: resumed };
+    if (event.type === "content_block_delta" && asRecord(event.delta).type === "text_delta" && typeof asRecord(event.delta).text === "string") {
       const text = asRecord(event.delta).text as string;
       if (!text) return { ...base, outcome: "ignored", updates: resumed };
       return { ...base, outcome: "handled", updates: [...resumed, {
         kind: "text", itemId, identity: itemId, mode: "incremental", text,
-        item: { id: itemId, type: "assistant_message", createdAt: stream.createdAt, markdown: "", ...streamTextIdentity(memory.currentStream!, stream, index), ...visualTurnIdentity(memory) },
+        item: { id: itemId, type: "assistant_message", createdAt: stream.createdAt, markdown: "", ...streamTextIdentity(messageId, ordinal), ...visualTurnIdentity(memory) },
       }] };
     }
-    if (event.type === "content_block_stop" && stream.textBlocks.includes(index)) {
+    if (event.type === "content_block_stop") {
       // The projection keeps the streamed Markdown/start time for an empty
       // upsert. Publish the genuine block boundary even if no text changed;
       // the later assistant frame still replaces this row under the same
       // native text-block capture identity. This does not seal the turn token.
       return { ...base, outcome: "handled", updates: [...resumed, { kind: "upsert", item: {
         id: itemId, type: "assistant_message", createdAt: stream.createdAt, markdown: "", completedAt: envelope.createdAt,
-        ...streamTextIdentity(memory.currentStream!, stream, index), ...visualTurnIdentity(memory),
+        ...streamTextIdentity(messageId, ordinal), ...visualTurnIdentity(memory),
       } }] };
     }
     return { ...base, outcome: resumed.length ? "handled" : "ignored", updates: resumed };
@@ -554,13 +561,24 @@ function normalizeMessage(
     const resetsAt = typeof info.resetsAt === "number" ? normalizeEpoch(info.resetsAt) : undefined;
     // The reset time travels as an epoch (resetsAt) and is formatted where
     // it is shown: the server's clock zone is not the reader's.
-    const utilization = typeof info.utilization === "number" ? ` (${Math.round(info.utilization * (info.utilization <= 1 ? 100 : 1))}% used)` : "";
+    // Both figures are fractions of the limit (the CLI's rate-limit schema:
+    // utilization "usually 0-1", above 1 once usage runs past the cap;
+    // surpassedThreshold the highest warning threshold passed).
+    const utilizationPct = typeof info.utilization === "number" ? info.utilization * 100 : undefined;
+    const thresholdPct = typeof info.surpassedThreshold === "number" ? info.surpassedThreshold * 100 : undefined;
+    const utilization = utilizationPct === undefined ? "" : ` (${Math.round(utilizationPct)}% used)`;
+    // The CLI also says `allowed_warning` on its own pace heuristic — a
+    // quarter of the week spent in its first days — which is not a limit
+    // that is close (issue #463). A warning stands only when a reported
+    // figure reaches the plan warning line, or when it reports no figure.
+    const figures = [utilizationPct, thresholdPct].filter((value): value is number => value !== undefined);
+    const close = figures.length === 0 || Math.max(...figures) >= PLAN_WARNING_UTILIZATION;
     // One item for the standing, whatever the login says and however often
     // it says it: the onset is kept from the first report so a conversation
     // held at one standing does not restate it, and a level that hardens
     // from warning to rejection updates the same row in place.
     const standing = info.status === "rejected" ? "rejected" as const
-      : info.status === "allowed_warning" ? "warning" as const : undefined;
+      : info.status === "allowed_warning" && close ? "warning" as const : undefined;
     if (standing) {
       const since = memory.rateLimit?.since ?? envelope.createdAt;
       memory.rateLimit = { level: standing, since };
@@ -569,7 +587,7 @@ function normalizeMessage(
         : { id: RATE_LIMIT_ITEM_ID, type: "notice", createdAt: since, level: "warning", code: "rate-limit-warning", message: `Approaching your ${kind} rate limit${utilization}.`, ...(resetsAt === undefined ? {} : { resetsAt }) };
       return { ...base, outcome: "handled", updates: [{ kind: "upsert", item }] };
     }
-    // Allowed again: the standing ended. A state that ended is retired, not
+    // Allowed again, or a warning that is not close: the standing ended. A state that ended is retired, not
     // announced as a further row — the surface says so where it showed the
     // standing. An allowed event with nothing in force says nothing at all.
     if (memory.rateLimit) {
@@ -655,19 +673,6 @@ function normalizeMessage(
     // A frame that supersedes earlier messages (a refusal fallback's
     // canonical replacement) evicts them on arrival.
     updates.push(...evictFrames(record.supersedes, memory));
-    // The completed text block is the truth: it replaces the item its text
-    // streamed into (D10). The Nth completed text block of an API message
-    // is the Nth text block the stream started.
-    const stream = typeof message.id === "string" ? memory.streams.get(message.id) : undefined;
-    if (stream) {
-      for (const block of contentBlocks(message.content)) {
-        if (block.type !== "text") continue;
-        const index = stream.textBlocks[stream.consumed];
-        if (index === undefined) break;
-        stream.consumed += 1;
-        updates.push({ kind: "remove", itemId: `message:stream:${message.id}:${index}` });
-      }
-    }
     // A subagent's frame that still reaches the parent's normalizer is one
     // whose run the provider does not know (no task edge named its agent
     // id: a Skill fork on a CLI that names it only at its end, an older
@@ -692,6 +697,12 @@ function normalizeMessage(
       if (!memory.textFrames.has(envelope.uuid)) {
         boundedSet(memory.textFrames, envelope.uuid, firstText, MEMORY_LIMIT);
         boundedSet(memory.textCounts, apiMessageId, firstText + textCount, MEMORY_LIMIT);
+        // The Nth completed text block replaces the Nth streamed text block,
+        // if it has started. A replay of this frame must not consume another.
+        const stream = memory.streams.get(apiMessageId);
+        for (const index of stream?.textBlocks.slice(firstText, firstText + textCount) ?? []) {
+          updates.push({ kind: "remove", itemId: `message:stream:${apiMessageId}:${index}` });
+        }
       }
     }
     updates.push(...contentBlockUpdates(blocks, envelope, memory, skippedBlocks, apiMessageId ? { apiMessageId, firstText } : undefined));
@@ -912,9 +923,15 @@ export function normalizeTranscriptEntries(entries: TranscriptEntry[], parentSes
 
 type Envelope = { uuid: string; createdAt: number; reportedAt?: number };
 
+// Shared by the native text rows of one agent turn. Only a native turn end
+// closes it; completing an API text block does not. It is provisional: this
+// normalizer can run ahead of the frames still queued for ordered projection.
 function visualTurnIdentity(memory: ClaudeEventMemory) {
-  return { [CLAUDE_TURN]: memory.visualTurn ??= { completed: false } };
+  return { [CHAT_TURN]: memory.visualTurn ??= provisionalTurn() };
 }
+
+// A native per-block completedAt seals that block's syntax, not the turn.
+const TEXT_BLOCK_COMPLETION = { [CHAT_TEXT_SEAL]: "completion" as const };
 
 function completeVisualTurn(memory: ClaudeEventMemory): void {
   if (memory.visualTurn) memory.visualTurn.completed = true;
@@ -951,14 +968,14 @@ function skippedBlockTypes(blocks: unknown[], known: ReadonlySet<string>): strin
   });
 }
 
-function streamTextIdentity(apiMessageId: string, stream: { textBlocks: number[] }, index: number) {
-  return { [CLAUDE_TEXT_BLOCKS]: [{ id: claudeTextBlockId(apiMessageId, stream.textBlocks.indexOf(index)), offset: 0 }], ...nativeVisualMessageIdentity("claude", apiMessageId) };
+function streamTextIdentity(apiMessageId: string, ordinal: number) {
+  return { [CHAT_TEXT_BLOCKS]: [{ id: claudeTextBlockId(apiMessageId, ordinal), offset: 0 }], ...nativeVisualMessageIdentity("claude", apiMessageId), ...TEXT_BLOCK_COMPLETION };
 }
 
 function contentBlockUpdates(content: unknown[], envelope: Envelope, memory: ClaudeEventMemory, skipped: string[], identity?: { apiMessageId: string; firstText: number }): NormalizedProviderUpdate[] {
   const updates: NormalizedProviderUpdate[] = [];
   const texts: string[] = [];
-  const textBlocks: ClaudeTextBlock[] = [];
+  const textBlocks: ChatTextBlock[] = [];
   let textOffset = 0;
   let reasoningIndex = 0;
   skipped.push(...skippedBlockTypes(content, ASSISTANT_BLOCKS));
@@ -1024,9 +1041,9 @@ function contentBlockUpdates(content: unknown[], envelope: Envelope, memory: Cla
       createdAt: envelope.createdAt,
       markdown: texts.join("\n\n"),
       completedAt: envelope.createdAt,
-      ...(textBlocks.length ? { [CLAUDE_TEXT_BLOCKS]: textBlocks } : {}),
+      ...(textBlocks.length ? { [CHAT_TEXT_BLOCKS]: textBlocks } : {}),
       ...nativeVisualMessageIdentity("claude", identity?.apiMessageId),
-      ...(identity ? visualTurnIdentity(memory) : {}),
+      ...(identity ? { ...TEXT_BLOCK_COMPLETION, ...visualTurnIdentity(memory) } : {}),
     } });
   }
   return updates;
@@ -1247,7 +1264,7 @@ function abandonCurrentStream(memory: ClaudeEventMemory): NormalizedProviderUpda
   memory.currentStream = undefined;
   if (!id || !stream) return [];
   memory.streams.delete(id);
-  return stream.textBlocks.slice(stream.consumed).map(index => ({ kind: "remove" as const, itemId: `message:stream:${id}:${index}` }));
+  return stream.textBlocks.slice(memory.textCounts.get(id) ?? 0).map(index => ({ kind: "remove" as const, itemId: `message:stream:${id}:${index}` }));
 }
 
 function rateLimitKindLabel(kind: string): string {

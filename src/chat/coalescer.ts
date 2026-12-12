@@ -1,8 +1,11 @@
 import type { NormalizedProviderUpdate } from "./provider";
 import type { ConversationItem } from "./types";
+import { chatTimeout, clearChatTimeout, type ChatTaskScheduler } from "./task-scheduler";
+import { withReplyFactsOf, withRetainedReplyFacts } from "./turn-liveness";
 
 export type CoalescerOptions = {
   windowMs?: number;
+  taskScheduler?: ChatTaskScheduler;
   onFlush: (conversationId: string, updates: NormalizedProviderUpdate[]) => void | Promise<void>;
   // How a later upsert of an item folds into one already buffered for the
   // same window. Without it the later one replaces the earlier, which loses
@@ -27,6 +30,7 @@ export class ProviderUpdateCoalescer {
   private readonly windowMs: number;
   private readonly onFlush: CoalescerOptions["onFlush"];
   private readonly mergeUpsert: CoalescerOptions["mergeUpsert"];
+  private readonly taskScheduler: ChatTaskScheduler | undefined;
   private readonly buffers = new Map<string, NormalizedProviderUpdate[]>();
   private readonly tails = new Map<string, Promise<void>>();
   private readonly epochs = new Map<string, number>();
@@ -37,6 +41,7 @@ export class ProviderUpdateCoalescer {
     this.windowMs = options.windowMs ?? DEFAULT_WINDOW_MS;
     this.onFlush = options.onFlush;
     this.mergeUpsert = options.mergeUpsert;
+    this.taskScheduler = options.taskScheduler;
   }
 
   push(conversationId: string, updates: NormalizedProviderUpdate[]): void {
@@ -54,7 +59,7 @@ export class ProviderUpdateCoalescer {
       this.flushConversation(conversationId);
       return;
     }
-    this.timer ??= setTimeout(() => {
+    this.timer ??= chatTimeout(this.taskScheduler, "coalescer.window", () => {
       this.timer = null;
       for (const id of [...this.buffers.keys()]) this.flushConversation(id);
     }, this.windowMs);
@@ -62,7 +67,7 @@ export class ProviderUpdateCoalescer {
 
   flushAll(): void {
     if (this.timer !== null) {
-      clearTimeout(this.timer);
+      clearChatTimeout(this.taskScheduler, this.timer);
       this.timer = null;
     }
     for (const id of [...this.buffers.keys()]) this.flushConversation(id);
@@ -74,7 +79,7 @@ export class ProviderUpdateCoalescer {
     this.epochs.set(conversationId, (this.epochs.get(conversationId) ?? 0) + 1);
     if (!this.tails.has(conversationId)) this.epochs.delete(conversationId);
     if (this.buffers.size === 0 && this.timer !== null) {
-      clearTimeout(this.timer);
+      clearChatTimeout(this.taskScheduler, this.timer);
       this.timer = null;
     }
   }
@@ -96,8 +101,11 @@ export class ProviderUpdateCoalescer {
     const epoch = this.epochs.get(conversationId) ?? 0;
     const tail = this.tails.get(conversationId) ?? Promise.resolve();
     const next = tail.then(() => {
-      if ((this.epochs.get(conversationId) ?? 0) !== epoch) return;
-      return this.onFlush(conversationId, buffer);
+      const flush = () => {
+        if ((this.epochs.get(conversationId) ?? 0) !== epoch) return;
+        return this.onFlush(conversationId, buffer);
+      };
+      return this.taskScheduler ? this.taskScheduler.run(`coalescer.flush:${conversationId}`, flush) : flush();
     }).catch(() => undefined).then(() => {
       // Release the chain once it is the last one queued for this conversation.
       if (this.tails.get(conversationId) === next) {
@@ -133,7 +141,19 @@ function mergeUpdate(buffer: NormalizedProviderUpdate[], update: NormalizedProvi
         // "lo" collapses to "Helo" under its suffix heuristic).
         existing.text += update.text;
       }
-      existing.item = update.item ?? existing.item;
+      // The later item replaces the buffered one, as at base, but reply facts
+      // follow the projection's rules. Without an intervening upsert for the
+      // row, a later reply item keeps the facts it omits from the buffered one
+      // (the projection's sparse merge). With one, the upsert is a barrier:
+      // the later item's reply facts never move back across it (separate
+      // windows would ignore them on the existing row), so the entry keeps the
+      // buffered item's facts, or none, while its other fields follow base.
+      const later = update.item;
+      if (later?.type === "assistant_message") {
+        const barrier = buffer.slice(buffer.indexOf(existing) + 1).some(candidate => candidate.kind === "upsert" && candidate.item.id === update.itemId);
+        existing.item = barrier ? withReplyFactsOf(existing.item, later)
+          : existing.item?.type === "assistant_message" ? withRetainedReplyFacts(existing.item, later) : later;
+      } else existing.item = later ?? existing.item;
       return false;
     }
     buffer.push({ ...update });
