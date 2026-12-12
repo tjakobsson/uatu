@@ -7,9 +7,9 @@ Each numbered group lands as one commit, or as a short run of commits for the ha
 
 ## 2. Errors
 
-- [ ] 2.1 Move the 23 exported error classes (`adapter.ts` lines 472–651) to `src/chat/adapter/errors.ts`, with `errors.test.ts` covering their names, codes and messages as callers rely on them. Verify: `adapter.ts` declares no `export class …Error`
-- [ ] 2.2 Update every importer of a moved error (`service.ts`, `agents.ts`, `src/server/routes.ts`, tests) to import from `src/chat/adapter/errors.ts` directly, with no re-export from `adapter.ts`. Verify: `grep` finds no error class imported from `chat/adapter"`
-- [ ] 2.3 Typecheck + `bun run test:ci` green
+- [x] 2.1 Move the 23 exported error classes (`adapter.ts` lines 472–651) to `src/chat/adapter/errors.ts`, with `errors.test.ts` covering their names, codes and messages as callers rely on them. Verify: `adapter.ts` declares no `export class …Error`
+- [x] 2.2 Update every importer of a moved error (`service.ts`, `agents.ts`, `src/server/routes.ts`, tests) to import from `src/chat/adapter/errors.ts` directly, with no re-export from `adapter.ts`. Verify: `grep` finds no error class imported from `chat/adapter"`
+- [x] 2.3 Typecheck + `bun run test:ci` green
 
 ## 3. Conversation projection and the projection store
 

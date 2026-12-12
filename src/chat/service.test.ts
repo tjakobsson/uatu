@@ -6,7 +6,8 @@ import type { ChatAgent, ReversibleHistoryResult } from "./types";
 // What `provider()` below declares — the ready state carries it once the
 // adapter exists, so every ready assertion names it.
 const FAKE_AGENT: ChatAgent = { id: "opencode", name: "OpenCode", capabilities: ["models", "commands", "permissions"] };
-import { ChatAdapter, InteractionConflictError, ReversibleHistoryUnsupportedError, SteeringUnsupportedError } from "./adapter";
+import { ChatAdapter } from "./adapter";
+import { InteractionConflictError, ReversibleHistoryUnsupportedError, SteeringUnsupportedError } from "./adapter/errors";
 import { OpenCodeService, type SpawnedOpenCode } from "./opencode/opencode-service";
 import { ChatUnavailableError, LazyChatService, type AgentRuntime } from "./service";
 import { openCodeAgentRuntime, resolveProviderFactories, type OpenCodeAgentRuntimeOptions } from "./opencode/agent-runtime";
