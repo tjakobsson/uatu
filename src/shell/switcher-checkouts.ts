@@ -9,7 +9,7 @@ import {
   checkoutName,
   checkoutRow,
   layoutCheckouts,
-  workspaceMenuDetail,
+  checkoutDetail,
   type HubWorkspaceSummary,
   type WorkspaceActivityMap,
 } from "./checkout-model";
@@ -31,7 +31,7 @@ import {
 // main checkout it forks, or a link by its label/href. Never a spoken name for
 // fork controls: display names may repeat across repositories, and a fork
 // control and its main checkout's row share an id, so they key apart by kind.
-function menuFocusKey(element: Element | null): string | null {
+function checkoutFocusKey(element: Element | null): string | null {
   if (!element) return null;
   const workspaceId = element.getAttribute("data-workspace-id");
   if (workspaceId !== null) return `workspace:${workspaceId}`;
@@ -43,21 +43,21 @@ function menuFocusKey(element: Element | null): string | null {
   return href === null ? null : `href:${href}`;
 }
 
-// What a menu entry stands for, independent of its node and its place in the
+// What a Checkouts entry stands for, independent of its node and its place in the
 // list: a repository header by its main checkout's id, a row's item (its link
 // and its More actions button) by its workspace's id, and otherwise what
-// `menuFocusKey` says. Dividers have none.
-function menuEntryKey(element: Element): string | null {
+// `checkoutFocusKey` says. Dividers have none.
+function checkoutEntryKey(element: Element): string | null {
   const repository = element.getAttribute("data-repository");
   if (repository !== null) return `repository:${repository}`;
   const row = element.getAttribute("data-row-for");
   if (row !== null) return `row:${row}`;
-  return menuFocusKey(element);
+  return checkoutFocusKey(element);
 }
 
 // Brings `container`'s children to `next`, keeping every existing child whose
 // signature matches the entry built for the same thing. Entries are matched
-// by identity (`menuEntryKey`), never by position: a background refresh that
+// by identity (`checkoutEntryKey`), never by position: a background refresh that
 // inserts, removes or regroups a workspace above the row being pressed must
 // not replace that row between mousedown and mouseup, or the click is lost.
 // Entries without an identity (dividers) are matched by signature, and a
@@ -69,14 +69,14 @@ function menuEntryKey(element: Element): string | null {
 // group they were in, or loose rows a group now takes): a matching one is
 // moved in rather than rebuilt, so a row keeps its node when the list flips
 // between flat and grouped.
-export function reconcileMenuEntries(
+export function reconcileCheckoutEntries(
   container: Element,
   next: Element[],
   signatures: WeakMap<Element, string>,
   elsewhere: readonly Element[] = [],
 ): void {
   const matchKey = (node: Element): string | null => {
-    const key = menuEntryKey(node);
+    const key = checkoutEntryKey(node);
     if (key !== null) return `key:${key}`;
     const signature = signatures.get(node);
     return signature === undefined ? null : `signature:${signature}`;
@@ -186,7 +186,7 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
   // popup of the switcher's, mounted inside its panel.
   let popup: HTMLElement | null = null;
   let closeOpenPopup: ((restore?: boolean) => void) | null = null;
-  const menuEntrySignatures = new WeakMap<Element, string>();
+  const checkoutEntrySignatures = new WeakMap<Element, string>();
 
   // Defer live layout shifts while a primary/middle pointer button is pressed
   // on a row (between pointerdown and pointerup/pointercancel): inserting a
@@ -393,7 +393,7 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
     item.className = "switcher-row-item";
     item.setAttribute("role", "none");
     item.dataset.rowFor = workspaceId;
-    menuEntrySignatures.set(item, `row:${workspaceId}`);
+    checkoutEntrySignatures.set(item, `row:${workspaceId}`);
 
     const link = document.createElement("a");
     link.className = "hub-menu-item switcher-row";
@@ -584,7 +584,7 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
       const ariaLabel = `${[row.name, ...row.spokenFacts, ...(spokenState ? [spokenState] : [])].join(", ")}. ${action}`;
       if (link.getAttribute("aria-label") !== ariaLabel) link.setAttribute("aria-label", ariaLabel);
 
-      const detail = workspaceMenuDetail(latest, workspace);
+      const detail = checkoutDetail(latest, workspace);
       syncRowMoreButton(item, workspace, detail === null ? row.name : `${row.name}, ${detail}`);
       return item;
     };
@@ -605,7 +605,7 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
       // One repository: one flat list in status order, no heading.
       const next = layout.rows.map(({ workspace, repository }) => buildRow(workspace, repository))
         .filter((row): row is HTMLElement => row !== null);
-      reconcileMenuEntries(container, next, menuEntrySignatures, shownRows);
+      reconcileCheckoutEntries(container, next, checkoutEntrySignatures, shownRows);
       syncRowMenu();
       return;
     }
@@ -632,7 +632,7 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
         const rowsElement = document.createElement("div");
         rowsElement.className = "switcher-repo-rows";
         element.append(heading, rowsElement);
-        menuEntrySignatures.set(element, `repository:${key}`);
+        checkoutEntrySignatures.set(element, `repository:${key}`);
       }
       // Repositories sharing a name carry their path (or id) as a muted
       // second part: in the heading, the shortest tail that tells them apart
@@ -655,10 +655,10 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
       else if (heading.title !== group.detail) heading.title = group.detail;
       const groupLabel = group.detail === null ? group.name : `${group.name}, ${group.detail}`;
       if (element.getAttribute("aria-label") !== groupLabel) element.setAttribute("aria-label", groupLabel);
-      reconcileMenuEntries(element.querySelector(".switcher-repo-rows")!, rows, menuEntrySignatures, shownRows);
+      reconcileCheckoutEntries(element.querySelector(".switcher-repo-rows")!, rows, checkoutEntrySignatures, shownRows);
       nextGroups.push(element);
     }
-    reconcileMenuEntries(container, nextGroups, menuEntrySignatures);
+    reconcileCheckoutEntries(container, nextGroups, checkoutEntrySignatures);
     syncRowMenu();
   };
 

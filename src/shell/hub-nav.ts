@@ -38,12 +38,14 @@ import { HUB_WORKSPACE_PATH_META } from "../shared/hub-return";
 import type { WorkspaceActivity } from "../shared/live-protocol";
 import { AttentionNotices, renderAttentionNotices } from "./attention-notice";
 import {
+  applyWorkspaceActivity,
   checkoutName,
+  checkoutStateWord,
   chipBranchLabel,
-  classifyCheckoutState,
   currentSessionRunning,
+  foldNewerActivity,
   repositoryTitle,
-  workspaceMenuState,
+  switcherBadge,
   workspaceName,
   type HubWorkspaceSummary,
   type WorkspaceActivityMap,
@@ -52,95 +54,11 @@ import { trackHubLocation } from "./hub-return";
 import { awaitConfirmedLive, holdManualReload, liveChannel } from "./live";
 import { setCurrentSessionRunning } from "./session-running";
 import { refreshSwitcher, registerSwitcherHub, type SwitcherHub, type SwitcherHubFacts } from "./switcher";
-import { type StartState, type SwitcherBadge } from "./switcher-model";
+import { switcherBadgeLabel, type StartState } from "./switcher-model";
 import { createCheckoutsView } from "./switcher-checkouts";
 import { watchWorktreeInventory, WORKTREES_CHANGED_EVENT } from "./worktree-live";
 
 export { workspaceIdFromBasePath, type HubWorkspaceSummary, type WorkspaceActivityMap };
-
-// Folds an activity update into the hub state list: `running` is the fact
-// the two sources share, and the chip's dot reads the list. Unknown
-// workspaces are left to the caller (a refetch of the list adds them).
-export function applyWorkspaceActivity(
-  workspaces: HubWorkspaceSummary[],
-  ws: string,
-  activity: WorkspaceActivity,
-): HubWorkspaceSummary[] {
-  return workspaces.map(workspace => (
-    workspace.id === ws && workspace.running !== activity.running
-      ? { ...workspace, running: activity.running }
-      : workspace
-  ));
-}
-
-// A list answer replaces the folded list, but the stream's word can be newer
-// than it: activity reported after the answer was asked for (`reportedAt`
-// above `reportsBefore`, the report count when the request went out) is
-// kept for every row, so a checkout that started meanwhile is not shown
-// stopped (and offered Remove from Uatu) by a slow answer. The current
-// workspace also keeps the stream's word that its child is gone, however
-// old: the list says running for as long as a stop is in progress, and the
-// chip must not blink live meanwhile.
-export function foldNewerActivity(
-  workspaces: HubWorkspaceSummary[],
-  activity: WorkspaceActivityMap,
-  reportedAt: ReadonlyMap<string, number>,
-  reportsBefore: number,
-  currentId: string | null,
-): HubWorkspaceSummary[] {
-  let folded = workspaces;
-  for (const [ws, facts] of activity) {
-    const newer = (reportedAt.get(ws) ?? 0) > reportsBefore;
-    if (newer || (ws === currentId && !facts.running)) folded = applyWorkspaceActivity(folded, ws, facts);
-  }
-  return folded;
-}
-
-// What the collapsed chip's badge says about OTHER workspaces
-// (SwitcherBadge, switcher-model.ts).
-export type { SwitcherBadge } from "./switcher-model";
-
-// Counts only workspaces the hub list has: the stream never reports a
-// workspace being forgotten, so activity for one the list no longer names is
-// left over from before and must not claim anything. Each workspace counts
-// by the state its Checkouts row shows (classifyCheckoutState), so a
-// workspace a newer list says stopped or unavailable is no badge however its
-// older activity reads: the badge and the rows cannot disagree.
-export function switcherBadge(
-  workspaces: HubWorkspaceSummary[],
-  activity: WorkspaceActivityMap,
-  currentId: string | null,
-): SwitcherBadge {
-  let awaiting = 0;
-  let finished = 0;
-  let working = 0;
-  for (const workspace of workspaces) {
-    if (workspace.id === currentId) continue;
-    const state = classifyCheckoutState(workspace, activity);
-    if (state === "awaiting") awaiting += 1;
-    else if (state === "working") working += 1;
-    else if (state === "finished") finished += 1;
-  }
-  if (awaiting > 0) return { kind: "awaiting", count: awaiting };
-  if (finished > 0) return { kind: "finished", count: finished };
-  if (working > 0) return { kind: "working", count: working };
-  return null;
-}
-
-// The badge's spoken form — the chip's accessible name and tooltip carry it,
-// so the state is never colour alone.
-export function switcherBadgeLabel(badge: SwitcherBadge): string {
-  if (badge === null) return "";
-  const plural = badge.count === 1 ? "workspace" : "workspaces";
-  switch (badge.kind) {
-    case "awaiting":
-      return `${badge.count} ${plural} awaiting your reply`;
-    case "finished":
-      return `Work finished in ${badge.count} ${plural}`;
-    case "working":
-      return `Agents working in ${badge.count} ${plural}`;
-  }
-}
 
 // Whether a failed switcher start is the locked-credential rejection from
 // credential-context resolution — normal after a Hub restart, when every
@@ -288,9 +206,9 @@ export function parseHubState(payload: unknown): HubStateSummary | null {
 // again may help: no answer at all, or a Hub that is busy or failing, as
 // opposed to an origin that is no Hub (a 404, or an answer that is not the
 // Hub's list).
-type HubStateRead = { state: HubStateSummary } | { state: null; transient: boolean };
+type HubStateProbe = { state: HubStateSummary } | { state: null; transient: boolean };
 
-async function readHubState(): Promise<HubStateRead> {
+async function probeHubState(): Promise<HubStateProbe> {
   let response: Response;
   try {
     response = await fetch("/api/hub/state");
@@ -305,7 +223,7 @@ async function readHubState(): Promise<HubStateRead> {
 }
 
 async function fetchHubState(): Promise<HubStateSummary | null> {
-  return (await readHubState()).state;
+  return (await probeHubState()).state;
 }
 
 // How long the page waits before asking again after a first Hub read that
@@ -401,7 +319,7 @@ export function initHubNav(): void {
       badge,
       badgeLabel: switcherBadgeLabel(badge),
       start: rowStart.get(currentId) ?? null,
-      unavailable: current?.availability ? workspaceMenuState(current, activity, latest)?.text ?? null : null,
+      unavailable: current?.availability ? checkoutStateWord(current, activity, latest)?.text ?? null : null,
     };
   };
 
@@ -686,7 +604,7 @@ export function initHubNav(): void {
   // without the switcher until a reload.
   let probeAttempt = 0;
   const probe = () => {
-    void readHubState().then(read => {
+    void probeHubState().then(read => {
       if (read.state !== null) {
         startHubPart(read.state);
         return;

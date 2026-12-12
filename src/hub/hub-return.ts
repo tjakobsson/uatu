@@ -30,12 +30,12 @@ export function hubReturnKey(user: string): string {
 }
 
 // Dispatched on `window` by a Hub page that has read `/api/hub/state`. Its
-// `detail` is a HubStateRead: the parsed answer, and when the read was asked
-// for (`performance.now()` just before the request), which orders it against
-// the bar's own reads.
+// `detail` is a HubStateAnnouncement: the parsed answer, and when the read
+// was asked for (`performance.now()` just before the request), which orders
+// it against the bar's own reads.
 export const HUB_STATE_EVENT = "uatu:hub-state";
 
-export type HubStateRead = { requestedAt: number; state: unknown };
+export type HubStateAnnouncement = { requestedAt: number; state: unknown };
 
 // The slot is what shows or hides; the link inside it is the control.
 export const hubReturnBar = `<div class="hub-return-slot" data-hub-return hidden><a class="hub-return" href="/"><span class="hub-return-arrow" aria-hidden="true">←</span><span class="hub-return-text">Back to <span data-hub-return-label></span></span><span class="hub-return-state" data-hub-return-stopped hidden>Stopped</span></a></div>`;
@@ -162,7 +162,7 @@ export function mountHubReturn(doc: Document, win: Window, key: string, stateEve
     offer(requestedAt, state);
   };
   win.addEventListener(stateEvent, event => {
-    const read = (event as CustomEvent<Partial<HubStateRead> | null>).detail;
+    const read = (event as CustomEvent<Partial<HubStateAnnouncement> | null>).detail;
     if (read && typeof read.requestedAt === "number") offer(read.requestedAt, read.state);
   });
   win.addEventListener("pageshow", event => { if ((event as PageTransitionEvent).persisted) void render(); });

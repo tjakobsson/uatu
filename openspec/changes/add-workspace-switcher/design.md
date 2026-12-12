@@ -4,7 +4,7 @@
 
 See `proposal.md` for why. Before this change:
 
-- `src/shell/hub-nav.ts` owns the Hub's workspace list, the brokered activity facts, the stop reconcile, Start, and a dropdown (`#hub-menu`) inside the sidebar header (`#hub-control`). Its rows are kept as the same DOM nodes across background refreshes (`reconcileMenuEntries`) so a click or focus is never lost; many unit tests rely on that.
+- `src/shell/hub-nav.ts` owns the Hub's workspace list, the brokered activity facts, the stop reconcile, Start, and a dropdown (`#hub-menu`) inside the sidebar header (`#hub-control`). Its rows are kept as the same DOM nodes across background refreshes (`reconcileCheckoutEntries`) so a click or focus is never lost; many unit tests rely on that.
 - Touch mode hides the sidebar on every tab but Files; the tab bar is the only chrome on the other tabs.
 - Touch mode's pane stack uses the desktop stack's collapsed flags and heights, so a phone's Files tab splits its height between every visible pane.
 - The workspace page mounts the notification enrollment button in the sidebar and in the collapsed rail.
@@ -27,7 +27,7 @@ See `proposal.md` for why. Before this change:
 
 **D1. One panel element, not a `<dialog>`.** `#hub-menu` becomes a body-level `role="dialog" aria-modal="true"` panel with its own backdrop, focus containment and Escape handling, styled as a full-height sheet on touch and a panel under the chip on desktop. A modal `<dialog>` would put the panel in the top layer and make the worktree fork menu (a fixed `role="menu"` appended to `<body>`) inert, and the linkedom unit tests have no `showModal`. While the switcher is open, **+ New** mounts that menu inside `#hub-menu` (`openWorktreeFork`'s `container`), so it stays within the `aria-modal` boundary; the dashboard keeps it on `<body>`. Alternative considered: keep the dropdown inside `#hub-control` on desktop and a separate sheet on touch; rejected because on touch the sidebar is hidden on three of the four tabs.
 
-**D2. hub-nav keeps the Hub data and renders Checkouts; switcher.ts owns the dialog.** `initHubNav` still reads the Hub list and activity and still renders the Checkouts rows with `reconcileMenuEntries`, so the stable-node guarantees and their tests carry over. `src/shell/switcher.ts` owns the button, the chip, the dialog's frame, status card, search and footer, and asks hub-nav for its part through a small registered adapter (`registerSwitcherHub`). Outside a Hub nothing registers and both faces stay hidden. Pure rules live in `src/shell/switcher-model.ts` with colocated tests.
+**D2. hub-nav keeps the Hub data and renders Checkouts; switcher.ts owns the dialog.** `initHubNav` still reads the Hub list and activity and still renders the Checkouts rows with `reconcileCheckoutEntries`, so the stable-node guarantees and their tests carry over. `src/shell/switcher.ts` owns the button, the chip, the dialog's frame, status card, search and footer, and asks hub-nav for its part through a small registered adapter (`registerSwitcherHub`). Outside a Hub nothing registers and both faces stay hidden. Pure rules live in `src/shell/switcher-model.ts` with colocated tests.
 
 **D3. Search is a combobox over a listbox.** The field carries `role="combobox"`, `aria-controls` naming the Checkouts listbox and `aria-activedescendant`; each repository group is a labelled `role="group"`, and each row is an option (checkout rows stay `<a href>` with `role="option"` and `tabindex="-1"`, so modified clicks still open elsewhere). ArrowUp/Down move and wrap; Enter activates.
 

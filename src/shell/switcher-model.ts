@@ -48,6 +48,21 @@ export type SwitcherBadge =
   | { kind: "working"; count: number }
   | null;
 
+// The badge's spoken form — the chip's accessible name and tooltip carry it,
+// so the state is never colour alone.
+export function switcherBadgeLabel(badge: SwitcherBadge): string {
+  if (badge === null) return "";
+  const plural = badge.count === 1 ? "workspace" : "workspaces";
+  switch (badge.kind) {
+    case "awaiting":
+      return `${badge.count} ${plural} awaiting your reply`;
+    case "finished":
+      return `Work finished in ${badge.count} ${plural}`;
+    case "working":
+      return `Agents working in ${badge.count} ${plural}`;
+  }
+}
+
 // --- Repository headings -------------------------------------------------------
 
 // Repositories that share a name are told apart by their paths. A phone's

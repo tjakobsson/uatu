@@ -1,10 +1,11 @@
 // Pure Hub workspace and checkout projection rules shared by the Hub
 // switcher controller (shell/hub-nav.ts) and the Checkouts DOM view
 // (shell/switcher-checkouts.ts): checkout naming, state classification,
-// sorting, repository grouping, disambiguation tails, and row presentation.
+// sorting, repository grouping, disambiguation tails, row presentation, the
+// badge's count, and how live activity folds into the Hub's list.
 
 import type { WorkspaceActivity } from "../shared/live-protocol";
-import { distinguishingTails } from "./switcher-model";
+import { distinguishingTails, type SwitcherBadge } from "./switcher-model";
 import { workspaceIsCheckout } from "./worktree-dialog";
 
 export type HubWorkspaceSummary = {
@@ -50,7 +51,7 @@ export function checkoutName(workspace: HubWorkspaceSummary): string {
   return (workspace.parentId && !workspace.detached && workspace.branch) || workspaceName(workspace);
 }
 
-// Duplicate display names are legal; the menu disambiguates them with the
+// Duplicate display names are legal; the switcher disambiguates them with the
 // workspace path (or stable id when no path is known).
 function sameNamed(workspaces: readonly HubWorkspaceSummary[], workspace: HubWorkspaceSummary): HubWorkspaceSummary[] {
   const label = checkoutName(workspace);
@@ -58,7 +59,7 @@ function sameNamed(workspaces: readonly HubWorkspaceSummary[], workspace: HubWor
     && (!workspace.parentId || (candidate.parentId === workspace.parentId && candidate.repositoryId === workspace.repositoryId)));
 }
 
-export function workspaceMenuDetail(
+export function checkoutDetail(
   workspaces: HubWorkspaceSummary[],
   workspace: HubWorkspaceSummary,
 ): string | null {
@@ -70,7 +71,7 @@ export function workspaceMenuDetail(
 // that the others of that name do not share (`…/work/api`), as repository
 // headings do, so a phone's narrow line keeps the part that tells them
 // apart. Accessible names keep the whole path.
-export function workspaceMenuDetailShown(
+export function checkoutDetailShown(
   workspaces: HubWorkspaceSummary[],
   workspace: HubWorkspaceSummary,
 ): string | null {
@@ -80,7 +81,7 @@ export function workspaceMenuDetailShown(
 }
 
 // One checkout state classification shared by the Checkouts row's state word
-// (`workspaceMenuState`) and its sort rank (`checkoutRank`), so a row's label
+// (`checkoutStateWord`) and its sort rank (`checkoutRank`), so a row's label
 // and ordering can never drift. The running states are exclusive by
 // construction: finished requires neither working nor awaiting. Within one
 // workspace the order is awaiting, working, finished — unlike the chip's
@@ -103,15 +104,15 @@ export function classifyCheckoutState(
 
 // A Checkouts row's state word (line 2). Running and idle needs no word — the
 // live dot says it — so the row only speaks when there is something to say.
-export type WorkspaceMenuState = { text: string; tone: "stopped" | "working" | "awaiting" | "finished" } | null;
+export type CheckoutStateWord = { text: string; tone: "stopped" | "working" | "awaiting" | "finished" } | null;
 
 // `workspaces` is the Hub list the entry belongs to: a missing registration is
 // named a checkout or a folder by the same rule the dashboard uses.
-export function workspaceMenuState(
+export function checkoutStateWord(
   workspace: HubWorkspaceSummary,
   activity: WorkspaceActivityMap,
   workspaces: readonly HubWorkspaceSummary[],
-): WorkspaceMenuState {
+): CheckoutStateWord {
   switch (classifyCheckoutState(workspace, activity)) {
     case "missing":
       return { text: workspaceIsCheckout(workspace, workspaces) ? "Missing checkout" : "Missing folder", tone: "stopped" };
@@ -300,7 +301,7 @@ export type CheckoutRow = {
   // The same facts in full (a whole path), for the accessible name and
   // the search.
   spokenFacts: string[];
-  state: WorkspaceMenuState;
+  state: CheckoutStateWord;
   // The status mark: a live dot, a hollow one, or a spinner while busy.
   mark: "live" | "hollow" | "busy";
 };
@@ -320,12 +321,78 @@ export function checkoutRow(
     if (branch !== name) facts.push(branch);
   }
   const spokenFacts = [...facts];
-  const detail = workspaceMenuDetail(workspaces, workspace);
+  const detail = checkoutDetail(workspaces, workspace);
   if (detail !== null) {
-    facts.push(workspaceMenuDetailShown(workspaces, workspace)!);
+    facts.push(checkoutDetailShown(workspaces, workspace)!);
     spokenFacts.push(detail);
   }
-  const state = workspaceMenuState(workspace, activity, workspaces);
+  const state = checkoutStateWord(workspace, activity, workspaces);
   const mark = !workspace.running || workspace.availability ? "hollow" : state?.tone === "working" ? "busy" : "live";
   return { name, facts, spokenFacts, state, mark };
+}
+
+// Folds an activity update into the hub state list: `running` is the fact
+// the two sources share, and the chip's dot reads the list. Unknown
+// workspaces are left to the caller (a refetch of the list adds them).
+export function applyWorkspaceActivity(
+  workspaces: HubWorkspaceSummary[],
+  ws: string,
+  activity: WorkspaceActivity,
+): HubWorkspaceSummary[] {
+  return workspaces.map(workspace => (
+    workspace.id === ws && workspace.running !== activity.running
+      ? { ...workspace, running: activity.running }
+      : workspace
+  ));
+}
+
+// A list answer replaces the folded list, but the stream's word can be newer
+// than it: activity reported after the answer was asked for (`reportedAt`
+// above `reportsBefore`, the report count when the request went out) is
+// kept for every row, so a checkout that started meanwhile is not shown
+// stopped (and offered Remove from Uatu) by a slow answer. The current
+// workspace also keeps the stream's word that its child is gone, however
+// old: the list says running for as long as a stop is in progress, and the
+// chip must not blink live meanwhile.
+export function foldNewerActivity(
+  workspaces: HubWorkspaceSummary[],
+  activity: WorkspaceActivityMap,
+  reportedAt: ReadonlyMap<string, number>,
+  reportsBefore: number,
+  currentId: string | null,
+): HubWorkspaceSummary[] {
+  let folded = workspaces;
+  for (const [ws, facts] of activity) {
+    const newer = (reportedAt.get(ws) ?? 0) > reportsBefore;
+    if (newer || (ws === currentId && !facts.running)) folded = applyWorkspaceActivity(folded, ws, facts);
+  }
+  return folded;
+}
+
+// What the collapsed chip's badge says about OTHER workspaces
+// (SwitcherBadge, switcher-model.ts). Counts only workspaces the hub list has: the stream never reports a
+// workspace being forgotten, so activity for one the list no longer names is
+// left over from before and must not claim anything. Each workspace counts
+// by the state its Checkouts row shows (classifyCheckoutState), so a
+// workspace a newer list says stopped or unavailable is no badge however its
+// older activity reads: the badge and the rows cannot disagree.
+export function switcherBadge(
+  workspaces: HubWorkspaceSummary[],
+  activity: WorkspaceActivityMap,
+  currentId: string | null,
+): SwitcherBadge {
+  let awaiting = 0;
+  let finished = 0;
+  let working = 0;
+  for (const workspace of workspaces) {
+    if (workspace.id === currentId) continue;
+    const state = classifyCheckoutState(workspace, activity);
+    if (state === "awaiting") awaiting += 1;
+    else if (state === "working") working += 1;
+    else if (state === "finished") finished += 1;
+  }
+  if (awaiting > 0) return { kind: "awaiting", count: awaiting };
+  if (finished > 0) return { kind: "finished", count: finished };
+  if (working > 0) return { kind: "working", count: working };
+  return null;
 }
