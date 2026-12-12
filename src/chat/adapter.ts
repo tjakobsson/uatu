@@ -5874,6 +5874,8 @@ export class ChatAdapter {
     const sourceOrigins = new WeakMap<ConversationItem, NonNullable<NormalizedProviderEvent["workerOriginUpdates"]>>();
     const fallbackDeliveries = new WeakMap<NormalizedProviderUpdate, NonNullable<NormalizedProviderEvent["workerOriginUpdates"]>>();
     const sourceFallbacks = new WeakMap<ConversationItem, WorkerResultFallback[]>();
+    // List-price republications as the coalescer holds them; one folded with another update is no longer one.
+    const repricedItems = new WeakSet<ConversationItem>();
     const coalescer = new ProviderUpdateCoalescer({
       windowMs: this.coalesceWindowMs,
       taskScheduler: this.taskScheduler,
@@ -5929,6 +5931,12 @@ export class ChatAdapter {
           const key = update.kind === "upsert" ? update.item : update;
           if (this.rewritePublications.has(key)) this.rewritePublications.set(key, false);
         }
+        // A real cost that landed while a reprice waited in the window (a history read's) stands.
+        updates = updates.filter(update => {
+          if (update.kind !== "upsert" || !repricedItems.has(update.item)) return true;
+          const current = this.projections.get(conversationId)?.get(update.item.id);
+          return !(current?.type === "assistant_message" && (current.usage?.costUsd ?? 0) > 0 && !current.usage?.costEstimated);
+        });
         if (!updates.length) return;
         // Not gated on the abort signal: a graceful stop still applies
         // whatever the coalescer buffered in its final window.
@@ -6121,6 +6129,7 @@ export class ChatAdapter {
             shown?.stashRepriced(update.item);
             return current?.type === "assistant_message" && current.usage?.costUsd === 0;
           });
+          for (const update of normalized.updates) if (update.kind === "upsert") repricedItems.add(update.item);
           if (normalized.updates.length === 0 && !normalized.assistantUsage) continue;
         }
         await this.observeNotifications(normalized);

@@ -3824,6 +3824,8 @@ test("a repriced publication replaces only a zero, including one still buffered,
   // Reprices as the provider republishes them, injected right after the next step's end.
   let reprice: ((ended: { conversationId: string; messageId: string }) => string) | undefined;
   let repricesApplied = 0;
+  // Runs once the pump has taken the reprice, while it may still sit in the coalescing window.
+  let afterReprice: (() => void) | undefined;
   const events = provider.events.bind(provider);
   provider.events = async function* (signal) {
     for await (const event of events(signal)) {
@@ -3835,6 +3837,7 @@ test("a repriced publication replaces only a zero, including one still buffered,
           updates: [{ kind: "upsert", item: { id: `usage:${messageId}`, type: "assistant_message", createdAt: 1, markdown: "", usage, model } }], assistantUsage: { messageId, usage } };
         // The pump asks for the next event only once it has applied this one.
         repricesApplied += 1;
+        afterReprice?.(); afterReprice = undefined;
       }
     }
   };
@@ -3880,6 +3883,20 @@ test("a repriced publication replaces only a zero, including one still buffered,
       expect(native?.costEstimated).toBeUndefined();
       expect((inFlight.merge([read(0)])[0] as import("./types").AssistantMessageItem).usage).toMatchObject({ costUsd: 0.0036, costEstimated: true });
     } finally { inFlight.release(); }
+    // A reprice still in the coalescing window never replaces a real cost that lands
+    // before the window flushes (as a history read committing OpenCode's own price).
+    fake.workerReport(session.id, "Subscription Fixture", "high", 0, "openai");
+    await waitUntil(() => zeros().length === 1, 5_000);
+    const raced = zeros()[0]!.id.slice("usage:".length);
+    afterReprice = () => adapter.projectionForTests(session.id).seed([{ id: `usage:${raced}`, type: "assistant_message", createdAt: 1, markdown: "", usage: { ...usage, costEstimated: undefined, costUsd: 0.25 }, model }]);
+    reprice = () => raced;
+    fake.workerReport(session.id, "Other", "high", undefined, "openai");
+    await waitUntil(() => afterReprice === undefined, 5_000);
+    // A later step in the same conversation flushes the window the reprice sits in.
+    fake.workerReport(session.id, "Flush", "high", undefined, "openai");
+    await waitUntil(() => adapter.projectionForTests(session.id).items().some(item => item.type === "assistant_message" && item.model?.modelId === "Flush"), 5_000);
+    expect(carrier(raced)?.usage?.costUsd).toBe(0.25);
+    expect(carrier(raced)?.usage?.costEstimated).toBeUndefined();
     // A real cost, shown, then a stale reprice for that step (carried behind a later step): the real cost stands.
     let paid = "";
     reprice = ended => (paid = ended.messageId);
