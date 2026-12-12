@@ -4,27 +4,28 @@
 
 See proposal.md (Why) for the motivation. This section covers only the current shape of the code that constrains the split.
 
-`src/chat/adapter.ts` declares, in order:
+`src/chat/adapter.ts` (8,329 lines at merge `a01438f7`) declares, in order:
 
-- Private helpers and read guards (lines 1–216).
-- 22 exported error classes (217–376).
-- `ChatAdapter` (521–6620).
+- Private helpers and read guards (lines 1–471). Since #625 these include the worker outcome-veto helpers (about 151–375), which the projection, background recovery and the history read all use.
+- 23 exported error classes (472–651).
+- Dock, revert and option types and constants (652–787).
+- `ChatAdapter` (788–7213).
 - Title and selection helpers.
-- `ConversationProjection` (from 6689).
-- The attribution, launcher, Claude-turn and history-cursor helpers (through 7661).
+- `ConversationProjection` (from 7282).
+- The attribution, launcher, turn-token and history-cursor helpers (through 8329). #646 made the turn-token helpers agent-neutral (`snapshotTurn`, `orderedTurn`, `preserveClosedTurn`, `sealOpenTurns`, `turnEvidenceChanged`, over the tokens in `src/chat/turn-liveness.ts`).
 
 `ChatAdapter`'s private fields fall into recognisable clusters, but nothing enforces the boundaries between them:
 
 - **Interactions**: `publishedQuestions`, `questionReads`, `announced`, `pendingInteractions` and others.
 - **Background recovery**: `backgroundWork`, `backgroundRecoveries` and others.
 - **Reversible history**: `reversibleHistory`, `reversibleMutations`, `revertReconciliations`.
-- **The Dock**: `heldQueues`, `dormantQueues`, `pendingSteers`, `steerSettlements`, `deliveredSteers`, `admittingSteers`, `inboxReads`, `publishedPaused`, `settledTurns`.
+- **The Dock**: `heldQueues`, `dormantQueues`, `pendingSteers`, `steerSettlements`, `deliveredSteers`, `admittingSteers`, `inboxReads`, `publishedPaused`, `settledTurns`, and, since #647, the immediate-steering state `immediateSteers` and `steerRefusals`.
 - **Worker accounting**: `childUsage`, `childModels`, `childPrompts`, `childTranscripts`, launcher maps, the attribution epoch, arrival and reconstruction maps, and `sessionParents`.
 
 Two places couple all of the clusters at once:
 
 - The event pump fans each provider update out to every cluster.
-- `readHistoryWithQuestions` (1001–2046) stages contributions from every cluster, then commits them together.
+- `readHistoryWithQuestions` (1278–2448) stages contributions from every cluster, then commits them together.
 
 That second commit is subject to the bounded-commit contract of the archived `2026-11-08-fix-worker-recovery-stream-overflow` design. Callers never observe a half-committed projection, and no `await` sits between final validation and commit.
 
@@ -87,13 +88,13 @@ When a module needs something whose owner has not been extracted yet, it receive
 
 *Alternatives rejected:*
 - **One PR per module.** Eight PRs against the most-churned file would each leave a hybrid adapter, and each would pay rebase costs against concurrent fixes. The test hooks also cannot be removed until every module exists.
-- **One squashed commit.** A 7,000-line move with test rewrites cannot be reviewed.
+- **One squashed commit.** An 8,000-line move with test rewrites cannot be reviewed.
 
 ### D3. Layout: coordinator at `src/chat/adapter.ts`, modules under `src/chat/adapter/`
 
 `ChatAdapter` stays in `src/chat/adapter.ts`, so existing imports of it keep working. The new modules are `errors.ts`, `conversation-projection.ts`, `reversible-history.ts`, `interactions.ts`, `background-recovery.ts`, `worker-accounting.ts`, `dock.ts` and `history-reader.ts`. Each has a colocated `*.test.ts`.
 
-`conversation-projection.ts` also holds the helpers that the projection shares with the coordinator: the Claude-turn snapshot and merge helpers, `sameConversationItems` and `workerRecoveryAliases`.
+`conversation-projection.ts` also holds the helpers that the projection shares with the coordinator: the turn-token helpers (`turnOf`, `withTurn`, `snapshotTurn(s)`, `orderedTurn`, `preserveClosedTurn`, `sealOpenTurns`, `turnEvidenceChanged`), `mergeInteraction`, `sameConversationItems`, `workerRecoveryAliases`, and the worker outcome-veto helpers (`workerOutcomeVeto`, `withWorkerOutcomeVeto`, `transferWorkerOutcomeVeto`, `replacesHistoryOnlyOutcome` and their private support, about 225 lines). The turn-token helpers stay with the projection rather than moving to `src/chat/turn-liveness.ts`, because ARCHITECTURE.md makes the projection the only place that freezes, copies, seals, preserves or compares tokens.
 
 Importers of moved symbols are updated to import from the new module directly.
 
@@ -114,6 +115,8 @@ Importers of moved symbols are updated to import from the new module directly.
 
 It also owns the steer lifecycle: admit, withdraw, inbox deltas, reconcile, held delivery and publishing of queued messages. Turn-settlement tracking (`settledTurns`) is part of the Dock too.
 
+It also owns immediate steering (`add-antigravity-chat` D9, #647): `dispatchImmediateSteer`, `settleImmediateSteer` and `recordImmediateSteer`, the in-flight count `immediateSteers`, and the `steerRefusals` notices (at most 20 per conversation). An immediate steer is never a Dock entry, but it shares the steer admission bound and the steer errors, and it is decided in the same admission table (opencode-v2-steering D6, at about `adapter.ts` 2658–2670). The Dock exposes "an immediate steer is in flight" to the coordinator, whose `cancel` uses it to bypass the admission lane, and contributes the refusal notices to the latest history page through its staging step (D9). This placement was confirmed during re-validation (see Open Questions).
+
 The coordinator supplies the Dock with:
 
 - the per-conversation admission lane;
@@ -126,7 +129,7 @@ The coordinator also reports status changes, dispatch, abort and conversation re
 
 The cut must preserve these decisions from the archived opencode-v2-steering design. Each one shapes the interface:
 
-- **D1**: steers live in OpenCode's inbox, and queued messages stay Uatu-held for every agent. The Dock is agent-neutral, so it holds messages the same way for 1.x, 2.x and Claude.
+- **D1**: steers live in OpenCode's inbox, and queued messages stay Uatu-held for every agent. The Dock is agent-neutral and keys on capabilities (`steering`, `immediate-steering`), never on agent ids, so it holds messages the same way for 1.x, 2.x, Claude and Antigravity.
 - **D3**: pending steers are tracked from inbox deltas and reconciled by `inbox.list`. A paused steer or held message is derived from settlement and from `deliveryPaused`. The Dock owns that derivation and asks reversible history for its part.
 - **D6** (admission decision table) and **D7** (withdrawal): both run inside the coordinator's admission lane. The Dock receives the lane and never creates one of its own, so admission stays serialised with the coordinator's other per-conversation work.
 - **D11**: the bound counts pending steers plus held messages. Both halves are Dock state, so the bound is checked in one place.
@@ -147,7 +150,7 @@ The Dock stays inside the adapter's ownership; it is not a separate service.
 - in-flight mutations;
 - revert reconciliation.
 
-It exposes "is a revert in flight for this conversation" once. Today that conjunction is written out at six sites (4815–4816, 5428, 5875, 5898, 5947), plus inside `deliveryPaused` (3428). After this change every caller asks the module.
+It exposes "is a revert in flight for this conversation" once. Today that conjunction is written out at six sites (5320–5321, 5943, 6428, 6480, 6537), plus inside `deliveryPaused` (3928, conjunction at 3931–3932). After this change every caller asks the module.
 
 *Alternative rejected:* **a coordinator helper that reads the module's maps.** The predicate would be deduplicated, but the state would still leak.
 
@@ -161,6 +164,8 @@ It exposes "is a revert in flight for this conversation" once. Today that conjun
 - announcements;
 - observation of agent notifications.
 
+This module is distinct from `src/chat/pending-interactions.ts` (#646), the provider-side holder for requests an agent hands over as callbacks (Claude Code's `canUseTool`). That holder stays where it is.
+
 *Alternative rejected:* **separate permission and question modules.** The two share the registry, mirroring and announcement ticks. The history read also stages them together; #596 was a fault at exactly that junction.
 
 ### D7. Background recovery owns background work and its history contribution
@@ -170,7 +175,8 @@ It exposes "is a revert in flight for this conversation" once. Today that conjun
 - background work and unresolved work;
 - recoveries, readiness and generation state;
 - stop, release, cancel and `taskOutput`;
-- the live background-task and scheduled-wakeup readers that history reads use.
+- the live background-task and scheduled-wakeup readers that history reads use;
+- the worker outcome-veto staging added by #625 (withheld outcomes, history-only outcome replacement, veto transfer on supersession). The veto helpers themselves sit in `conversation-projection.ts` (D3), because the projection's `upsert`, `recover()` and interaction merge read them too.
 
 ### D8. Worker accounting owns child accounting and the session-parent tree
 
@@ -189,15 +195,17 @@ Interactions and the pump query that tree through the module.
 
 ### D9. The history reader commits every module's stage together
 
-`history-reader.ts` owns paging, coverage, the revert boundary and the cursor. Each module contributes a staging step: preparation against the old view, with no visible side effects, plus a commit. The reader:
+`history-reader.ts` owns paging, coverage, the revert boundary and the cursor. It reads a page of the agent's **native history** (`GLOSSARY.md`) and turns it into Uatu's displayed conversation. Each module contributes a staging step: preparation against the old view, with no visible side effects, plus a commit. The reader:
 
 1. validates its fences;
 2. commits the projection, using the existing `recover()`/`replace()`/`seed()` contract;
 3. commits every module's stage synchronously, in one fixed order.
 
-This preserves today's all-or-nothing commit (about lines 2002–2008) and the 2026-11-08 rule that no `await` sits between final validation and commit.
+Some stages feed the projection commit rather than committing separately. Since #625, background recovery's outcome-veto stage supplies `projection.recover()` with its veto-only rows and covered launch witnesses, so that stage's output is an argument of step 2.
 
-*Alternative rejected:* **relocating the 1,046-line method as is.** It would still reach into every module's state, which is the coupling this change removes.
+This preserves today's all-or-nothing commit (about lines 2386–2407: allocation commits, the reversible-history commit, retired removals and question tracking) and the 2026-11-08 rule that no `await` sits between final validation and commit.
+
+*Alternative rejected:* **relocating the 1,171-line method as is.** It would still reach into every module's state, which is the coupling this change removes.
 
 ### D10. The event pump stays in the coordinator, with an explicit dispatch order
 
@@ -215,7 +223,8 @@ The coordinator keeps:
 - receipts;
 - live and stopping turns;
 - configurations;
-- the activity signal.
+- the activity signal;
+- the optional task scheduler (`taskScheduler`, #625), which modules with timers or clocks receive through their context.
 
 Each module receives a context containing only what it uses.
 
@@ -235,19 +244,20 @@ This PR removes `projectionForTests`, `pendingSteersForTests`, `retainedSettleme
 
 Some tests need fault injection:
 
-- the E2E harness's resync and state controls in `tests/e2e/server.ts` (about lines 596 and 622);
-- the eviction test in `ui.test.ts` (about line 307);
-- the v2 provider tests that intercept `apply` or hold history-read fences.
+- the E2E harness's resync and state controls in `tests/e2e/server.ts` (about lines 620 and 645);
+- the eviction test in `ui.test.ts` (about line 2530);
+- the v2 provider tests that intercept `apply` or hold history-read fences;
+- the provider tests that read projected rows directly (`antigravity/provider.test.ts`, `opencode/v2/worker-final-handoff.test.ts`, `opencode/v2/worker-outcome-race.test.ts`).
 
 These tests use a new optional **projection store** that `ChatAdapter`'s options accept. The store creates and evicts per-conversation projections. Production uses the default store, which is today's LRU bounded by `maxProjections`, and it skips projections that still have subscribers. The coordinator still wires each projection's callbacks and handles the forget fan-out after an eviction.
 
-The store is a declared dependency with two adapters: the default and a test store. Fault-only cases that need nothing from the coordinator move into `conversation-projection.test.ts`.
+The store is a declared dependency with two adapters: the default and a test store. It follows the precedent of the `taskScheduler` option (#625), an optional injected dependency that production leaves unset. Fault-only cases that need nothing from the coordinator move into `conversation-projection.test.ts`, as does `src/chat/adapter-withheld-marker.test.ts`, which already tests only the projection.
 
-The shared fake provider (about 330 lines, `adapter.test.ts` around line 4527) moves to `tests/chat/fake-provider.ts`, per CLAUDE.md: `src/` is product code only.
+The shared fake provider (about 330 lines, `adapter.test.ts` around line 5685) moves to `tests/chat/fake-provider.ts`, per CLAUDE.md: `src/` is product code only.
 
 *Alternatives rejected:*
 - **Keeping the hooks.** They pin private shape, which is the cost that blocked the split.
-- **Layering module tests on top of the existing adapter tests.** This doubles maintenance and leaves the 15,000-line test file in place.
+- **Layering module tests on top of the existing adapter tests.** This doubles maintenance and leaves the 16,800-line test file in place.
 - **A test-only subclass or exported internals.** These are reach-through hooks under another name.
 
 ### D13. Docs are aligned in the same PR
@@ -255,7 +265,7 @@ The shared fake provider (about 330 lines, `adapter.test.ts` around line 4527) m
 The PR updates:
 
 - the chat entry in the CLAUDE.md `src/` folder map;
-- ARCHITECTURE.md: the folder tour line "the adapter (queue/replay/receipts/recovery)" (:287), the `ConversationProjection.recover()` paragraph (:561), which gains the new location, and the `heldQueues` in `src/chat/adapter.ts` reference (:1039), which moves to `src/chat/adapter/dock.ts`;
+- ARCHITECTURE.md: the folder tour line "the adapter (queue/replay/receipts/recovery)" (:291–292), the `ConversationProjection.recover()` paragraph (:631), which gains the new location, the turn-token paragraph "The projection in `adapter.ts` is the only place that freezes, copies, seals, preserves or compares tokens" (:988), which names `src/chat/adapter/conversation-projection.ts`, and the `heldQueues` in `src/chat/adapter.ts` reference (:1144), which moves to `src/chat/adapter/dock.ts`;
 - `tests/unit-timings.json`, refreshed with `bun run test:ci --update-timings`.
 
 This change supersedes the archived statement in `2026-11-08-fix-worker-recovery-stream-overflow/design.md:36` that "`ConversationProjection` remains in `src/chat/adapter.ts`". Archived changes are history and are not edited.
@@ -287,4 +297,9 @@ Single PR on `fix/refactor-2`, with commits in D2's order. Rollback is a revert:
 
 ## Open Questions
 
-None.
+None. Re-validation against merge `a01438f7` (upstream #625, #646, #647) raised four points, now resolved:
+
+- **Immediate steering's owner:** the Dock (D4). It shares the steer bound, the steer errors and the admission table. An immediate steer is sent at once and never enters the Dock list, so the glossary's Dock definition is unchanged.
+- **Outcome-veto helpers' home:** `conversation-projection.ts`, under D3's shared-helper rule. Modules keep importing only `errors.ts` and `conversation-projection.ts`.
+- **The history reader's name:** `history-reader.ts`. It reads native history but produces Uatu's displayed conversation, and `src/chat/opencode/v2/native-history.ts` already exists.
+- **`steerRefusals` growth:** `forgetActivity` never clears a conversation's refusal notices. This is fixed as a D1 fix in its own commit, starting with a failing test.

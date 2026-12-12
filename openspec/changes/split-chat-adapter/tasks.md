@@ -2,28 +2,28 @@ Each numbered group lands as one commit, or as a short run of commits for the ha
 
 ## 1. Shared test harness
 
-- [ ] 1.1 Move the shared `FakeProvider` (about 330 lines, `src/chat/adapter.test.ts` around line 4527) to `tests/chat/fake-provider.ts`, and import it from there in `adapter.test.ts`. Verify: `class FakeProvider` is not declared under `src/`
+- [ ] 1.1 Move the shared `FakeProvider` (about 330 lines, `src/chat/adapter.test.ts` around line 5685) to `tests/chat/fake-provider.ts`, and import it from there in `adapter.test.ts`. Verify: `class FakeProvider` is not declared under `src/`
 - [ ] 1.2 Typecheck + `bun run test:ci` green
 
 ## 2. Errors
 
-- [ ] 2.1 Move the 22 exported error classes (`adapter.ts` lines 217–376) to `src/chat/adapter/errors.ts`, with `errors.test.ts` covering their names, codes and messages as callers rely on them. Verify: `adapter.ts` declares no `export class …Error`
+- [ ] 2.1 Move the 23 exported error classes (`adapter.ts` lines 472–651) to `src/chat/adapter/errors.ts`, with `errors.test.ts` covering their names, codes and messages as callers rely on them. Verify: `adapter.ts` declares no `export class …Error`
 - [ ] 2.2 Update every importer of a moved error (`service.ts`, `agents.ts`, `src/server/routes.ts`, tests) to import from `src/chat/adapter/errors.ts` directly, with no re-export from `adapter.ts`. Verify: `grep` finds no error class imported from `chat/adapter"`
 - [ ] 2.3 Typecheck + `bun run test:ci` green
 
 ## 3. Conversation projection and the projection store
 
-- [ ] 3.1 Move `ConversationProjection` and the helpers it shares with the coordinator (the Claude-turn snapshot and merge helpers, `sameConversationItems`, `workerRecoveryAliases`) to `src/chat/adapter/conversation-projection.ts`. Verify: `adapter.ts` no longer declares `class ConversationProjection`
+- [ ] 3.1 Move `ConversationProjection` and the helpers it shares with the coordinator (the turn-token helpers `turnOf`/`withTurn`/`snapshotTurn(s)`/`orderedTurn`/`preserveClosedTurn`/`sealOpenTurns`/`turnEvidenceChanged`, `mergeInteraction`, `sameConversationItems`, `workerRecoveryAliases`, and the worker outcome-veto helpers at `adapter.ts` about 151–375) to `src/chat/adapter/conversation-projection.ts`. Update the tests that import `ConversationProjection` (`agents`, `composer`, `replay`, `projection`, `coalescer`, the v1 and v2 normalization tests). Verify: `adapter.ts` no longer declares `class ConversationProjection`
 - [ ] 3.2 Add the optional projection store to `ChatAdapter`'s options. The store creates and evicts per-conversation projections. The default store keeps today's `maxProjections` LRU and skips projections that have subscribers. The coordinator keeps callback wiring and the forget fan-out on eviction. Verify: a coordinator test confirms default eviction behaviour is unchanged
-- [ ] 3.3 Move fault-only projection cases (seed/recover/replace commits, resync publication, status transitions) out of `adapter.test.ts` into `conversation-projection.test.ts`, exercising the projection directly. Verify: the moved tests pass and the originals are deleted
-- [ ] 3.4 Switch the non-adapter users of `projectionForTests` to a test projection store: the v2 provider tests (×25), `ui.test.ts` (×7, including the eviction case around line 307), the v1 provider tests (×2), `service.test.ts` (×1), and the `tests/e2e/server.ts` resync and state controls (around lines 596 and 622). Verify: `projectionForTests` appears only in `adapter.ts` and `adapter.test.ts`
-- [ ] 3.5 Update the ARCHITECTURE.md bounded-commit paragraph (:561) so that `ConversationProjection.recover()` names `src/chat/adapter/conversation-projection.ts`. Verify: the paragraph names the new path
+- [ ] 3.3 Move fault-only projection cases (seed/recover/replace commits, resync publication, status transitions) out of `adapter.test.ts`, and the whole of `src/chat/adapter-withheld-marker.test.ts`, into `conversation-projection.test.ts`, exercising the projection directly. Verify: the moved tests pass and the originals are deleted
+- [ ] 3.4 Switch the non-adapter users of `projectionForTests` to a test projection store: the v2 provider tests (×27), the v2 worker-outcome-race (×3) and worker-final-handoff (×2) tests, `ui.test.ts` (×7, including the eviction case around line 2530), the v1 provider tests (×2), the Antigravity provider tests (×1), `service.test.ts` (×1), and the `tests/e2e/server.ts` resync and state controls (around lines 620 and 645). Verify: `projectionForTests` appears only in `adapter.ts` and `adapter.test.ts`
+- [ ] 3.5 Update the ARCHITECTURE.md bounded-commit paragraph (:631) so that `ConversationProjection.recover()` names `src/chat/adapter/conversation-projection.ts`, and the turn-token paragraph (:988) so that "the projection in `adapter.ts`" names the same path. Verify: both paragraphs name the new path
 - [ ] 3.6 Typecheck + `bun run test:ci` green
 
 ## 4. Reversible history
 
 - [ ] 4.1 Extract `src/chat/adapter/reversible-history.ts`. It owns the reversible history state, mutations and revert reconciliation, and exposes the revert-in-flight predicate once. Verify: `reversibleMutations` and `revertReconciliations` are no longer fields of `ChatAdapter`
-- [ ] 4.2 Replace the six hand-written revert-in-flight checks (around lines 4815, 5428, 5875, 5898, 5947) and the `deliveryPaused` branch (3428) with the module's predicate. Verify: the conjunction appears only inside `reversible-history.ts`
+- [ ] 4.2 Replace the six hand-written revert-in-flight checks (around lines 5320–5321, 5943, 6428, 6480, 6537) and the `deliveryPaused` branch (3931–3932) with the module's predicate. Verify: the conjunction appears only inside `reversible-history.ts`
 - [ ] 4.3 Move the reversible-history tests into `reversible-history.test.ts` and drive them through the module interface. Verify: the moved tests pass and the originals are deleted from `adapter.test.ts`
 - [ ] 4.4 Typecheck + `bun run test:ci` green
 
@@ -35,13 +35,13 @@ Each numbered group lands as one commit, or as a short run of commits for the ha
 
 ## 6. Background recovery
 
-- [ ] 6.1 Extract `src/chat/adapter/background-recovery.ts`: background work, recoveries, readiness and generation state, stop/release/cancel/`taskOutput`, and the live background-task and scheduled-wakeup readers that history reads use. Verify: `backgroundWork` and `backgroundRecoveries` are no longer `ChatAdapter` fields
-- [ ] 6.2 Move the background-recovery tests into `background-recovery.test.ts`. Verify: the moved tests pass and the originals are deleted
+- [ ] 6.1 Extract `src/chat/adapter/background-recovery.ts`: background work, recoveries, readiness and generation state, stop/release/cancel/`taskOutput`, the worker outcome-veto staging, and the live background-task and scheduled-wakeup readers that history reads use. Its timers and clock come from the coordinator's task scheduler through its context. Verify: `backgroundWork`, `unresolvedBackgroundWork` and `backgroundRecoveries` are no longer `ChatAdapter` fields
+- [ ] 6.2 Move the background-recovery tests, including `src/chat/adapter-counter-retry.test.ts` (#625), into `background-recovery.test.ts`. Verify: the moved tests pass and the originals are deleted
 - [ ] 6.3 Typecheck + `bun run test:ci` green
 
 ## 7. Worker accounting
 
-- [ ] 7.1 Extract `src/chat/adapter/worker-accounting.ts`: child usage, models, prompts and transcripts, launcher accounting, attribution epochs and reconstruction, and the attribution, launcher and transcript helpers (around `adapter.ts` :7232 onward). Verify: the `child*` and `attribution*` maps are no longer `ChatAdapter` fields
+- [ ] 7.1 Extract `src/chat/adapter/worker-accounting.ts`: child usage, models, prompts and transcripts, launcher accounting, attribution epochs and reconstruction, and the attribution, launcher and transcript helpers (around `adapter.ts` :7861 onward). Verify: the `child*` and `attribution*` maps are no longer `ChatAdapter` fields
 - [ ] 7.2 Move the session-parent tree (`sessionParents`, `parentOf`, `isChildOf`) into worker accounting, and rewire interactions and the pump to query it there. Verify: interactions' context no longer takes a parent lookup from the coordinator
 - [ ] 7.3 Move the worker-accounting and attribution tests (including the #572 worker-activity regressions) into `worker-accounting.test.ts`. Verify: the moved tests pass and the originals are deleted
 - [ ] 7.4 Typecheck + `bun run test:ci` green
@@ -53,36 +53,38 @@ Each numbered group lands as one commit, or as a short run of commits for the ha
   - pending steers;
   - steer settlements, delivered and admitting steers, inbox reads;
   - published paused messages, clocks and timeouts;
-  - `settledTurns`.
+  - `settledTurns`;
+  - immediate steering: `immediateSteers` and `steerRefusals` (design D4).
 
-  It also owns the steer lifecycle: admit, withdraw, inbox deltas, reconcile, held delivery and queue publishing. The coordinator passes it the admission lane, dispatch, projection access, configuration, receipts and the revert-in-flight predicate, and it reports status changes, dispatch, abort and forget to the Dock. Verify: none of these fields remain on `ChatAdapter`
+  It also owns the steer lifecycle: admit, withdraw, inbox deltas, reconcile, held delivery and queue publishing, and the immediate-steer dispatch and settlement. It tells the coordinator's `cancel` whether an immediate steer is in flight. The coordinator passes it the admission lane, dispatch, projection access, configuration, receipts and the revert-in-flight predicate, and it reports status changes, dispatch, abort and forget to the Dock. Verify: none of these fields remain on `ChatAdapter`
 - [ ] 8.2 Check the cut against the opencode-v2-steering decisions D1, D3, D6, D7, D11, D14 and D16. In particular:
   - admission and withdrawal run in the coordinator's lane;
   - the bound counts steers plus held messages in one place;
   - settlement markers survive projection eviction within the retention bound.
 
-  Verify: `dock.test.ts` has a case for each
+  Also check immediate steering against `add-antigravity-chat` D9: a refusal restores the draft, a late or unknown outcome is never resent, and refusal notices reach the latest history page. Verify: `dock.test.ts` has a case for each
 - [ ] 8.3 Move the Dock, steer and held-queue tests into `dock.test.ts`, and remove `pendingSteersForTests` and `retainedSettlementsForTests`. Verify: neither name appears in `src/` or `tests/`
-- [ ] 8.4 Update ARCHITECTURE.md (:1039) so that workspace-held prompts name `src/chat/adapter/dock.ts`, and use the GLOSSARY's Dock vocabulary. Verify: no `heldQueues` in `src/chat/adapter.ts` reference remains
-- [ ] 8.5 Typecheck + `bun run test:ci` green
+- [ ] 8.4 Update ARCHITECTURE.md (:1144) so that workspace-held prompts name `src/chat/adapter/dock.ts`, and use the GLOSSARY's Dock vocabulary. Verify: no `heldQueues` in `src/chat/adapter.ts` reference remains
+- [ ] 8.5 D1 fix, in its own commit before the extraction: `forgetActivity` clears a conversation's `steerRefusals` notices. Start with a failing test. Verify: the test fails on the base and passes after the fix
+- [ ] 8.6 Typecheck + `bun run test:ci` green
 
 ## 9. History reader
 
 - [ ] 9.1 Extract `src/chat/adapter/history-reader.ts`, which owns paging, coverage, the revert boundary and the cursor (including `encodeHistoryCursor`/`decodeHistoryCursor`). Verify: `readHistoryWithQuestions` no longer exists in `adapter.ts`
-- [ ] 9.2 Give each module (reversible history, interactions, background recovery, worker accounting, Dock) a staging step: preparation without visible side effects, plus a commit. The reader commits the projection and then every stage synchronously, in one fixed order, with no `await` after final validation. Verify: a `history-reader.test.ts` case shows that a failed or stale read commits no stage
+- [ ] 9.2 Give each module (reversible history, interactions, background recovery, worker accounting, Dock) a staging step: preparation without visible side effects, plus a commit. The reader commits the projection and then every stage synchronously, in one fixed order, with no `await` after final validation. Background recovery's outcome-veto stage feeds the projection commit itself (veto-only rows and covered launch witnesses for `recover()`), and the Dock's stage includes the steer-refusal notices on the latest page. Verify: a `history-reader.test.ts` case shows that a failed or stale read commits no stage
 - [ ] 9.3 Move the history-read tests (including the #611 regressions and the bounded-commit cases) into `history-reader.test.ts`. Verify: the moved tests pass and the originals are deleted
 - [ ] 9.4 Typecheck + `bun run test:ci` green
 
 ## 10. Event pump and coordinator
 
 - [ ] 10.1 Rewrite the pump in `adapter.ts` to dispatch each provider event to the modules in one explicit, commented order. Verify: the pump body is a dispatch list, with no inline cluster logic
-- [ ] 10.2 Confirm that the coordinator holds only cross-cutting state: the provider handle, the projection store and eviction, the admission lane, receipts, live and stopping turns, configurations and the activity signal. Also confirm that each module's context holds only what that module uses. Verify by reading the `ChatAdapter` field list
-- [ ] 10.3 Update the chat entry in the CLAUDE.md `src/` folder map and the ARCHITECTURE.md folder tour (:287) to describe the coordinator and the `src/chat/adapter/` modules. Verify: both name every module
+- [ ] 10.2 Confirm that the coordinator holds only cross-cutting state: the provider handle, the projection store and eviction, the admission lane, receipts, live and stopping turns, configurations, the activity signal and the task scheduler. Also confirm that each module's context holds only what that module uses. Verify by reading the `ChatAdapter` field list
+- [ ] 10.3 Update the chat entry in the CLAUDE.md `src/` folder map and the ARCHITECTURE.md folder tour (:291–292) to describe the coordinator and the `src/chat/adapter/` modules. Verify: both name every module
 - [ ] 10.4 Typecheck + `bun run test:ci` green
 
 ## 11. Hook removal and coordinator tests
 
-- [ ] 11.1 Rewrite the remaining `adapter.test.ts` tests to drive status through provider events instead of `projectionForTests`, and remove the 48 private-member casts. Verify: `grep` finds no `as unknown as` access to `ChatAdapter` private members
+- [ ] 11.1 Rewrite the remaining `adapter.test.ts` tests to drive status through provider events instead of `projectionForTests`, and remove the 49 private-member casts. Verify: `grep` finds no `as unknown as` access to `ChatAdapter` private members
 - [ ] 11.2 Delete `projectionForTests` from `ChatAdapter`. Verify: `projectionForTests` appears nowhere in `src/` or `tests/`
 - [ ] 11.3 Typecheck + `bun run test:ci` green
 
