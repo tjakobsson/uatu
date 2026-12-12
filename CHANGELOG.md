@@ -4,6 +4,55 @@ Notable user-facing changes to uatu are documented here. Versions follow
 [Semantic Versioning](https://semver.org/) and are generated from Conventional
 Commits by [Release Please](https://github.com/googleapis/release-please).
 
+## [0.9.0](https://github.com/tjakobsson/uatu/compare/v0.8.0...v0.9.0) (2026-12-12)
+
+
+### ⚠ BREAKING CHANGES
+
+* **chat:** ChatAgentDescriptor gains a required login field. Workspace API revision 39 and bundled web revision 5; see api/CHANGELOG.md.
+* **files:** `.uatu.json` `ignore.include` is retired, and `build`/`dist` are no longer hidden by default. Use `ignore.exclude` to hide them again.
+* **files:** add recent browsing and persistent media playback ([#607](https://github.com/tjakobsson/uatu/issues/607))
+
+### Features
+
+* **chat:** add Antigravity as a chat agent ([#647](https://github.com/tjakobsson/uatu/issues/647)) ([2fd1930](https://github.com/tjakobsson/uatu/commit/2fd1930fab50ed0f13e04d2eb09f68cbaff4b79c))
+* **chat:** add OpenCode v2 steering, worker controls and compact chat workflows ([5585b5b](https://github.com/tjakobsson/uatu/commit/5585b5b09c11b15aac464a29e52504835dfd06d6))
+* **chat:** display agent images and SVG inline ([#622](https://github.com/tjakobsson/uatu/issues/622)) ([8c0b36d](https://github.com/tjakobsson/uatu/commit/8c0b36da1be404e07a80bd9e9dc717074e35c45c)), closes [#544](https://github.com/tjakobsson/uatu/issues/544)
+* **files:** add recent browsing and persistent media playback ([#607](https://github.com/tjakobsson/uatu/issues/607)) ([3524aaf](https://github.com/tjakobsson/uatu/commit/3524aaf8baccd730da841a4f9ad9d6a031aabc82))
+* **files:** follow VS Code's rules for which files Uatu shows ([#623](https://github.com/tjakobsson/uatu/issues/623)) ([ab6f4c2](https://github.com/tjakobsson/uatu/commit/ab6f4c205225ea9145b195fbfcc76097eb021234))
+* **zoom:** zoom and pan images, SVGs and diagrams ([#676](https://github.com/tjakobsson/uatu/issues/676)) ([f858635](https://github.com/tjakobsson/uatu/commit/f858635d6916d36cf14a9873efc34467a7a18170))
+
+
+### Bug Fixes
+
+* **chat:** keep the touch composer compact and its draft visible ([#695](https://github.com/tjakobsson/uatu/issues/695)) ([17eceb2](https://github.com/tjakobsson/uatu/commit/17eceb271f4509b817bc0fab64cddfdce20998d8))
+* **chat:** measure OpenCode context against the model's prompt limit ([#629](https://github.com/tjakobsson/uatu/issues/629)) ([52aca77](https://github.com/tjakobsson/uatu/commit/52aca77011ea4e50e096b77b95658c955b2b75c8))
+* **chat:** preserve permission approval queue order ([#596](https://github.com/tjakobsson/uatu/issues/596)) ([a01f774](https://github.com/tjakobsson/uatu/commit/a01f774175ef844ee83bdd9afaf9bbea2be7b468))
+* **chat:** prevent burst-induced chat interruptions ([5757cfb](https://github.com/tjakobsson/uatu/commit/5757cfb89595024344b64797ec09281c8843f336))
+* **chat:** prevent stale streamed replies from reappearing ([#685](https://github.com/tjakobsson/uatu/issues/685)) ([7e75e99](https://github.com/tjakobsson/uatu/commit/7e75e991682df75148173cd3138284cd86dfe157))
+* **chat:** readable token scales, named skill loads, and multi-question forms ([#533](https://github.com/tjakobsson/uatu/issues/533)) ([71e4700](https://github.com/tjakobsson/uatu/commit/71e4700752d6c16dc8a7e41787e6698d35aa5c1a))
+* **chat:** recover verified worker states across history and retries ([#559](https://github.com/tjakobsson/uatu/issues/559)) ([11bec5e](https://github.com/tjakobsson/uatu/commit/11bec5ea201d61d73c2c55f56f857752b76fec0e))
+* **chat:** stabilize scrolling and preserve reading positions ([#633](https://github.com/tjakobsson/uatu/issues/633)) ([06431cc](https://github.com/tjakobsson/uatu/commit/06431cc967c296b97788044db30e61eb58d7555e)), closes [#381](https://github.com/tjakobsson/uatu/issues/381)
+* **chat:** warn of a Claude Code rate limit only when it is close ([#679](https://github.com/tjakobsson/uatu/issues/679)) ([c21f24e](https://github.com/tjakobsson/uatu/commit/c21f24eff4d7f0ef5ba0f86869f9643dfdf2aaf2)), closes [#463](https://github.com/tjakobsson/uatu/issues/463)
+* **copy:** strip trailing newline from Markdown code block copies ([#649](https://github.com/tjakobsson/uatu/issues/649)) ([cbd60f4](https://github.com/tjakobsson/uatu/commit/cbd60f4a62efaf775d322c9cb7ac0c93eefc9cef))
+* **deps:** override css-what to 8.1.0 for three advisories ([#701](https://github.com/tjakobsson/uatu/issues/701)) ([abb969d](https://github.com/tjakobsson/uatu/commit/abb969d3530bd8eb08689cdbb3c6af4fa66be0b9))
+* **deps:** patch body-parser 2.4.0 for GHSA-27r3-jxmh-p828 (denial of service via compressed request bodies) ([5585b5b](https://github.com/tjakobsson/uatu/commit/5585b5b09c11b15aac464a29e52504835dfd06d6))
+* **deps:** patch follow-redirects credential redirect advisory ([#573](https://github.com/tjakobsson/uatu/issues/573)) ([e7d6263](https://github.com/tjakobsson/uatu/commit/e7d62635c7d9cba86f3356ad6b0100dad4b2ffc9))
+* **deps:** take patched DOMPurify and cross-spawn, hold standardwebhooks ([#691](https://github.com/tjakobsson/uatu/issues/691)) ([0d3b1c5](https://github.com/tjakobsson/uatu/commit/0d3b1c5710b5d7ff17ecd6606e674e9d6e307b0b))
+* **hub:** keep the hub up after a session OOM kill and log the stop reason ([#690](https://github.com/tjakobsson/uatu/issues/690)) ([68b97ad](https://github.com/tjakobsson/uatu/commit/68b97ad2653bf4f97c375859d05ed609372fd36f)), closes [#688](https://github.com/tjakobsson/uatu/issues/688)
+* **hub:** refuse browser requests for internal session routes ([787c58d](https://github.com/tjakobsson/uatu/commit/787c58d08d79f914b3e409e55ce9440dab2da78a))
+* **hub:** remove workspaces whose files were deleted outside Uatu ([#515](https://github.com/tjakobsson/uatu/issues/515)) ([bef981e](https://github.com/tjakobsson/uatu/commit/bef981e6aa86dedc8dd69fe1980ef42c0fee0acb)), closes [#504](https://github.com/tjakobsson/uatu/issues/504)
+* **preview:** keep the last good render while a same-document reload retries ([#680](https://github.com/tjakobsson/uatu/issues/680)) ([4f5eb66](https://github.com/tjakobsson/uatu/commit/4f5eb668ccce26b8fdaca70f3a6394f46e9691af)), closes [#468](https://github.com/tjakobsson/uatu/issues/468)
+* **preview:** stop large source files from slowing every keystroke in WebKit ([#694](https://github.com/tjakobsson/uatu/issues/694)) ([28e24cf](https://github.com/tjakobsson/uatu/commit/28e24cfe2cf9023646ea23a7a7a4cbb20749870e))
+* **preview:** unload SVG images outside the visible preview ([#598](https://github.com/tjakobsson/uatu/issues/598)) ([0680aeb](https://github.com/tjakobsson/uatu/commit/0680aeb04289722ddfacea37909d7ed36db7ef5d))
+* **watch:** never read a document through a link out of its watch root ([#512](https://github.com/tjakobsson/uatu/issues/512)) ([660923b](https://github.com/tjakobsson/uatu/commit/660923b4342d142dcbfe3f6d371fc883dd09736a))
+* **watch:** report changes made before a polled path's baseline stat ([#511](https://github.com/tjakobsson/uatu/issues/511)) ([e813edd](https://github.com/tjakobsson/uatu/commit/e813eddb977a2976c1ea183a47be6874dd33df43))
+
+
+### Code Refactoring
+
+* **chat:** generalize the chat agent seam for more agents ([#646](https://github.com/tjakobsson/uatu/issues/646)) ([d0ed227](https://github.com/tjakobsson/uatu/commit/d0ed2273178f076e8f9a7cd964afd2036ab8fce2))
+
 ## [0.8.0](https://github.com/tjakobsson/uatu/compare/v0.7.0...v0.8.0) (2026-10-12)
 
 
