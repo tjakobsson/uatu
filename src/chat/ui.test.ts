@@ -3065,7 +3065,7 @@ describe("chat reversible-history composer", () => {
     } finally { window.dispatchEvent(new Event("pagehide")); }
   });
 
-  test("an uncertain steer status check re-reads when live events supersede its snapshot", async () => {
+  test("an uncertain steer status check catches up when live events arrive during its snapshot", async () => {
     const { document, window } = parseHTML(html);
     installDomGlobals(document, window);
     document.documentElement.setAttribute("data-ui-mode", "desktop");
@@ -3080,9 +3080,8 @@ describe("chat reversible-history composer", () => {
     let handlers: Parameters<ChatApiClient["stream"]>[2];
     const api = questionApi(document, { capabilities: ["steering"] });
     // The status check's snapshot was taken before the live events below;
-    // only the re-read covers them.
-    api.snapshot = async id => ++reads === 1 ? { ...running(id), cursor: cursorAt(0) }
-      : reads === 2 ? stale.promise : { ...running(id), cursor: cursorAt(2), items: [worker], queued };
+    // loaded-range catch-up replays the delivered events without a second read.
+    api.snapshot = async id => ++reads === 1 ? { ...running(id), cursor: cursorAt(0) } : stale.promise;
     api.stream = (_id, _cursor, next) => { handlers = next; streams++; return { close() {} }; };
     api.prompt = async () => ({ messageId: "steer", pending: true, delivery: "steer", configuration: {}, automaticBackground: "unknown" });
     try {
@@ -3098,20 +3097,20 @@ describe("chat reversible-history composer", () => {
       const warning = document.querySelector("#chat-action-feedback")!;
       await waitUntil(() => warning.textContent!.includes("Status checked; automatic backgrounding still unconfirmed"));
       await flush();
-      expect(reads).toBe(3);
+      expect(reads).toBe(2);
       expect(streams).toBe(2);
       expect(warning.textContent).not.toContain("Status check unavailable");
       expect(document.querySelector('[data-chat-item-id="answer:worker"]')?.textContent).toContain("Worker launched");
     } finally { window.dispatchEvent(new Event("pagehide")); }
   });
 
-  test("an uncertain steer status check re-reads when a live event moves the cursor during its second paging pass", async () => {
+  test("an uncertain steer status check finishes in one paging pass when a live event advances the cursor mid-range", async () => {
     const { document, window } = parseHTML(html);
     installDomGlobals(document, window);
     document.documentElement.setAttribute("data-ui-mode", "desktop");
     document.documentElement.setAttribute("data-chat-panel", "open");
     stubConversationSelect(document);
-    const overtaken = deferred<ConversationSnapshot>();
+    const olderPage = deferred<ConversationSnapshot>();
     const cursorAt = (sequence: number) => btoa(JSON.stringify({ v: 1, g: "g", s: sequence }));
     const running = (id: string) => ({ ...snapshot(id), conversation: { ...conversation(id), status: "running" as const } });
     const worker = { id: "answer:worker", type: "assistant_message" as const, createdAt: 3, markdown: "Worker launched" };
@@ -3119,18 +3118,14 @@ describe("chat reversible-history composer", () => {
     let streams = 0;
     let handlers: Parameters<ChatApiClient["stream"]>[2];
     const api = questionApi(document, { capabilities: ["steering"] });
-    // The reader holds the whole history (no older cursor), so the status
-    // check pages back to the beginning: pass 0 sees its page publish a newer
-    // cursor and warms the range; pass 1 is overtaken by a live event.
+    // One traversal: the head read answers at 0, a live event arrives at 1,
+    // and the older page answers at 1. Catch-up replays event 1 cleanly.
     api.snapshot = async (id, cursor) => {
       calls.push(cursor);
       const read = calls.length;
       if (read === 1) return { ...running(id), cursor: cursorAt(0) };
       if (read === 2) return { ...running(id), cursor: cursorAt(0), olderCursor: "older-a" };
-      if (read === 3) return { ...running(id), cursor: cursorAt(1), items: [] };
-      if (read === 4) return { ...running(id), cursor: cursorAt(1), olderCursor: "older-b" };
-      if (read === 5) return overtaken.promise;
-      return { ...running(id), cursor: cursorAt(2), items: [worker] };
+      return olderPage.promise;
     };
     api.stream = (_id, _cursor, next) => { handlers = next; streams++; return { close() {} }; };
     api.prompt = async () => ({ messageId: "steer", pending: true, delivery: "steer", configuration: {}, automaticBackground: "unknown" });
@@ -3140,16 +3135,14 @@ describe("chat reversible-history composer", () => {
       await waitUntil(() => streams === 1);
       const input = document.querySelector<HTMLTextAreaElement>("#chat-input")!;
       submit(document.querySelector<HTMLFormElement>("#chat-composer")!, input, "Steer with uncertain outcome");
-      await waitUntil(() => calls.length === 5, () => `snapshot calls ${JSON.stringify(calls)}`);
-      expect(calls).toEqual([undefined, undefined, "older-a", undefined, "older-b"]);
-      // The next live sequence (no gap, so no resync of its own) moves the
-      // cursor the verifying pass expected to stay put.
+      await waitUntil(() => calls.length === 3, () => `snapshot calls ${JSON.stringify(calls)}`);
+      expect(calls).toEqual([undefined, undefined, "older-a"]);
       handlers!.event({ type: "item.upsert", generation: "g", sequence: 1, conversationId: "one", item: worker }, cursorAt(1));
-      overtaken.resolve({ ...running("one"), cursor: cursorAt(2), items: [] });
+      olderPage.resolve({ ...running("one"), cursor: cursorAt(1), items: [] });
       const warning = document.querySelector("#chat-action-feedback")!;
       await waitUntil(() => /Status (checked|check unavailable)/.test(warning.textContent!), () => warning.textContent ?? "");
       await flush();
-      expect(calls.length, JSON.stringify(calls)).toBe(6);
+      expect(calls.length, JSON.stringify(calls)).toBe(3);
       expect(warning.textContent).toContain("Status checked; automatic backgrounding still unconfirmed");
       expect(warning.textContent).not.toContain("Status check unavailable");
       expect(document.querySelector('[data-chat-item-id="answer:worker"]')?.textContent).toContain("Worker launched");

@@ -7700,19 +7700,19 @@ describe("scheduled wakeups hold, fire, release, and lose (claude-scheduled-wake
       const { provider } = transcriptProvider("delete", () => 0);
       const { events, stop } = collect(provider);
       const [paused] = await provider.listPausedWakeups("resumable");
-      const readFile = fsPromises.readFile;
+      const openFile = fsPromises.open;
       let looking: (() => void) | undefined;
       const lookupStarted = new Promise<void>(resolve => { looking = resolve; });
       let release: (() => void) | undefined;
       // The cancel's transcript lookup is held until shutdown has started.
-      fsPromises.readFile = (async (...args: Parameters<typeof readFile>) => {
+      fsPromises.open = (async (...args: Parameters<typeof openFile>) => {
         if (String(args[0]).endsWith("resumable.jsonl")) {
-          fsPromises.readFile = readFile;
+          fsPromises.open = openFile;
           looking!();
           await new Promise<void>(resolve => { release = resolve; });
         }
-        return readFile(...args);
-      }) as typeof readFile;
+        return openFile(...args);
+      }) as typeof openFile;
       const stateFile = path.join((provider as unknown as { workspacePath: string }).workspacePath, ".uatu-test-state.json");
       let cancelling: Promise<void>;
       let recordedByDispose = "";
@@ -7725,7 +7725,7 @@ describe("scheduled wakeups hold, fire, release, and lose (claude-scheduled-wake
         // Recorded before dispose returned.
         recordedByDispose = existsSync(stateFile) ? readFileSync(stateFile, "utf8") : "";
       } finally {
-        fsPromises.readFile = readFile;
+        fsPromises.open = openFile;
       }
       await cancelling;
       expect(recordedByDispose).toContain(paused!.wakeupId);

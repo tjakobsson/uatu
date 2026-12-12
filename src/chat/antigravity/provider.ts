@@ -348,7 +348,7 @@ export class AntigravityProvider implements ChatProvider {
     return {
       items: page,
       accounting: accounting.filter(entry => ids.has(`usage:${entry.messageId}`)),
-      ...historyFacts(items, options.timeline),
+      ...historyFacts([...items], options.timeline),
       ...(nextCursor ? { nextCursor } : {}),
     };
   }

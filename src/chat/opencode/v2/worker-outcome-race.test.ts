@@ -386,7 +386,11 @@ test(`paginated adapter retains newer duplicate pending observation (delivered=$
     const quiet = await adapter.history(parent, { limit: 100 });
     expect(quiet.items).toContainEqual(expect.objectContaining({ taskId: worker.taskId, status: delivered ? "failed" : "completed",
       ...(delivered ? { resultId: report.id, summary: report.payload.text, terminalReportedAt: 45 } : {}) }));
-    if (newest && delivered) await expect(adapter.history(parent, { limit: 2, cursor: newest.olderCursor })).rejects.toBeInstanceOf(Error);
+    // Appending a delivered report leaves the earlier older-page cursor valid.
+    if (newest && delivered) {
+      const olderPage = await adapter.history(parent, { limit: 2, cursor: newest.olderCursor });
+      expect(olderPage.items.length).toBeGreaterThan(0);
+    }
   } finally { release(); abort.abort(); await older?.catch(() => undefined); await adapter.dispose(); await fake.stop(); }
 }, 10_000);
 

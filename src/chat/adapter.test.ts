@@ -8381,7 +8381,7 @@ describe("prompt, abort, permission, and question mutations", () => {
     // read starts, so that read itself performs the supersession.
     let reads = 0, recovering = path === "stream";
     Object.assign(provider, { reconcileBackgroundTasks: async () => { reads++; return recovering ? [structuredClone(current)] : []; } });
-    provider.listMessages = async () => ({ items: [structuredClone(current)], completeItems: [structuredClone(current)], accounting: [] });
+    provider.listMessages = async (_id, options: Parameters<ChatProvider["listMessages"]>[1]) => ({ items: [structuredClone(current)], ...historyFacts([structuredClone(current)], options.timeline), accounting: [] });
     const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g" });
     adapter.projectionForTests("session").apply({ kind: "upsert", item: prior });
     if (cohorts) adapter.projectionForTests("session").apply({ kind: "upsert", item: second });

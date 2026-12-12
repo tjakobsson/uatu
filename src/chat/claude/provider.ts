@@ -1822,7 +1822,6 @@ export class ClaudeProvider implements ChatProvider {
    * the SDK shut the child down (leak test: no process outlives this).
    */
   async dispose(): Promise<void> {
-    this.transcripts.dispose();
     this.disposed = true;
     this.disposal.resolve(undefined);
     if (this.windowRetryTimer) clearTimeout(this.windowRetryTimer);
@@ -1917,6 +1916,7 @@ export class ClaudeProvider implements ChatProvider {
     for (const session of deferred) if (!session.released) this.emitLostWakeups(session);
     // (g) Nothing durable may still be in flight when the workspace stops.
     await this.persistChain.catch(() => undefined);
+    this.transcripts.dispose();
     this.events_.close();
   }
 
