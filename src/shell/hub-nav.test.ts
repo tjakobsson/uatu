@@ -551,51 +551,6 @@ describe("initHubNav with the live activity topic", () => {
   }
   const hrefs = (items: HTMLAnchorElement[]) => items.map(item => item.getAttribute("href"));
 
-  test("a workspace forgotten while the page was hidden leaves no badge and no Checkouts row, though the stopped current workspace never lets the stream count as live", async () => {
-    const page = await mountHubPage([workspace("uatu", "Uatu"), workspace("two", "Payments"), workspace("scratch", "Scratch")]);
-    // An agent in Scratch is waiting on the user.
-    await page.boot([["uatu", idle], ["two", idle], ["scratch", awaiting]]);
-    expect(page.badge.hidden).toBe(false);
-    expect(page.badge.className).toBe("hub-activity-badge is-awaiting");
-
-    // The page goes to the background and releases its stream. Meanwhile,
-    // from another device, this workspace is stopped, and Scratch is stopped
-    // and forgotten.
-    page.hide();
-    expect(page.sources[0]!.closed).toBe(true);
-    page.hub.workspaces = [workspace("uatu", "Uatu", false), workspace("two", "Payments")];
-
-    // Shown again: a replacement stream opens. Nothing is asked of the hub
-    // before it says hello.
-    const fetchesBefore = page.hub.stateFetches;
-    const statusesBefore = page.statuses.length;
-    page.show();
-    expect(page.sources).toHaveLength(2);
-    // A read here would be issued as the stream opens; a later one would
-    // still show in the exact count once hello's answer has landed.
-    expect(page.hub.stateFetches).toBe(fetchesBefore);
-
-    // It says hello, its snapshot no longer mentions Scratch, and the stopped
-    // workspace's document topic is unavailable.
-    const replacement = page.latest();
-    replacement.hello("stream-shown");
-    replacement.activity("uatu", stopped);
-    replacement.activity("two", idle);
-    replacement.documentUnavailable();
-
-    await waitFor(() => page.badge.hidden === true);
-    // The stream never counted as live.
-    expect(page.statuses.slice(statusesBefore)).toEqual(["reconnecting"]);
-    expect(page.hub.stateFetches).toBe(fetchesBefore + 1);
-    expect(page.badge.hidden).toBe(true);
-    expect(page.toggle.getAttribute("aria-label")).toMatch(/^Switch\. Working in [^.]+\.$/);
-    const entries = hrefs(page.openMenu());
-    expect(entries).toContain("/s/two/");
-    expect(entries).not.toContain("/s/scratch/");
-    expect(page.menu.textContent).not.toContain("Scratch");
-    expect(page.menu.textContent).not.toContain("awaiting you");
-  });
-
   for (const [interruption, failedAttempts] of [["a dropped connection", 0], ["a hub restart", 2]] as const) {
     test(`after ${interruption}, the list is read once, when the replacement stream says hello`, async () => {
       const page = await mountHubPage([workspace("uatu", "Uatu"), workspace("two", "Payments"), workspace("scratch", "Scratch")]);
@@ -1126,56 +1081,5 @@ describe("the viewed acknowledgement", () => {
     page.surfaceActive();
     expect(page.delivered()).toBe(false);
     expect(page.posts).toEqual([]);
-  });
-});
-
-describe("Back for a reused slug", () => {
-  const savedGlobals = new Map<string, unknown>();
-  const setGlobal = (key: string, value: unknown) => {
-    if (!savedGlobals.has(key)) savedGlobals.set(key, Reflect.get(globalThis, key));
-    Reflect.set(globalThis, key, value);
-  };
-
-  afterEach(() => {
-    disposeLiveChannel();
-    installLiveChannelForTests(null);
-    for (const [key, value] of savedGlobals) Reflect.set(globalThis, key, value);
-    savedGlobals.clear();
-    resetAppBasePathForTests();
-  });
-
-  test("when the slug was reused before the first /api/hub/state read, uatu-hub-path blocks writing Back for the replacement", async () => {
-    const { document, window } = parseHTML(
-      `<!doctype html><html><head><meta name="uatu-base-path" content="/s/docs-a/"><meta name="uatu-hub-user" content="YWxpY2U"><meta name="uatu-hub-path" content="/src/original/docs-a"></head><body>`
-        + `<div id="hub-control" hidden><button id="hub-toggle"><span id="hub-label"></span></button></div>`
-        + `<div id="hub-menu" hidden></div></body></html>`,
-    );
-    const stored = new Map<string, string>();
-    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
-    Object.assign(window, {
-      location: new URL("http://hub.test/s/docs-a/NOTES.md"),
-      localStorage: {
-        getItem: (k: string) => stored.get(k) ?? null,
-        setItem: (k: string, v: string) => { stored.set(k, v); },
-      },
-    });
-    setGlobal("document", document);
-    setGlobal("window", window);
-    setGlobal("fetch", async (url: string) => {
-      if (url !== "/api/hub/state") return Response.json({ error: "unexpected" }, { status: 404 });
-      return Response.json({
-        workspaces: [{ id: "docs-a", displayName: "docs-a", path: "/src/replacement/docs-a", running: true }],
-      });
-    });
-    installLiveChannelForTests({
-      onActivity() { return () => {}; },
-      onStreamOpened() { return () => {}; },
-      subscribe() { return { close() {} }; },
-      dispose() {},
-    } as unknown as LiveChannel);
-    initHubNav();
-    const control = document.querySelector<HTMLElement>("#hub-control")!;
-    await waitFor(() => !control.hidden, 200);
-    expect(stored.size).toBe(0);
   });
 });

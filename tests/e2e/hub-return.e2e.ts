@@ -535,6 +535,60 @@ test.describe("desktop", () => {
     }
   });
 
+  test("a slug reused before the page's first Hub read never writes Back for the replacement", async ({ hub, hubContext }) => {
+    const staleTab = await hubContext.newPage();
+    const otherTab = await hubContext.newPage();
+    const name = `early-${Date.now().toString(36)}`;
+    const parents = await Promise.all([1, 2].map(i => mkdtemp(path.join(os.tmpdir(), `uatu-e2e-early-${i}-`))));
+    const [first, second] = parents.map(parent => path.join(parent, name));
+    try {
+      for (const folder of [first!, second!]) await mkdir(folder);
+      await writeFile(path.join(first!, "NOTES.adoc"), "= First\n\nRead <<_section,Jump>>.\n\n== Section\n\nContent.\n");
+      const id = await registerFolder(hub, otherTab, first!);
+
+      // The stale tab's Hub reads wait until the slug has been reused, so
+      // its first list answer already names the replacement folder; only
+      // the folder the HTML was served for (uatu-hub-path) tells them apart.
+      let releaseReads!: () => void;
+      const reuse = new Promise<void>(resolve => { releaseReads = resolve; });
+      let firstReadHeld!: () => void;
+      const held = new Promise<void>(resolve => { firstReadHeld = resolve; });
+      await staleTab.route("**/api/hub/state", async route => {
+        firstReadHeld();
+        await reuse;
+        await route.continue();
+      });
+      await openSession(hub, staleTab, `/s/${encodeURIComponent(id)}/NOTES.adoc`);
+      await expect(staleTab.locator("#preview-path")).toHaveText("NOTES.adoc");
+      await held;
+      await expect(staleTab.locator("#hub-control")).toBeHidden();
+
+      const forgotten = await otherTab.evaluate(async id => {
+        const stop = await fetch(`/api/hub/sessions/${encodeURIComponent(id)}/stop`, { method: "POST" });
+        const forget = await fetch(`/api/hub/workspaces/${encodeURIComponent(id)}/forget`, { method: "POST" });
+        return stop.ok && forget.ok;
+      }, id);
+      expect(forgotten).toBe(true);
+      await otherTab.goto(`${hub.origin}/`);
+      expect(await registerHubFolder(otherTab, second!)).toBe(id);
+
+      releaseReads();
+      await expect(staleTab.locator("#hub-control")).toBeVisible();
+      // An in-app move would remember the location if the page tracked it.
+      await staleTab.locator("#preview").getByRole("link", { name: "Jump", exact: true }).click();
+      await expect(staleTab).toHaveURL(/NOTES\.adoc#.*_section$/);
+
+      await otherTab.goto(`${hub.origin}/`);
+      await expect(otherTab.locator(".hub-nav")).toBeVisible();
+      await expectNoBack(otherTab);
+      await forgetHubWorkspace(otherTab, id);
+    } finally {
+      await staleTab.close();
+      await otherTab.close();
+      for (const parent of parents) await rm(parent, { recursive: true, force: true });
+    }
+  });
+
   test("opening a stopped workspace directly updates Back before navigating to the dashboard", async ({ hub, hubContext }) => {
     const page = await hubContext.newPage();
     const stopped = await page.request.post(`${hub.origin}/api/hub/sessions/beacon/stop`);
