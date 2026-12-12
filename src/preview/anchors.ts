@@ -4,8 +4,9 @@
 // per-click whether to override the browser's default navigation.
 
 import { appDocumentRelativePath } from "../shared/app-url";
+import { hasLinkModifier } from "../shared/link-click";
 import { findDocumentById, findDocumentByRelativePath } from "../shell/storage";
-import { buildInPageAnchorUrl } from "./anchor-url";
+import { buildInPageAnchorUrl, clickedAnchor } from "./anchor-url";
 import { loadDocument } from "./mount";
 import { renderEmptyPreview } from "./empty";
 import { renderSidebar } from "../sidebar/shell";
@@ -34,11 +35,7 @@ const previewElement: HTMLElement = previewElementMaybe;
 // gives us same-document scroll regardless of the base href.
 export function initInPageAnchorHandler() {
   previewElement.addEventListener("click", event => {
-    const target = event.target;
-    if (!(target instanceof HTMLElement)) {
-      return;
-    }
-    const anchor = target.closest("a");
+    const anchor = clickedAnchor(event);
     if (!anchor) {
       return;
     }
@@ -49,7 +46,7 @@ export function initInPageAnchorHandler() {
     // Don't override modifier-clicks the user explicitly intended (open in new
     // tab, etc.) — the browser will do something reasonable with the resolved
     // URL even if it's not a same-doc fragment.
-    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+    if (hasLinkModifier(event)) {
       return;
     }
     // decodeURIComponent throws URIError on malformed percent-sequences
@@ -100,17 +97,13 @@ export function cssEscape(value: string): string {
 // through to the browser's default behavior.
 export function initCrossDocAnchorHandler() {
   previewElement.addEventListener("click", event => {
-    const target = event.target;
-    if (!(target instanceof HTMLElement)) {
-      return;
-    }
-    const anchor = target.closest("a");
+    const anchor = clickedAnchor(event);
     if (!anchor) {
       return;
     }
 
     // Modifier-clicks → respect the user's intent (open in new tab, etc.).
-    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+    if (hasLinkModifier(event)) {
       return;
     }
 

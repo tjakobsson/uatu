@@ -6,13 +6,14 @@
 
 import { escapeHtml } from "../shared/html";
 import { clearPreviewType } from "./header";
-import { closeMermaidViewer } from "./mermaid-viewer";
+import { releasePreviewZoom } from "./media-zoom";
 import { hideViewToggle } from "./view-mode";
 import { clearUpdateSignal, syncFileFactsStrip } from "./file-facts-strip";
 import { mountLayoutToolbar, syncLayoutChooser } from "./layout";
 import { refreshOutline } from "./outline";
 import { cancelDiffPresentation } from "./diff";
 import { releaseMediaPreview } from "../media/preview";
+import { setReloadNotice } from "./presented-render";
 
 const previewTitleElementMaybe = document.querySelector<HTMLElement>("#preview-title");
 const previewPathElementMaybe = document.querySelector<HTMLElement>("#preview-path");
@@ -33,12 +34,13 @@ const previewElement: HTMLElement = previewElementMaybe;
 export function renderEmptyPreview(title: string, body: string) {
   releaseMediaPreview();
   cancelDiffPresentation();
-  closeMermaidViewer();
+  releasePreviewZoom();
   previewTitleElement.textContent = title;
   previewPathElement.textContent = body;
   clearPreviewType();
   hideViewToggle();
   clearUpdateSignal();
+  setReloadNotice("hidden");
   syncFileFactsStrip({ kind: "hidden" });
   mountLayoutToolbar(false);
   syncLayoutChooser(null);

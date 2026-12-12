@@ -8,10 +8,11 @@ import { appUrl } from "../shared/app-url";
 import { escapeHtml } from "../shared/html";
 import type { RepositorySnapshot } from "../shared/types";
 import { clearPreviewType } from "./header";
-import { closeMermaidViewer } from "./mermaid-viewer";
+import { releasePreviewZoom } from "./media-zoom";
 import { hideViewToggle } from "./view-mode";
 import { commitAgesRendered, commitBylineHtml } from "../shell/commit-ages";
 import { releaseMediaPreview } from "../media/preview";
+import { setReloadNotice } from "./presented-render";
 
 const previewTitleElementMaybe = document.querySelector<HTMLElement>("#preview-title");
 const previewPathElementMaybe = document.querySelector<HTMLElement>("#preview-path");
@@ -41,7 +42,8 @@ export function renderCommitMessage(
   commit: RepositorySnapshot["commitLog"][number],
 ) {
   releaseMediaPreview();
-  closeMermaidViewer();
+  releasePreviewZoom();
+  setReloadNotice("hidden");
   previewTitleElement.textContent = commit.subject;
   previewPathElement.textContent = `${repository.label} · ${commit.sha}`;
   clearPreviewType();

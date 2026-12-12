@@ -71,6 +71,48 @@ const queuedNodes = new Set<HTMLElement>();
 // renders are never cached so a corrected source re-renders.
 const renderedSvgCache = new Map<string, string>();
 
+// Told about every diagram once its render has an outcome, whatever it is: an
+// SVG in place, Mermaid's error drawing, or nothing drawn at all (a failure
+// such as malformed front matter, or no Mermaid runtime). The preview attaches
+// inline zoom to a valid diagram as it renders out of the lazy queue, and
+// treats the other outcomes as the diagram gone. The render comes as one
+// result (RenderedDiagram), the drawing it settled with its outcome, so the
+// listener never looks for it again.
+export type DiagramRenderedListener = (node: HTMLElement, rendered: RenderedDiagram) => void;
+let diagramRenderedListener: DiagramRenderedListener | null = null;
+
+export function onMermaidDiagramRendered(listener: DiagramRenderedListener | null): void {
+  diagramRenderedListener = listener;
+}
+
+// What a render left in a diagram's node, classified once: a valid drawing,
+// Mermaid's error drawing, or nothing at all, each with the SVG it left, so
+// a valid drawing always comes with its SVG and nothing drawn with none. The
+// one result the cache and the listener both use.
+export type RenderedDiagram =
+  | { outcome: "drawing"; svg: SVGElement }
+  | { outcome: "error"; svg: SVGElement }
+  | { outcome: "none"; svg: null };
+
+function renderedFrom(svg: SVGElement | null): RenderedDiagram {
+  if (!svg) return { outcome: "none", svg: null };
+  return isErrorDiagramSvg(svg) ? { outcome: "error", svg } : { outcome: "drawing", svg };
+}
+
+// Every render path says what its render came to.
+function notifyRendered(node: HTMLElement, rendered: RenderedDiagram): void {
+  diagramRenderedListener?.(node, rendered);
+}
+
+// Picks diagrams that render as soon as they are installed instead of waiting
+// to approach the viewport: the one an open fullscreen viewer shows, whose
+// re-render the viewer needs even when an edit moved it off-screen.
+let skipsViewportDeferral: ((node: HTMLElement) => boolean) | null = null;
+
+export function setMermaidSkipViewportDeferral(skips: ((node: HTMLElement) => boolean) | null): void {
+  skipsViewportDeferral = skips;
+}
+
 // Install lazy rendering for every `.mermaid` node in the container.
 // Resolves once observation is set up — NOT when all diagrams are rendered;
 // diagrams stream in as they approach the viewport. Callers that need
@@ -159,7 +201,10 @@ function installObserver(
   lastObserverRoot = root;
   activeObserver = observer;
   for (const node of nodes) {
-    observer.observe(node);
+    // A prioritized diagram is queued now instead of observed, so an
+    // intersection can never queue it a second time.
+    if (skipsViewportDeferral?.(node)) enqueueDiagram({ node, generation, themeInputs });
+    else observer.observe(node);
   }
   return true;
 }
@@ -261,10 +306,11 @@ async function renderSingleDiagram(
   const cachedSvg = renderedSvgCache.get(cacheKey);
   if (cachedSvg !== undefined) {
     // Cache hit: reuse the normalized SVG without invoking mermaid, then
-    // wrap it with the fullscreen-viewer trigger like any fresh render.
+    // report it like any fresh render (the preview frames it and makes its
+    // viewer trigger, see onMermaidDiagramRendered).
     node.innerHTML = cachedSvg;
     node.classList.remove(PENDING_CLASS);
-    normalizeRenderedDiagram(node);
+    notifyRendered(node, settleDrawing(node));
     return;
   }
 
@@ -277,6 +323,8 @@ async function renderSingleDiagram(
   }
   if (!mermaid) {
     node.classList.remove(PENDING_CLASS);
+    // No runtime: nothing drawn.
+    notifyRendered(node, { outcome: "none", svg: null });
     return;
   }
   if (!lastThemeInputs || !themeInputsEqual(lastThemeInputs, themeInputs)) {
@@ -300,12 +348,12 @@ async function renderSingleDiagram(
   }
   node.classList.remove(PENDING_CLASS);
 
-  const svg = node.querySelector<SVGElement>("svg");
-  normalizeRenderedDiagram(node);
-  if (svg && !isErrorDiagramSvg(svg)) {
+  // The drawing, found once: sized, classified, and cached if valid.
+  const rendered = settleDrawing(node);
+  if (rendered.outcome === "drawing") {
     // Still cached even when superseded below — the SVG is valid for its
     // own theme inputs, so flipping back becomes a cache hit.
-    renderedSvgCache.set(cacheKey, svg.outerHTML);
+    renderedSvgCache.set(cacheKey, rendered.svg.outerHTML);
     if (renderedSvgCache.size > SVG_CACHE_MAX_ENTRIES) {
       const oldest = renderedSvgCache.keys().next().value;
       if (oldest !== undefined) {
@@ -326,17 +374,23 @@ async function renderSingleDiagram(
       node.removeAttribute("data-processed");
       node.classList.add(PENDING_CLASS);
     }
+    return;
   }
+  notifyRendered(node, rendered);
 }
 
 // Mermaid's suppressErrors path paints a syntax-error SVG instead of a
 // diagram. Those must not enter the cache — a live reload delivering the
-// corrected source has to re-render. Detection covers Mermaid's error
-// markers across versions plus the explicit attribute our tests stub.
+// corrected source has to re-render. Detection reads what Mermaid's error
+// renderer itself emits: the drawing's role (`aria-roledescription="error"`)
+// or, without it, its top-level structure (an error icon in the SVG's own
+// group), never a class anywhere in the drawing, which an author's
+// `classDef error-text` gives a valid diagram's nodes. `data-mermaid-error`
+// is the marker the tests stub.
 function isErrorDiagramSvg(svg: SVGElement): boolean {
   if (svg.getAttribute("aria-roledescription") === "error") return true;
   if (svg.hasAttribute("data-mermaid-error")) return true;
-  return svg.querySelector(".error-icon, .error-text") !== null;
+  return svg.querySelector(":scope > g > .error-icon") !== null;
 }
 
 function serializeThemeInputs(themeInputs: MermaidThemeInputs): string {
@@ -368,35 +422,18 @@ export function replaceMermaidCodeBlocks(html: string): string {
   );
 }
 
-// Strip Mermaid's intrinsic-pixel sizing from a rendered diagram so the SVG
-// scales to its container, then wrap the SVG in a button trigger that opens
-// the fullscreen viewer.
-export function normalizeRenderedDiagram(node: HTMLElement): void {
+// The drawing in a rendered node, found once for every path that renders one
+// (a fresh render, a cache hit): Mermaid's intrinsic-pixel sizing stripped so
+// the SVG scales to its container, and classified. Its controls, the button
+// that opens the fullscreen viewer and the inline zoom frame around it, are
+// the preview's to add, and only for a diagram of the body it presents
+// (`onMermaidDiagramRendered`, src/preview/media-zoom.ts): a diagram that
+// renders in a body no longer shown, or a syntax error drawn as a diagram,
+// gets no control that opens nothing.
+function settleDrawing(node: HTMLElement): RenderedDiagram {
   const svg = node.querySelector<SVGElement>("svg");
-  if (!svg) {
-    return;
-  }
-  normalizeMermaidSvg(svg);
-
-  // Don't double-wrap if normalize is called twice on the same node.
-  for (const child of Array.from(node.children) as Element[]) {
-    if (child.classList.contains("mermaid-trigger")) {
-      return;
-    }
-  }
-
-  const trigger = node.ownerDocument.createElement("button");
-  trigger.type = "button";
-  trigger.className = "mermaid-trigger";
-  trigger.setAttribute("aria-label", "Open diagram in fullscreen viewer");
-
-  const badge = node.ownerDocument.createElement("span");
-  badge.className = "mermaid-trigger-badge";
-  badge.setAttribute("aria-hidden", "true");
-  badge.textContent = "⛶";
-
-  trigger.append(svg, badge);
-  node.replaceChildren(trigger);
+  if (svg) normalizeMermaidSvg(svg);
+  return renderedFrom(svg);
 }
 
 export function normalizeMermaidSvg(svg: SVGElement): void {

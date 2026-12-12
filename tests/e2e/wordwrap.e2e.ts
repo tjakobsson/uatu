@@ -97,6 +97,17 @@ test("Source wrap keeps line numbers truthful (one number per logical line)", as
   expect(shortBox).not.toBeNull();
   expect(longBox).not.toBeNull();
   expect(longBox!.height).toBeGreaterThan((shortBox!.height ?? 0) * 1.8);
+  // The wrapped line's code starts on its first row, beside its number: the
+  // number must not add a break opportunity that pushes a line opening with
+  // one long unbroken token down a row, leaving the number alone on row 1.
+  // Measured as the first text row's offset from the line top, against the
+  // same offset on a short line.
+  const firstRowOffset = (line: typeof lines) => line.evaluate(el => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    return range.getClientRects()[0]!.top - el.getBoundingClientRect().top;
+  });
+  expect(Math.abs((await firstRowOffset(lines.nth(1))) - (await firstRowOffset(lines.nth(0))))).toBeLessThan(1);
 
   // Copy excludes the (CSS-generated) line numbers: the source text is intact.
   const codeText = await page.locator("pre.uatu-source-pre code").evaluate(el => el.textContent ?? "");

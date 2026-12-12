@@ -97,6 +97,32 @@ describe("chat Markdown security", () => {
     expect(document.querySelector('[src*="example.com"]')).toBeNull();
   });
 
+  test("a ready visual is a framed zoom activator with its toolbar beside it, never inside it", () => {
+    for (const [markdown, mimeType] of [["![Shot <one>](./shot.png)", "image/png"], ["```svg\n<svg/>\n```", "image/svg+xml"]] as const) {
+      const html = renderChatMarkdown(markdown, { visuals: [{ index: 0, status: "ready", id: VISUAL_ID, mimeType }] });
+      const { document } = parseHTML(`<div id="root">${html}</div>`);
+      const frame = document.querySelector(".chat-visual-preview > .media-zoom-frame")!;
+      expect(frame).not.toBeNull();
+      const button = frame.querySelector(":scope > .media-zoom-clip > button.chat-visual-enlarge.media-zoom-activator")!;
+      // The accessible name is kept.
+      expect(button.getAttribute("aria-label")).toBe(mimeType === "image/png" ? "Enlarge Shot <one>" : "Enlarge SVG graphic");
+      expect(button.querySelector(":scope > img.media-zoom-stage")?.getAttribute("src")).toBe(`/api/chat/visuals/${VISUAL_ID}`);
+      // Opening goes through inline zoom, not the attachment handler.
+      expect(button.hasAttribute("data-attachment-view")).toBe(false);
+      const toolbar = frame.querySelector(":scope > .media-zoom-toolbar")!;
+      // The group is named after the visual it zooms.
+      expect(toolbar.getAttribute("aria-label")).toBe(mimeType === "image/png" ? "Zoom controls for Shot <one>" : "Zoom controls for SVG graphic");
+      expect(Array.from(toolbar.querySelectorAll("button"), control => control.getAttribute("aria-label")))
+        .toEqual(["Zoom out", "Zoom in", "Fit", "Open fullscreen viewer"]);
+      expect(document.querySelectorAll("button button, button a, a button, button [role=group]")).toHaveLength(0);
+      // The decode-failure fallback stays beside the frame.
+      expect(document.querySelector(".chat-visual-preview > .chat-visual-fallback[hidden]")).not.toBeNull();
+      // The recorded type, which decides raster against vector: the serving
+      // URL names no format.
+      expect(document.querySelector<HTMLElement>(".chat-visual")!.dataset.visualType).toBe(mimeType);
+    }
+  });
+
   test("refused schemes preserve original destinations as escaped non-clickable references", () => {
     const destinations = [
       "file:///Users/example/shot.svg",
@@ -138,6 +164,46 @@ describe("chat Markdown security", () => {
     expect(fallback.querySelector(".chat-visual-reference")?.textContent).toBe("./shot.png");
     expect(document.querySelector("failed")).toBeNull();
     expect(document.querySelectorAll("img")).toHaveLength(1);
+  });
+
+  test("an authored <picture> around an image keeps no <source> able to load: the captured image is never the picture's own <img>", () => {
+    const markdown = '<picture><source srcset="https://example.com/wide.png" media="(min-width: 1px)"><source srcset="./local.png"><img src="./shot.png" alt="Shot"></picture>';
+    // Captured: the one image is the capture's, inside its button, so the
+    // browser never selects a source for it (only a <picture>'s own <img> does).
+    const ready = parseHTML(renderChatMarkdown(markdown, { visuals: [{ index: 0, status: "ready", id: VISUAL_ID, mimeType: "image/png" }] })).document;
+    expect(ready.querySelectorAll("img")).toHaveLength(1);
+    expect(ready.querySelector("img")!.parentElement!.tagName).toBe("BUTTON");
+    expect(ready.querySelector("picture > img")).toBeNull();
+    // Not captured: no image at all.
+    for (const options of [{}, { visuals: [] }]) {
+      expect(parseHTML(renderChatMarkdown(markdown, options)).document.querySelector("img")).toBeNull();
+    }
+  });
+
+  test("a ready image inside a disclosure's summary stays plain: no zoom frame, no enlarge control, so activating it toggles the disclosure", () => {
+    const markdown = '<details><summary><img src="./shot.png" alt="Shot"> More</summary>Body</details>\n\n![Outside](./other.png)';
+    const { document } = parseHTML(renderChatMarkdown(markdown, { visuals: [
+      { index: 0, status: "ready", id: VISUAL_ID, mimeType: "image/png" },
+      { index: 1, status: "ready", id: VISUAL_ID, mimeType: "image/png" },
+    ] }));
+    const summary = document.querySelector("summary")!;
+    const image = summary.querySelector("img")!;
+    expect(image.getAttribute("alt")).toBe("Shot");
+    expect(summary.querySelector(".media-zoom-frame, button")).toBeNull();
+    // Capped to the message's width as a framed image is, so a wide
+    // screenshot does not overflow the disclosure.
+    expect(image.classList.contains("chat-visual-plain")).toBe(true);
+    // An image outside the summary is framed as ever.
+    expect(document.querySelectorAll(".media-zoom-frame")).toHaveLength(1);
+    expect(document.querySelector(".media-zoom-frame img")!.getAttribute("alt")).toBe("Outside");
+  });
+
+  test("a plain image shares the framed image's sizing cap: one rule caps both to the message's width", async () => {
+    const css = (await Bun.file(new URL("../styles.css", import.meta.url)).text()).replace(/\/\*[\s\S]*?\*\//g, "");
+    const rule = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].find(([, selectors]) => selectors!.split(",").map(selector => selector.trim()).includes(".chat-visual-enlarge img"));
+    expect(rule).toBeDefined();
+    expect(rule![1]!.split(",").map(selector => selector.trim())).toContain(".chat-visual-plain");
+    expect(rule![2]).toMatch(/max-width:\s*100%/);
   });
 
   test("incomplete SVG has a generating placeholder and copyable inert source", () => {

@@ -1,6 +1,7 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { parseHTML } from "linkedom";
 
-import { buildInPageAnchorUrl } from "./anchor-url";
+import { buildInPageAnchorUrl, clickedAnchor } from "./anchor-url";
 
 // The full in-page click handler installs at module load on the live #preview
 // element and is exercised end-to-end in tests/e2e/asciidoc.e2e.ts (TOC click
@@ -56,5 +57,46 @@ describe("in-page anchor push decision", () => {
     const target1 = buildInPageAnchorUrl({ pathname: "/doc.md", search: "" }, "x");
     const target2 = buildInPageAnchorUrl({ pathname: "/doc.md", search: "" }, "y");
     expect(target1).not.toBe(target2);
+  });
+});
+
+describe("the link a preview click is for", () => {
+  // The element classes the decision reads are the page's: linkedom's here,
+  // put back after.
+  const GLOBALS = ["HTMLElement", "HTMLImageElement"] as const;
+  let saved: (readonly [string, PropertyDescriptor | undefined])[] = [];
+  let document: Document;
+  beforeEach(() => {
+    saved = GLOBALS.map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
+    const page = parseHTML('<a id="link" href="#x"><span id="text">Text</span><img id="plain" src="a.png" alt=""><img id="map" src="map.png" ismap alt=""></a>');
+    for (const key of GLOBALS) Object.defineProperty(globalThis, key, { configurable: true, writable: true, value: (page.window as unknown as Record<string, unknown>)[key] });
+    document = page.document as unknown as Document;
+    // The reflection of `ismap` a browser gives, which linkedom does not.
+    for (const image of Array.from(document.querySelectorAll("img"))) Object.defineProperty(image, "isMap", { value: image.hasAttribute("ismap") });
+  });
+  afterEach(() => {
+    for (const [key, descriptor] of saved) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else delete (globalThis as Record<string, unknown>)[key];
+    }
+  });
+  const clickOn = (id: string, handled = false) => {
+    const event = new (document.defaultView as unknown as typeof globalThis).Event("click", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "target", { value: document.getElementById(id) });
+    if (handled) event.preventDefault();
+    return event as MouseEvent;
+  };
+
+  test("is the anchor the click landed in", () => {
+    expect(clickedAnchor(clickOn("text"))).toBe(document.getElementById("link") as HTMLAnchorElement);
+    expect(clickedAnchor(clickOn("plain"))).toBe(document.getElementById("link") as HTMLAnchorElement);
+  });
+
+  test("is none for a click a handler nearer the target already took (a linked image opening the viewer)", () => {
+    expect(clickedAnchor(clickOn("text", true))).toBeNull();
+  });
+
+  test("is none for a click on a server-side image map: the browser's navigation carries the point clicked", () => {
+    expect(clickedAnchor(clickOn("map"))).toBeNull();
   });
 });
