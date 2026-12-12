@@ -22,10 +22,10 @@ Each numbered group lands as one commit, or as a short run of commits for the ha
 
 ## 4. Reversible history
 
-- [ ] 4.1 Extract `src/chat/adapter/reversible-history.ts`. It owns the reversible history state, mutations and revert reconciliation, and exposes the revert-in-flight predicate once. Verify: `reversibleMutations` and `revertReconciliations` are no longer fields of `ChatAdapter`
-- [ ] 4.2 Replace the six hand-written revert-in-flight checks (around lines 5320–5321, 5943, 6428, 6480, 6537) and the `deliveryPaused` branch (3931–3932) with the module's predicate. Verify: the conjunction appears only inside `reversible-history.ts`
-- [ ] 4.3 Move the reversible-history tests into `reversible-history.test.ts` and drive them through the module interface. Verify: the moved tests pass and the originals are deleted from `adapter.test.ts`
-- [ ] 4.4 Typecheck + `bun run test:ci` green
+- [x] 4.1 Extract `src/chat/adapter/reversible-history.ts`. It owns the reversible history state, mutations and revert reconciliation, and exposes the revert-in-flight predicate once. Verify: `reversibleMutations` and `revertReconciliations` are no longer fields of `ChatAdapter`
+- [x] 4.2 Replace the six hand-written revert-in-flight checks (around lines 5320–5321, 5943, 6428, 6480, 6537) and the `deliveryPaused` branch (3931–3932) with the module's predicate. Verify: the conjunction appears only inside `reversible-history.ts`
+- [x] 4.3 Move the reversible-history tests into `reversible-history.test.ts` and drive them through the module interface. Verify: the moved tests pass and the originals are deleted from `adapter.test.ts`
+- [x] 4.4 Typecheck + `bun run test:ci` green
 
 ## 5. Interactions
 

@@ -5,15 +5,16 @@ import { AgentNotificationTracker, type AgentNotificationEvent } from "./notific
 
 import { boundedSet } from "../shared/bounded-map";
 import { ProviderUpdateCoalescer } from "./coalescer";
-import { chatNow, chatTimeout, clearChatTimeout, type ChatTaskScheduler } from "./task-scheduler";
+import { chatNow, chatTask, chatTimeout, clearChatTimeout, type ChatTaskScheduler } from "./task-scheduler";
 import { ConversationInventoryBroadcaster, type ConversationInventorySubscription } from "./inventory-broadcaster";
 import type { InboxDelta, NormalizedProviderEvent, NormalizedProviderUpdate, NormalizedSessionLifecycle, StoredMessageAccounting, ProviderHistoryPage, WorkerSourceGuard, WorkerResultFallback, WorkerRecoverySource, WorkerAssociationWatch } from "./provider";
 import { describeToolDetail } from "./tool-detail";
 import { mergeAssistantMessage, sameUsage, TOKEN_USAGE_COMPONENTS } from "./usage";
-import { InterruptNotAppliedError, OperationOutcomeUnknownError, ReversibleHistoryTargetError, UnsupportedVariantSelectionError, type ChatProvider, type SteerConfirmation, type ProviderAttachment, type ProviderPermissionReply, type ProviderSession } from "./provider";
+import { InterruptNotAppliedError, OperationOutcomeUnknownError, UnsupportedVariantSelectionError, type ChatProvider, type SteerConfirmation, type ProviderAttachment, type ProviderPermissionReply, type ProviderSession } from "./provider";
 import { IdempotencyReceipts } from "./receipts";
-import { BackgroundTasksUnsupportedError, ChatQueueFullError, CommandAttachmentsError, CommandSteeringError, ConversationRenameUnsupportedError, InteractionConflictError, InvalidConversationTitleError, InvalidModelSelectionError, InvalidModeSelectionError, InvalidPermissionChoiceError, InvalidVariantSelectionError, QueuedMessageNotHeldError, ReversibleHistoryUnsupportedError, ScheduledWakeupsUnsupportedError, SendNowUnavailableError, SendNowUnsupportedError, SideGenerationUnsupportedError, SteerAlreadyDeliveredError, SteeringUnsupportedError, SteerRefusedError, SteerWithdrawalUnconfirmedError, UnknownAttachmentError, UsageUnsupportedError } from "./adapter/errors";
+import { BackgroundTasksUnsupportedError, ChatQueueFullError, CommandAttachmentsError, CommandSteeringError, ConversationRenameUnsupportedError, InteractionConflictError, InvalidConversationTitleError, InvalidModelSelectionError, InvalidModeSelectionError, InvalidPermissionChoiceError, InvalidVariantSelectionError, QueuedMessageNotHeldError, ScheduledWakeupsUnsupportedError, SendNowUnavailableError, SendNowUnsupportedError, SideGenerationUnsupportedError, SteerAlreadyDeliveredError, SteeringUnsupportedError, SteerRefusedError, SteerWithdrawalUnconfirmedError, UnknownAttachmentError, UsageUnsupportedError } from "./adapter/errors";
 import { ConversationReplay, type ReplaySubscription } from "./replay";
+import { ReversibleHistory, sameReversibleHistory } from "./adapter/reversible-history";
 import { ConversationProjection, HistoryReadChangedError, LruProjectionStore, mergeInteraction, preserveClosedTurn, replacesHistoryOnlyOutcome, sameConversationItems, snapshotTurns, transferWorkerOutcomeVeto, turnEvidenceChanged, withWorkerOutcomeVeto, workerOutcomeVeto, workerRecoveryAliases, workerVetoBatch, type BufferedWorker, type ConversationProjectionStore, type WorkerWithOutcomeVeto } from "./adapter/conversation-projection";
 import { ProviderTextReconciler } from "./text-reconciler";
 import { activeInteractionRequests, PermissionQueueOrder } from "./interaction-order";
@@ -48,9 +49,7 @@ import type {
   QueuedMessage,
   QuestionOutcome,
   QuestionRequest,
-  RestoredDraft,
   ReversibleHistoryResult,
-  ReversibleHistoryState,
   SubagentLine,
   TokenUsage,
   ToolItem, AgentUsageReport, UsageReadMode, UsageReadResult, ChatAccountChange, ChatLoginState } from "./types";
@@ -318,20 +317,6 @@ const DELIVERED_STEERS_LIMIT = 64;
 // ignore late acknowledgements rather than growing the registry without bound.
 const STEER_ADMISSIONS_LIMIT = 64;
 
-type RevertLifecycle = "staged" | "committed" | "cleared";
-type RevertReconciliation = {
-  revision: number;
-  lifecycle: RevertLifecycle;
-  failures: number;
-  running: boolean;
-  timer: ReturnType<typeof setTimeout> | null;
-};
-
-// Retry forever, but cap the rate. Provider restarts routinely exceed a short
-// fixed retry window, and no second lifecycle event is guaranteed afterwards.
-const REVERT_RECONCILIATION_INITIAL_RETRY_MS = 50;
-const REVERT_RECONCILIATION_MAX_RETRY_MS = 500;
-
 // Just the slice of MetricsRegistry the adapter needs, so chat does not depend
 // on the debug module's shape.
 export type ChatEventMetrics = { inc(name: string, delta?: number): void };
@@ -480,12 +465,7 @@ export class ChatAdapter {
   private readonly nativeHistoryOwners = new Map<string, Set<{ stream: AbortController | null; recovery: { dirty: boolean }; replacement: boolean }>>();
   private readonly nativeAssociationReads = new Set<CachedAssociationRead>();
   private readonly promptAdmissions = new Map<string, Promise<void>>();
-  private readonly reversibleHistory = new Map<string, ReversibleHistoryState>();
-  // Set before an interrupt or rewrite read. Provider idle events can arrive
-  // before those calls resolve, so delivery must consult this independently
-  // of the eventual staged state.
-  private readonly reversibleMutations = new Set<string>();
-  private readonly revertReconciliations = new Map<string, RevertReconciliation>();
+  private readonly reversibleHistory: ReversibleHistory;
   // Messages accepted while the conversation was busy, held here until the
   // turn ends. Adapter-level like liveTurns, not projection state: a held
   // message must survive projection eviction, or an LRU pass would silently
@@ -627,6 +607,29 @@ export class ChatAdapter {
       ttlMs: options.receiptTtlMs ?? 15 * 60_000,
       now: options.now,
     });
+    this.reversibleHistory = new ReversibleHistory({
+      provider: this.provider,
+      resolveAttachment: this.resolveAttachment,
+      taskScheduler: this.taskScheduler,
+      receipt: (key, operation) => this.receipts.run(key, operation),
+      admit: (conversationId, operation) => this.enqueuePromptAdmission(conversationId, operation),
+      requireSession: conversationId => this.requireSession(conversationId),
+      projection: conversationId => this.projection(conversationId),
+      turnActive: conversationId => this.turnActive(conversationId, this.projection(conversationId)),
+      readCoveredHistory: (conversationId, isCurrent) => {
+        if (!this.pumpPromise) void this.startEventPump().catch(() => undefined);
+        return this.readCoveredHistory(conversationId, { limit: RECONSTRUCTION_READ_LIMIT }, { dirty: false }, { isCurrent });
+      },
+      readVisibleHistory: (conversationId, isCurrent) => this.authoritativeVisibleHistory(conversationId, isCurrent),
+      discardBufferedUpdates: conversationId => this.eventCoalescer?.discard(conversationId),
+      attributeLaunchers: (conversationId, items) => this.attributeLaunchers(conversationId, items, items),
+      rebuildChildAttribution: conversationId => this.rebuildChildAttribution(conversationId),
+      dock: {
+        scheduleDelivery: conversationId => this.scheduleDelivery(conversationId),
+        publishPausedChanges: conversationId => this.publishPausedChanges(conversationId),
+        wake: conversationId => { this.dormantQueues.delete(conversationId); },
+      },
+    });
   }
 
   async listConversations(): Promise<ConversationSummary[]> {
@@ -685,9 +688,7 @@ export class ChatAdapter {
 
   agent(): ChatAgent {
     const agent = this.provider.describe();
-    const reversible = this.provider.getReversibleHistoryState
-      && this.provider.undo && this.provider.redo && this.provider.revert && this.provider.restore;
-    if (reversible || !agent.capabilities.includes("reversible-history")) return agent;
+    if (this.reversibleHistory.available() || !agent.capabilities.includes("reversible-history")) return agent;
     return { ...agent, capabilities: agent.capabilities.filter(capability => capability !== "reversible-history") };
   }
 
@@ -712,7 +713,7 @@ export class ChatAdapter {
     this.rememberInventorySession(session.id, await this.classifyInventorySession(session), true);
     const projection = this.projection(session.id);
     this.configurations.set(session.id, configuration);
-    const reversibleHistory = await this.readReversibleHistoryState(session.id);
+    const reversibleHistory = await this.reversibleHistory.read(session.id);
     return {
       conversation: this.summary(session),
       configuration,
@@ -1699,7 +1700,7 @@ export class ChatAdapter {
     const currentBoundary = visibility ? await this.provider.getHistoryRevertBoundary!(id, { signal: coverage!.signal, expectedBoundary: visibility.boundaryId }) : undefined;
     const reversibleHistory = visibility
       ? visibility.state
-      : await this.readReversibleHistoryState(id);
+      : await this.reversibleHistory.read(id);
     coverage?.assertCurrent();
     if (coverage && (coverage.dirty() || visibility && visibility.boundaryId !== currentBoundary)) {
       // The page and boundary no longer describe one view. Do not publish its
@@ -1710,7 +1711,7 @@ export class ChatAdapter {
     coverage?.workerSources.assertCurrent();
     const projection = this.projection(id);
     const reconciledVisibility = projection.reconciledHistoryVisibility;
-    const previousReversibleHistory = reconciledVisibility?.state ?? this.reversibleHistory.get(id);
+    const previousReversibleHistory = reconciledVisibility?.state ?? this.reversibleHistory.current(id);
     const visibilityChanged = visibility && (reconciledVisibility?.boundaryId !== undefined
       ? reconciledVisibility.boundaryId !== visibility.boundaryId
       : previousReversibleHistory && reversibleHistory && (previousReversibleHistory.staged || reversibleHistory.staged)
@@ -1992,7 +1993,7 @@ export class ChatAdapter {
       }
       if (reversibleHistory) {
         projection.reconciledHistoryVisibility = { state: reversibleHistory, ...(visibility ? { boundaryId: visibility.boundaryId } : {}) };
-        this.rememberReversibleHistory(id, reversibleHistory);
+        this.reversibleHistory.remember(id, reversibleHistory);
       }
     } else {
       workerStrength?.(items);
@@ -2052,9 +2053,9 @@ export class ChatAdapter {
     const session = await this.requireSession(id);
     const projection = this.projection(id);
     const configuration = await this.configuration(id);
-    const reversibleHistory = await this.readReversibleHistoryState(id);
+    const reversibleHistory = await this.reversibleHistory.read(id);
     const handoff = projection.replay.handoff(cursor => {
-      const currentReversibleHistory = this.reversibleHistory.get(id) ?? reversibleHistory;
+      const currentReversibleHistory = this.reversibleHistory.current(id) ?? reversibleHistory;
       return {
         conversation: this.summary(session, projection.status),
         configuration,
@@ -2191,10 +2192,7 @@ export class ChatAdapter {
     this.backgroundRecoveries.clear();
     this.backgroundRecoveryFloorUntil = 0;
     this.backgroundRecoverySourceStartedAt = -Infinity;
-    for (const pending of this.revertReconciliations.values()) {
-      if (pending.timer !== null) clearChatTimeout(this.taskScheduler, pending.timer);
-    }
-    this.revertReconciliations.clear();
+    this.reversibleHistory.dispose();
     this.inventory.dispose();
     // The provider's own resources retire with the adapter: live agent
     // sessions must not keep working with no event consumer left.
@@ -2253,7 +2251,7 @@ export class ChatAdapter {
         // unknown reference is refused while the submitting client still has
         // the draft to restore.
         const attachmentRefs = await this.validateAttachments(attachments);
-        const reversible = await this.readReversibleHistoryState(conversationId);
+        const reversible = await this.reversibleHistory.read(conversationId);
         // opencode-v2-steering D6: on a steering agent, a prompt that is not a
         // command can go to the agent's inbox as a steer — the replacement
         // under a staged revert always does, a busy submission when asked to.
@@ -2275,7 +2273,7 @@ export class ChatAdapter {
             // commits the boundary, wakes, and delivers every pending steer
             // with it, oldest first. The held queue stays pending behind it.
             const steered = await this.admitSteer(conversationId, requestId, text, attachmentRefs);
-            await this.reconcileReversibleHistory(conversationId).catch(() => undefined);
+            await this.reversibleHistory.reconcile(conversationId).catch(() => undefined);
             if (!this.settledTurns.has(conversationId)) this.dormantQueues.delete(conversationId);
             this.publishPausedChanges(conversationId);
             return this.followAcceptedSteer(conversationId, { messageId: steered.id, pending: true, delivery: "steer" as const, configuration: this.configurations.get(conversationId) ?? currentConfiguration }, context);
@@ -2292,7 +2290,7 @@ export class ChatAdapter {
             ...(mode ? { mode } : {}),
             ...(variant ? { variant } : {}),
           });
-          await this.reconcileReversibleHistory(conversationId).catch(() => undefined);
+          await this.reversibleHistory.reconcile(conversationId).catch(() => undefined);
           if (!this.settledTurns.has(conversationId)) this.dormantQueues.delete(conversationId);
           this.publishPausedChanges(conversationId);
           return { ...dispatched, pending: false, delivery: "queue" };
@@ -3527,9 +3525,7 @@ export class ChatAdapter {
   private deliveryPaused(conversationId: string): boolean {
     return this.dormantQueues.has(conversationId)
       || this.heldQueues.get(conversationId)?.awaitingFreshIdle === true
-      || this.reversibleMutations.has(conversationId)
-      || this.revertReconciliations.has(conversationId)
-      || this.reversibleHistory.get(conversationId)?.staged === true;
+      || this.reversibleHistory.pausesDelivery(conversationId);
   }
 
   // OpenCode applies prompts to one conversation in admission order. Keep the
@@ -3615,174 +3611,19 @@ export class ChatAdapter {
   }
 
   undo(conversationId: string, requestId: string): Promise<ReversibleHistoryResult> {
-    return this.runReversibleMutation("undo", conversationId, requestId);
+    return this.reversibleHistory.mutate("undo", conversationId, requestId);
   }
 
   redo(conversationId: string, requestId: string): Promise<ReversibleHistoryResult> {
-    return this.runReversibleMutation("redo", conversationId, requestId);
+    return this.reversibleHistory.mutate("redo", conversationId, requestId);
   }
 
   revert(conversationId: string, messageId: string, requestId: string): Promise<ReversibleHistoryResult> {
-    return this.runReversibleMutation("revert", conversationId, requestId, messageId);
+    return this.reversibleHistory.mutate("revert", conversationId, requestId, messageId);
   }
 
   restore(conversationId: string, messageId: string, requestId: string): Promise<ReversibleHistoryResult> {
-    return this.runReversibleMutation("restore", conversationId, requestId, messageId);
-  }
-
-  private runReversibleMutation(operation: "undo" | "redo" | "revert" | "restore", conversationId: string, requestId: string, messageId?: string): Promise<ReversibleHistoryResult> {
-    return this.receipts.run(`${operation}:${conversationId}:${requestId}`, () =>
-      this.enqueuePromptAdmission(conversationId, async () => {
-        const provider = this.requireReversibleHistoryProvider();
-        await this.requireSession(conversationId);
-        const before = operation === "revert" || operation === "restore"
-          ? await this.reconcileReversibleHistory(conversationId)
-          : await provider.getReversibleHistoryState(conversationId);
-        this.rememberReversibleHistory(conversationId, before);
-        if (operation === "undo" && !before.canUndo) {
-          return { outcome: "nothing-to-undo", state: before };
-        }
-        if (operation === "redo" && !before.canRedo) {
-          return { outcome: "nothing-to-redo", state: before };
-        }
-        if (operation === "revert") {
-          const target = this.projection(conversationId).items().find(item => item.id === messageId);
-          if (target?.type !== "user_message") throw new ReversibleHistoryTargetError();
-        }
-        if (operation === "restore" && !before.revertedMessages.some(message => message.id === messageId)) {
-          throw new ReversibleHistoryTargetError();
-        }
-
-        this.reversibleMutations.add(conversationId);
-        this.publishPausedChanges(conversationId);
-        try {
-          if ((operation === "undo" || operation === "revert") && this.turnActive(conversationId, this.projection(conversationId))) {
-            // Pause first. OpenCode can publish idle before interrupt() returns.
-            // Without resume: the steers stay pending for the replacement.
-            await this.provider.interrupt(conversationId, { resume: false });
-            this.projection(conversationId).statusUpdate("interrupted");
-          }
-          const result = operation === "undo"
-            ? await provider.undo(conversationId)
-            : operation === "redo"
-              ? await provider.redo(conversationId)
-              : operation === "revert"
-                ? await provider.revert(conversationId, messageId!)
-                : await provider.restore(conversationId, messageId!);
-          const normalized = await this.normalizeRestoredDraft(result);
-          let state = normalized.state;
-          try {
-            state = await this.reconcileReversibleHistory(conversationId);
-          } catch {
-            // The boundary already moved. Keep its receipt idempotent and the
-            // queue conservatively paused from the provider's returned state;
-            // its lifecycle event can retry the authoritative read.
-            this.rememberReversibleHistory(conversationId, normalized.state);
-          }
-          if (!state.staged) this.dormantQueues.delete(conversationId);
-          return { ...normalized, state };
-        } catch (error) {
-          this.rememberReversibleHistory(conversationId, before);
-          throw error;
-        } finally {
-          this.reversibleMutations.delete(conversationId);
-          this.scheduleDelivery(conversationId);
-          this.publishPausedChanges(conversationId);
-        }
-      }));
-  }
-
-  private requireReversibleHistoryProvider(): Required<Pick<ChatProvider, "getReversibleHistoryState" | "undo" | "redo" | "revert" | "restore">> {
-    if (!this.provider.describe().capabilities.includes("reversible-history")
-      || !this.provider.getReversibleHistoryState || !this.provider.undo || !this.provider.redo
-      || !this.provider.revert || !this.provider.restore) {
-      throw new ReversibleHistoryUnsupportedError();
-    }
-    return {
-      getReversibleHistoryState: this.provider.getReversibleHistoryState.bind(this.provider),
-      undo: this.provider.undo.bind(this.provider),
-      redo: this.provider.redo.bind(this.provider),
-      revert: this.provider.revert.bind(this.provider),
-      restore: this.provider.restore.bind(this.provider),
-    };
-  }
-
-  private async readReversibleHistoryState(conversationId: string): Promise<ReversibleHistoryState | undefined> {
-    if (!this.agent().capabilities.includes("reversible-history")) return undefined;
-    const state = await this.requireReversibleHistoryProvider().getReversibleHistoryState(conversationId);
-    this.rememberReversibleHistory(conversationId, state);
-    return state;
-  }
-
-  private rememberReversibleHistory(conversationId: string, state: ReversibleHistoryState): void {
-    const previous = this.reversibleHistory.get(conversationId);
-    this.reversibleHistory.set(conversationId, state);
-    if (previous?.staged && !state.staged) this.scheduleDelivery(conversationId);
-  }
-
-  private async normalizeRestoredDraft(result: ReversibleHistoryResult): Promise<ReversibleHistoryResult> {
-    const draft = result.restoredDraft;
-    if (!draft?.attachments?.length) return result;
-    const attachments: MessageAttachment[] = [];
-    for (const attachment of draft.attachments) {
-      if (!attachment.id || !this.resolveAttachment) {
-        attachments.push({ name: attachment.name, mimeType: attachment.mimeType });
-        continue;
-      }
-      try {
-        const stored = await this.resolveAttachment(attachment.id);
-        attachments.push(stored
-          ? { id: stored.id, name: attachment.name, mimeType: stored.mimeType }
-          : { name: attachment.name, mimeType: attachment.mimeType });
-      } catch {
-        attachments.push({ name: attachment.name, mimeType: attachment.mimeType });
-      }
-    }
-    const restoredDraft: RestoredDraft = { text: draft.text, attachments };
-    return { ...result, restoredDraft };
-  }
-
-  private async reconcileReversibleHistory(conversationId: string, isCurrent?: () => boolean): Promise<ReversibleHistoryState> {
-    if (this.provider.waitForEventStream) {
-      if (!this.pumpPromise) void this.startEventPump().catch(() => undefined);
-      const projection = this.projection(conversationId);
-      const before = projection.items();
-      const previous = this.reversibleHistory.get(conversationId);
-      // Native replacement consumes the same bounded, generation-covered
-      // history reconciliation as navigation. Optional page omissions cannot
-      // discard known workers or renew their control authority.
-      const snapshot = await this.readCoveredHistory(conversationId, { limit: RECONSTRUCTION_READ_LIMIT }, { dirty: false }, { isCurrent });
-      const state = snapshot.reversibleHistory!;
-      if (!sameReversibleHistory(previous, state) || !sameConversationItems(before, snapshot.items)) await this.rebuildChildAttribution(conversationId);
-      return state;
-    }
-    const provider = this.requireReversibleHistoryProvider();
-    const [items, state] = await Promise.all([
-      this.authoritativeVisibleHistory(conversationId, isCurrent),
-      provider.getReversibleHistoryState(conversationId),
-    ]);
-    if (this.disposed || (isCurrent && !isCurrent())) throw new Error("reversible history reconciliation was cancelled");
-    const projection = this.projection(conversationId);
-    const changed = !sameReversibleHistory(this.reversibleHistory.get(conversationId), state)
-      || !sameConversationItems(projection.items(), items);
-    // No buffered update from the discarded branch may apply after replace.
-    this.eventCoalescer?.discard(conversationId);
-    this.rememberReversibleHistory(conversationId, state);
-    if (changed) {
-      // The replacement is the provider's raw rows: a launcher among them
-      // carries no attribution, so the banked tallies go back on before
-      // they replace what the client shows.
-      await this.attributeLaunchers(conversationId, items, items);
-      projection.replace(items);
-      // A revert in a subagent rewrote what its store holds: the tally its
-      // parent banked for it — and the line every ancestor lists for it —
-      // counts spend that is gone, and no removal event says so.
-      // Forget it, square against the rewritten store, and put the fresh
-      // figure on the launching row.
-      await this.rebuildChildAttribution(conversationId);
-    }
-    projection.reconciledHistoryVisibility = { state };
-    return state;
+    return this.reversibleHistory.mutate("restore", conversationId, requestId, messageId);
   }
 
   private async rebuildChildAttribution(childId: string): Promise<void> {
@@ -3846,78 +3687,6 @@ export class ChatAdapter {
       // source cannot reprice its old association or undo that accepted result.
       if (!signal.aborted && !(error instanceof HistoryReadChangedError)) throw error;
     } finally { clearTimeout(timer); lifetime.abort(); }
-  }
-
-  private scheduleRevertReconciliation(conversationId: string, lifecycle: RevertLifecycle): void {
-    if (this.disposed) return;
-    const existing = this.revertReconciliations.get(conversationId);
-    if (existing) {
-      existing.revision += 1;
-      existing.lifecycle = lifecycle;
-      return;
-    }
-    const pending: RevertReconciliation = {
-      revision: 1,
-      lifecycle,
-      failures: 0,
-      running: false,
-      timer: null,
-    };
-    this.revertReconciliations.set(conversationId, pending);
-    void this.runTask(`history.revert:${conversationId}`, () => this.runRevertReconciliation(conversationId, pending));
-  }
-
-  private async runRevertReconciliation(conversationId: string, pending: RevertReconciliation): Promise<void> {
-    if (this.disposed || this.revertReconciliations.get(conversationId) !== pending || pending.running) return;
-    pending.running = true;
-    const revision = pending.revision;
-    const isCurrent = () => this.revertReconciliations.get(conversationId) === pending && pending.revision === revision;
-    try {
-      await this.enqueuePromptAdmission(conversationId, async () => {
-        if (!isCurrent()) return;
-        await this.requireSession(conversationId);
-        if (!isCurrent()) return;
-        await this.reconcileReversibleHistory(conversationId, isCurrent);
-      });
-      pending.running = false;
-      pending.failures = 0;
-      if (this.disposed || this.revertReconciliations.get(conversationId) !== pending) return;
-      if (pending.revision !== revision) {
-        void this.runTask(`history.revert:${conversationId}`, () => this.runRevertReconciliation(conversationId, pending));
-        return;
-      }
-      this.finishRevertReconciliation(conversationId, pending);
-    } catch {
-      pending.running = false;
-      if (this.disposed || this.revertReconciliations.get(conversationId) !== pending) return;
-      if (pending.revision !== revision) {
-        pending.failures = 0;
-        void this.runTask(`history.revert:${conversationId}`, () => this.runRevertReconciliation(conversationId, pending));
-        return;
-      }
-      pending.failures = Math.min(pending.failures + 1, 5);
-      const exponent = Math.min(pending.failures - 1, 4);
-      const delay = Math.min(REVERT_RECONCILIATION_INITIAL_RETRY_MS * 2 ** exponent, REVERT_RECONCILIATION_MAX_RETRY_MS);
-      pending.timer = chatTimeout(this.taskScheduler, `history.revert-retry:${conversationId}`, () => {
-        pending.timer = null;
-        void this.runTask(`history.revert:${conversationId}`, () => this.runRevertReconciliation(conversationId, pending));
-      }, delay);
-    }
-  }
-
-  private finishRevertReconciliation(conversationId: string, pending: RevertReconciliation): void {
-    if (this.revertReconciliations.get(conversationId) !== pending) return;
-    if (pending.timer !== null) clearChatTimeout(this.taskScheduler, pending.timer);
-    this.revertReconciliations.delete(conversationId);
-    this.scheduleDelivery(conversationId);
-  }
-
-  private cancelRevertReconciliation(conversationId: string): void {
-    const pending = this.revertReconciliations.get(conversationId);
-    if (!pending) return;
-    pending.revision += 1;
-    if (pending.timer !== null) clearChatTimeout(this.taskScheduler, pending.timer);
-    this.revertReconciliations.delete(conversationId);
   }
 
   private async authoritativeVisibleHistory(conversationId: string, isCurrent?: () => boolean): Promise<ConversationItem[]> {
@@ -4916,8 +4685,7 @@ export class ChatAdapter {
       if (signal.aborted || !accountingCurrent()) return false;
       return path.every(edge => this.childTranscripts.get(edge.key) === edge.transcript && transcriptSignature(edge.transcript) === edge.signature
         && this.attributionEpochs.get(edge.key) === edge.owner && edge.owner?.allocationRevision === edge.revision
-        && !this.reversibleMutations.has(edge.lower) && !this.revertReconciliations.has(edge.lower)
-        && !this.reversibleMutations.has(edge.upper) && !this.revertReconciliations.has(edge.upper))
+        && !this.reversibleHistory.revertInFlight(edge.lower) && !this.reversibleHistory.revertInFlight(edge.upper))
         && views.every(view => this.projections.get(view.id) === view.projection
           && view.projection?.reconciledHistoryVisibility === view.visibility
           && view.rows.length === (view.projection?.filter(item => item.type === "tool" && item.childConversationId === view.childId).length ?? 0)
@@ -5450,7 +5218,7 @@ export class ChatAdapter {
   }
 
   private runTask<T>(name: string, work: () => Promise<T>): Promise<T> {
-    return this.taskScheduler ? this.taskScheduler.run(name, work) : work();
+    return chatTask(this.taskScheduler, name, work);
   }
 
   private async pump(signal: AbortSignal): Promise<void> {
@@ -5539,7 +5307,7 @@ export class ChatAdapter {
               ? [{ kind: "upsert" as const, item: unverifyWorkerTask(item) }] : []),
             () => !signal.aborted && !this.disposed && this.projections.get(conversationId) === projection
               && generation === this.backgroundStreamGeneration && fence.current()
-              && !this.reversibleMutations.has(conversationId) && !this.revertReconciliations.has(conversationId));
+              && !this.reversibleHistory.revertInFlight(conversationId));
             if (this.provider.reconcileBackgroundTasks) this.syncBackgroundState(conversationId);
           } finally { fence.release(); }
           return;
@@ -5687,7 +5455,7 @@ export class ChatAdapter {
         if (signal.aborted) break;
         if (normalized.revertLifecycle) {
           coalescer.discard(normalized.conversationId);
-          this.scheduleRevertReconciliation(normalized.conversationId, normalized.revertLifecycle);
+          this.reversibleHistory.scheduleReconciliation(normalized.conversationId, normalized.revertLifecycle);
           continue;
         }
         await this.observeNotifications(normalized);
@@ -6024,7 +5792,7 @@ export class ChatAdapter {
       }).then(([tasks, interactions]) => {
         if (this.disposed || this.backgroundRecoveries.get(id) !== recovery || generation !== this.backgroundStreamGeneration) return;
         const projection = this.projection(id);
-        if (projection !== readProjection || !fence.current() || !workerSources.isCurrent() || this.reversibleMutations.has(id) || this.revertReconciliations.has(id)) {
+        if (projection !== readProjection || !fence.current() || !workerSources.isCurrent() || this.reversibleHistory.revertInFlight(id)) {
           recovery.dirty = true;
           recovery.inconclusiveReads++;
           recovery.progress = this.backgroundProgressBaseline(id);
@@ -6076,7 +5844,7 @@ export class ChatAdapter {
         }
         if (!projection.recover(recoveryUpdates, () => !this.disposed && this.backgroundRecoveries.get(id) === recovery
           && generation === this.backgroundStreamGeneration && this.projections.get(id) === projection && fence.current()
-          && workerSources.isCurrent() && !this.reversibleMutations.has(id) && !this.revertReconciliations.has(id))) {
+          && workerSources.isCurrent() && !this.reversibleHistory.revertInFlight(id))) {
           recovery.dirty = true;
           return;
         }
@@ -6133,7 +5901,7 @@ export class ChatAdapter {
           ? [{ kind: "upsert" as const, item: unverifyWorkerTask(known) }] : []),
         () => !this.disposed && this.backgroundRecoveries.get(id) === recovery && generation === this.backgroundStreamGeneration
           && this.projections.get(id) === readProjection && fence.current() && workerSources.isCurrent()
-          && !this.reversibleMutations.has(id) && !this.revertReconciliations.has(id))) recovery.dirty = true;
+          && !this.reversibleHistory.revertInFlight(id))) recovery.dirty = true;
         this.syncBackgroundState(id);
         recovery.failures++;
       }).finally(() => {
@@ -6676,7 +6444,7 @@ export class ChatAdapter {
 
   private async applySessionLifecycle(lifecycle: NormalizedSessionLifecycle): Promise<void> {
     if (lifecycle.kind === "deleted") {
-      this.cancelRevertReconciliation(lifecycle.id);
+      this.reversibleHistory.cancelReconciliation(lifecycle.id);
       this.forgetActivity(lifecycle.id);
     }
     // A sparse update names only what changed (2.x's rename: id and title).
@@ -6693,7 +6461,7 @@ export class ChatAdapter {
       : lifecycle.parentId ?? null;
     // Classification forgets the activity of a session outside the workspace.
     const next = await this.classifyInventorySession({ ...lifecycle, parentId: parentId ?? undefined }, lifecycle.kind === "deleted");
-    if (!next.inWorkspace) this.cancelRevertReconciliation(lifecycle.id);
+    if (!next.inWorkspace) this.reversibleHistory.cancelReconciliation(lifecycle.id);
     const previous = this.inventorySessions.get(lifecycle.id);
     // A sparse event's directory is the workspace by assumption, not by the
     // wire (2.x's deletion carries none), so it vouches for nothing unseen:
@@ -6842,13 +6610,6 @@ function sameConfiguration(left: ConversationConfiguration, right: ConversationC
     && (left.model === undefined
       ? right.model === undefined
       : right.model !== undefined && sameSelection(left.model, right.model));
-}
-
-function sameReversibleHistory(left: ReversibleHistoryState | undefined, right: ReversibleHistoryState): boolean {
-  return left?.staged === right.staged
-    && left.canUndo === right.canUndo
-    && left.canRedo === right.canRedo
-    && JSON.stringify(left.revertedMessages) === JSON.stringify(right.revertedMessages);
 }
 
 function workerRepresentsFallback(item: ConversationItem, { resultId, childConversationId, report }: WorkerResultFallback): boolean {
