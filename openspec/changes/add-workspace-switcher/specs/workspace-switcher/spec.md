@@ -27,13 +27,17 @@ The switcher SHALL name the checkout the page works in: its branch for a Git che
 - **WHEN** a session is not served by a Hub
 - **THEN** there is no switcher button and the bar has its four tabs, and the sidebar header has no chip
 
+#### Scenario: Standalone checkout with a `.git` file and unreadable HEAD
+- **WHEN** a standalone workspace uses a `.git` file (such as `--separate-git-dir`), has no registered worktree children, and its HEAD cannot be read
+- **THEN** without extending `/api/hub/state`, the Hub publishes neither branch nor `createWorktree`, so the switcher falls back to the workspace's display name (matching the Hub dashboard)
+
 ### Requirement: The switcher is one dialog with a status card, search, Checkouts and a footer
 Activating the switcher SHALL open one labelled modal dialog titled `Switch`: a full-height sheet on touch and a panel under the chip on desktop, with the same sections, words and order. From top to bottom it SHALL hold a status card, one search field, **Checkouts** and a footer with `Hub dashboard` and `Settings`. It MUST NOT offer Sign out.
 
 #### Scenario: The status card
 - **WHEN** the switcher opens on `uatu · feat/switcher`
 - **THEN** the card reads `Working in uatu · feat/switcher`
-- **AND** while the current session is stopped the card reads `Working in … · Stopped` with Start, which starts the session in place without navigating, reads `Starting…` until the session reports running, and starts nothing more when pressed again meanwhile
+- **AND** while the current session is stopped the card reads `Working in … · Stopped` with Start, which starts the session in place without navigating, reads `Starting…` until the session reports running (or the live-channel confirmation wait times out so recovery stays possible), and starts nothing more when pressed again meanwhile
 - **AND** when the current checkout is missing or replaced, the card names that in place of `Stopped` (`Missing checkout`, `Missing folder` or `Identity conflict`) and offers no Start
 
 #### Scenario: One search
@@ -45,7 +49,7 @@ Activating the switcher SHALL open one labelled modal dialog titled `Switch`: a 
 
 #### Scenario: Keyboard and screen readers
 - **WHEN** focus is in the search field
-- **THEN** it is a combobox over the Checkouts listbox: ArrowDown and ArrowUp move the active row and wrap at both ends, Enter activates it, and Escape closes the dialog, and nothing behind it such as the document Outline, with focus returned to the control that opened it
+- **THEN** it is a combobox over the Checkouts listbox: ArrowDown and ArrowUp move the active row and wrap at both ends, Enter activates it, and Escape closes the dialog (or an open row/worktree menu inside it) without acting on surfaces behind it such as the document Outline or the touch Terminal tab, with focus returned to the control that opened it
 - **AND** Tab and Shift+Tab stay inside the dialog while it is open
 - **AND** while it is open, the find shortcuts (⌘F, ⇧⌘F, ⌘G and their Ctrl forms, and UatuCode Desktop's, which reach the page through its host bridge) do not act on the surfaces behind it
 - **AND** opening it closes a popover left open behind it (Files options), so nothing sits above the dialog
@@ -82,7 +86,7 @@ Activating the switcher SHALL open one labelled modal dialog titled `Switch`: a 
 - **AND** the current repository's group comes first, the others follow by name, and folders outside any repository come last under `Other folders`; within a group the rows keep their two lines and their order by who needs you, and no row repeats its repository on line 2
 - **AND** the current checkout's repository counts even without another row of its own, so a list of only `beacon`'s checkouts still has its heading
 - **AND** folders outside any repository never count as a repository, so one repository and a plain folder have no headings
-- **AND** when a Hub list refresh (such as another repository being registered or forgotten, or a same-name repository adding path detail) turns the list from flat to grouped or back while the switcher is open, every row and its clickable link stay the same element, so a press on it is not lost
+- **AND** when a Hub list refresh (such as another repository being registered or forgotten, or a same-name repository adding path detail) turns the list from flat to grouped or back while the switcher is open, every row and its clickable link stay the same element and live layout shifts wait for an in-flight pointer press to release, so a press on a row is not lost
 - **AND** typing `beacon` in the search lists that repository's checkouts under their heading
 
 #### Scenario: Repositories that share a name
@@ -125,7 +129,7 @@ Beside each Checkouts row, a More actions button SHALL offer what the Hub's stat
 #### Scenario: Retrying a missing checkout
 - **WHEN** a worktree's folder is gone and the user chooses Retry refresh from its row's More actions
 - **THEN** the switcher reads the Hub's list again and the row stays `Missing checkout`, with nothing recreated, its tooltip pointing to Retry refresh
-- **AND** once the folder is restored outside Uatu, Retry refresh turns the row back into a checkout that opens, focus staying on its button; when the restored checkout allows no action (running, and no worktree Uatu created), the button goes and focus moves to the row itself
+- **AND** once the folder is restored outside Uatu (including resolving a `replaced` identity conflict), Retry refresh runs an authoritative identity recheck and turns the row back into a checkout that opens, focus staying on its button; when the restored checkout allows no action (running, and no worktree Uatu created), the button goes and focus moves to the row itself
 
 #### Scenario: The checkout you are in
 - **WHEN** the switcher is open in a worktree's own session
@@ -138,7 +142,7 @@ While a Hub-served workspace page is shown, it SHALL remember its location for t
 - **WHEN** the page is shown or comes back into view, moves within the app (Back and Forward included), or is left while in view
 - **THEN** it writes its current location
 - **AND** it never writes as it is hidden, so a page going into a background tab does not overwrite the one coming to the front, whichever event comes first; nothing is written outside a Hub
-- **AND** it stays bound to the registration that served the page: if another tab forgets it and reuses its slug for a different folder, later refreshes on the stale tab never overwrite Back with the replacement
+- **AND** it stays bound to the registration that served the page from HTML serve time (`<meta name="uatu-hub-path">`): if another tab forgets it and reuses its slug for a different folder even before the first `/api/hub/state` read, the stale tab never overwrites Back with the replacement
 - **AND** opening a stopped registered workspace directly also remembers its location while shown, and valid session URLs without a trailing slash (such as `/s/atlas?commit=<sha>`) are accepted too
 
 #### Scenario: An open Hub page follows the remembered location

@@ -110,11 +110,12 @@ src/
 │                   workspace switcher: the tab bar's fifth button, the
 │                   desktop chip, one dialog saying where you work;
 │                   switcher-model holds its own pure rules) + hub-nav (the
-│                   Hub's part: workspace list, live activity, and the
-│                   switcher's Hub-side rules — badge, labels, ordering,
-│                   grouping) + switcher-checkouts (the Checkouts rows,
-│                   repository headings, More actions menu and `+ New` DOM
-│                   view) + hub-return (remembers this page's location for the
+│                   Hub's part: workspace list, live activity, and session
+│                   reconciliation) + checkout-model (pure Hub checkout
+│                   classification, naming, ordering, grouping and row rules)
+│                   + switcher-checkouts (the Checkouts rows, repository
+│                   headings, More actions menu and `+ New` DOM view) +
+│                   hub-return (remembers this page's location for the
 │                   Hub pages' Back), worktree-dialog
 │                   (the one client worktree dialog and its menus, embedded
 │                   in both the switcher's + New and row actions and the
