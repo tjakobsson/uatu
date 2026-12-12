@@ -221,6 +221,7 @@ export function initChat(api = new ChatApiClient()): void {
   const contextUsageFill = document.querySelector<HTMLElement>("#chat-context-usage-meter .chat-context-meter-fill");
   const contextUsageLabel = document.querySelector<HTMLElement>("#chat-context-usage-label");
   const contextUsageBreakdown = document.querySelector<HTMLElement>("#chat-context-usage-breakdown");
+  const contextExplanation = document.querySelector<HTMLElement>("#chat-context-explanation");
   const chatTitle = document.querySelector<HTMLElement>("#chat-title");
   const chatContext = document.querySelector<HTMLElement>("#chat-context");
   const inputLabel = document.querySelector<HTMLElement>("#chat-input-label");
@@ -1658,16 +1659,6 @@ export function initChat(api = new ChatApiClient()): void {
     }
   };
 
-  /**
-   * How full the context window is. Occupancy is `input + cache read + cache
-   * write` of the newest assistant message that reported any — that is the
-   * prompt the most recent request carried, which already includes the
-   * conversation so far. `output` is what came back rather than what is
-   * sitting in the window, so it belongs in the breakdown and not the fill.
-   *
-   * Nothing reported means nothing is shown: an empty meter would be a claim
-   * about a conversation, not an absence of data about it.
-   */
   // What the meter last painted, by identity — items are immutable, so the
   // same source item means the same figures. This sync runs on every rendered
   // frame of a streaming turn, and text deltas must not pay for meter and
@@ -1675,11 +1666,13 @@ export function initChat(api = new ChatApiClient()): void {
   let paintedSource: ConversationItem | undefined;
   let paintedUsageModel: string | undefined;
   let paintedWindowKey: string | undefined;
+  let paintedModels: readonly ChatModel[] | undefined;
   const syncContextIndicator = () => {
     if (!contextUsage?.isConnected || !contextUsageFill || !contextUsageLabel || !contextUsageBreakdown) return;
     // The newest report or carrier, scanned from the tail — it is almost
     // always right at the end of a long timeline (see context-readout.ts).
-    const readout = contextReadout(projection?.items ?? [], models, displayedConfiguration().model);
+    const meter = agent?.capabilities.includes("context-total") ? "total" : "prompt";
+    const readout = contextReadout(projection?.items ?? [], models, displayedConfiguration().model, meter);
     const inlineContext = document.querySelector<HTMLElement>("#chat-inline-context");
     if (inlineContext) {
       const qualifier = readout?.window?.source === "estimate" ? "~" : "";
@@ -1690,8 +1683,9 @@ export function initChat(api = new ChatApiClient()): void {
         : `${readout.used.toLocaleString()} tokens in context; ${readout.limit === undefined ? "limit unknown" : `${readout.limit.toLocaleString()} ${readout.window?.source ?? "reported"} limit`}${readout.window?.freshness === "cached" ? " (cached)" : ""}`;
     }
     const reportingModel = readout?.model ? modelValue(readout.model) : "";
-    const windowKey = JSON.stringify([readout?.limit, readout?.window]);
-    if (readout?.source === paintedSource && reportingModel === paintedUsageModel && windowKey === paintedWindowKey) return;
+    const windowKey = JSON.stringify([meter, readout?.limit, readout?.window]);
+    if (readout?.source === paintedSource && reportingModel === paintedUsageModel && windowKey === paintedWindowKey && paintedModels === models) return;
+    paintedModels = models;
     paintedSource = readout?.source;
     paintedUsageModel = reportingModel;
     paintedWindowKey = windowKey;
@@ -1701,7 +1695,7 @@ export function initChat(api = new ChatApiClient()): void {
       return;
     }
     const { used, limit, fraction } = readout;
-    const fillPercent = Math.round((fraction ?? 0) * 100);
+    const fillPercent = Math.min(100, Math.round((fraction ?? 0) * 100));
     contextUsageFill.style.setProperty("--context-fill", `${fillPercent}%`);
     // Keep the unfilled wedge centred on the right, so partial usage reads as
     // a right-facing Pac-Man rather than a clock with an arbitrary start edge.
@@ -1732,6 +1726,10 @@ export function initChat(api = new ChatApiClient()): void {
       const detail = document.createElement("dd");
       detail.textContent = "Limit unavailable";
       contextUsageBreakdown.append(term, detail);
+    }
+    if (contextExplanation) {
+      contextExplanation.textContent = readout.explanation ?? "";
+      contextExplanation.hidden = !readout.explanation;
     }
     contextUsage.hidden = false;
   };

@@ -552,6 +552,35 @@ test.describe("chat panels and navigation", () => {
     await expect(breakdown.locator("dd")).toHaveText(["52,000", "200,000", "30,000", "20,000", "2,000", "400", "1,200"]);
   });
 
+  test("the OpenCode context meter matches the TUI and explains the smaller input budget", async ({ page, request }) => {
+    const model = { providerId: "openai", modelId: "gpt-6.3-astra" };
+    await control(request, { action: "declareOnly", capabilities: ["models", "context", "context-total"] });
+    await control(request, { action: "models", models: [{
+      selection: model, provider: "OpenAI", name: "GPT-6.3 Astra", contextLimit: 400_000, inputLimit: 272_000, outputLimit: 128_000,
+      contextWindow: { source: "catalog", freshness: "current" },
+    }] });
+    const conversationId = await seedAndOpen(page, request, "Astra", [
+      { id: "usage:m1", type: "assistant_message", createdAt: 1, markdown: "", model, usage: { input: 100_000 } },
+      { id: "usage:m2", type: "assistant_message", createdAt: 2, markdown: "", model,
+        usage: { input: 30_000, cacheRead: 160_000, cacheWrite: 10_000, output: 5_000, reasoning: 3_000 } },
+    ], { model });
+    const indicator = page.locator("#chat-context-usage");
+    await expect(page.locator("#chat-context-usage-label")).toHaveText("52%");
+    await expect(page.locator("#chat-inline-context")).toHaveText("52% · 208k/400k context");
+    await expect(indicator).toHaveAttribute("title", "208,000 of 400,000 tokens in the context window");
+    await indicator.locator("summary").click();
+    const breakdown = page.locator("#chat-context-usage-breakdown");
+    await expect(breakdown.locator("dt")).toHaveText(["In context", "Model capacity", "Prompt with cache", "Input limit", "Output limit", "Input", "Cache read", "Cache write", "Reasoning", "Output"]);
+    await expect(breakdown.locator("dd")).toHaveText(["208,000", "400,000", "200,000", "272,000", "128,000", "30,000", "160,000", "10,000", "3,000", "5,000"]);
+    await expect(page.locator("#chat-context-explanation")).toBeVisible();
+    await expect(page.locator("#chat-context-explanation")).toContainText("74% of the input limit");
+    await expect(page.locator("#chat-context-explanation")).toContainText("Auto-compaction");
+    await control(request, { action: "item", conversationId, item: {
+      id: "usage:m3", type: "assistant_message", createdAt: 3, markdown: "", model, usage: { input: 200_000, output: 2_000 },
+    } });
+    await expect(page.locator("#chat-context-usage-label")).toHaveText("51%");
+  });
+
   test("a conversation with no reported usage claims nothing", async ({ page, request }) => {
     await seedAndOpen(page, request, "No usage", [
       { id: "part:a1", type: "assistant_message", createdAt: 2, markdown: "An answer, unmeasured." },

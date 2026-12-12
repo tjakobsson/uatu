@@ -45,6 +45,9 @@ export type ChatCapability =
   // The agent reports token usage per message, so Chat can say how full the
   // context window is and what each subagent cost.
   | "context"
+  // The agent's meter counts the whole latest call against model capacity,
+  // including output and reasoning, rather than just the prompt.
+  | "context-total"
   | "conversation-rename"
   | "reversible-history"
   // The agent accepts image attachments on a prompt. Whether a particular
@@ -232,6 +235,10 @@ export type ChatModel = {
   // The model's context-window size in tokens, when the agent reports it.
   contextLimit?: number;
   contextWindow?: ContextWindowMetadata;
+  // Separate limits reported by the model. Neither can be derived by
+  // subtracting the other from the total context capacity.
+  inputLimit?: number;
+  outputLimit?: number;
   // Whether this model can see image attachments, as the agent reports it.
   // Drives the attach control's inactive state; absent means not reported,
   // which the surface treats as no.
@@ -327,10 +334,8 @@ export type UserMessageItem = TimelineItemBase & {
  * told" are different statements and a readout that conflates them asserts a
  * figure it does not have.
  *
- * The window fill is `input + cacheRead + cacheWrite`: the prompt the most
- * recent request carried, which already includes the conversation so far. It
- * deliberately excludes `output`, which is what came back rather than what is
- * occupying the window.
+ * The prompt is `input + cacheRead + cacheWrite`. Agents declaring
+ * `context-total` include output and reasoning in the meter as well.
  */
 export type TokenUsage = {
   input?: number;

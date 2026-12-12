@@ -41,6 +41,8 @@ export type ProviderEventMemory = {
   prompts: Map<string, string>;
   // Bounded text-part start times, shared by native and classic text paths.
   textStarts?: Map<string, TextStart>;
+  // Classic session.compacted carries only a session id, not the summary's time.
+  classicCompactions?: Map<string, ConversationItem>;
 };
 
 export function createProviderEventMemory(): ProviderEventMemory {
@@ -59,8 +61,7 @@ export function remember<T>(map: Map<string, T>, key: string, value: T): void {
  * and "there were none" are different statements, and only one of them lets a
  * readout claim a figure.
  *
- * `tokens.total` is deliberately not read — it counts output, so it is not
- * what occupies the context window.
+ * Like the TUI, sum the components rather than relying on `tokens.total`.
  *
  * `cost` is the message's price in USD, a sibling of `tokens` on the
  * message rather than a member of it, so it arrives separately. OpenCode
@@ -221,7 +222,7 @@ export function normalizeProviderMessage(value: unknown, mintUsageCarrier = true
     case "system":
       return [{ id: `notice:${id}`, type: "notice", createdAt, level: "info", message: text(message.text) || String(message.type) }];
     case "compaction":
-      return [{ id: `notice:${id}`, type: "notice", createdAt, level: "info", message: text(message.summary) || "Conversation compacted" }];
+      return [{ id: `notice:${id}`, type: "notice", createdAt, level: "info", ...(message.status === "completed" ? { code: "context-compacted" } : {}), message: text(message.summary) || "Conversation compacted" }];
     default:
       return [];
   }
@@ -488,6 +489,7 @@ export function normalizeCanonicalEvent(type: string, data: RecordValue, context
       return { conversationId, updates: [{ kind: "upsert", item: {
         id: compactionNoticeId(data, eventId),
         type: "notice",
+        code: "context-compacted",
         createdAt,
         level: "info",
         message: text(data.summary) || "Conversation context compacted. Earlier turns are summarized.",
@@ -649,6 +651,22 @@ export function contractImageMime(mime: string | undefined): string | null {
   return normalized !== undefined && (CHAT_ATTACHMENT_MIME_TYPES as readonly string[]).includes(normalized) ? normalized : null;
 }
 
+export function classicCompactionNotice(info: RecordValue): ConversationItem | undefined {
+  // OpenCode 1.x MessageV2.filterCompacted checks summary + finish + no error.
+  // time.completed alone is also present on aborted messages.
+  if (info.role !== "assistant" || info.summary !== true || !optionalString(info.finish) || info.finish === "error" || info.error) return undefined;
+  const id = string(info.id, "message id");
+  const start = timestamp(record(info.time).created, 0);
+  const end = finishedTime(info.time) ?? start;
+  // Keep the paid summary call. At equal timestamps the server sorts by id,
+  // so place the boundary immediately after its carrier, even without an end time.
+  return {
+    id: end > start ? `notice:compaction:${id}` : `usage:${id}:compacted`,
+    type: "notice", level: "info", code: "context-compacted",
+    createdAt: Math.max(start, end), message: "Conversation context compacted.",
+  };
+}
+
 function normalizeStoredMessage(info: RecordValue, parts: unknown[], mintUsageCarrier: boolean): ConversationItem[] {
   const id = string(info.id, "message id");
   const createdAt = timestamp(record(info.time).created, 0);
@@ -698,7 +716,10 @@ function normalizeStoredMessage(info: RecordValue, parts: unknown[], mintUsageCa
     return [{ id: `message:${id}`, type: "user_message", createdAt, text: body, ...(attachments.length ? { attachments } : {}) }];
   }
   if (info.role === "assistant") {
-    return normalizeAssistant({ content: parts, time: info.time, error: info.error, snapshot: info.snapshot, tokens: info.tokens, cost: info.cost, modelID: info.modelID ?? info.modelId, providerID: info.providerID ?? info.providerId, model: info.model, agent: info.agent ?? info.mode }, id, createdAt, mintUsageCarrier);
+    const items = normalizeAssistant({ content: parts, time: info.time, error: info.error, snapshot: info.snapshot, tokens: info.tokens, cost: info.cost, modelID: info.modelID ?? info.modelId, providerID: info.providerID ?? info.providerId, model: info.model, agent: info.agent ?? info.mode }, id, createdAt, mintUsageCarrier);
+    const notice = mintUsageCarrier && classicCompactionNotice(info);
+    if (notice) items.push(notice);
+    return items;
   }
   return [];
 }

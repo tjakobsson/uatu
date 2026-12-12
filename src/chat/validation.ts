@@ -128,12 +128,14 @@ function parseChatStartupDiagnostics(value: unknown): ChatStartupDiagnostics {
 
 export function parseChatModel(value: unknown): ChatModel {
   const record = expectRecord(value, "chat model");
-  expectKeys(record, ["selection", "provider", "name", "variants", "contextLimit", "contextWindow", "imageInput", "detail", "default", "resolvesTo"], "chat model");
+  expectKeys(record, ["selection", "provider", "name", "variants", "contextLimit", "contextWindow", "inputLimit", "outputLimit", "imageInput", "detail", "default", "resolvesTo"], "chat model");
   expectModelSelection(record.selection);
   expectNonEmptyString(record.provider, "model provider");
   expectNonEmptyString(record.name, "model name");
   if (record.variants !== undefined) expectStringArray(record.variants, "model variants", true);
-  if (record.contextLimit !== undefined) expectPositiveLimit(record.contextLimit, "model contextLimit");
+  for (const key of ["contextLimit", "inputLimit", "outputLimit"]) {
+    if (record[key] !== undefined) expectPositiveLimit(record[key], `model ${key}`);
+  }
   if (record.contextWindow !== undefined) expectContextWindow(record.contextWindow);
   if (record.imageInput !== undefined && typeof record.imageInput !== "boolean") throw new Error("model imageInput must be a boolean");
   if (record.detail !== undefined) expectNonEmptyString(record.detail, "model detail");

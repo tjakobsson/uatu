@@ -17,8 +17,7 @@ export const TOKEN_USAGE_COMPONENTS = ["input", "output", "reasoning", "cacheRea
 
 /**
  * Everything a usage report says was spent, output and reasoning included.
- * This is a spend figure — unlike the context readout, which asks how full
- * the window is right now and so counts only what occupies it.
+ * Also the latest call's token count for a `context-total` meter.
  */
 export function totalTokens(usage: TokenUsage): number {
   return TOKEN_USAGE_COMPONENTS.reduce((sum, key) => sum + (usage[key] ?? 0), 0);
@@ -45,7 +44,7 @@ export function formatTokens(value: number): string {
   return `${(value / 1_000_000_000).toFixed(1)}B`;
 }
 
-/** Tokens occupying the model's context window right now. */
+/** Tokens in the prompt, including cached input. */
 export function contextTokens(usage: TokenUsage): number {
   return (usage.input ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0);
 }
