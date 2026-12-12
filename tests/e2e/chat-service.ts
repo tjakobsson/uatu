@@ -4,7 +4,8 @@ import path from "node:path";
 
 import { ConversationReplay } from "../../src/chat/replay";
 import { NotificationFeed } from "../../src/chat/notification-feed";
-import { deriveConversationTitle, QueuedMessageNotHeldError, ReversibleHistoryUnsupportedError, SendNowUnavailableError, SendNowUnsupportedError, SteeringUnsupportedError, UnknownAttachmentError, UsageUnsupportedError } from "../../src/chat/adapter";
+import { deriveConversationTitle } from "../../src/chat/adapter";
+import { QueuedMessageNotHeldError, ReversibleHistoryUnsupportedError, SendNowUnavailableError, SendNowUnsupportedError, SteeringUnsupportedError, UnknownAttachmentError, UsageUnsupportedError } from "../../src/chat/adapter/errors";
 import { createAttachmentStore } from "../../src/chat/attachment-store";
 import { ConversationInventoryBroadcaster, type ConversationInventorySubscription } from "../../src/chat/inventory-broadcaster";
 import { AgentLoginRequiredError, ReversibleHistoryTargetError } from "../../src/chat/provider";

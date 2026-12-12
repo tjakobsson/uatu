@@ -2269,6 +2269,7 @@ describe("chat reversible-history composer", () => {
     const { createOpenCodeV2Provider } = await import("./opencode/v2/provider");
     const { assistantContentUpdates } = await import("./opencode/v2/normalization");
     const { ChatAdapter } = await import("./adapter");
+    const { LruProjectionStore } = await import("./adapter/conversation-projection");
     const { TimelineRenderer } = await import("./timeline-renderer");
     const { TimelineAnchorController } = await import("./anchor");
     const id = surface === "main" ? "one" : "child", itemsId = surface === "main" ? "chat-items" : "chat-drilldown-items";
@@ -2307,7 +2308,8 @@ describe("chat reversible-history composer", () => {
       return Response.json({ _tag: "NotFoundError", message: `Unexpected fixture route ${pathname}` }, { status: 404 });
     }) as typeof globalThis.fetch;
     const provider = createOpenCodeV2Provider({ endpoint: "http://frontier.test", password: "fixture-only", directory, fetch: fetcher });
-    const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0 });
+    const projectionStore = new LruProjectionStore();
+    const adapter = new ChatAdapter({ projectionStore, provider, workspacePath: directory, coalesceWindowMs: 0 });
     let armed = false, injected = false, streams = 0;
     const heads: ConversationSnapshot[] = [];
     const messages = provider.listMessages.bind(provider);
@@ -2322,7 +2324,7 @@ describe("chat reversible-history composer", () => {
         // page, because the requested provider slice starts at msg100.
         wire!.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ id: "evt_oldest", created: 51, type: "session.message.content.updated",
           durable: { aggregateID: id, seq: 1, version: 1 }, data: { sessionID: id, messageID: "msg50", content: records[50]!.content } })}\n\n`));
-        await waitUntil(() => { const row = adapter.projectionForTests(id).get(answerIds[50]!); return row?.type === "assistant_message" && row.markdown === freshText; });
+        await waitUntil(() => { const row = projectionStore.open(id).get(answerIds[50]!); return row?.type === "assistant_message" && row.markdown === freshText; });
       }
       return messages(...args);
     };
@@ -2354,7 +2356,7 @@ describe("chat reversible-history composer", () => {
       document.querySelector<HTMLButtonElement>(`#${olderId}`)!.click();
       await waitUntil(() => document.querySelector(`#${itemsId} [data-chat-item-id="${answerIds[50]}"]`) !== null);
       expect(document.querySelectorAll(`#${itemsId} [data-chat-item-id^="part:"]`)).toHaveLength(100);
-      expect(adapter.projectionForTests(id).get(answerIds[50]!)).toEqual(expect.objectContaining({ markdown: "Native answer 50" }));
+      expect(projectionStore.open(id).get(answerIds[50]!)).toEqual(expect.objectContaining({ markdown: "Native answer 50" }));
       const input = document.querySelector<HTMLTextAreaElement>("#chat-input")!;
       type(input, "Native frontier draft");
       const reading = { itemId: answerIds[50]!, offset: -12 };
@@ -2465,6 +2467,7 @@ describe("chat reversible-history composer", () => {
     document.documentElement.setAttribute("data-chat-panel", "open");
     stubConversationSelect(document);
     const { ChatAdapter } = await import("./adapter");
+    const { LruProjectionStore } = await import("./adapter/conversation-projection");
     const { decodeReplayCursor, encodeReplayCursor } = await import("./replay");
     const id = surface === "main" ? "one" : "child";
     const itemsSelector = surface === "main" ? "#chat-items" : "#chat-drilldown-items";
@@ -2478,7 +2481,8 @@ describe("chat reversible-history composer", () => {
         return { items: answers.slice(start, end), nextCursor: start ? String(start) : undefined };
       },
     } as unknown as import("./provider").ChatProvider;
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), maxProjections: 1 });
+    const projectionStore = new LruProjectionStore(1);
+    const adapter = new ChatAdapter({ projectionStore, provider, workspacePath: process.cwd() });
     const gate = deferred<void>();
     let recovering = false, reads = 0, streams = 0, attached = 0;
     const controllers = new Set<AbortController>();
@@ -2516,7 +2520,7 @@ describe("chat reversible-history composer", () => {
       document.querySelector<HTMLButtonElement>(surface === "main" ? "#chat-load-older" : "#chat-drilldown-older")!.click();
       await waitUntil(() => document.querySelector(`${itemsSelector} [data-chat-item-id="answer:5"]`) !== null);
       type(document.querySelector<HTMLTextAreaElement>("#chat-input")!, "Eviction-safe draft");
-      const original = adapter.projectionForTests(id);
+      const original = projectionStore.open(id);
       for (let n = 1; n <= 10; n++) {
         answers[59] = { ...answers[59]!, markdown: `Live revision ${n}` };
         original.upsert(answers[59]!);
@@ -2527,8 +2531,8 @@ describe("chat reversible-history composer", () => {
       original.recover(Array.from({ length: 318 }, (_, n) => ({ kind: "upsert" as const, item: { id: `worker:${n}`, type: "background_task" as const, createdAt: 100 + n, taskId: `worker:${n}`, description: `Worker ${n}`, status: "completed" as const, summary: "x".repeat(4096) } })));
       await waitUntil(() => reads === 1);
       expect(original.replay.subscriberCount()).toBe(0);
-      adapter.projectionForTests("other");
-      const replacement = adapter.projectionForTests(id);
+      projectionStore.open("other");
+      const replacement = projectionStore.open(id);
       expect(replacement).not.toBe(original);
       const reset = decodeReplayCursor(replacement.replay.latestCursor())!;
       gate.resolve();
@@ -2848,6 +2852,7 @@ describe("chat reversible-history composer", () => {
     document.documentElement.setAttribute("data-chat-panel", "open");
     stubConversationSelect(document);
     const { ChatAdapter } = await import("./adapter");
+    const { LruProjectionStore } = await import("./adapter/conversation-projection");
     const { decodeReplayCursor } = await import("./replay");
     const id = surface === "main" ? "one" : "child";
     const itemsSelector = surface === "main" ? "#chat-items" : "#chat-drilldown-items";
@@ -2864,7 +2869,7 @@ describe("chat reversible-history composer", () => {
           if (providerReads === (change === "during-warmup" ? 2 : change === "during-verification" ? 6 : -1)) {
             answers[199] = { ...answers[199]!, markdown: "New native answer during range recovery" };
             deliver!({ conversationId: id, updates: [{ kind: "upsert", item: answers[199] }], outcome: "handled", eventType: "test.native" });
-            await waitUntil(() => (cold.projectionForTests(id).get("answer:199") as { markdown?: string })?.markdown === answers[199]!.markdown);
+            await waitUntil(() => (coldProjections.open(id).get("answer:199") as { markdown?: string })?.markdown === answers[199]!.markdown);
           }
         }
         const end = Number(options.cursor ?? answers.length), start = Math.max(0, end - 50);
@@ -2882,7 +2887,8 @@ describe("chat reversible-history composer", () => {
       },
     } as unknown as import("./provider").ChatProvider;
     const warm = new ChatAdapter({ provider, workspacePath: process.cwd(), coalesceWindowMs: 0 });
-    const cold = new ChatAdapter({ provider, workspacePath: process.cwd(), coalesceWindowMs: 0 });
+    const coldProjections = new LruProjectionStore();
+    const cold = new ChatAdapter({ projectionStore: coldProjections, provider, workspacePath: process.cwd(), coalesceWindowMs: 0 });
     let active = warm;
     const recoveryReads: ConversationSnapshot[] = [];
     let streams = 0, installedCursor = "";
@@ -2915,7 +2921,7 @@ describe("chat reversible-history composer", () => {
       await flush();
       expect(recoveryReads).toHaveLength(change === "during-verification" ? 10 : 8);
       if (change === "unchanged") expect(recoveryReads.map(page => decodeReplayCursor(page.cursor)!.sequence)).toEqual([50, 100, 150, 200, 200, 200, 200, 200]);
-      expect(installedCursor).toBe(cold.projectionForTests(id).replay.latestCursor());
+      expect(installedCursor).toBe(coldProjections.open(id).replay.latestCursor());
       expect(document.querySelectorAll(`${itemsSelector} [data-chat-item-id^="answer:"]`)).toHaveLength(200);
       expect(document.querySelector(`${itemsSelector} [data-chat-item-id="answer:5"]`)?.textContent).toContain("Cold answer 5");
       expect(document.querySelector<HTMLTextAreaElement>("#chat-input")!.value).toBe("Cold recovery draft");

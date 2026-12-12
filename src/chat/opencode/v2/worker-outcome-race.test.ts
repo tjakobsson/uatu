@@ -2,6 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import { createOpenCodeV2Provider } from "./provider";
 import { startOpenCodeV2Fake } from "../../../../tests/e2e/opencode-v2-fake";
 import { ChatAdapter } from "../../adapter";
+import { LruProjectionStore } from "../../adapter/conversation-projection";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { workerCanStop, workerExecutionClockRuns } from "../../worker-state";
 import { workerDismissalEvidence } from "../../worker-dismissal-evidence";
@@ -1545,7 +1546,8 @@ test(`scheduler inferred outcome retains native parent visibility through public
     if (id === parent && !captured) { captured = true; expect(tasks).toContainEqual(expect.objectContaining({ status: "completed" })); folded(); }
     return tasks;
   };
-  const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0 });
+  const projectionStore = new LruProjectionStore();
+  const adapter = new ChatAdapter({ projectionStore, provider, workspacePath: directory, coalesceWindowMs: 0 });
   let older: ReturnType<typeof provider.getSession> | undefined;
   let publication: Promise<void> | undefined;
   try {
@@ -1590,12 +1592,12 @@ test(`scheduler inferred outcome retains native parent visibility through public
       await admitted;
       // A real independent recovery consumer has retired, while scheduler interactions are
       // still held. Its abort must not stand in for scheduler publication.
-      expect(adapter.projectionForTests(parent).items().find(item => item.type === "background_task" && item.taskId === worker.taskId)).toBeUndefined();
+      expect(projectionStore.open(parent).items().find(item => item.type === "background_task" && item.taskId === worker.taskId)).toBeUndefined();
     }
     // Source-retention aborts also belong to independent history consumers.
     // Positive assertions require the actual target worker publication.
     releaseInteractions(); if (hidden) await admitted; else await publication;
-    const row = adapter.projectionForTests(parent).items().find(item => item.type === "background_task" && item.taskId === worker.taskId);
+    const row = projectionStore.open(parent).items().find(item => item.type === "background_task" && item.taskId === worker.taskId);
     if (hidden || ["captured-retained-prefix", "retained-prefix", "append", "stale-response"].includes(change)) expectWithheld(row?.type === "background_task" ? row : undefined);
     else expect(row).toMatchObject({ status: "completed" });
     expect(guards.every(guard => guard.isCurrent())).toBe(true);
@@ -1941,7 +1943,8 @@ test(`scheduler captured child outcome observes late staged native record (${cha
     }
     return tasks;
   };
-  const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0 });
+  const projectionStore = new LruProjectionStore();
+  const adapter = new ChatAdapter({ projectionStore, provider, workspacePath: directory, coalesceWindowMs: 0 });
   let older: ReturnType<typeof provider.getSession> | undefined;
   try {
     parent = (await provider.createSession("Captured child visibility")).id; const worker = fake.launchRequestWorker(parent); child = worker.childId;
@@ -1964,7 +1967,7 @@ test(`scheduler captured child outcome observes late staged native record (${cha
     releaseOlder(); await older;
     if (collecting) { releaseChild(); await returned; }
     release(); await admitted;
-    const row = adapter.projectionForTests(parent).items().find((item): item is import("../../types").BackgroundTaskItem => item.type === "background_task" && item.taskId === worker.taskId);
+    const row = projectionStore.open(parent).items().find((item): item is import("../../types").BackgroundTaskItem => item.type === "background_task" && item.taskId === worker.taskId);
     if (hidden || ["load-overlap-prefix", "owned-overlap-prefix", "collecting-prefix", "retained-prefix"].includes(change)) expectWithheld(row);
     else expect(row).toMatchObject({ status: "completed" });
     expect(guards.every(guard => guard.isCurrent())).toBe(true);

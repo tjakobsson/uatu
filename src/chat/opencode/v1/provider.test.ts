@@ -8,6 +8,7 @@ import path from "node:path";
 import { normalizePersistedConversationConfiguration, quietCancellation, resolveNewConversationConfiguration, OpenCodeV1Provider, stableProviderId } from "./provider";
 import { ReversibleHistoryTargetError } from "../../provider";
 import { ChatAdapter } from "../../adapter";
+import { LruProjectionStore } from "../../adapter/conversation-projection";
 import { MultiAgentChatService } from "../../agents";
 import { VisualReadError, VisualStore } from "../../visual-store";
 import type { WorkspaceChatService } from "../../service";
@@ -66,8 +67,9 @@ test.each([
     },
   } as unknown as OpencodeClient;
   const provider = new OpenCodeV1Provider(client, "/workspace");
-  const adapter = new ChatAdapter({ provider, workspacePath: "/workspace", generation: "g", coalesceWindowMs: 0 });
-  const projection = adapter.projectionForTests(sessionID);
+  const projectionStore = new LruProjectionStore();
+  const adapter = new ChatAdapter({ projectionStore, provider, workspacePath: "/workspace", generation: "g", coalesceWindowMs: 0 });
+  const projection = projectionStore.open(sessionID);
   let nextEvent: ReturnType<typeof Promise.withResolvers<NormalizedProviderEvent>> | undefined;
   const consume = async () => {
     for await (const event of provider.events(new AbortController().signal)) {
@@ -959,8 +961,9 @@ describe("history across both OpenCode message stores", () => {
       parts: [{ id: "tool-text", type: "text", text: "![Image](later.png)" }],
     }, classic("steer", 4)];
     const provider = new OpenCodeV1Provider(client([{ data: [] }], legacy), "/workspace");
-    const adapter = new ChatAdapter({ provider, workspacePath: "/workspace" });
-    adapter.projectionForTests("ses_history").statusUpdate("running");
+    const projectionStore = new LruProjectionStore();
+    const adapter = new ChatAdapter({ projectionStore, provider, workspacePath: "/workspace" });
+    projectionStore.open("ses_history").statusUpdate("running");
     let available = false, reads = 0;
     const store = new VisualStore("/workspace", directory);
     store.setReader(async () => { reads++; if (!available) throw new VisualReadError(true); return Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 1]); });
