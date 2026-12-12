@@ -49,6 +49,13 @@ export type ReversibleHistoryContext = {
   dock: Pick<Dock, "scheduleDelivery" | "publishPausedChanges" | "wake">;
 };
 
+/** Reversible history's part of a history read, committed after the projection. */
+export type ReversibleHistoryStage = {
+  state: ReversibleHistoryState | undefined;
+  /** `visibility` is the covered page's revert boundary, when the read checked one. */
+  commit(projection: ConversationProjection, visibility?: { boundaryId: string | null }): void;
+};
+
 export class ReversibleHistory {
   private readonly states = new Map<string, ReversibleHistoryState>();
   // Set before an interrupt or rewrite read. Provider idle events can arrive
@@ -78,6 +85,22 @@ export class ReversibleHistory {
     const previous = this.states.get(conversationId);
     this.states.set(conversationId, state);
     if (previous?.staged && !state.staged) this.ctx.dock.scheduleDelivery(conversationId);
+  }
+
+  /**
+   * Reversible history's stage of a history read (design D9): the state the
+   * read publishes, committed to the projection's reconciled visibility and
+   * remembered only with the read's projection commit.
+   */
+  stageHistory(conversationId: string, state: ReversibleHistoryState | undefined): ReversibleHistoryStage {
+    return {
+      state,
+      commit: (projection, visibility) => {
+        if (!state) return;
+        projection.reconciledHistoryVisibility = { state, ...(visibility ? { boundaryId: visibility.boundaryId } : {}) };
+        this.remember(conversationId, state);
+      },
+    };
   }
 
   /** The provider's state, remembered; undefined when the agent has no reversible history. */

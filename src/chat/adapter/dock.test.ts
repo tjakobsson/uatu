@@ -287,7 +287,7 @@ function harness(provider: FakeProvider, options: HarnessOptions = {}) {
     async history(conversationId: string): Promise<ConversationSnapshot> {
       const session = await requireSession(conversationId);
       const cursor = projection(conversationId).replay.latestCursor();
-      const stage = dock.beginHistoryRead(conversationId);
+      const stage = dock.stageHistory(conversationId);
       const page = await provider.listMessages(conversationId, { limit: 50 });
       await stage.reconcileInbox(page.completeItems ?? page.items);
       const read = await configuration(conversationId);

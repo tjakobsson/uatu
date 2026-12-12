@@ -145,7 +145,7 @@ function harness(provider: FakeProvider, options: { coalesceWindowMs?: number; m
     /** A legacy history read's accounting steps, in the coordinator's order. */
     async history(id: string, options: { cursor?: string; limit?: number } = {}): Promise<{ items: ConversationItem[]; olderCursor?: string }> {
       const session = await requireSession(id);
-      const stage = accounting.beginHistoryRead(id, session.parentId);
+      const stage = accounting.stageHistory(id, session.parentId);
       const page = await provider.listMessages(id, { cursor: options.cursor, limit: options.limit ?? 50 });
       stage.inspected(page);
       const items = [...page.items];

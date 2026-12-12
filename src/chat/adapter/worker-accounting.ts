@@ -6,8 +6,8 @@
 // and arrivals that fence store reconstructions against live updates, the
 // native accounting read owners and association watches, and the
 // session-parent tree that interactions and the pump query. A history read
-// takes part through `beginHistoryRead` (an early form of design D9's staging
-// step); the coordinator calls `forget` when it evicts a projection.
+// takes part through `stageHistory` (design D9); the coordinator calls
+// `forget` when it evicts a projection.
 
 import { createHash } from "node:crypto";
 
@@ -132,8 +132,10 @@ export type AccountingHistoryCoverage = {
   changed(itemId: string): boolean;
 };
 
-/** Worker accounting's part of a history read (an early form of design D9's
- * staging step). The read calls each step at its place in its fixed order. */
+/** Worker accounting's part of a history read (design D9). The read calls each
+ * step at its place in its fixed order. The steps before `stagePublication`
+ * bank what the page proves about child tallies as they learn it, as they
+ * always have; only allocation eligibility waits for `commit`. */
 export type AccountingHistoryStage = {
   /** After the page read: refresh the inspected child's accounting from the
    * page, unless its parent's cache was evicted or reverted meanwhile. */
@@ -403,7 +405,7 @@ export class WorkerAccounting {
 
   /** Worker accounting's stage of a history read of `id`, begun before the
    * read lists its page: later live figures are newer than the page. */
-  beginHistoryRead(id: string, parentId: string | undefined, coverage?: AccountingHistoryCoverage): AccountingHistoryStage {
+  stageHistory(id: string, parentId: string | undefined, coverage?: AccountingHistoryCoverage): AccountingHistoryStage {
     const readStartedAt = this.attributionSequence;
     const attributionOwner = parentId ? this.ctx.projections.get(parentId) : undefined;
     const inspectionKey = parentId ? attributionKey(parentId, id) : undefined;

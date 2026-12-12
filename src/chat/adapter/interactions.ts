@@ -111,6 +111,31 @@ export class Interactions {
 
   pendingNotifications() { return this.notifications.pendingSnapshot(); }
 
+  /** The question ids last published for `conversationId`: a later refresh's removal authority. */
+  trackedQuestions(conversationId: string): ReadonlySet<string> | undefined {
+    return this.publishedQuestions.get(conversationId);
+  }
+
+  /** Conversations with published question tracking. */
+  trackedQuestionOwners(): number {
+    return this.publishedQuestions.size;
+  }
+
+  /** The question reads in flight, with the newer sets each has seen. */
+  questionReadsInFlight(): ReadonlySet<QuestionSetRead> {
+    return this.questionReads;
+  }
+
+  /** A question refresh for `conversationId` is running. */
+  refreshingQuestions(conversationId: string): boolean {
+    return this.questionRefreshes.has(conversationId);
+  }
+
+  /** Whether a pending question's creation time is held. */
+  holdsQuestionCreatedAt(itemId: string): boolean {
+    return this.questionCreatedAt.has(itemId);
+  }
+
   /** The current announcement tick. A read captures it before listing. */
   tick(): number {
     return this.interactionClock;

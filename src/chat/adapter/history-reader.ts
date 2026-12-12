@@ -1,0 +1,798 @@
+// The history reader for the coordinator in `../adapter.ts` (design D9). It
+// reads a page of the agent's native history (GLOSSARY.md) and turns it into
+// Uatu's displayed conversation. It owns paging (the requested page, and the
+// complete coverage compact worker evidence and replacement page for), the
+// coverage of a native stream (bounded read owners, their dirty rereads and
+// the one reusable read per conversation), the revert boundary, and the
+// cursor.
+//
+// Every other module takes part through a stage it prepares against the old
+// view, without visible side effects, and commits only when the read does:
+// interactions, background recovery, worker accounting, reversible history
+// and the Dock (`stageHistory` on each). A few module steps are older than
+// this rule and run where they always ran: the Dock reconciles its pending
+// steers from the agent's own list at once, and worker accounting banks what
+// the page proves about child tallies as it learns it. Neither is the
+// displayed conversation. The commit itself runs in one fixed order, after
+// final validation and with no `await` in between; see `readPage`.
+
+import { HistoryReadChangedError, preserveClosedTurn, sameConversationItems, snapshotTurns, turnEvidenceChanged, workerRepresentsFallback, type ConversationProjection, type ConversationProjectionStore } from "./conversation-projection";
+import type { BackgroundRecovery } from "./background-recovery";
+import type { Dock } from "./dock";
+import type { Interactions, QuestionSetRead } from "./interactions";
+import { sameReversibleHistory, type ReversibleHistory } from "./reversible-history";
+import { RECONSTRUCTION_READ_LIMIT, type AssociationRead, type CachedAssociationCounterproof, type WorkerAccounting, type WorkerSourceRead } from "./worker-accounting";
+import type { ChatProvider, NormalizedProviderUpdate, ProviderHistoryPage, ProviderSession } from "../provider";
+import type { ChatTaskScheduler } from "../task-scheduler";
+import type { ConversationConfiguration, ConversationItem, ConversationSnapshot, ConversationStatus, ConversationSummary, ToolItem } from "../types";
+import { validatedWorkerDismissalSource, workerDismissalSourceStrength, WORKER_EVIDENCE_LIMIT, WorkerEvidenceError } from "../worker-dismissal-evidence";
+
+const DEFAULT_PAGE_SIZE = 50;
+
+/** What a read asks for: a page (by cursor and size) or compact worker evidence. */
+export type HistoryReadOptions = { cursor?: string; limit?: number; workers?: true };
+
+/** One covered attempt's fences and read-owned evidence, as a native stream supplies them. */
+type HistoryCoverage = { signal: AbortSignal; projection: ConversationProjection; workerSources: WorkerSourceRead; cachedAssociations: readonly CachedAssociationCounterproof[]; refreshAttribution: boolean; assertCurrent: () => void; dirty: () => boolean; revertExclusions: Set<string>; merge: (items: ConversationItem[]) => ConversationItem[]; changed: (id: string) => boolean; conversation: () => ConversationSummary | undefined; inboxReconciled: boolean; markInboxReconciled: () => void; steerCorrelations: ReadonlyMap<string, string>; questionTick: number; replacement?: true };
+
+/** A bounded covered read in flight; a native event marks it dirty to reread. */
+type CoveredOwner = { stream: AbortController | null; recovery: { dirty: boolean }; replacement: boolean };
+
+/** What the coordinator lends the history reader (design D9, D11). */
+export type HistoryReaderContext = {
+  provider: Pick<ChatProvider, "listMessages" | "waitForEventStream" | "reconcileBackgroundTasks" | "getHistoryRevertBoundary" | "watchWorkerAssociations">;
+  projections: Pick<ConversationProjectionStore, "get" | "open">;
+  taskScheduler: ChatTaskScheduler | undefined;
+  /** Total deadline for one covered read's transcript, inbox and stream handoff. */
+  historyReadTimeoutMs: number;
+  generation: string;
+  /** The running event stream; null while none runs. */
+  stream(): AbortController | null;
+  disposed(): boolean;
+  requireSession(conversationId: string): Promise<ProviderSession>;
+  configuration(conversationId: string): Promise<ConversationConfiguration>;
+  /** The cached configuration, when one is warm. */
+  knownConfiguration(conversationId: string): ConversationConfiguration | undefined;
+  summary(session: ProviderSession, status: ConversationStatus): ConversationSummary;
+  /** A turn is in flight here, whatever the projection says. */
+  turnLive(conversationId: string): boolean;
+  /** The coordinator offers reversible history for this agent. */
+  reversibleHistoryOffered(): boolean;
+  discardBufferedUpdates(conversationId: string): void;
+  interactions: Pick<Interactions, "tick" | "questionRead" | "releaseQuestionRead" | "stageHistory" | "syncRecoveredPermission">;
+  background: Pick<BackgroundRecovery, "whenReady" | "generation" | "stageHistory">;
+  accounting: Pick<WorkerAccounting, "openAssociationRead" | "workerSources" | "stageHistory">;
+  dock: Pick<Dock, "steerCorrelations" | "stageHistory">;
+  reversibleHistory: Pick<ReversibleHistory, "current" | "read" | "stageHistory">;
+};
+
+export class HistoryReader {
+  // The one reusable display read per conversation and stream.
+  private readonly reusable = new Map<string, { stream: AbortController | null; promise: Promise<ConversationSnapshot>; recovery: { dirty: boolean } }>();
+  // Unlike the reusable read, this set also covers paging and reversible
+  // replacement. Each bounded owner retires in readCovered's finally.
+  private readonly owners = new Map<string, Set<CoveredOwner>>();
+
+  constructor(private readonly ctx: HistoryReaderContext) {}
+
+  /** A display page. Without a cursor or size, concurrent callers on one stream share one read. */
+  history(id: string, options: { cursor?: string; limit?: number } = {}): Promise<ConversationSnapshot> {
+    if (!this.ctx.provider.waitForEventStream) return this.read(id, options);
+    const stream = this.ctx.stream();
+    const reusable = !options.cursor && options.limit === undefined;
+    const pending = this.reusable.get(id);
+    if (reusable && pending?.stream === stream) return pending.promise;
+    const recovery = { dirty: false };
+    const promise = this.readCovered(id, options, recovery);
+    if (reusable) {
+      const owner = { stream, promise, recovery };
+      this.reusable.set(id, owner);
+      void promise.finally(() => { if (this.reusable.get(id) === owner) this.reusable.delete(id); }).catch(() => undefined);
+    }
+    return promise;
+  }
+
+  /** Compact worker evidence: the complete source's worker rows. */
+  workers(id: string): Promise<ConversationSnapshot> {
+    if (!this.ctx.provider.waitForEventStream) return this.read(id, { workers: true });
+    return this.readCovered(id, { workers: true }, { dirty: false });
+  }
+
+  /** Reversible history's replacement read: the whole visible transcript, committed by replacement when it moved. */
+  replacement(id: string, isCurrent?: () => boolean): Promise<ConversationSnapshot> {
+    return this.readCovered(id, { limit: RECONSTRUCTION_READ_LIMIT }, { dirty: false }, { isCurrent });
+  }
+
+  /** The provider's whole visible history, for providers without a native stream. Publishes nothing. */
+  async visible(id: string, isCurrent?: () => boolean): Promise<ConversationItem[]> {
+    const items: ConversationItem[] = [];
+    let cursor: string | undefined;
+    do {
+      if (isCurrent && !isCurrent()) throw new Error("reversible history reconciliation was cancelled");
+      const page = await this.ctx.provider.listMessages(id, { cursor, limit: RECONSTRUCTION_READ_LIMIT });
+      items.push(...page.items);
+      cursor = page.nextCursor;
+    } while (cursor !== undefined);
+    if (!this.ctx.turnLive(id)) closeStaleActivity(items);
+    items.sort((left, right) => left.createdAt - right.createdAt);
+    return [...new Map(items.map(item => [item.id, item])).values()];
+  }
+
+  /**
+   * A native event may have changed what the covered reads of `id` on the
+   * current stream saw: each rereads under its existing owner. Returns whether
+   * any read was marked. `replacementsOnly` marks only replacement reads.
+   */
+  markDirty(id: string, replacementsOnly = false): boolean {
+    let marked = false;
+    for (const owner of this.owners.get(id) ?? []) {
+      if (owner.stream !== this.ctx.stream() || replacementsOnly && !owner.replacement) continue;
+      owner.recovery.dirty = true;
+      marked = true;
+    }
+    return marked;
+  }
+
+  private async readCovered(id: string, options: HistoryReadOptions, recovery: { dirty: boolean }, replacement?: { isCurrent?: () => boolean }): Promise<ConversationSnapshot> {
+    // Pin only already-known native identities for this bounded read owner.
+    // Pending owners can depart, and the global delivery cache can evict,
+    // before a native history row (including a dirty reread) is applied.
+    const steerCorrelations = this.ctx.dock.steerCorrelations(id);
+    // Retain only already-projected exact exclusions across this owner's
+    // dirty rereads. A new turn can commit the staged suffix out of storage
+    // before the reread; a restore, in contrast, puts those ids back in the
+    // complete visible source. Released with this bounded read, not cached.
+    const revertExclusions = new Set<string>();
+    const stream = this.ctx.stream();
+    const owner: CoveredOwner = { stream, recovery, replacement: replacement !== undefined };
+    let owners = this.owners.get(id);
+    if (!owners) this.owners.set(id, owners = new Set());
+    owners.add(owner);
+    const lifetime = new AbortController();
+    const signal = AbortSignal.any([lifetime.signal, ...(stream ? [stream.signal] : [])]);
+    const timer = setTimeout(() => lifetime.abort(), this.ctx.historyReadTimeoutMs);
+    let fence: ReturnType<ConversationProjection["beginHistoryRead"]> | undefined;
+    let ready = false;
+    let unavailable!: () => void;
+    const expired = new Promise<never>((_resolve, reject) => { unavailable = () => reject(new Error("Inbox recovery unavailable")); });
+    signal.addEventListener("abort", unavailable, { once: true });
+    let associationRead: AssociationRead | undefined;
+    try {
+      // Retained graph edges need a read-owned invalidation watch before any
+      // transport can hang or expire. Accounting success is not a prerequisite.
+      associationRead = this.ctx.accounting.openAssociationRead(id, signal);
+      return await Promise.race([(async () => {
+        // V2 cannot replay the handshake gap. History AND inbox must be read
+        // after the native server.connected frame, on the same owned stream.
+        await this.ctx.provider.waitForEventStream!(signal);
+        // The provider resolves its barrier before yielding the handshake;
+        // let the adapter record that frame's generation before capturing it.
+        if (this.ctx.provider.reconcileBackgroundTasks) await this.ctx.background.whenReady();
+        signal.throwIfAborted();
+        ready = true;
+        for (const [nativeId, requestId] of this.ctx.dock.steerCorrelations(id)) steerCorrelations.set(nativeId, requestId);
+        const generation = this.ctx.background.generation();
+        const assertCurrent = () => {
+          if (signal.aborted || this.ctx.disposed() || this.ctx.stream() !== stream || generation !== this.ctx.background.generation()
+            || replacement?.isCurrent && !replacement.isCurrent()) throw new Error("Inbox recovery unavailable");
+        };
+        // A delivery whose enqueue predates this subscription has no native
+        // payload to replay. Reread storage, never invent a row from dock text.
+        // The whole handoff, including rereads, shares one bounded lifetime.
+        let inboxReconciled = false;
+        let refreshAttribution = false;
+        // Dirty replacement retries belong to the same read. They must not
+        // turn its later accepted announcements into pre-read retirement targets.
+        const questionTick = this.ctx.interactions.tick();
+        while (true) {
+          if (this.ctx.taskScheduler) await this.ctx.taskScheduler.run(`history.attempt:${id}`, () => undefined);
+          recovery.dirty = false;
+          const readProjection = this.ctx.projections.open(id);
+          fence = readProjection.beginHistoryRead();
+          const attempt = new AbortController();
+          const attemptSignal = AbortSignal.any([signal, attempt.signal]);
+          const workerSources = this.ctx.accounting.workerSources(attemptSignal);
+          const associations = associationRead?.begin(workerSources);
+          const cachedAssociations = associations?.evidence ?? [];
+          try {
+            const snapshot = await this.read(id, options, { signal: attemptSignal, projection: readProjection, workerSources, cachedAssociations, refreshAttribution, assertCurrent, dirty: () => recovery.dirty, revertExclusions, merge: fence.merge, changed: fence.changed, conversation: fence.conversation, inboxReconciled, markInboxReconciled: () => { inboxReconciled = true; }, steerCorrelations, questionTick, ...(replacement ? { replacement: true } : {}) });
+            inboxReconciled = true;
+            assertCurrent();
+            if (!recovery.dirty) return snapshot;
+          } catch (error) {
+            if (!(error instanceof HistoryReadChangedError)) throw error;
+            // Retry current association proof without deleting another read's
+            // banked accounting or completeness stamps.
+            refreshAttribution = true;
+          } finally { associations?.release(); attempt.abort(); fence.release(); }
+        }
+      })(), expired]);
+    } catch (error) {
+      if (!ready || signal.aborted) throw new Error("Inbox recovery unavailable");
+      throw error;
+    }
+    finally {
+      associationRead?.close();
+      owners.delete(owner);
+      if (!owners.size && this.owners.get(id) === owners) this.owners.delete(id);
+      clearTimeout(timer);
+      signal.removeEventListener("abort", unavailable);
+      fence?.release();
+      lifetime.abort();
+    }
+  }
+
+  private async read(id: string, options: HistoryReadOptions, coverage?: HistoryCoverage): Promise<ConversationSnapshot> {
+    const questionTick = coverage?.questionTick ?? this.ctx.interactions.tick();
+    for (let attempt = 0; ; attempt++) {
+      const questions = this.ctx.interactions.questionRead(id);
+      const release = () => { this.ctx.interactions.releaseQuestionRead(questions); };
+      coverage?.signal.addEventListener("abort", release, { once: true });
+      try { return await this.readPage(id, options, coverage, questions, questionTick); }
+      catch (error) {
+        // Covered reads retry under their existing bounded owner. Legacy
+        // reads get at most two retries to include an older overlapping commit.
+        if (coverage || !questions.conflicted || !(error instanceof HistoryReadChangedError) || attempt >= 2) throw error;
+      }
+      finally { release(); coverage?.signal.removeEventListener("abort", release); }
+    }
+  }
+
+  private async readPage(id: string, options: HistoryReadOptions, coverage: HistoryCoverage | undefined, questionRead: QuestionSetRead, questionTick: number): Promise<ConversationSnapshot> {
+    const projectionOf = () => this.ctx.projections.open(id);
+    const session = await this.ctx.requireSession(id);
+    coverage?.assertCurrent();
+    // Captured before the provider reads: a pump event landing during them
+    // advances the replay log, and a cursor taken afterwards would tell the
+    // client's SSE handshake the event was already delivered when the items
+    // below may not contain it. Replaying from this earlier boundary instead
+    // re-applies such events idempotently.
+    const replayCursor = projectionOf().replay.latestCursor();
+    const cursor = options.cursor ? decodeHistoryCursor(options.cursor) : undefined;
+    // The Dock's stage: native-id correlation, inbox reconciliation, refusal
+    // notices and the queued snapshot, under the read's pinned correlations.
+    const dockStage = this.ctx.dock.stageHistory(id, coverage?.steerCorrelations);
+    // Worker accounting's stage, begun before the page read: later live
+    // figures are newer than the page.
+    const accountingStage = this.ctx.accounting.stageHistory(id, session.parentId, coverage);
+    let page = await this.ctx.provider.listMessages(id, { cursor: cursor?.provider, limit: options.limit ?? DEFAULT_PAGE_SIZE, ...(coverage ? { signal: coverage.signal } : {}) });
+    coverage?.assertCurrent();
+    // A separate provider veto is not the guard's replaceable outcome scope.
+    // Preserve it even when continuity/inventory supplies a qualified view.
+    const independentSourceCurrent = page.isWorkerSourceCurrent && page.isWorkerSourceCurrent !== page.workerSource?.isCurrent
+      ? page.isWorkerSourceCurrent.bind(page) : undefined;
+    if (coverage && page.workerSource) {
+      const guard = coverage.workerSources.observe(page.workerSource) ?? page.workerSource;
+      page = { ...page, workerSource: guard, isWorkerSourceCurrent: () => guard.isCurrent() && (independentSourceCurrent?.() ?? true) };
+    }
+    if (independentSourceCurrent && !independentSourceCurrent()) throw new HistoryReadChangedError();
+    if (page.isWorkerSourceCurrent && !page.isWorkerSourceCurrent()) throw new HistoryReadChangedError();
+    // Capture the requested provider slice, not the later augmented snapshot:
+    // accounting, launcher backfills and coverage.merge may add rows from far
+    // outside this page. Only an actual page message establishes its frontier.
+    const firstMessage = page.items.find(item => item.type === "user_message" || item.type === "assistant_message" && item.markdown !== "");
+    const historyStart = firstMessage ? { id: dockStage.correlate(firstMessage).id, createdAt: firstMessage.createdAt } : undefined;
+    if (options.workers && !page.completeItems) {
+      // The compact read requires complete coverage, not a cached projection.
+      // Native providers supply completeItems in one read. Legacy providers may
+      // page under the original bounded fallback; no transcript bytes cross HTTP.
+      const requireRowOnlyPage = (source: ProviderHistoryPage) => {
+        // Association/origin/revert/accounting facts are source-scoped, not
+        // independently unionable page decorations. Without completeItems we
+        // cannot prove one combined provenance view. Refuse rather than drop
+        // older counterproof (or misapply first-page authority to older rows).
+        const rowKeys = ["items", "accounting", "nextCursor", "isWorkerSourceCurrent"];
+        if (source.accounting.length || Object.entries(source).some(([key, value]) => value !== undefined && !rowKeys.includes(key))) {
+          throw new WorkerEvidenceError("unavailable", "authoritative worker provenance requires complete source coverage");
+        }
+      };
+      requireRowOnlyPage(page);
+      const items = [...page.items], cursors = new Set<string>();
+      const guards = page.isWorkerSourceCurrent ? [page.isWorkerSourceCurrent.bind(page)] : [];
+      let next = page.nextCursor;
+      for (let count = 1; next !== undefined; count++) {
+        if (count >= 20 || cursors.has(next)) throw new WorkerEvidenceError("unavailable", "authoritative worker history exceeds read budget");
+        cursors.add(next);
+        const older = await this.ctx.provider.listMessages(id, { cursor: next, limit: DEFAULT_PAGE_SIZE, ...(coverage ? { signal: coverage.signal } : {}) });
+        coverage?.assertCurrent();
+        requireRowOnlyPage(older);
+        if (older.isWorkerSourceCurrent && !older.isWorkerSourceCurrent()) throw new HistoryReadChangedError();
+        if (older.revertVisibility?.boundaryId !== page.revertVisibility?.boundaryId) throw new HistoryReadChangedError();
+        if (older.isWorkerSourceCurrent) guards.push(older.isWorkerSourceCurrent.bind(older));
+        items.unshift(...older.items); next = older.nextCursor;
+      }
+      page = { ...page, completeItems: items, nextCursor: undefined, isWorkerSourceCurrent: () => guards.every(current => current()) };
+    }
+    // Current-source assertions must precede liveness normalization, recovery
+    // indexing and any row-id collapse. Otherwise a terminal duplicate could
+    // erase positive activity before the final compact evidence fold sees it.
+    const workerSource = options.workers ? validatedWorkerDismissalSource(page.completeItems ?? page.items, page.items) : undefined;
+    const workerStrength = workerSource && workerDismissalSourceStrength(workerSource);
+    if (coverage?.replacement && !page.completeItems) {
+      // Replacement needs the whole visible transcript, not just its newest
+      // page. V2 normally supplies completeItems; other covered providers may
+      // instead require paging under the same owner and native boundary.
+      page = { ...page, items: [...page.items], accounting: [...page.accounting],
+        ...(page.workerResultFallbacks ? { workerResultFallbacks: [...page.workerResultFallbacks] } : {}),
+        ...(page.revertVisibility ? { revertVisibility: { ...page.revertVisibility, excludedItemIds: [...page.revertVisibility.excludedItemIds] } } : {}) };
+      let next = page.nextCursor;
+      while (next !== undefined) {
+        const older = await this.ctx.provider.listMessages(id, { cursor: next, limit: RECONSTRUCTION_READ_LIMIT, signal: coverage.signal });
+        coverage.assertCurrent();
+        if (older.revertVisibility?.boundaryId !== page.revertVisibility?.boundaryId) throw new HistoryReadChangedError();
+        page.items.unshift(...older.items);
+        page.accounting.unshift(...older.accounting);
+        if (older.workerResultFallbacks) (page.workerResultFallbacks ??= []).push(...older.workerResultFallbacks);
+        if (older.revertVisibility) page.revertVisibility!.excludedItemIds.push(...older.revertVisibility.excludedItemIds);
+        next = older.nextCursor;
+      }
+      page.completeItems = page.items;
+    }
+    if (coverage && page.revertVisibility && this.ctx.provider.getHistoryRevertBoundary) {
+      for (const itemId of page.revertVisibility.excludedItemIds) if (projectionOf().has(itemId)) coverage.revertExclusions.add(itemId);
+    }
+    accountingStage.inspected(page);
+    // Attaching reconciles the pending steers with the agent's own list, so a
+    // steer raised by another client or while the stream was down is listed
+    // (opencode-v2-steering D3). Only the first page: an older page is not
+    // an attach.
+    // A missing-payload delivery only requires a newer transcript. The inbox
+    // already reconciled under coverage keeps its newer ordered live deltas.
+    if (!cursor && !coverage?.inboxReconciled) {
+      await dockStage.reconcileInbox(page.completeItems ?? page.items, coverage);
+      coverage?.markInboxReconciled();
+    }
+    coverage?.assertCurrent();
+    // Some providers page locally after loading the complete transcript. Reuse
+    // that complete source for recovery, never the bounded visible page.
+    const configuration = await this.ctx.configuration(id);
+    coverage?.assertCurrent();
+    const items = (workerSource ?? (coverage?.replacement ? page.completeItems ?? page.items : page.items))
+      .filter(item => !options.workers || item.type === "tool" || item.type === "background_task")
+      .map(item => dockStage.correlate(item));
+    if (options.workers && items.length > WORKER_EVIDENCE_LIMIT) throw new WorkerEvidenceError("capacity", "worker dismissal source capacity reached");
+    const sourceProjection = projectionOf();
+    // Reads can still fail or lose admission after these decisions. Keep
+    // their removals (and request retirement effects) private until the same
+    // validated commit as the recovered rows. An early decision cannot remove
+    // a newer native replacement that arrived during a subsequent await.
+    const historyRemovals = new Map<string, { expected: ConversationItem | undefined; retired?: () => void }>();
+    const stageHistoryRemoval = (itemId: string, retired?: () => void) => {
+      historyRemovals.set(itemId, { expected: projectionOf().get(itemId), retired: retired ?? historyRemovals.get(itemId)?.retired });
+    };
+    const revokedChildren = new Set(page.workerAssociationContradictions);
+    const fallbackRelations = [...(page.workerResultFallbacks ?? [])];
+    const positiveFallbacks = new Set<string>();
+    const hiddenReports = new Set(page.hiddenWorkerResultIds);
+    const positiveReports = new Set<string>();
+    const resetReports = new Set<string>();
+    const revokedRows = new Set<string>();
+    for (const item of sourceProjection.items()) if (item.type === "background_task" && item.resultId) {
+      if (page.workerOriginCoverage && sourceProjection.workerReportOriginAbsent(item, page.workerOriginCoverage)) hiddenReports.add(item.resultId);
+      if (hiddenReports.has(item.resultId) && page.workerOriginCoverage && sourceProjection.workerLaunchOriginPresent(item, page.workerOriginCoverage)) resetReports.add(item.id);
+    }
+    // Source authority is applied before attribution and again after the live
+    // merge. A launcher, a delivered report and a child association have
+    // independent provenance; none can vouch for the others.
+    const reconcileWorkerSource = () => {
+      const retained: ConversationItem[] = [];
+      for (const item of items) {
+        if ((item.type === "tool" || item.type === "background_task") && item.childConversationId && revokedChildren.has(item.childConversationId)) {
+          revokedRows.add(item.id);
+          if (item.type === "background_task") {
+            for (const relation of fallbackRelations) if (relation.resultId === item.resultId
+              && relation.childConversationId === item.childConversationId && !hiddenReports.has(relation.resultId)) retained.push(relation.fallback);
+            continue;
+          }
+          const { childConversationId: _child, usage: _usage, model: _model, descendants: _descendants, workerSession: _session, ...transcript } = item;
+          retained.push(transcript);
+          continue;
+        }
+        if (item.type === "background_task" && (item.resultId
+          ? hiddenReports.has(item.resultId) && !positiveReports.has(item.resultId) && page.workerOriginCoverage && sourceProjection.workerLaunchOriginPresent(item, page.workerOriginCoverage)
+          : resetReports.has(item.id))) {
+          resetReports.add(item.id);
+          const prefix = page.completeItems?.find(candidate => candidate.id === item.id && candidate.type === "background_task" && !candidate.resultId);
+          const base = prefix?.type === "background_task" ? prefix : item;
+          const { resultId: _result, summary: _summary, terminalReportedAt: _terminal, workerSession: _session, usage: _usage, activity: _activity, ...launch } = base;
+          retained.push({ ...launch, status: "running", stateUncertain: true, activity: { kind: "unavailable" }, control: { available: false, reason: "Visible launch has no current execution proof" } });
+          continue;
+        }
+        retained.push(item);
+      }
+      if (options.workers) validatedWorkerDismissalSource(retained);
+      items.splice(0, items.length, ...new Map(retained.map(item => [item.id, item])).values());
+    };
+    const nativeToolChildren = new Map<string, string | undefined>();
+    for (const origin of page.workerOriginCoverage ?? []) if (origin.taskType === "agent" && origin.toolUseId) {
+      const key = `tool:${origin.toolUseId}`;
+      // A reused native call across visible origins is not exact association proof.
+      nativeToolChildren.set(key, nativeToolChildren.has(key) ? undefined : origin.childConversationId);
+    }
+    const sameToolAssociation = (item: ToolItem, prior: ToolItem): boolean => prior.childConversationId !== undefined
+      && !revokedChildren.has(prior.childConversationId) && nativeToolChildren.get(item.id) === prior.childConversationId
+      && item.name === prior.name && item.createdAt === prior.createdAt && item.input === prior.input
+      && !(item.status === "completed" && prior.status === "completed" && item.completedAt !== prior.completedAt);
+    const retainToolAssociation = (item: ToolItem, projection: ConversationProjection): ToolItem => {
+      if (item.childConversationId || !coverage || !this.ctx.provider.watchWorkerAssociations || coverage.changed(item.id)) return item;
+      const prior = projection.get(item.id);
+      if (prior?.type !== "tool" || !prior.childConversationId) return item;
+      if (!nativeToolChildren.has(item.id)) return item;
+      if (!sameToolAssociation(item, prior)) {
+        // Ordinary sparse upserts must not move the old association onto a
+        // changed occurrence that a later replacement could mistake for proof.
+        revokedRows.add(item.id);
+        return item;
+      }
+      if (prior.name !== "subagent" || item.status !== "completed" || prior.status !== item.status) return item;
+      // A current native occurrence plus its previously verified association
+      // preserves inspection identity during optional enrichment loss. Raw
+      // origins alone admit neither a new association nor control authority.
+      return { ...item, childConversationId: prior.childConversationId };
+    };
+    // A conversation's price is the sum of every message's, and the client
+    // folds it from the usage carriers it holds — so the newest page alone
+    // would present a partial figure that grows as older pages load. Where
+    // the provider exposes the complete transcript, every priced carrier
+    // rides the first page: hidden, small, keyed by message id, and
+    // idempotent when an older page later restates it. Priced only — an
+    // agent that prices nothing (Claude Code) has a carrier per assistant
+    // frame, and shipping those would grow the first page with the whole
+    // conversation for a fold that has nothing to sum. A subagent's spend
+    // lives on the row that launched it, so those rows ride too — the
+    // attribution pass below gives them their child's aggregate like any
+    // row on the page. They render, as an out-of-page background task
+    // already does, and merge in place when their page loads.
+    if (page.completeItems && !cursor) {
+      const held = new Set(items.map(item => item.id));
+      for (const item of page.completeItems) {
+        if (held.has(item.id)) continue;
+        const pricedCarrier = item.type === "assistant_message" && item.markdown === "" && item.usage?.costUsd !== undefined;
+        const launcher = item.type === "tool" && item.childConversationId !== undefined;
+        if (pricedCarrier || launcher) items.push(item);
+      }
+    }
+    // A foreground run's row (a typed command's review, design D13) exists
+    // only as a live row: the store keeps no record of it, and it is not
+    // background work the provider lists. A page opening mid-command must
+    // still see the run listed, so the row this process holds rides along;
+    // the liveness rule below closes one no turn is running any more.
+    if (!cursor) {
+      const held = new Set(items.map(item => item.id));
+      for (const existing of projectionOf().filter(item => item.type === "background_task" && item.foreground === true)) {
+        if (!held.has(existing.id)) items.push(existing);
+      }
+    }
+    // Stable sort with no id tiebreaker: parts of one message share the
+    // message's timestamp, so ties must fall back to the provider's own part
+    // order (the order `flatMap` already produced). Comparing ids instead
+    // reorders a turn alphabetically on replay.
+    items.sort((left, right) => left.createdAt - right.createdAt);
+    if (!this.ctx.turnLive(id)) closeStaleActivity(items);
+    // Live background work and pending wakeups are held by the provider, not
+    // the transcript; the background stage reads them and stages recovered
+    // workers, their supersessions and outcome vetoes.
+    const backgroundStage = await this.ctx.background.stageHistory(id, { cursor, workers: !!options.workers, page, items, coverage,
+      historyRemovals, stageHistoryRemoval, revokedRows, revokedChildren, positiveReports, positiveFallbacks, fallbackRelations });
+    const { nativeLiveTasks, recoveredWorkerIds } = backgroundStage;
+    // The latest page carries the steer refusals published here, which the
+    // provider's history does not hold.
+    if (!cursor) dockStage.addRefusalNotices(items);
+    // A subagent's attribution reached the parent as a live upsert, and the
+    // parent's own store has no memory of it — so a reopened conversation
+    // would show costs that simply vanished. The child's stored messages do
+    // still carry them, so a tally not yet squared against that store is
+    // rebuilt from there, once, and banked. The gate is the completeness mark,
+    // not mere map presence: a tally recreated by live events after an
+    // eviction exists but holds only the post-eviction messages, and skipping
+    // the read for it would under-report the child forever. Paid once per
+    // child rather than per open (the aggregate is still computed here, not
+    // fetched per render) — and in parallel, so a fan-out costs one round trip
+    // rather than one each.
+    coverage?.assertCurrent();
+    if (page.isWorkerSourceCurrent && !page.isWorkerSourceCurrent()) throw new HistoryReadChangedError();
+    coverage?.workerSources.assertCurrent();
+    // Worker accounting's ordered steps around source reconciliation, which
+    // can throw between the revocation and the retirement.
+    accountingStage.revokeContradicted(revokedChildren);
+    reconcileWorkerSource();
+    accountingStage.retireRevoked(revokedChildren);
+    for (let index = 0; index < items.length; index++) {
+      const item = items[index]!;
+      if (item.type === "tool") items[index] = retainToolAssociation(item, sourceProjection);
+    }
+    const carrierIds = cursor ? undefined : new Set(items.map(item => item.id));
+    let restoredCarrier = false;
+    const incompleteToolCohorts = new Set<string>();
+    const cohortMembers = new Map<string, Set<string>>();
+    const rememberCohort = (child: string, row: string) => {
+      const members = cohortMembers.get(child) ?? new Set<string>();
+      members.add(row); cohortMembers.set(child, members);
+    };
+    for (const [row, child] of nativeToolChildren) if (child) rememberCohort(child, row);
+    for (const known of sourceProjection.items()) if (known.type === "tool" && known.childConversationId) rememberCohort(known.childConversationId, known.id);
+    const accountingItems = page.completeItems?.map(item => {
+      const retained = item.type === "tool" ? retainToolAssociation(item, sourceProjection) : item;
+      // Optional enrichment stripped this exact launcher's child before the
+      // first-page carrier pass. Admit its restored current-history copy, not
+      // an arbitrary retained row, after source and contradiction validation.
+      if (carrierIds && retained !== item && !carrierIds.has(retained.id)) {
+        items.push(retained);
+        carrierIds.add(retained.id);
+        restoredCarrier = true;
+      }
+      if (item.type === "tool" && !item.childConversationId && coverage?.changed(item.id) && this.ctx.provider.watchWorkerAssociations) {
+        const current = sourceProjection.get(item.id);
+        // The live row owns its presentation, but its exact association still
+        // occupies a place in complete attribution order. This copy is only
+        // ordering input: never reinsert it or revoke a mismatching live row.
+        if (current?.type === "tool" && current.name === "subagent" && item.status === "completed"
+          && current.status === item.status && sameToolAssociation(item, current)) return { ...item, childConversationId: current.childConversationId };
+      }
+      if (item.type === "tool" && retained.type === "tool" && !retained.childConversationId && this.ctx.provider.watchWorkerAssociations) {
+        const current = sourceProjection.get(item.id);
+        // A rejected association is not an ordering member, but its absence
+        // must not redistribute the whole cached child tally onto a sibling.
+        const nativeChild = nativeToolChildren.get(item.id);
+        if (nativeChild) incompleteToolCohorts.add(nativeChild);
+        if (current?.type === "tool" && current.childConversationId) incompleteToolCohorts.add(current.childConversationId);
+      }
+      return retained;
+    });
+    if (accountingItems && this.ctx.provider.watchWorkerAssociations) {
+      for (const known of sourceProjection.items()) if (known.type === "tool" && known.name === "subagent"
+        && known.childConversationId && nativeToolChildren.get(known.id) !== known.childConversationId) incompleteToolCohorts.add(known.childConversationId);
+    }
+    if (restoredCarrier) items.sort((left, right) => left.createdAt - right.createdAt);
+    await accountingStage.attribute(items, { accountingItems, sourced: page.workerSource !== undefined, projection: sourceProjection, incomplete: incompleteToolCohorts, sameToolAssociation });
+    coverage?.assertCurrent();
+    const interactionStage = await this.ctx.interactions.stageHistory(id, {
+      parentId: session.parentId, items, questionRead, questionTick, historyRemovals, stageHistoryRemoval,
+      ...(coverage ? { assertCurrent: () => coverage.assertCurrent(), changed: (itemId: string) => coverage.changed(itemId) } : {}),
+    });
+    coverage?.assertCurrent();
+    // The revert boundary: a covered page's visibility holds only while the
+    // boundary it names is still the provider's current one.
+    const visibility = coverage && this.ctx.provider.getHistoryRevertBoundary && this.ctx.reversibleHistoryOffered() ? page.revertVisibility : undefined;
+    const currentBoundary = visibility ? await this.ctx.provider.getHistoryRevertBoundary!(id, { signal: coverage!.signal, expectedBoundary: visibility.boundaryId }) : undefined;
+    // Without a covered boundary the provider's state is read, and remembered
+    // at once, as a plain read always has.
+    const reversibleStage = this.ctx.reversibleHistory.stageHistory(id, visibility ? visibility.state : await this.ctx.reversibleHistory.read(id));
+    const reversibleHistory = reversibleStage.state;
+    coverage?.assertCurrent();
+    if (coverage && (coverage.dirty() || visibility && visibility.boundaryId !== currentBoundary)) {
+      // The page and boundary no longer describe one view. Do not publish its
+      // rows or exclusions; reread within the existing bounded stream owner.
+      throw new HistoryReadChangedError();
+    }
+    if (page.isWorkerSourceCurrent && !page.isWorkerSourceCurrent()) throw new HistoryReadChangedError();
+    coverage?.workerSources.assertCurrent();
+    // From here to the end of the read nothing awaits. The final validation is
+    // the projection commit's admission below; a stage commits only after it.
+    const projection = projectionOf();
+    const reconciledVisibility = projection.reconciledHistoryVisibility;
+    const previousReversibleHistory = reconciledVisibility?.state ?? this.ctx.reversibleHistory.current(id);
+    const visibilityChanged = visibility && (reconciledVisibility?.boundaryId !== undefined
+      ? reconciledVisibility.boundaryId !== visibility.boundaryId
+      : previousReversibleHistory && reversibleHistory && (previousReversibleHistory.staged || reversibleHistory.staged)
+        && !sameReversibleHistory(previousReversibleHistory, reversibleHistory));
+    if (coverage && visibilityChanged && page.completeItems) {
+      // A restore may make rows outside the requested page current again.
+      // Complete provider coverage, not this page, supplies those rows.
+      const held = new Set(items.map(item => item.id));
+      for (const item of page.completeItems) if (!held.has(item.id)) items.push(dockStage.correlate(item));
+    }
+    // A newer native row can replace its correlated history copy in the
+    // change fence. Reapply only the read-owned native-ID correlation, keeping
+    // that row's newer contents even after its old cache/projection departed.
+    if (coverage) {
+      // Background's merge-time withdrawal of an inherited history-only outcome.
+      const withdraw = backgroundStage.mergeWithdrawal(projection);
+      items.splice(0, items.length, ...coverage.merge(items).filter(item => {
+        const removal = historyRemovals.get(item.id);
+        return !removal || projection.get(item.id) !== removal.expected;
+      }).map(item => dockStage.correlate(withdraw(item))));
+    }
+    interactionStage.reconcileFreshness(projection);
+    backgroundStage.reconcileFreshness(projection);
+    if (this.ctx.provider.waitForEventStream) {
+      reconcileWorkerSource();
+      // A concurrent projection publication can carry pre-counterproof lines
+      // through the live merge. Current scoped denial also governs that copy.
+      accountingStage.reconcileRetained(projection, { items, revokedRows,
+        reportWithdrawn: item => resetReports.has(item.id) || !!item.resultId && hiddenReports.has(item.resultId) && !positiveReports.has(item.resultId) });
+      let removed = false;
+      const visible = new Set(page.completeItems?.map(item => item.id));
+      // The revalidated CURRENT marker is direct exclusion authority, even
+      // for a late update of that same discarded row. Earlier-marker evidence
+      // survives a commit only against complete coverage and the live fence.
+      const excluded = new Set(visibility?.excludedItemIds);
+      if (coverage && page.workerOriginCoverage) for (const known of projection.items()) {
+        // Only previously observed exact native origins can disappear. A
+        // successful current inbox/live recovery has its own positive source;
+        // unresolved running work is never settled by transcript absence.
+        if (known.type === "background_task" && (known.status !== "running" || known.outcomeWithheld) && !known.foreground
+          && !recoveredWorkerIds.has(known.id) && !coverage.changed(known.id)
+          && projection.workerOriginsAbsent(known, page.workerOriginCoverage)) excluded.add(known.id);
+        if (known.type === "notice" && !positiveFallbacks.has(known.id) && !coverage.changed(known.id)
+          && projection.workerFallbackOriginAbsent(known, page.workerOriginCoverage)) excluded.add(known.id);
+      }
+      if (visibility && page.completeItems) for (const itemId of coverage!.revertExclusions) {
+        if (!visible.has(itemId) && !coverage!.changed(itemId)) excluded.add(itemId);
+      }
+      // Only the separately recovered live inventory can override a task-row
+      // exclusion. Its hidden user/tool transcript remains excluded as before.
+      for (const itemId of nativeLiveTasks) excluded.delete(itemId);
+      // Recovery of live-only rows above can carry an old task back into the
+      // page. Only exact exclusions govern it, not absence from the page.
+      for (let index = items.length - 1; index >= 0; index--) if (excluded.has(items[index]!.id)) items.splice(index, 1);
+      for (const itemId of excluded) {
+        if (!projection.has(itemId)) continue;
+        // Current exclusion authority retires this row even when an earlier
+        // decision staged its old incarnation before a native reinsertion.
+        removed = true;
+        stageHistoryRemoval(itemId);
+      }
+      // A visible native result can change presentation when ownership
+      // enrichment recovers. Neither page absence nor a notice-shaped id is
+      // removal authority: require the provider's exact fallback relation and
+      // an already verified worker for the same result AND child representing
+      // the current report content. Retained settled workers may supply that
+      // representation during a lookup outage, but not suppress a newer report.
+      for (const relation of fallbackRelations) {
+        const { fallback } = relation;
+        if (coverage?.changed(fallback.id) || !items.some(item => workerRepresentsFallback(item, relation))) continue;
+        const index = items.findIndex(item => item.id === fallback.id && projection.matchesWorkerFallback(item, relation));
+        if (index >= 0) items.splice(index, 1);
+        const current = projection.get(fallback.id);
+        if (current && projection.matchesWorkerFallback(current, relation)) stageHistoryRemoval(fallback.id);
+      }
+      accountingStage.stageAllocations(projection, { latest: !cursor, items, accountingItems, sourceProjection, excluded, cohortMembers, revokedChildren, revokedRows, sameToolAssociation });
+      const coveredLaunchFor = (itemId: string) => backgroundStage.coveredLaunchFor(itemId, visibility?.excludedItemIds);
+      // Background's outcome projection: the final guards' withheld or
+      // reopened workers, off-page ones included, and each covered worker's
+      // dismissal veto.
+      backgroundStage.projectOutcomes(projection, visibility?.excludedItemIds);
+      const replace = coverage?.replacement && (reversibleHistory && !sameReversibleHistory(previousReversibleHistory, reversibleHistory)
+        || !sameConversationItems(projection.items(), items));
+      accountingStage.stagePublication(projection, { latest: !cursor, items, revokedRows });
+      // Ordinary upserts intentionally preserve terminal/sparse data. Exact
+      // source revocation must replace it instead of merging hidden fields back.
+      const recoveryUpdates: Array<Extract<NormalizedProviderUpdate, { kind: "upsert" | "remove" }>> = [];
+      for (const [itemId, removal] of historyRemovals) {
+        if (projection.get(itemId) === removal.expected) recoveryUpdates.push({ kind: "remove", itemId });
+      }
+      if (!replace) for (const itemId of new Set([...resetReports, ...revokedRows])) if (projection.has(itemId)) recoveryUpdates.push({ kind: "remove", itemId });
+      if (page.workerOriginCoverage) projection.rememberWorkerOrigins(items, page.workerOriginCoverage, coverage?.changed);
+      projection.rememberWorkerFallbacks(items, fallbackRelations, coverage?.changed, page.workerOriginCoverage);
+      workerStrength?.(items);
+      // The commit, in this fixed order:
+      //   1. the projection (replace or recover), fed by background's veto-only
+      //      rows and covered launch witnesses, behind the final validation;
+      //   2. worker accounting's allocation eligibility;
+      //   3. reversible history's reconciled visibility and remembered state;
+      // then, after this branch, for every read:
+      //   4. retired removals (interaction retirements);
+      //   5. interactions' question tracking and recovered permissions;
+      //   6. background's activity and status;
+      //   7. the Dock's queued snapshot, read into the returned snapshot.
+      if (replace) {
+        // Worker retention, exact exclusions and result supersession above
+        // apply equally to replacement. Ordinary transcript rows get no such
+        // retention. Commit only after the covered read's final validation.
+        projection.replace(items, recoveryUpdates.flatMap(update => update.kind === "remove" ? [update.itemId] : []), () => {
+          coverage?.assertCurrent(); coverage?.workerSources.assertCurrent();
+          return !this.ctx.disposed() && this.ctx.projections.get(id) === projection && interactionStage.current();
+        });
+        // Replacement preparation/admission may fail. Do not discard buffered
+        // native events until the complete replacement has actually committed.
+        this.ctx.discardBufferedUpdates(id);
+      } else {
+        // Recovery is also for clients already listening when V2 reconnects.
+        // Publish recovered values, not just a silent seed of the next snapshot.
+        for (const item of items) {
+          const current = projection.get(item.id);
+          // Equal JSON can carry newer turn evidence. Stage that replacement
+          // in the same validated recovery batch; recover's public equality
+          // suppresses a symbol-only frame while retaining the row.
+          const evidenceChanged = turnEvidenceChanged(current, item);
+          const publiclyEqual = !!current && sameConversationItems([current], [item]);
+          const forced = revokedRows.has(item.id) || resetReports.has(item.id);
+          const vetoChanged = backgroundStage.stageVetoOnly(current, item, publiclyEqual && !evidenceChanged && !forced);
+          if (!publiclyEqual || evidenceChanged || vetoChanged || forced) recoveryUpdates.push({ kind: "upsert", item });
+          else if (current.type === "tool" && item.type === "tool" && coverage?.projection === projection && !coverage.changed(item.id)) {
+            accountingStage.refreshEquivalent(projection, current, item);
+          }
+        }
+        if (!projection.recover(recoveryUpdates, () => {
+          coverage?.assertCurrent(); coverage?.workerSources.assertCurrent();
+          return !this.ctx.disposed() && this.ctx.projections.get(id) === projection && interactionStage.current();
+        }, removed || !!visibilityChanged, coveredLaunchFor, backgroundStage.vetoOnlyRows)) throw new HistoryReadChangedError();
+      }
+      // Publication and eligibility share the covering read's final fence.
+      accountingStage.commit();
+      reversibleStage.commit(projection, visibility);
+    } else {
+      workerStrength?.(items);
+      // Preserve legacy snapshot seeding (no incremental upsert fan-out).
+      // Complete its fallible preparation before publishing retired rows.
+      projection.seed(items);
+      projection.recover([...historyRemovals].filter(([itemId, removal]) => projection.get(itemId) === removal.expected)
+        .map(([itemId]) => ({ kind: "remove" as const, itemId })));
+    }
+    for (const [itemId, removal] of historyRemovals) if (!projection.has(itemId)) removal.retired?.();
+    interactionStage.commit(projection);
+    for (let index = 0; index < items.length; index++) {
+      const item = items[index]!;
+      this.ctx.interactions.syncRecoveredPermission(item);
+      // Another read may have corrected the shared order while this read
+      // awaited parentage. Return the same canonical metadata as the guard.
+      if (item.type === "permission") items[index] = projection.get(item.id) ?? item;
+      // A separately normalized transcript may still hold a live token for a
+      // row whose ordered result we already saw. Return the same terminal
+      // evidence as the projection, without restoring unrelated sparse fields.
+      else items[index] = preserveClosedTurn(projection.get(item.id), item);
+    }
+    backgroundStage.commit(projection);
+    return {
+      conversation: projection.withVisualStatus({ ...(coverage?.conversation() ?? this.ctx.summary(session, projection.status)), status: projection.status }),
+      configuration: coverage ? this.ctx.knownConfiguration(id) ?? configuration : configuration,
+      generation: this.ctx.generation,
+      // Keep final covered-read merge through cursor capture await-free.
+      // Covered native reads merge every projected change through the final
+      // synchronous handoff above. Their snapshot already contains recovery
+      // publications, including rows larger than the replay ring. Starting
+      // before those publications can force another full read on every event.
+      // Legacy reads have no change fence and still need the earlier cursor.
+      cursor: coverage ? projection.replay.latestCursor() : replayCursor,
+      items: snapshotTurns(items),
+      // A client joining or reloading mid-run gets the same held queue a
+      // client that watched it build presents.
+      queued: dockStage.queued(),
+      ...(reversibleHistory ? { reversibleHistory } : {}),
+      olderCursor: page.nextCursor ? encodeHistoryCursor({ provider: page.nextCursor }) : undefined,
+      ...(historyStart ? { historyStart } : {}),
+    };
+  }
+}
+
+/**
+ * The store is not the truth about liveness: a tool part stays "running"
+ * forever when OpenCode dies before writing a terminal state (quitting the
+ * hub mid-turn), and on reload that renders agents as still working. A turn
+ * cannot outlive the server, so when no turn is live here the stale activity
+ * is closed out as cancelled. Liveness comes from the coordinator's own live
+ * turns rather than the projection's status, because a projection can be
+ * LRU-evicted mid-turn and come back fresh while the turn still runs.
+ */
+function closeStaleActivity(items: ConversationItem[]): void {
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index]!;
+    if ((item.type === "tool" || item.type === "command" || item.type === "reasoning") && (item.status === "running" || item.status === "pending")) {
+      items[index] = { ...item, status: "cancelled" };
+    }
+    // A foreground run (a typed command's) is part of the turn that ran
+    // it, not background work the provider lists: with no turn live, it
+    // is over whatever its row last said.
+    if (item.type === "background_task" && item.foreground && item.status === "running") {
+      items[index] = { ...item, status: "stopped" };
+    }
+  }
+}
+
+type HistoryCursor = { provider: string };
+
+/** The opaque older-page cursor a snapshot carries: the provider's own, versioned. */
+export function encodeHistoryCursor(cursor: HistoryCursor): string {
+  return Buffer.from(JSON.stringify({ v: 1, p: cursor.provider })).toString("base64url");
+}
+
+export function decodeHistoryCursor(value: string): HistoryCursor {
+  try {
+    const parsed = JSON.parse(Buffer.from(value, "base64url").toString()) as { v?: unknown; p?: unknown };
+    if (parsed.v !== 1 || typeof parsed.p !== "string" || !parsed.p) throw new Error();
+    return { provider: parsed.p };
+  } catch {
+    throw new Error("invalid history cursor");
+  }
+}

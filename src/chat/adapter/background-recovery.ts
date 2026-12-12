@@ -8,7 +8,7 @@
 // in `./conversation-projection.ts`, which the projection's merge reads too.
 
 import { BackgroundTasksUnsupportedError, ScheduledWakeupsUnsupportedError } from "./errors";
-import { replacesHistoryOnlyOutcome, transferWorkerOutcomeVeto, workerOutcomeVeto, workerRecoveryAliases, workerRepresentsFallback, type ConversationProjection, type ConversationProjectionStore, type WorkerWithOutcomeVeto } from "./conversation-projection";
+import { replacesHistoryOnlyOutcome, transferWorkerOutcomeVeto, withWorkerOutcomeVeto, workerOutcomeVeto, workerRecoveryAliases, workerRepresentsFallback, type ConversationProjection, type ConversationProjectionStore, type WorkerWithOutcomeVeto } from "./conversation-projection";
 import type { Interactions } from "./interactions";
 import { OperationOutcomeUnknownError, type ChatProvider, type NormalizedProviderEvent, type NormalizedProviderUpdate, type ProviderHistoryPage, type ProviderSession, type WorkerRecoverySource, type WorkerResultFallback, type WorkerSourceGuard } from "../provider";
 import { chatNow, chatTask, chatTimeout, clearChatTimeout, type ChatTaskScheduler } from "../task-scheduler";
@@ -120,13 +120,13 @@ export type RecoveryWorkerSources = {
  * Whether `item` carries a private dismissal veto that differs from the
  * projection's row. A veto denies dismissal and never supplies activity.
  */
-export function outcomeVetoChanged(current: ConversationItem | undefined, item: ConversationItem): boolean {
+function outcomeVetoChanged(current: ConversationItem | undefined, item: ConversationItem): boolean {
   const veto = item.type === "background_task" ? (item as WorkerWithOutcomeVeto)[workerOutcomeVeto] : undefined;
   return veto !== undefined && current?.type === "background_task"
     && JSON.stringify(veto) !== JSON.stringify((current as WorkerWithOutcomeVeto)[workerOutcomeVeto]);
 }
 
-/** What a history read lends the background stage (an early form of design D9's staging step). */
+/** What a history read lends the background stage (design D9). */
 export type BackgroundHistoryRead = {
   cursor: unknown;
   /** A compact worker-evidence read: complete source rows only. */
@@ -137,7 +137,7 @@ export type BackgroundHistoryRead = {
   /** A covered read's lifetime and fences. */
   coverage?: {
     signal: AbortSignal;
-    workerSources: Pick<RecoveryWorkerSources, "observe"> & { assertCurrent(): void };
+    workerSources: Pick<RecoveryWorkerSources, "observe" | "project"> & { assertCurrent(): void };
     assertCurrent(): void;
     changed(itemId: string): boolean;
   };
@@ -151,17 +151,32 @@ export type BackgroundHistoryRead = {
   fallbackRelations: WorkerResultFallback[];
 };
 
-/** Background recovery's part of a history read, run in the read's fixed order. */
+/**
+ * Background recovery's part of a history read (design D9), run in the read's
+ * fixed order. Its outcome-veto steps feed the projection commit itself: the
+ * veto-only rows and covered launch witnesses go to `recover()`.
+ */
 export type BackgroundHistoryStage = {
   /** Workers the separately recovered live inventory lists as running. */
   nativeLiveTasks: ReadonlySet<string>;
   /** Workers the recovered inventory returned at all. */
   recoveredWorkerIds: ReadonlySet<string>;
+  /** A covered read, just before its live merge: the withdrawal to apply to
+   * each merged row that kept an inherited history-only outcome. */
+  mergeWithdrawal(projection: ConversationProjection): (item: ConversationItem) => ConversationItem;
   /** After the read's final merge: a task or wakeup that settled in the
    * projection during the read's awaits keeps its settled row. */
   reconcileFreshness(projection: ConversationProjection): void;
   /** The covered launch witness the projection commit may use for this row. */
   coveredLaunchFor(itemId: string, excludedItemIds?: readonly string[]): BackgroundTaskItem | undefined;
+  /** Native reads, before the publication is staged: the rows as the final
+   * source guards project them, and each covered worker's dismissal veto. */
+  projectOutcomes(projection: ConversationProjection, excludedItemIds?: readonly string[]): void;
+  /** A recovery row about to publish: whether its dismissal veto changed,
+   * staging it as veto-only when `quiet` (nothing else about it is news). */
+  stageVetoOnly(current: ConversationItem | undefined, item: ConversationItem, quiet: boolean): boolean;
+  /** The rows `stageVetoOnly` staged, for the projection commit. */
+  vetoOnlyRows: ReadonlySet<string>;
   /** After the projection commit: activity and the background or scheduled status the rows imply. */
   commit(projection: ConversationProjection): void;
 };
@@ -673,9 +688,37 @@ export class BackgroundRecovery {
         // No paused list: the conversation reads as it would without one.
       }
     }
+    const coveredLaunchFor = (itemId: string, excludedItemIds?: readonly string[]): BackgroundTaskItem | undefined => {
+      const witness = recoveryLaunchWitnesses.get(itemId);
+      return witness && !coverage?.changed(itemId) && !read.historyRemovals.has(itemId)
+        && !excludedItemIds?.includes(itemId)
+        && !(witness.childConversationId && revokedChildren.has(witness.childConversationId)) ? witness : undefined;
+    };
+    // A publicly equal row whose only news is the private dismissal veto
+    // must not fence concurrent reads: the veto denies dismissal and never
+    // supplies activity, so it must not restore stale activity there.
+    const vetoOnlyRows = new Set<string>();
     return {
       nativeLiveTasks,
       recoveredWorkerIds,
+      mergeWithdrawal: current => {
+        // A live activity patch can retain an old inferred terminal status and
+        // mark the row changed while this read waits for interactions. Keep the
+        // newer row, but not that inherited outcome, when both covered sources
+        // withdraw it for the exact same report-free execution.
+        const withdrawals = new Map(items.flatMap(item => item.type === "background_task" && item.status === "running" && coverage!.changed(item.id)
+          && replacesHistoryOnlyOutcome(current.get(item.id), page.workerSource && page.completeItems?.find(source => source.id === item.id))
+          ? [[item.id, item] as const] : []));
+        return item => {
+          const withdrawal = withdrawals.get(item.id);
+          if (withdrawal && item.type === "background_task" && replacesHistoryOnlyOutcome(item, withdrawal)) {
+            revokedRows.add(item.id);
+            item = { ...item, status: "running", stateUncertain: item.stateUncertain || withdrawal.stateUncertain,
+              ...(withdrawal.outcomeWithheld ? { outcomeWithheld: true } : {}) };
+          }
+          return item;
+        };
+      },
       reconcileFreshness: current => {
         // The live-task snapshot above was taken before several awaits; a task
         // that settled in the projection meanwhile keeps its settled row.
@@ -708,12 +751,44 @@ export class BackgroundRecovery {
       },
       // No await follows this per-outcome admission. Whole-source ownership
       // guards still validate independently in the atomic publication.
-      coveredLaunchFor: (itemId, excludedItemIds) => {
-        const witness = recoveryLaunchWitnesses.get(itemId);
-        return witness && !coverage?.changed(itemId) && !read.historyRemovals.has(itemId)
-          && !excludedItemIds?.includes(itemId)
-          && !(witness.childConversationId && revokedChildren.has(witness.childConversationId)) ? witness : undefined;
+      coveredLaunchFor,
+      projectOutcomes: (current, excludedItemIds) => {
+        const projectWorker = (item: ConversationItem) => coverage ? coverage.workerSources.project(item)
+          : item.type === "background_task" ? page.workerSource?.projectInferredOutcome?.(item) ?? item : item;
+        // Evidence can change after the provider filtered its page. On the
+        // latest page, bring an off-page worker that the final guards withhold
+        // or reopen; quiet and terminal off-page rows stay off the page. A row
+        // another publication changed or removed during this read keeps the
+        // merged current state; the stale page copy cannot restore it.
+        if (!cursor && page.completeItems) {
+          const held = new Set(items.map(item => item.id));
+          for (const item of page.completeItems) {
+            if (item.type !== "background_task" || held.has(item.id) || read.historyRemovals.has(item.id)
+              || coverage?.changed(item.id) || excludedItemIds?.includes(item.id)) continue;
+            const projected = projectWorker(item);
+            if (projected === item || projected.type !== "background_task" || !(projected.status === "running" || projected.outcomeWithheld)) continue;
+            const at = items.findIndex(existing => existing.createdAt > item.createdAt);
+            items.splice(at < 0 ? items.length : at, 0, item);
+          }
+        }
+        for (let index = 0; index < items.length; index++) {
+          const item = items[index]!;
+          const projected = projectWorker(item);
+          if (projected !== item) { items[index] = projected; revokedRows.add(item.id); }
+          if (coverage && projected.type === "background_task") {
+            // Covered history and compact evidence take the cursor of this
+            // publication. Carry only the dismissal veto, not the rest of the
+            // sparse projection merge, even when replacing the snapshot.
+            items[index] = withWorkerOutcomeVeto(current.get(projected.id), projected, projected, coveredLaunchFor(projected.id, excludedItemIds));
+          }
+        }
       },
+      stageVetoOnly: (current, item, quiet) => {
+        const changed = outcomeVetoChanged(current, item);
+        if (changed && quiet) vetoOnlyRows.add(item.id);
+        return changed;
+      },
+      vetoOnlyRows,
       commit: current => {
         if (provider.reconcileBackgroundTasks) this.sync(id);
         // A reopened conversation whose agent still holds live work is in the

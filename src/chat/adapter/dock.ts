@@ -20,8 +20,7 @@
 // refusal notices, which nothing else would settle; its held and pending
 // messages stay, as they always have. Projection eviction is not reported
 // here, so settlement markers survive it within the retention bound (D16).
-// A history read takes part through `beginHistoryRead`, an early form of
-// design D9's staging step.
+// A history read takes part through `stageHistory` (design D9).
 
 import { ChatQueueFullError, CommandSteeringError, InteractionConflictError, QueuedMessageNotHeldError, SendNowUnavailableError, SendNowUnsupportedError, SteerAlreadyDeliveredError, SteeringUnsupportedError, SteerRefusedError, SteerWithdrawalUnconfirmedError } from "./errors";
 import type { ConversationProjection } from "./conversation-projection";
@@ -173,13 +172,14 @@ export type PromptAcceptance = {
 export type DockReadCoverage = { signal: AbortSignal; assertCurrent(): void };
 
 /**
- * A history read's part of the Dock, an early form of design D9's staging
- * step. `correlate` restores the request a native user row answers, from the
- * read's pinned correlations first; `reconcileInbox` (latest page only)
- * replaces the pending steers from the agent's own list, committing at once
- * as it always has; `addRefusalNotices` puts the steer refusals published
- * here on the latest page, since the provider's history never holds them;
- * `queued` is the Dock as the snapshot carries it.
+ * A history read's part of the Dock (design D9). `correlate` restores the
+ * request a native user row answers, from the read's pinned correlations
+ * first; `reconcileInbox` (latest page only) replaces the pending steers from
+ * the agent's own list, committing at once as it always has, since that list
+ * is the agent's and not the displayed conversation; `addRefusalNotices` puts
+ * the steer refusals published here on the latest page, since the provider's
+ * history never holds them; `queued` is the Dock as the snapshot carries it,
+ * read after the read's commit. The Dock has nothing else to commit.
  */
 export type DockHistoryStage = {
   correlate(item: ConversationItem): ConversationItem;
@@ -498,7 +498,7 @@ export class Dock {
   }
 
   /** A history read's part of the Dock; `correlations` are the read's pinned ones. */
-  beginHistoryRead(conversationId: string, correlations?: ReadonlyMap<string, string>): DockHistoryStage {
+  stageHistory(conversationId: string, correlations?: ReadonlyMap<string, string>): DockHistoryStage {
     return {
       correlate: item => this.correlate(conversationId, item, correlations),
       reconcileInbox: (history, coverage) => this.reconcileInbox(conversationId, history, coverage),

@@ -70,10 +70,10 @@ Each numbered group lands as one commit, or as a short run of commits for the ha
 
 ## 9. History reader
 
-- [ ] 9.1 Extract `src/chat/adapter/history-reader.ts`, which owns paging, coverage, the revert boundary and the cursor (including `encodeHistoryCursor`/`decodeHistoryCursor`). Verify: `readHistoryWithQuestions` no longer exists in `adapter.ts`
-- [ ] 9.2 Give each module (reversible history, interactions, background recovery, worker accounting, Dock) a staging step: preparation without visible side effects, plus a commit. The reader commits the projection and then every stage synchronously, in one fixed order, with no `await` after final validation. Background recovery's outcome-veto stage feeds the projection commit itself (veto-only rows and covered launch witnesses for `recover()`), and the Dock's stage includes the steer-refusal notices on the latest page. Verify: a `history-reader.test.ts` case shows that a failed or stale read commits no stage
-- [ ] 9.3 Move the history-read tests (including the #611 regressions and the bounded-commit cases) into `history-reader.test.ts`. Verify: the moved tests pass and the originals are deleted
-- [ ] 9.4 Typecheck + `bun run test:ci` green
+- [x] 9.1 Extract `src/chat/adapter/history-reader.ts`, which owns paging, coverage, the revert boundary and the cursor (including `encodeHistoryCursor`/`decodeHistoryCursor`). Verify: `readHistoryWithQuestions` no longer exists in `adapter.ts`
+- [x] 9.2 Give each module (reversible history, interactions, background recovery, worker accounting, Dock) a staging step: preparation without visible side effects, plus a commit. The reader commits the projection and then every stage synchronously, in one fixed order, with no `await` after final validation. Background recovery's outcome-veto stage feeds the projection commit itself (veto-only rows and covered launch witnesses for `recover()`), and the Dock's stage includes the steer-refusal notices on the latest page. Verify: a `history-reader.test.ts` case shows that a failed or stale read commits no stage
+- [x] 9.3 Move the history-read tests (including the #611 regressions and the bounded-commit cases) into `history-reader.test.ts`. Verify: the moved tests pass and the originals are deleted
+- [x] 9.4 Typecheck + `bun run test:ci` green
 
 ## 10. Event pump and coordinator
 
