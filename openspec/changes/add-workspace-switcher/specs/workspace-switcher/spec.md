@@ -23,6 +23,11 @@ The switcher SHALL name the checkout the page works in: its branch for a Git che
 - **WHEN** the same workspace is shown in desktop mode with the sidebar collapsed to its rail
 - **THEN** the rail carries a branch-glyph button with the chip's accessible name and attention badge, which opens the same switcher beside the rail and takes focus back when it closes
 
+#### Scenario: A first Hub read that fails
+- **WHEN** a Hub-served page's first read of the Hub's state gets no answer, or a busy or failing Hub's
+- **THEN** the page asks again on a backoff, without a reload
+- **AND** once the Hub answers, the switcher is offered and the page's location is remembered for the Hub pages' Back, as on a first read that answers
+
 #### Scenario: Outside a Hub
 - **WHEN** a session is not served by a Hub
 - **THEN** there is no switcher button and the bar has its four tabs, and the sidebar header has no chip
@@ -39,6 +44,7 @@ Activating the switcher SHALL open one labelled modal dialog titled `Switch`: a 
 - **THEN** the card reads `Working in uatu · feat/switcher`
 - **AND** while the current session is stopped the card reads `Working in … · Stopped` with Start, which starts the session in place without navigating, reads `Starting…` until the session reports running (or the live-channel confirmation wait times out so recovery stays possible), and starts nothing more when pressed again meanwhile
 - **AND** when the current checkout is missing or replaced, the card names that in place of `Stopped` (`Missing checkout`, `Missing folder` or `Identity conflict`) and offers no Start
+- **AND** on a phone a repository name too long for the card is cut on its own, and the branch and that state stay whole
 
 #### Scenario: One search
 - **WHEN** the user types `feat` in the search field
@@ -51,7 +57,7 @@ Activating the switcher SHALL open one labelled modal dialog titled `Switch`: a 
 - **WHEN** focus is in the search field
 - **THEN** it is a combobox over the Checkouts listbox: ArrowDown and ArrowUp move the active row and wrap at both ends, Enter activates it, and Escape closes the dialog (or an open row/worktree menu inside it) without acting on surfaces behind it such as the document Outline or the touch Terminal tab, with focus returned to the control that opened it
 - **AND** Tab and Shift+Tab stay inside the dialog while it is open
-- **AND** while it is open, the find shortcuts (⌘F, ⇧⌘F, ⌘G and their Ctrl forms, and UatuCode Desktop's, which reach the page through its host bridge) do not act on the surfaces behind it
+- **AND** while it is open, the find shortcuts (⌘F, ⇧⌘F, ⌘G and their Ctrl forms, and UatuCode Desktop's, which reach the page through its host bridge) and the terminal's (Ctrl/⌘+` and its Shift form, which toggle the terminal, switch to the touch Terminal tab or split) do not act on the surfaces behind it
 - **AND** opening it closes a popover left open behind it (Files options), so nothing sits above the dialog
 - **AND** each repository group is a labelled group, each row is named by both its lines and its state in words plus what Enter does, and no state relies on colour alone
 - **AND** every control in the dialog has a tap box at least 44px tall on touch
