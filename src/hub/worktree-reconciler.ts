@@ -4,7 +4,7 @@
 // (worktree-service.ts reads it). This module decides WHEN to read it and
 // whom to tell when it changed:
 //
-//   open      the picker or a Hub view asked for the inventory — the user
+//   open      the switcher or a Hub view asked for the inventory — the user
 //             is waiting for this answer
 //   subscribe a page attached to the `worktrees` topic (page load, reconnect)
 //   activity  a session started/stopped or an agent's observed activity
@@ -69,7 +69,7 @@ type Slot = {
   interest: number;
 };
 
-// Only what a user can observe in the picker or dashboard. The order of
+// Only what a user can observe in the switcher or dashboard. The order of
 // `git worktree list` is not a change; neither is a refs listing the service
 // re-reads on every call.
 export function worktreeInventoryFingerprint(inventory: WorktreeInventory): string {

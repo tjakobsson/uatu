@@ -209,6 +209,46 @@ for (const engine of ["chromium", "webkit"] as const) {
     await browser.close();
   });
 
+  test(`${engine}: Recent rows are one line, 32px tall on desktop and 44px in touch mode`, async ({ launchBrowser, serverPort, request }) => {
+    const browser = await launchBrowser(engine);
+    const page = await browser.newPage({ baseURL: `http://127.0.0.1:${serverPort}`, viewport: { width: 1280, height: 800 } });
+    await boot(page, request);
+    await page.locator("#files-pane-filter-recent").click();
+    await expect(recentRow(page, "README.md")).toBeVisible();
+    // Every rendered row is the CSS row height, its name, folder and age on
+    // one line, and the windowing places rows at that same pitch.
+    const rowsAt = (height: number) => page.evaluate(expected => {
+      const rows = [...document.querySelectorAll<HTMLElement>("#recent-files .recent-file")];
+      const problems: string[] = [];
+      if (rows.length < 2) problems.push(`only ${rows.length} rows`);
+      for (const row of rows) {
+        const box = row.getBoundingClientRect();
+        const path = row.querySelector(".recent-file-open")?.getAttribute("data-path");
+        if (Math.abs(box.height - expected) > 0.5) problems.push(`${path} is ${box.height}px`);
+        if (Math.abs(parseFloat(row.style.top) / expected - Math.round(parseFloat(row.style.top) / expected)) > 0.01) problems.push(`${path} at ${row.style.top}`);
+        for (const part of row.querySelectorAll<HTMLElement>(".recent-file-name, .recent-file-path, time")) {
+          const text = part.getBoundingClientRect();
+          if (text.height === 0) continue;
+          if (text.height >= parseFloat(getComputedStyle(part).fontSize) * 2 || text.top < box.top || text.bottom > box.bottom) problems.push(`${path} ${part.className || part.tagName} wraps`);
+          if (Math.abs((text.top + text.bottom) / 2 - (box.top + box.bottom) / 2) > 3) problems.push(`${path} ${part.className || part.tagName} off centre`);
+        }
+      }
+      const content = document.querySelector<HTMLElement>("#recent-files > div")!;
+      if (Math.abs(content.getBoundingClientRect().height / expected % 1) > 0.01) problems.push(`list height ${content.getBoundingClientRect().height}`);
+      return problems;
+    }, height);
+    expect(await rowsAt(32)).toEqual([]);
+
+    // A phone-width window switched to touch layout with the mode toggle.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.locator("#ui-mode-toggle").click();
+    await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "touch");
+    await page.locator('[data-tab="files"]').click();
+    await expect(recentRow(page, "README.md")).toBeVisible();
+    await expect.poll(() => rowsAt(44)).toEqual([]);
+    await browser.close();
+  });
+
   test(`${engine}: Files controls fit 320px and phone widths`, async ({ launchBrowser, serverPort, request }) => {
     const browser = await launchBrowser(engine);
     const page = await browser.newPage({ baseURL: `http://127.0.0.1:${serverPort}` });

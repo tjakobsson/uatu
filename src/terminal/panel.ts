@@ -54,6 +54,7 @@ import { createVisualViewportSizer } from "../shared/visual-viewport";
 import { presentationLocalStorage, presentationSessionStorage } from "../shell/presentation-storage";
 import { persistPersonalWorkspaceState } from "../shell/personal-state";
 import { onUiModeChange, uiMode } from "../shell/ui-mode";
+import { shortcutsHeld } from "../shared/shortcut-hold";
 import {
   activeTab,
   onActiveTabChange,
@@ -1881,6 +1882,10 @@ export function setupTerminalPanel(
     "keydown",
     event => {
       if (event.altKey) return;
+      // The workspace switcher is modal: none of the panel's shortcuts
+      // (toggle, touch tab switch, split, Escape) reach the surfaces behind
+      // it; the switcher handles its own Escape.
+      if (shortcutsHeld()) return;
       if (event.key === "`" || event.key === "´") {
         if (!event.ctrlKey && !event.metaKey) return;
         if (event.shiftKey) {
@@ -1902,6 +1907,8 @@ export function setupTerminalPanel(
       // the main area and the user expects Esc to escape it regardless of
       // exact focus.
       if (event.key === "Escape") {
+        // Yield to an earlier capture handler that already consumed Escape.
+        if (event.defaultPrevented) return;
         const activeEntry = activePaneId ? panes.get(activePaneId) : undefined;
         const action = resolveTerminalEscapeAction({
           switcherOpen: isSwitcherOpen(),

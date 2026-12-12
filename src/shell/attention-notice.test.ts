@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { parseHTML } from "linkedom";
 import { AttentionNotices, attentionNoticeHref, QUIET_BEFORE_NOTICE_MS } from "./attention-notice";
 import type { WorkspaceActivity } from "../shared/live-protocol";
 
@@ -106,7 +107,14 @@ test("a workspace that leaves the list takes its notice and its baseline with it
 });
 
 test("Open goes to the workspace and asks it for the waiting conversation", () => {
-  expect(attentionNoticeHref("my project")).toBe("/s/my%20project/?awaiting=1");
+  const { document } = parseHTML('<html><head><meta name="uatu-hub" content="true"></head><body></body></html>');
+  const saved = globalThis.document;
+  Reflect.set(globalThis, "document", document);
+  try {
+    expect(attentionNoticeHref("my project")).toBe("/s/my%20project/?awaiting=1");
+  } finally {
+    Reflect.set(globalThis, "document", saved);
+  }
 });
 
 test("the broker's momentary idle before it has read a workspace is not a new question", () => {

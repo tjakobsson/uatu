@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { parseHTML } from "linkedom";
 
-import { appBasePath, appDocumentRelativePath, appPathname, appUrl, resetAppBasePathForTests, hubUrl, isHubPage } from "./app-url";
+import { appBasePath, appDocumentRelativePath, appPathname, appUrl, resetAppBasePathForTests, hubUrl, hubWorkspaceUrl, isHubPage, workspaceIdFromBasePath } from "./app-url";
 
 // app-url reads the injected meta tag through the global `document`, which
 // bun test does not provide — install a linkedom document per scenario and
@@ -45,6 +45,14 @@ describe("appUrl", () => {
     expect(hubUrl("/push-worker.js")).toBe("/push-worker.js");
     expect(appUrl("/api/state")).toBe("/s/alpha/api/state");
     expect(() => hubUrl("//other.example/worker.js")).toThrow();
+  });
+  test("a workspace's Hub page is /s/<encoded id>/, only on a Hub page", () => {
+    installDocument("/s/alpha/");
+    expect(() => hubWorkspaceUrl("beta")).toThrow();
+    const meta = document.createElement("meta");
+    meta.name = "uatu-hub"; meta.content = "true"; document.head.append(meta);
+    expect(hubWorkspaceUrl("my project")).toBe("/s/my%20project/");
+    expect(workspaceIdFromBasePath(hubWorkspaceUrl("my project"))).toBe("my project");
   });
   test("is the identity at the default base path", () => {
     installDocument();

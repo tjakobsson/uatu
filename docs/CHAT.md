@@ -10,7 +10,8 @@ broken never blocks the others.
 
 ## Personal Hub chat preferences
 
-The workspace Hub menu links to **Settings → Personal chat preferences**.
+The workspace switcher's footer links to **Settings**, which holds
+**Personal chat preferences**.
 The compact **Keep workers running when I steer** switch
 defaults ON only for an absent account record. It belongs to your account on
 that Hub across devices and workspaces, not other users, machine agent logins,

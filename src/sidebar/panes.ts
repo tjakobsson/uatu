@@ -2,7 +2,14 @@
 // menu. The pure data shapes (`PaneId`, `PaneState`, `ALL_PANE_DEFS`) live
 // in `shell/state.ts`; this module is the DOM-interaction half.
 
-import { paneParticipatesInStack } from "./pane-stack";
+import {
+  MIN_PANE_CONTENT_PX,
+  allocatePaneHeights,
+  paneParticipatesInStack,
+  requestsForFittedHeights,
+  tradePaneHeight,
+  type PaneHeightRequest,
+} from "./pane-stack";
 import { renderSidebar } from "./shell";
 import { onRevealUsagePane } from "../chat/usage-pane";
 import { escapeHtml, escapeHtmlAttribute } from "../shared/html";
@@ -14,6 +21,7 @@ import {
   type PaneState,
 } from "../shell/state";
 import { presentationLocalStorage } from "../shell/presentation-storage";
+import { onUiModeChange, uiMode } from "../shell/ui-mode";
 
 const panelsToggleElementMaybe = document.querySelector<HTMLButtonElement>("#panels-toggle");
 const panelsMenuElementMaybe = document.querySelector<HTMLDivElement>("#panels-menu");
@@ -31,6 +39,64 @@ const panelsMenuElement: HTMLDivElement = panelsMenuElementMaybe;
 // pane layout through this instead of assigning directly.
 export function setPaneState(next: PaneState): void {
   appState.panes = next;
+}
+
+// Touch mode's pane stack is an accordion: one pane is expanded at a time
+// and takes the stack's remaining height, the others are slim header rows,
+// and a pane's title toggles it. Which pane is expanded is its own per-device
+// preference, kept apart from the desktop layout's collapsed flags and
+// heights so switching an iPad between modes leaves the desktop stack as it
+// was. `null`: every pane folded.
+const TOUCH_EXPANDED_PANE_KEY = "uatu:touch-expanded-pane";
+const DEFAULT_TOUCH_EXPANDED_PANE: PaneId = "files";
+
+function readTouchExpandedPane(): PaneId | null {
+  try {
+    const raw = presentationLocalStorage()?.getItem(TOUCH_EXPANDED_PANE_KEY);
+    if (raw === "none") return null;
+    if (raw && isPaneId(raw)) return raw;
+  } catch {
+    // Ignore storage failures (private mode, quota, etc.).
+  }
+  return DEFAULT_TOUCH_EXPANDED_PANE;
+}
+
+let touchExpandedPane: PaneId | null = readTouchExpandedPane();
+
+function touchAccordion(): boolean {
+  return uiMode() === "touch";
+}
+
+// Whether a pane is folded to its header in the current mode.
+export function paneCollapsed(id: PaneId): boolean {
+  return touchAccordion() ? touchExpandedPane !== id : appState.panes[id].collapsed;
+}
+
+// Expands or folds a pane in the current mode and persists that mode's
+// preference. In touch mode, expanding one pane folds the others.
+function setPaneExpanded(id: PaneId, expanded: boolean): void {
+  if (touchAccordion()) {
+    touchExpandedPane = expanded ? id : touchExpandedPane === id ? null : touchExpandedPane;
+    try {
+      presentationLocalStorage()?.setItem(TOUCH_EXPANDED_PANE_KEY, touchExpandedPane ?? "none");
+    } catch {
+      // Ignore storage failures (private mode, quota, etc.).
+    }
+    return;
+  }
+  appState.panes[id].collapsed = !expanded;
+  persistPaneState();
+}
+
+// Shows a pane and expands it (the Search shortcut, the Usage pin, the panels
+// menu), leaving every other pane's stored state alone on desktop.
+export function revealPane(id: PaneId): void {
+  const pane = appState.panes[id];
+  if (pane.visible && !paneCollapsed(id)) return;
+  pane.visible = true;
+  setPaneExpanded(id, true);
+  persistPaneState();
+  renderSidebar();
 }
 
 export function initSidebarPanes() {
@@ -51,7 +117,7 @@ export function initSidebarPanes() {
     }
     appState.panes[paneId].visible = target.checked;
     if (target.checked) {
-      appState.panes[paneId].collapsed = false;
+      setPaneExpanded(paneId, true);
     }
     persistPaneState();
     renderSidebar();
@@ -75,44 +141,47 @@ export function initSidebarPanes() {
       if (!paneId || !isPaneId(paneId)) {
         return;
       }
-      appState.panes[paneId].collapsed = !appState.panes[paneId].collapsed;
-      persistPaneState();
+      setPaneExpanded(paneId, paneCollapsed(paneId));
       renderSidebar();
     });
+  });
+
+  // Touch mode: a pane's title is its accordion toggle (syncPaneTitle).
+  document.querySelector(".pane-stack")?.addEventListener("click", event => {
+    const toggle = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-pane-toggle]");
+    const paneId = toggle?.dataset.paneToggle;
+    if (!paneId || !isPaneId(paneId)) return;
+    setPaneExpanded(paneId, paneCollapsed(paneId));
+    renderSidebar();
+  });
+  onUiModeChange(() => {
+    syncPaneDom();
+    schedulePaneHeightNormalization();
   });
 
   document.querySelectorAll<HTMLElement>("[data-pane-resizer]").forEach(resizer => {
     resizer.addEventListener("pointerdown", event => {
       const paneId = resizer.dataset.paneResizer as PaneId | undefined;
       const pane = paneId ? document.querySelector<HTMLElement>(`[data-pane-id="${paneId}"]`) : null;
-      if (!paneId || !isPaneId(paneId) || !pane) {
+      if (!paneId || !isPaneId(paneId) || !pane || paneCollapsed(paneId)) {
+        return;
+      }
+      // The last visible pane has no pane below it: it trades with the pane
+      // that grows to fill the stack.
+      const partner = nextVisiblePane(paneId) ?? growPaneElement(paneId);
+      if (!partner) {
         return;
       }
       event.preventDefault();
       resizer.setPointerCapture(event.pointerId);
-      normalizePaneHeightsToStack();
       const startY = event.clientY;
-      const startHeight = pane.getBoundingClientRect().height;
-      const nextPane = nextVisiblePane(paneId);
-      const nextStartHeight = nextPane?.getBoundingClientRect().height ?? 0;
-      const totalHeight = startHeight + nextStartHeight;
-      const minHeight = 72;
+      const drag = startBoundaryDrag(pane, partner);
 
       const onMove = (moveEvent: PointerEvent) => {
-        const delta = moveEvent.clientY - startY;
-        const maxHeight = nextPane ? totalHeight - minHeight : 520;
-        const nextHeight = Math.max(minHeight, Math.min(maxHeight, startHeight + delta));
-        appState.panes[paneId].height = Math.round(nextHeight);
-        if (nextPane) {
-          const nextPaneId = nextPane.dataset.paneId as PaneId | undefined;
-          if (nextPaneId && isPaneId(nextPaneId)) {
-            appState.panes[nextPaneId].height = Math.round(totalHeight - nextHeight);
-          }
-        }
-        syncPaneDom();
+        drag.move(moveEvent.clientY - startY);
       };
       const onUp = () => {
-        persistPaneState();
+        drag.end();
         resizer.removeEventListener("pointermove", onMove);
         resizer.removeEventListener("pointerup", onUp);
         resizer.removeEventListener("pointercancel", onUp);
@@ -144,7 +213,9 @@ export function initSidebarPanes() {
       let lastTapY = 0;
       header.addEventListener("pointerdown", event => {
         const target = event.target as HTMLElement | null;
-        if (target?.closest("button, select, input, [role='radiogroup']")) {
+        // Touch mode's accordion has one expanded pane and no boundaries to
+        // drag; its title button toggles instead.
+        if (touchAccordion() || target?.closest("button, select, input, [role='radiogroup']")) {
           return;
         }
         const pane = header.closest<HTMLElement>("[data-pane-id]");
@@ -152,17 +223,14 @@ export function initSidebarPanes() {
         if (!pane || !paneId || !isPaneId(paneId)) {
           return;
         }
-        // The topmost visible pane has no boundary above it to drag, but
-        // its header still takes the double-tap.
-        const prevPane = previousVisiblePane(paneId);
+        // The topmost visible pane has no boundary above it to drag, and a
+        // collapsed pane has no body to resize, but its header still takes the
+        // double-tap.
+        const prevPane = paneCollapsed(paneId) ? null : previousVisiblePane(paneId);
         const prevPaneId = prevPane?.dataset.paneId as PaneId | undefined;
-        const dragTarget = prevPane && prevPaneId && isPaneId(prevPaneId)
-          ? { pane: prevPane, paneId: prevPaneId }
+        const drag = prevPane && prevPaneId && isPaneId(prevPaneId)
+          ? startBoundaryDrag(prevPane, pane)
           : null;
-
-        if (dragTarget) {
-          normalizePaneHeightsToStack();
-        }
         // Capture up front, exactly like the resizer above. Touch gets
         // implicit capture, but a coarse-primary hybrid (touchscreen +
         // mouse) does not: without this the pointer can leave the header
@@ -178,15 +246,11 @@ export function initSidebarPanes() {
           // must not abort the handler before the listeners below register.
         }
         const startY = event.clientY;
-        const prevStartHeight = dragTarget?.pane.getBoundingClientRect().height ?? 0;
-        const startHeight = pane.getBoundingClientRect().height;
-        const totalHeight = prevStartHeight + startHeight;
-        const minHeight = 72;
         const dragThreshold = 8;
         let dragging = false;
 
         const onMove = (moveEvent: PointerEvent) => {
-          if (!dragTarget) {
+          if (!drag) {
             return;
           }
           const delta = moveEvent.clientY - startY;
@@ -196,17 +260,11 @@ export function initSidebarPanes() {
             }
             dragging = true;
           }
-          const prevHeight = Math.max(
-            minHeight,
-            Math.min(totalHeight - minHeight, prevStartHeight + delta),
-          );
-          appState.panes[dragTarget.paneId].height = Math.round(prevHeight);
-          appState.panes[paneId].height = Math.round(totalHeight - prevHeight);
-          syncPaneDom();
+          drag.move(delta);
         };
         const onUp = (upEvent: PointerEvent) => {
           if (dragging) {
-            persistPaneState();
+            drag?.end();
           } else {
             // A clean tap. Two of them close together on the same header
             // toggle collapse — the reachable version of the − / + button.
@@ -217,8 +275,7 @@ export function initSidebarPanes() {
                 DOUBLE_TAP_SLOP_PX;
             if (isDoubleTap) {
               lastTapAt = 0;
-              appState.panes[paneId].collapsed = !appState.panes[paneId].collapsed;
-              persistPaneState();
+              setPaneExpanded(paneId, paneCollapsed(paneId));
               renderSidebar();
             } else {
               lastTapAt = now;
@@ -232,7 +289,7 @@ export function initSidebarPanes() {
         };
         const onCancel = () => {
           if (dragging) {
-            persistPaneState();
+            drag?.end();
           }
           header.removeEventListener("pointermove", onMove);
           header.removeEventListener("pointerup", onUp);
@@ -247,14 +304,20 @@ export function initSidebarPanes() {
 
   // The chat readout's "Keep in sidebar" pin: reveal the Usage pane the way
   // the panels menu would, leaving every other pane's persisted state alone.
-  onRevealUsagePane(() => {
-    const pane = appState.panes.usage;
-    if (pane.visible && !pane.collapsed) return;
-    pane.visible = true;
-    pane.collapsed = false;
-    persistPaneState();
-    renderSidebar();
-  });
+  onRevealUsagePane(() => revealPane("usage"));
+
+  // Refit the panes whenever the stack's height changes: a window resize, a
+  // mode switch, or touch mode's Files tab appearing (the stack measures 0
+  // while another tab is in front, so a fit made then is skipped).
+  const stack = document.querySelector<HTMLElement>(".pane-stack");
+  if (stack && typeof ResizeObserver === "function") {
+    let stackHeight = -1;
+    new ResizeObserver(() => {
+      if (stack.clientHeight === stackHeight) return;
+      stackHeight = stack.clientHeight;
+      schedulePaneHeightNormalization();
+    }).observe(stack);
+  }
 
   syncPaneDom();
   renderPanelsMenu();
@@ -264,7 +327,7 @@ function nextVisiblePane(paneId: PaneId): HTMLElement | null {
   const index = ALL_PANE_DEFS.findIndex(pane => pane.id === paneId);
   for (const candidate of ALL_PANE_DEFS.slice(index + 1)) {
     const state = appState.panes[candidate.id];
-    if (!state.visible || state.collapsed) {
+    if (!state.visible || paneCollapsed(candidate.id)) {
       continue;
     }
     return document.querySelector<HTMLElement>(`[data-pane-id="${candidate.id}"]`);
@@ -276,12 +339,18 @@ function previousVisiblePane(paneId: PaneId): HTMLElement | null {
   const index = ALL_PANE_DEFS.findIndex(pane => pane.id === paneId);
   for (const candidate of ALL_PANE_DEFS.slice(0, Math.max(0, index)).reverse()) {
     const state = appState.panes[candidate.id];
-    if (!state.visible || state.collapsed) {
+    if (!state.visible || paneCollapsed(candidate.id)) {
       continue;
     }
     return document.querySelector<HTMLElement>(`[data-pane-id="${candidate.id}"]`);
   }
   return null;
+}
+
+// The pane that grows to fill the stack, unless it is `paneId` itself.
+function growPaneElement(paneId: PaneId): HTMLElement | null {
+  const growId = paneIdToGrow();
+  return growId && growId !== paneId ? document.querySelector<HTMLElement>(`[data-pane-id="${growId}"]`) : null;
 }
 
 // Exported so the Search pane can reveal itself from ⇧⌘F and have that
@@ -296,36 +365,68 @@ export function persistPaneState(): void {
 
 export function syncPaneDom() {
   const growPaneId = paneIdToGrow();
+  const touch = touchAccordion();
   for (const pane of ALL_PANE_DEFS) {
     const element = document.querySelector<HTMLElement>(`[data-pane-id="${pane.id}"]`);
     if (!element) {
       continue;
     }
     const state = appState.panes[pane.id];
+    const collapsed = paneCollapsed(pane.id);
     element.hidden = !state.visible;
-    element.classList.toggle("is-collapsed", state.collapsed);
-    if (state.height && !state.collapsed) {
+    element.classList.toggle("is-collapsed", collapsed);
+    if (touch && !collapsed) {
+      // The accordion's one expanded pane takes the rest of the stack.
+      element.style.flex = "1 1 0px";
+      delete element.dataset.paneFitted;
+    } else if (!touch && state.height && !collapsed) {
       element.style.flex = `${pane.id === growPaneId ? 1 : 0} 1 ${state.height}px`;
+      element.dataset.paneFitted = "true";
     } else {
       element.style.removeProperty("flex");
+      delete element.dataset.paneFitted;
     }
+    syncPaneTitle(element, pane, touch, collapsed);
     const button = element.querySelector<HTMLButtonElement>("[data-pane-collapse]");
     if (button) {
-      button.textContent = state.collapsed ? "+" : "−";
-      button.setAttribute("aria-label", `${state.collapsed ? "Expand" : "Collapse"} ${pane.label}`);
+      button.textContent = collapsed ? "+" : "−";
+      button.setAttribute("aria-label", `${collapsed ? "Expand" : "Collapse"} ${pane.label}`);
     }
   }
 }
 
+// Touch mode: the title is a button that toggles the pane (its ::before
+// covers the header row, so the whole row except the actions answers a tap);
+// desktop keeps the plain heading and its − / + button.
+function syncPaneTitle(element: HTMLElement, pane: (typeof ALL_PANE_DEFS)[number], touch: boolean, collapsed: boolean): void {
+  const heading = element.querySelector<HTMLHeadingElement>(":scope > .pane-header h2");
+  if (!heading) return;
+  let toggle = heading.querySelector<HTMLButtonElement>(":scope > [data-pane-toggle]");
+  const title = pane.label;
+  if (!touch) {
+    if (toggle) heading.textContent = title;
+    return;
+  }
+  if (!toggle) {
+    const body = element.querySelector<HTMLElement>(":scope > .pane-body");
+    if (body && !body.id) body.id = `pane-body-${pane.id}`;
+    toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "pane-toggle";
+    toggle.dataset.paneToggle = pane.id;
+    if (body) toggle.setAttribute("aria-controls", body.id);
+    toggle.textContent = title;
+    heading.replaceChildren(toggle);
+  }
+  toggle.setAttribute("aria-expanded", String(!collapsed));
+}
+
 function paneIdToGrow(): PaneId | null {
   const filesState = appState.panes.files;
-  if (filesState.visible && !filesState.collapsed) {
+  if (filesState.visible && !paneCollapsed("files")) {
     return "files";
   }
-  const visible = ALL_PANE_DEFS.filter(pane => {
-    const state = appState.panes[pane.id];
-    return state.visible && !state.collapsed;
-  });
+  const visible = ALL_PANE_DEFS.filter(pane => appState.panes[pane.id].visible && !paneCollapsed(pane.id));
   return visible.at(-1)?.id ?? null;
 }
 
@@ -341,10 +442,20 @@ export function schedulePaneHeightNormalization() {
   });
 }
 
-function normalizePaneHeightsToStack() {
+// What the stack fit works from: the expanded panes with their requests and
+// minimums, the height they share, and the pane that grows. Null when there
+// is nothing to fit (touch mode's accordion, a stack not laid out).
+type StackFit = {
+  panes: { id: PaneId; element: HTMLElement; request: PaneHeightRequest }[];
+  available: number;
+  growId: PaneId;
+};
+
+function measureStackFit(): StackFit | null {
   const stack = document.querySelector<HTMLElement>(".pane-stack");
-  if (!stack) {
-    return;
+  // Touch mode's accordion needs no allocation: its expanded pane flexes.
+  if (!stack || touchAccordion()) {
+    return null;
   }
 
   const visibleExpanded = ALL_PANE_DEFS
@@ -358,54 +469,106 @@ function normalizePaneHeightsToStack() {
         pane.element
         && paneParticipatesInStack({
           visible: pane.state.visible,
-          collapsed: pane.state.collapsed,
+          collapsed: paneCollapsed(pane.id),
         }),
       ),
     );
 
   if (visibleExpanded.length === 0) {
-    return;
+    return null;
   }
 
   const collapsedHeight = ALL_PANE_DEFS.reduce((sum, pane) => {
-    const state = appState.panes[pane.id];
-    if (!state.visible || !state.collapsed) {
+    if (!appState.panes[pane.id].visible || !paneCollapsed(pane.id)) {
       return sum;
     }
     const element = document.querySelector<HTMLElement>(`[data-pane-id="${pane.id}"]`);
     return sum + (element?.getBoundingClientRect().height ?? 0);
   }, 0);
-  const availableHeight = Math.max(0, stack.clientHeight - collapsedHeight);
-  if (availableHeight <= 0) {
+  const available = Math.max(0, stack.clientHeight - collapsedHeight);
+  if (available <= 0) {
+    return null;
+  }
+
+  return {
+    panes: visibleExpanded.map(pane => ({
+      id: pane.id,
+      element: pane.element,
+      request: {
+        id: pane.id,
+        requested: pane.state.height ?? pane.element.getBoundingClientRect().height,
+        minimum: paneMinimumHeight(pane.element),
+      },
+    })),
+    available,
+    growId: paneIdToGrow() ?? visibleExpanded.at(-1)!.id,
+  };
+}
+
+function normalizePaneHeightsToStack() {
+  const fit = measureStackFit();
+  if (!fit) {
     return;
   }
-
-  const minHeight = Math.min(72, Math.floor(availableHeight / visibleExpanded.length));
-  const heights = new Map<PaneId, number>();
-  for (const pane of visibleExpanded) {
-    heights.set(pane.id, Math.max(minHeight, pane.state.height ?? pane.element.getBoundingClientRect().height));
+  const heights = allocatePaneHeights(fit.panes.map(pane => pane.request), fit.available, fit.growId);
+  // The fit is the DOM's alone: the stored heights stay what the user asked
+  // for, so a window shrunk and then restored gets them back.
+  for (const pane of fit.panes) {
+    const height = Math.round(heights.get(pane.id) ?? 0);
+    pane.element.style.flex = `0 0 ${height}px`;
   }
+}
 
-  const total = Array.from(heights.values()).reduce((sum, height) => sum + height, 0);
-  if (total > availableHeight) {
-    const scale = availableHeight / total;
-    for (const [paneId, height] of heights) {
-      heights.set(paneId, Math.max(minHeight, Math.floor(height * scale)));
-    }
-  }
+// One boundary drag, shared by the desktop resizer and the coarse-pointer
+// header gesture: `grown` takes the pointer's travel from `partner`
+// (tradePaneHeight), starting from the stack's fit. Only those two panes move
+// in the DOM; every other pane keeps its fitted height. Their stored heights
+// are set so the next fit gives the same layout (requestsForFittedHeights),
+// and saved when the gesture ends, only if the boundary moved.
+function startBoundaryDrag(grown: HTMLElement, partner: HTMLElement): { move: (delta: number) => void; end: () => void } {
+  normalizePaneHeightsToStack();
+  const fit = measureStackFit();
+  const grownId = grown.dataset.paneId as PaneId;
+  const partnerId = partner.dataset.paneId as PaneId;
+  const start = {
+    grown: { height: grown.getBoundingClientRect().height, minimum: paneMinimumHeight(grown) },
+    partner: { height: partner.getBoundingClientRect().height, minimum: paneMinimumHeight(partner) },
+  };
+  let moved = false;
+  return {
+    move(delta) {
+      const next = tradePaneHeight(start.grown, start.partner, Math.round(delta));
+      if (!next) {
+        return;
+      }
+      grown.style.flex = `0 0 ${next.grown}px`;
+      partner.style.flex = `0 0 ${next.partner}px`;
+      grown.dataset.paneFitted = "true";
+      partner.dataset.paneFitted = "true";
+      const fitted = new Map([[grownId, next.grown], [partnerId, next.partner]]);
+      const requests = fit
+        ? requestsForFittedHeights(fit.panes.map(pane => pane.request), fit.available, fitted)
+        : fitted;
+      for (const [id, height] of requests) {
+        appState.panes[id as PaneId].height = Math.round(height);
+      }
+      moved = true;
+    },
+    end() {
+      if (moved) {
+        persistPaneState();
+      }
+    },
+  };
+}
 
-  let normalizedTotal = Array.from(heights.values()).reduce((sum, height) => sum + height, 0);
-  const growPaneId = paneIdToGrow() ?? visibleExpanded.at(-1)?.id;
-  if (growPaneId && normalizedTotal < availableHeight) {
-    heights.set(growPaneId, (heights.get(growPaneId) ?? minHeight) + (availableHeight - normalizedTotal));
-    normalizedTotal = availableHeight;
-  }
-
-  for (const pane of visibleExpanded) {
-    const height = heights.get(pane.id) ?? minHeight;
-    pane.state.height = Math.round(height);
-    pane.element.style.flex = `0 0 ${Math.round(height)}px`;
-  }
+// The smallest height an expanded pane may take: its fixed chrome (header
+// and any toolbar) plus a few rows of content. Every pane follows the same
+// rule, for the stack allocation and for both resize gestures.
+function paneMinimumHeight(pane: HTMLElement): number {
+  const chrome = Array.from(pane.querySelectorAll<HTMLElement>(":scope > .pane-header, .pane-toolbar"))
+    .reduce((sum, element) => sum + element.getBoundingClientRect().height, 0);
+  return Math.ceil(chrome) + MIN_PANE_CONTENT_PX;
 }
 
 export function renderPanelsMenu() {

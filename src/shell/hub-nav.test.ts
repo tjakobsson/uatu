@@ -2,40 +2,38 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { parseHTML } from "linkedom";
 
 import { resetAppBasePathForTests } from "../shared/app-url";
-import { worktreeForkIcon } from "./worktree-dialog";
 import { createLiveChannel, type LiveChannel, type LiveChannelStatus } from "./live-channel";
 import { disposeLiveChannel, installLiveChannelForTests, watchPageLifecycle } from "./live";
 import { currentSessionRunningFact, onCurrentSessionRunning, resetCurrentSessionRunningForTests } from "./session-running";
+import { checkoutStateWord } from "./checkout-model";
 import {
-  applyWorkspaceActivity,
-  checkoutBranchLabel,
-  childProvenanceLabel,
-  chipBranchLabel,
-  chipLabel,
-  chipDotClass,
-  currentSessionRunning,
   initHubNav,
   installHubNavigationForTests,
   installStopReconcileForTests,
-  isPlainActivation,
-  groupHubWorkspaces,
   parseHubState,
-  reconcileMenuEntries,
-  repositoryTitle,
-  sortHubWorkspaces,
   startFailureNeedsHubUnlock,
   startWorkspaceSession,
-  submitHubSignOut,
-  switcherBadge,
-  switcherBadgeLabel,
   workspaceIdFromBasePath,
-  workspaceMenuDetail,
-  workspaceMenuLabel,
-  workspaceMenuState,
 } from "./hub-nav";
 
 function summary(id: string, running: boolean, displayName = id, path = "/src/" + id) {
   return { id, displayName, path, running };
+}
+
+// Polls, a millisecond at a time and at most `attempts` times, until
+// `condition` holds. The assertion after it reports a timeout.
+async function waitFor(condition: () => boolean, attempts = 100): Promise<void> {
+  for (let attempt = 0; attempt < attempts && !condition(); attempt += 1) await Bun.sleep(1);
+}
+
+// Resolves once the work already queued has run: every pending microtask
+// (a fake fetch's answer and the page's handling of it are microtasks only)
+// and every zero-delay timer registered before this call (the stop
+// reconcile's schedule in these tests). An ordering, not a delay: used only
+// after the positive event a check depends on, to show that something did
+// not follow it.
+function queuedWorkDone(): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, 0));
 }
 
 describe("workspaceIdFromBasePath", () => {
@@ -51,70 +49,6 @@ describe("workspaceIdFromBasePath", () => {
     expect(workspaceIdFromBasePath("/s/")).toBeNull();
     expect(workspaceIdFromBasePath("/s/a/b/")).toBeNull();
     expect(workspaceIdFromBasePath("/s/%GG/")).toBeNull();
-  });
-});
-
-describe("sortHubWorkspaces", () => {
-  test("explicit repository parents override child activity ordering, not display names", () => {
-    const a = { ...summary("a", true, "Same name"), repositoryId: "repo-a" };
-    const b = { ...summary("b", true, "Same name"), repositoryId: "repo-b" };
-    const childA = { ...summary("child-a", false, "Old label"), repositoryId: "repo-a", parentId: "a", branch: "feature/login" };
-    const childB = { ...summary("child-b", true, "Old label"), repositoryId: "repo-b", parentId: "b", branch: "feature/login" };
-    const rows = [childB, childA, b, a];
-    expect(sortHubWorkspaces(rows, "child-a").map(row => row.id)).toEqual(["a", "child-a", "b", "child-b"]);
-    expect(workspaceMenuLabel(childA)).toBe("feature/login");
-    expect(workspaceMenuDetail(rows, childA)).toBeNull();
-    expect(workspaceMenuDetail(rows, a)).toBe("/src/a");
-    expect(parseHubState({ workspaces: rows })?.workspaces[0]).toMatchObject(childB);
-  });
-  test("orders current first, then running, then stopped, alphabetically within groups", () => {
-    const sorted = sortHubWorkspaces(
-      [
-        summary("zeta", false),
-        summary("beta", true),
-        summary("alpha", false),
-        summary("uatu", true),
-        summary("gamma", true),
-      ],
-      "uatu",
-    );
-    expect(sorted.map(workspace => workspace.id)).toEqual(["uatu", "beta", "gamma", "alpha", "zeta"]);
-  });
-
-  test("does not mutate the input", () => {
-    const input = [
-      summary("b", false),
-      summary("a", true),
-    ];
-    sortHubWorkspaces(input, null);
-    expect(input.map(workspace => workspace.id)).toEqual(["b", "a"]);
-  });
-});
-
-describe("chipDotClass", () => {
-  test("live only when the hub reports the current session running", () => {
-    expect(chipDotClass([summary("uatu", true)], "uatu")).toBe("indicator-dot is-live");
-    expect(chipDotClass([summary("uatu", false)], "uatu")).toBe("indicator-dot");
-  });
-
-  test("unknown or absent workspaces read as not running", () => {
-    expect(chipDotClass([], "uatu")).toBe("indicator-dot");
-    expect(chipDotClass([summary("other", true)], "uatu")).toBe("indicator-dot");
-    expect(chipDotClass([summary("uatu", true)], null)).toBe("indicator-dot");
-  });
-});
-
-describe("currentSessionRunning", () => {
-  test("reads the current workspace's running flag from the hub list", () => {
-    const list = [summary("uatu", true), summary("two", false)];
-    expect(currentSessionRunning(list, "uatu")).toBe(true);
-    expect(currentSessionRunning(list, "two")).toBe(false);
-  });
-
-  test("an unlisted or absent current workspace is unknown, not stopped", () => {
-    expect(currentSessionRunning([summary("uatu", true)], "gone")).toBeNull();
-    expect(currentSessionRunning([], "uatu")).toBeNull();
-    expect(currentSessionRunning([summary("uatu", false)], null)).toBeNull();
   });
 });
 
@@ -154,6 +88,7 @@ describe("startWorkspaceSession", () => {
     meta.setAttribute("name", "uatu-base-path");
     meta.setAttribute("content", "/s/uatu/");
     document.head.appendChild(meta);
+    document.head.insertAdjacentHTML("afterbegin", '<meta name="uatu-hub" content="true">');
     const savedDocument = globalThis.document;
     const savedWindow = globalThis.window;
     Reflect.set(globalThis, "document", document);
@@ -197,7 +132,7 @@ describe("startWorkspaceSession", () => {
       // the hold goes with the wait, so the next timed-out recovery
       // reloads as it always did, whatever the stalled request does later.
       for (const listener of [...listeners]) listener("live");
-      await Bun.sleep(0);
+      await queuedWorkDone();
       const later = requestManualRecovery();
       scheduled.at(-1)!();
       await later;
@@ -234,54 +169,34 @@ describe("startWorkspaceSession", () => {
   });
 });
 
-describe("chipLabel", () => {
-  test("uses the latest display name and falls back to the stable id", () => {
-    expect(chipLabel([summary("uatu", true, "Uatu Docs")], "uatu")).toBe("Uatu Docs");
-    expect(chipLabel([summary("other", true)], "uatu")).toBe("uatu");
-  });
-
-  // Decision F1 (2026-09-19, second round): the chip reads
-  // `<repository> <branch>` for EVERY checkout, so a child names its
-  // repository first — `atlas probe/first-attempt` — exactly the way its
-  // main checkout already reads `atlas main`.
-  test("names the repository and then the branch for every checkout in a repository family", () => {
-    const main = {
-      id: "atlas", displayName: "atlas", path: "/src/atlas", running: true,
-      repositoryId: "repo-1", branch: "main", createWorktree: true as const,
-    };
-    const child = {
-      id: "atlas-probe", displayName: "Probe", path: "/src/atlas.worktrees/probe", running: true,
-      repositoryId: "repo-1", parentId: "atlas", branch: "probe/first-attempt", ownership: "uatu" as const,
-    };
-    const loose = summary("notes", true, "Notes");
-    const family = [main, child, loose];
-    expect(chipLabel(family, "atlas-probe")).toBe("atlas");
-    expect(chipBranchLabel(family, "atlas-probe")).toBe("probe/first-attempt");
-    expect(chipLabel(family, "atlas")).toBe("atlas");
-    expect(chipBranchLabel(family, "atlas")).toBe("main");
-    // Detached and unknown heads stay explicit on the chip too.
-    expect(chipBranchLabel([{ ...main, detached: true }], "atlas")).toBe("Detached HEAD");
-    expect(chipBranchLabel([{ ...main, branch: undefined }], "atlas")).toBe("Branch unknown");
-    // A workspace outside any repository family keeps its display name and
-    // carries no branch at all.
-    expect(chipLabel(family, "notes")).toBe("Notes");
-    expect(chipBranchLabel(family, "notes")).toBeNull();
-    expect(chipBranchLabel(family, "missing")).toBeNull();
-  });
-});
-
 describe("parseHubState", () => {
+  test("keeps a child's explicit repository facts", () => {
+    const child = { ...summary("child-a", false, "Old label"), repositoryId: "repo-a", parentId: "a", branch: "feature/login" };
+    expect(parseHubState({ workspaces: [child] })?.workspaces[0]).toMatchObject(child);
+  });
+
+  test("parseHubState carries the Hub's verified ownership through to the switcher", () => {
+    const parsed = parseHubState({
+      workspaces: [
+        { id: "atlas-ext", running: false, parentId: "atlas", repositoryId: "repo-1", branch: "agent/outside", ownership: "external" },
+        { id: "atlas-bogus", running: false, parentId: "atlas", repositoryId: "repo-1", ownership: "invented" },
+      ],
+    });
+    expect(parsed!.workspaces[0]!.ownership).toBe("external");
+    expect(parsed!.workspaces[1]!.ownership).toBeUndefined();
+  });
+
   test("unavailable checkouts remain unavailable even while stale activity says running", () => {
     const state = parseHubState({ workspaces: [
       { ...summary("missing", true), repositoryId: "r", parentId: "main", availability: "missing" },
       { ...summary("replaced", true), repositoryId: "r", parentId: "main", availability: "replaced" },
     ] })!;
     const activity = new Map(state.workspaces.map(row => [row.id, { running: true, working: true, awaiting: false, finished: false }]));
-    expect(state.workspaces.map(row => workspaceMenuState(row, activity, state.workspaces)?.text)).toEqual(["Missing checkout", "Identity conflict"]);
+    expect(state.workspaces.map(row => checkoutStateWord(row, activity, state.workspaces)?.text)).toEqual(["Missing checkout", "Identity conflict"]);
   });
 
   // #504: a top-level registration whose folder is gone is reported missing
-  // too. The picker names it the way the dashboard does: a checkout when Hub
+  // too. The switcher names it the way the dashboard does: a checkout when Hub
   // state says it is one (a linked worktree, a main checkout that can fork,
   // or a main workspace with worktrees still registered under it), and a
   // folder otherwise — a deleted docs workspace is not a checkout.
@@ -293,7 +208,7 @@ describe("parseHubState", () => {
       { ...summary("beacon", false), createWorktree: true, availability: "missing" },
     ] })!;
     const activity = new Map();
-    expect(state.workspaces.map(row => workspaceMenuState(row, activity, state.workspaces)?.text))
+    expect(state.workspaces.map(row => checkoutStateWord(row, activity, state.workspaces)?.text))
       .toEqual(["Missing folder", "Missing checkout", "Missing checkout", "Missing checkout"]);
   });
 
@@ -330,36 +245,6 @@ describe("parseHubState", () => {
   });
 });
 
-describe("workspace menu labels", () => {
-  test("labels by display name and sorts by it within groups", () => {
-    const workspaces = [
-      summary("payments-service", false, "Payments API"),
-      summary("api", false, "Billing"),
-    ];
-    expect(workspaceMenuLabel(workspaces[0]!)).toBe("Payments API");
-    expect(sortHubWorkspaces(workspaces, null).map(workspace => workspace.id)).toEqual(["api", "payments-service"]);
-  });
-
-  test("duplicate display names get path detail; unique names get none", () => {
-    const duplicates = [
-      summary("api", true, "API", "/home/a/api"),
-      summary("api-2", false, "API", "/home/b/api"),
-      summary("docs", false, "Docs"),
-    ];
-    expect(workspaceMenuDetail(duplicates, duplicates[0]!)).toBe("/home/a/api");
-    expect(workspaceMenuDetail(duplicates, duplicates[1]!)).toBe("/home/b/api");
-    expect(workspaceMenuDetail(duplicates, duplicates[2]!)).toBeNull();
-  });
-
-  test("a duplicate without a path falls back to the stable id", () => {
-    const duplicates = [
-      summary("api", true, "API", ""),
-      summary("api-2", false, "API", ""),
-    ];
-    expect(workspaceMenuDetail(duplicates, duplicates[1]!)).toBe("api-2");
-  });
-});
-
 describe("startFailureNeedsHubUnlock", () => {
   test("locked-credential rejections route to the dashboard's unlock flow", () => {
     // The exact server messages from credential-context resolution.
@@ -370,161 +255,6 @@ describe("startFailureNeedsHubUnlock", () => {
   test("other failures stay inline in the switcher", () => {
     expect(startFailureNeedsHubUnlock("session for 'repo' failed to start: child exited (code 1)")).toBe(false);
     expect(startFailureNeedsHubUnlock("")).toBe(false);
-  });
-});
-
-describe("submitHubSignOut", () => {
-  // A minimal stand-in for the pieces of Document this touches; the unit
-  // suite runs without a DOM.
-  function fakeDocument() {
-    const form: Record<string, unknown> & { submitted: boolean } = { submitted: false };
-    form.submit = () => {
-      form.submitted = true;
-    };
-    const appended: unknown[] = [];
-    const doc = {
-      createElement: (tag: string) => {
-        form.tag = tag;
-        return form;
-      },
-      body: { appendChild: (node: unknown) => appended.push(node) },
-    };
-    return { doc: doc as unknown as Document, form, appended };
-  }
-
-  test("posts a form to the hub's origin-rooted logout route", () => {
-    const { doc, form } = fakeDocument();
-    submitHubSignOut(doc);
-    expect(form.tag).toBe("form");
-    expect(form.method).toBe("post");
-    // Origin-rooted on purpose: a session lives under /s/<id>/ but the hub's
-    // logout route is at the origin root.
-    expect(form.action).toBe("/logout");
-  });
-
-  test("submits a hidden form attached to the document", () => {
-    const { doc, form, appended } = fakeDocument();
-    submitHubSignOut(doc);
-    // A detached form does not submit, and a visible one would flash.
-    expect(form.hidden).toBe(true);
-    expect(appended).toEqual([form]);
-    expect(form.submitted).toBe(true);
-  });
-});
-
-describe("switcher activity", () => {
-  const facts = (running: boolean, working = false, awaiting = false, finished = false) => ({ running, working, awaiting, finished });
-
-  test("a question in another workspace badges the chip; agents merely working are a quieter note; the current workspace never counts", () => {
-    const list = [summary("uatu", true), summary("two", true), summary("three", true)];
-    const activity = new Map([
-      ["uatu", facts(true, true, true)],
-      ["two", facts(true, true, false)],
-      ["three", facts(true, false, false)],
-    ]);
-    expect(switcherBadge(list, activity, "uatu")).toEqual({ kind: "working", count: 1 });
-    activity.set("three", facts(true, true, true));
-    expect(switcherBadge(list, activity, "uatu")).toEqual({ kind: "awaiting", count: 1 });
-    // Answered from any device: the badge clears back to the quieter note.
-    activity.set("three", facts(true, true, false));
-    expect(switcherBadge(list, activity, "uatu")).toEqual({ kind: "working", count: 2 });
-    activity.set("two", facts(true, false, false));
-    activity.set("three", facts(false, true, true));
-    expect(switcherBadge(list, activity, "uatu")).toBeNull();
-  });
-
-  test("activity for a workspace the hub list no longer has never counts toward the badge", () => {
-    // Facts left over from before the workspace was forgotten: the stream
-    // never says so, and a reopened stream simply omits it.
-    const activity = new Map([
-      ["gone", facts(true, true, true)],
-      ["two", facts(true, true, false)],
-    ]);
-    expect(switcherBadge([summary("uatu", true), summary("two", true)], activity, "uatu")).toEqual({ kind: "working", count: 1 });
-    expect(switcherBadge([summary("uatu", true)], activity, "uatu")).toBeNull();
-    expect(switcherBadge([], activity, "uatu")).toBeNull();
-  });
-
-  test("finished work elsewhere badges the chip below awaiting and above working; the current workspace never counts", () => {
-    const list = [summary("uatu", true), summary("two", true), summary("three", true), summary("four", true)];
-    const activity = new Map([
-      ["uatu", facts(true, false, false, true)],
-      ["two", facts(true, true, false)],
-      ["three", facts(true, false, false, true)],
-      ["four", facts(true, false, true)],
-    ]);
-    // All three present: awaiting wins.
-    expect(switcherBadge(list, activity, "uatu")).toEqual({ kind: "awaiting", count: 1 });
-    // Answered: finished outranks the working dot.
-    activity.set("four", facts(true, true, false));
-    expect(switcherBadge(list, activity, "uatu")).toEqual({ kind: "finished", count: 1 });
-    activity.set("two", facts(true, false, false, true));
-    expect(switcherBadge(list, activity, "uatu")).toEqual({ kind: "finished", count: 2 });
-    // Viewed: back to the quieter note. The current workspace's own finish
-    // is never a badge — the user is looking at it.
-    activity.set("two", facts(true));
-    activity.set("three", facts(true));
-    expect(switcherBadge(list, activity, "uatu")).toEqual({ kind: "working", count: 1 });
-    activity.set("four", facts(true));
-    expect(switcherBadge(list, activity, "uatu")).toBeNull();
-    // A stopped workspace cannot be finished, whatever stale facts say.
-    activity.set("three", facts(false, false, false, true));
-    expect(switcherBadge(list, activity, "uatu")).toBeNull();
-  });
-
-  // The hub never sends finished alongside working or awaiting, but a payload
-  // that did must still read per the contract rather than by accident of
-  // branch order. Finished is cleared by work starting again, so for ONE
-  // workspace a live fact outranks it: working-and-finished is working,
-  // awaiting-and-finished is awaiting. The chip's awaiting > finished >
-  // working order ranks the kinds ACROSS workspaces, after each workspace
-  // has been read once.
-  test("a workspace reported both finished and busy reads as busy, in its entry and in the chip's count", () => {
-    const list = [summary("uatu", true), summary("two", true), summary("three", true), summary("four", true)];
-    const activity = new Map([
-      ["two", facts(true, true, false, true)],
-      ["three", facts(true, false, true, true)],
-      ["four", facts(true, true, true, true)],
-    ]);
-    expect(workspaceMenuState(summary("two", true), activity, [])).toEqual({ text: "working", tone: "working" });
-    expect(workspaceMenuState(summary("three", true), activity, [])).toEqual({ text: "awaiting you", tone: "awaiting" });
-    expect(workspaceMenuState(summary("four", true), activity, [])).toEqual({ text: "awaiting you", tone: "awaiting" });
-    expect(switcherBadge(list, activity, "uatu")).toEqual({ kind: "awaiting", count: 2 });
-    activity.delete("three");
-    activity.delete("four");
-    expect(switcherBadge(list, activity, "uatu")).toEqual({ kind: "working", count: 1 });
-    // Beside a genuinely finished workspace, the busy one is not counted as a
-    // second finish.
-    activity.set("three", facts(true, false, false, true));
-    expect(switcherBadge(list, activity, "uatu")).toEqual({ kind: "finished", count: 1 });
-  });
-
-  test("the badge is spoken, never colour alone", () => {
-    expect(switcherBadgeLabel({ kind: "awaiting", count: 1 })).toBe("1 workspace awaiting your reply");
-    expect(switcherBadgeLabel({ kind: "awaiting", count: 2 })).toBe("2 workspaces awaiting your reply");
-    expect(switcherBadgeLabel({ kind: "finished", count: 1 })).toBe("Work finished in 1 workspace");
-    expect(switcherBadgeLabel({ kind: "finished", count: 3 })).toBe("Work finished in 3 workspaces");
-    expect(switcherBadgeLabel({ kind: "working", count: 1 })).toBe("Agents working in 1 workspace");
-    expect(switcherBadgeLabel(null)).toBe("");
-  });
-
-  test("menu entries name stopped, awaiting, working, and finished; idle running entries stay quiet", () => {
-    const activity = new Map([["a", facts(true, true, true)], ["b", facts(true, true, false)], ["c", facts(true)], ["e", facts(true, false, false, true)]]);
-    expect(workspaceMenuState(summary("a", true), activity, [])).toEqual({ text: "awaiting you", tone: "awaiting" });
-    expect(workspaceMenuState(summary("b", true), activity, [])).toEqual({ text: "working", tone: "working" });
-    expect(workspaceMenuState(summary("c", true), activity, [])).toBeNull();
-    expect(workspaceMenuState(summary("d", true), activity, [])).toBeNull();
-    expect(workspaceMenuState(summary("e", true), activity, [])).toEqual({ text: "finished", tone: "finished" });
-    expect(workspaceMenuState(summary("a", false), activity, [])).toEqual({ text: "stopped", tone: "stopped" });
-    expect(workspaceMenuState(summary("e", false), activity, [])).toEqual({ text: "stopped", tone: "stopped" });
-  });
-
-  test("an activity update folds its running fact into the hub list without touching other entries", () => {
-    const list = [summary("uatu", true), summary("two", false)];
-    const updated = applyWorkspaceActivity(list, "two", facts(true, true, false));
-    expect(updated.map(workspace => workspace.running)).toEqual([true, true]);
-    expect(updated[0]).toBe(list[0]);
-    expect(applyWorkspaceActivity(list, "unknown", facts(true))).toEqual(list);
   });
 });
 
@@ -553,6 +283,7 @@ describe("initHubNav with the live activity topic", () => {
     meta.setAttribute("name", "uatu-base-path");
     meta.setAttribute("content", "/s/uatu/");
     document.head.appendChild(meta);
+    document.head.insertAdjacentHTML("afterbegin", '<meta name="uatu-hub" content="true">');
     setGlobal("document", document);
     setGlobal("window", window);
     setGlobal("Node", (window as unknown as Record<string, unknown>).Node);
@@ -582,7 +313,7 @@ describe("initHubNav with the live activity topic", () => {
     const toggle = document.querySelector<HTMLButtonElement>("#hub-toggle")!;
     const badge = document.querySelector<HTMLElement>("#hub-activity-badge")!;
     const menu = document.querySelector<HTMLElement>("#hub-menu")!;
-    for (let attempt = 0; attempt < 100 && control.hidden; attempt += 1) await Bun.sleep(1);
+    await waitFor(() => !control.hidden);
     expect(control.hidden).toBe(false);
     expect(badge.hidden).toBe(true);
     expect(deliver).not.toBeNull();
@@ -601,7 +332,7 @@ describe("initHubNav with the live activity topic", () => {
     const entryState = () => [...menu.querySelectorAll<HTMLElement>(".hub-menu-item")]
       .find(item => item.textContent?.includes("Payments"))
       ?.querySelector<HTMLElement>(".hub-menu-state")?.textContent ?? null;
-    expect(entryState()).toBe("awaiting you");
+    expect(entryState()).toBe("Awaiting you");
     // No conversation content or title reaches the menu.
     expect(menu.textContent).not.toContain("question");
 
@@ -611,10 +342,10 @@ describe("initHubNav with the live activity topic", () => {
     expect(badge.className).toBe("hub-activity-badge is-working");
     expect(badge.textContent).toBe("");
     expect(toggle.getAttribute("aria-label")).toContain("Agents working in 1 workspace");
-    expect(entryState()).toBe("working");
+    expect(entryState()).toBe("Working");
     deliver!("two", { running: true, working: false, awaiting: false });
     expect(badge.hidden).toBe(true);
-    expect(toggle.getAttribute("aria-label")).toBe("Switch workspace or open the hub dashboard");
+    expect(toggle.getAttribute("aria-label")).toMatch(/^Switch\. Working in [^.]+\.$/);
     expect(entryState()).toBeNull();
 
     // Work finished there unviewed: an accent count pill, the entry named,
@@ -624,7 +355,7 @@ describe("initHubNav with the live activity topic", () => {
     expect(badge.className).toBe("hub-activity-badge is-finished");
     expect(badge.textContent).toBe("1");
     expect(toggle.getAttribute("aria-label")).toContain("Work finished in 1 workspace");
-    expect(entryState()).toBe("finished");
+    expect(entryState()).toBe("Finished");
     expect([...menu.querySelectorAll<HTMLElement>(".hub-menu-state.is-finished")]).toHaveLength(1);
     deliver!("two", { running: true, working: false, awaiting: false, finished: false });
     expect(badge.hidden).toBe(true);
@@ -644,8 +375,10 @@ describe("initHubNav with the live activity topic", () => {
     const fetchesBefore = stateFetches;
     workspaces.push({ id: "three", displayName: "New", path: "/src/three", running: true });
     deliver!("three", { running: true, working: false, awaiting: true });
-    for (let attempt = 0; attempt < 100 && badge.hidden; attempt += 1) await Bun.sleep(1);
-    await Bun.sleep(5);
+    // Two reads: the one for the unknown workspace, and the stop reconcile's,
+    // whose zero-delay timer issues it. The poll wakes in a later timer
+    // turn, so the answer to the second read has been handled by then.
+    await waitFor(() => !badge.hidden && stateFetches === fetchesBefore + 2);
     expect(stateFetches).toBe(fetchesBefore + 2);
     // The list's stale word on the stopped session does not put the dot back.
     expect(chipDot.className).toBe("indicator-dot");
@@ -671,10 +404,6 @@ describe("initHubNav with the live activity topic", () => {
   const stopped: Facts = { running: false, working: false, awaiting: false, finished: false };
   const workspace = (id: string, displayName: string, running = true): Workspace =>
     ({ id, displayName, path: `/src/${id}`, running });
-  const waitFor = async (condition: () => boolean) => {
-    for (let attempt = 0; attempt < 100 && !condition(); attempt += 1) await Bun.sleep(1);
-  };
-  const settle = () => Bun.sleep(5);
 
   // A session page at /s/uatu/ on a hub, holding the page's real live channel
   // over fake streams and timers. Its document consumer does what
@@ -687,6 +416,7 @@ describe("initHubNav with the live activity topic", () => {
     meta.setAttribute("name", "uatu-base-path");
     meta.setAttribute("content", "/s/uatu/");
     document.head.appendChild(meta);
+    document.head.insertAdjacentHTML("afterbegin", '<meta name="uatu-hub" content="true">');
     let visibility = "visible";
     Object.defineProperty(document, "visibilityState", { get: () => visibility, configurable: true });
     setGlobal("document", document);
@@ -821,50 +551,6 @@ describe("initHubNav with the live activity topic", () => {
   }
   const hrefs = (items: HTMLAnchorElement[]) => items.map(item => item.getAttribute("href"));
 
-  test("a workspace forgotten while the page was hidden leaves no badge and no menu entry, though the stopped current workspace never lets the stream count as live", async () => {
-    const page = await mountHubPage([workspace("uatu", "Uatu"), workspace("two", "Payments"), workspace("scratch", "Scratch")]);
-    // An agent in Scratch is waiting on the user.
-    await page.boot([["uatu", idle], ["two", idle], ["scratch", awaiting]]);
-    expect(page.badge.hidden).toBe(false);
-    expect(page.badge.className).toBe("hub-activity-badge is-awaiting");
-
-    // The page goes to the background and releases its stream. Meanwhile,
-    // from another device, this workspace is stopped, and Scratch is stopped
-    // and forgotten.
-    page.hide();
-    expect(page.sources[0]!.closed).toBe(true);
-    page.hub.workspaces = [workspace("uatu", "Uatu", false), workspace("two", "Payments")];
-
-    // Shown again: a replacement stream opens. Nothing is asked of the hub
-    // before it says hello.
-    const fetchesBefore = page.hub.stateFetches;
-    const statusesBefore = page.statuses.length;
-    page.show();
-    expect(page.sources).toHaveLength(2);
-    await settle();
-    expect(page.hub.stateFetches).toBe(fetchesBefore);
-
-    // It says hello, its snapshot no longer mentions Scratch, and the stopped
-    // workspace's document topic is unavailable.
-    const replacement = page.latest();
-    replacement.hello("stream-shown");
-    replacement.activity("uatu", stopped);
-    replacement.activity("two", idle);
-    replacement.documentUnavailable();
-
-    await waitFor(() => page.badge.hidden === true);
-    // The stream never counted as live.
-    expect(page.statuses.slice(statusesBefore)).toEqual(["reconnecting"]);
-    expect(page.hub.stateFetches).toBe(fetchesBefore + 1);
-    expect(page.badge.hidden).toBe(true);
-    expect(page.toggle.getAttribute("aria-label")).toBe("Switch workspace or open the hub dashboard");
-    const entries = hrefs(page.openMenu());
-    expect(entries).toContain("/s/two/");
-    expect(entries).not.toContain("/s/scratch/");
-    expect(page.menu.textContent).not.toContain("Scratch");
-    expect(page.menu.textContent).not.toContain("awaiting you");
-  });
-
   for (const [interruption, failedAttempts] of [["a dropped connection", 0], ["a hub restart", 2]] as const) {
     test(`after ${interruption}, the list is read once, when the replacement stream says hello`, async () => {
       const page = await mountHubPage([workspace("uatu", "Uatu"), workspace("two", "Payments"), workspace("scratch", "Scratch")]);
@@ -882,7 +568,7 @@ describe("initHubNav with the live activity topic", () => {
         page.runPendingTimer();
       }
       expect(page.sources).toHaveLength(2 + failedAttempts);
-      await settle();
+      // As above: the exact count after hello catches a read issued late.
       expect(page.hub.stateFetches).toBe(fetchesBefore);
 
       page.latest().hello("stream-back");
@@ -897,7 +583,7 @@ describe("initHubNav with the live activity topic", () => {
       const fetchesAtOpen = page.hub.stateFetches;
       page.latest().documentState();
       expect(page.statuses.at(-1)).toBe("live");
-      await settle();
+      await queuedWorkDone();
       expect(page.hub.stateFetches).toBe(fetchesAtOpen);
     });
   }
@@ -918,7 +604,7 @@ describe("initHubNav with the live activity topic", () => {
       expect(page.heldAnswers()).toBe(1);
       if (order === "before") {
         page.release(0);
-        await settle();
+        await waitFor(() => page.badge.hidden === true);
         expect(page.badge.hidden).toBe(true);
       }
 
@@ -941,7 +627,7 @@ describe("initHubNav with the live activity topic", () => {
         // whose report is newer than the answer and is kept; Scratch's old
         // question, reported before the request, is dropped.
         page.release(0);
-        await settle();
+        await waitFor(() => page.badge.className === "hub-activity-badge is-working");
         expect(page.badge.className).toBe("hub-activity-badge is-working");
       }
 
@@ -954,7 +640,7 @@ describe("initHubNav with the live activity topic", () => {
       const items = page.openMenu();
       expect(hrefs(items)).toContain("/s/three/");
       const scratch = items.find(item => item.getAttribute("href") === "/s/scratch/");
-      expect(scratch?.querySelector(".hub-menu-state")?.textContent).toBe("stopped");
+      expect(scratch?.querySelector(".hub-menu-state")?.textContent).toBe("Stopped");
     });
   }
 
@@ -962,7 +648,6 @@ describe("initHubNav with the live activity topic", () => {
     installStopReconcileForTests([0, 0, 0]);
     const page = await mountHubPage([workspace("uatu", "Uatu"), workspace("two", "Payments")]);
     await page.boot([["uatu", idle], ["two", idle]]);
-    await settle();
     expect(page.facts).toEqual([null, true]);
     const fetchesBefore = page.hub.stateFetches;
 
@@ -973,7 +658,8 @@ describe("initHubNav with the live activity topic", () => {
     page.latest().activity("uatu", stopped);
     page.latest().documentUnavailable();
     await waitFor(() => page.hub.stateFetches === fetchesBefore + 3);
-    await settle();
+    // The third answer has been handled; a fourth read would be queued now.
+    await queuedWorkDone();
     expect(page.hub.stateFetches).toBe(fetchesBefore + 3);
     expect(currentSessionRunningFact()).toBe(true);
     expect(page.facts).toEqual([null, true]);
@@ -981,7 +667,7 @@ describe("initHubNav with the live activity topic", () => {
 
     // The child is back: no read, the fact is untouched.
     page.latest().activity("uatu", idle);
-    await settle();
+    await queuedWorkDone();
     expect(page.hub.stateFetches).toBe(fetchesBefore + 3);
     expect(currentSessionRunningFact()).toBe(true);
 
@@ -999,7 +685,7 @@ describe("initHubNav with the live activity topic", () => {
     page.hub.workspaces = [workspace("uatu", "Uatu"), workspace("two", "Payments")];
     page.latest().activity("uatu", idle);
     expect(currentSessionRunningFact()).toBe(true);
-    await settle();
+    await queuedWorkDone();
     expect(page.hub.stateFetches).toBe(fetchesBefore + 5);
     expect(page.toggle.querySelector(".indicator-dot")!.className).toBe("indicator-dot is-live");
   });
@@ -1008,7 +694,6 @@ describe("initHubNav with the live activity topic", () => {
     installStopReconcileForTests([0, 0]);
     const page = await mountHubPage([workspace("uatu", "Uatu"), workspace("two", "Payments")]);
     await page.boot([["uatu", idle], ["two", idle]]);
-    await settle();
     const fetchesBefore = page.hub.stateFetches;
 
     // A replacement stream's hello reads the list; the stop arrives while
@@ -1021,7 +706,9 @@ describe("initHubNav with the live activity topic", () => {
     expect(page.heldAnswers()).toBe(1);
     page.latest().activity("uatu", stopped);
     page.latest().documentUnavailable();
-    await settle();
+    // The reconcile's zero-delay attempt runs, finds the read outstanding,
+    // and issues none of its own.
+    await queuedWorkDone();
     expect(page.heldAnswers()).toBe(1);
     expect(currentSessionRunningFact()).toBe(true);
 
@@ -1048,19 +735,21 @@ describe("initHubNav with the live activity topic", () => {
     expect(currentSessionRunningFact()).toBe(true);
 
     page.release(0);
-    await settle();
+    await queuedWorkDone();
     expect(currentSessionRunningFact()).toBe(true);
     expect(page.facts).toEqual([null, true, false, true]);
     expect(page.toggle.querySelector(".indicator-dot")!.className).toBe("indicator-dot is-live");
-    const current = page.menu.querySelector<HTMLElement>('.hub-menu-item[href="/s/uatu/"]')!;
-    expect(current.querySelector(".hub-menu-state.is-stopped")).toBeNull();
+    // The current workspace is the status card, never a row; it no longer
+    // says Stopped or offers Start.
+    expect(page.menu.querySelector('.hub-menu-item[href="/s/uatu/"]')).toBeNull();
+    expect(page.menu.querySelector("#switcher-status")!.textContent).not.toContain("Stopped");
+    expect(page.menu.querySelector("[data-switcher-start]")).toBeNull();
   });
 
   test("a read already on its way that answers stale does not use up the schedule: the reconcile resumes with its own read", async () => {
     installStopReconcileForTests([0]);
     const page = await mountHubPage([workspace("uatu", "Uatu"), workspace("two", "Payments")]);
     await page.boot([["uatu", idle], ["two", idle]]);
-    await settle();
     const fetchesBefore = page.hub.stateFetches;
 
     // The menu opens and asks for the list; that answer is slow. The stop
@@ -1070,7 +759,8 @@ describe("initHubNav with the live activity topic", () => {
     expect(page.heldAnswers()).toBe(1);
     page.latest().activity("uatu", stopped);
     page.latest().documentUnavailable();
-    await settle();
+    // As above: the reconcile's attempt finds the read outstanding.
+    await queuedWorkDone();
     expect(page.heldAnswers()).toBe(1);
     expect(page.hub.stateFetches).toBe(fetchesBefore + 1);
 
@@ -1085,99 +775,10 @@ describe("initHubNav with the live activity topic", () => {
     expect(page.hub.stateFetches).toBe(fetchesBefore + 2);
   });
 
-  test("the current row offers Start only on the hub's word, not on an unreachable child", async () => {
-    installStopReconcileForTests([0]);
-    const page = await mountHubPage([workspace("uatu", "Uatu"), workspace("two", "Payments")]);
-    await page.boot([["uatu", idle], ["two", idle]]);
-    await settle();
-
-    // The stream says not running; the list keeps saying running.
-    page.latest().activity("uatu", stopped);
-    page.latest().documentUnavailable();
-    await settle();
-    expect(currentSessionRunningFact()).toBe(true);
-    const items = page.openMenu();
-    const current = items.find(item => item.getAttribute("href") === "/s/uatu/")!;
-    // Dot dark, like the chip; no "stopped", no Start.
-    expect(current.querySelector(".indicator-dot")!.className).toBe("indicator-dot");
-    expect(current.querySelector(".hub-menu-state.is-stopped")).toBeNull();
-    current.dispatchEvent(new (globalThis.window as unknown as { Event: typeof Event }).Event("click", { bubbles: true, cancelable: true }));
-    await settle();
-    expect(page.hub.starts).toEqual([]);
-  });
-
-  test("a start refused after the menu re-rendered still says so on the current row", async () => {
-    installStopReconcileForTests([0]);
-    const page = await mountHubPage([workspace("uatu", "Uatu"), workspace("two", "Payments")]);
-    await page.boot([["uatu", idle], ["two", idle]]);
-    page.hub.workspaces = [workspace("uatu", "Uatu", false), workspace("two", "Payments")];
-    page.latest().activity("uatu", stopped);
-    await waitFor(() => currentSessionRunningFact() === false);
-
-    let refuse!: () => void;
-    page.hub.startAnswer = () => new Promise<Response>(resolve => {
-      refuse = () => resolve(Response.json({ error: "a folder mutation is pending" }, { status: 409 }));
-    });
-    const row = () => page.menu.querySelector<HTMLElement>('.hub-menu-item[href="/s/uatu/"]')!;
-    const rowState = () => row().querySelector<HTMLElement>(".hub-menu-state.is-stopped")?.textContent ?? null;
-    page.openMenu();
-    await settle();
-    const before = row();
-    before.dispatchEvent(new (globalThis.window as unknown as { Event: typeof Event }).Event("click", { bubbles: true, cancelable: true }));
-    expect(rowState()).toBe("starting…");
-    // A second click while starting does not start again.
-    before.dispatchEvent(new (globalThis.window as unknown as { Event: typeof Event }).Event("click", { bubbles: true, cancelable: true }));
-    await waitFor(() => page.hub.starts.length === 1);
-    await settle();
-    expect(page.hub.starts).toEqual(["uatu"]);
-
-    // Payments reports activity: the open menu re-renders, replacing rows.
-    page.latest().activity("two", working);
-    expect(row()).not.toBe(before);
-    expect(rowState()).toBe("starting…");
-
-    refuse();
-    await waitFor(() => rowState() === "start failed");
-    expect(rowState()).toBe("start failed");
-
-    // Started elsewhere: the row's state clears with the running list.
-    page.hub.workspaces = [workspace("uatu", "Uatu"), workspace("two", "Payments")];
-    page.latest().activity("uatu", idle);
-    expect(row().querySelector(".hub-menu-state.is-stopped")).toBeNull();
-  });
-
-  test("the current workspace's menu row starts its stopped session and stays on the page", async () => {
-    installStopReconcileForTests([0]);
-    const page = await mountHubPage([workspace("uatu", "Uatu"), workspace("two", "Payments", false)]);
-    await page.boot([["uatu", idle], ["two", stopped]]);
-    page.hub.workspaces = [workspace("uatu", "Uatu", false), workspace("two", "Payments", false)];
-    page.latest().activity("uatu", stopped);
-    await waitFor(() => currentSessionRunningFact() === false);
-
-    const items = page.openMenu();
-    const current = items.find(item => item.getAttribute("href") === "/s/uatu/")!;
-    const state = current.querySelector<HTMLElement>(".hub-menu-state.is-stopped")!;
-    expect(state.textContent).toBe("stopped");
-    current.dispatchEvent(new (globalThis.window as unknown as { Event: typeof Event }).Event("click", { bubbles: true, cancelable: true }));
-    expect(state.textContent).toBe("starting…");
-    await waitFor(() => page.hub.starts.length === 1);
-    await settle();
-    expect(page.hub.starts).toEqual(["uatu"]);
-    // No navigation: the page is already here, and recovers from the stream.
-    expect(page.navigations).toEqual([]);
-
-    // Another stopped workspace's row still navigates on success.
-    const other = items.find(item => item.getAttribute("href") === "/s/two/")!;
-    other.dispatchEvent(new (globalThis.window as unknown as { Event: typeof Event }).Event("click", { bubbles: true, cancelable: true }));
-    await waitFor(() => page.navigations.length === 1);
-    expect(page.hub.starts).toEqual(["uatu", "two"]);
-    expect(page.navigations).toEqual(["/s/two/"]);
-  });
-
   test("the page's first stream saying hello asks the hub for nothing beyond the boot probe", async () => {
     const page = await mountHubPage([workspace("uatu", "Uatu"), workspace("two", "Payments")]);
     await page.boot([["uatu", idle], ["two", working]]);
-    await settle();
+    await queuedWorkDone();
     expect(page.hub.stateFetches).toBe(1);
     expect(page.statuses).toEqual(["live"]);
     expect(page.badge.className).toBe("hub-activity-badge is-working");
@@ -1190,6 +791,7 @@ describe("initHubNav with the live activity topic", () => {
     meta.setAttribute("name", "uatu-base-path");
     meta.setAttribute("content", "/s/uatu/");
     document.head.appendChild(meta);
+    document.head.insertAdjacentHTML("afterbegin", '<meta name="uatu-hub" content="true">');
     setGlobal("document", document);
     setGlobal("window", window);
     setGlobal("Node", (window as unknown as Record<string, unknown>).Node);
@@ -1221,7 +823,7 @@ describe("initHubNav with the live activity topic", () => {
     const toggle = document.querySelector<HTMLButtonElement>("#hub-toggle")!;
     const badge = document.querySelector<HTMLElement>("#hub-activity-badge")!;
     const menu = document.querySelector<HTMLElement>("#hub-menu")!;
-    for (let attempt = 0; attempt < 100 && control.hidden; attempt += 1) await Bun.sleep(1);
+    await waitFor(() => !control.hidden);
     deliver!("scratch", { running: true, working: true, awaiting: true });
     expect(badge.hidden).toBe(false);
 
@@ -1234,14 +836,15 @@ describe("initHubNav with the live activity topic", () => {
     workspaces = workspaces.filter(workspace => workspace.id !== "scratch");
     click();
     click();
-    for (let attempt = 0; attempt < 100 && !badge.hidden; attempt += 1) await Bun.sleep(1);
+    await waitFor(() => badge.hidden === true);
     expect(badge.hidden).toBe(true);
     const entries = () => [...menu.querySelectorAll<HTMLAnchorElement>(".hub-menu-item")].map(item => item.getAttribute("href"));
     expect(entries()).not.toContain("/s/scratch/");
 
     // The first, older answer finally lands.
     release();
-    await Bun.sleep(5);
+    // Its answer is handled; a resurrected entry would be on screen now.
+    await queuedWorkDone();
     expect(menu.hidden).toBe(false);
     expect(entries()).not.toContain("/s/scratch/");
     expect(badge.hidden).toBe(true);
@@ -1254,6 +857,7 @@ describe("initHubNav with the live activity topic", () => {
     meta.setAttribute("name", "uatu-base-path");
     meta.setAttribute("content", "/s/uatu/");
     document.head.appendChild(meta);
+    document.head.insertAdjacentHTML("afterbegin", '<meta name="uatu-hub" content="true">');
     setGlobal("document", document);
     setGlobal("window", window);
     setGlobal("Node", (window as unknown as Record<string, unknown>).Node);
@@ -1294,7 +898,7 @@ describe("initHubNav with the live activity topic", () => {
 
     const control = document.querySelector<HTMLElement>("#hub-control")!;
     const badge = document.querySelector<HTMLElement>("#hub-activity-badge")!;
-    for (let attempt = 0; attempt < 100 && control.hidden; attempt += 1) await Bun.sleep(1);
+    await waitFor(() => !control.hidden);
     expect(control.hidden).toBe(false);
     expect(badge.hidden).toBe(false);
     expect(badge.className).toBe("hub-activity-badge is-awaiting");
@@ -1337,6 +941,7 @@ describe("the viewed acknowledgement", () => {
     meta.setAttribute("name", "uatu-base-path");
     meta.setAttribute("content", "/s/uatu/");
     document.head.appendChild(meta);
+    document.head.insertAdjacentHTML("afterbegin", '<meta name="uatu-hub" content="true">');
     let visibility = "visible";
     Object.defineProperty(document, "visibilityState", { get: () => visibility, configurable: true });
     setGlobal("document", document);
@@ -1368,8 +973,11 @@ describe("the viewed acknowledgement", () => {
       dispose() {},
     } as unknown as LiveChannel);
     initHubNav();
-    for (let attempt = 0; attempt < 100 && probes === 0; attempt += 1) await Bun.sleep(1);
-    await Bun.sleep(2);
+    // A hub's probe answer registers the activity listener; a page without
+    // a hub registers nothing once the 404 has been handled.
+    if (options.hub === false) await queuedWorkDone();
+    else await waitFor(() => deliver !== null);
+    expect(probes).toBe(1);
     return {
       document,
       posts,
@@ -1378,9 +986,9 @@ describe("the viewed acknowledgement", () => {
       chatInView: (open: boolean) => document.documentElement.setAttribute("data-chat-panel", open ? "open" : "collapsed"),
       hide: () => { visibility = "hidden"; },
       surfaceActive: () => document.dispatchEvent(new window.Event("uatu:chat-surface-active")),
-      // Lets the POST's promise chain settle, as the page would between
-      // the hub's 204 and the next activity update.
-      settle: () => Bun.sleep(2),
+      // Lets the POSTs already answered be handled, as they would be
+      // between the hub's answer and the next activity update.
+      settle: queuedWorkDone,
     };
   }
 
@@ -1419,7 +1027,7 @@ describe("the viewed acknowledgement", () => {
     // The answer lands; the user is still looking at a finished chat, and
     // nothing else will cue.
     held.shift()!();
-    await page.settle();
+    await waitFor(() => page.posts.length === 2);
     expect(page.posts).toHaveLength(2);
     held.shift()!();
     await page.settle();
@@ -1432,10 +1040,10 @@ describe("the viewed acknowledgement", () => {
     page.chatInView(true);
     page.deliver("uatu", finished);
     await page.settle();
-    await page.settle();
     expect(page.posts).toHaveLength(1);
     // The next cue retries, once.
     page.surfaceActive();
+    await waitFor(() => page.posts.length === 2);
     await page.settle();
     expect(page.posts).toHaveLength(2);
   });
@@ -1473,687 +1081,5 @@ describe("the viewed acknowledgement", () => {
     page.surfaceActive();
     expect(page.delivered()).toBe(false);
     expect(page.posts).toEqual([]);
-  });
-});
-
-describe("reconcileMenuEntries", () => {
-  // Builds entries as the switcher does: a node plus the signature it was
-  // rendered with.
-  function fixture() {
-    const { document } = parseHTML("<div id=menu></div>");
-    const container = document.querySelector("#menu")!;
-    const signatures = new WeakMap<Element, string>();
-    const row = (id: string, text = id) => {
-      const node = document.createElement("a");
-      node.setAttribute("data-workspace-id", id);
-      node.textContent = text;
-      signatures.set(node, node.outerHTML);
-      return node;
-    };
-    const header = (id: string) => {
-      const node = document.createElement("div");
-      node.setAttribute("data-repository", id);
-      signatures.set(node, node.outerHTML);
-      return node;
-    };
-    const divider = () => {
-      const node = document.createElement("hr");
-      signatures.set(node, node.outerHTML);
-      return node;
-    };
-    return { container, signatures, row, header, divider };
-  }
-  const same = (actual: Element[], expected: Element[]) =>
-    actual.length === expected.length && actual.every((node, index) => node === expected[index]);
-
-  test("a pure reorder keeps every node and ends in exactly the new order", () => {
-    const { container, signatures, row, header, divider } = fixture();
-    const initial = [header("r"), row("a"), row("b"), divider(), row("c"), row("d")];
-    initial.forEach(node => container.appendChild(node));
-    const [r, a, b, hr, c, d] = initial;
-    reconcileMenuEntries(container, [row("d"), divider(), row("b"), header("r"), row("a"), row("c")], signatures);
-    expect(same([...container.children], [d!, hr!, b!, r!, a!, c!])).toBe(true);
-  });
-
-  test("changed entries are replaced, vanished ones removed, new ones inserted, duplicates paired in order", () => {
-    const { container, signatures, row, divider } = fixture();
-    const initial = [row("a"), divider(), row("x", "first"), row("x", "second"), divider(), row("gone")];
-    initial.forEach(node => container.appendChild(node));
-    const [a, hr1, x1, x2, hr2] = initial;
-    const changed = row("a", "renamed");
-    const added = row("new");
-    reconcileMenuEntries(container, [added, changed, divider(), row("x", "first"), row("x", "second"), divider()], signatures);
-    expect(same([...container.children], [added, changed, hr1!, x1!, x2!, hr2!])).toBe(true);
-    expect([...container.children].includes(a!)).toBe(false);
-  });
-});
-
-describe("repository identity around the workspace selector", () => {
-  const atlas = {
-    id: "atlas", displayName: "atlas", path: "/src/atlas", running: true,
-    repositoryId: "repo-1", branch: "main", createWorktree: true as const,
-  };
-  const trst = {
-    id: "atlas-trst", displayName: "Trst", path: "/src/atlas.worktrees/trst", running: true,
-    repositoryId: "repo-1", parentId: "atlas", branch: "Trst", ownership: "uatu" as const, sourceRef: "main",
-  };
-  const external = {
-    id: "atlas-ext", displayName: "agent/outside", path: "/src/atlas-agent", running: false,
-    repositoryId: "repo-1", parentId: "atlas", branch: "agent/outside", ownership: "external" as const,
-  };
-  const loose = { id: "notes", displayName: "Notes", path: "/src/notes", running: true };
-  const family = [atlas, trst, external, loose];
-
-  test("the repository is the parent for a child and its own name for a main checkout", () => {
-    expect(repositoryTitle(family, "atlas-trst")).toBe("atlas");
-    expect(repositoryTitle(family, "atlas")).toBe("atlas");
-    // A workspace outside any repository family has no repository at all.
-    expect(repositoryTitle(family, "notes")).toBeNull();
-    expect(repositoryTitle(family, "missing")).toBeNull();
-  });
-
-  test("grouping follows explicit parent/repository identity, never a display name", () => {
-    const entries = groupHubWorkspaces(family, "atlas-trst");
-    expect(entries.map(entry => entry.kind === "repository" ? `repo:${entry.main.id}` : `plain:${entry.workspace.id}`))
-      .toEqual(["repo:atlas", "plain:notes"]);
-    const repository = entries[0]!;
-    if (repository.kind !== "repository") throw new Error("expected a repository group");
-    expect(repository.children.map(child => child.id)).toEqual(["atlas-trst", "atlas-ext"]);
-    // A same-named workspace in another repository is never absorbed.
-    const twin = { ...atlas, id: "atlas-two", repositoryId: "repo-2" };
-    const separated = groupHubWorkspaces([...family, twin], "atlas");
-    expect(separated.filter(entry => entry.kind === "repository").length).toBe(2);
-  });
-
-  test("a child's label names its ownership; a main checkout's branch is explicit", () => {
-    expect(childProvenanceLabel(trst)).toBe("from main");
-    expect(childProvenanceLabel(external)).toBe("External worktree");
-    expect(childProvenanceLabel({ ...external, ownership: "uncertain" })).toBe("Ownership uncertain");
-    expect(childProvenanceLabel({ ...trst, sourceRef: undefined })).toBe("origin unknown");
-    expect(checkoutBranchLabel(atlas)).toBe("main");
-    expect(checkoutBranchLabel({ ...atlas, detached: true })).toBe("Detached HEAD");
-    expect(checkoutBranchLabel({ ...atlas, branch: undefined })).toBe("Branch unknown");
-  });
-
-  test("parseHubState carries the Hub's verified ownership through to the picker", () => {
-    const parsed = parseHubState({
-      workspaces: [
-        { id: "atlas-ext", running: false, parentId: "atlas", repositoryId: "repo-1", branch: "agent/outside", ownership: "external" },
-        { id: "atlas-bogus", running: false, parentId: "atlas", repositoryId: "repo-1", ownership: "invented" },
-      ],
-    });
-    expect(parsed!.workspaces[0]!.ownership).toBe("external");
-    expect(parsed!.workspaces[1]!.ownership).toBeUndefined();
-  });
-});
-
-describe("initHubNav renders the repository title and the grouped menu", () => {
-  const savedGlobals = new Map<string, unknown>();
-  const setGlobal = (key: string, value: unknown) => {
-    if (!savedGlobals.has(key)) savedGlobals.set(key, Reflect.get(globalThis, key));
-    Reflect.set(globalThis, key, value);
-  };
-
-  afterEach(() => {
-    disposeLiveChannel();
-    installLiveChannelForTests(null);
-    for (const [key, value] of savedGlobals) Reflect.set(globalThis, key, value);
-    savedGlobals.clear();
-    resetAppBasePathForTests();
-  });
-
-  // Boots hub-nav against a parsed index.html and a stubbed hub state, and
-  // resolves once the probe has unhidden the control.
-  async function mount(basePath: string, workspaces: unknown[]) {
-    const html = await Bun.file(`${import.meta.dir}/../index.html`).text();
-    const { document, window } = parseHTML(html);
-    const meta = document.createElement("meta");
-    meta.setAttribute("name", "uatu-base-path");
-    meta.setAttribute("content", basePath);
-    document.head.appendChild(meta);
-    setGlobal("document", document);
-    setGlobal("window", window);
-    setGlobal("Node", (window as unknown as Record<string, unknown>).Node);
-    resetAppBasePathForTests();
-    setGlobal("fetch", async (url: string) => {
-      if (url !== "/api/hub/state") return Response.json({ error: "unexpected" }, { status: 404 });
-      return Response.json({ worktreeApi: "/api/hub/worktrees", workspaces });
-    });
-    installLiveChannelForTests({
-      onActivity() { return () => {}; },
-      onStreamOpened() { return () => {}; },
-      subscribe() { return { close() {} }; },
-      dispose() {},
-    } as unknown as LiveChannel);
-
-    initHubNav();
-    const control = document.querySelector<HTMLElement>("#hub-control")!;
-    for (let attempt = 0; attempt < 200 && control.hidden; attempt += 1) await Bun.sleep(1);
-    expect(control.hidden).toBe(false);
-    return { document, window };
-  }
-
-  test("workspace Hub menu links to personal Settings without workspace-relative routing", async () => {
-    const { document, window } = await mount("/s/atlas/", []);
-    const toggle = document.querySelector<HTMLElement>("#hub-toggle")!;
-    toggle.dispatchEvent(new window.Event("click", { bubbles: true }));
-    const settings = document.querySelector<HTMLAnchorElement>('#hub-menu a[href="/settings#personal-chat-preferences-pane"]')!;
-    expect(settings).not.toBeNull();
-    expect(settings.textContent).toBe("Settings");
-    toggle.dispatchEvent(new window.Event("click", { bubbles: true }));
-    toggle.dispatchEvent(new window.Event("click", { bubbles: true }));
-    expect(document.querySelector('#hub-menu a[href="/settings#personal-chat-preferences-pane"]')).toBe(settings);
-  });
-
-  test("the chip names the repository, the menu groups by it, and no title line duplicates it", async () => {
-    const { document, window } = await mount("/s/atlas-trst/", [
-      { id: "atlas", displayName: "atlas", path: "/src/atlas", running: true, repositoryId: "repo-1", branch: "main", createWorktree: true },
-      { id: "atlas-trst", displayName: "Trst", path: "/src/atlas.worktrees/trst", running: true, repositoryId: "repo-1", parentId: "atlas", branch: "Trst", ownership: "uatu", sourceRef: "main" },
-      { id: "atlas-ext", displayName: "agent/outside", path: "/src/atlas-agent", running: false, repositoryId: "repo-1", parentId: "atlas", branch: "agent/outside", ownership: "external" },
-      { id: "notes", displayName: "Notes", path: "/src/notes", running: true },
-    ]);
-
-    // F1: the chip names this child's repository first, then its branch —
-    // the same two-part reading a main checkout's chip has. It is the ONLY
-    // place the repository is named: the separate title line above the
-    // selector was removed once the chip carried the repository for every
-    // checkout, so nothing repeats it (2026-09-19, second round).
-    expect(document.querySelector("#hub-repository")).toBeNull();
-    const chip = document.querySelector<HTMLElement>("#hub-current")!;
-    expect(chip.firstChild!.textContent).toBe("atlas");
-    expect(chip.querySelector(".hub-toggle-branch")!.textContent).toBe("Trst");
-
-    document.querySelector<HTMLElement>("#hub-toggle")!.dispatchEvent(new window.Event("click", { bubbles: true }));
-    const menu = document.querySelector<HTMLElement>("#hub-menu")!;
-    const header = menu.querySelector<HTMLElement>(".hub-menu-group")!;
-    expect(header.textContent).toContain("atlas");
-    // The group header is not a link and owns the repository's one fork.
-    expect(header.tagName).toBe("DIV");
-    expect(header.getAttribute("href")).toBeNull();
-    expect(header.querySelector("button")!.getAttribute("aria-label")).toBe("Add worktree to atlas");
-
-    const rows = [...menu.querySelectorAll<HTMLElement>(".hub-menu-item[data-workspace-id]")];
-    // The repository's main checkout leads its own group, its children
-    // follow in order, and the workspace outside any family comes after.
-    expect(rows.map(row => row.dataset.workspaceId)).toEqual(["atlas", "atlas-trst", "atlas-ext", "notes"]);
-    const row = (id: string) => menu.querySelector<HTMLElement>(`.hub-menu-item[data-workspace-id="${id}"]`)!;
-    // The repository's own main checkout row, under the header that already
-    // names the repository.
-    expect(row("atlas").querySelector(".hub-menu-label")!.textContent).toContain("main checkout");
-    expect(row("atlas").querySelector(".hub-menu-branch")!.textContent).toBe("main");
-    expect(row("atlas").style.paddingInlineStart).toBe("");
-    // F4: the header already groups them, so children share the main
-    // checkout's left edge; they carry the ownership labels beneath.
-    expect(row("atlas-trst").style.paddingInlineStart).toBe("");
-    expect(row("atlas-trst").querySelector(".hub-menu-provenance")!.textContent).toBe("from main");
-    expect(row("atlas-ext").querySelector(".hub-menu-provenance")!.textContent).toBe("External worktree");
-    // A workspace with no repository family stays a plain, unindented row
-    // with no group header of its own.
-    expect(row("notes").style.paddingInlineStart).toBe("");
-    expect(menu.querySelectorAll(".hub-menu-group")).toHaveLength(1);
-    // Only a main checkout has a fork control, and only one.
-    expect(menu.querySelectorAll('[aria-label^="Add worktree to"]')).toHaveLength(1);
-  });
-
-  test("a missing docs folder is labelled a folder in the picker, a missing worktree a checkout", async () => {
-    const { document, window } = await mount("/s/notes/", [
-      { id: "notes", displayName: "Notes", path: "/src/notes", running: true },
-      { id: "docs", displayName: "Docs", path: "/src/docs", running: false, availability: "missing" },
-      { id: "atlas", displayName: "atlas", path: "/src/atlas", running: false, repositoryId: "repo-1", branch: "main", createWorktree: true },
-      { id: "atlas-gone", displayName: "gone", path: "/src/atlas.worktrees/gone", running: false, repositoryId: "repo-1", parentId: "atlas", branch: "gone", ownership: "uatu", availability: "missing" },
-    ]);
-    document.querySelector<HTMLElement>("#hub-toggle")!.dispatchEvent(new window.Event("click", { bubbles: true }));
-    const menu = document.querySelector<HTMLElement>("#hub-menu")!;
-    const row = (id: string) => menu.querySelector<HTMLElement>(`.hub-menu-item[data-workspace-id="${id}"]`)!;
-    expect(row("docs").getAttribute("aria-disabled")).toBe("true");
-    expect(row("docs").querySelector(".hub-menu-state.is-stopped")!.textContent).toBe("Missing folder");
-    expect(row("docs").title).toBe("Folder missing. Restore it externally, then reopen the picker to refresh.");
-    expect(row("atlas-gone").getAttribute("aria-disabled")).toBe("true");
-    expect(row("atlas-gone").querySelector(".hub-menu-state.is-stopped")!.textContent).toBe("Missing checkout");
-    expect(row("atlas-gone").title).toBe("Checkout missing. Restore it externally, then reopen the picker to refresh.");
-  });
-
-  // Decisions F2–F4 (2026-09-19, second round): the fork control trails its
-  // group header, consecutive repositories are visibly divided, and no row is
-  // indented.
-  test("the fork trails each group header, consecutive groups are divided, and no child is indented", async () => {
-    const { document, window } = await mount("/s/atlas/", [
-      { id: "atlas", displayName: "atlas", path: "/src/atlas", running: true, repositoryId: "repo-1", branch: "main", createWorktree: true },
-      { id: "atlas-trst", displayName: "Trst", path: "/src/atlas.worktrees/trst", running: true, repositoryId: "repo-1", parentId: "atlas", branch: "Trst", ownership: "uatu", sourceRef: "main" },
-      { id: "beacon", displayName: "beacon", path: "/src/beacon", running: false, repositoryId: "repo-2", branch: "main", createWorktree: true },
-      { id: "beacon-probe", displayName: "probe", path: "/src/beacon.worktrees/probe", running: false, repositoryId: "repo-2", parentId: "beacon", branch: "probe/first-attempt", ownership: "external" },
-    ]);
-
-    document.querySelector<HTMLElement>("#hub-toggle")!.dispatchEvent(new window.Event("click", { bubbles: true }));
-    const menu = document.querySelector<HTMLElement>("#hub-menu")!;
-    const headers = [...menu.querySelectorAll<HTMLElement>(".hub-menu-group")];
-    expect(headers.map(header => header.dataset.repository)).toEqual(["atlas", "beacon"]);
-
-    // F2: the repository's name leads the header and its fork control is the
-    // header's last element, so the layout can push it to the trailing edge.
-    for (const header of headers) {
-      expect(header.firstElementChild!.className).toBe("hub-menu-label");
-      expect(header.lastElementChild!.tagName).toBe("BUTTON");
-      expect(header.lastElementChild!.className).toBe("hub-menu-fork");
-      // F11: the one shared glyph, straight from the dialog module's public
-      // surface — the dashboard's inlined copy draws the very same string.
-      // linkedom re-serializes self-closing tags with a space before "/>".
-      expect(header.lastElementChild!.innerHTML.replace(/ \/>/g, "/>")).toBe(worktreeForkIcon);
-      expect(worktreeForkIcon).toContain('viewBox="0 0 32 20"');
-    }
-
-    // F3: a separator of its own divides consecutive repository groups. The
-    // first group needs none — the menu's dashboard divider already precedes
-    // it — and the dividers around Hub dashboard and Sign out are untouched.
-    expect(headers[0]!.previousElementSibling!.className).toBe("hub-menu-divider");
-    expect(headers[1]!.previousElementSibling!.className).toBe("hub-menu-divider is-group");
-    expect(menu.querySelectorAll(".hub-menu-divider.is-group")).toHaveLength(1);
-    expect(menu.querySelectorAll(".hub-menu-divider")).toHaveLength(3);
-
-    // F6: the open menu is bounded to what is visible and scrolls, so a
-    // repository or two can never push Sign out past the bottom of a phone
-    // with no way back to it. The pixel bound is measured from the menu's
-    // own top; the stylesheet owns the scrolling itself.
-    expect(menu.style.getPropertyValue("--hub-menu-max-height")).toMatch(/^\d+px$/);
-
-    // F4: every row — main checkout and child alike — shares one left edge.
-    const rows = [...menu.querySelectorAll<HTMLElement>(".hub-menu-item[data-workspace-id]")];
-    expect(rows.map(row => row.dataset.workspaceId)).toEqual(["atlas", "atlas-trst", "beacon", "beacon-probe"]);
-    for (const row of rows) {
-      expect(row.style.paddingInlineStart).toBe("");
-      expect(row.style.marginInlineStart).toBe("");
-      expect(row.className).toBe("hub-menu-item");
-    }
-  });
-});
-
-describe("isPlainActivation", () => {
-  test("a plain primary click or a keyboard activation is ordinary; modifiers and other buttons are not", () => {
-    expect(isPlainActivation({})).toBe(true);
-    expect(isPlainActivation({ button: 0 })).toBe(true);
-    expect(isPlainActivation({ button: 1 })).toBe(false);
-    expect(isPlainActivation({ button: 2 })).toBe(false);
-    for (const key of ["metaKey", "ctrlKey", "shiftKey", "altKey"] as const) {
-      expect(isPlainActivation({ button: 0, [key]: true })).toBe(false);
-    }
-  });
-});
-
-describe("activating the current workspace in the switcher", () => {
-  const savedGlobals = new Map<string, unknown>();
-  const setGlobal = (key: string, value: unknown) => {
-    if (!savedGlobals.has(key)) savedGlobals.set(key, Reflect.get(globalThis, key));
-    Reflect.set(globalThis, key, value);
-  };
-
-  afterEach(() => {
-    disposeLiveChannel();
-    installLiveChannelForTests(null);
-    installHubNavigationForTests(null);
-    installStopReconcileForTests(null);
-    resetCurrentSessionRunningForTests();
-    for (const [key, value] of savedGlobals) Reflect.set(globalThis, key, value);
-    savedGlobals.clear();
-    resetAppBasePathForTests();
-  });
-
-  // A hub page on `/s/uatu/` whose list holds the current workspace, a
-  // running sibling that shares its display name, and a stopped one.
-  async function mountSwitcher(currentRunning: boolean) {
-    const html = await Bun.file(`${import.meta.dir}/../index.html`).text();
-    const { document, window } = parseHTML(html);
-    const meta = document.createElement("meta");
-    meta.setAttribute("name", "uatu-base-path");
-    meta.setAttribute("content", "/s/uatu/");
-    document.head.appendChild(meta);
-    setGlobal("document", document);
-    setGlobal("window", window);
-    setGlobal("Node", (window as unknown as Record<string, unknown>).Node);
-    resetAppBasePathForTests();
-
-    const starts: string[] = [];
-    const workspaces = [
-      { id: "uatu", displayName: "Uatu", path: "/src/uatu", running: currentRunning },
-      { id: "twin", displayName: "Uatu", path: "/src/twin", running: true },
-      { id: "cold", displayName: "Cold", path: "/src/cold", running: false },
-    ];
-    let stateReads = 0;
-    setGlobal("fetch", async (url: string, init?: { method?: string }) => {
-      if (url === "/api/hub/state") {
-        stateReads += 1;
-        return Response.json({ workspaces });
-      }
-      const start = /^\/api\/hub\/sessions\/([^/]+)\/start$/.exec(url);
-      if (start && init?.method === "POST") {
-        starts.push(decodeURIComponent(start[1]!));
-        return Response.json({ ok: true });
-      }
-      return Response.json({ error: "unexpected" }, { status: 404 });
-    });
-    installLiveChannelForTests({
-      onActivity() { return () => {}; },
-      onStreamOpened() { return () => {}; },
-      // A start of the current workspace waits for the channel to confirm
-      // live; the wait subscribes here and is released on teardown.
-      onStatus() { return () => {}; },
-      dispose() {},
-    } as unknown as LiveChannel);
-    const navigations: string[] = [];
-    installHubNavigationForTests(href => navigations.push(href));
-
-    initHubNav();
-    const control = document.querySelector<HTMLElement>("#hub-control")!;
-    const toggle = document.querySelector<HTMLButtonElement>("#hub-toggle")!;
-    const menu = document.querySelector<HTMLElement>("#hub-menu")!;
-    for (let attempt = 0; attempt < 100 && control.hidden; attempt += 1) await Bun.sleep(1);
-    expect(control.hidden).toBe(false);
-    // linkedom's focus() does not move activeElement; count the calls.
-    let toggleFocused = 0;
-    toggle.focus = () => { toggleFocused += 1; };
-
-    const open = () => {
-      toggle.dispatchEvent(new window.Event("click", { bubbles: true }));
-      expect(menu.hidden).toBe(false);
-    };
-    const entry = (id: string) => menu.querySelector<HTMLAnchorElement>(`.hub-menu-item[data-workspace-id="${id}"]`)!;
-    // A click as the browser dispatches one: cancelable, with the gesture's
-    // button and modifiers. Whether the anchor's navigation then happens is
-    // what `defaultPrevented` reports.
-    const click = (target: HTMLElement, init: { button?: number; metaKey?: boolean; ctrlKey?: boolean; shiftKey?: boolean } = {}) => {
-      const event = Object.assign(new window.Event("click", { bubbles: true, cancelable: true }), { button: 0, ...init });
-      target.dispatchEvent(event);
-      return event;
-    };
-    return { document, window, toggle, menu, open, entry, click, starts, navigations, workspaces, stateReads: () => stateReads, toggleFocused: () => toggleFocused };
-  }
-
-  test("the refresh an opening starts keeps every unchanged entry as the node already on screen", async () => {
-    const page = await mountSwitcher(true);
-    const readsBefore = page.stateReads();
-    page.open();
-    const shown = [...page.menu.children];
-    const twin = page.entry("twin");
-    const cold = page.entry("cold");
-    // The opening's background read answers with the same list: nothing a
-    // pointer, a keyboard focus or an in-flight click is on may be replaced.
-    for (let attempt = 0; attempt < 100 && page.stateReads() === readsBefore; attempt += 1) await Bun.sleep(1);
-    await Bun.sleep(5);
-    expect(page.stateReads()).toBe(readsBefore + 1);
-    // Identity, compared as booleans: a linkedom node diff never finishes printing.
-    expect(page.menu.children.length).toBe(shown.length);
-    expect([...page.menu.children].every((node, index) => node === shown[index])).toBe(true);
-
-    // A changed workspace re-renders only its own entry.
-    page.workspaces[1] = { ...page.workspaces[1]!, path: "/src/twin-moved" };
-    page.toggle.dispatchEvent(new page.window.Event("click", { bubbles: true }));
-    expect(page.menu.hidden).toBe(true);
-    page.open();
-    for (let attempt = 0; attempt < 100 && !page.entry("twin").textContent?.includes("twin-moved"); attempt += 1) await Bun.sleep(1);
-    expect(page.entry("twin").textContent).toContain("/src/twin-moved");
-    expect(page.entry("twin") === twin).toBe(false);
-    expect(page.entry("cold") === cold).toBe(true);
-    expect(page.menu.children.length).toBe(shown.length);
-  });
-
-  // Reopens the menu so its opening's refresh reads `page.workspaces` again,
-  // and resolves once the menu shows what `rendered` waits for.
-  async function refresh(page: Awaited<ReturnType<typeof mountSwitcher>>, rendered: () => boolean) {
-    page.toggle.dispatchEvent(new page.window.Event("click", { bubbles: true }));
-    expect(page.menu.hidden).toBe(true);
-    page.open();
-    for (let attempt = 0; attempt < 100 && !rendered(); attempt += 1) await Bun.sleep(1);
-    expect(rendered()).toBe(true);
-  }
-  const rowOrder = (menu: HTMLElement) =>
-    [...menu.querySelectorAll(".hub-menu-item[data-workspace-id]")].map(node => node.getAttribute("data-workspace-id"));
-
-  test("a workspace inserted above the row being pressed leaves that row the same node", async () => {
-    const page = await mountSwitcher(true);
-    page.open();
-    const twin = page.entry("twin");
-    const cold = page.entry("cold");
-    page.workspaces.splice(1, 0, { id: "alpha", displayName: "Alpha", path: "/src/alpha", running: true });
-    await refresh(page, () => page.entry("alpha") !== null);
-    expect(rowOrder(page.menu)).toEqual(["uatu", "alpha", "twin", "cold"]);
-    // Identity, compared as booleans: a linkedom node diff never finishes printing.
-    expect(page.entry("twin") === twin).toBe(true);
-    expect(page.entry("cold") === cold).toBe(true);
-  });
-
-  test("a workspace removed above the row being pressed leaves that row the same node", async () => {
-    const page = await mountSwitcher(true);
-    page.workspaces.splice(1, 0, { id: "alpha", displayName: "Alpha", path: "/src/alpha", running: true });
-    page.open();
-    for (let attempt = 0; attempt < 100 && page.entry("alpha") === null; attempt += 1) await Bun.sleep(1);
-    const twin = page.entry("twin");
-    const cold = page.entry("cold");
-    page.workspaces.splice(1, 1);
-    await refresh(page, () => page.entry("alpha") === null);
-    expect(rowOrder(page.menu)).toEqual(["uatu", "twin", "cold"]);
-    expect(page.entry("twin") === twin).toBe(true);
-    expect(page.entry("cold") === cold).toBe(true);
-  });
-
-  test("a reordered list keeps every unchanged entry's node and ends in the new order", async () => {
-    const page = await mountSwitcher(true);
-    page.open();
-    const current = page.entry("uatu");
-    const twin = page.entry("twin");
-    const cold = page.entry("cold");
-    const dashboard = page.menu.querySelector('a[href="/"]');
-    const signOut = page.menu.querySelector('a[href="/login"]');
-    // Cold starts running and moves up among the running rows, above twin.
-    page.workspaces[2] = { ...page.workspaces[2]!, running: true };
-    await refresh(page, () => !page.entry("cold").textContent?.includes("stopped"));
-    expect(rowOrder(page.menu)).toEqual(["uatu", "cold", "twin"]);
-    expect(page.entry("cold") === cold).toBe(false);
-    expect(page.entry("uatu") === current).toBe(true);
-    expect(page.entry("twin") === twin).toBe(true);
-    expect(page.menu.querySelector('a[href="/"]') === dashboard).toBe(true);
-    expect(page.menu.querySelector('a[href="/login"]') === signOut).toBe(true);
-    expect(page.menu.firstElementChild === dashboard).toBe(true);
-    expect(page.menu.lastElementChild === signOut).toBe(true);
-  });
-
-  test("a changed entry is replaced and keyboard focus follows it to the new node", async () => {
-    const page = await mountSwitcher(true);
-    page.open();
-    const twin = page.entry("twin");
-    // linkedom tracks no focus: model activeElement, which falls back to the
-    // body once the focused node leaves the document.
-    let focused: Element | null = null;
-    Object.defineProperty(page.document, "activeElement", {
-      configurable: true,
-      get: () => (focused !== null && page.document.contains(focused) ? focused : page.document.body),
-    });
-    const anchorPrototype = Object.getPrototypeOf(twin) as { focus: () => void };
-    const originalFocus = anchorPrototype.focus;
-    anchorPrototype.focus = function (this: Element) { focused = this; };
-    try {
-      twin.focus();
-      page.workspaces[1] = { ...page.workspaces[1]!, path: "/src/twin-moved" };
-      await refresh(page, () => page.entry("twin").textContent?.includes("twin-moved") === true);
-      expect(page.entry("twin") === twin).toBe(false);
-      expect(page.document.activeElement === page.entry("twin")).toBe(true);
-    } finally {
-      anchorPrototype.focus = originalFocus;
-    }
-  });
-
-  test("an ordinary click on the current running workspace closes the menu without navigating; siblings and other gestures keep the link", async () => {
-    const page = await mountSwitcher(true);
-    page.open();
-    const current = page.entry("uatu");
-    expect(current.getAttribute("aria-current")).toBe("true");
-    expect(current.getAttribute("href")).toBe("/s/uatu/");
-
-    const plain = page.click(current);
-    expect(plain.defaultPrevented).toBe(true);
-    expect(page.menu.hidden).toBe(true);
-    expect(page.toggleFocused()).toBe(1);
-    expect(page.navigations).toEqual([]);
-    expect(page.starts).toEqual([]);
-
-    // Keyboard activation dispatches the same plain click.
-    page.open();
-    expect(page.click(page.entry("uatu"), {}).defaultPrevented).toBe(true);
-    expect(page.menu.hidden).toBe(true);
-
-    // Open-elsewhere gestures are the anchor's to handle.
-    page.open();
-    expect(page.click(page.entry("uatu"), { metaKey: true }).defaultPrevented).toBe(false);
-    expect(page.click(page.entry("uatu"), { ctrlKey: true }).defaultPrevented).toBe(false);
-    expect(page.click(page.entry("uatu"), { shiftKey: true }).defaultPrevented).toBe(false);
-    expect(page.click(page.entry("uatu"), { button: 1 }).defaultPrevented).toBe(false);
-    expect(page.menu.hidden).toBe(false);
-
-    // A sibling with the same display name is matched by id, not name: its
-    // link navigates as any other running workspace's does.
-    const twin = page.entry("twin");
-    expect(twin.getAttribute("aria-current")).toBeNull();
-    expect(page.click(twin).defaultPrevented).toBe(false);
-    // Both carry the path that tells them apart.
-    expect(current.textContent).toContain("/src/uatu");
-    expect(twin.textContent).toContain("/src/twin");
-  });
-
-  test("the current stopped workspace keeps its Start action and never navigates", async () => {
-    const page = await mountSwitcher(false);
-    page.open();
-    const current = page.entry("uatu");
-    expect(current.textContent).toContain("stopped");
-    const event = page.click(current);
-    expect(event.defaultPrevented).toBe(true);
-    for (let attempt = 0; attempt < 50 && page.starts.length === 0; attempt += 1) await Bun.sleep(1);
-    expect(page.starts).toEqual(["uatu"]);
-    expect(page.navigations).toEqual([]);
-
-    // A stopped sibling starts and then navigates there.
-    const cold = page.entry("cold");
-    expect(page.click(cold).defaultPrevented).toBe(true);
-    for (let attempt = 0; attempt < 50 && page.navigations.length === 0; attempt += 1) await Bun.sleep(1);
-    expect(page.starts).toEqual(["uatu", "cold"]);
-    expect(page.navigations).toEqual(["/s/cold/"]);
-  });
-});
-
-describe("fork controls of main checkouts that share a display name", () => {
-  const savedGlobals = new Map<string, unknown>();
-  const setGlobal = (key: string, value: unknown) => {
-    if (!savedGlobals.has(key)) savedGlobals.set(key, Reflect.get(globalThis, key));
-    Reflect.set(globalThis, key, value);
-  };
-
-  afterEach(() => {
-    disposeLiveChannel();
-    installLiveChannelForTests(null);
-    for (const [key, value] of savedGlobals) Reflect.set(globalThis, key, value);
-    savedGlobals.clear();
-    resetAppBasePathForTests();
-  });
-
-  // Two registered repositories whose main checkouts are both named "docs":
-  // legal, and their fork controls both read "Add worktree to docs".
-  async function mountTwins() {
-    const html = await Bun.file(`${import.meta.dir}/../index.html`).text();
-    const { document, window } = parseHTML(html);
-    const meta = document.createElement("meta");
-    meta.setAttribute("name", "uatu-base-path");
-    meta.setAttribute("content", "/s/docs-a/");
-    document.head.appendChild(meta);
-    setGlobal("document", document);
-    setGlobal("window", window);
-    setGlobal("Node", (window as unknown as Record<string, unknown>).Node);
-    resetAppBasePathForTests();
-    const workspaces = [
-      { id: "docs-a", displayName: "docs", path: "/src/a/docs", running: true, repositoryId: "repo-a", branch: "main", createWorktree: true },
-      { id: "docs-b", displayName: "docs", path: "/src/b/docs", running: true, repositoryId: "repo-b", branch: "main", createWorktree: true },
-    ];
-    setGlobal("fetch", async (url: string) => {
-      if (url !== "/api/hub/state") return Response.json({ error: "unexpected" }, { status: 404 });
-      return Response.json({ worktreeApi: "/api/hub/worktrees", workspaces });
-    });
-    installLiveChannelForTests({
-      onActivity() { return () => {}; },
-      onStreamOpened() { return () => {}; },
-      subscribe() { return { close() {} }; },
-      dispose() {},
-    } as unknown as LiveChannel);
-
-    initHubNav();
-    const control = document.querySelector<HTMLElement>("#hub-control")!;
-    const toggle = document.querySelector<HTMLButtonElement>("#hub-toggle")!;
-    const menu = document.querySelector<HTMLElement>("#hub-menu")!;
-    for (let attempt = 0; attempt < 200 && control.hidden; attempt += 1) await Bun.sleep(1);
-    expect(control.hidden).toBe(false);
-    const open = () => {
-      toggle.dispatchEvent(new window.Event("click", { bubbles: true }));
-      expect(menu.hidden).toBe(false);
-    };
-    // Reopens the menu so its opening's refresh reads `workspaces` again, and
-    // resolves once the menu shows what `rendered` waits for.
-    const refresh = async (rendered: () => boolean) => {
-      toggle.dispatchEvent(new window.Event("click", { bubbles: true }));
-      expect(menu.hidden).toBe(true);
-      open();
-      for (let attempt = 0; attempt < 100 && !rendered(); attempt += 1) await Bun.sleep(1);
-      expect(rendered()).toBe(true);
-    };
-    const header = (id: string) => menu.querySelector<HTMLElement>(`.hub-menu-group[data-repository="${id}"]`)!;
-    const fork = (id: string) => header(id).querySelector<HTMLButtonElement>(".hub-menu-fork")!;
-    return { document, menu, open, refresh, fork, header, workspaces };
-  }
-
-  test("both controls speak the same name but carry their own checkout's id, apart from its row's", async () => {
-    const page = await mountTwins();
-    page.open();
-    expect(page.fork("docs-a").getAttribute("aria-label")).toBe("Add worktree to docs");
-    expect(page.fork("docs-b").getAttribute("aria-label")).toBe("Add worktree to docs");
-    expect(page.fork("docs-a").dataset.forkFor).toBe("docs-a");
-    expect(page.fork("docs-b").dataset.forkFor).toBe("docs-b");
-    // The control never takes its row's identity: the row is the workspace.
-    expect(page.fork("docs-b").hasAttribute("data-workspace-id")).toBe(false);
-  });
-
-  test("focus on the second repository's fork control stays on that repository's control when a refresh replaces both headers", async () => {
-    const page = await mountTwins();
-    page.open();
-    const first = page.fork("docs-a");
-    const second = page.fork("docs-b");
-    // linkedom tracks no focus: model activeElement, which falls back to the
-    // body once the focused node leaves the document.
-    let focused: Element | null = null;
-    Object.defineProperty(page.document, "activeElement", {
-      configurable: true,
-      get: () => (focused !== null && page.document.contains(focused) ? focused : page.document.body),
-    });
-    const buttonPrototype = Object.getPrototypeOf(second) as { focus: () => void };
-    const originalFocus = buttonPrototype.focus;
-    buttonPrototype.focus = function (this: Element) { focused = this; };
-    try {
-      second.focus();
-      page.workspaces[0] = { ...page.workspaces[0]!, path: "/src/a/docs-moved" };
-      page.workspaces[1] = { ...page.workspaces[1]!, path: "/src/b/docs-moved" };
-      await page.refresh(() => page.fork("docs-a") !== first && page.fork("docs-b") !== second);
-      // Both headers were rebuilt, so focus had to be put back by identity.
-      expect(page.document.activeElement === page.fork("docs-b")).toBe(true);
-      expect(page.document.activeElement === page.fork("docs-a")).toBe(false);
-    } finally {
-      buttonPrototype.focus = originalFocus;
-    }
-  });
-
-  test("a refresh that changes only the first repository's header keeps the second repository's fork control node", async () => {
-    const page = await mountTwins();
-    page.open();
-    const firstHeader = page.header("docs-a");
-    const secondHeader = page.header("docs-b");
-    const second = page.fork("docs-b");
-    page.workspaces[0] = { ...page.workspaces[0]!, path: "/src/a/docs-moved" };
-    await page.refresh(() => page.header("docs-a") !== firstHeader);
-    // Identity, compared as booleans: a linkedom node diff never finishes printing.
-    expect(page.header("docs-b") === secondHeader).toBe(true);
-    expect(page.fork("docs-b") === second).toBe(true);
-    expect(page.fork("docs-a").dataset.forkFor).toBe("docs-a");
   });
 });

@@ -2,7 +2,8 @@
 // client module builds a root-relative server URL ("/api/…", "/assets/…",
 // "/sw.js", "/manifest.webmanifest") from a string literal — every such URL
 // goes through appUrl() in shared/app-url.ts so the whole SPA relocates
-// under a base path by changing exactly one value. Server-side modules
+// under a base path by changing exactly one value. A workspace's Hub page
+// ("/s/<id>/") is built only by hubWorkspaceUrl() in the same module. Server-side modules
 // (which match request paths AFTER the base path is stripped) are exempted
 // by the allowlist below.
 
@@ -22,6 +23,9 @@ const ALLOWED_FILES = new Set([
   // Hub-level URLs are origin-rooted on purpose: the hub's API lives
   // OUTSIDE the session's base path, so appUrl() must not touch them.
   "src/shell/hub-nav.ts",
+  // Inlined verbatim into the Hub dashboard as a plain script (no imports),
+  // so its links to a workspace's Hub page spell `/s/<id>/` itself.
+  "src/shell/worktree-dialog.ts",
   // The brokered live stream is a hub route too (design D2): the protocol
   // module names it.
   "src/shared/live-protocol.ts",
@@ -46,7 +50,7 @@ const ALLOWED_DIRS = ["src/server/", "src/cli/", "src/watchdog/", "src/debug/", 
 
 // A root-relative URL literal is only an offense when it is not the direct
 // argument of the appUrl() chokepoint.
-const URL_LITERAL = /(?<!appUrl\()(?<!hubUrl\()["'`]\/(api\/|api["'`]|assets\/|sw\.js|push-worker\.js|manifest\.webmanifest)/;
+const URL_LITERAL = /(?<!appUrl\()(?<!hubUrl\()["'`]\/(api\/|api["'`]|assets\/|s\/|sw\.js|push-worker\.js|manifest\.webmanifest)/;
 
 function* walkTsFiles(dir: string): Generator<string> {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {

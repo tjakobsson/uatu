@@ -12,6 +12,7 @@ import { renderEmptyPreview } from "./empty";
 import { renderSidebar } from "../sidebar/shell";
 import { syncFollowToggle } from "../shell/follow";
 import { pushSelection, scrollToFragment } from "../shell/history";
+import { setSessionUrl } from "../shell/hub-return";
 import { appState } from "../shell/state";
 import { setPreviewMode, setSelectedId } from "../shell/selection";
 import { setFollowEnabled } from "../shell/follow";
@@ -75,7 +76,7 @@ export function initInPageAnchorHandler() {
       + window.location.search
       + window.location.hash;
     if (targetUrl !== currentUrl) {
-      window.history.pushState(null, "", targetUrl);
+      setSessionUrl("push", null, targetUrl);
     }
   });
 }
@@ -170,7 +171,7 @@ export function initCrossDocAnchorHandler() {
       event.preventDefault();
       if (appState.scope.kind === "file") {
         const pinnedDoc = appState.selectedId ? findDocumentById(appState.selectedId) : null;
-        window.history.pushState(null, "", resolved.pathname);
+        setSessionUrl("push", null, resolved.pathname);
         renderSidebar();
         renderEmptyPreview(
           "Session pinned",
@@ -183,7 +184,7 @@ export function initCrossDocAnchorHandler() {
       setFollowEnabled(false);
       setSelectedId(null, "navigation");
       setPreviewMode({ kind: "empty" });
-      window.history.pushState(null, "", resolved.pathname);
+      setSessionUrl("push", null, resolved.pathname);
       syncFollowToggle();
       renderSidebar();
       renderEmptyPreview("Document not found", `Document not found at ${relativePath}.`);
@@ -194,7 +195,7 @@ export function initCrossDocAnchorHandler() {
     setFollowEnabled(false);
     setSelectedId(doc.id, "navigation");
     setPreviewMode({ kind: "document" });
-    pushSelection(doc.id, doc.relativePath);
+    pushSelection(doc.id, doc.relativePath, resolved.hash);
     syncFollowToggle();
     renderSidebar();
     void loadDocument(doc.id).then(() => {

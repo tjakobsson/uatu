@@ -8,8 +8,8 @@
 // actionable reason this module displays.
 //
 // Both entry points embed THIS module, unchanged:
-//   * the in-workspace picker (src/shell/hub-nav.ts) imports its named
-//     exports as ordinary ESM bindings;
+//   * the workspace switcher (src/shell/switcher-checkouts.ts, with
+//     checkout-model.ts) imports its named exports as ordinary ESM bindings;
 //   * the Hub dashboard (src/hub/pages.ts) inlines `worktreeDialogScript`
 //     as a plain, unbundled `<script>` tag.
 // Runtime helpers stay in closed factory scopes. Canonical domain rules and
@@ -20,10 +20,11 @@
 // property keys; the minified inline-script smoke test guards this seam.
 //
 // The API base is always supplied by the caller from `/api/hub/state`'s
-// `worktreeApi` field. No root-relative Hub URL literal is built here, so
-// shared/app-url-discipline.test.ts needs no allowlist entry for this file:
-// the Hub API lives outside a session's base path and is therefore never
-// passed through appUrl() (the same rule hub-nav.ts documents).
+// `worktreeApi` field: the Hub API lives outside a session's base path and
+// is therefore never passed through appUrl() (the same rule hub-nav.ts
+// documents). The one Hub URL spelled here is a workspace's page,
+// `/s/<id>/`: the inlined dashboard copy cannot import hubWorkspaceUrl(), so
+// shared/app-url-discipline.test.ts allowlists this file for it.
 
 import { createWorktreeBranchRules } from "../shared/worktree-branches";
 import { worktreeParsers, worktreeParsersScript, type WorktreeCheckout, type WorktreeLocalData } from "../shared/worktree-contract";
@@ -61,6 +62,11 @@ export type WorktreeDialogSource = {
   signing?: string;
 };
 
+/** One item of openWorktreeMenu's menu: `id` keys it across setItems
+ *  (default: its label), `danger` colours it, `choose` runs once the menu has
+ *  closed. */
+export type WorktreeMenuItem = { id?: string; label: string; danger?: boolean; choose: () => void };
+
 export type WorktreeDialogOptions = {
   /** `/api/hub/state`'s `worktreeApi` — the published family's base path. */
   api: string;
@@ -68,7 +74,7 @@ export type WorktreeDialogOptions = {
   /** `discover` is the fork menu's "Register worktree…" view: the compact
    *  list of checkouts Git lists for this repository that Uatu has NOT
    *  registered. There is no general inventory view — every registered
-   *  checkout is managed from the picker's and the dashboard's own rows. */
+   *  checkout is managed from the switcher's and the dashboard's own rows. */
   view: "discover" | "create" | "delete" | "register" | "forget" | "result";
   mode?: "new" | "existing";
   /** The checkout a non-inventory view acts on. */
@@ -165,11 +171,11 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
     };
   }
 
-  /** F11 (2026-09-19 live test): the one fork glyph every surface draws —
-   *  a long sideways trunk with a branch curving off it — defined here so
-   *  the SPA's picker (shell/hub-nav.ts) and the dashboard's inlined copy
-   *  of this module (hub/pages.ts, which reads it by this plain name off
-   *  `window`) cannot drift apart. */
+  /** F11 (2026-09-19 live test): the fork glyph — a long sideways trunk
+   *  with a branch curving off it — that the dashboard's fork controls draw
+   *  (hub/pages.ts reads it by this plain name off `window` from its inlined
+   *  copy of this module). The switcher's `+ New` is a text control and
+   *  does not use it. */
   const worktreeForkIcon = '<svg viewBox="0 0 32 20" width="30" height="19" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="4" cy="6" r="2.4"/><circle cx="28" cy="6" r="2.4"/><circle cx="28" cy="15" r="2.4"/><path d="M6.4 6h19.2M6.4 6.8c7 1.5 8 8.2 15 8.2h4.2"/></svg>';
 
   function worktreeEscape(value: unknown): string {
@@ -203,8 +209,8 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
   }
 
   /** The one muted provenance line a non-main checkout carries, wherever it
-   *  is shown: the picker's menu rows (hub-nav.ts), the dashboard's rows
-   *  (pages.ts) and this dialog's register list. Ownership outranks recorded
+   *  is shown: the dashboard's rows (pages.ts) and this dialog's register
+   *  list. The switcher's Checkouts rows (switcher-checkouts.ts) show none. Ownership outranks recorded
    *  history, because "from main" on a tree Uatu did not create would claim
    *  provenance Uatu does not have; `origin unknown` is therefore reserved
    *  for a Uatu-owned branch with no recorded creation history. Never
@@ -217,17 +223,82 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
 
   /** Whether a registration is a Git checkout, as far as Hub state says
    *  without running Git: a linked worktree, a main checkout that can host
-   *  worktrees, or a main workspace with worktrees still registered under it.
-   *  Anything else — a folder deleted outside Uatu included, whose `.git` went
-   *  with it (#504) — is a folder, never claimed to be a checkout. The one
-   *  rule for that wording on the dashboard's rows (pages.ts) and in the
-   *  picker (hub-nav.ts). */
+   *  worktrees, a main workspace with worktrees still registered under it,
+   *  one in a repository family, or one whose HEAD the Hub read (a branch, or
+   *  detached; a `.git` file's checkout included). Anything else — a folder
+   *  deleted outside Uatu included, whose `.git` and HEAD went with it
+   *  (#504) — is a folder, never claimed to be a checkout. The one rule for
+   *  that wording and for the guarded Remove from Uatu on the dashboard's
+   *  rows (pages.ts), and for the switcher's repository groups
+   *  (checkout-model.ts) and row actions (switcher-checkouts.ts). */
   function workspaceIsCheckout(
-    workspace: { id: string; parentId?: string; createWorktree?: boolean },
+    workspace: { id: string; parentId?: string; createWorktree?: boolean; repositoryId?: string; branch?: string; detached?: boolean },
     workspaces: readonly { parentId?: string }[],
   ): boolean {
     return Boolean(workspace.parentId) || workspace.createWorktree === true
+      || workspace.repositoryId !== undefined || workspace.branch !== undefined || workspace.detached === true
       || workspaces.some(candidate => candidate.parentId === workspace.id);
+  }
+
+  /** What a registered workspace's row may do to its checkout, from Hub state
+   *  alone. The one rule for the dashboard's rows (pages.ts) and the
+   *  switcher's row menus (switcher-checkouts.ts); the Hub re-checks every operation.
+   *  `delete` is offered only for a present, Uatu-created linked worktree
+   *  (running or not: its dialog stops it first). `forget` is the guarded
+   *  Remove from Uatu dialog for a stopped Git checkout, or for any missing or
+   *  replaced registration (running or not: the forget route stops it first);
+   *  a plain folder's unguarded Remove from Hub stays the dashboard's own.
+   *  Each is the dialog's own options, so both surfaces open the same view
+   *  with the same facts. `refresh` re-reads Hub state for a missing or
+   *  replaced path; nothing is ever recreated. `label` names the workspace
+   *  as its opener's row names it. */
+  function worktreeRowActions(
+    workspace: { id: string; running: boolean; parentId?: string; createWorktree?: boolean; repositoryId?: string; branch?: string; detached?: boolean; ownership?: string; availability?: "missing" | "replaced" },
+    workspaces: readonly { parentId?: string }[],
+    label: string,
+  ): {
+    delete?: Pick<WorktreeDialogOptions, "view" | "id">;
+    forget?: Pick<WorktreeDialogOptions, "view" | "id" | "label" | "availability" | "dependents" | "checkout">;
+    refresh: boolean;
+  } {
+    const checkout = workspaceIsCheckout(workspace, workspaces);
+    const unavailable = workspace.availability !== undefined;
+    return {
+      ...(workspace.parentId && workspace.ownership === "uatu" && !unavailable ? { delete: { view: "delete" as const, id: workspace.id } } : {}),
+      ...((checkout || unavailable) && (!workspace.running || unavailable)
+        ? {
+          forget: {
+            view: "forget" as const,
+            id: workspace.id,
+            label,
+            ...(workspace.availability === undefined ? {} : { availability: workspace.availability }),
+            // What the row knows travels with it: the dialog cannot read a
+            // repository whose folder is gone, and must not offer to remove a
+            // main workspace while worktrees still inherit its settings.
+            ...(workspace.parentId ? {} : { dependents: workspaces.filter(child => child.parentId === workspace.id).length }),
+            checkout,
+          },
+        }
+        : {}),
+      refresh: unavailable,
+    };
+  }
+
+  /** Retry refresh, as both surfaces run it (worktreeRowActions' `refresh`).
+   *  A linked worktree, or a replaced registration, is first asked of its
+   *  source's inventory (`api`, Hub state's `worktreeApi`), which re-checks
+   *  identity authoritatively, past the Hub's two-second presentation cache,
+   *  so a restored checkout clears on this retry. A failed probe is
+   *  tolerated: `refresh` (the surface's own Hub state read) runs anyway. */
+  async function retryWorktreeRefresh<T>(
+    api: string | undefined,
+    workspace: { id: string; parentId?: string; availability?: "missing" | "replaced" },
+    refresh: () => Promise<T>,
+  ): Promise<T> {
+    if (api && (workspace.parentId || workspace.availability === "replaced")) {
+      await fetch(`${api}?source=${encodeURIComponent(workspace.parentId ?? workspace.id)}`).catch(() => undefined);
+    }
+    return refresh();
   }
 
   /** Maps one inventory checkout onto the dialog's row. `sourceName` titles
@@ -311,8 +382,9 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
       // repository that Uatu has not registered — a tree created outside
       // Uatu, or a Uatu-created checkout whose registration did not
       // complete. Everything already registered is managed from the rows
-      // the picker and the dashboard already show (including their inline
-      // Retry refresh for a missing or replaced path), so there is no
+      // the switcher and the dashboard already show (including Retry
+      // refresh for a missing or replaced path: inline on the dashboard, in
+      // the row's menu in the switcher), so there is no
       // general inventory view, no Refresh/Create toolbar and no main row.
       const unregistered = m.rows.filter(row => !row.registered && !row.main);
       body = `<section data-compact><h2 class="wt-heading" tabindex="-1">Register worktree</h2>`
@@ -608,43 +680,108 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
   /** The three-item creation/discovery menu a main checkout's fork control
    *  opens. Nothing is mutated here; each item only opens the dialog in its
    *  view/mode — "Register worktree…" is the one entry point, from both the
-   *  picker and the dashboard, to the checkouts Git lists that Uatu has not
-   *  registered. */
+   *  switcher and the dashboard, to the checkouts Git lists that Uatu has not
+   *  registered. Returns the menu, so an owner that hosts it (the
+   *  switcher) can tell its own popup from the page behind; `onChoose` runs
+   *  when an item is chosen, before the dialog opens. The menu is mounted
+   *  in `container` (the page's body unless given): a modal owner (the
+   *  switcher's aria-modal panel) passes itself, so the menu stays inside
+   *  its accessible boundary. */
   function openWorktreeFork(
-    options: { api: string; source: WorktreeDialogSource },
+    // `onOpen` hears of the menu before it takes focus, so an owner that
+    // guards focus (the switcher) knows the menu is its own.
+    options: { api: string; source: WorktreeDialogSource; onChoose?: () => void; onOpen?: (menu: HTMLElement, close: (restore?: boolean) => void) => void; container?: HTMLElement },
     anchor: HTMLElement,
     returnFocus: HTMLElement = anchor,
-  ): void {
+  ): HTMLElement {
+    const items: { id: string; label: string; view: "create" | "discover"; mode?: "new" | "existing" }[] = [
+      { id: "create-new", label: "New branch / worktree", view: "create", mode: "new" },
+      { id: "create-existing", label: "Existing branch", view: "create", mode: "existing" },
+      { id: "discover", label: "Register worktree…", view: "discover" },
+    ];
+    return openWorktreeMenu({
+      label: "Create worktree",
+      items: items.map(item => ({
+        id: item.id,
+        label: item.label,
+        choose: () => {
+          options.onChoose?.();
+          openWorktreeDialog({ api: options.api, source: options.source, view: item.view, mode: item.mode }, returnFocus);
+        },
+      })),
+      ...(options.onOpen ? { onOpen: (menu, _setItems, close) => options.onOpen!(menu, close) } : {}),
+      ...(options.container ? { container: options.container } : {}),
+    }, anchor);
+  }
+
+  /** A small menu under `anchor` (a button with `aria-haspopup="menu"`): the
+   *  fork menu above, and the switcher's row actions. Each item closes the
+   *  menu, then runs `choose`. ArrowUp/ArrowDown wrap, Home and End jump,
+   *  Escape and Tab close it onto `anchor`, and a press outside closes it.
+   *  Returns the menu; `onOpen` and `container` are openWorktreeFork's.
+   *  `onOpen` is also handed `setItems`, which brings an open menu to a new
+   *  list (an owner whose facts changed while it was open): items still
+   *  offered keep their nodes, focus stays on the same item or moves to the
+   *  first, and an empty list closes the menu onto `anchor`. */
+  function openWorktreeMenu(
+    options: {
+      label: string;
+      items: WorktreeMenuItem[];
+      onOpen?: (menu: HTMLElement, setItems: (items: WorktreeMenuItem[]) => void, close: (restore?: boolean) => void) => void;
+      container?: HTMLElement;
+      restoreFocus?: (anchor: HTMLElement) => void;
+    },
+    anchor: HTMLElement,
+  ): HTMLElement {
     const menu = document.createElement("div");
     menu.setAttribute("role", "menu");
-    menu.setAttribute("aria-label", "Create worktree");
+    menu.setAttribute("aria-label", options.label);
     menu.style.cssText = "position:fixed;z-index:2000;width:232px;padding:6px;border:1px solid var(--border-medium,#888);border-radius:10px;background:var(--surface,#fff);color:var(--text-strong,inherit);box-shadow:0 8px 32px #0003;font:14px system-ui";
     anchor.setAttribute("aria-expanded", "true");
     const controller = new AbortController();
-    const close = (restore = false) => { controller.abort(); menu.remove(); anchor.setAttribute("aria-expanded", "false"); if (restore) anchor.focus(); };
-    const items: { label: string; view: "create" | "discover"; mode?: "new" | "existing" }[] = [
-      { label: "New branch / worktree", view: "create", mode: "new" },
-      { label: "Existing branch", view: "create", mode: "existing" },
-      { label: "Register worktree…", view: "discover" },
-    ];
-    for (const item of items) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.setAttribute("role", "menuitem");
-      button.textContent = item.label;
-      button.style.cssText = "display:block;text-align:left;width:100%;min-height:44px;padding:10px;border:0;border-radius:6px;background:transparent;color:inherit;font:inherit;cursor:pointer";
-      button.addEventListener("focus", () => button.style.background = "var(--surface-hover,#8882)");
-      button.addEventListener("blur", () => button.style.background = "transparent");
+    const restoreAnchorFocus = options.restoreFocus ?? (target => target.focus());
+    const close = (restore = false) => { controller.abort(); menu.remove(); anchor.setAttribute("aria-expanded", "false"); if (restore) restoreAnchorFocus(anchor); };
+    const itemKey = (item: WorktreeMenuItem) => item.id ?? item.label;
+    const itemButton = (item: WorktreeMenuItem, existing?: HTMLButtonElement): HTMLButtonElement => {
+      let button = existing;
+      if (!button) {
+        button = document.createElement("button");
+        button.type = "button";
+        button.setAttribute("role", "menuitem");
+        const shown = button;
+        button.addEventListener("focus", () => shown.style.background = "var(--surface-hover,#8882)");
+        button.addEventListener("blur", () => shown.style.background = "transparent");
+      }
+      button.dataset.menuItemId = itemKey(item);
+      if (button.textContent !== item.label) button.textContent = item.label;
+      button.style.cssText = `display:block;text-align:left;width:100%;min-height:44px;padding:10px;border:0;border-radius:6px;background:${button === document.activeElement ? "var(--surface-hover,#8882)" : "transparent"};color:${item.danger ? "var(--danger,#cf222e)" : "inherit"};font:inherit;cursor:pointer`;
       button.onclick = () => {
         close();
-        openWorktreeDialog({ api: options.api, source: options.source, view: item.view, mode: item.mode }, returnFocus);
+        item.choose();
       };
-      menu.append(button);
-    }
-    document.body.append(menu);
+      return button;
+    };
+    for (const item of options.items) menu.append(itemButton(item));
+    const setItems = (items: WorktreeMenuItem[]) => {
+      if (!menu.isConnected) return;
+      const hadFocus = menu.contains(document.activeElement);
+      if (items.length === 0) { close(hadFocus); return; }
+      const shown = new Map([...menu.querySelectorAll<HTMLButtonElement>("button")].map(button => [button.dataset.menuItemId ?? button.textContent ?? "", button]));
+      const next = items.map(item => itemButton(item, shown.get(itemKey(item))));
+      for (const button of shown.values()) if (!next.includes(button)) button.remove();
+      // Kept items stay where they are; only new ones are placed, so the
+      // focused item is never detached.
+      next.forEach((button, index) => {
+        const at = menu.children[index];
+        if (at !== button) menu.insertBefore(button, at ?? null);
+      });
+      if (hadFocus && !menu.contains(document.activeElement)) next[0]!.focus();
+    };
+    (options.container ?? document.body).append(menu);
     const rect = anchor.getBoundingClientRect();
     menu.style.left = `${Math.max(8, Math.min(rect.right - 232, innerWidth - 240))}px`;
     menu.style.top = `${Math.max(8, Math.min(rect.bottom + 4, innerHeight - menu.offsetHeight - 8))}px`;
+    options.onOpen?.(menu, setItems, close);
     menu.querySelector("button")!.focus();
     menu.addEventListener("keydown", event => {
       const buttons = [...menu.querySelectorAll("button")];
@@ -671,12 +808,13 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
     });
     document.addEventListener("pointerdown", event => { if (!menu.contains(event.target as Node)) close(); }, { signal: controller.signal });
     window.addEventListener("pagehide", () => close(), { signal: controller.signal });
+    return menu;
   }
 
   /** The shadow-DOM dialog itself. It owns navigation between views, focus,
    *  the busy fence and the one JSON request each transition or operation
    *  makes — and nothing else. */
-  function openWorktreeDialog(options: WorktreeDialogOptions, returnFocus: HTMLElement): void {
+  function openWorktreeDialog(options: WorktreeDialogOptions, returnFocus: HTMLElement | (() => void)): void {
     const api = options.api;
     const source = options.source;
     if (!api) return;
@@ -724,7 +862,10 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
       controller.abort();
       revision++;
       dialog.remove();
-      returnFocus.focus();
+      // An owner whose opener can go while the dialog is open (the
+      // switcher's row, once its checkout is deleted) says where focus goes.
+      if (typeof returnFocus === "function") returnFocus();
+      else returnFocus.focus();
     }, { once: true });
 
     function model(): WorktreeDialogModel {
@@ -1289,6 +1430,8 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
     worktreeRowState,
     worktreeProvenanceLabel,
     workspaceIsCheckout,
+    worktreeRowActions,
+    retryWorktreeRefresh,
     worktreeRowFrom,
     worktreeRowPrimary,
     renderWorktreeView,
@@ -1297,11 +1440,12 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
     showWorktreeConfirmation,
     openWorktreeDialog,
     openWorktreeFork,
+    openWorktreeMenu,
   });
 }
 
 // Populated once at module load, purely to give every ordinary ESM importer
-// (hub-nav.ts and this file's own test) a normal named
+// (checkout-model.ts, switcher-checkouts.ts and the tests) a normal named
 // binding. No DOM is touched by this call — only function/const definitions
 // and property assignment — so it is just as safe to run inside the Hub's
 // server process (which never invokes the DOM-touching members) as in a
@@ -1318,6 +1462,8 @@ export const worktreeDialogStyle = runtime.worktreeDialogStyle;
 export const worktreeRowState = runtime.worktreeRowState;
 export const worktreeProvenanceLabel = runtime.worktreeProvenanceLabel;
 export const workspaceIsCheckout = runtime.workspaceIsCheckout;
+export const worktreeRowActions = runtime.worktreeRowActions;
+export const retryWorktreeRefresh = runtime.retryWorktreeRefresh;
 export const worktreeRowFrom = runtime.worktreeRowFrom;
 export const worktreeRowPrimary = runtime.worktreeRowPrimary;
 export const renderWorktreeView = runtime.renderWorktreeView;
@@ -1326,10 +1472,11 @@ export const bindWorktreeBranches = runtime.bindWorktreeBranches;
 export const showWorktreeConfirmation = runtime.showWorktreeConfirmation;
 export const openWorktreeDialog = runtime.openWorktreeDialog;
 export const openWorktreeFork = runtime.openWorktreeFork;
+export const openWorktreeMenu = runtime.openWorktreeMenu;
 
 // The one script the Hub dashboard (src/hub/pages.ts) inlines verbatim into
 // a plain, unbundled `<script>` tag, so a page load gets the exact same
-// dialog the in-app picker (src/shell/hub-nav.ts) imports as a normal
+// dialog the workspace switcher (src/shell/switcher-checkouts.ts) imports as a normal
 // module — regardless of how aggressively the app.ts bundle that also
 // contains this module gets minified. See installWorktreeDialog's own doc
 // comment for why this particular shape (one function, self-invoked,

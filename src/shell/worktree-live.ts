@@ -5,7 +5,7 @@
 // the existing surfaces already listen for:
 //
 //   uatu:worktrees-changed      hub-nav re-reads /api/hub/state, so the
-//                               workspace picker's rows are authoritative
+//                               workspace switcher's rows are authoritative
 //   uatu:worktrees-invalidated  an open worktree dialog reloads its
 //                               register list (worktree-dialog)
 //

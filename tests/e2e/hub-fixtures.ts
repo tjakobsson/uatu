@@ -10,7 +10,7 @@
 // services; ports.ts has the allocation and why it follows the slot rather
 // than workerIndex.
 
-import { test as base, expect, type BrowserContext, type Page, type Request, type Response } from "@playwright/test";
+import { test as base, expect, type BrowserContext, type Locator, type Page, type Request, type Response } from "@playwright/test";
 import { spawn, type ChildProcess } from "node:child_process";
 
 import type { HubE2EInfo, HubE2EWorkspace } from "./hub-server";
@@ -64,6 +64,8 @@ type WorkerOptions = {
   hubChatPolicy: boolean;
   hubChatPolicyTrust: boolean;
   hubWorkerDismissals: boolean;
+  // A second Hub user (`hub.otherUser`) — see hub-server.ts.
+  hubSecondUser: boolean;
 };
 
 export const test = base.extend<TestFixtures, WorkerFixtures & WorkerOptions>({
@@ -75,9 +77,10 @@ export const test = base.extend<TestFixtures, WorkerFixtures & WorkerOptions>({
   hubChatPolicy: [false, { option: true, scope: "worker" }],
   hubChatPolicyTrust: [true, { option: true, scope: "worker" }],
   hubWorkerDismissals: [false, { option: true, scope: "worker" }],
+  hubSecondUser: [false, { option: true, scope: "worker" }],
 
   hubProcess: [
-    async ({ hubWorkspaces, hubWorktrees, hubCredentials, hubPush, hubAgentAccounts, hubChatPolicy, hubChatPolicyTrust, hubWorkerDismissals }, use, workerInfo) => {
+    async ({ hubWorkspaces, hubWorktrees, hubCredentials, hubPush, hubAgentAccounts, hubChatPolicy, hubChatPolicyTrust, hubWorkerDismissals, hubSecondUser }, use, workerInfo) => {
       const { hubPort, end } = hubPortBlock(workerInfo.parallelIndex);
       if (hubWorkspaces.length >= HUB_PORTS_PER_WORKER) {
         throw new Error(`a hub worker serves at most ${HUB_PORTS_PER_WORKER - 1} workspaces`);
@@ -96,6 +99,7 @@ export const test = base.extend<TestFixtures, WorkerFixtures & WorkerOptions>({
           UATU_E2E_HUB_CHAT_POLICY: hubChatPolicy ? "1" : "0",
           UATU_E2E_HUB_CHAT_POLICY_TRUST: hubChatPolicyTrust ? "1" : "0",
           UATU_E2E_HUB_WORKER_DISMISSALS: hubWorkerDismissals ? "1" : "0",
+          UATU_E2E_HUB_SECOND_USER: hubSecondUser ? "1" : "0",
           UATU_E2E_HUB_PUSH: hubPush ? "1" : "0",
           UATU_E2E_EXIT_ON_STDIN_CLOSE: "1",
         },
@@ -328,20 +332,86 @@ export async function openSessionTab(context: BrowserContext, workspace: HubE2EW
   return page;
 }
 
+// Registers `folder` with the page's Hub, stopped; the Hub makes it a Git
+// repository (`init`). Returns the workspace id. The page must be on the
+// Hub's origin.
+export async function registerHubFolder(page: Page, folder: string): Promise<string> {
+  const answer = await page.evaluate(async folder => {
+    const response = await fetch("/api/hub/workspaces", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ path: folder, init: true, start: false }),
+    });
+    return { status: response.status, body: await response.json() as { id?: unknown } };
+  }, folder);
+  expect(answer.status, JSON.stringify(answer.body)).toBe(200);
+  expect(typeof answer.body.id, JSON.stringify(answer.body)).toBe("string");
+  return answer.body.id as string;
+}
+
+// Makes `branch` a stopped linked worktree of `source` through the Hub's
+// worktree API, unless the source's inventory already has it (the Hub's
+// registry outlives a test's reset, so one worker makes it once). The page
+// must be on the Hub's origin.
+export async function ensureStoppedWorktree(page: Page, source: string, branch: string): Promise<void> {
+  const inventory = await page.request.get(`/api/hub/worktrees?source=${encodeURIComponent(source)}`).then(answer => answer.json()) as { inventory: { checkouts: { branch: string | null }[] } };
+  if (inventory.inventory.checkouts.some(checkout => checkout.branch === branch)) return;
+  const created = await page.evaluate(async ({ source, branch }) => {
+    const response = await fetch("/api/hub/worktrees/create", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ sourceWorkspaceId: source, mode: "new-branch", branch, base: { kind: "local", ref: "main" }, start: false }),
+    });
+    return (await response.json() as { ok?: boolean }).ok === true;
+  }, { source, branch });
+  expect(created, `worktree ${branch} in ${source}`).toBe(true);
+}
+
+// Forgets a workspace registerHubFolder registered; its files stay.
+export async function forgetHubWorkspace(page: Page, id: string): Promise<void> {
+  const ok = await page.evaluate(async id => (await fetch(`/api/hub/workspaces/${encodeURIComponent(id)}/forget`, { method: "POST" })).ok, id);
+  expect(ok).toBe(true);
+}
+
 // Opens the workspace switcher and waits until it has settled. Opening
 // renders the menu at once and refreshes the hub list in the background,
 // re-rendering on the answer; acting on an entry before that answer races
 // the re-render. `tap` opens it the way a touch user does.
-export async function openHubMenu(page: Page, options: { tap?: boolean } = {}): Promise<void> {
+// Opens the workspace switcher from its face: the sidebar chip on desktop,
+// the tab bar's switcher button in touch mode.
+export async function openWorkspaceSwitcher(page: Page, options: { tap?: boolean } = {}): Promise<void> {
   const menu = page.locator("#hub-menu");
   if (await menu.isVisible()) return;
-  const toggle = page.locator("#hub-toggle");
+  const touch = (await page.locator("html").getAttribute("data-ui-mode")) === "touch";
+  const toggle = page.locator(touch ? "#switcher-button" : "#hub-toggle");
   await expect(toggle).toBeVisible();
   const refreshed = page.waitForResponse(response => new URL(response.url()).pathname === "/api/hub/state");
   if (options.tap) await toggle.tap();
   else await toggle.click();
   await refreshed;
   await expect(menu).toBeVisible();
+}
+
+// The Checkouts listbox owns only its options and their repository groups:
+// its accessibility tree holds no button (a row's More actions sits outside
+// it) and no other control. An option's own content (its text) is not
+// ownership and is skipped. Returns the roles found, for further checks.
+export async function expectListboxOwnsOnlyOptions(listbox: Locator): Promise<string[]> {
+  const snapshot = await listbox.ariaSnapshot();
+  const roles: string[] = [];
+  let optionIndent = -1;
+  for (const line of snapshot.split("\n")) {
+    const match = /^(\s*)- (\w+)/.exec(line);
+    if (!match) continue;
+    const indent = match[1]!.length;
+    if (optionIndent >= 0 && indent > optionIndent) continue;
+    roles.push(match[2]!);
+    optionIndent = match[2] === "option" ? indent : -1;
+  }
+  expect(roles[0], snapshot).toBe("listbox");
+  expect(roles.slice(1).filter(role => role !== "option" && role !== "group"), snapshot).toEqual([]);
+  expect(roles, snapshot).toContain("option");
+  return roles;
 }
 
 // The hub's stdout, split into lines, each delivered to the first waiter

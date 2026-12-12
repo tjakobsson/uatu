@@ -7,6 +7,7 @@
 // tree click.
 
 import { detectIsMac } from "../terminal/clipboard";
+import { shortcutsHeld } from "../shared/shortcut-hold";
 import { getActiveSurface } from "./active-surface";
 import type { FindEngine } from "./engine";
 import {
@@ -113,7 +114,7 @@ export function initFindShortcuts(): void {
   document.addEventListener(
     "keydown",
     event => {
-      if (!hasPrimaryModifier(event) || event.altKey) {
+      if (!hasPrimaryModifier(event) || event.altKey || shortcutsHeld()) {
         return;
       }
       const key = event.key.toLowerCase();
@@ -188,6 +189,7 @@ declare global {
 function installHostBridge(): void {
   window.__uatuFind = {
     open() {
+      if (shortcutsHeld()) return;
       const engine = activeEngine();
       if (engine) {
         openFindBar(engine);
@@ -196,9 +198,13 @@ function installHostBridge(): void {
     // ⇧⌘F. Separate from `open` because the two are different features, not
     // one feature with a modifier: the host must not have to know that.
     search() {
+      if (shortcutsHeld()) return;
       projectSearch?.(seedFromSelection());
     },
+    // ⌘G. Held like the others: a find bar left open behind the switcher
+    // must not move while the switcher covers it.
     step(delta: number) {
+      if (shortcutsHeld()) return;
       if (isFindBarOpen()) {
         step(delta);
       }

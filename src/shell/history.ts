@@ -22,6 +22,7 @@ import {
   commitPreviewParamsFromUrl,
 } from "./url";
 import { previewScrollRoot } from "./preview-scroll-root";
+import { setSessionUrl } from "./hub-return";
 
 // Local query for the preview body. We can't import this from `../app`
 // without widening the type to `HTMLElement | null` for consumers — the
@@ -41,18 +42,19 @@ export function buildDocumentPath(relativePath: string): string {
 
 // Push a new history entry for a user-initiated selection change. No-op when
 // the URL already matches the target — clicking the currently active doc
-// must not grow the back stack.
-export function pushSelection(documentId: string, relativePath: string) {
+// must not grow the back stack. `hash` is the fragment the selection lands
+// on (a cross-document link's `#section`), kept in the entry so Back,
+// Forward and the Hub's remembered location return to it.
+export function pushSelection(documentId: string, relativePath: string, hash = "") {
   const url = buildDocumentPath(relativePath);
-  if (window.location.pathname === url) {
+  if (window.location.pathname === url && (hash === "" || window.location.hash === hash)) {
     return;
   }
-  window.history.pushState({ documentId }, "", carryNotificationTarget(url, window.location.search));
+  setSessionUrl("push", { documentId }, carryNotificationTarget(url + hash, window.location.search));
 }
 
 export function recordEmptySelection(replace = false): void {
-  const method = replace ? "replaceState" : "pushState";
-  window.history[method]({ selectionCleared: true }, "", carryNotificationTarget(appUrl("/"), window.location.search));
+  setSessionUrl(replace ? "replace" : "push", { selectionCleared: true }, carryNotificationTarget(appUrl("/"), window.location.search));
 }
 
 export function buildCommitPreviewPath(repositoryId: string, sha: string): string {
@@ -68,7 +70,7 @@ export function pushCommitPreview(repositoryId: string, sha: string) {
   if (currentPath === nextPath) {
     return;
   }
-  window.history.pushState({ commitRepositoryId: repositoryId, commitSha: sha }, "", nextPath);
+  setSessionUrl("push", { commitRepositoryId: repositoryId, commitSha: sha }, nextPath);
 }
 
 // Replace the current history entry with a new selection. Used for follow-mode
@@ -79,7 +81,7 @@ export function pushCommitPreview(repositoryId: string, sha: string) {
 // like `/guides/setup.md#installation` still scrolls to the named heading.
 export function replaceSelection(documentId: string, relativePath: string) {
   const url = carryNotificationTarget(buildDocumentPath(relativePath) + window.location.hash, window.location.search);
-  window.history.replaceState({ documentId }, "", url);
+  setSessionUrl("replace", { documentId }, url);
 }
 
 export function scrollToFragment(rawId: string) {

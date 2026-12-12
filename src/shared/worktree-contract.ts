@@ -1,6 +1,6 @@
 // The worktree operation contract — one wire shape shared by the Hub
 // worktree service (src/hub/worktree-*.ts) and the client dialog
-// (src/shell/worktree-dialog.ts + hub-nav.ts), which renders every worktree
+// (src/shell/worktree-dialog.ts), which renders every worktree
 // view in the browser from these shapes alone. Presentation
 // lives in those callers; this module is the transport shape, its bounded
 // phase vocabulary, the ownership/identity rules, and the sanitized error

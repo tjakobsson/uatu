@@ -23,8 +23,8 @@ Authenticated GET/PUT `/api/hub/settings/chat-preferences` select identity only
 from the verified session, use no-store responses and a closed versioned body,
 and reject stale updates with current own-account state. Cookie PUTs retain
 same-origin checks. Settings refreshes on focus/visibility/reconnect and confirms
-saves only after persistence. The workspace Hub menu links to the personal
-section. Eligible workspace mutations resolve the initiating account's current
+saves only after persistence. The workspace switcher links to Settings.
+Eligible workspace mutations resolve the initiating account's current
 policy server-side; browser storage/display is not policy authority.
 
 The local backend now generates an independent 256-bit policy secret and fresh
@@ -220,7 +220,10 @@ with no fetch handler or offline content cache. `notification-client.js` is a
 shared browser module, bundled into the SPA and served directly to hub pages;
 its declaration file supplies the TypeScript interface. Hosts inject URLs, and
 workspace boot requires the proxy's explicit `uatu-hub` marker before using
-`hubUrl()`. Legacy cleanup preserves active, waiting, and installing push workers.
+`hubUrl()`. Enrollment (the dialog and its trigger) lives in the navigation of the
+Hub's Settings page only; the Hub's other pages and a workspace page offer no
+trigger and only reconcile an existing enrollment's worker registration
+(`reconcileNotifications`). Legacy cleanup preserves active, waiting, and installing push workers.
 
 The 192px and 512px Home Screen icons have opaque white backgrounds and keep
 the complete mark inside the maskable safe circle. Regenerate them from the
@@ -253,7 +256,10 @@ is occluded, without changing its persisted size. Xterm refits through its
 existing host ResizeObserver.
 
 The narrow desktop layout remains a scrolling stack with a safe-area-aware
-sticky preview header. Native macOS hosting retains its existing titlebar and
+sticky preview header. A desktop-layout window resized to phone width while a preview
+is open keeps the preview's top in view and offers touch layout with one small,
+non-blocking bar (`src/shell/narrow-layout-offer.ts`); a stored desktop choice
+suppresses it. Native macOS hosting retains its existing titlebar and
 frost stacking contract. During pinch zoom, the desktop controller retains the
 last normal-scale layout and lets the browser pan it. Switching to touch clears
 the desktop measurements and hands sizing back to the touch chat/terminal
@@ -446,7 +452,8 @@ server injects into the shell (`relocateShellHtml` in
 `server/navigation.ts`, which also rewrites the HTMLBundle's root-absolute
 chunk references). A structural test (`shared/app-url-discipline.test.ts`)
 fails any module that builds a root-relative `/api`/`/assets` URL outside
-the helper.
+the helper, or a workspace's Hub page (`/s/<id>/`) outside
+`hubWorkspaceUrl()` beside it.
 
 The consumer of that relocatability is **the hub** (`uatu hub`, `src/hub/`):
 a self-hostable daemon that keeps a workspace registry of absolute folder
@@ -540,8 +547,10 @@ docs folder), and it explains
 a main workspace's registered worktrees up front rather than offering a
 confirmation the Hub would refuse. `src/shell/worktree-dialog.ts`
 is the one client for that family — a shadow-DOM dialog embedded both in
-the in-workspace picker (`shell/hub-nav.ts`) and the hub dashboard
-(`hub/pages.ts`) — and `shell/worktree-live.ts` refreshes an open
+the in-workspace switcher (its **+ New** and each Checkouts row's More
+actions, `shell/switcher-checkouts.ts`) and the hub dashboard (`hub/pages.ts`), which
+decide a row's Delete worktree, Remove from Uatu and Retry refresh by its one
+rule, `worktreeRowActions` — and `shell/worktree-live.ts` refreshes an open
 register list (the fork menu's `Register worktree…`, the checkouts Git lists
 that Uatu has not registered) from the live stream's cursor-free `worktrees`
 topic without touching the page's own document or conversation selection. Design rationale (safety
@@ -582,6 +591,20 @@ ignored files without force), and `buildWorktreeRemoveArguments` refuses any
 argument list with more than that one force (`-ff` counts as two), so a lock
 is never overridden. The removal runs with its own ten-minute timeout, since
 deleting a large ignored `node_modules/` can take far longer than a probe.
+
+### The workspace switcher
+
+The capability is specified in `openspec/changes/add-workspace-switcher/` until that change is archived, and in `openspec/specs/workspace-switcher/` after. The switcher names the checkout the page is *working in* (its files, terminal and agent) in the same words everywhere, and is the way to another checkout. It is offered only in a Hub.
+
+| Piece | Where |
+|---|---|
+| Faces: the touch tab bar's fifth control `#switcher-button` (outside the tablist, about 1.5 cells; branch glyph, the checkout's name cut in the middle, the attention badge; one line on a short screen) the desktop chip `#hub-control` (hidden on touch), and the collapsed sidebar rail's glyph `#rail-switcher`, which opens the panel beside the rail | `src/shell/switcher.ts`, `src/index.html` |
+| The dialog `#hub-menu`: a body-level `role="dialog"` (not a modal `<dialog>`, which would make the worktree fork menu inert; + New mounts that menu inside the panel, within its `aria-modal` boundary), a full-height sheet on touch (two columns on a short screen), a panel under the chip on desktop, its left edge held inside the viewport. Status card (Working in, Start while stopped), one search combobox over the Checkouts listbox (`aria-activedescendant`), footer; the Checkouts section folds away, heading and all, while it has no row and no **+ New** to carry (a search that matches nothing, or a Hub whose only workspace is this plain folder); Escape closes and focus returns to the opener. While it is open the find and terminal shortcuts are held (`holdShortcutsWhile(switcherOpen)` from `src/shared/shortcut-hold.ts`, wired in `app.ts`), so ⌘F, ⇧⌘F and Ctrl+` cannot change the surfaces behind it | `src/shell/switcher.ts` |
+| The Hub's part, registered through `registerSwitcherHub` once the Hub answers (a first read that gets no answer, or a 5xx, 408 or 429, is asked again on a backoff, `HUB_PROBE_RETRY_DELAYS_MS`; any other refusal means no Hub): the Hub list and live activity (the attention badge counts each workspace by the state its row shows, `classifyCheckoutState`), the status card's facts and Start, Checkouts rows (two lines, ordered by `checkoutRank`, sharing one `classifyCheckoutState` classifier with `checkoutStateWord`; `<a role="option">` and row wrappers kept as the same DOM nodes and updated in place across refreshes, regrouping and disambiguation by `switcher-checkouts.ts` and `reconcileCheckoutEntries`, with live renders deferred while a pointer press is in flight so a newly inserted heading never swallows release; with more than one repository, `groupCheckouts` puts them in one `role="group"` per repository under a small sticky heading, the current repository first, folders outside any repository last as "Other folders"; without headings, `layoutCheckouts` keeps one list in `checkoutRank` order across the repository and plain folders; repositories sharing a name carry the shortest distinguishing tail of their path in the heading, the whole path in the group's name). One family rule (`checkoutRepositoryKey`: a child's parent, or a top-level Git checkout itself) groups the rows and names the status card's repository; fork eligibility (`createWorktree`) stays separate. A stopped row starts on a plain click or Enter only, so a modified or middle click opens its session URL elsewhere; a missing or conflicting row has no `href`, and a click on a row the Hub no longer lists or now reports unavailable is cancelled (a refresh deferred by the press may leave the old `href` until release). Each row sits in a `role="none"` item; its **More actions for <name>** button (32px, 44px on touch; a Tab stop) is no option, so it lives outside the listbox, which owns only options and repository groups: in the row actions layer after it (`.switcher-row-actions`), in row order, laid over its row's right end after every render and whenever the listbox's size changes (a `ResizeObserver`), and present when `worktreeRowActions` allows anything: Delete worktree, Remove from Uatu (both open the worktree dialog over the switcher, which stays open) and Retry refresh (`retryWorktreeRefresh`, which the dashboard's inline Retry refresh runs too: an authoritative worktree inventory read for linked/conflicting checkouts, then a Hub list read) for a missing or replaced row. The item, its link and its button keep their nodes for as long as the workspace is listed, so an active press, an open menu and focus survive live refreshes; an open row menu follows the facts (`setItems`, keyed by stable item ids) and closes with focus restored inside the switcher if its row is filtered out. A start of the current session keeps the card at `Starting…` until the Hub reports it running (or confirmation times out so recovery stays possible). **+ New** for the current repository opens the worktree menu; both menus are `openWorktreeMenu`'s, mounted in the panel and handed to `onOpen` before they take focus, so the dialog's focus guard already knows its own popup from the page behind; Escape or Tab closes a menu onto its button, a worktree dialog gives focus back to it (or, when its row went, to where the dialog starts focus: `focusSwitcherControl`), and Escape never reaches a surface behind (the Outline or the terminal panel's capture listener, whose Ctrl/⌘+` shortcuts yield to the open switcher as well); the footer holds Hub dashboard and Settings. Sign out stays on the Hub's own pages | `src/shell/hub-nav.ts`, `src/shell/switcher-checkouts.ts`, `src/shell/checkout-model.ts` |
+| Pure rules: the spoken name, middle truncation, search matching, arrow-key movement, the start words, the distinguishing path tails | `src/shell/switcher-model.ts` |
+| Back from the Hub's pages: a session page remembers where it is (workspace slug and registered folder, path with query and fragment, a label such as `uatu · docs/hub.md`) in `localStorage` under `uatu.hub.return-v1:<base64url user>`, written only while shown (on the Hub's answer, on a stopped registered workspace page via `recordStoppedHubReturn`, after every in-app URL change: each site that pushes or replaces the session URL does so through `setSessionUrl()` (`shell/history.ts`, `preview/anchors.ts`, `chat/ui.ts`, `terminal/client.ts`), which remembers the location after the history call, Back/Forward, `pageshow`, `pagehide`, becoming visible), never as it is hidden, so event order between tabs cannot let a background tab win. The Hub's proxy adds `<meta name="uatu-hub-user">` with that scope and `<meta name="uatu-hub-path">` with the serving folder path to session HTML, pinning the page to its serving registration from HTML serve time so a stale tab whose slug is later reused for another folder never overwrites Back with the replacement. The dashboard, Settings and Add workspace show `← Back to <label>` in one bar pinned to the top of the viewport (a compact pill on desktop, a full-width 44px row at 600px and below; `scroll-padding-top` keeps anchored panes clear of it) only while `/api/hub/state` lists the workspace present at the remembered folder (accepting valid session URLs with or without a trailing slash; a forgotten slug minted again for another folder hides it); `Stopped` when it is, whose session URL already offers Start and reloads onto the same location. The bar reads the state at mount, on a page-cache restore, on a `storage` event for its key and when its tab becomes visible, and the pages announce each of their own reads (`uatu:hub-state`, through `readHubState`: the dashboard's refresh, Add workspace's after a folder change, Settings'), so a stop or removal there, or a location another tab remembers, updates it without a reload | `src/shell/hub-return.ts`, `src/shared/hub-return.ts`, `src/hub/hub-return.ts`, `src/hub/proxy.ts` |
+
+End to end, `tests/e2e/workspace-switcher.e2e.ts` and `hub-switcher.e2e.ts` drive the switcher through a real Hub at 1440×1000, 390×844 and 844×390, `tests/e2e/worktree-ui.e2e.ts` ("the switcher's row actions") its rows' More actions with real worktrees, and `tests/e2e/hub-return.e2e.ts` the Back control; the shared hit-test and 44px checks are in `tests/e2e/touch-target-helpers.ts`.
 
 The session child is `uatu serve`, and it is no longer a user command. A
 user-shaped invocation (`uatu serve`, the removed `watch` alias, a bare
@@ -644,7 +667,7 @@ The clearing signal comes from the page that is looking: `POST /s/<id>/api/activ
 
 **Child routes are internal.** The child's SSE routes are the hub↔child protocol, and the hub does not proxy them. A browser request for `/s/<id>/api/events` or either chat events route gets a non-cached error naming `/api/hub/live`. The child never learns the hub's address and holds no credential for it; the hub reaches the child through the endpoint and token it already brokers.
 
-**One channel in the page.** `shell/live-channel.ts` owns the stream: capped-exponential reconnect, a generation per attempt so events from a superseded stream are dropped, per-topic cursors, and subscription changes. `shell/live.ts` holds that one channel for the page and runs the one lifecycle recovery. A `pageshow`, `visibilitychange`, or `online` wake-up reconnects the stream and runs the reconciliation each consumer registered, in one coalesced pass. A hide (`visibilitychange` to hidden, or `pagehide` whatever `persisted` says) only *suspends* the channel — socket closed, subscriptions and cursors kept, listeners still armed — because iOS fires an unpersisted `pagehide` for a home-screen page it then keeps alive; nothing disposes the channel from a lifecycle event. Each recovery task is bounded (the state fetch has a timeout, and the coalescer releases its in-flight slot after a ceiling) so one hung request cannot swallow every later wake-up. `requestManualRecovery()` is the user's escape hatch behind Chat's interruption-line Reconnect and the shell's connection indicator: the same recovery in place, then a reload if the channel does not confirm live within a bounded window. The consumers keep their own callbacks. `shell/events.ts` handles `document` and confirms the shell's connection indicator once the current generation has applied state. The chat client handles `inventory` and `conversation` and reports topic-scoped trouble as chat-surface status, never as shell status. `shell/hub-nav.ts` shows `activity` in the workspace switcher.
+**One channel in the page.** `shell/live-channel.ts` owns the stream: capped-exponential reconnect, a generation per attempt so events from a superseded stream are dropped, per-topic cursors, and subscription changes. `shell/live.ts` holds that one channel for the page and runs the one lifecycle recovery. A `pageshow`, `visibilitychange`, or `online` wake-up reconnects the stream and runs the reconciliation each consumer registered, in one coalesced pass. A hide (`visibilitychange` to hidden, or `pagehide` whatever `persisted` says) only *suspends* the channel — socket closed, subscriptions and cursors kept, listeners still armed — because iOS fires an unpersisted `pagehide` for a home-screen page it then keeps alive; nothing disposes the channel from a lifecycle event. Each recovery task is bounded (the state fetch has a timeout, and the coalescer releases its in-flight slot after a ceiling) so one hung request cannot swallow every later wake-up. `requestManualRecovery()` is the user's escape hatch behind Chat's interruption-line Reconnect and the shell's connection indicator: the same recovery in place, then a reload if the channel does not confirm live within a bounded window. The consumers keep their own callbacks. `shell/events.ts` handles `document` and confirms the shell's connection indicator once the current generation has applied state. The chat client handles `inventory` and `conversation` and reports topic-scoped trouble as chat-surface status, never as shell status. `shell/hub-nav.ts` shows `activity` in the workspace switcher (`shell/switcher.ts`).
 
 ## Request lifecycle
 
@@ -912,7 +935,7 @@ Every `appState` field has exactly one owning module: direct assignment (`appSta
 | `viewMode`, `wrap` | `preview/view-mode.ts` |
 | `viewLayout`, `splitRatio` | `preview/layout.ts` |
 | `diffStyle` | `preview/diff.ts` |
-| `panes` | `sidebar/panes.ts` |
+| `panes` | `sidebar/panes.ts` (heights fitted by `allocatePaneHeights` in `sidebar/pane-stack.ts` into the DOM only, so the stored heights stay the user's, every expanded pane keeping its header, toolbar and `MIN_PANE_CONTENT_PX`; both resize gestures share one drag, `tradePaneHeight`, that moves only the two panes at the boundary and stores the heights the next fit maps back to the same layout (`requestsForFittedHeights`); touch mode is an accordion whose one expanded pane is its own per-device key, `uatu:touch-expanded-pane`, apart from the desktop collapsed flags and heights; the expanded pane keeps a few rows' height and the stack scrolls when the folded headers leave less) |
 | `filesPaneFilter` | `sidebar/files-filter.ts` |
 | `gitLogLimit` | `sidebar/git-log.ts` |
 | `compareTarget` | `sidebar/change-overview.ts` (`adoptCompareTarget`) |
@@ -942,7 +965,7 @@ sequenceDiagram
 The four authoritative rules of the `follow-mode` capability — defined in `openspec/specs/follow-mode/spec.md` — are the only paths that change `appState.followEnabled` or `appState.selectedId`:
 
 - **Rule A** (user clicks a tree row): selection moves to that file; follow turns off. Guarded by `TreeView.duringProgrammaticUpdate` so library-fired callbacks during mount or `resetPaths` are not mistaken for user input.
-- **Rule B** (user clicks the Follow toggle): `followEnabled` flips. Turning on jumps to the newest-mtime document in the current session (images are not candidates).
+- **Rule B** (user clicks the Follow toggle — in touch mode it sits in the sidebar header's menu, `#sidebar-menu-toggle` in `src/shell/follow.ts`, whose dot marks Follow on): `followEnabled` flips. Turning on jumps to the newest-mtime document in the current session (images are not candidates).
 - **Rule C** (file event + follow on): selection moves to the changed file when the preview can show it — a document, or an image it renders inline (`isFollowableFile` in `src/shared/types.ts`, used by the server's `changedId` nomination in `src/server/file-index.ts` and by the client). Other binaries are ignored. The exception is an image embedded in the document on screen: its change keeps the selection and the embedded image refreshes in place. The embedded images come from the document's rendered payload (`src/preview/embedded-images.ts`), never from the live preview DOM, so the exception holds in Rendered, Source, Diff, and split views; a document shown only as Source or Diff has its rendered payload looked up once per revision for this. What a document embeds is known only for its current revision; until then an image change is held, not guessed (`imageChangeOutcome` in `src/shell/follow-rules.ts` answers select, stay, or defer). `src/shell/image-follow.ts` holds that one decision and settles it when the lookup answers — embedded stays, otherwise, or if the lookup fails or goes unanswered for 10 s, the image is followed — but only while Follow is on and the selection, user activation, Follow switches, and the document's revision are unchanged; any newer file change cancels it. All three selection paths in `events.ts` (incremental patch, full frame, reconcile) apply it through one helper, `followableChange`.
 - **Rule D** (file event + follow off): selection unchanged; if the changed file equals the current selection, the preview reloads in place; otherwise just the tree refreshes.
 

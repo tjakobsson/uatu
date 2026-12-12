@@ -15,7 +15,7 @@ import type { BrowserContext, Page, TestInfo } from "@playwright/test";
 
 import { openChatPanel } from "./chat-helpers";
 import { captureScreenshot } from "./evidence";
-import { childChatControl, expect, openHubMenu, test, type HubE2EInfo, type HubE2EWorkspace } from "./hub-fixtures";
+import { childChatControl, expect, openWorkspaceSwitcher, test, type HubE2EInfo, type HubE2EWorkspace } from "./hub-fixtures";
 import { treeRow } from "./tree-helpers";
 
 test.use({ hubWorkspaces: ["alpha", "beta"] });
@@ -155,27 +155,61 @@ test.describe("desktop", () => {
     await leaveTidy(page, false);
   });
 
-  test("the switcher menu's current row starts the stopped session and stays on the page", async ({ hub, hubContext }, testInfo) => {
+  test("the switcher's status card starts the stopped session and stays on the page", async ({ hub, hubContext }, testInfo) => {
     const page = await openTab(hubContext, hub.workspaces[0]!);
     await stageWork(page, hub.workspaces[0]!, false);
 
     await stopSession(hub, page, "alpha");
     await expectStopped(page);
 
-    await openHubMenu(page);
+    await openWorkspaceSwitcher(page);
     const menu = page.locator("#hub-menu");
-    const current = menu.locator('.hub-menu-item[href="/s/alpha/"]');
-    await expect(current).toHaveAttribute("aria-current", "true");
-    await expect(current.locator(".hub-menu-state")).toHaveText("stopped");
+    // The current workspace is the status card, never a row.
+    await expect(menu.locator('.hub-menu-item[href="/s/alpha/"]')).toHaveCount(0);
+    const status = menu.locator("#switcher-status");
+    await expect(status).toContainText("Stopped");
     await shot(page, testInfo, "stopped-session-desktop-menu");
 
-    await current.click();
-    await expect(current.locator(".hub-menu-state")).toHaveText("starting…");
+    const start = status.getByRole("button", { name: "Start", exact: true });
+    await start.click();
     await expectRecovered(page);
+    // Running again: the card no longer says Stopped or offers Start.
+    await expect(menu).toBeVisible();
+    await expect(status.locator("[data-switcher-start]")).toHaveCount(0);
+    await expect(status).not.toContainText("Stopped");
+    await page.keyboard.press("Escape");
+    await expect(menu).toBeHidden();
     await expectWorkKept(page, false);
     // Still this session's page (the previewed document rides the URL).
     expect(page.url().startsWith(hub.workspaces[0]!.sessionUrl)).toBe(true);
     await leaveTidy(page, false);
+  });
+
+  test("a child the stream says stopped while the Hub still lists it running: the chip's dot goes dark, the card offers no Start", async ({ hub, hubContext }) => {
+    const page = await openTab(hubContext, hub.workspaces[0]!);
+    // The Hub's list keeps saying running, as for a child it cannot reach.
+    await page.route(url => url.pathname === "/api/hub/state", async route => {
+      const answer = await route.fetch();
+      const state = await answer.json() as { workspaces: { id: string; running: boolean }[] };
+      for (const workspace of state.workspaces) if (workspace.id === "alpha") workspace.running = true;
+      await route.fulfill({ response: answer, json: state });
+    });
+    try {
+      await stopSession(hub, page, "alpha");
+      // The stream's word reaches the chip.
+      await expect(chipDot(page)).not.toHaveClass(/is-live/);
+      // The opening's read answers running again: Start is the Hub's word.
+      await openWorkspaceSwitcher(page);
+      const status = page.locator("#hub-menu #switcher-status");
+      await expect(status).toContainText("Working in");
+      await expect(status).not.toContainText("Stopped");
+      await expect(status.locator("[data-switcher-start]")).toHaveCount(0);
+      await expect(chipDot(page)).not.toHaveClass(/is-live/);
+    } finally {
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+      await startSession(hub, page, "alpha");
+      await expect(indicatorLabel(page)).toHaveText("Connected");
+    }
   });
 });
 

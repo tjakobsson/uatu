@@ -34,3 +34,17 @@ _Avoid_: child protocol, internal API
 **Session link**:
 The Hub's handle to one running workspace session, through which every request to that session is addressed and trusted.
 _Avoid_: running session, child link
+
+**Workspace switcher**:
+The one dialog on a Hub-served page, opened from touch mode's switcher button or the desktop chip, that names the checkout the page works in and leads to another workspace, a new worktree in the current repository, the Hub dashboard or Settings. Each other checkout's row also offers what can be done to it from there: delete the worktree, remove it from Uatu, or retry refreshing a missing or replaced one. It is absent outside a Hub.
+_Avoid_: hub menu, workspace picker
+_Legacy DOM ids_: the dialog is `#hub-menu` and the desktop chip `#hub-toggle` (in `#hub-control`), ids kept from the menu the switcher replaced because the page's code, styles and tests address them. They are ids only; code, tests and prose call it the workspace switcher.
+
+**Checkouts**:
+The workspace switcher's list of every Hub workspace except the one the page works in, ordered by who needs you and grouped under repository headings when it spans more than one repository.
+
+**Back location**:
+The place a Hub user last had open in a workspace on this device: the workspace (its slug and registered folder, so a slug given to another folder later does not lead there), its in-app path and a label naming what was open. A session page remembers it so the Hub's dashboard, Settings and Add workspace pages can offer `← Back to <label>`. It holds paths and labels only.
+
+**User scope**:
+The Hub user's name in base64url form, which the Hub names in `<meta name="uatu-hub-user">` on session pages so per-user browser storage, such as the Back location, stays separate for each Hub user on a shared device. It is not a credential.

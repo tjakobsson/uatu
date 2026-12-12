@@ -351,7 +351,7 @@ export function createWorktreeApi(deps: WorktreeApiDeps) {
     if (!checkout.registered || checkout.workspaceId === undefined) {
       return refusal("open", worktreeError(
         "not-found",
-        "That checkout is not registered with Uatu. Register it from the workspace picker first.",
+        "That checkout is not registered with Uatu. Register it from the workspace switcher first.",
         { retry: "refresh", conflictCheckoutId: checkout.checkoutId },
       ));
     }

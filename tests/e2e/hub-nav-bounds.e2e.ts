@@ -18,7 +18,8 @@ for (const width of [320, 390, 1440]) test.describe(`Hub navigation at ${width}p
   test.use({ viewport: { width, height: width === 320 ? 568 : 900 }, isMobile: width < 600, hasTouch: width < 600 });
   test("notifications, navigation and worktree dialogs fit the visible viewport", async ({ hub, hubContext }, info) => {
     const page = await hubContext.newPage();
-    await page.goto(hub.origin);
+    // Settings' navigation is the widest: it alone carries Notifications.
+    await page.goto(`${hub.origin}/settings`);
     const nav = page.getByRole("navigation", { name: "Hub", exact: true });
     await expect(nav.getByRole("button", { name: "Notifications", exact: true })).toBeVisible();
     await page.evaluate(() => document.fonts.ready);
@@ -36,6 +37,7 @@ for (const width of [320, 390, 1440]) test.describe(`Hub navigation at ${width}p
       expect(Math.max(...tops) - Math.min(...tops)).toBeLessThan(10);
     }
 
+    await page.goto(hub.origin);
     await page.getByRole("button", { name: "Add worktree to nav-bounds", exact: true }).click();
     await page.getByRole("menuitem", { name: "New branch / worktree", exact: true }).click();
     const dialog = page.getByRole("dialog");

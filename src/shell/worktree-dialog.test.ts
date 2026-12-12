@@ -11,7 +11,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { parseHTML } from "linkedom";
 import { dashboardPage } from "../hub/pages";
 
-import { bindWorktreeBranches, openWorktreeDialog, openWorktreeFork, worktreeDialogStyle, worktreeProvenanceLabel, worktreeRowFrom, type WorktreeDialogOptions } from "./worktree-dialog";
+import { bindWorktreeBranches, openWorktreeDialog, openWorktreeFork, worktreeDialogStyle, worktreeProvenanceLabel, workspaceIsCheckout, worktreeRowActions, worktreeRowFrom, type WorktreeDialogOptions } from "./worktree-dialog";
 
 const API = "/api/hub/worktrees";
 
@@ -407,7 +407,7 @@ describe("response contract boundary", () => {
   });
 });
 
-// The fork menu's third item. It lists ONLY what the picker and the
+// The fork menu's third item. It lists ONLY what the workspace switcher and the
 // dashboard cannot show — the checkouts Git lists for this repository that
 // Uatu has not registered — so there is no general inventory view, no
 // Refresh/Create toolbar, no main row and no registered rows.
@@ -504,9 +504,76 @@ describe("the register list (Register worktree…)", () => {
   });
 });
 
+describe("what a registered row may do (worktreeRowActions, shared by the dashboard and the switcher)", () => {
+  const main = { id: "atlas", running: true, createWorktree: true };
+  const child = { id: "atlas-a", running: false, parentId: "atlas", ownership: "uatu" };
+  const folder = { id: "notes", running: false };
+  const all: { id: string; parentId?: string }[] = [main, child, folder];
+
+  test("a stopped Uatu-created worktree can be deleted or removed; running, it can only be deleted (its dialog stops it)", () => {
+    expect(worktreeRowActions(child, all, "feature/a")).toEqual({
+      delete: { view: "delete", id: "atlas-a" },
+      forget: { view: "forget", id: "atlas-a", label: "feature/a", checkout: true },
+      refresh: false,
+    });
+    expect(worktreeRowActions({ ...child, running: true }, all, "feature/a")).toEqual({ delete: { view: "delete", id: "atlas-a" }, refresh: false });
+  });
+
+  test("a worktree Uatu did not create is never deleted, only removed from Uatu", () => {
+    for (const ownership of ["external", "uncertain", undefined]) {
+      const actions = worktreeRowActions({ ...child, ownership }, all, "feature/a");
+      expect(actions.delete).toBeUndefined();
+      expect(actions.forget?.view).toBe("forget");
+    }
+  });
+
+  test("a main checkout is never deleted; stopped, its removal names the worktrees that inherit from it", () => {
+    expect(worktreeRowActions(main, all, "atlas")).toEqual({ refresh: false });
+    expect(worktreeRowActions({ ...main, running: false }, all, "atlas")).toEqual({
+      forget: { view: "forget", id: "atlas", label: "atlas", dependents: 1, checkout: true },
+      refresh: false,
+    });
+  });
+
+  test("a present plain folder keeps the dashboard's own Remove from Hub: nothing here", () => {
+    expect(worktreeRowActions(folder, all, "Notes")).toEqual({ refresh: false });
+  });
+
+  test("a standalone registration whose HEAD the Hub read is a checkout, removed as one once stopped", () => {
+    // A `.git` file's checkout (a separate git dir, a worktree registered on
+    // its own): no fork entry point, no family, but a readable HEAD.
+    for (const head of [{ branch: "main" }, { detached: true }]) {
+      const standalone: { id: string; running: boolean; parentId?: string; branch?: string; detached?: boolean } = { id: "linked", running: false, ...head };
+      expect(workspaceIsCheckout(standalone, [standalone])).toBe(true);
+      expect(worktreeRowActions(standalone, [standalone], "linked")).toEqual({
+        forget: { view: "forget", id: "linked", label: "linked", dependents: 0, checkout: true },
+        refresh: false,
+      });
+    }
+    // A folder with no HEAD read stays a folder in both.
+    expect(workspaceIsCheckout(folder, all)).toBe(false);
+  });
+
+  test("a missing or replaced path offers Retry refresh and removal, running or not, and never deletion", () => {
+    for (const availability of ["missing", "replaced"] as const) {
+      for (const running of [false, true]) {
+        expect(worktreeRowActions({ ...child, running, availability }, all, "feature/a")).toEqual({
+          forget: { view: "forget", id: "atlas-a", label: "feature/a", availability, checkout: true },
+          refresh: true,
+        });
+      }
+    }
+    // A plain folder deleted outside Uatu is named a folder, not a checkout.
+    expect(worktreeRowActions({ ...folder, availability: "missing" }, all, "Notes")).toEqual({
+      forget: { view: "forget", id: "notes", label: "Notes", availability: "missing", dependents: 0, checkout: false },
+      refresh: true,
+    });
+  });
+});
+
 describe("the fork menu", () => {
   // "Register worktree…" is the third item — the one entry point, from the
-  // picker and (via the identical dashboard fork button) from the dashboard,
+  // workspace switcher and (via the identical dashboard fork button) from the dashboard,
   // to the checkouts Git lists that Uatu has not registered.
   test("offers exactly the three creation/discovery items and opens the dialog in the chosen one", async () => {
     const h = harness({ "/": () => inventory([mainCheckout()]) });
@@ -1170,7 +1237,7 @@ describe("registration and forgetting", () => {
 
 // A failed start used to be reachable from the inventory's own Start
 // action. The register list has no Start (nothing in it is registered yet),
-// so the retry-open view is driven the way the picker and the dashboard
+// so the retry-open view is driven the way the workspace switcher and the dashboard
 // reach it: a registration that asked to start and did not.
 describe("starting and reopening", () => {
   test("a start that failed leaves the retry-open view, which navigates only when the start succeeds", async () => {
@@ -1821,7 +1888,7 @@ describe("ownership labels name what Uatu did not create", () => {
     expect(worktreeProvenanceLabel({ ownership: "uatu", sourceRef: "origin/release" })).toBe("from origin/release");
     expect(worktreeProvenanceLabel({ ownership: "uatu" })).toBe("origin unknown");
     // An unstated ownership behaves like a Uatu-owned row, as the dashboard's
-    // own child rows did before this field reached the picker.
+    // own child rows did before this field reached the workspace switcher.
     expect(worktreeProvenanceLabel({ sourceRef: "main" })).toBe("from main");
   });
 
