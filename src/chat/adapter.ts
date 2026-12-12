@@ -1240,6 +1240,7 @@ export class ChatAdapter {
     this.interactions.forgetConversation(conversationId);
     this.liveTurns.delete(conversationId);
     this.settledTurns.delete(conversationId);
+    this.steerRefusals.delete(conversationId);
     this.activityMayHaveChanged();
   }
 

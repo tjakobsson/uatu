@@ -11843,6 +11843,29 @@ describe("immediate steering (add-antigravity-chat D9)", () => {
     } finally { await adapter.dispose(); }
   });
 
+  for (const removal of ["left the workspace", "was deleted"] as const) test(`a conversation that ${removal} forgets its refusal notices`, async () => {
+    const { adapter, provider, steer } = immediate();
+    const pump = adapter.startEventPump(); void pump.catch(() => undefined);
+    try {
+      adapter.projectionForTests("session").statusUpdate("running");
+      provider.prompt = async () => ({ messageId: "provisional", createdAt: 5, confirmation: Promise.resolve<SteerConfirmation>({ outcome: "refused", reason: "agy did not take it" }) });
+      await steer("r-away", "refused while away");
+      await waitUntil(() => adapter.projectionForTests("session").get("notice:steer-refused:r-away") !== undefined);
+      if (removal === "left the workspace") {
+        provider.sessions = [fixtureSession("session", os.tmpdir())];
+        await expect(adapter.history("session")).rejects.toBeInstanceOf(ConversationNotFoundError);
+        provider.sessions = [fixtureSession("session")];
+      } else {
+        provider.eventQueue.push({ normalized: { conversationId: "session", updates: [], outcome: "handled", eventType: "session.deleted", sessionLifecycle: { kind: "deleted", id: "session", directory: process.cwd(), title: "", sparse: true } } });
+        await liveEventsApplied(adapter, provider);
+      }
+      // The id comes back (returned to the workspace, or reused): its
+      // snapshot starts from the agent's history, not the removed one's notices.
+      const snapshot = await adapter.history("session");
+      expect(snapshot.items.find(item => item.id === "notice:steer-refused:r-away")).toBeUndefined();
+    } finally { await adapter.dispose(); }
+  });
+
   test("commands queue, an idle backlog holds, and an idle conversation dispatches whatever the delivery", async () => {
     const { adapter, provider, steer } = immediate();
     try {
