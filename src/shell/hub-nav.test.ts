@@ -88,6 +88,7 @@ describe("startWorkspaceSession", () => {
     meta.setAttribute("name", "uatu-base-path");
     meta.setAttribute("content", "/s/uatu/");
     document.head.appendChild(meta);
+    document.head.insertAdjacentHTML("afterbegin", '<meta name="uatu-hub" content="true">');
     const savedDocument = globalThis.document;
     const savedWindow = globalThis.window;
     Reflect.set(globalThis, "document", document);
@@ -282,6 +283,7 @@ describe("initHubNav with the live activity topic", () => {
     meta.setAttribute("name", "uatu-base-path");
     meta.setAttribute("content", "/s/uatu/");
     document.head.appendChild(meta);
+    document.head.insertAdjacentHTML("afterbegin", '<meta name="uatu-hub" content="true">');
     setGlobal("document", document);
     setGlobal("window", window);
     setGlobal("Node", (window as unknown as Record<string, unknown>).Node);
@@ -414,6 +416,7 @@ describe("initHubNav with the live activity topic", () => {
     meta.setAttribute("name", "uatu-base-path");
     meta.setAttribute("content", "/s/uatu/");
     document.head.appendChild(meta);
+    document.head.insertAdjacentHTML("afterbegin", '<meta name="uatu-hub" content="true">');
     let visibility = "visible";
     Object.defineProperty(document, "visibilityState", { get: () => visibility, configurable: true });
     setGlobal("document", document);
@@ -833,6 +836,7 @@ describe("initHubNav with the live activity topic", () => {
     meta.setAttribute("name", "uatu-base-path");
     meta.setAttribute("content", "/s/uatu/");
     document.head.appendChild(meta);
+    document.head.insertAdjacentHTML("afterbegin", '<meta name="uatu-hub" content="true">');
     setGlobal("document", document);
     setGlobal("window", window);
     setGlobal("Node", (window as unknown as Record<string, unknown>).Node);
@@ -898,6 +902,7 @@ describe("initHubNav with the live activity topic", () => {
     meta.setAttribute("name", "uatu-base-path");
     meta.setAttribute("content", "/s/uatu/");
     document.head.appendChild(meta);
+    document.head.insertAdjacentHTML("afterbegin", '<meta name="uatu-hub" content="true">');
     setGlobal("document", document);
     setGlobal("window", window);
     setGlobal("Node", (window as unknown as Record<string, unknown>).Node);
@@ -981,6 +986,7 @@ describe("the viewed acknowledgement", () => {
     meta.setAttribute("name", "uatu-base-path");
     meta.setAttribute("content", "/s/uatu/");
     document.head.appendChild(meta);
+    document.head.insertAdjacentHTML("afterbegin", '<meta name="uatu-hub" content="true">');
     let visibility = "visible";
     Object.defineProperty(document, "visibilityState", { get: () => visibility, configurable: true });
     setGlobal("document", document);

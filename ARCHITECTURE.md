@@ -452,7 +452,8 @@ server injects into the shell (`relocateShellHtml` in
 `server/navigation.ts`, which also rewrites the HTMLBundle's root-absolute
 chunk references). A structural test (`shared/app-url-discipline.test.ts`)
 fails any module that builds a root-relative `/api`/`/assets` URL outside
-the helper.
+the helper, or a workspace's Hub page (`/s/<id>/`) outside
+`hubWorkspaceUrl()` beside it.
 
 The consumer of that relocatability is **the hub** (`uatu hub`, `src/hub/`):
 a self-hostable daemon that keeps a workspace registry of absolute folder

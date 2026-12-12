@@ -48,6 +48,13 @@ export function hubUrl(rootRelativePath: string): string {
   return rootRelativePath;
 }
 
+// A workspace's session page on the Hub ("uatu" → "/s/uatu/"): the client's
+// one builder of the `/s/<id>/` shape, which workspaceIdFromBasePath reads
+// back. Hub-level, so it goes through hubUrl() and throws off a Hub page.
+export function hubWorkspaceUrl(workspaceId: string): string {
+  return hubUrl(`/s/${encodeURIComponent(workspaceId)}/`);
+}
+
 // Extracts the workspace id from a hub-shaped base path ("/s/uatu/" →
 // "uatu"). Null for the default "/" and for prefixes that are not
 // hub-session-shaped. Shared by the workspace switcher and the live channel

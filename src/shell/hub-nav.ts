@@ -33,7 +33,7 @@
 // appUrl() like any other session URL.
 
 import { CHAT_SURFACE_ACTIVE_EVENT, chatSurfaceInView } from "../chat/surface-visibility";
-import { appBasePath, appUrl, workspaceIdFromBasePath } from "../shared/app-url";
+import { appBasePath, appUrl, hubWorkspaceUrl, workspaceIdFromBasePath } from "../shared/app-url";
 import { HUB_WORKSPACE_PATH_META } from "../shared/hub-return";
 import type { WorkspaceActivity } from "../shared/live-protocol";
 import { AttentionNotices, renderAttentionNotices } from "./attention-notice";
@@ -281,7 +281,7 @@ export function initHubNav(): void {
       if (outcome.ok) {
         if (workspace.id !== currentId) {
           rowStart.delete(workspace.id);
-          hubNavigation(`/s/${encodeURIComponent(workspace.id)}/`);
+          hubNavigation(hubWorkspaceUrl(workspace.id));
           refreshSwitcher();
           return;
         }

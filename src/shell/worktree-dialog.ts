@@ -20,10 +20,11 @@
 // property keys; the minified inline-script smoke test guards this seam.
 //
 // The API base is always supplied by the caller from `/api/hub/state`'s
-// `worktreeApi` field. No root-relative Hub URL literal is built here, so
-// shared/app-url-discipline.test.ts needs no allowlist entry for this file:
-// the Hub API lives outside a session's base path and is therefore never
-// passed through appUrl() (the same rule hub-nav.ts documents).
+// `worktreeApi` field: the Hub API lives outside a session's base path and
+// is therefore never passed through appUrl() (the same rule hub-nav.ts
+// documents). The one Hub URL spelled here is a workspace's page,
+// `/s/<id>/`: the inlined dashboard copy cannot import hubWorkspaceUrl(), so
+// shared/app-url-discipline.test.ts allowlists this file for it.
 
 import { createWorktreeBranchRules } from "../shared/worktree-branches";
 import { worktreeParsers, worktreeParsersScript, type WorktreeCheckout, type WorktreeLocalData } from "../shared/worktree-contract";

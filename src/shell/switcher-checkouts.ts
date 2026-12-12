@@ -11,6 +11,7 @@
 // sibling), in row order, and is placed over its row's right end: after
 // every render, and whenever the listbox's size changes.
 
+import { hubWorkspaceUrl } from "../shared/app-url";
 import {
   checkoutName,
   checkoutRow,
@@ -596,7 +597,7 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
           : "A different checkout occupies this path. Resolve the identity conflict, then choose Retry refresh from its actions.";
         if (link.title !== unavailableTitle) link.title = unavailableTitle;
       } else {
-        const href = `/s/${encodeURIComponent(workspace.id)}/`;
+        const href = hubWorkspaceUrl(workspace.id);
         if (link.getAttribute("href") !== href) link.setAttribute("href", href);
         link.removeAttribute("aria-disabled");
         if (link.hasAttribute("title")) link.removeAttribute("title");

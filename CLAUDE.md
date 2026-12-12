@@ -303,7 +303,9 @@ is path-filtered (`.github/workflows/desktop-ci.yml`); it builds with plain
 - **Client URLs go through `appUrl()`** (`src/shared/app-url.ts`) — never a
   root-relative `/api`/`/assets` literal; `shared/app-url-discipline.test.ts`
   enforces it. This is what makes a session relocatable under
-  `--base-path` (which the hub relies on).
+  `--base-path` (which the hub relies on). Hub-level URLs go through
+  `hubUrl()`, and a workspace's Hub page (`/s/<id>/`) through
+  `hubWorkspaceUrl()`.
 - **Tests never write into `openspec/`.** E2E screenshots and evidence
   reports go to Playwright's `test-results/` and the HTML report through
   `tests/e2e/evidence.ts`. A change's `screenshots/` folder is PR evidence,
