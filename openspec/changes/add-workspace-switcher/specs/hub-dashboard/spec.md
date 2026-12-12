@@ -330,3 +330,48 @@ One unchanged client dialog module SHALL render every worktree view from publish
 - **WHEN** a registered checkout's path is missing or now holds a different checkout
 - **THEN** the row stays visible and cannot be opened, with a Retry refresh that re-reads authoritative inventory, and no create or recreate action is offered
 - **AND** once the path is restored, Retry refresh makes the row openable again
+
+### Requirement: Hub accounts have personal synchronized chat preferences
+Authenticated Hub Settings SHALL offer an explicitly saved, account-scoped automatic-backgrounding preference, default ON when absent. Policy SHALL be authoritative across devices and workspaces, preserve accepted-action snapshots, and reject stale conflicting saves.
+
+#### Scenario: Personal preference controls disclose scope and effects
+- **WHEN** Personal chat preferences is displayed
+- **THEN** a compact **Keep workers running when I steer** switch SHALL default ON without a saved value, show a one-line helper **Applies to your account on this Hub.**, and use compact explicit **Save**, not autosave, with at least 44px switch/Save targets
+- **AND** the setting SHALL apply only to the initiating account on this Hub across devices/workspaces, persist through restart, and never change another account's value
+- **AND** collapsed **Learn more** SHALL distinguish machine-wide logins and workspace defaults, describe accepted-steer rather than job-start backgrounding, disclose all eligible blocking jobs including shells/shared-workspace effects, and retain non-atomic/native-resume caveats
+- **AND** existing pending/conflict/unavailable handling SHALL remain unchanged
+
+#### Scenario: Refresh and concurrent saves retain authoritative policy snapshots
+- **WHEN** Settings is entered, returns to visibility/focus, or reconnects
+- **THEN** it SHALL load the current value and show saved confirmation only after persistence succeeds
+- **WHEN** an eligible action occurs
+- **THEN** policy SHALL resolve from authoritative Hub state, not a device's cached display
+- **WHEN** a setting change completes
+- **THEN** it affects subsequent actions and SHALL NOT retroactively add or cancel follow-ups for an action already accepted under a prior policy snapshot
+- **WHEN** a stale concurrent update is submitted
+- **THEN** it SHALL report a conflict with current own-account state rather than silently overwrite a newer save
+
+#### Scenario: New and existing accounts have the requested default
+- **WHEN** an account with no personal chat preference opens Settings, including after upgrading an existing Hub
+- **THEN** automatic backgrounding on accepted steers is ON for that account
+- **AND** no operator configuration or other user's preference is rewritten
+
+#### Scenario: Saved OFF is shared by the account's devices
+- **WHEN** one device saves OFF and another device for the same account re-enters or refreshes Settings, even in another workspace after a Hub restart
+- **THEN** it reads OFF
+- **AND** subsequent steer actions from either device use OFF even if an earlier page had displayed ON
+
+#### Scenario: Other accounts remain independent in a shared workspace
+- **WHEN** A saves ON and B saves OFF while both use the same workspace
+- **THEN** A's qualifying actions use ON and B's actions use OFF
+- **AND** shared worker effects do not change either account's setting or cause one device to display the other's preference
+
+#### Scenario: Concurrent settings updates do not overwrite silently
+- **WHEN** two devices save changes based on the same saved revision and one has already committed
+- **THEN** the stale save reports a conflict and the account's current value
+- **AND** the first committed value remains until another explicitly resolved update succeeds
+
+#### Scenario: Settings navigation is available from the workspace
+- **WHEN** an authenticated user opens the workspace switcher with touch, pointer or keyboard and activates its footer's labelled Settings link
+- **THEN** Settings opens at its top, from which Personal chat preferences is reachable, without adding permanent chat toolbar controls
+- **AND** switcher refresh and dismissal retain existing focus and outside-tap safety
