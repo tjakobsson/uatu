@@ -2129,10 +2129,30 @@ export class ChatAdapter {
     // A changed revert visibility can make rows outside this page current
     // again. Read the whole timeline under this same owner and boundary.
     let visibleTimeline = page.timeline;
+    let wholeSourceCurrent: (() => boolean) | undefined;
     if (coverage && !visibleTimeline && changedVisibility()) {
       const whole = await this.provider.listMessages(id, { limit: 1, signal: coverage.signal, timeline: true });
       coverage.assertCurrent();
+      const independentWhole = whole.isWorkerSourceCurrent && whole.isWorkerSourceCurrent !== whole.workerSource?.isCurrent
+        ? whole.isWorkerSourceCurrent.bind(whole) : undefined;
+      if (whole.workerSource) {
+        const guard = coverage.workerSources.observe(whole.workerSource) ?? whole.workerSource;
+        wholeSourceCurrent = () => guard.isCurrent() && (independentWhole?.() ?? true);
+      } else {
+        wholeSourceCurrent = independentWhole;
+      }
+      if (wholeSourceCurrent && !wholeSourceCurrent()) throw new HistoryReadChangedError();
       if (!whole.timeline || whole.revertVisibility?.boundaryId !== page.revertVisibility?.boundaryId) throw new HistoryReadChangedError();
+      for (const child of whole.workerAssociationContradictions ?? []) {
+        revokedChildren.add(child);
+        this.revokeChildAttribution(id, child);
+      }
+      if (whole.hiddenWorkerResultIds?.length) {
+        page = { ...page, hiddenWorkerResultIds: [...new Set([...(page.hiddenWorkerResultIds ?? []), ...whole.hiddenWorkerResultIds])] };
+      }
+      if (whole.workerResultFallbacks?.length) {
+        page = { ...page, workerResultFallbacks: [...(page.workerResultFallbacks ?? []), ...whole.workerResultFallbacks] };
+      }
       visibleTimeline = whole.timeline;
     }
     if (coverage && (coverage.dirty() || visibility && visibility.boundaryId !== currentBoundary)) {
@@ -2141,6 +2161,7 @@ export class ChatAdapter {
       throw new HistoryReadChangedError();
     }
     if (page.isWorkerSourceCurrent && !page.isWorkerSourceCurrent()) throw new HistoryReadChangedError();
+    if (wholeSourceCurrent && !wholeSourceCurrent()) throw new HistoryReadChangedError();
     coverage?.workerSources.assertCurrent();
     const projection = this.projection(id);
     const reconciledVisibility = projection.reconciledHistoryVisibility;

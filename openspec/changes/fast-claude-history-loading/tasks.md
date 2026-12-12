@@ -22,9 +22,9 @@
 
 - [x] 4.1 Replace `completeItems` with `facts` and requested `timeline` in `ProviderHistoryPage`
 - [x] 4.2 Claude provider: serve `listMessages`, `reversibleContext`, `listPausedWakeups` and finished-subagent `getSession` timestamps from the index; remove the stability loop and `HistoryReuse`; read reversible turn count without cloning
-- [x] 4.3 OpenCode V1 and V2: position cursors over message + row identities; return named facts and return `timeline` only when requested
+- [x] 4.3 OpenCode V1, OpenCode V2, and Antigravity: position cursors over timeline/row identities; return named facts and return `timeline` only when requested
 - [x] 4.4 Adapter: use facts on ordinary pages and request the timeline only where the whole conversation is needed
-- [x] 4.5 Seam contract test across all three providers: page, append, load older, inner-row rewrite refusal, explicit timeline opt-in; Claude page cost independent of session size
+- [x] 4.5 Seam contract tests across all four providers: page, append, load older, inner-row rewrite refusal, explicit timeline opt-in, timeline snapshot isolation; Claude page cost independent of session size
 - [x] 4.6 Regression test: Claude reads succeed while the transcript is appended to
 
 ## 5. Client
@@ -34,10 +34,10 @@
 ## 6. Documentation and verification
 
 - [x] 6.1 Update ARCHITECTURE.md, docs/CHAT.md, CLAUDE.md, README.md and GLOSSARY.md
-- [x] 6.2 Run affected unit tests and `bun run test:ci` — 10,608 passed, 16 skipped, 1 failed (`site/site.test.ts`: EXDEV renaming `.astro` output into `/tmp` across filesystems; passes with same-filesystem `TMPDIR`)
-- [x] 6.3 Run chat E2E suites — `chat-range-refresh`, `chat-sync-scroll`, `chat-touch`, `chat-reversible-history`, `chat-claude-polish`, `chat-reload-readiness`, `chat-opencode-background`, `chat`: 188 passed, 0 failed
+- [x] 6.2 Run affected unit tests and `bun run test:ci` — 13,321 passed, 17 skipped, 1 failed (`site/site.test.ts`: EXDEV renaming `.astro` output into `/tmp` across filesystems; passes 5/5 with same-filesystem `TMPDIR`), plus 1,031/1,031 `src/chat/adapter.test.ts` after the final review fix
+- [x] 6.3 Run chat E2E suites — `chat-range-refresh`, `chat-opencode-background`, `chat-claude-polish`, `chat-reversible-history`, `chat-reload-readiness`, `chat` (post-merge: 152 passed, 0 failed; pre-merge also ran `chat-sync-scroll` and `chat-touch`, 188 passed)
 - [x] 6.4 Record before/after benchmark numbers
-- [x] 6.5 `openspec validate fast-claude-history-loading --strict`, `bun run typecheck`, `bun run check:licenses`
+- [x] 6.5 `openspec validate fast-claude-history-loading --strict`, `bun run typecheck`, `bun run audit`, `bun run check:licenses`
 
 ## Evidence
 
