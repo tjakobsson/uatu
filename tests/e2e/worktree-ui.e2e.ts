@@ -26,6 +26,8 @@ import { expectTouchTarget } from "./touch-target-helpers";
 
 const exec = promisify(execFile);
 test.use({ hubWorktrees: true, hubWorkspaces: ["orbit-desktop", "orbit-touch"] });
+// Every test here drives real Git and a real Hub through several steps.
+test.describe.configure({ timeout: 90_000 });
 
 async function git(cwd: string, args: string[]): Promise<string> {
   return (await exec("git", ["-c", "commit.gpgsign=false", "-c", "user.name=Uatu Test", "-c", "user.email=uatu@example.test", ...args], {
@@ -102,7 +104,6 @@ for (const touch of [false, true]) test.describe(touch ? "worktree dialog on tou
   test.use({ viewport: touch ? { width: 390, height: 844 } : { width: 1440, height: 1000 }, hasTouch: touch, isMobile: touch });
 
   test("creation in both modes, explicit Open, and the way back", async ({ hub, hubContext }, info) => {
-    test.setTimeout(90_000);
     const parent = hub.workspaces.find(workspace => workspace.id === parentId)!;
     const page = await hubContext.newPage();
     const errors: string[] = [];
@@ -270,7 +271,6 @@ for (const touch of [false, true]) test.describe(touch ? "worktree dialog on tou
   });
 
   test("explicit fetch, registering a tree Git already lists, and a missing path", async ({ hub, hubContext }, info) => {
-    test.setTimeout(90_000);
     const parent = hub.workspaces.find(workspace => workspace.id === parentId)!;
     const page = await hubContext.newPage();
     const errors: string[] = [];
@@ -386,7 +386,6 @@ for (const touch of [false, true]) test.describe(touch ? "worktree dialog on tou
   });
 
   test("deletion with local data lists it and needs the explicit acknowledgement, from the dashboard", async ({ hub, hubContext }, info) => {
-    test.setTimeout(90_000);
     const parent = hub.workspaces.find(workspace => workspace.id === parentId)!;
     const page = await hubContext.newPage();
     const errors: string[] = [];
@@ -460,7 +459,6 @@ for (const touch of [false, true]) test.describe(touch ? "worktree dialog on tou
   });
 
   test("guarded deletion, its blocker, and Remove from Uatu, from the dashboard", async ({ hub, hubContext }, info) => {
-    test.setTimeout(90_000);
     const parent = hub.workspaces.find(workspace => workspace.id === parentId)!;
     const page = await hubContext.newPage();
     const errors: string[] = [];
@@ -608,7 +606,6 @@ for (const touch of [false, true]) test.describe(touch ? "worktree dialog on tou
   // repository whose main checkout is gone too. Its own repository, so the
   // shared parent this worker's other cases use is never deleted.
   test("Remove from Uatu clears checkouts deleted outside Uatu, the main checkout included", async ({ hub, hubContext }, info) => {
-    test.setTimeout(90_000);
     const parent = hub.workspaces.find(workspace => workspace.id === parentId)!;
     const page = await hubContext.newPage();
     const errors: string[] = [];
@@ -742,7 +739,6 @@ for (const touch of [false, true]) test.describe(touch ? "worktree dialog on tou
   // It offers Remove from Uatu beside Stop, names a plain folder a folder,
   // and the removal stops the workspace itself.
   test("Remove from Uatu stops and clears a running workspace whose folder was deleted", async ({ hub, hubContext }, info) => {
-    test.setTimeout(90_000);
     const parent = hub.workspaces.find(workspace => workspace.id === parentId)!;
     const page = await hubContext.newPage();
     const errors: string[] = [];
@@ -791,7 +787,6 @@ for (const touch of [false, true]) test.describe(touch ? "worktree dialog on tou
   });
 
   test("dashboard live inventory refreshes the open register dialog after a visibility-only return", async ({ hub, hubContext }, info) => {
-    test.setTimeout(90_000);
     const parent = hub.workspaces.find(workspace => workspace.id === parentId)!;
     const page = await hubContext.newPage();
     const errors: string[] = [];
@@ -882,7 +877,6 @@ for (const touch of [false, true]) test.describe(touch ? "worktree dialog on tou
   });
 
   test("a committed operation elsewhere refreshes the open register list without touching this page's context", async ({ hub, hubContext }, info) => {
-    test.setTimeout(90_000);
     const parent = hub.workspaces.find(workspace => workspace.id === parentId)!;
     const page = await hubContext.newPage();
     const errors: string[] = [];
@@ -962,7 +956,6 @@ test.describe("the workspace switcher on a phone-sized viewport", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
 
   test("a switcher with more checkouts than the screen scrolls its lists, and its footer stays reachable", async ({ hub, hubContext }, info) => {
-    test.setTimeout(90_000);
     const parentId = "orbit-touch";
     const page = await hubContext.newPage();
     const errors: string[] = [];
@@ -1056,7 +1049,6 @@ test.describe("the switcher's row actions", () => {
     const parentId = "orbit-desktop";
 
     test("a row's menu opens by mouse and by keyboard, offers what the row allows, and survives live refreshes", async ({ hub, hubContext }, info) => {
-      test.setTimeout(90_000);
       const page = await hubContext.newPage();
       const errors: string[] = [];
       page.on("pageerror", error => errors.push(error.message));
@@ -1154,7 +1146,6 @@ test.describe("the switcher's row actions", () => {
     });
 
     test("a branch switched while a row's menu is open relabels its button and menu in place, so Escape lands on the button", async ({ hub, hubContext }) => {
-      test.setTimeout(90_000);
       const page = await hubContext.newPage();
       const errors: string[] = [];
       page.on("pageerror", error => errors.push(error.message));
@@ -1195,7 +1186,6 @@ test.describe("the switcher's row actions", () => {
     });
 
     test("Delete worktree from a row confirms first, then removes the row and keeps the switcher", async ({ hub, hubContext }, info) => {
-      test.setTimeout(90_000);
       const parent = hub.workspaces.find(workspace => workspace.id === parentId)!;
       const page = await hubContext.newPage();
       const errors: string[] = [];
@@ -1237,7 +1227,6 @@ test.describe("the switcher's row actions", () => {
     });
 
     test("Remove from Uatu from a row confirms first, then unregisters it and keeps its files", async ({ hub, hubContext }) => {
-      test.setTimeout(90_000);
       const parent = hub.workspaces.find(workspace => workspace.id === parentId)!;
       const page = await hubContext.newPage();
       const errors: string[] = [];
@@ -1271,7 +1260,6 @@ test.describe("the switcher's row actions", () => {
     });
 
     test("a missing row stays unopenable; its menu's Retry refresh re-reads the Hub, and clears it once the folder is back", async ({ hub, hubContext }, info) => {
-      test.setTimeout(90_000);
       const page = await hubContext.newPage();
       const errors: string[] = [];
       page.on("pageerror", error => errors.push(error.message));
@@ -1326,7 +1314,6 @@ test.describe("the switcher's row actions", () => {
     });
 
     test("Retry refresh that restores a running checkout with nothing more to offer moves focus to its row, which now opens it", async ({ hub, hubContext }) => {
-      test.setTimeout(90_000);
       const page = await hubContext.newPage();
       const errors: string[] = [];
       page.on("pageerror", error => errors.push(error.message));
@@ -1371,7 +1358,6 @@ test.describe("the switcher's row actions", () => {
     });
 
     test("the checkout you are in has no row and no actions, so it cannot be deleted from inside itself", async ({ hub, hubContext }) => {
-      test.setTimeout(90_000);
       const page = await hubContext.newPage();
       const errors: string[] = [];
       page.on("pageerror", error => errors.push(error.message));
@@ -1403,7 +1389,6 @@ test.describe("the switcher's row actions", () => {
     });
 
     test("filtering a row out after a live refresh closes its open action menu and keeps focus inside the switcher", async ({ hub, hubContext }) => {
-      test.setTimeout(90_000);
       const page = await hubContext.newPage();
       const errors: string[] = [];
       page.on("pageerror", error => errors.push(error.message));
@@ -1441,7 +1426,6 @@ test.describe("the switcher's row actions", () => {
     });
 
     test("Retry refresh on a replaced worktree rechecks authoritative identity immediately without waiting for cache expiry", async ({ hub, hubContext }) => {
-      test.setTimeout(90_000);
       const page = await hubContext.newPage();
       const errors: string[] = [];
       page.on("pageerror", error => errors.push(error.message));
@@ -1491,7 +1475,6 @@ test.describe("the switcher's row actions", () => {
     });
 
     test("the dashboard's Retry refresh on a replaced worktree asks the inventory before the Hub's list, so it clears at once", async ({ hub, hubContext }) => {
-      test.setTimeout(90_000);
       const page = await hubContext.newPage();
       const errors: string[] = [];
       page.on("pageerror", error => errors.push(error.message));
@@ -1546,7 +1529,6 @@ test.describe("the switcher's row actions", () => {
     const parentId = "orbit-touch";
 
     test("row buttons and their menu items are 44px targets, and a dialog gives focus back to the button", async ({ hub, hubContext }, info) => {
-      test.setTimeout(90_000);
       const page = await hubContext.newPage();
       const errors: string[] = [];
       page.on("pageerror", error => errors.push(error.message));

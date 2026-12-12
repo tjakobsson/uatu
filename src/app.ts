@@ -25,6 +25,7 @@ import { onPreviewAudition } from "./media/preview";
 import { initActiveSurfaceTracking } from "./find/active-surface";
 import { initFindBar } from "./find/find-bar";
 import { holdFindShortcutsWhile, initFindShortcuts, registerProjectSearch } from "./find/shortcut";
+import { holdTerminalShortcutsWhile } from "./terminal/panel";
 import { initSearchPane, openSearchPane } from "./sidebar/search-pane";
 import { initUiMode } from "./shell/ui-mode";
 import { initNarrowLayoutOffer } from "./shell/narrow-layout-offer";
@@ -119,9 +120,10 @@ initSidebarPanes();
 initPreviewTextSize();
 // The switcher first: the Hub's part registers with it once the Hub answers.
 initSwitcher();
-// The switcher is modal: while it is open, find and project search do not
-// act on the surfaces behind it.
+// The switcher is modal: while it is open, find, project search and the
+// terminal's shortcuts do not act on the surfaces behind it.
 holdFindShortcutsWhile(switcherOpen);
+holdTerminalShortcutsWhile(switcherOpen);
 initHubNav();
 initSidebarWidth();
 initGitLogControls();

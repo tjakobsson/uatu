@@ -5,7 +5,6 @@
 // through its named methods so persistence and refit happen consistently.
 
 import { appUrl } from "../shared/app-url";
-import { switcherOpen as isWorkspaceSwitcherOpen } from "../shell/switcher";
 import { MEDIA_LAYOUT_EVENT, mediaDockHeight } from "../media/layout";
 import { mountTerminalPanel, persistTerminalToken, type TerminalPanelHandle } from "./client";
 import { initTerminalKeybar, selectionSheetKeyRoute } from "./keybar";
@@ -205,6 +204,15 @@ type TerminalPaneEntry = {
   hostElement: HTMLElement;
   closeButton: HTMLButtonElement;
 };
+
+// A modal that owns the keyboard (the workspace switcher) registers here
+// rather than this module importing it, as find/shortcut.ts takes it: while
+// it holds, none of the panel's shortcuts reach the surfaces behind it.
+let shortcutsHeld: () => boolean = () => false;
+
+export function holdTerminalShortcutsWhile(held: (() => boolean) | null): void {
+  shortcutsHeld = held ?? (() => false);
+}
 
 // `setupTerminalPanel` runs once at boot when the backend is enabled. It
 // builds the controller closure and wires every header button + the sidebar
@@ -1885,7 +1893,7 @@ export function setupTerminalPanel(
       // The workspace switcher is modal: none of the panel's shortcuts
       // (toggle, touch tab switch, split, Escape) reach the surfaces behind
       // it; the switcher handles its own Escape.
-      if (isWorkspaceSwitcherOpen()) return;
+      if (shortcutsHeld()) return;
       if (event.key === "`" || event.key === "´") {
         if (!event.ctrlKey && !event.metaKey) return;
         if (event.shiftKey) {
