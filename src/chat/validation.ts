@@ -640,7 +640,7 @@ export function parseConversationItem(value: unknown): ConversationItem {
 
 export function parseConversationSnapshot(value: unknown): ConversationSnapshot {
   const record = expectRecord(value, "conversation snapshot");
-  expectKeys(record, ["conversation", "configuration", "generation", "cursor", "items", "queued", "reversibleHistory", "olderCursor", "historyStart"], "conversation snapshot");
+  expectKeys(record, ["conversation", "configuration", "generation", "cursor", "items", "queued", "reversibleHistory", "olderCursor", "historyStart", "replayFloor"], "conversation snapshot");
   parseConversationSummary(record.conversation);
   parseConversationConfiguration(record.configuration);
   expectIdentity(record.generation, "generation");
@@ -655,6 +655,9 @@ export function parseConversationSnapshot(value: unknown): ConversationSnapshot 
     expectKeys(start, ["id", "createdAt"], "history start");
     expectIdentity(start.id, "history start id");
     expectTimestamp(start.createdAt, "history start createdAt");
+  }
+  if (record.replayFloor !== undefined && (typeof record.replayFloor !== "number" || !Number.isSafeInteger(record.replayFloor) || record.replayFloor < 0)) {
+    throw new Error("replay floor must be a non-negative integer");
   }
   return value as ConversationSnapshot;
 }

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { HistoryReuse, historyPageCursor, historyPageEnd } from "./history-reuse";
+import { HistoryReuse } from "./history-reuse";
 
 test("shares concurrent reads, reuses verified versions, and isolates conversations", async () => {
   const cache = new HistoryReuse<number>();
@@ -76,13 +76,6 @@ test("peek ignores pending reads and cannot retain invalidated or disposed late 
   expect(cache.peek("a", "1")).toBeUndefined(); expect(cache.size).toBe(0);
   const disposed = cache.read("a", "2", load); await Promise.resolve(); cache.dispose(); resolve("late"); await disposed;
   expect(cache.peek("a", "2")).toBeUndefined(); expect(cache.retainedBytes).toBe(0); expect(calls).toBe(2);
-});
-
-test("page cursors reject changed versions and legacy offsets explicitly", () => {
-  const cursor = historyPageCursor(10, "version-a");
-  expect(historyPageEnd(cursor, "version-a", 20)).toBe(10);
-  expect(() => historyPageEnd(cursor, "version-b", 20)).toThrow("history changed");
-  expect(() => historyPageEnd("10", "version-a", 20)).toThrow("history changed");
 });
 
 test("shared waiters cancel independently; the last departure cancels I/O and permits retry", async () => {

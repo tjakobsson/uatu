@@ -8,8 +8,9 @@ import { McpServerNames, annotateMcpPermission, looksLikeMcpPermission, mcpToolF
 import { OPENCODE_PERMISSION_SCOPE_NOTE } from "../permission-scope";
 import { stableProviderId } from "../message-id";
 import { measureChatWork } from "../../performance";
-import { HistoryReuse, historyPageCursor, historyPageEnd, historyVersion } from "../../history-reuse";
-import { BackgroundTaskUnavailableError, InterruptNotAppliedError, OperationOutcomeUnknownError, InvalidQuestionAnswerError, ReversibleHistoryTargetError, type PendingInboxEntry } from "../../provider";
+import { HistoryReuse } from "../../history-reuse";
+import { TimelinePositions, messageRowsIdentity } from "../../history-position";
+import { historyFacts, BackgroundTaskUnavailableError, InterruptNotAppliedError, OperationOutcomeUnknownError, InvalidQuestionAnswerError, ReversibleHistoryTargetError, type PendingInboxEntry } from "../../provider";
 import type {
   ChatProvider,
   NormalizedProviderEvent,
@@ -366,14 +367,14 @@ export class OpenCodeV2Provider implements ChatProvider {
    * newest user record before it (2.x names no prompt on an assistant
    * record either).
    */
-  async listMessages(sessionId: string, options: { cursor?: string; limit: number; signal?: AbortSignal }): Promise<ProviderHistoryPage> {
+  async listMessages(sessionId: string, options: { cursor?: string; limit: number; signal?: AbortSignal; timeline?: boolean }): Promise<ProviderHistoryPage> {
     const sourceRead = this.beginWorkerSourceRead(sessionId, options.signal);
     const workerSource = sourceRead.guard;
     const controlRead = this.beginControlRead(sessionId);
     let completeRead = false;
     try {
     const signal = this.readSignal(options.signal);
-    const { complete, info, boundaryId, visible, normalized, allNormalized, excludedItemIds, version, end } = await this.readHistoryVisibility(sessionId, signal, controlRead, options.cursor, true);
+    const { complete, info, boundaryId, visible, normalized, allNormalized, excludedItemIds, positions, end } = await this.readHistoryVisibility(sessionId, signal, controlRead, options.cursor, true);
     const start = Math.max(0, end - Math.max(1, options.limit));
     const page = visible.slice(start, end);
     const reversible = reversibleContext(complete, info);
@@ -396,7 +397,7 @@ export class OpenCodeV2Provider implements ChatProvider {
         || options.cursor === undefined && (item.type === "background_task" && item.status === "running" || liveLaunches.has(item.id))).map(({ item }) => item),
       accounting,
       ...(typeof info?.cost === "number" && Number.isFinite(info.cost) && info.cost >= 0 ? { sessionCostUsd: info.cost } : {}),
-      completeItems: [...normalized.values()].map(({ item }) => item),
+      ...historyFacts([...normalized.values()].map(({ item }) => item), options.timeline),
       isWorkerSourceCurrent: workerSource.isCurrent,
       workerSource,
       hiddenWorkerResultIds: complete.slice(visible.length).flatMap(message => message.type === "synthetic" && prepareStoredMessage(message).notification?.status ? [messageIdentity(message)] : []),
@@ -417,7 +418,7 @@ export class OpenCodeV2Provider implements ChatProvider {
       revertVisibility: { boundaryId: boundaryId ?? null, state: reversible.state, excludedItemIds },
       ...(boundaryId ? { deliveryHistoryIncomplete: true as const } : {}),
       ...(normalized.descendantsIncomplete ? { visibleDescendantsIncomplete: true as const } : {}),
-      nextCursor: historyPageCursor(start, version),
+      ...(positions.cursor(start) ? { nextCursor: positions.cursor(start) } : {}),
     };
     } finally {
       this.controls.endRead(controlRead, completeRead);
@@ -432,8 +433,13 @@ export class OpenCodeV2Provider implements ChatProvider {
     const boundaryId = stringValue(asRecord(asRecord(info).revert).messageID);
     const boundaryIndex = boundaryId ? complete.findIndex(message => messageIdentity(message) === boundaryId) : -1;
     const visible = boundaryIndex >= 0 ? complete.slice(0, boundaryIndex) : complete;
-    const version = historyVersion([visible, boundaryId]);
-    const end = historyPageEnd(cursor, version, visible.length);
+    // Pages count messages, so a history position counts messages too, but
+    // fingerprints the normalized timeline rows each message yields: a cursor
+    // survives appended messages and content-only edits, not a removed or
+    // replaced earlier row (including file_change or shell command identities).
+    const positions = TimelinePositions.of(visible.map(message =>
+      messageRowsIdentity(messageIdentity(message), normalizeStoredMessage(message, true))));
+    const end = positions.resolve(cursor);
     const normalized = await this.backgroundHistory(sessionId, visible, signal, controlRead, true, optionalEnrichment, executionLiveness);
     const allNormalized = boundaryIndex >= 0 ? await this.backgroundHistory(sessionId, complete, signal, controlRead, true, optionalEnrichment, executionLiveness) : normalized;
     // An optional prefix omission is not native visibility evidence. A full
@@ -465,7 +471,7 @@ export class OpenCodeV2Provider implements ChatProvider {
       }
     }
     signal.throwIfAborted();
-    return { complete, info, boundaryId, visible, normalized, allNormalized, excludedItemIds, version, end };
+    return { complete, info, boundaryId, visible, normalized, allNormalized, excludedItemIds, positions, end };
   }
 
   async getHistoryRevertBoundary(sessionId: string, options: { signal: AbortSignal; expectedBoundary?: string | null }): Promise<string | null> {

@@ -333,7 +333,16 @@ describe("chat reversible-history composer", () => {
     stubConversationSelect(document);
     const { ChatAdapter } = await import("./adapter");
     const { ChatApiClient } = await import("./client");
-    const { historyPageCursor, historyPageEnd } = await import("./history-reuse");
+    const { HistoryChangedError } = await import("./history-position");
+    // This fake rewrites its history (a version change), which is what
+    // makes an older-page cursor refuse with 409.
+    const historyPageEnd = (cursor: string | undefined, current: string, length: number) => {
+      if (cursor === undefined) return length;
+      const value = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")) as { version: string; end: number };
+      if (value.version !== current) throw new HistoryChangedError();
+      return value.end;
+    };
+    const historyPageCursor = (end: number, current: string) => end > 0 ? Buffer.from(JSON.stringify({ version: current, end })).toString("base64url") : undefined;
     const { buildRoutes } = await import("../server/routes");
     let recovering = false, invalidated = false, version = "v1", heads = 0, streams = 0;
     let handlers: Parameters<ChatApiClient["stream"]>[2];
@@ -618,14 +627,15 @@ describe("chat reversible-history composer", () => {
     } finally { window.dispatchEvent(new Event("pagehide")); }
   });
 
-  for (const surface of ["main", "child"] as const) for (const change of ["unchanged", "during-warmup", "during-verification"] as const) test(`${surface} bulk resync recovers a cold native adapter's loaded pages in linear reads at the final publication cursor: ${change}`, async () => {
+  for (const surface of ["main", "child"] as const) for (const change of ["unchanged", "during-read"] as const) test(`${surface} bulk resync recovers a cold native adapter's loaded pages in one traversal, installed at its first read and replayed from there: ${change}`, async () => {
     const { document, window } = parseHTML(html);
     installDomGlobals(document, window);
     document.documentElement.setAttribute("data-ui-mode", "desktop");
     document.documentElement.setAttribute("data-chat-panel", "open");
     stubConversationSelect(document);
     const { ChatAdapter } = await import("./adapter");
-    const { decodeReplayCursor } = await import("./replay");
+    const { decodeReplayCursor, encodeReplayCursor } = await import("./replay");
+    let replaying: { cancel(): void } | undefined;
     const id = surface === "main" ? "one" : "child";
     const itemsSelector = surface === "main" ? "#chat-items" : "#chat-drilldown-items";
     const answers = Array.from({ length: 200 }, (_, i) => ({ id: `answer:${i}`, type: "assistant_message" as const, createdAt: i + 1, completedAt: i + 2, markdown: `Cold answer ${i}` }));
@@ -638,8 +648,10 @@ describe("chat reversible-history composer", () => {
       listMessages: async (_id: string, options: { cursor?: string }) => {
         if (active === cold) {
           providerReads++;
-          if (providerReads === (change === "during-warmup" ? 2 : change === "during-verification" ? 6 : -1)) {
-            answers[199] = { ...answers[199]!, markdown: "New native answer during range recovery" };
+          // A native update lands while the range is being read.
+          const changes: number[] = { "unchanged": [], "during-read": [2] }[change];
+          if (changes.includes(providerReads)) {
+            answers[199] = { ...answers[199]!, markdown: `New native answer during range recovery ${providerReads}` };
             deliver!({ conversationId: id, updates: [{ kind: "upsert", item: answers[199] }], outcome: "handled", eventType: "test.native" });
             await waitUntil(() => (cold.projectionForTests(id).get("answer:199") as { markdown?: string })?.markdown === answers[199]!.markdown);
           }
@@ -671,7 +683,18 @@ describe("chat reversible-history composer", () => {
       if (active === cold) recoveryReads.push(page);
       return page;
     };
-    api.stream = (streamId, cursor, next) => { if (streamId === id) { handlers = next; streams++; installedCursor = cursor; } return { close() {} }; };
+    api.stream = (streamId, cursor, next) => {
+      if (streamId !== id) return { close() {} };
+      handlers = next; streams++; installedCursor = cursor;
+      if (active === cold) {
+        // As the server does: replay what the cold adapter published after
+        // the installed cursor, then follow live.
+        const { subscription } = cold.projectionForTests(id).replay.handoff(() => undefined, cursor);
+        replaying = subscription;
+        void (async () => { for await (const event of subscription) next.event(event, encodeReplayCursor({ generation: event.generation, sequence: event.sequence })); })();
+      }
+      return { close() {} };
+    };
     try {
       const { initChat } = await import(`./ui.ts?cold-native-pages=${surface}-${change}-${Date.now()}`);
       initChat(api);
@@ -690,14 +713,94 @@ describe("chat reversible-history composer", () => {
       handlers!.resync();
       await waitUntil(() => streams === 2);
       await flush();
-      expect(recoveryReads).toHaveLength(change === "during-verification" ? 10 : 8);
-      if (change === "unchanged") expect(recoveryReads.map(page => decodeReplayCursor(page.cursor)!.sequence)).toEqual([50, 100, 150, 200, 200, 200, 200, 200]);
-      expect(installedCursor).toBe(cold.projectionForTests(id).replay.latestCursor());
-      expect(document.querySelectorAll(`${itemsSelector} [data-chat-item-id^="answer:"]`)).toHaveLength(200);
+      // One traversal. The cold adapter publishes each page it reads, so the
+      // reads answer at advancing positions; the range installs at the first
+      // one, and the subscription's replay brings it to the last.
+      expect(recoveryReads).toHaveLength(4);
+      if (change === "unchanged") expect(recoveryReads.map(page => decodeReplayCursor(page.cursor)!.sequence)).toEqual([50, 100, 150, 200]);
+      expect(installedCursor).toBe(recoveryReads[0]!.cursor);
+      await waitUntil(() => document.querySelectorAll(`${itemsSelector} [data-chat-item-id^="answer:"]`).length === 200);
+      await flush();
       expect(document.querySelector(`${itemsSelector} [data-chat-item-id="answer:5"]`)?.textContent).toContain("Cold answer 5");
       expect(document.querySelector<HTMLTextAreaElement>("#chat-input")!.value).toBe("Cold recovery draft");
       if (change !== "unchanged") expect(document.querySelector(`${itemsSelector} [data-chat-item-id="answer:199"]`)?.textContent).toContain("New native answer during range recovery");
-    } finally { window.dispatchEvent(new Event("pagehide")); await warm.dispose(); await cold.dispose(); }
+    } finally { replaying?.cancel(); window.dispatchEvent(new Event("pagehide")); await warm.dispose(); await cold.dispose(); }
+  });
+
+  test("bulk resync does not subscribe from a head cursor evicted by large cold-adapter older pages", async () => {
+    const { document, window } = parseHTML(html);
+    installDomGlobals(document, window);
+    document.documentElement.setAttribute("data-ui-mode", "desktop");
+    document.documentElement.setAttribute("data-chat-panel", "open");
+    stubConversationSelect(document);
+    const { ChatAdapter } = await import("./adapter");
+    const { decodeReplayCursor, encodeReplayCursor } = await import("./replay");
+    // Large answers so warming 4 pages (200 items) exceeds the 256 KiB replay ring,
+    // evicting the first page's cursor before the traversal finishes.
+    const body = "Large cold answer payload. ".repeat(120);
+    const items = Array.from({ length: 200 }, (_, i) => ({
+      id: `answer:${i}`, type: "assistant_message" as const, createdAt: i + 1, completedAt: i + 2, markdown: `Cold answer ${i} ${body}`,
+    }));
+    const provider = {
+      describe: () => ({ id: "test", name: "Test", capabilities: [] }),
+      getSession: async (id: string) => ({ id, title: id, directory: process.cwd(), createdAt: 1, updatedAt: 1 }),
+      getConversationConfiguration: async () => ({}),
+      listMessages: async (_id: string, { cursor, limit }: { cursor?: string; limit: number }) => {
+        const end = cursor ? Number(cursor) : items.length;
+        const start = Math.max(0, end - limit);
+        return { items: items.slice(start, end), accounting: [], facts: { launchers: [], pricedCarriers: [], item: () => undefined }, ...(start > 0 ? { nextCursor: String(start) } : {}) };
+      },
+      waitForEventStream: async () => {},
+      events: async function* (signal: AbortSignal) {
+        await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+      },
+    } as unknown as import("./provider").ChatProvider;
+    const warm = new ChatAdapter({ provider, workspacePath: process.cwd(), coalesceWindowMs: 0 });
+    const cold = new ChatAdapter({ provider, workspacePath: process.cwd(), coalesceWindowMs: 0 });
+    let active = warm;
+    let handlers: Parameters<ChatApiClient["stream"]>[2];
+    let streams = 0;
+    const coldSubscribedCursors: string[] = [];
+    let retentionGaps = 0;
+    let replaying: { cancel(): void } | undefined;
+    const api = questionApi(document);
+    api.snapshot = async (id, cursor) => active.history(id, { cursor, limit: 50 });
+    api.stream = (streamId, cursor, next) => {
+      if (streamId !== "one") return { close() {} };
+      handlers = next; streams++;
+      if (active === cold) {
+        coldSubscribedCursors.push(cursor);
+        const { subscription } = cold.projectionForTests("one").replay.handoff(() => undefined, cursor);
+        replaying = subscription;
+        void (async () => {
+          for await (const event of subscription) {
+            if (event.type === "resync") { retentionGaps++; next.resync(); return; }
+            next.event(event, encodeReplayCursor({ generation: event.generation, sequence: event.sequence }));
+          }
+        })();
+      }
+      return { close() {} };
+    };
+    try {
+      const { initChat } = await import(`./ui.ts?cold-evicted-head=${Date.now()}`);
+      initChat(api);
+      await waitUntil(() => streams === 1);
+      for (const oldest of [100, 50, 0]) {
+        document.querySelector<HTMLButtonElement>("#chat-load-older")!.click();
+        await waitUntil(() => document.querySelector(`#chat-items [data-chat-item-id="answer:${oldest}"]`) !== null);
+      }
+      await warm.dispose();
+      active = cold;
+      handlers!.resync();
+      await waitUntil(() => streams === 2);
+      await flush();
+      // The first traversal warmed the cold adapter and detected headSequence < replayFloor,
+      // so it retried once on the now-warm adapter and subscribed with zero retention-gap resyncs.
+      expect(retentionGaps).toBe(0);
+      expect(coldSubscribedCursors).toHaveLength(1);
+      expect(decodeReplayCursor(coldSubscribedCursors[0]!)!.sequence).toBeGreaterThanOrEqual(cold.projectionForTests("one").replay.replayFloor());
+      expect(document.querySelectorAll('#chat-items [data-chat-item-id^="answer:"]')).toHaveLength(200);
+    } finally { replaying?.cancel(); window.dispatchEvent(new Event("pagehide")); await warm.dispose(); await cold.dispose(); }
   });
 
   test("an uncertain steer status check accepts a snapshot covering live events delivered during its read", async () => {
@@ -799,6 +902,71 @@ describe("chat reversible-history composer", () => {
     } finally { TimelineAnchorController.prototype.restore = restore; window.dispatchEvent(new Event("pagehide")); }
   });
 
+  for (const surface of ["main", "child"] as const) test(`${surface} range refresh while the conversation streams replays delivered events instead of rereading, without regressing the view`, async () => {
+    const { document, window } = parseHTML(html);
+    installDomGlobals(document, window);
+    document.documentElement.setAttribute("data-ui-mode", "desktop");
+    document.documentElement.setAttribute("data-chat-panel", "open");
+    stubConversationSelect(document);
+    const id = surface === "main" ? "one" : "child";
+    const itemsSelector = surface === "main" ? "#chat-items" : "#chat-drilldown-items";
+    const answers = Array.from({ length: 80 }, (_, i) => ({ id: `answer:${i}`, type: "assistant_message" as const, createdAt: i + 1, completedAt: i + 2, markdown: `Loaded answer ${i}` }));
+    const cursorAt = (sequence: number) => btoa(JSON.stringify({ v: 1, s: sequence }));
+    // The running answer streams one delta between every read the refresh
+    // makes; each read answers at the position of the events it includes.
+    let sequence = 0, text = "Streaming", recovering = false, recoveryHeads = 0, streams = 0, installedCursor = "";
+    const streamed = () => ({ id: "running", type: "assistant_message" as const, createdAt: 100, markdown: text });
+    let handlers: Parameters<ChatApiClient["stream"]>[2];
+    const deliver = () => {
+      sequence++;
+      text += ` ${sequence}`;
+      handlers!.event({ type: "item.text_delta", conversationId: id, generation: "g", sequence, itemId: "running", delta: ` ${sequence}` }, cursorAt(sequence));
+    };
+    const api = surface === "main" ? questionApi(document) : taskApi(document, { items: () => [] });
+    api.snapshot = async (requested, cursor) => {
+      if (surface === "child" && requested === "one") return { ...snapshot(requested), items: [{ id: "task:child", type: "background_task", taskId: "child", taskType: "local_agent", description: "Streaming child", status: "running", createdAt: 1, childConversationId: "child", foreground: true }] };
+      if (recovering && !cursor) recoveryHeads++;
+      const offset = cursor ? Number(cursor) : 80, start = Math.max(0, offset - 30);
+      const items = answers.slice(start, offset);
+      const page = { ...snapshot(requested), cursor: cursorAt(sequence), items: [...items, ...(!cursor ? [streamed()] : [])],
+        olderCursor: start ? String(start) : undefined, historyStart: items[0] && { id: items[0].id, createdAt: items[0].createdAt } };
+      // The delta lands after this read answered and before the next one.
+      if (recovering) queueMicrotask(deliver);
+      return page;
+    };
+    api.stream = (streamId, cursor, next) => { if (streamId === id) { handlers = next; streams++; installedCursor = cursor; } return { close() {} }; };
+    try {
+      const { initChat } = await import(`./ui.ts?streaming-range=${surface}-${Date.now()}`);
+      initChat(api);
+      if (surface === "child") {
+        await waitUntil(() => document.querySelector('[data-inspect-task="child"]') !== null);
+        document.querySelector<HTMLButtonElement>('[data-inspect-task="child"]')!.click();
+      }
+      await waitUntil(() => streams === 1);
+      document.querySelector<HTMLButtonElement>(surface === "main" ? "#chat-load-older" : "#chat-drilldown-older")!.click();
+      await waitUntil(() => document.querySelector(`${itemsSelector} [data-chat-item-id="answer:20"]`) !== null);
+      // Watch every text the running answer shows: it must only ever grow.
+      const shown: string[] = [];
+      const observer = new window.MutationObserver(() => {
+        const current = document.querySelector(`${itemsSelector} [data-chat-item-id="running"]`)?.textContent;
+        if (current && shown.at(-1) !== current) shown.push(current);
+      });
+      observer.observe(document.querySelector(itemsSelector)!, { subtree: true, childList: true, characterData: true });
+      recovering = true;
+      handlers!.resync();
+      await waitUntil(() => streams === 2);
+      await flush();
+      observer.disconnect();
+      // One traversal (a head and two older pages), no second pass and no retry.
+      expect(recoveryHeads).toBe(1);
+      // Installed where the live view already was: nothing is replayed twice.
+      expect(installedCursor).toBe(cursorAt(sequence));
+      expect(document.querySelector(`${itemsSelector} [data-chat-item-id="running"]`)?.textContent).toContain(text);
+      expect(document.querySelectorAll(`${itemsSelector} [data-chat-item-id^="answer:"]`)).toHaveLength(60);
+      for (let index = 1; index < shown.length; index++) expect(shown[index]!.length).toBeGreaterThanOrEqual(shown[index - 1]!.length);
+    } finally { window.dispatchEvent(new window.Event("pagehide")); }
+  });
+
   for (const overlap of ["switch", "live-update", "stale-head", "history-mutation", "page-generation", "page-cursor", "cursor-cycle"] as const) test(`bulk resync fences a held older page: ${overlap}`, async () => {
     const { document, window } = parseHTML(html);
     installDomGlobals(document, window);
@@ -887,7 +1055,8 @@ describe("chat reversible-history composer", () => {
         expect(document.querySelectorAll('#chat-items [data-chat-item-id^="answer:"]')).toHaveLength(79);
         if (live) expect(document.querySelector('[data-chat-item-id="native:new"]')?.textContent).toContain("Newest native answer");
       }
-      expect(recoveryHeads).toBe(overlap === "switch" ? 1 : 2);
+      // A live update during the read is replayed from what the stream delivered: one head.
+      expect(recoveryHeads).toBe(overlap === "switch" || overlap === "live-update" ? 1 : 2);
     } finally { window.dispatchEvent(new window.Event("pagehide")); }
   });
 

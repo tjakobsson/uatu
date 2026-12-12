@@ -47,7 +47,11 @@ import { formatTokens, totalTokens } from "./usage";
 import { resolveSessionTotals, type ConversationTotals } from "./conversation-totals";
 import {
   applyChatEvent,
+  catchUpLoadedRange,
+  ChatEventLog,
   prependSnapshot,
+  snapshotOfProjection,
+  type LoadedRange,
   projectionFromSnapshot,
   refreshFromSnapshot,
   type ChatProjection,
@@ -68,6 +72,9 @@ const TOO_LATE = "Too late — already delivered";
 const SAVE_DEBOUNCE_MS = 400;
 const MAX_EXPANDED_ENTRIES = 400;
 const REFRESH_RETRY_INITIAL_MS = 100;
+// How long a loaded-range refresh waits for the live stream to deliver the
+// events up to its newest read before it gives the read up for a retry.
+const RANGE_CATCH_UP_WAIT_MS = 1_000;
 const REFRESH_RETRY_MAX_MS = 5_000;
 type Presentation = {
   selectedId?: string;
@@ -285,6 +292,9 @@ export function initChat(api = new ChatApiClient()): void {
     }
   };
   const queueDock = new QueueDockRenderer();
+  // What the page's conversation streams delivered, for loaded-range refreshes
+  // to replay instead of rereading (projection.ts ChatEventLog).
+  const streamEvents = new ChatEventLog();
   const revertedDock = revertedShell && revertedLabel && revertedItems
     ? new RevertedMessagesDockRenderer(revertedShell, revertedLabel, revertedItems)
     : null;
@@ -2960,6 +2970,9 @@ export function initChat(api = new ChatApiClient()): void {
   ): ChatEventStream =>
     api.stream(conversationId, cursor, {
       event: (event, cursor) => {
+        // Recorded even when this view no longer owns the stream: a refresh
+        // of the same conversation replays what it delivered.
+        streamEvents.record(event, cursor);
         if (!projection || token !== selectionGeneration) return;
         const result = applyChatEvent(projection, event, cursor);
         if (result.outcome === "gap" || result.outcome === "resync") {
@@ -3001,7 +3014,7 @@ export function initChat(api = new ChatApiClient()): void {
   // supplies its own selection/read/mutation ownership; neither owns the
   // other's projection, draft, anchor or stream installation.
   async function readLoadedConversationRange(current: ChatProjection, signal: AbortSignal,
-    latest: () => ChatProjection | null, ownsOwner: () => boolean): Promise<{ snapshot: ConversationSnapshot; isCurrent(): boolean } | null> {
+    latest: () => ChatProjection | null, ownsOwner: () => boolean): Promise<{ snapshot: LoadedRange; isCurrent(): boolean } | null> {
     const id = current.conversationId;
     // Match TimelineRenderer's empty-markdown carrier rule. These rows keep
     // their accounting in the snapshot, but cannot locate the reader's range.
@@ -3022,61 +3035,100 @@ export function initChat(api = new ChatApiClient()): void {
         && (held.sequence > current.sequence || held.cursor === current.cursor && held.status === current.status && held.items === current.items
           && held.queued === current.queued && held.configuration === current.configuration && held.acceptedDrafts === current.acceptedDrafts);
     };
-    let snapshot = await api.snapshot(id, undefined, signal);
-    if (!ownsRead()) return null;
-    let pageReads = 0;
-    for (let pass = 0; pass < 2; pass++) {
-      const head = snapshot;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const head = await api.snapshot(id, undefined, signal);
+      if (!ownsRead()) return null;
       if (head.conversation.id !== id || head.generation === current.generation && projectionFromSnapshot(head).sequence < current.sequence) return null;
+      // One traversal. Each read answers at its own stream position; the range
+      // takes the head's (the earliest) as its cursor and remembers, per row,
+      // the position of the read its copy came from (design D8).
+      const headSequence = projectionFromSnapshot(head).sequence;
+      const rowReads = new Map(head.items.map(item => [item.id, headSequence]));
+      let newestRead = headSequence;
+      let replayFloor = head.replayFloor ?? 0;
+      let range: ConversationSnapshot = head;
       const cursors = new Set<string>();
-      let advanced = false;
+      let pageReads = 0;
       // Only the provider-page frontier proves contiguous coverage. Even a
       // visible answer can be backfilled by a concurrent native update. Older
       // producers without a frontier conservatively page to the beginning,
       // within the same read budget, rather than trusting arbitrary items.
-      const covered = () => current.olderCursor !== undefined && (!boundary || snapshot.historyStart !== undefined
-        && (snapshot.historyStart.id === boundary.id || snapshot.historyStart.createdAt < boundary.createdAt));
-      while (snapshot.olderCursor && !covered()) {
-        if (pageReads >= 1_000 || cursors.has(snapshot.olderCursor)) return null;
-        const cursor = snapshot.olderCursor;
+      const covered = () => current.olderCursor !== undefined && (!boundary || range.historyStart !== undefined
+        && (range.historyStart.id === boundary.id || range.historyStart.createdAt < boundary.createdAt));
+      while (range.olderCursor && !covered()) {
+        if (pageReads >= 1_000 || cursors.has(range.olderCursor)) return null;
+        const cursor = range.olderCursor;
         cursors.add(cursor);
         pageReads++;
         const page = await api.snapshot(id, cursor, signal).catch(error => {
-          // This is specifically a history-cursor GET. A source revision can
-          // invalidate its older-page cursor between requests; restart the
-          // owned range read, not the child layer or a provider mutation.
+          // This is specifically a history-cursor GET. Older-page cursors
+          // survive appends; a 409 means the history before it was rewritten.
+          // Restart the owned range read, not the child layer or a mutation.
           if (error instanceof ChatTransportError && error.status === 409) return null;
           throw error;
         });
         if (!page) return null;
         if (!ownsRead() || page.conversation.id !== id || page.generation !== head.generation) return null;
-        if (page.cursor !== snapshot.cursor) {
-          if (pass !== 0 || projectionFromSnapshot(page).sequence <= projectionFromSnapshot(snapshot).sequence) return null;
-          advanced = true;
-        }
-        snapshot = { ...head, cursor: page.cursor, items: prependSnapshot(projectionFromSnapshot(snapshot), page).items, olderCursor: page.olderCursor,
-          historyStart: page.historyStart ?? snapshot.historyStart };
+        const pageSequence = page.cursor === head.cursor ? headSequence : projectionFromSnapshot(page).sequence;
+        // A page behind the head, or one without a readable position, cannot be placed.
+        if (pageSequence < headSequence || page.cursor !== head.cursor && pageSequence === 0) return null;
+        newestRead = Math.max(newestRead, pageSequence);
+        replayFloor = Math.max(replayFloor, page.replayFloor ?? 0);
+        for (const item of page.items) rowReads.set(item.id, pageSequence);
+        range = { ...head, items: prependSnapshot(projectionFromSnapshot(range), page).items, olderCursor: page.olderCursor,
+          historyStart: page.historyStart ?? range.historyStart };
       }
-      if (!advanced) break;
-      // A cold native adapter publishes the older rows it first reads.
-      // Warm the entire range once, then verify one stable-cursor range.
-      // The wire has no separate source revision: monotonic advancement
-      // alone cannot distinguish page publication from a native mutation.
-      // This bounded second traversal is linear, not a retry per new page,
-      // and installs only fresh rows sharing the final replay boundary.
-      const previous = snapshot;
-      snapshot = await api.snapshot(id, undefined, signal);
-      if (!ownsRead() || snapshot.generation !== previous.generation
-        || projectionFromSnapshot(snapshot).sequence < projectionFromSnapshot(previous).sequence) return null;
+      // Bring the range to where the page's live view already is, and past its
+      // newest read, from the events the page's stream delivered: the view never
+      // goes back to an older state. Lacking those events while the view is no
+      // further than the head and the server still retains the head's cursor,
+      // install at the head's position so the subscription replays the rest
+      // without applying an event twice. If older-page reads evicted the head's
+      // cursor from the server's replay ring (e.g. a cold adapter warming over
+      // 256 KiB), do not subscribe from an expired cursor: retry once now that
+      // the adapter is warm.
+      const settle = (): LoadedRange | null => {
+        const held = latest();
+        const viewed = held?.generation === head.generation ? held.sequence : -1;
+        const target = Math.max(newestRead, viewed);
+        if (target === headSequence) return range;
+        const events = streamEvents.since(id, head.generation, headSequence);
+        const caught = events && catchUpLoadedRange(range, rowReads, events);
+        if (caught && caught.sequence >= target) return snapshotOfProjection(caught, range);
+        if (viewed <= headSequence && headSequence >= replayFloor) return { ...range, rowReads };
+        return null;
+      };
+      let snapshot = settle();
+      if (!snapshot) {
+        const held = latest();
+        const viewed = held?.generation === head.generation ? held.sequence : -1;
+        if (viewed <= headSequence && headSequence < replayFloor) {
+          if (attempt === 0) continue;
+          return null;
+        }
+        const target = Math.max(newestRead, viewed);
+        if (!await streamEvents.waitFor(id, head.generation, target, RANGE_CATCH_UP_WAIT_MS, signal) || !ownsRead()) return null;
+        snapshot = settle();
+        if (!snapshot) return null;
+      }
+      // Returning across await adds a microtask boundary. The installing
+      // surface must recheck this proof immediately before its synchronous
+      // swap; live events received meanwhile are replayed into the result.
+      const read = {
+        snapshot,
+        isCurrent: () => {
+          if (!ownsRead() || read.snapshot.conversation.id !== id) return false;
+          const held = latest()!;
+          if (read.snapshot.generation !== held.generation || projectionFromSnapshot(read.snapshot).sequence >= held.sequence) return true;
+          const next = settle();
+          if (!next || projectionFromSnapshot(next).sequence < held.sequence) return false;
+          read.snapshot = next;
+          return true;
+        },
+      };
+      return read.isCurrent() ? read : null;
     }
-    // Returning across await adds a microtask boundary. The installing
-    // surface must recheck this proof immediately before its synchronous swap.
-    const isCurrent = () => {
-      if (!ownsRead() || snapshot.conversation.id !== id) return false;
-      const held = latest()!;
-      return snapshot.generation !== held.generation || projectionFromSnapshot(snapshot).sequence >= held.sequence;
-    };
-    return isCurrent() ? { snapshot, isCurrent } : null;
+    return null;
   }
 
   async function refreshSelectedConversation(id: string, pendingEntry?: { id: string; action: PendingQueueAction }): Promise<boolean> {
@@ -4400,6 +4452,7 @@ export function initChat(api = new ChatApiClient()): void {
   ): ChatEventStream =>
     api.stream(id, cursor, {
       event: (event, cursor) => {
+        streamEvents.record(event, cursor);
         if (generation !== childGeneration || !entry.projection) return;
         const result = applyChatEvent(entry.projection, event, cursor);
         // A gap in a drill-down is refetched in place; it is a view over a

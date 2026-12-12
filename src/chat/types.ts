@@ -957,6 +957,9 @@ export type ConversationSnapshot = {
   // arbitrary rows elsewhere in items do not. Absent on older producers or
   // pages with no displayable message. Never a replay or mutation authority.
   historyStart?: { id: string; createdAt: number };
+  // Lowest stream cursor sequence the server's replay ring still accepts for
+  // this generation without a retention gap. Omitted when 0 (no eviction yet).
+  replayFloor?: number;
 };
 
 export type ConversationInventoryEvent = {

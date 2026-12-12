@@ -27,6 +27,8 @@ src/
 ├── chat/           the agent chat surface — shared seam + machinery at
 │                   the root (provider/types/adapter/agents/replay/
 │                   receipts/client/validation/timeline-renderer/ui;
+│                   history-position names where an older-history page
+│                   continues, valid while the conversation only grows;
 │                   ansi renders tool output as terminal text against the
 │                   terminal's palette; conversation-totals folds priced
 │                   usage carriers and task rows into the cost receipt, which
@@ -52,7 +54,9 @@ src/
 │                   at the root) and chat/claude/ (probe runtime,
 │                   per-conversation SDK sessions, transcript reader,
 │                   model catalog, normalization, account: what
-│                   `accountInfo()` says about the login). One conversation is
+│                   `accountInfo()` says about the login, transcript-index:
+│                   incremental reading of one transcript file behind
+│                   every history page, undo turn and paused cron). One conversation is
 │                   owned by one agent for life; ids are agent-qualified
 │                   on the wire (`<agentId>:<providerId>`). Each agent's
 │                   `sdk-coverage.ts` holds the hand-kept annotations for

@@ -818,7 +818,7 @@ for (const failure of ["preparation", "admission"] as const) test(`real V2 mixed
     } };
     provider.listMessages = async () => {
       if (++reads > 1 && failure === "admission") { retried(); await gate; }
-      return { items: [incoming], completeItems: [incoming], accounting: [], revertVisibility: {
+      return { items: [incoming], timeline: [incoming], accounting: [], revertVisibility: {
         boundaryId: null, state: { staged: false, canUndo: false, canRedo: false, revertedMessages: [] }, excludedItemIds: [old.id],
       } };
     };
@@ -855,7 +855,7 @@ for (const invalidation of ["exclusion", "visibility boundary"] as const) test(`
       description: "Recovered worker", createdAt: i + 2, status: "completed", summary: "x".repeat(4096) }));
     const boundaryId = invalidation === "visibility boundary" ? "fixture-boundary" : null;
     provider.getHistoryRevertBoundary = async () => boundaryId;
-    provider.listMessages = async () => ({ items, completeItems: items, accounting: [], revertVisibility: {
+    provider.listMessages = async () => ({ items, timeline: items, accounting: [], revertVisibility: {
       boundaryId, state: { staged: boundaryId !== null, canUndo: false, canRedo: boundaryId !== null, revertedMessages: [] }, excludedItemIds: ["excluded"],
     } });
     const client = await adapter.subscribe(parent);
@@ -892,7 +892,7 @@ test("real V2 current exclusion invalidates an earlier staged worker removal aft
       description: "Old source", createdAt: 1, status: "completed" };
     projection.upsert(old);
     provider.reconcileBackgroundTasks = async () => [{ ...old, id: "task:canonical", taskId: "canonical" }];
-    provider.listMessages = async () => ({ items: [], completeItems: [], accounting: [], revertVisibility: {
+    provider.listMessages = async () => ({ items: [], timeline: [], accounting: [], revertVisibility: {
       boundaryId: null, state: { staged: false, canUndo: false, canRedo: false, revertedMessages: [] }, excludedItemIds: [old.id],
     } });
     let reinserted = false;
@@ -1231,10 +1231,10 @@ test("compact worker evidence reads a complete large source once without display
   const provider = new FakeProvider(); provider.sessions = [fixtureSession("parent")];
   const workers: ConversationItem[] = Array.from({ length: 290 }, (_, i) => ({ type: "background_task", id: `task:${i}`, taskId: String(i), description: "Fixture", createdAt: i + 1,
     status: i < 285 ? "completed" : "running", activity: { kind: i < 285 ? "ended" : "checking", executionId: `execution:${i}` } }));
-  const completeItems: ConversationItem[] = [
+  const timeline: ConversationItem[] = [
     ...Array.from({ length: 2100 }, (_, i) => ({ type: "tool" as const, id: `ordinary:${i}`, name: "read", status: "completed" as const, createdAt: i + 1, output: i === 0 ? "x".repeat(4 * 1024 * 1024 + 1) : "fixture" })), ...workers,
   ];
-  const reads = spyOn(provider, "listMessages").mockImplementation(async () => ({ items: completeItems.slice(-1), completeItems, accounting: [], nextCursor: "older" }));
+  const reads = spyOn(provider, "listMessages").mockImplementation(async () => ({ items: timeline.slice(-1), timeline, accounting: [], nextCursor: "older" }));
   const adapter = new ChatAdapter({ provider, workspacePath: process.cwd() });
   try {
     const evidence = await adapter.workerEvidence("parent");
@@ -1277,7 +1277,7 @@ test("compact evidence refuses incomplete fallback pages and source contradictio
     await expect(adapter.workerEvidence("parent")).rejects.toThrow("read budget");
     expect(reads).toBe(20);
     const item: BackgroundTaskItem = { type: "background_task", id: "task:one", taskId: "one", description: "Fixture", createdAt: 1, status: "completed", activity: { kind: "ended", executionId: "same" } };
-    read.mockImplementation(async () => ({ items: [], completeItems: [item, { ...item, id: "task:two", status: "failed" }], accounting: [] }));
+    read.mockImplementation(async () => ({ items: [], timeline: [item, { ...item, id: "task:two", status: "failed" }], accounting: [] }));
     await expect(adapter.workerEvidence("parent")).rejects.toThrow("ambiguous");
   } finally { read.mockRestore(); await adapter.dispose(); }
 });
@@ -1287,8 +1287,8 @@ for (const source of ["fallback", "complete", "recovery", "page"] as const) for 
   const active: BackgroundTaskItem = { ...ended, status: "running", activity: { kind: "working", executionId: "exact" } };
   const rows = activeFirst ? [active, ended] : [ended, active];
   const provider = new FakeProvider(); provider.sessions = [fixtureSession("parent")];
-  const read = spyOn(provider, "listMessages").mockImplementation(async (_id, options) => source === "page" ? { items: rows.slice(0, 1), completeItems: rows.slice(1), accounting: [] } : source === "recovery" ? { items: [], completeItems: [], accounting: [] } : source === "complete"
-    ? { items: rows.slice(-1), completeItems: rows, accounting: [] }
+  const read = spyOn(provider, "listMessages").mockImplementation(async (_id, options) => source === "page" ? { items: rows.slice(0, 1), timeline: rows.slice(1), accounting: [] } : source === "recovery" ? { items: [], timeline: [], accounting: [] } : source === "complete"
+    ? { items: rows.slice(-1), timeline: rows, accounting: [] }
     : options.cursor ? { items: rows.slice(0, 1), accounting: [] } : { items: rows.slice(1), accounting: [], nextCursor: "older" });
   if (source === "recovery") Object.assign(provider, { reconcileBackgroundTasks: async () => rows });
   const adapter = new ChatAdapter({ provider, workspacePath: process.cwd() });
@@ -1299,7 +1299,7 @@ for (const source of ["fallback", "complete", "recovery", "page"] as const) for 
 test("compact source coalesces compatible history duplicates without losing newer owned recovery activity", async () => {
   const task: BackgroundTaskItem = { type: "background_task", id: "task:one", taskId: "one", description: "Fixture", createdAt: 1, status: "completed", activity: { kind: "ended", executionId: "exact", observedAt: 2 } };
   const provider = new FakeProvider(); provider.sessions = [fixtureSession("parent")];
-  const read = spyOn(provider, "listMessages").mockImplementation(async () => ({ items: [task], completeItems: [task, { ...task, description: "Enriched", activity: { ...task.activity!, observedAt: 3 } }], accounting: [] }));
+  const read = spyOn(provider, "listMessages").mockImplementation(async () => ({ items: [task], timeline: [task, { ...task, description: "Enriched", activity: { ...task.activity!, observedAt: 3 } }], accounting: [] }));
   Object.assign(provider, { reconcileBackgroundTasks: async () => [{ ...task, status: "running", activity: { kind: "working", executionId: "exact" } }] });
   const adapter = new ChatAdapter({ provider, workspacePath: process.cwd() });
   try { expect((await adapter.workerEvidence("parent")).entries).toEqual([expect.objectContaining({ executionId: "exact", active: true, dismissible: false })]); }
@@ -1315,7 +1315,7 @@ for (const recovery of ["empty", "failed", "positive"] as const) for (const kind
     const parent = (await provider.createSession("Source precedence fixture")).id;
     await adapter.history(parent); // Finish independent stream/bootstrap recovery first.
     const current: BackgroundTaskItem = { ...terminal, status: "running", activity: { ...terminal.activity!, kind, ...(kind === "needs-answer" ? { request: { kind: "question" as const, id: "request" } } : {}) } };
-    provider.listMessages = async () => ({ items: [current], completeItems: [current], accounting: [] });
+    provider.listMessages = async () => ({ items: [current], timeline: [current], accounting: [] });
     provider.reconcileBackgroundTasks = async () => { if (recovery === "failed") throw new Error("synthetic unavailable recovery"); return recovery === "positive" ? [current] : []; };
     adapter.projectionForTests(parent).upsert(terminal);
     expect((await adapter.workerEvidence(parent)).entries).toEqual([expect.objectContaining({ executionId: "exact", active: kind === "working" || kind === "needs-answer", dismissible: false })]);
@@ -1332,13 +1332,13 @@ for (const weakening of ["ended", "unavailable", "different-execution", "weak-su
     const source: BackgroundTaskItem = { type: "background_task", id: "task:one", taskId: "native-one", toolUseId: "call", description: "Fixture", createdAt: 1, status: "running", activity: { kind: "working", executionId: "exact", generation: 1 } };
     const recovered: BackgroundTaskItem = weakening === "unavailable" ? { ...source, activity: { ...source.activity!, kind: "unavailable" } }
       : { ...source, status: "completed", ...(weakening === "weak-supersession" ? { id: "task:other", taskId: "native-other" } : {}), activity: { ...source.activity!, kind: "ended", executionId: weakening === "different-execution" || weakening === "weak-supersession" ? "other" : "exact" } };
-    provider.listMessages = async () => ({ items: [source], completeItems: [source], accounting: [] });
+    provider.listMessages = async () => ({ items: [source], timeline: [source], accounting: [] });
     provider.reconcileBackgroundTasks = async () => [recovered];
     adapter.projectionForTests(parent).upsert(source);
     await expect(adapter.workerEvidence(parent)).rejects.toThrow("weakened");
     expect(adapter.projectionForTests(parent).get(source.id)).toMatchObject({ status: "running", activity: { kind: "working", executionId: "exact" } });
     if (weakening === "ended") {
-      provider.listMessages = async () => ({ items: [recovered], completeItems: [recovered], accounting: [] });
+      provider.listMessages = async () => ({ items: [recovered], timeline: [recovered], accounting: [] });
       expect((await adapter.workerEvidence(parent)).entries).toEqual([expect.objectContaining({ executionId: "exact", active: false, dismissible: true })]);
     }
   } finally { await adapter.dispose(); await fake.stop(); }
@@ -1360,7 +1360,7 @@ test("compact fallback retains every page currentness guard until publication", 
 test("compact fallback never discards an older page's association contradiction", async () => {
   const task: BackgroundTaskItem = { type: "background_task", id: "task:fixture", taskId: "fixture", description: "Fixture", createdAt: 1, childConversationId: "child", status: "completed", activity: { kind: "ended", executionId: "exact" } };
   const provider = new FakeProvider(); provider.sessions = [fixtureSession("parent"), { ...fixtureSession("child"), parentId: "parent" }];
-  const read = spyOn(provider, "listMessages").mockImplementation(async () => ({ items: [task], completeItems: [task], accounting: [], workerAssociationContradictions: ["child"] }));
+  const read = spyOn(provider, "listMessages").mockImplementation(async () => ({ items: [task], timeline: [task], accounting: [], workerAssociationContradictions: ["child"] }));
   const adapter = new ChatAdapter({ provider, workspacePath: process.cwd() });
   try {
     expect((await adapter.workerEvidence("parent")).entries).toEqual([]);
@@ -4868,7 +4868,7 @@ function normalizeRawPage(page: RawPage): ProviderHistoryPage {
   return {
     items: page.items.flatMap(message => normalizeProviderMessage(message)),
     accounting,
-    ...(page.configurationItems ? { completeItems: page.configurationItems.flatMap(message => normalizeProviderMessage(message)) } : {}),
+    ...(page.configurationItems ? { timeline: page.configurationItems.flatMap(message => normalizeProviderMessage(message)) } : {}),
     ...(page.nextCursor !== undefined ? { nextCursor: page.nextCursor } : {}),
   };
 }
@@ -5319,7 +5319,7 @@ describe("OpenCode conversation inventory and history", () => {
     const first: ConversationItem = { id: "message:page-start", type: "user_message", createdAt: 100, text: "Actual page start" };
     const last: ConversationItem = { id: "part:page-end", type: "assistant_message", createdAt: 101, markdown: "Latest answer" };
     provider.listMessages = async () => ({ items: [tool, ...(hasMessage ? [first, last] : [])], accounting: [],
-      completeItems: [carrier, tool, ...(hasMessage ? [first, last] : [])], nextCursor: "opaque-provider-boundary" });
+      timeline: [carrier, tool, ...(hasMessage ? [first, last] : [])], nextCursor: "opaque-provider-boundary" });
     const adapter = new ChatAdapter({ provider, workspacePath: process.cwd() });
     try {
       const page = await adapter.history("session");
@@ -9402,7 +9402,7 @@ describe("pending permission recovery", () => {
   test(`${mode} overlapping question sources retain younger authority when ${completion}`, async () => {
     const provider = Object.assign(new FakeProvider(), mode === "legacy" ? {} : { waitForEventStream: async (_signal: AbortSignal) => {} });
     provider.sessions = [fixtureSession("parent")];
-    provider.listMessages = async () => ({ items: [], completeItems: [], accounting: [] });
+    provider.listMessages = async () => ({ items: [], timeline: [], accounting: [] });
     const question = (requestId: string) => ({ requestId, conversationId: "parent",
       questions: [{ prompt: requestId, header: "Choice", options: [{ label: "A", description: "" }], multiple: false, allowFreeForm: false }] });
     let pending = [question("old")];
@@ -9464,7 +9464,7 @@ describe("pending permission recovery", () => {
     const provider = Object.assign(new FakeProvider(), mode === "legacy" ? {} : { waitForEventStream: async (_signal: AbortSignal) => {} });
     provider.sessions = [fixtureSession("parent"), { ...fixtureSession("child"), parentId: "parent" },
       { ...fixtureSession("grandchild"), parentId: "child" }, { ...fixtureSession("sibling"), parentId: "parent" }];
-    provider.listMessages = async () => ({ items: [], completeItems: [], accounting: [] });
+    provider.listMessages = async () => ({ items: [], timeline: [], accounting: [] });
     const question = (owner: string) => ({ requestId: `${owner}-pending`, conversationId: owner,
       questions: [{ prompt: owner, header: "Choice", options: [{ label: "A", description: "" }], multiple: false, allowFreeForm: false }] });
     let pending = [question("child"), question("grandchild")];
@@ -9558,7 +9558,7 @@ describe("pending permission recovery", () => {
   test(`${mode} three related child histories cannot strand parent question discovery (${reconciliation})`, async () => {
     const provider = Object.assign(new FakeProvider(), mode === "legacy" ? {} : { waitForEventStream: async (_signal: AbortSignal) => {} });
     provider.sessions = [fixtureSession("parent"), { ...fixtureSession("child"), parentId: "parent" }];
-    provider.listMessages = async () => ({ items: [], completeItems: [], accounting: [] });
+    provider.listMessages = async () => ({ items: [], timeline: [], accounting: [] });
     const question = (owner: string, requestId: string) => ({ requestId, conversationId: owner,
       questions: [{ prompt: requestId, header: "Choice", options: [{ label: "A", description: "" }], multiple: false, allowFreeForm: false }] });
     const parent = question("parent", "parent-pending"), oldChild = question("child", "old-child"), newChild = question("child", "new-child");
@@ -9807,7 +9807,7 @@ describe("pending permission recovery", () => {
     const provider = Object.assign(new FakeProvider(), mode === "legacy" ? {} : { waitForEventStream: async (_signal: AbortSignal) => {} });
     provider.sessions = [fixtureSession("parent"), { ...fixtureSession("child"), parentId: "parent" }];
     let historyReads = 0;
-    provider.listMessages = async () => { historyReads++; return { items: [], completeItems: [], accounting: [] }; };
+    provider.listMessages = async () => { historyReads++; return { items: [], timeline: [], accounting: [] }; };
     const question = (requestId: string) => ({ requestId, conversationId: owner,
       questions: [{ prompt: "Pick", header: "Choice", options: [{ label: "A", description: "" }], multiple: false, allowFreeForm: false }] });
     let pending: ReturnType<typeof question>[] = [];
@@ -10026,7 +10026,7 @@ describe("pending permission recovery", () => {
   for (const mode of ["legacy", "native", "replacement"] as const) test(`${mode} question cleanup retains an actually replaced native row`, async () => {
     const provider = Object.assign(new FakeProvider(), mode === "legacy" ? {} : { waitForEventStream: async (_signal: AbortSignal) => {} });
     provider.sessions = [fixtureSession("parent")];
-    provider.listMessages = async () => ({ items: [], completeItems: [], accounting: [] });
+    provider.listMessages = async () => ({ items: [], timeline: [], accounting: [] });
     let pending = [{ requestId: "same", conversationId: "parent",
       questions: [{ prompt: "Old question", header: "Choice", options: [{ label: "A", description: "" }], multiple: false, allowFreeForm: false }] }];
     provider.listQuestions = async () => pending;
@@ -12761,7 +12761,7 @@ describe("steering (opencode-v2-steering)", () => {
       const accepted = await steer("original", "already delivered");
       const row = { id: `message:${accepted.messageId}`, type: "user_message" as const, createdAt: 2, text: "already delivered" };
       if (source === "projection") adapter.projectionForTests("session").apply({ kind: "upsert", item: row });
-      provider.listMessages = async () => ({ items: source === "visible" ? [row] : [], completeItems: source === "complete" ? [row] : source === "visible" ? [row] : [], accounting: [] });
+      provider.listMessages = async () => ({ items: source === "visible" ? [row] : [], timeline: source === "complete" ? [row] : source === "visible" ? [row] : [], accounting: [] });
       const { events } = await adapter.subscribe("session");
       const changes: string[] = [];
       const consumed = (async () => { for await (const event of events) if (event.type === "conversation.queue") changes.push(event.change.kind); })();
@@ -13174,7 +13174,7 @@ describe("steering (opencode-v2-steering)", () => {
       for (let index = 0; index < 65; index++) inbox({ kind: "settled", id: `external-${index}`, outcome: "delivered" });
       await liveEventsApplied(adapter, provider);
       const { requestId: _request, ...stored } = row;
-      provider.listMessages = async () => ({ items: [stored], completeItems: [stored], accounting: [] });
+      provider.listMessages = async () => ({ items: [stored], timeline: [stored], accounting: [] });
       const snapshot = await adapter.history("session");
       expect(snapshot.items).toEqual([expect.objectContaining({ requestId: "original-request", text: "delivered input" })]);
       expect(projectionFromSnapshot(snapshot, [{ requestId: "original-request", messageId: "pending:original-request", text: "delivered input", unconfirmed: true }]).acceptedDrafts).toEqual([]);
@@ -13188,7 +13188,7 @@ describe("steering (opencode-v2-steering)", () => {
       const accepted = await steer("original-request", "deliver once");
       provider.pendingInbox = [];
       const row: ConversationItem = { id: `message:${accepted.messageId}`, type: "user_message", text: "deliver once", createdAt: 1 };
-      provider.listMessages = async () => ({ items: [row], completeItems: [row], accounting: [] });
+      provider.listMessages = async () => ({ items: [row], timeline: [row], accounting: [] });
       await expect(adapter.changeDelivery("session", accepted.messageId, "too-late", "queue")).rejects.toBeInstanceOf(SteerAlreadyDeliveredError);
       const snapshot = await adapter.history("session");
       expect(snapshot.queued).toEqual([]);
@@ -13272,7 +13272,7 @@ describe("steering (opencode-v2-steering)", () => {
       provider.prompt = async (...args) => {
         const accepted = await admit(...args);
         const row: ConversationItem = { id: `message:${accepted.messageId}`, type: "user_message", text: args[1].text, createdAt: 1 };
-        provider.listMessages = async () => ({ items: [row], completeItems: [row], accounting: [] });
+        provider.listMessages = async () => ({ items: [row], timeline: [row], accounting: [] });
         expect((await adapter.history("session")).queued).toEqual([]);
         throw new OperationOutcomeUnknownError();
       };
@@ -14657,7 +14657,7 @@ describe("steering (opencode-v2-steering)", () => {
     try {
       // Real provider filtering hides the delivered record, even from its
       // complete visible transcript. The stream's delivery event was missed.
-      expect((await provider.listMessages("session", { limit: 50 })).completeItems).toEqual([]);
+      expect((await native.listMessages("session", { timeline: true, limit: 50 })).timeline).toEqual([]);
       const withdrawal = action === "convert"
         ? adapter.changeDelivery("session", accepted.messageId, "convert", "queue")
         : adapter.removeQueued("session", accepted.messageId, action);
@@ -14705,7 +14705,7 @@ describe("steering (opencode-v2-steering)", () => {
     provider.listMessages = native.listMessages.bind(native);
     provider.cancelInbox = async () => { inbox({ kind: "settled", id: accepted.messageId, outcome: "cancelled" }); };
     try {
-      expect((await provider.listMessages("session", { limit: 50 })).completeItems).toEqual([]);
+      expect((await native.listMessages("session", { timeline: true, limit: 50 })).timeline).toEqual([]);
       await expect(adapter.removeQueued("session", accepted.messageId, "remove")).resolves.toEqual({ removed: true });
       expect(provider.prompts).toHaveLength(1);
       expect(adapter.pendingSteersForTests("session")).toEqual([]);
@@ -14720,7 +14720,7 @@ describe("steering (opencode-v2-steering)", () => {
     const older: ConversationItem = { id: `message:${accepted.messageId}`, type: "user_message", text: "already delivered", createdAt: 1 };
     const recent: ConversationItem[] = Array.from({ length: 50 }, (_, index) => ({ id: `message:recent-${index}`, type: "user_message", text: "newer", createdAt: index + 2 }));
     provider.listMessages = async (_id, { cursor }) => history === "complete"
-      ? { items: recent, completeItems: [older, ...recent], accounting: [] }
+      ? { items: recent, timeline: [older, ...recent], accounting: [] }
       : cursor ? { items: [older], accounting: [] } : { items: recent, nextCursor: "older", accounting: [] };
     const withdrawal = action === "convert"
       ? adapter.changeDelivery("session", accepted.messageId, "convert", "queue")
@@ -14892,7 +14892,7 @@ describe("steering (opencode-v2-steering)", () => {
       provider.listMessages = async () => {
         startedHistory();
         await historyGate;
-        return { items: [], completeItems: [], accounting: [] };
+        return { items: [], timeline: [], accounting: [] };
       };
       // Gate the deadline callback, not its duration: explicitly schedule the
       // delivery event before expiry, even when the test process is descheduled.
