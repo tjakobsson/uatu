@@ -153,7 +153,7 @@ test.describe("iPad touch mode", () => {
     await expect(page.locator("#touch-tab-bar")).toBeVisible();
   });
 
-  test("in desktop mode on a coarse pointer, dragging a collapsed pane header does not resize it while double-tap still expands it", async ({ page, request }) => {
+  test("in desktop mode on a coarse pointer, dragging a collapsed pane header does not resize it while double-tap still expands it, and narrow desktop header drags resize visibly", async ({ page, request }) => {
     await request.post("/__e2e/reset", { data: { git: true } });
     await page.goto("/");
     await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
@@ -175,28 +175,40 @@ test.describe("iPad touch mode", () => {
     const filesBefore = (await files.boundingBox())!.height;
     const header = gitLog.locator(".pane-header");
     const box = (await header.boundingBox())!;
-    const cx = box.x + box.width / 2;
-    const cy = box.y + box.height / 2;
+    const cx = Math.round(box.x + box.width / 2);
+    const cy = Math.round(box.y + box.height / 2);
 
-    // Drag the collapsed header upward by 120px: it must stay collapsed with
-    // no inline flex basis and must not shrink Files.
-    await header.evaluate((el, coords) => {
-      el.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerId: 1, clientX: coords.cx, clientY: coords.cy, pointerType: "touch" }));
-      el.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 1, clientX: coords.cx, clientY: coords.cy - 120, pointerType: "touch" }));
-      el.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 1, clientX: coords.cx, clientY: coords.cy - 120, pointerType: "touch" }));
-    }, { cx, cy });
+    // Real browser touch drag on the collapsed header upward by 120px: it must
+    // stay collapsed with no inline flex basis and must not shrink Files.
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: cx, y: cy }] });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: cx, y: cy - 60 }] });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: cx, y: cy - 120 }] });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
     await expect(gitLog).toHaveClass(/is-collapsed/);
     expect(await gitLog.evaluate(el => (el as HTMLElement).style.flex)).toBe("");
     expect(Math.abs((await files.boundingBox())!.height - filesBefore)).toBeLessThanOrEqual(2);
 
-    // Double-tapping the collapsed header still expands the pane.
-    await header.evaluate((el, coords) => {
-      for (let tap = 0; tap < 2; tap += 1) {
-        el.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerId: 1, clientX: coords.cx, clientY: coords.cy, pointerType: "touch" }));
-        el.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 1, clientX: coords.cx, clientY: coords.cy, pointerType: "touch" }));
-      }
-    }, { cx, cy });
+    // Real browser double-tap on the collapsed header still expands the pane.
+    await page.touchscreen.tap(cx, cy);
+    await page.touchscreen.tap(cx, cy);
     await expect(gitLog).not.toHaveClass(/is-collapsed/);
+
+    // Portrait tablet (narrow desktop, <= 900px): dragging an expanded pane's
+    // header visibly moves the boundary instead of being overridden by CSS.
+    await page.setViewportSize({ width: 768, height: 1024 });
+    await afterAnimationFrames(page);
+    const portraitFilesBefore = (await files.boundingBox())!.height;
+    const portraitGitLogBefore = (await gitLog.boundingBox())!.height;
+    const portraitHeader = (await header.boundingBox())!;
+    const px = Math.round(portraitHeader.x + portraitHeader.width / 2);
+    const py = Math.round(portraitHeader.y + portraitHeader.height / 2);
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: px, y: py }] });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: px, y: py - 50 }] });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: px, y: py - 100 }] });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await expect.poll(async () => (await gitLog.boundingBox())!.height).toBeGreaterThan(portraitGitLogBefore + 40);
+    expect((await files.boundingBox())!.height).toBeLessThan(portraitFilesBefore - 40);
   });
 
   test("mode flips restore the terminal's stored dock and display", async ({ page, request }) => {

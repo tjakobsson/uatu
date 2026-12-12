@@ -1437,6 +1437,53 @@ test.describe("the switcher's row actions", () => {
       expect(errors).toEqual([]);
       await page.close();
     });
+
+    test("Retry refresh on a replaced worktree rechecks authoritative identity immediately without waiting for cache expiry", async ({ hub, hubContext }) => {
+      test.setTimeout(90_000);
+      const page = await hubContext.newPage();
+      const errors: string[] = [];
+      page.on("pageerror", error => errors.push(error.message));
+      await page.goto(`${hub.origin}/s/${parentId}/`);
+      await ready(page);
+      const branch = unique("replaced");
+      const child = await worktree(page, parentId, branch);
+      const saved = `${child.path}.saved`;
+      try {
+        // Move the real worktree aside and put an unrelated Git repo at its path.
+        await rename(child.path, saved);
+        await mkdir(child.path, { recursive: true });
+        await git(child.path, ["init", "-q", "--initial-branch=main"]);
+        await writeFile(path.join(child.path, "OTHER.md"), "# impostor\n");
+        await git(child.path, ["add", "."]);
+        await git(child.path, ["commit", "-q", "-m", "impostor"]);
+
+        await openWorkspaceSwitcher(page);
+        const entry = row(page, child.workspaceId);
+        await expect(entry.locator(".hub-menu-state")).toHaveText("Identity conflict");
+        const button = entry.locator("..").getByRole("button", { name: /^More actions for / });
+        await button.click();
+        const menu = page.locator('#hub-menu [role="menu"]');
+        await expect(menu.getByRole("menuitem")).toHaveText(["Retry refresh", "Remove from Uatu"]);
+
+        // Restore the real worktree immediately (well inside the 2s cache window)
+        // and activate Retry refresh: the authoritative inventory probe must
+        // clear Identity conflict on the very first retry.
+        await rm(child.path, { recursive: true, force: true });
+        await rename(saved, child.path);
+        const inventoryRead = page.waitForResponse(res => new URL(res.url()).pathname === "/api/hub/worktrees" && res.ok());
+        await menu.getByRole("menuitem", { name: "Retry refresh", exact: true }).click();
+        await inventoryRead;
+        await expect(entry.locator(".hub-menu-state")).toHaveText("Stopped");
+        await expect(entry).toHaveAttribute("href", `/s/${child.workspaceId}/`);
+      } finally {
+        if (existsSync(saved)) {
+          await rm(child.path, { recursive: true, force: true });
+          await rename(saved, child.path);
+        }
+      }
+      expect(errors).toEqual([]);
+      await page.close();
+    });
   });
 
   test.describe("touch", () => {

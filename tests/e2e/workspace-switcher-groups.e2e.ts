@@ -126,3 +126,34 @@ test("registering a second repository with the same name keeps the existing row'
     for (const parent of parents) await rm(parent, { recursive: true, force: true });
   }
 });
+
+test("a pointer press near a row's top edge is not swallowed when a regrouping refresh lands before release", async ({ hub, hubContext }) => {
+  const page = await hubContext.newPage();
+  await openAtlas(hub, page);
+  await openWorkspaceSwitcher(page);
+  const row = checkouts(page).locator('[data-workspace-id="feature-alpha"]');
+  await expect(row).toHaveCount(1);
+  await expect(checkouts(page)).not.toHaveClass(/is-grouped/);
+
+  // Register a second repository so the next refresh flips the list to grouped
+  // and inserts a repository heading above feature-alpha.
+  const repository = await registerFolder(page, { plain: false });
+  try {
+    const box = (await row.boundingBox())!;
+    // Press near the top edge (where an inserted heading would shift the row
+    // out from under the pointer if DOM reconciliation ran mid-press).
+    await page.mouse.move(box.x + box.width / 2, box.y + 4);
+    await page.mouse.down();
+    const read = page.waitForResponse(res => new URL(res.url()).pathname === "/api/hub/state" && res.ok());
+    await page.evaluate(() => window.dispatchEvent(new Event("uatu:worktrees-changed")));
+    await read;
+    // The list holds layout steady while the pointer is down, so release hits
+    // the row and starts + navigates to feature-alpha.
+    await expect(checkouts(page)).not.toHaveClass(/is-grouped/);
+    await page.mouse.up();
+    await expect(page).toHaveURL(/\/s\/feature-alpha\//, { timeout: 15_000 });
+  } finally {
+    await page.request.post("/api/hub/sessions/feature-alpha/stop");
+    await repository.forget();
+  }
+});

@@ -864,6 +864,32 @@ test.describe("touch", () => {
     });
     expect(sticky).toEqual({ scrolledPast: true, atTop: true, onTop: true });
   });
+
+  test("Escape closes a row menu and the switcher over the touch Terminal tab without leaving Terminal", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    await page.locator("#touch-tab-terminal").tap();
+    await expect(page.locator("html")).toHaveAttribute("data-active-tab", "terminal");
+
+    await openSwitcher(page, { tap: true });
+    const sheet = page.getByRole("dialog", { name: "Switch" });
+    await expect(sheet).toBeVisible();
+    // Open a row's More actions menu: Escape closes the menu first while
+    // keeping both the switcher open and the Terminal tab active.
+    const more = sheet.getByRole("button", { name: /^More actions for / }).first();
+    await more.tap();
+    const menu = page.locator('#hub-menu [role="menu"]');
+    await expect(menu).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(menu).toHaveCount(0);
+    await expect(sheet).toBeVisible();
+    await expect(page.locator("html")).toHaveAttribute("data-active-tab", "terminal");
+
+    // Next Escape closes the switcher itself, still staying on Terminal.
+    await page.keyboard.press("Escape");
+    await expect(sheet).toBeHidden();
+    await expect(page.locator("html")).toHaveAttribute("data-active-tab", "terminal");
+  });
 });
 
 test.describe("touch landscape", () => {
