@@ -1033,6 +1033,11 @@ html[data-ui-mode="touch"] .switcher-start {
   padding-bottom: 0.5rem;
 }
 
+/* The containing block of the row actions layer below. */
+.switcher-section {
+  position: relative;
+}
+
 .switcher-section[hidden] {
   display: none;
 }
@@ -1137,8 +1142,9 @@ html[data-ui-mode="touch"] .switcher-start {
   overflow: hidden;
 }
 
-/* A row's item: the row, and beside it the More actions button when the
-   checkout allows any action. */
+/* A row's item: the row. When the checkout allows any action, its More
+   actions button is laid over the row's right end from the row actions
+   layer, and the row leaves room for it. */
 .switcher-row-item {
   display: flex;
   align-items: center;
@@ -1178,14 +1184,37 @@ html[data-ui-mode="touch"] .switcher-start {
   text-decoration: none;
 }
 
+.switcher-row-item[data-has-actions] > .switcher-row {
+  padding-right: calc(0.9rem + 32px + 0.45rem);
+}
+
+html[data-ui-mode="touch"] .switcher-row-item[data-has-actions] > .switcher-row {
+  padding-right: calc(0.9rem + 44px + 0.2rem);
+}
+
+/* The rows' More actions buttons, outside the listbox (which holds only
+   options and groups): a zero-size layer at the section's top right, each
+   button placed at its row's centre (switcher-checkouts.ts sets `top`).
+   Positioned without a z-index, so a sticky repository heading (z-index 1)
+   covers the buttons of the rows passing under it. The list's border is
+   1px. */
+.switcher-row-actions {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 0;
+  height: 0;
+}
+
 .switcher-row-more {
-  flex: 0 0 auto;
+  position: absolute;
+  right: calc(1px + 0.45rem);
+  transform: translateY(-50%);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   width: 32px;
   height: 32px;
-  margin-right: 0.45rem;
   padding: 0;
   border: 0;
   border-radius: 0.45rem;
@@ -1206,9 +1235,9 @@ html[data-ui-mode="touch"] .switcher-start {
 }
 
 html[data-ui-mode="touch"] .switcher-row-more {
+  right: calc(1px + 0.2rem);
   width: 44px;
   height: 44px;
-  margin-right: 0.2rem;
 }
 
 .switcher-row[aria-disabled="true"] {

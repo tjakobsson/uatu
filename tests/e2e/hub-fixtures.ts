@@ -10,7 +10,7 @@
 // services; ports.ts has the allocation and why it follows the slot rather
 // than workerIndex.
 
-import { test as base, expect, type BrowserContext, type Page, type Request, type Response } from "@playwright/test";
+import { test as base, expect, type BrowserContext, type Locator, type Page, type Request, type Response } from "@playwright/test";
 import { spawn, type ChildProcess } from "node:child_process";
 
 import type { HubE2EInfo, HubE2EWorkspace } from "./hub-server";
@@ -390,6 +390,28 @@ export async function openWorkspaceSwitcher(page: Page, options: { tap?: boolean
   else await toggle.click();
   await refreshed;
   await expect(menu).toBeVisible();
+}
+
+// The Checkouts listbox owns only its options and their repository groups:
+// its accessibility tree holds no button (a row's More actions sits outside
+// it) and no other control. An option's own content (its text) is not
+// ownership and is skipped. Returns the roles found, for further checks.
+export async function expectListboxOwnsOnlyOptions(listbox: Locator): Promise<string[]> {
+  const snapshot = await listbox.ariaSnapshot();
+  const roles: string[] = [];
+  let optionIndent = -1;
+  for (const line of snapshot.split("\n")) {
+    const match = /^(\s*)- (\w+)/.exec(line);
+    if (!match) continue;
+    const indent = match[1]!.length;
+    if (optionIndent >= 0 && indent > optionIndent) continue;
+    roles.push(match[2]!);
+    optionIndent = match[2] === "option" ? indent : -1;
+  }
+  expect(roles[0], snapshot).toBe("listbox");
+  expect(roles.slice(1).filter(role => role !== "option" && role !== "group"), snapshot).toEqual([]);
+  expect(roles, snapshot).toContain("option");
+  return roles;
 }
 
 // The hub's stdout, split into lines, each delivered to the first waiter

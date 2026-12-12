@@ -4,6 +4,12 @@
 // DOM nodes across live refreshes and regrouping, and deferring live DOM
 // shifts while a pointer press is in flight so an active press or open menu
 // is never dropped.
+//
+// The listbox holds only its options and repository groups. Each row's More
+// actions button is no option, so it lives outside the listbox, in the row
+// actions layer beside it (`.switcher-row-actions`, the listbox's next
+// sibling), in row order, and is placed over its row's right end: after
+// every render, and whenever the listbox's size changes.
 
 import {
   checkoutName,
@@ -43,10 +49,10 @@ function checkoutFocusKey(element: Element | null): string | null {
   return href === null ? null : `href:${href}`;
 }
 
-// What a Checkouts entry stands for, independent of its node and its place in the
-// list: a repository header by its main checkout's id, a row's item (its link
-// and its More actions button) by its workspace's id, and otherwise what
-// `checkoutFocusKey` says. Dividers have none.
+// What a Checkouts entry stands for, independent of its node and its place in
+// the list: a repository header by its main checkout's id, a row's item (or
+// its More actions button, in the row actions layer) by its workspace's id,
+// and otherwise what `checkoutFocusKey` says. Dividers have none.
 function checkoutEntryKey(element: Element): string | null {
   const repository = element.getAttribute("data-repository");
   if (repository !== null) return `repository:${repository}`;
@@ -149,6 +155,9 @@ type RowMenuChoice = Omit<RowMenuItem, "choose"> & { choose: (button: HTMLButton
 type RowNodes = {
   item: HTMLElement;
   link: HTMLAnchorElement;
+  // The row's More actions button, in the row actions layer, while the
+  // checkout offers any action.
+  more: HTMLButtonElement | null;
   mark: HTMLSpanElement;
   first: HTMLSpanElement;
   title: HTMLElement;
@@ -265,11 +274,12 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
   };
 
   // Each row's DOM nodes: the wrapper, its clickable link, and (when allowed)
-  // its More actions button. Both the wrapper and the link stay the same DOM
-  // nodes for as long as the workspace is listed, and the button stays the
-  // same node for as long as the checkout offers any action, so an active
-  // pointer press, an open menu, and keyboard focus survive every live
-  // refresh, regrouping, disambiguation change, rename, or branch switch.
+  // its More actions button in the row actions layer. Both the wrapper and
+  // the link stay the same DOM nodes for as long as the workspace is listed,
+  // and the button stays the same node for as long as the checkout offers any
+  // action, so an active pointer press, an open menu, and keyboard focus
+  // survive every live refresh, regrouping, disambiguation change, rename, or
+  // branch switch.
   const rowNodes = new Map<string, RowNodes>();
   // The name each row's button and menu say, as last rendered.
   const rowNames = new Map<string, string>();
@@ -445,24 +455,28 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
     });
 
     item.append(link);
-    const nodes: RowNodes = { item, link, mark, first, title, second, secondSignature: "" };
+    const nodes: RowNodes = { item, link, more: null, mark, first, title, second, secondSignature: "" };
     rowNodes.set(workspaceId, nodes);
     return nodes;
   };
 
-  const syncRowMoreButton = (item: HTMLElement, workspace: HubWorkspaceSummary, name: string) => {
+  const syncRowMoreButton = (nodes: RowNodes, workspace: HubWorkspaceSummary, name: string) => {
     rowNames.set(workspace.id, name);
     const label = `More actions for ${name}`;
-    let button = item.querySelector<HTMLButtonElement>(".switcher-row-more");
+    let button = nodes.more;
     const offered = rowMenuItems(workspace).length > 0;
+    // The row leaves room at its right end for the button laid over it.
+    nodes.item.toggleAttribute("data-has-actions", offered);
     if (!offered) {
       button?.remove();
+      nodes.more = null;
       return;
     }
     if (!button) {
       const created = document.createElement("button");
       created.type = "button";
       created.className = "switcher-row-more";
+      created.dataset.rowFor = workspace.id;
       created.setAttribute("aria-haspopup", "menu");
       created.setAttribute("aria-expanded", "false");
       created.innerHTML = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="currentColor"><circle cx="3" cy="8" r="1.5"/><circle cx="8" cy="8" r="1.5"/><circle cx="13" cy="8" r="1.5"/></svg>';
@@ -489,7 +503,7 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
           },
         }, created);
       });
-      item.append(created);
+      nodes.more = created;
       button = created;
     }
     if (button.getAttribute("aria-label") !== label) {
@@ -499,6 +513,54 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
         rowMenu.menu.setAttribute("aria-label", `Actions for ${name}`);
       }
     }
+  };
+
+  // The row actions layer: the listbox's next sibling (index.html declares
+  // it), made here when a page lacks it.
+  const actionsLayer = (container: HTMLElement): HTMLElement => {
+    const next = container.nextElementSibling as HTMLElement | null;
+    if (next?.classList.contains("switcher-row-actions")) return next;
+    const layer = document.createElement("div");
+    layer.className = "switcher-row-actions";
+    container.after(layer);
+    return layer;
+  };
+
+  // Lays each button over its row's right end, vertically centred (the
+  // stylesheet's translateY), measured against the layer, which scrolls with
+  // the list, so a scroll needs no update.
+  const positionRowActions = (layer: HTMLElement) => {
+    if (typeof layer.getBoundingClientRect !== "function") return;
+    const origin = layer.getBoundingClientRect();
+    for (const button of layer.children) {
+      const item = rowNodes.get((button as HTMLElement).dataset.rowFor ?? "")?.item;
+      if (!item?.isConnected) continue;
+      const rect = item.getBoundingClientRect();
+      const top = `${Math.round(rect.top - origin.top + rect.height / 2)}px`;
+      if ((button as HTMLElement).style.top !== top) (button as HTMLElement).style.top = top;
+    }
+  };
+
+  // The listbox's size changes on its own as well (the dialog opening, a
+  // resize, a font arriving, the touch layout): the buttons follow.
+  const observedLists = new WeakSet<HTMLElement>();
+  const followListSize = (container: HTMLElement, layer: HTMLElement) => {
+    if (observedLists.has(container) || typeof ResizeObserver !== "function") return;
+    observedLists.add(container);
+    new ResizeObserver(() => positionRowActions(layer)).observe(container);
+  };
+
+  // The shown rows' buttons, in row order (so Tab meets them as it met the
+  // rows' own), each kept as the same node.
+  const placeRowActions = (container: HTMLElement) => {
+    const layer = actionsLayer(container);
+    bindPointerGuard(layer);
+    followListSize(container, layer);
+    const buttons = [...container.querySelectorAll<HTMLElement>(".switcher-row-item")]
+      .map(item => rowNodes.get(item.dataset.rowFor ?? "")?.more)
+      .filter((button): button is HTMLButtonElement => button != null);
+    reconcileCheckoutEntries(layer, buttons, checkoutEntrySignatures);
+    positionRowActions(layer);
   };
 
   const renderCheckoutsNow = (container: HTMLElement, query: string) => {
@@ -585,7 +647,7 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
       if (link.getAttribute("aria-label") !== ariaLabel) link.setAttribute("aria-label", ariaLabel);
 
       const detail = checkoutDetail(latest, workspace);
-      syncRowMoreButton(item, workspace, detail === null ? row.name : `${row.name}, ${detail}`);
+      syncRowMoreButton(nodes, workspace, detail === null ? row.name : `${row.name}, ${detail}`);
       return item;
     };
 
@@ -606,6 +668,7 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
       const next = layout.rows.map(({ workspace, repository }) => buildRow(workspace, repository))
         .filter((row): row is HTMLElement => row !== null);
       reconcileCheckoutEntries(container, next, checkoutEntrySignatures, shownRows);
+      placeRowActions(container);
       syncRowMenu();
       return;
     }
@@ -659,6 +722,7 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
       nextGroups.push(element);
     }
     reconcileCheckoutEntries(container, nextGroups, checkoutEntrySignatures);
+    placeRowActions(container);
     syncRowMenu();
   };
 

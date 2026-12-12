@@ -60,6 +60,7 @@ Activating the switcher SHALL open one labelled modal dialog titled `Switch`: a 
 - **AND** while it is open, the find shortcuts (⌘F, ⇧⌘F, ⌘G and their Ctrl forms, and UatuCode Desktop's, which reach the page through its host bridge) and the terminal's (Ctrl/⌘+` and its Shift form, which toggle the terminal, switch to the touch Terminal tab or split) do not act on the surfaces behind it
 - **AND** opening it closes a popover left open behind it (Files options), so nothing sits above the dialog
 - **AND** each repository group is a labelled group, each row is named by both its lines and its state in words plus what Enter does, and no state relies on colour alone
+- **AND** the Checkouts listbox owns only its rows (options) and repository groups; each row's More actions button is a control outside it, shown at the row's right end and reached by Tab in row order
 - **AND** every control in the dialog has a tap box at least 44px tall on touch
 
 #### Scenario: A narrow desktop window

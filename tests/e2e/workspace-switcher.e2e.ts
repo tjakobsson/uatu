@@ -13,7 +13,7 @@ import path from "node:path";
 import type { Locator, Page, Route } from "@playwright/test";
 
 import { captureScreenshot } from "./evidence";
-import { ensureStoppedWorktree, expect, forgetHubWorkspace, openWorkspaceSwitcher, registerHubFolder, test, type HubE2EInfo } from "./hub-fixtures";
+import { ensureStoppedWorktree, expect, expectListboxOwnsOnlyOptions, forgetHubWorkspace, openWorkspaceSwitcher, registerHubFolder, test, type HubE2EInfo } from "./hub-fixtures";
 import { centreMiss, expectTouchTarget, focusedElement } from "./touch-target-helpers";
 
 test.use({ hubWorktrees: true, hubWorkspaces: ["atlas", "beacon"] });
@@ -163,6 +163,10 @@ test.describe("desktop", () => {
     await expect(search(page)).toHaveAttribute("role", "combobox");
     await expect(search(page)).toHaveAttribute("aria-controls", "switcher-checkouts");
     await expect(checkoutRows(page)).toHaveCount(4);
+    // The listbox owns only options and their repository groups; each row's
+    // More actions button is a control outside it, still in the dialog.
+    expect(await expectListboxOwnsOnlyOptions(page.getByRole("listbox", { name: "Checkouts" }))).toContain("group");
+    await expect(menu(page).getByRole("button", { name: /^More actions for / })).toHaveCount(3);
     const expected = ["switcher-checkout-feature-alpha", "switcher-checkout-fix-pane-heights", "switcher-checkout-beacon", "switcher-checkout-feat-search"];
     for (const id of expected) {
       await page.keyboard.press("ArrowDown");

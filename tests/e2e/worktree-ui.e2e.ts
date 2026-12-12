@@ -20,7 +20,7 @@ import os from "node:os";
 import path from "node:path";
 import type { Page } from "@playwright/test";
 
-import { test, expect, forgetHubWorkspace, openWorkspaceSwitcher, registerHubFolder } from "./hub-fixtures";
+import { test, expect, expectListboxOwnsOnlyOptions, forgetHubWorkspace, openWorkspaceSwitcher, registerHubFolder } from "./hub-fixtures";
 import { captureScreenshot, saveEvidence } from "./evidence";
 import { expectTouchTarget } from "./touch-target-helpers";
 
@@ -1460,7 +1460,10 @@ test.describe("the switcher's row actions", () => {
         await openWorkspaceSwitcher(page);
         const entry = row(page, child.workspaceId);
         await expect(entry.locator(".hub-menu-state")).toHaveText("Identity conflict");
-        const button = entry.locator("..").getByRole("button", { name: /^More actions for / });
+        // Its row action, outside the listbox: the button keyed to its row (the
+        // impostor's HEAD names the row, not the worktree's branch).
+        const button = switcher(page).locator(`.switcher-row-actions [data-row-for="${child.workspaceId}"]`);
+        await expect(button).toHaveAccessibleName(/^More actions for /);
         await button.click();
         const menu = page.locator('#hub-menu [role="menu"]');
         await expect(menu.getByRole("menuitem")).toHaveText(["Retry refresh", "Remove from Uatu"]);
@@ -1548,11 +1551,20 @@ test.describe("the switcher's row actions", () => {
       await page.goto(`${hub.origin}/s/${parentId}/`);
       await ready(page);
       const branch = unique("touch");
-      await worktree(page, parentId, branch);
+      const { workspaceId: worktreeId } = await worktree(page, parentId, branch);
       await openWorkspaceSwitcher(page, { tap: true });
 
       const button = more(page, branch);
       await expect(button).toBeVisible();
+      // The button is no part of the listbox, which owns only its options,
+      // yet it sits over its own row's right end.
+      await expectListboxOwnsOnlyOptions(switcher(page).getByRole("listbox", { name: "Checkouts" }));
+      const rowBox = (await page.locator(`#switcher-checkouts .switcher-row-item:has(> a[data-workspace-id="${worktreeId}"])`).boundingBox())!;
+      const buttonBox = (await button.boundingBox())!;
+      expect(buttonBox.y).toBeGreaterThanOrEqual(rowBox.y);
+      expect(buttonBox.y + buttonBox.height).toBeLessThanOrEqual(rowBox.y + rowBox.height);
+      expect(buttonBox.x + buttonBox.width).toBeLessThanOrEqual(rowBox.x + rowBox.width);
+      expect(buttonBox.x + buttonBox.width).toBeGreaterThan(rowBox.x + rowBox.width - 16);
       for (const each of await switcher(page).getByRole("button", { name: /^More actions for / }).all()) {
         await expectTouchTarget(each, (await each.getAttribute("aria-label"))!);
       }
