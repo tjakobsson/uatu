@@ -37,7 +37,7 @@ The switcher SHALL name the checkout the page works in: its branch for a Git che
 - **THEN** without extending `/api/hub/state`, the Hub publishes neither branch nor `createWorktree`, so the switcher falls back to the workspace's display name (matching the Hub dashboard)
 
 ### Requirement: The switcher is one dialog with a status card, search, Checkouts and a footer
-Activating the switcher SHALL open one labelled modal dialog titled `Switch`: a full-height sheet on touch and a panel under the chip on desktop, with the same sections, words and order. From top to bottom it SHALL hold a status card, one search field, **Checkouts** and a footer with `Hub dashboard` and `Settings`. It MUST NOT offer Sign out.
+Activating the switcher SHALL open one labelled modal dialog titled `Switch`: a full-height sheet on touch and a panel under the chip on desktop, with the same sections, words and order. From top to bottom it SHALL hold a status card, one search field, **Checkouts** and a footer with `Hub dashboard` and `Settings`; Checkouts SHALL fold away, heading and all, while it has no row to show and no **+ New** to carry. It MUST NOT offer Sign out.
 
 #### Scenario: The status card
 - **WHEN** the switcher opens on `uatu · feat/switcher`
@@ -70,6 +70,10 @@ Activating the switcher SHALL open one labelled modal dialog titled `Switch`: a 
 - **WHEN** the switcher opens on an 844×390 touch phone
 - **THEN** it fills the screen in two columns: the status card, search and footer on the left and the list on the right, rows keeping their two lines; the list scrolls and the sheet itself does not
 - **AND** with the software keyboard up the sheet fits the short visible viewport: the status card and footer fold away, and the list ends above the keyboard with its last row reachable
+
+#### Scenario: A Hub with nothing else to list
+- **WHEN** the switcher opens on a Hub whose only workspace is the current one, a plain folder outside any repository
+- **THEN** it holds the status card, the search field and the footer, with no Checkouts heading over an empty list
 
 #### Scenario: Sign out stays on the Hub's pages
 - **WHEN** the user wants to sign out from a workspace

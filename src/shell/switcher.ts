@@ -544,15 +544,19 @@ function renderCheckouts(panel: HTMLElement, current: SwitcherHub): void {
   const list = panel.querySelector<HTMLElement>("#switcher-checkouts");
   if (!section || !list) return;
   current.renderCheckouts(list, state.query);
-  // While searching, a section with nothing to show folds away.
-  section.hidden = state.query.trim() !== "" && list.querySelector("[role=option]") === null;
   const slot = panel.querySelector<HTMLElement>("#switcher-new-slot");
+  const control = slot ? current.newControl(() => state.opener ?? $<HTMLElement>("#hub-toggle")!) : null;
   if (slot) {
-    const control = current.newControl(() => state.opener ?? $<HTMLElement>("#hub-toggle")!);
     const existing = slot.firstElementChild as HTMLElement | null;
     if (!control) slot.replaceChildren();
     else if (existing !== control) slot.replaceChildren(control);
   }
+  // A section with nothing to show folds away, heading and all: while
+  // searching, and on a Hub where this is the only workspace and there is no
+  // repository for + New (a plain folder), so only the status card and the
+  // footer remain. With + New, its heading stays to carry it.
+  const empty = list.querySelector("[role=option]") === null;
+  section.hidden = empty && (state.query.trim() !== "" || control === null);
 }
 
 function renderFooter(panel: HTMLElement, current: SwitcherHub): void {
