@@ -2,8 +2,8 @@ Each numbered group lands as one commit, or as a short run of commits for the ha
 
 ## 1. Shared test harness
 
-- [ ] 1.1 Move the shared `FakeProvider` (about 330 lines, `src/chat/adapter.test.ts` around line 5685) to `tests/chat/fake-provider.ts`, and import it from there in `adapter.test.ts`. Verify: `class FakeProvider` is not declared under `src/`
-- [ ] 1.2 Typecheck + `bun run test:ci` green
+- [x] 1.1 Move the shared `FakeProvider` (about 330 lines, `src/chat/adapter.test.ts` around line 5685) to `tests/chat/fake-provider.ts`, and import it from there in `adapter.test.ts`. Verify: `class FakeProvider` is not declared under `src/`
+- [x] 1.2 Typecheck + `bun run test:ci` green
 
 ## 2. Errors
 

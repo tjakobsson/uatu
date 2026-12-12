@@ -7,30 +7,27 @@ import path from "node:path";
 import { BackgroundTasksUnsupportedError, ChatQueueFullError, CommandAttachmentsError, CommandSteeringError, ConversationRenameUnsupportedError, deriveConversationTitle, InteractionConflictError, InvalidConversationTitleError, InvalidModeSelectionError, InvalidModelSelectionError, InvalidVariantSelectionError, ChatAdapter, parseSlashCommand, QueuedMessageNotHeldError, ReversibleHistoryUnsupportedError, ScheduledWakeupsUnsupportedError, SendNowUnavailableError, SendNowUnsupportedError, SteerAlreadyDeliveredError, SteeringUnsupportedError, SteerRefusedError, SteerWithdrawalUnconfirmedError, UnknownAttachmentError, UsageUnsupportedError } from "./adapter";
 import { createClaudeEventMemory, normalizeClaudeMessage, normalizeTranscriptEntries } from "./claude/normalization";
 import type { TranscriptEntry } from "./claude/transcript";
-import { createProviderEventMemory, normalizeProviderEvent, normalizeProviderMessage, storedMessageUsage, storedPromptId, type ProviderEvent, type ProviderMessage } from "./opencode/v1/normalization";
-import type { BackgroundTaskItem, ChatAgent, ChatActionContext } from "./types";
+import { normalizeProviderEvent, type ProviderEvent, type ProviderMessage } from "./opencode/v1/normalization";
+import type { BackgroundTaskItem, ChatActionContext } from "./types";
 import type {
   InboxDelta,
   NormalizedProviderEvent,
   NormalizedProviderUpdate,
   ChatProvider,
-  PendingInboxEntry,
   ProviderHistoryPage,
-  ProviderPermissionReply,
   ProviderSession,
-  StoredMessageAccounting,
 } from "./provider";
 import { InterruptNotAppliedError, OperationOutcomeUnknownError, ReversibleHistoryTargetError, UnsupportedVariantSelectionError, type SteerConfirmation } from "./provider";
-import type { ChatCommand, ChatEvent, ChatModel, ConversationItem, ConversationSnapshot, MessageDelivery, ToolItem, ModelSelection, ReversibleHistoryResult, ReversibleHistoryState } from "./types";
+import type { ChatEvent, ConversationItem, ConversationSnapshot, MessageDelivery, ToolItem, ReversibleHistoryResult, ReversibleHistoryState } from "./types";
 import { ConversationNotFoundError } from "./workspace";
 import { MetricsRegistry } from "../debug/metrics";
 import type { ConversationInventorySubscription } from "./inventory-broadcaster";
-import { OpenCodeNotificationLifecycle } from "./opencode/notification-lifecycle";
 import { createOpenCodeV2Provider } from "./opencode/v2/provider";
 import { createOpenCodeV2Memory, createOpenCodeV2Normalizer, normalizeStoredMessage, prepareStoredMessage, storedExecutionLiveness } from "./opencode/v2/normalization";
 import type { AgentNotificationEvent } from "./notifications";
 import { notificationPipeline } from "../../tests/notification-pipeline";
 import { startOpenCodeV2Fake } from "../../tests/e2e/opencode-v2-fake";
+import { EventQueue, FakeProvider, fixtureSession } from "../../tests/chat/fake-provider";
 import { addAcceptedDraft, applyChatEvent, projectionFromSnapshot } from "./projection";
 import { LiveBroker } from "../hub/live-broker";
 import { activeInteractionRequests } from "./interaction-order";
@@ -5647,148 +5644,6 @@ test("side answers preserve foreground/history, never share cached personal resp
   await expect(adapter.prompt("local", "prompt", "/btw Why?")).rejects.toThrow("separate side-answer action");
 });
 
-class EventQueue implements AsyncIterable<ProviderEvent> {
-  private values: ProviderEvent[] = [];
-  private waiters: Array<(result: IteratorResult<ProviderEvent>) => void> = [];
-  private closed = false;
-
-  push(event: ProviderEvent): void {
-    const waiter = this.waiters.shift();
-    if (waiter) waiter({ value: event, done: false });
-    else this.values.push(event);
-  }
-
-  // True while a consumer is parked on the queue. The adapter's pump asks
-  // for the next event only after it has fully handled the previous one, so
-  // after a push this turning true again means that event was processed.
-  get waiting(): boolean {
-    return this.waiters.length > 0;
-  }
-
-  close(): void {
-    this.closed = true;
-    for (const waiter of this.waiters.splice(0)) waiter({ value: undefined, done: true });
-  }
-
-  [Symbol.asyncIterator](): AsyncIterator<ProviderEvent> {
-    return {
-      next: () => {
-        const value = this.values.shift();
-        if (value) return Promise.resolve({ value, done: false });
-        if (this.closed) return Promise.resolve({ value: undefined, done: true });
-        return new Promise(resolve => this.waiters.push(resolve));
-      },
-    };
-  }
-}
-
-class FakeProvider implements ChatProvider {
-  // A fake declares less than OpenCode on purpose: it is the only thing in
-  // the suite that can exercise a surface whose agent is missing a capability.
-  agent: ChatAgent = { id: "fake", name: "Fake Agent", capabilities: ["models", "commands", "permissions"] };
-  describe(): ChatAgent { return this.agent; }
-  commands: ChatCommand[] = [
-    { name: "review", description: "Review", argumentHint: "[focus]", kind: "command" },
-    { name: "compact", description: "Compact", argumentHint: "", kind: "command" },
-  ];
-  models: ChatModel[] = [{ selection: { providerId: "anthropic", modelId: "claude" }, provider: "Anthropic", name: "Claude" }];
-  sessions: ProviderSession[] = [];
-  pages = new Map<string, RawPage>();
-  eventQueue = new EventQueue();
-  notificationLifecycle = new OpenCodeNotificationLifecycle();
-  prompts: Array<{ sessionId: string; id: string; text: string; delivery: MessageDelivery; model?: ModelSelection; mode?: string; variant?: string; attachments?: import("./provider").ProviderAttachment[] }> = [];
-  commandOperation?: "reload";
-  commandCalls: Array<{ sessionId: string; id: string; name: string; arguments: string; listed?: ChatCommand; model?: ModelSelection }> = [];
-  permissionReplies: Array<{ sessionId: string; requestId: string; reply: ProviderPermissionReply }> = [];
-  questionReplies: Array<{ sessionId: string; requestId: string; answers?: string[][]; rejected?: true }> = [];
-  interrupts: string[] = [];
-  // What each interrupt asked for (opencode-v2-steering D9): Cancel passes
-  // `resume: false`, a Send now on a paused steer `resume: true`.
-  interruptOptions: Array<{ resume?: boolean } | undefined> = [];
-  // The agent's own inbox, for a fake declaring `steering`.
-  pendingInbox: PendingInboxEntry[] = [];
-  cancelledInbox: string[] = [];
-  listPendingInbox?: ChatProvider["listPendingInbox"];
-  generate?: ChatProvider["generate"];
-  cancelInbox?: ChatProvider["cancelInbox"];
-  modelSwitches: Array<{ sessionId: string; selection: ModelSelection }> = [];
-  renameSession?: ChatProvider["renameSession"];
-  listPermissions?: ChatProvider["listPermissions"];
-  listQuestions?: ChatProvider["listQuestions"];
-  listModes?: ChatProvider["listModes"];
-  getReversibleHistoryState?: ChatProvider["getReversibleHistoryState"];
-  undo?: ChatProvider["undo"];
-  redo?: ChatProvider["redo"];
-  revert?: ChatProvider["revert"];
-  restore?: ChatProvider["restore"];
-  configurations = new Map<string, import("./types").ConversationConfiguration>();
-  newConfiguration: import("./types").ConversationConfiguration = {};
-
-  async listCommands() { return this.commands; }
-  async listModels() { return this.models; }
-  async switchModel(sessionId: string, selection: ModelSelection) { this.modelSwitches.push({ sessionId, selection }); }
-
-  async listSessions() { return this.sessions; }
-  async newConversationConfiguration() { return this.newConfiguration; }
-  async createSession(id: string, configuration = {}) {
-    const session = fixtureSession(id, process.cwd(), this.sessions.length + 1);
-    this.sessions.push(session);
-    this.configurations.set(id, configuration);
-    return session;
-  }
-  async getSession(id: string) { return this.sessions.find(session => session.id === id) ?? null; }
-  async getConversationConfiguration(id: string) { return this.configurations.get(id) ?? {}; }
-  // Tests author raw OpenCode payloads; the stub normalizes them at the seam
-  // boundary exactly as the real provider does. Override readMessages, not
-  // listMessages, to keep raw fixtures.
-  readMessages = async (_sessionId: string, options: { cursor?: string; limit: number }): Promise<RawPage> => {
-    return this.pages.get(options.cursor ?? "first") ?? { items: [] };
-  };
-  async listMessages(sessionId: string, options: { cursor?: string; limit: number }): Promise<ProviderHistoryPage> {
-    return normalizeRawPage(await this.readMessages(sessionId, options));
-  }
-  async *events(signal: AbortSignal): AsyncIterable<NormalizedProviderEvent> {
-    signal.addEventListener("abort", () => this.eventQueue.close(), { once: true });
-    const memory = createProviderEventMemory();
-    for await (const event of this.eventQueue) {
-      // A pre-normalized event, for shapes only another generation's mapper
-      // produces (a sparse 2.x lifecycle update).
-      const passthrough = (event as { normalized?: NormalizedProviderEvent }).normalized;
-      if (passthrough) { yield passthrough; continue; }
-      try {
-        const normalized = normalizeProviderEvent(event, memory);
-        const turns = this.notificationLifecycle.observe(event, normalized);
-        if (turns.length) normalized.notificationTurns = turns;
-        yield normalized;
-      } catch {
-        yield { updates: [], outcome: "unparseable", eventType: "" };
-      }
-    }
-  }
-  async prompt(sessionId: string, input: { id: string; text: string; delivery: MessageDelivery; model?: ModelSelection; mode?: string; variant?: string; attachments?: import("./provider").ProviderAttachment[] }) {
-    this.prompts.push({ sessionId, ...input });
-    return { messageId: input.id };
-  }
-  // What a command's row reads as when the provider sent something else.
-  commandText: string | undefined;
-  async command(sessionId: string, input: { id: string; name: string; arguments: string; listed?: ChatCommand; model?: ModelSelection }) {
-    this.commandCalls.push({ sessionId, ...input });
-    return { messageId: input.id, ...(this.commandText ? { text: this.commandText } : {}), ...(this.commandOperation ? { operation: this.commandOperation } : {}) };
-  }
-  async interrupt(sessionId: string, options?: { resume?: boolean }) { this.interrupts.push(sessionId); this.interruptOptions.push(options); }
-  async replyPermission(sessionId: string, requestId: string, reply: ProviderPermissionReply) {
-    this.permissionReplies.push({ sessionId, requestId, reply });
-  }
-  async replyQuestion(sessionId: string, requestId: string, answers: string[][]) {
-    this.questionReplies.push({ sessionId, requestId, answers });
-  }
-  async rejectQuestion(sessionId: string, requestId: string) {
-    this.questionReplies.push({ sessionId, requestId, rejected: true });
-  }
-}
-
-type RawPage = { items: ProviderMessage[]; nextCursor?: string; configurationItems?: ProviderMessage[] };
-
 describe("native result fallback supersession", () => {
   for (const evidence of ["matching", "missing relation", "missing report", "missing worker", "unverified worker", "different child", "different result", "different kind", "changed notice", "changed summary", "changed status"] as const) {
     test(`fallback retirement requires an exact relation and verified representation (${evidence})`, async () => {
@@ -6012,28 +5867,6 @@ describe("native optional accounting ownership", () => {
     } finally { clearTimeout(timer); release(); await Promise.allSettled([first, second]); await adapter.dispose(); }
   });
 });
-
-function normalizeRawPage(page: RawPage): ProviderHistoryPage {
-  // As the real provider does: a reply that names no prompt answers the
-  // newest user message before it.
-  const accounting: StoredMessageAccounting[] = [];
-  let newestPrompt: string | undefined;
-  for (const message of page.items) {
-    newestPrompt = storedPromptId(message) ?? newestPrompt;
-    const reported = storedMessageUsage(message);
-    if (reported) accounting.push(reported.promptId === undefined && newestPrompt !== undefined ? { ...reported, promptId: newestPrompt } : reported);
-  }
-  return {
-    items: page.items.flatMap(message => normalizeProviderMessage(message)),
-    accounting,
-    ...(page.configurationItems ? { completeItems: page.configurationItems.flatMap(message => normalizeProviderMessage(message)) } : {}),
-    ...(page.nextCursor !== undefined ? { nextCursor: page.nextCursor } : {}),
-  };
-}
-
-function fixtureSession(id: string, directory = process.cwd(), updatedAt = 1): ProviderSession {
-  return { id, title: `Conversation ${id}`, directory, createdAt: updatedAt, updatedAt };
-}
 
 function sumInput(item: ConversationItem | undefined): number | undefined {
   return item?.type === "tool" ? item.usage?.input : undefined;
