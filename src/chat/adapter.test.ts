@@ -3952,6 +3952,78 @@ test("a repriced child step never pairs a prompt: it reprices spend, not which t
   } finally { await adapter.dispose(); await fake.stop(); }
 });
 
+test("a child read in flight keeps its own real cost over a reprice that lands meanwhile, and takes the price only over its zero (#591)", async () => {
+  const directory = process.cwd();
+  const fake = startOpenCodeV2Fake({ directory });
+  const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory });
+  const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0, historyReadTimeoutMs: 10_000 });
+  const usage = { input: 1200, output: 100, reasoning: 20, cacheRead: 0, cacheWrite: 0, costUsd: 0.0036, costEstimated: true as const };
+  let reprice: { conversationId: string; messageId: string } | undefined;
+  const events = provider.events.bind(provider);
+  provider.events = async function* (signal) {
+    for await (const event of events(signal)) {
+      yield event;
+      if (event.eventType === "session.step.ended" && reprice) {
+        const { conversationId, messageId } = reprice;
+        reprice = undefined;
+        yield { conversationId, eventType: "uatu.list-prices", outcome: "handled", repriced: true, updates: [], assistantUsage: { messageId, usage } };
+      }
+    }
+  };
+  // The child's next read waits until the reprice has landed, then returns `cost` for the counted step.
+  let held: { childId: string; messageId: string; cost: number; release: Promise<void> } | undefined;
+  const list = provider.listMessages.bind(provider);
+  provider.listMessages = async (id, options) => {
+    const hold = held?.childId === id ? held : undefined;
+    if (!hold) return list(id, options);
+    held = undefined;
+    await hold.release;
+    const page = await list(id, options);
+    return { ...page, accounting: page.accounting.map(entry => entry.messageId === hold.messageId && entry.usage ? { ...entry, usage: { ...entry.usage, costUsd: hold.cost } } : entry) };
+  };
+  const internals = adapter as unknown as {
+    childUsage: Map<string, Map<string, import("./types").TokenUsage>>;
+    reconstructAttribution(parentId: string, childId: string): Promise<void>;
+  };
+  try {
+    const session = await provider.createSession("Reprice during a child read");
+    await adapter.prompt(session.id, "initial", "Initial work");
+    const worker = fake.launchWorker(session.id, true);
+    const pump = adapter.startEventPump();
+    try {
+      fake.workerReport(worker.childId, "Subscription Fixture", "high", 0, "openai");
+      await adapter.history(session.id);
+      const childKey = () => [...internals.childUsage.keys()].find(candidate => candidate.endsWith(worker.childId));
+      const counted = () => [...internals.childUsage.get(childKey() ?? "")?.entries() ?? []].find(([, value]) => value.costUsd === 0)?.[0];
+      await waitUntil(() => counted() !== undefined, 5_000);
+      const step = counted()!;
+      const banked = () => internals.childUsage.get(childKey()!)?.get(step);
+      const during = async (cost: number, read: () => Promise<unknown>) => {
+        let release!: () => void;
+        held = { childId: worker.childId, messageId: step, cost, release: new Promise<void>(resolve => { release = resolve; }) };
+        const reading = read();
+        reprice = { conversationId: worker.childId, messageId: step };
+        fake.workerReport(worker.childId, "Other", "high", undefined, "openai");
+        await waitUntil(() => reprice === undefined && banked()?.costEstimated === true, 5_000);
+        release();
+        await reading;
+      };
+      // An inspection read that returns a zero takes the price that landed during it.
+      await during(0, () => adapter.history(worker.childId));
+      expect(banked()).toMatchObject({ costUsd: 0.0036, costEstimated: true });
+      // An inspection read that returns OpenCode's own cost keeps it.
+      await during(0.5, () => adapter.history(worker.childId));
+      expect(banked()?.costUsd).toBe(0.5);
+      expect(banked()?.costEstimated).toBeUndefined();
+      // So does an accounting reconstruction.
+      internals.childUsage.get(childKey()!)!.set(step, { ...usage, costUsd: 0, costEstimated: undefined });
+      await during(0.5, () => internals.reconstructAttribution(session.id, worker.childId));
+      expect(banked()?.costUsd).toBe(0.5);
+      expect(banked()?.costEstimated).toBeUndefined();
+    } finally { await adapter.stopEventPump(); await pump; }
+  } finally { await adapter.dispose(); await fake.stop(); }
+});
+
 test("evicted worker cache preserves estimate provenance only when reusing prior cost (#591)", async () => {
   const directory = process.cwd();
   const fake = startOpenCodeV2Fake({ directory });

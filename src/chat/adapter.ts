@@ -990,6 +990,10 @@ export class ChatAdapter {
   // finishing while the stream was down).
   private attributionSequence = 0;
   private readonly attributionArrivals = new Map<string, Map<string, number>>();
+  // The arrival sequence of each message's latest list-price reprice. While
+  // that reprice is still the message's latest arrival, a read's own real
+  // cost outranks it; it only prices a zero the read returns.
+  private readonly attributionReprices = new Map<string, Map<string, number>>();
   // Attribution keys whose tally has been squared against the child's stored
   // history. A live tally alone is not proof of completeness: a parent evicted
   // mid-run loses its maps, and the child's next event recreates one holding
@@ -4210,6 +4214,7 @@ export class ChatAdapter {
     this.removedLaunchers.delete(key);
     this.removedChildAttribution.delete(key);
     this.attributionArrivals.delete(key);
+    this.attributionReprices.delete(key);
     this.completeAttributions.delete(key);
     // Retain evidence through queued publication, within the same native
     // optional budget. Ancestor queries cannot extend reconstruction's window.
@@ -4991,11 +4996,13 @@ export class ChatAdapter {
     const live = this.childUsage.get(key);
     const arrivals = this.attributionArrivals.get(key);
     if (live) for (const [messageId, usage] of live) {
-      if (!byMessage.has(messageId) || (arrivals?.get(messageId) ?? 0) > readStartedAt) byMessage.set(messageId, usage);
+      const read = byMessage.get(messageId);
+      if (!read || this.arrivedSince(key, messageId, readStartedAt, read)) byMessage.set(messageId, usage);
     }
     const liveModels = this.childModels.get(key);
     if (liveModels) for (const [messageId, model] of liveModels) {
-      if (!this.provider.waitForEventStream || !byModel.has(messageId) || (arrivals?.get(messageId) ?? 0) > readStartedAt) byModel.set(messageId, model);
+      if (!this.provider.waitForEventStream || !byModel.has(messageId) || (arrivals?.get(messageId) ?? 0) > readStartedAt
+        && !this.repricedLast(key, messageId)) byModel.set(messageId, model);
     }
     // Which prompt a message answers never changes, so the store's word
     // stands and a live one only fills what the store did not say. Prompts
@@ -5211,7 +5218,12 @@ export class ChatAdapter {
       const byMessage = this.childUsage.get(key) ?? new Map<string, TokenUsage>();
       byMessage.set(reported.messageId, reported.usage);
       this.bankChildUsage(key, byMessage);
-      this.stampArrival(key, reported.messageId);
+      const sequence = this.stampArrival(key, reported.messageId);
+      if (repriced) {
+        const reprices = this.attributionReprices.get(key) ?? new Map<string, number>();
+        reprices.set(reported.messageId, sequence);
+        this.bankAttribution(this.attributionReprices, key, reprices);
+      }
       this.removedChildAttribution.get(key)?.delete(reported.messageId);
     }
     // A repriced publication only changes a counted step's cost; which prompt
@@ -5488,6 +5500,22 @@ export class ChatAdapter {
     await this.refreshAncestors(parentId, coalescer);
   }
 
+  /** Whether a message's latest arrival is a list-price reprice. */
+  private repricedLast(key: string, id: string): boolean {
+    const sequence = this.attributionReprices.get(key)?.get(id);
+    return sequence !== undefined && sequence === this.attributionArrivals.get(key)?.get(id);
+  }
+
+  /**
+   * Whether the live figure for a message arrived after a read began and so
+   * outranks the read's. A reprice outranks only a zero the read returns,
+   * never its real cost.
+   */
+  private arrivedSince(key: string, id: string, readStartedAt: number, read: TokenUsage): boolean {
+    if ((this.attributionArrivals.get(key)?.get(id) ?? 0) <= readStartedAt) return false;
+    return !this.repricedLast(key, id) || read.costUsd === 0;
+  }
+
   private stampArrival(key: string, id: string): number {
     const arrivals = this.attributionArrivals.get(key) ?? new Map<string, number>();
     const sequence = ++this.attributionSequence;
@@ -5504,8 +5532,8 @@ export class ChatAdapter {
     const models = this.childModels.get(key) ?? new Map<string, MessageModel>();
     for (const reported of accounting) {
       if (this.removedChildAttribution.get(key)?.has(reported.messageId)) continue;
-      if ((this.attributionArrivals.get(key)?.get(reported.messageId) ?? 0) > readStartedAt) continue;
-      if (reported.usage) usage.set(reported.messageId, reported.usage);
+      if ((this.attributionArrivals.get(key)?.get(reported.messageId) ?? 0) > readStartedAt && !this.repricedLast(key, reported.messageId)) continue;
+      if (reported.usage && !this.arrivedSince(key, reported.messageId, readStartedAt, reported.usage)) usage.set(reported.messageId, reported.usage);
       if (reported.model) models.set(reported.messageId, { model: reported.model, createdAt: reported.createdAt, effort: reported.effort });
     }
     this.bankChildUsage(key, usage);
@@ -7233,6 +7261,7 @@ export class ChatAdapter {
       this.configurations.delete(candidateId);
       forgetAttributions(this.attributionEpochs, candidateId);
       forgetAttributions(this.attributionArrivals, candidateId);
+      forgetAttributions(this.attributionReprices, candidateId);
       forgetAttributions(this.childUsage, candidateId);
       forgetAttributions(this.childSessionCosts, candidateId);
       forgetAttributions(this.childListPriced, candidateId);
