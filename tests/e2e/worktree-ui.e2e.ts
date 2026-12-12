@@ -210,6 +210,8 @@ for (const touch of [false, true]) test.describe(touch ? "worktree dialog on tou
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await captureScreenshot(page, info, `worktree-ui-${label}-selector`);
     await page.emulateMedia({ colorScheme: "dark" });
+    // Nor in the dark scheme.
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await captureScreenshot(page, info, `worktree-ui-${label}-selector-dark`);
     await page.emulateMedia({ colorScheme: "light" });
     await page.locator(`#hub-menu a[href="/s/${parentId}/"]`).click();
