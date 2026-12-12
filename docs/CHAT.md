@@ -1121,8 +1121,72 @@ Visuals appear during streaming. An unfinished SVG fence shows
 "Generating image…" until its closing-fence line ends or native text completion
 confirms it. An apparent closing fence at the current streamed text end can
 still become ordinary SVG text in the next update. Images fit the message
-width without cropping; tall diagrams scroll with the conversation. Select
-an image to open the full-size viewer.
+width without cropping; tall diagrams scroll with the conversation. An SVG
+with only a `viewBox`, which declares no size of its own, fills the message
+width; an SVG that declares a width keeps it.
+
+Each image preview zooms inline, within its own box, so the reply around it
+never moves, except an image inside a disclosure `<summary>`, which stays a
+plain image capped to the message width so activating it toggles the
+disclosure without zoom controls or opening the viewer. A visual shown smaller than 96 CSS pixels in width or height has
+no inline zoom; selecting it opens the fullscreen viewer. With a mouse, hovering the image or focusing it shows **Zoom
+in**, **Zoom out**, **Fit** and **Open fullscreen viewer** controls, and
+dragging a zoomed image pans it, as do the arrow keys while it has focus;
+panning the image itself, by key or by finger, does not stop the
+conversation following a live reply.
+On an image narrower than 200 CSS pixels the controls sit just outside it,
+so they do not hide it, in the first place that shows all of them inside
+the visible area, clear of any sticky header or other fixed bar: above the
+image, else below it, else beside it, and only where none of those does
+(an image taller than the view, in a column with no room on either side)
+over the top of its visible part. Where no place shows them whole, such
+as when a sticky header or the edge of the view cuts into every one, they
+go where the most of them is visible, measured in pixels, which can be over
+the top of the image. The wheel
+keeps its browser default over an inline image: it scrolls the conversation,
+and a trackpad pinch does what it does elsewhere on the page; neither zooms
+the image. On touch, pinch the image to zoom it rather
+than the page, and drag one finger to pan it once zoomed; a drag that reaches
+the image's top or bottom edge goes on scrolling the conversation. That
+scroll is your own, as any other is: scrolling up that way pauses following
+a live reply, and scrolling back down near the end resumes it. At fit, one finger
+still scrolls the conversation. An image zoomed by touch keeps **Fit** and
+**Open fullscreen viewer** shown, also on a touchscreen laptop; one zoomed with
+a mouse or trackpad hides its controls once the pointer and keyboard focus
+leave it, as at fit. Streamed text arriving in
+the same reply keeps an image's zoom, and so does a change in the
+conversation's width, such as a rotation, unless the image's shape changes
+or it becomes smaller than 96 CSS pixels: then it returns to fit.
+
+Selecting a zoomable image at fit opens the fullscreen viewer, and so does **Open
+fullscreen viewer** (an image inside a disclosure `<summary>` toggles the
+disclosure instead). While an image is zoomed inline, dragging it pans, and
+clicking or tapping it does nothing: it does not open the viewer. Enter or
+Space on the focused image still opens the viewer. Attachment thumbnails, in sent messages, the queue and the
+composer, open the same viewer directly, showing the full image. They have
+no inline zoom at any size, because a thumbnail is only a preview of the
+image. The viewer shows the attachment's name, or a visual's alt text, as a
+caption across the top, exactly as given. It opens at fit, clear of the caption and the
+toolbar, unless together they would take more than half its height (a phone
+held landscape), where the image is fitted larger beneath them. It pans by
+drag and zooms with the wheel, a trackpad pinch and a touch pinch. A
+trackpad pinch reaches the viewer as Ctrl+wheel in Chromium and Firefox, and
+as WebKit gesture events in Safari; the viewer zooms with either. Over a
+caption or toolbar too long for its space, a plain wheel scrolls that
+instead, while a trackpad pinch there still zooms the image. It also supports double-click or double-tap
+on the image or the empty area around it to fit, its toolbar, which shows the zoom level relative to fit, the
+`+`, `-`, `0` and `f` keys (with Ctrl, Cmd or Alt they stay the
+browser's), and the arrow keys to pan (Shift for a larger
+step). Raster images also offer **1:1 actual pixels**. It closes on
+Escape, its close control, or a single click or tap on the empty area around
+the image once no second press follows (a press that starts or ends on the
+image does not count, and the tap never reaches the page beneath); a click on
+the image, a double-click or a drag leaves it open. Closing it returns
+focus to the image or thumbnail that opened it, or to **Open fullscreen
+viewer** when that opened it, and leaves any inline zoom as it was. Zoom is never saved, so leaving the conversation or reloading
+shows every image at fit. The viewer opens only in-browser object (`blob:`)
+images, such as attachments staged in this browser, or images from the
+page's own origin (same-origin).
 Selecting Source while an SVG is generating keeps that tab and its focused
 control across text updates, while the displayed source continues to grow.
 

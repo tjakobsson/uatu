@@ -15,6 +15,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 
 import type { HubE2EInfo, HubE2EWorkspace } from "./hub-server";
 import { HUB_PORTS_PER_WORKER, hubPortBlock, waitForPortsFree } from "./ports";
+import { stopChild } from "./process-fixtures";
 
 const READY_PREFIX = "uatu-e2e-hub ";
 const RESET_PREFIX = "uatu-e2e-hub-reset ";
@@ -140,7 +141,8 @@ export const test = base.extend<TestFixtures, WorkerFixtures & WorkerOptions>({
       };
       await use({ info, reset, restartWorkerDismissals });
 
-      await stopChild(child);
+      // The hub keeps the longer grace it always had.
+      await stopChild(child, 5_000);
     },
     { scope: "worker" },
   ],
@@ -377,19 +379,4 @@ async function withTimeout<T>(promise: Promise<T>, ms: number, message: string):
   } finally {
     clearTimeout(timer);
   }
-}
-
-async function stopChild(child: ChildProcess): Promise<void> {
-  if (child.exitCode !== null || child.signalCode !== null) return;
-  child.kill("SIGTERM");
-  await new Promise<void>(resolve => {
-    const timeout = setTimeout(() => {
-      child.kill("SIGKILL");
-      resolve();
-    }, 5_000);
-    child.on("exit", () => {
-      clearTimeout(timeout);
-      resolve();
-    });
-  });
 }

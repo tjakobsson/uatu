@@ -294,10 +294,12 @@ src/
 │                         conversation ids, per-agent status, merged
 │                         inventory), client transport + validation, the
 │                         timeline renderer, the browser Composer workflow
-│                         (composer.ts), and its DOM presentation (ui.ts),
-│                         plus the shared runtime parts: the lazy service
-│                         (service.ts), the runtime for agents found on
-│                         PATH (path-agent-runtime.ts), child-process
+│                         (composer.ts), its DOM presentation (ui.ts), and
+│                         media-viewer.ts (attachments and visuals into
+│                         zoom/'s shared viewer, behind the blob:/same-origin
+│                         source guard), plus the shared runtime parts: the
+│                         lazy service (service.ts), the runtime for agents
+│                         found on PATH (path-agent-runtime.ts), child-process
 │                         stopping and output capture (managed-process.ts),
 │                         the agent-neutral facts each normalizer writes so
 │                         image capture knows when a reply's text is final
@@ -326,8 +328,23 @@ src/
 │                         capability, connection chip, PWA registration
 ├── preview/              The right pane — every renderer that mounts HTML
 │                         into #preview: rendered / source / diff views,
-│                         layout chooser, mermaid, anchors, image/binary
-│                         fallbacks, metadata card, code-block decorations
+│                         layout chooser, mermaid, media-zoom (inline zoom
+│                         and the viewer wired to preview images and
+│                         diagrams, kept across edits of the shown file),
+│                         anchors, image/binary fallbacks,
+│                         metadata card, code-block decorations
+├── zoom/                 Media zoom shared by the preview and chat: the
+│                         engine (transform.ts — fit, clamp, anchored zoom,
+│                         keep-visible and cover pan bounds, actual pixels;
+│                         gestures.ts — pan/pinch/tap state machine over
+│                         plain points from Pointer or Touch events;
+│                         motion.ts — intents to transforms, arrow-key pan,
+│                         commit at rest), the
+│                         media descriptor (media.ts), zoom-level
+│                         announcements (announce.ts), the inline
+│                         controller (inline.ts), and the one shared
+│                         fullscreen viewer (viewer.ts). Imports nothing from
+│                         preview/, chat/ or shell/ (boundary.test.ts)
 ├── sidebar/              The left pane — sidebar shell, pane visibility/
 │                         sizing, the @pierre/trees-backed Files tree,
 │                         Change Overview, Git Log, Files-pane filter
@@ -778,10 +795,23 @@ the configured root, then rechecks the directory's type and identity after
 the awaited validation. Stale directory generations and closed observers
 discard pending handoffs. The configured root and its ancestors remain trusted;
 these metadata checks are not atomic containment for concurrent filesystem
-replacement or later content reads (the broader read-time containment work is
-separate). Checks use one-shot timers per reported state, with at most 16 paths
-checked concurrently across batches, not periodic whole-tree rescans. A path
+replacement or later content reads. Checks use one-shot timers per reported
+state, with at most 16 paths checked concurrently across batches, not
+periodic whole-tree rescans. A path
 replaced during validation is scheduled for another check.
+
+The index reuses discovery stats but checks live writes again because
+Chokidar's poller (`fs.watchFile`) follows links. `document/contained-file.ts`
+checks those writes, render, file facts, the diff's worktree side, project
+search, unknown-type sniffing, and untracked line counts. A configured
+directory root may itself be a symlink. Below it, no path segment may be a
+link, and the target must be a regular file. Reads check each component
+before opening the normalized path without following a final link. If an
+atomic save changed the file's identity, a second walk must match the open
+handle before any read. A refusal behaves like a missing file: the index
+drops the path, `/api/document` answers a final 404, and search skips the
+file. Static fallback serving checks real-path containment separately, which
+also allows an in-root directory link.
 
 A native rename notification may name only the temporary source. The observer
 coalesces those notifications into a shallow metadata check of the containing
@@ -916,7 +946,7 @@ The four authoritative rules of the `follow-mode` capability — defined in `ope
 - **Rule C** (file event + follow on): selection moves to the changed file when the preview can show it — a document, or an image it renders inline (`isFollowableFile` in `src/shared/types.ts`, used by the server's `changedId` nomination in `src/server/file-index.ts` and by the client). Other binaries are ignored. The exception is an image embedded in the document on screen: its change keeps the selection and the embedded image refreshes in place. The embedded images come from the document's rendered payload (`src/preview/embedded-images.ts`), never from the live preview DOM, so the exception holds in Rendered, Source, Diff, and split views; a document shown only as Source or Diff has its rendered payload looked up once per revision for this. What a document embeds is known only for its current revision; until then an image change is held, not guessed (`imageChangeOutcome` in `src/shell/follow-rules.ts` answers select, stay, or defer). `src/shell/image-follow.ts` holds that one decision and settles it when the lookup answers — embedded stays, otherwise, or if the lookup fails or goes unanswered for 10 s, the image is followed — but only while Follow is on and the selection, user activation, Follow switches, and the document's revision are unchanged; any newer file change cancels it. All three selection paths in `events.ts` (incremental patch, full frame, reconcile) apply it through one helper, `followableChange`.
 - **Rule D** (file event + follow off): selection unchanged; if the changed file equals the current selection, the preview reloads in place; otherwise just the tree refreshes.
 
-Images in the preview — an opened image or one embedded in a rendered document — that resolve to a watched file carry that file's change revision as a `?revision=` query (`documentRevisionKey`, applied by `src/preview/image-revision.ts`), updated in place on mount and on every applied state update. A browser reuses an already-decoded image for an unchanged URL whatever the cache headers say, so this is what makes a changed image show its new content without re-rendering the document around it; the static-file fallback matches on the path and ignores the query. An image Follow switched to is an ordinary destination afterwards: reload, workspace-root resume, and Back restore it (`boot.ts`, `history.ts` accept any `isFollowableFile`).
+Images in the preview — an opened image or one embedded in a rendered document — that resolve to a watched file carry that file's change revision as a `?revision=` query (`documentRevisionKey`, applied by `src/preview/image-revision.ts` to an `<img>`'s `src`), updated in place on mount and on every applied state update. A browser reuses an already-decoded image for an unchanged URL whatever the cache headers say, so this is what makes a changed image show its new content without re-rendering the document around it; the static-file fallback matches on the path and ignores the query. A `<source>`'s `srcset` carries no revision, so a responsive image whose changed file only a `<source>` names is not refreshed live (the document-watch-index `srcset`/`<picture>` exclusion). An image Follow switched to is an ordinary destination afterwards: reload, workspace-root resume, and Back restore it (`boot.ts`, `history.ts` accept any `isFollowableFile`).
 
 ## Chat surface
 
@@ -2116,6 +2146,380 @@ rendered DOM. So the result lands in whatever view the reader is already using
 and falls back to Source only when the match cannot be found there — Source
 being where the searched text always exists.
 
+## Media zoom
+
+Images, SVGs, Mermaid diagrams and chat media zoom and pan the same way
+everywhere because one folder owns the behaviour and the surfaces only plug
+into it. The contract is `openspec/specs/media-zoom/spec.md`.
+
+**Engine and adapter seam.** `src/zoom/` holds the engine — pure transform
+math in `transform.ts` (clamp, anchored zoom, fit, the viewer's keep-visible
+pan bound and the inline cover bound, actual pixels), the pointer state
+machine in `gestures.ts`, fed plain points from Pointer or Touch events, and
+`motion.ts`, which both surfaces use to turn pan and pinch intents and arrow
+keys into transforms and to commit at rest, keeping their own bounds and taps —
+plus the media descriptor (`media.ts`), the polite zoom-level announcements
+(`announce.ts`), the inline controller (`inline.ts`) and the one shared
+fullscreen viewer (`viewer.ts`). It imports nothing from
+`preview/`, `chat/` or `shell/`; `src/zoom/boundary.test.ts` enforces that.
+Surfaces pass in what only they know: the real image source (the preview's
+`previewImageSource`, never the off-screen SVG placeholder), the link around
+the media, where focus returns, and for chat a `blob:`/same-origin source
+guard and a caption (the attachment's name). Focus returns from the viewer to
+the opener, or for framed media to its activator and on to expand when expand
+opened it (`viewerFocusReturn`, `inline.ts`), since a hidden toolbar control
+cannot take focus first. The adapters are `src/preview/media-zoom.ts` (document images, the
+image file preview, Mermaid as it renders), `src/chat/visual-ui.ts` (inline
+zoom on assistant visuals) and `src/chat/media-viewer.ts` (chat's way into the
+viewer).
+
+Inline zoom stays inside the media's at-fit box: a frame takes the media's
+layout, so nothing around it moves, and is held at that box while zoomed. The
+media sits in a clip inside the frame (`display: contents` at fit, the frame's
+box once zoomed), and the toolbar beside the clip is never clipped: on media
+narrower than 200 CSS px (`COMPACT_MEDIA_PX`) it sits outside the frame
+(where exactly, and the scroll watch that keeps it there, is
+`zoom/toolbar-placement.ts`; the inline controller says when),
+above it or, where that space is out of view (a sticky header, the top of the
+scroller), below it, moved left as far as it would otherwise run past the
+visible area (a right-aligned image), the visible area being the viewport
+cut to every ancestor that clips its overflow (an AsciiDoc admonition), and
+placed again on each scroll, page or pinch-zoomed visual viewport, while it shows; media running past both edges of the view gets it beside it at the
+top of the part in view, wrapped to that side's room where it needs to be,
+or over that top as a last resort; each place is taken only if the
+toolbar's whole measured box fits the visible area, in that order, and
+where none does the one showing the most visible square pixels of it (the
+box within the visible area, less the union of the page chrome boxes over
+it), a tie going to the larger share of it, then to the controls less
+squeezed (`betterPlacement`, `visiblePixels`). Page chrome is bounded: the
+rendered sticky and fixed elements, each covering its border box cut to the
+visible area, with the browser's hit test at the sample points as a second
+check; no paint beyond the box and no paint order is read (known limits:
+shadows, outlines and pseudo-elements beyond the box, restyles with no DOM
+change until the next scroll, resize or mutation, and chrome painted beneath
+the content counting as covering). The list is read with one pass over the
+page when stale (and reused while unchanged, or while a rescan is throttled);
+a toolbar is watched exactly while the surface owns the media and the toolbar
+shows, and then
+scrolls, resizes and any page mutation (other than changes to the frame's own
+`class`, `style`, `data-zoom-state`, and `data-zoom-pending` attributes, or
+anything inside its toolbar, `ownWrite`) mark the list stale and
+re-place it through its one frame queue, and a page that keeps changing (a
+streaming chat reply) is read at most every 250 ms; while none shows,
+nothing is observed and hidden placements neither scan page chrome nor
+hit-test the page (`pageChrome`, `observeChrome`). It
+registers no `wheel` listener, so it never holds up a scroll. Touch gets a
+pinch through `touch-action: pan-x pan-y` at fit plus a non-passive listener
+that claims a second finger, and `touch-action: none` once zoomed; media a
+touch zoomed shows fit and expand even where the primary pointer hovers (a
+touchscreen laptop, `is-touch-zoomed`, kept through a width change and a
+re-render). A
+one-finger pan that reaches the media's top or bottom edge scrolls the page
+with the rest of its movement, counting only what the page really moved
+(`panOverflow`, `motion.ts`); so does a finger left on the media after a
+pinch back to fit, which the browser will not take back mid-gesture. Arrow keys pan
+focused zoomed media and keep their default at fit; chat's transcript takes
+neither a key nor a touch move the media consumed as the reader scrolling,
+so following continues (`coordinated-scroll.ts`). The scroll a pan hands on
+at the edge goes through the surface's `scrollForReader` where it gives one:
+chat's passes it to the transcript's coordinated scroll owner
+(`readerScrollBy`), which stays its one position writer, active or not, and
+counts it as the reader's movement (upward pauses following, arrival near
+the bottom resumes it), never as placement the way `revealBy` does; only a
+scroller with no owner scrolls itself. A preview that changes
+width (a sidebar drag, a rotation, a window resize) lays zoomed media out at
+fit again and keeps its zoom against the new fit box, the same level with
+the same media point centred, unless its shape changed (a hidden container,
+of zero width, changes nothing, and a zoom carried to a copy not yet laid out
+waits for its box); the image file preview, which caps the image at 75vh,
+also lays it out again when the window's height changes
+(`fitFollowsViewHeight`); the width watched is
+the nearest ancestor with a box of its own, since an inline parent (an image
+in `*emphasis*`) never reports one. Zoomed, the
+media's margins (an image's `hspace`) move from inside the frame onto it, so
+the frame clips to the media's own box and its outer box stays put; a fluid
+frame (a percentage-width image) holds the image's side margins at fit too,
+so its outer box is the bare image's. Media under
+96 CSS px on a side (the media's own box, not its frame's margins) gets no
+inline controls, only the viewer; a frame counts as small until its
+controller has measured it. Chat attachment thumbnails are
+viewer-only at any size (they preview a larger image) and get no frame. An image that shares its link
+with other content stays a plain link, unframed. `imageKind` (`media.ts`)
+decides raster against vector (an image inside a disclosure's
+`<summary>`, the one interactive element besides a link that sanitizing
+keeps, is left plain like one in a link with other content, and so is a
+server-side image map, `ismap` in a link, whose native click carries the
+point clicked and which `anchors.ts` leaves to the browser; a Mermaid
+syntax-error drawing gets no viewer trigger and no zoom; `src/render/`
+only draws and sizes a diagram and reports every outcome to `media-zoom.ts`,
+which makes the viewer button with its frame, for a body the preview
+presents, and treats an error drawing or no drawing as the diagram gone: its
+carried inline zoom is dropped and an open viewer stays on the last valid
+drawing, at fit): only an image whose URL names a raster
+extension (or a raster `data:` URL) is raster; any other, of whatever origin,
+is treated as vector, so it gets no "1:1 actual pixels" or pixelation. Chat
+is the documented exception: its URLs (`blob:` previews, extensionless
+serving routes) name no format, so it passes the kind from the MIME type it
+recorded for the attachment or the captured visual (`chatMediaKind`,
+`src/chat/media-viewer.ts`, through `isRasterMimeType` in `media.ts`,
+whose one table of raster formats, every JPEG extension, JPEG XL, TIFF,
+HEIC/HEIF and the `.cur` icon included, also gives
+the raster extensions), unknown being vector. A responsive image's own
+bitmap is measured only for raster media zoomed past fit, so zooming never
+loads an SVG again. The inline controller has one gate
+(`guardCallback`, reading `InlineZoomOptions.active`): every entry point of its own,
+each event listener (Enter and Space included), both ResizeObservers, every
+deferred frame, the scroll listener's placement, the bitmap probe's load and
+the commit timer, runs through it, and while the frame is out of the
+document (it is released then) or the surface does not present the media,
+writes nothing to the frame and calls nothing on the surface; only
+the surface's own commands (`fit`, `restore`, `relayout`, `dispose`) are
+not gated, and disposal is terminal (its abort signal removes every element
+listener; adopting a kept body makes each retained controller measure again
+with `relayout`). A frame taken out of the document releases its observers
+and listeners at their next call; chat does not wait for that: it disposes
+the zoom of every visual it discards there and then (`releaseChatVisuals`,
+for a re-render's unused visual, a removed or rebuilt entry and a reset
+timeline), so a conversation switch leaves nothing watching its visuals.
+
+**Zoom session and identity.** Preview zoom lives for one session: the
+selected document, view mode and layout. A watched-file edit re-renders the
+same session, so `media-zoom.ts` saves each media's zoom before the body is
+replaced and restores it once the new copy knows its size (an image's load, a
+diagram's render; an image still on its placeholder or loading keeps what
+was saved for it). Images match by resolved URL without its `revision`
+(removed as text, every other byte kept; the revision refresh sets it as
+text too, so the identity sees the query as authored)
+parameter and by the link they open, copies of one image by their order
+among those copies (`occurrenceIdentities`); a responsive image matches by
+every `<source>` before its `<img>`, the ones the browser considers. Diagrams match by position, and a changed diagram
+count resets them all. A changed shape (beyond 1%: the aspect ratio of the
+media's content box at fit, its border and padding left out, or an image's
+intrinsic one, which a fixed `width` and `height` hide from the box)
+resets to fit, while the pan carried scales with the border box the media is
+laid out at (`InlineZoomState.box`; the shape is `content`), and so does a copy now under the small-media size. An
+intrinsic size is known only from a real source (`showsRealSource`: the
+preview's off-screen SVG placeholder is none), nor is a box laid out around
+a stand-in a shape: the zoom keeps the last real one (`InlineZoomState.realBox`
+and `intrinsic`), which a stand-in never overwrites, and none known compares
+nothing. What the reader chose on a copy before its first load (a zoom, a
+pan, Fit: `readerChoseZoom`, tracked apart from being zoomed) supersedes
+the zoom carried to it and is what the next edit carries. A body
+about to be replaced has its controllers disposed once their zoom is saved,
+or without saving (`releasePreviewZoom`) when a binary notice, commit, diff,
+empty state or media player replaces it. A diagram a theme change queued to
+render again in place keeps the zoom its last frame had, for an edit that
+comes first. An open viewer
+follows its media to the new copy even when that copy is off-screen: it loads
+an image's real source itself (`syncPreviewViewer`, after a mount or an
+in-place revision refresh), and its diagram is queued for rendering without
+waiting to come near the viewport, in the same first-in, first-out queue as
+the rest (`setMermaidSkipViewportDeferral`). When the media is gone it stays on what it
+shows, at fit, without its "Open link". Each viewer load is owned by
+what it would show: the latest replacement request wins (one for the source
+already shown included), and losing the media abandons only a pending
+replacement, never the content the open is still loading. Any other
+session closes the viewer and drops all zoom, and so does selecting another
+file, at once, before that file has loaded
+(`executeLoadDocument`). Such a close is the preview's, not the reader's: no
+focus goes back to the media (Follow never moves focus), and the preview is
+inert while the dialog closes, so the browser's own focus return cannot land
+on its media (`closePreviewViewer`); only the reader's dismissal returns
+focus. Preview media state has one owner, the body the last mount attached
+while its session is presented (`presents`): zoom markup (a diagram's frame
+is added by `media-zoom.ts` when it renders, not by `src/render/`), zoom
+input, the carry, the viewer, image loads and diagram renders act only
+inside it, so a late load or render of an
+earlier revision, or of another file's body while the next one loads, does
+nothing, and until the next file mounts the old body's media neither zooms
+nor opens the viewer (`InlineZoomOptions.active`). The one thing a load or
+an error leaves behind outside the presented body is element-local: the
+image observes it (`observePickOutcome`, always, since an error does not
+fire again), and it is admitted to that selection's settled pick only while
+the body is presented, or on adoption (`admitPickOutcome`, through
+`notePickOutcome`); an outcome for a URL the current selection does not
+offer is stale and recorded nowhere (an error then fails nothing, a load
+changes no zoom state; for an image not in a `<picture>`, any URL but its
+current source or the loader's placeholder), and a wait
+for a pick ends only on an outcome that settles the current selection. A responsive image is framed as its whole `<picture>`, and the viewer
+shows the source the browser picked (`currentSrc`), following a new copy
+once its pick is named or settled for its current selection
+(`preview/responsive-pick.ts`: `namedPick`, which records each pick it
+names with its selection, so one named before it loaded is no pick of the
+next selection either; `awaitPick`; never on
+`complete` alone) rather than requesting its fallback, and never a
+placeholder: a picture showing its SVG fallback's placeholder gets the
+fallback's real source (`showsPreviewPlaceholder`, which knows the
+placeholder by a marker of its own, never by the shape any SVG `data:` URL
+shares); a `<picture>` with no fallback source is media only while a
+`<source>` matching its `media` offers a usable candidate, and is framed or
+unframed (`releaseInlineFrame`) as resizes change that (`watchPicture`); a new source the
+viewer swaps in brings its own format's actions (a picked SVG drops "1:1
+actual pixels"). A changed file only a `<source>` names is not refreshed
+live (see the `?revision=` paragraph above).
+Every fresh mount of zoomable preview content goes through
+`mountPreviewMedia` (save, replace, then the visibility loader and inline
+zoom, which splits image setup into a style-read pass and a DOM-write pass
+and shares one per-document `ResizeObserver` with a read-then-write pass so
+large image galleries avoid per-image forced layouts); the other paths are a body replaced by content with nothing to zoom
+(`releasePreviewZoom`) and a body kept for a file selected again
+(`adoptPreviewMedia`). Chat visuals keep their zoom
+across streamed text because the retained visual node keeps its frame: it is
+matched by its occurrence in the reply (`data-visual-occurrence`), its captured image kept only while its snapshot (`data-visual-key`), its state, and its mode (`data-visual-plain`: plain in a `<summary>` or framed) are the same (`reconcileChatVisuals`). Zoom is never persisted:
+no `appState`, storage or URL.
+
+**Commit at rest.** While input runs, the stage moves only through
+`transform`. About 120 ms (`COMMIT_DELAY_MS`) after input stops, the stage is
+laid out at its scaled size with only a `translate()` left, so SVG and Mermaid
+are redrawn sharp at the displayed scale. The committed state is
+`data-zoom-state` (on the viewer's stage, and on the inline frame relative to
+fit), with `data-zoom-pending` marking a commit still to come; tests read
+those instead of parsing `style.transform`. Raster media renders
+`image-rendering: pixelated` only once the reader has zoomed it in past fit
+and its pixels are then enlarged past native size on either axis (`rasterEnlarged` in
+`media.ts`, for both surfaces); at fit it is smoothed, even when fitting
+enlarges it. Inline, a visual-viewport resize (a page pinch) re-decides it
+while zoomed, and what counts is the media's content: the scaled box less
+its unscaled border and padding (the image file preview's border).
+
+**Viewer details.** Fit keeps the media between the caption and the toolbar
+(`fitBandsOf`), unless together they would take more than half its height (a
+short landscape phone), where the media is fitted larger beneath them, and panning keeps at least 96 CSS px of it in view on each axis, or all of it or of the stretch where that is less, in the largest stretch of the view's height the caption and the toolbar leave uncovered (`panArea`, also where fit ignores them), never only behind them
+(`PAN_KEEP_VISIBLE`, `boundKeepVisible`); in a very short view the toolbar
+takes at most three fifths of the height between its and the caption's
+margins (never less than a row) and the caption at most a third (never more
+than the toolbar leaves, never less than one full line), each scrolling
+inside itself past that share; where that minimum does not fit, the
+toolbar's bottom margin gives way, down to nothing, and past that the
+toolbar stays in view over the caption
+(`is-overflowing`, which also lets a plain wheel scroll it); a drag that
+starts on the toolbar between its controls pans, like one from the backdrop
+(the tracker's `chrome` target, also the caption's; an overflowing caption
+is a tab stop whose scroll keys scroll it, and a mouse drag from it pans;
+on an overflowing toolbar or caption a touch press that is the only one
+down waits 8 px for its direction: mostly vertical, it is that element's
+scroll and never reaches the tracker, otherwise it pans from where it began;
+a second touch, anywhere, makes every waiting touch part of the gesture, so
+two fingers pinch, while one the browser has already taken for the chrome's
+scroll stays the chrome's; such a press is part of the gesture state, which
+`endGesture` clears);
+the area the margin is kept in is the largest stretch of the view's height
+the caption and toolbar leave uncovered (`panArea`: between them, or above
+the caption or below the toolbar where those are larger), capped to that
+stretch, so some media always shows outside the chrome (the whole view only
+where the chrome covers all of it); the toolbar's bottom margin gives way in
+a very short view, never the safe-area inset below it, and a fit is bounded by the
+bands it fitted between, so a short view's centred fit is never pushed; the media has an edge and a shadow so it never melts
+into the backdrop. Zoom levels are relative to fit, inline and in the
+viewer: the viewer's toolbar shows the level, zoom in and out are
+`aria-disabled` (still focusable) at their limits, and a level a control or a
+key sets is announced through a polite status region (`announce.ts`; inline
+uses one region on `<body>`, outside every Find surface, mounted empty with
+the first controller, since some screen readers miss a change to a region
+inserted with it), never a gesture. A
+backdrop tap closes only once it has settled (no second press within
+`DOUBLE_TAP_MAX_GAP_MS`, the window mouse clicks also pair in, rather than
+the native `dblclick`, measured from the first release to the second press), so a double-click or double-tap on the media or
+the backdrop fits; the toolbar's controls are controls, so pressing one twice
+runs it twice. The
+viewport cancels every `touchend`, so the click a closing tap would end in
+never reaches the page. Closing, Escape included (the dialog's `cancel`,
+taken through the close control's path), tears the open down at once rather
+than on the dialog's queued `close` event, which would otherwise clear a viewer
+opened again in between. While open, the viewer owns the keyboard: a
+capture listener on the window, ahead of every page-level shortcut (the
+document capture listeners of the terminal and Find included), acts on the
+keys it consumes and stops every key there, defaults left to the browser.
+Closing to follow Open link returns no focus: the
+navigation places it (`afterClose(focusReturned)` tells the surface), and the
+element that had focus before `showModal()` is made inert for the close, so
+the browser's own dialog focus return passes over it too.
+Opened by a click or a tap, the close control the viewer focuses on
+opening shows no ring until a key is pressed in the viewer
+(`data-pointer-opened`; focus restored on close is the page's own and keeps
+its usual ring), judged by the activation
+itself (`viaKeyboard`: a key, or a click with no pointer detail), passed by
+the surface, and otherwise by the focus the viewer was opened from, read
+before `showModal()` moves it. The zoom
+level holds its place in the toolbar before the first fit writes it, and
+fitted media fits again whenever the toolbar or the caption changes size (a
+toolbar wrapping into a second row), so outside that exception the toolbar
+never covers it; zoomed media keeps its scale then and shows its level
+against the new fit (`fitChanged`). A press on the caption's text is a target of its own in
+the gesture tracker (`chrome`, as is the toolbar between its controls): it never dismisses and pairs with no other
+tap, so it never fits. Any further press in the viewer, a toolbar control's too,
+keeps a backdrop tap from closing it and from pairing with the next one
+(`forgetTap` for a press the tracker does not see), and a Safari trackpad pinch (WebKit
+`gesture*` events), like the wheel anywhere in the dialog except over a
+caption or toolbar scrolling its own overflow (where a plain wheel scrolls
+it; Ctrl+wheel still zooms), zooms the media rather than the page. A wheel's
+distance is read in pixels whatever unit it scrolls in
+(`wheelDeltaToPixels` in `zoom/wheel.ts`, `deltaMode` read before `deltaY`
+as Firefox needs: 16px a line, the viewport's height a page; the terminal keeps
+its own conversion, unchanged). A `<picture>` activated before the
+browser has picked its source opens the viewer once it has, on what it
+picked (`openOnceSourcePicked`), as soon as `currentSrc` names it
+(`awaitPick`, which also confirms an open viewer's replacement); a pick that
+fails opens on the candidate the browser names, failed as it is, and nothing
+when it names none (a pick settled for one selection says nothing once the
+picture selects again, the viewport's width and height and the device pixel
+ratio counting as part of the selection; no density choice is predicted:
+where the browser names nothing new and nothing loads within 500 ms, the
+image it shows is taken as the pick if the current selection may pick it,
+`PICK_SETTLE_MS` in `preview/responsive-pick.ts`); the open is cancelled once the Preview is no longer the surface in front
+(`previewIsFrontSurface` in `shell/front-surface.ts`, the shell's one answer
+with its change event: another touch tab, the terminal fullscreen or the
+notification chat on desktop, another modal open (a modal `<dialog>` or a
+rendered `aria-modal` element such as the terminal's confirmation), the Preview inert,
+the page hidden; an open modal removed from the page uncovers it, which is
+announced too); at most one such open waits, and it acts
+only if the viewer has neither opened nor closed since (`viewerLifecycleGeneration`)
+and the picture is still in the frame it was activated from (releasing that
+frame cancels it). A replacement the viewer keeps across a
+`retarget` waits for a copy to confirm its source before it is shown.
+Chat lets go of the zoom of every visual it discards (`releaseChatVisuals`:
+a re-render's unused visual, a removed or rebuilt entry, a reset timeline),
+since a controller otherwise lets go only at its next event. Coarse-pointer controls are never under
+44px: one size rule, `clamp(floor, row room, ideal)`, the row room being the
+dialog's height less the safe areas and, while a caption shows, the
+caption's band (its margin, one line, the gap below), with
+the toolbar's padding, gaps and border giving way to what is left, so root
+font, insets and view height are one calculation; and media a touch zoomed shows fit and expand,
+not the zoom steps, while nothing hovers it and keyboard focus is not inside
+it, on any device (the steps stay while either is). A compact
+toolbar's place counts as fitting it only with its controls at full size. A step
+that cannot change the scale (zoom out at the minimum), from a control, a
+key or the wheel, changes nothing (`zoomStepAt`): it does not apply the pan
+bound again, so the media does not move, and it leaves fitted media
+fitted, and the zoom keys with Ctrl, Cmd or Alt stay the browser's. Both toolbars draw one
+CSS icon per action from `data-zoom-action`.
+Device pixels are counted as `devicePixelRatio` times the page's pinch zoom
+(`devicePixelScale` in `media.ts`), for pixelation and "1:1 actual pixels"
+alike; the viewer's zoom range always reaches down to the actual-pixels
+scale. When the viewer's viewport changes size (a rotation, a resize), fitted
+media fits again and zoomed media keeps its scale within the pan bound; a
+relative zoom from a scale the new range no longer holds never moves against
+its direction (`zoomAt`, `pinchTransform`). A tap's slop is 12 px for a
+finger and 4 px for a mouse (`movedPastSlop`, shared by the tracker and
+every toolbar control: each acts on a settled click only, judged by its
+own pointer's press, which a drag past the slop or a second pointer
+physically down meanwhile (`pointersDown`, not the tracker's baseline; a
+finger the browser took for scrolling counts until no touch is left)
+unsettles, and a drag that starts on one pans), so a slow, short mouse drag never
+dismisses. A release counts as the press's last move (the
+tracker's `up`), so a drag ends where it is released and a flick reported
+only by its release still pans. Whatever changes the inline controls shown
+(a touch zoom marking `is-touch-zoomed`, through `setTouchZoomed`) places a
+compact toolbar again for them. In the viewer every command that sets the
+transform from outside a gesture owns ending the active gesture, first
+thing, before any early return for media with no size: `fitToViewport`,
+`zoomByStep`, `showActualPixels`, `swapContent`, a key pan and a viewport
+change (`fitChanged`); `apply` itself ends none. The inline controller ends
+it in `fit` (the preview's discard), `restore` and its own "now" `apply`.
+Content opened, closed or cleared ends it through `endGesture`, so no
+caller can leave a gesture measuring from a stale baseline. The caption shows the name the surface gives,
+unchanged: spaces kept (`pre-wrap`), a long name wrapped in full.
+
 ## How to extend
 
 ### Add a new sidebar pane
@@ -2169,9 +2573,19 @@ one that matches what actually broke.
 
 1. Pick the right feature file under `tests/e2e/` (look at the existing file names — they mirror the `src/` folder taxonomy). If your test doesn't fit any existing file, create a new one named after the feature.
 2. Import the shared setup: `import { standardBeforeEach } from "./fixtures";`.
-   Chat tests (`chat-*.e2e.ts`) are the exception: `standardBeforeEach` opens the
-   desktop file-tree page without the chat token, so each chat file uses its own
-   tokenized chat setup instead.
+   It boots whichever UI mode the project's device gives (desktop, or touch,
+   where it passes through the Files tab and lands on Preview). Two kinds of
+   suite are the exception. Chat tests (`chat-*.e2e.ts`):
+   `standardBeforeEach` opens the file-tree page without the chat
+   token, so each chat file uses its own tokenized chat setup instead. And
+   suites that test what only the real CLI serves (`base-path.e2e.ts`, the
+   relocated production bundle; `dev-bundle.e2e.ts`, Bun's dev bundle): they
+   own a `uatu serve` child run from source through `tests/e2e/real-cli.ts`,
+   which says which bundle it serves, and import from `@playwright/test`
+   directly instead of the worker fixture. A test that also needs the
+   terminal composes the shared setup: `standardBeforeEach`, then
+   `authorizeTerminal` (`tests/e2e/terminal-helpers.ts`), since the reset
+   ends an earlier authorization.
 3. The harness reset (`/__e2e/reset`) is in `tests/e2e/config.ts`; the workspace fixture lives at `testdata/watch-docs/`.
 4. Chat specs drive fake agents through `POST /__e2e/chat` (`handleE2EChat` in `tests/e2e/server.ts`). The harness lists its fakes once, in `E2E_FAKE_AGENTS`, each registered under the agent's shared descriptor (`src/chat/<agent>/descriptor.ts`). One rule covers every id field (a top-level `conversationId`, a `usageRead`'s `outcome.conversationId`, a `usageReport`'s `report.conversationId`, and the addressable ids of items in the fields a control reads, `seed`'s `items` and `older`, `item`'s `item` and `recoverItems`' `items` (any other item field is left untouched), which are the fields `ADDRESSABLE_ITEM_ID_FIELDS` in `src/chat/agents.ts` lists and production's `mapAddressableItemIds` maps: a permission or question's `conversationId`, a tool or background task's `childConversationId`; opaque payloads are left alone): ids must be strings, a leading segment that names a registered agent is a qualifier (`<agentId>:<providerId>`), and any other id, such as `sub:s1:worker`, is a raw provider id. A registered prefix with no provider id after it (`opencode:`) is rejected with 400, and so is a qualifier that disagrees with the selected agent. A control's agent is chosen in this order: its `agent` field, which must name a registered id (any other value, `null` included, is rejected with 400); else the qualifier of the top-level `conversationId`; else that of the usage id; else the first fake. This unknown-prefix guard covers only those owner-selecting ids (the top-level and usage ids): only when none of them names an owner is one with a colon but no registered qualifier, such as `claud:conversation-1`, rejected with 400 rather than sent to the first fake, and a raw top-level id such as `sub:s1:worker` beside a qualified usage id goes to the usage id's owner. Nested item ids never select the fake, so an unregistered prefix there is always a raw provider id. A registered agent id is therefore a reserved leading segment: a raw fixture id that starts with one is read as that agent's qualifier. On a top-level id with no `agent` it selects that agent; it is rejected only when an owner selected independently (by `agent`, by another id's qualifier, or for a nested item id by the control's selected agent) is a different agent; and when it names the selected agent it is stripped as the qualifier. The remedy for such a prefix collision is to send the fixture id fully qualified with its owning agent (`sub:sub:s1:worker` for a raw `sub:s1:worker` under a fake registered as `sub`); the harness then strips exactly one qualifier. The harness strips qualifiers before the fake sees them, except that a `usageReport`'s report is stored and served exactly as supplied, and returns snapshots, summaries and events through production's own wire mappers (`qualifyAgentSnapshot`, `qualifyAgentSummary` and `qualifyAgentEvent` in `src/chat/agents.ts`), so a control qualifies exactly the ids the chat routes do. Every control acts on that selected fake, and every conversation it returns is qualified with that agent; only `stats`' `usageReads` lists the reads of all fakes. `{ action: "agents", count: n }` offers the first `n` fakes (`n` an integer from 1 to the number of fakes, otherwise 400); the second is the `claude-fixture` fake, registered as `claude`, and the third the `antigravity-fixture` fake, registered as `antigravity` with Antigravity's own declaration. `{ action: "agents", stack: "opencode-v2" }` instead swaps in the real OpenCode 2.x stack over a scripted fake server (the only stack; any other `stack`, `null` included, is a 400, and a `count` beside it may only be 1); its `{ action: "opencode", op }` controls (`launchWorker`, `settleWorker` and the rest) go straight to that scripted server, ignore `agent` (even an invalid one), and work in bare session ids (a qualified `conversationId` is stripped first, and an empty one such as `opencode:`, or one another registered agent owns such as `claude:…`, is rejected with 400). To give specs another agent, append a fake to the list.
 

@@ -11,7 +11,7 @@ import {
   normalizeMetadata,
 } from "../document/metadata";
 import { markExternalAnchors } from "./external-links";
-import { escapeHtml, highlightCodeBlocks, SYNTAX_HIGHLIGHT_BYTES_LIMIT } from "./markdown";
+import { escapeHtml, highlightCodeBlocks, sanitizeSrcsets, SYNTAX_HIGHLIGHT_BYTES_LIMIT } from "./markdown";
 
 // `[mermaid]` is the canonical Asciidoctor Diagram block style for declaring a
 // mermaid diagram. We don't bundle Asciidoctor Diagram's server-side rasterizer
@@ -236,6 +236,7 @@ export async function renderAsciidocToHtml(source: string): Promise<RenderedAsci
   const normalized = normalizeAsciidoctorListings(html);
   const tree = fromHtml(normalized, { fragment: true });
   const safe = sanitize(tree, sanitizeSchema);
+  sanitizeSrcsets(safe);
   markExternalAnchors(safe);
   return {
     html: highlightCodeBlocks(rewriteInPageAnchors(toHtml(safe))),

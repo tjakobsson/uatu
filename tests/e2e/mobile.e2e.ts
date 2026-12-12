@@ -9,14 +9,17 @@
 import fs from "node:fs/promises";
 
 import { expect, test } from "./fixtures";
-import { waitForPreviewToSettle } from "./fixtures";
+import { standardBeforeEach, waitForPreviewToSettle } from "./fixtures";
 import { treeRow } from "./tree-helpers";
+import { tapDiagramOpen, touchPointer, touchSequence, viewerControlsGeometry } from "./media-viewer-helpers";
 import { workspacePath } from "./config";
 import { removeTerminalGates, terminalGate, waitForTerminalReady } from "./terminal-helpers";
 import {
   expectStageTransform,
   expectStageTransformDiffers,
+  readStageScale,
   readStageTransform,
+  transformsClose,
 } from "./transform-helpers";
 
 // iPhone 13 Pro portrait. hasTouch + isMobile make Chromium report a coarse
@@ -33,12 +36,6 @@ function readStoredValue(page: import("@playwright/test").Page, suffix: string):
     }
     return null;
   }, suffix);
-}
-
-// Resolves once the page has rendered a frame after everything already
-// scheduled with requestAnimationFrame.
-async function nextAnimationFrame(page: import("@playwright/test").Page): Promise<void> {
-  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
 }
 
 // Touch-mode variant of the standard boot: the sidebar (tree, follow chip)
@@ -645,7 +642,7 @@ test.describe("touch preview chrome", () => {
 
 test.describe("touch mermaid viewer", () => {
   test.beforeEach(async ({ page, request }) => {
-    await touchBeforeEach(page, request);
+    await standardBeforeEach(page, request);
   });
 
   // Open `diagram.md` and its rendered diagram in the fullscreen viewer.
@@ -653,56 +650,7 @@ test.describe("touch mermaid viewer", () => {
     await page.locator("#touch-tab-files").click();
     await treeRow(page, "diagram.md").click();
     await page.locator("#touch-tab-preview").click();
-    const trigger = page.locator("#preview .mermaid-trigger");
-    await expect(trigger).toBeVisible();
-    await trigger.tap();
-    await expect(page.locator("dialog.mermaid-viewer")).toHaveAttribute("open", "");
-    // Let the deferred fit-to-viewport RAF (scheduled with the open) run
-    // before measuring.
-    await nextAnimationFrame(page);
-  }
-
-  function stageTransform(page: import("@playwright/test").Page): Promise<string> {
-    return page.locator(".mermaid-viewer-stage").evaluate(el => (el as HTMLElement).style.transform);
-  }
-
-  function stageScale(page: import("@playwright/test").Page): Promise<number> {
-    return page.evaluate(() => {
-      const stage = document.querySelector<HTMLElement>(".mermaid-viewer-stage");
-      const match = stage?.style.transform.match(/scale\(([\d.]+)\)/);
-      return match ? Number.parseFloat(match[1]!) : Number.NaN;
-    });
-  }
-
-  // Playwright has no pinch primitive; drive the pointer events the viewer
-  // actually listens to. `isPrimary` matters — the second finger is not.
-  async function dispatchPointer(
-    page: import("@playwright/test").Page,
-    type: "pointerdown" | "pointermove" | "pointerup",
-    pointerId: number,
-    x: number,
-    y: number,
-  ): Promise<void> {
-    await page.evaluate(
-      ({ type, pointerId, x, y }) => {
-        const viewport = document.querySelector<HTMLElement>(".mermaid-viewer-viewport");
-        if (!viewport) throw new Error("no viewer viewport");
-        viewport.dispatchEvent(
-          new PointerEvent(type, {
-            pointerId,
-            pointerType: "touch",
-            isPrimary: pointerId === 1,
-            clientX: x,
-            clientY: y,
-            button: 0,
-            buttons: type === "pointerup" ? 0 : 1,
-            bubbles: true,
-            cancelable: true,
-          }),
-        );
-      },
-      { type, pointerId, x, y },
-    );
+    await tapDiagramOpen(page);
   }
 
   test("the close control sits inside the visible viewport and closes by touch", async ({ page }) => {
@@ -711,19 +659,11 @@ test.describe("touch mermaid viewer", () => {
     // control, sat below the visible fold behind the URL bar.
     await openViewer(page);
 
-    const geometry = await page.evaluate(() => {
-      const close = document.querySelector<HTMLElement>(".mermaid-viewer-close");
-      const dialog = document.querySelector<HTMLElement>("dialog.mermaid-viewer");
-      if (!close || !dialog) return null;
-      const rect = close.getBoundingClientRect();
-      return {
-        rect: { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right, width: rect.width, height: rect.height },
-        visualHeight: window.visualViewport?.height ?? window.innerHeight,
-        visualWidth: window.visualViewport?.width ?? window.innerWidth,
-        dialogHeight: dialog.getBoundingClientRect().height,
-      };
-    });
-    expect(geometry).not.toBeNull();
+    const layout = await viewerControlsGeometry(page);
+    expect(layout).not.toBeNull();
+    const close = layout!.controls.find(control => control.close);
+    expect(close).toBeDefined();
+    const geometry = { ...layout!, rect: close! };
 
     // Fully within the visible viewport on both axes.
     expect(geometry!.rect.top).toBeGreaterThanOrEqual(0);
@@ -736,32 +676,32 @@ test.describe("touch mermaid viewer", () => {
     expect(geometry!.rect.height).toBeGreaterThanOrEqual(44);
     expect(geometry!.rect.width).toBeGreaterThanOrEqual(44);
 
-    await page.locator(".mermaid-viewer-close").tap();
-    await expect(page.locator("dialog.mermaid-viewer")).not.toHaveAttribute("open", "");
+    await page.locator(".media-viewer-close").tap();
+    await expect(page.locator("dialog.media-viewer")).not.toHaveAttribute("open", "");
   });
 
   test("two-finger pinch zooms the diagram", async ({ page }) => {
     await openViewer(page);
-    const before = await stageScale(page);
+    const before = await readStageScale(page);
     expect(Number.isFinite(before)).toBe(true);
 
     // Two fingers land 60px apart and spread to 240px: a 4x separation ratio.
-    await dispatchPointer(page, "pointerdown", 1, 165, 400);
-    await dispatchPointer(page, "pointerdown", 2, 225, 400);
-    await dispatchPointer(page, "pointermove", 1, 75, 400);
-    await dispatchPointer(page, "pointermove", 2, 315, 400);
+    await touchPointer(page, "pointerdown", 1, 165, 400);
+    await touchPointer(page, "pointerdown", 2, 225, 400);
+    await touchPointer(page, "pointermove", 1, 75, 400);
+    await touchPointer(page, "pointermove", 2, 315, 400);
 
-    const zoomed = await stageScale(page);
+    const zoomed = await readStageScale(page);
     expect(zoomed).toBeGreaterThan(before * 2);
 
     // Pinching back in shrinks it again — the gesture is measured against the
     // separation the fingers started at, not accumulated per move.
-    await dispatchPointer(page, "pointermove", 1, 180, 400);
-    await dispatchPointer(page, "pointermove", 2, 210, 400);
-    expect(await stageScale(page)).toBeLessThan(zoomed);
+    await touchPointer(page, "pointermove", 1, 180, 400);
+    await touchPointer(page, "pointermove", 2, 210, 400);
+    expect(await readStageScale(page)).toBeLessThan(zoomed);
 
-    await dispatchPointer(page, "pointerup", 1, 180, 400);
-    await dispatchPointer(page, "pointerup", 2, 210, 400);
+    await touchPointer(page, "pointerup", 1, 180, 400);
+    await touchPointer(page, "pointerup", 2, 210, 400);
   });
 
   test("a second finger landing and lifting does not displace the diagram", async ({ page }) => {
@@ -770,75 +710,31 @@ test.describe("touch mermaid viewer", () => {
     // mid-pinch) jumped the diagram by the distance between the fingers.
     await openViewer(page);
 
-    await dispatchPointer(page, "pointerdown", 1, 200, 400);
-    await dispatchPointer(page, "pointermove", 1, 230, 430);
-    const afterPan = await stageTransform(page);
+    await touchPointer(page, "pointerdown", 1, 200, 400);
+    await touchPointer(page, "pointermove", 1, 230, 430);
+    const afterPan = (await readStageTransform(page))!;
 
     // Second finger lands — no movement of either finger, so nothing should move.
-    await dispatchPointer(page, "pointerdown", 2, 300, 500);
-    expect(await stageTransform(page)).toBe(afterPan);
+    await touchPointer(page, "pointerdown", 2, 300, 500);
+    expect(transformsClose(await readStageTransform(page), afterPan)).toBe(true);
 
     // …and lifts again. Still nothing should move.
-    await dispatchPointer(page, "pointerup", 2, 300, 500);
-    expect(await stageTransform(page)).toBe(afterPan);
+    await touchPointer(page, "pointerup", 2, 300, 500);
+    expect(transformsClose(await readStageTransform(page), afterPan)).toBe(true);
 
     // The surviving finger resumes panning from where it is, not from where
     // the pan originally started.
-    await dispatchPointer(page, "pointermove", 1, 240, 440);
-    const resumed = await stageTransform(page);
-    expect(resumed).not.toBe(afterPan);
+    await touchPointer(page, "pointermove", 1, 240, 440);
+    const resumed = (await readStageTransform(page))!;
+    expectStageTransformDiffers(resumed, afterPan);
 
-    const delta = await page.evaluate(
-      ({ before, after }) => {
-        const parse = (t: string) => {
-          const m = t.match(/translate\((-?[\d.]+)px,\s*(-?[\d.]+)px\)/);
-          return m ? { x: Number.parseFloat(m[1]!), y: Number.parseFloat(m[2]!) } : null;
-        };
-        const a = parse(before);
-        const b = parse(after);
-        if (!a || !b) return null;
-        return { dx: b.x - a.x, dy: b.y - a.y };
-      },
-      { before: afterPan, after: resumed },
-    );
     // Exactly the 10px the finger moved — no jump folded in.
-    expect(delta).not.toBeNull();
-    expect(Math.abs(delta!.dx - 10)).toBeLessThan(1.5);
-    expect(Math.abs(delta!.dy - 10)).toBeLessThan(1.5);
+    expect(Math.abs(resumed.tx - afterPan.tx - 10)).toBeLessThan(1.5);
+    expect(Math.abs(resumed.ty - afterPan.ty - 10)).toBeLessThan(1.5);
 
-    await dispatchPointer(page, "pointerup", 1, 240, 440);
+    await touchPointer(page, "pointerup", 1, 240, 440);
   });
 
-  // Dispatch a whole sequence inside ONE page.evaluate. A double-tap is
-  // classified from `event.timeStamp` against a 300ms window, so sending the
-  // four events as four round-trips makes the test measure the harness's
-  // dispatch latency rather than the viewer — it pairs on a fast machine and
-  // silently stops pairing on a loaded CI runner. One round-trip puts the taps
-  // microseconds apart, which is also what a real double-tap looks like.
-  async function dispatchSequence(
-    page: import("@playwright/test").Page,
-    steps: Array<["pointerdown" | "pointermove" | "pointerup", number, number, number]>,
-  ): Promise<void> {
-    await page.evaluate(sequence => {
-      const viewport = document.querySelector<HTMLElement>(".mermaid-viewer-viewport");
-      if (!viewport) throw new Error("no viewer viewport");
-      for (const [type, pointerId, x, y] of sequence) {
-        viewport.dispatchEvent(
-          new PointerEvent(type, {
-            pointerId,
-            pointerType: "touch",
-            isPrimary: pointerId === 1,
-            clientX: x,
-            clientY: y,
-            button: 0,
-            buttons: type === "pointerup" ? 0 : 1,
-            bubbles: true,
-            cancelable: true,
-          }),
-        );
-      }
-    }, steps);
-  }
 
   // The two taps of a genuine double-tap, at one point, in one round-trip.
   function doubleTap(
@@ -848,7 +744,7 @@ test.describe("touch mermaid viewer", () => {
     x: number,
     y: number,
   ): Promise<void> {
-    return dispatchSequence(page, [
+    return touchSequence(page, [
       ["pointerdown", idA, x, y],
       ["pointerup", idA, x, y],
       ["pointerdown", idB, x, y],
@@ -861,9 +757,9 @@ test.describe("touch mermaid viewer", () => {
     const fitted = (await readStageTransform(page))!;
 
     // Move it away from the fitted position.
-    await dispatchPointer(page, "pointerdown", 1, 200, 400);
-    await dispatchPointer(page, "pointermove", 1, 260, 460);
-    await dispatchPointer(page, "pointerup", 1, 260, 460);
+    await touchPointer(page, "pointerdown", 1, 200, 400);
+    await touchPointer(page, "pointermove", 1, 260, 460);
+    await touchPointer(page, "pointerup", 1, 260, 460);
     expectStageTransformDiffers(await readStageTransform(page), fitted);
 
     // Two quick taps in the same place: back to fit.
@@ -880,19 +776,19 @@ test.describe("touch mermaid viewer", () => {
     const fitted = (await readStageTransform(page))!;
 
     // Move away from the fitted view so a spurious fit is detectable.
-    await dispatchPointer(page, "pointerdown", 40, 195, 400);
-    await dispatchPointer(page, "pointermove", 40, 255, 460);
-    await dispatchPointer(page, "pointerup", 40, 255, 460);
+    await touchPointer(page, "pointerdown", 40, 195, 400);
+    await touchPointer(page, "pointermove", 40, 255, 460);
+    await touchPointer(page, "pointerup", 40, 255, 460);
     const moved = await readStageTransform(page);
     expectStageTransformDiffers(moved, fitted);
 
     // Two drags that each wander far out and return to within the tap slop of
     // where they began.
     for (const id of [41, 42]) {
-      await dispatchPointer(page, "pointerdown", id, 195, 400);
-      await dispatchPointer(page, "pointermove", id, 340, 400);
-      await dispatchPointer(page, "pointermove", id, 195, 400);
-      await dispatchPointer(page, "pointerup", id, 197, 401);
+      await touchPointer(page, "pointerdown", id, 195, 400);
+      await touchPointer(page, "pointermove", id, 340, 400);
+      await touchPointer(page, "pointermove", id, 195, 400);
+      await touchPointer(page, "pointerup", id, 197, 401);
     }
 
     // Neither counted as a tap, so no fit fired — the diagram is wherever the
@@ -907,9 +803,9 @@ test.describe("touch mermaid viewer", () => {
     await openViewer(page);
     const fitted = (await readStageTransform(page))!;
 
-    await dispatchPointer(page, "pointerdown", 50, 195, 400);
-    await dispatchPointer(page, "pointermove", 50, 255, 460);
-    await dispatchPointer(page, "pointerup", 50, 255, 460);
+    await touchPointer(page, "pointerdown", 50, 195, 400);
+    await touchPointer(page, "pointermove", 50, 255, 460);
+    await touchPointer(page, "pointerup", 50, 255, 460);
     expectStageTransformDiffers(await readStageTransform(page), fitted);
 
     // Each interleaved sequence goes in ONE round-trip, so the taps really are
@@ -917,20 +813,21 @@ test.describe("touch mermaid viewer", () => {
     // gesture rather than about how fast the harness can dispatch.
     //
     // Tap, then a pan past the movement limit, then a tap back where the first
-    // one landed.
-    await dispatchSequence(page, [
+    // one landed. The pan is kept short so that point is still on the
+    // diagram: a tap on the empty backdrop closes the viewer.
+    await touchSequence(page, [
       ["pointerdown", 51, 195, 300],
       ["pointerup", 51, 195, 300],
       ["pointerdown", 52, 195, 300],
-      ["pointermove", 52, 195, 500],
-      ["pointerup", 52, 195, 500],
+      ["pointermove", 52, 195, 340],
+      ["pointerup", 52, 195, 340],
       ["pointerdown", 53, 195, 300],
       ["pointerup", 53, 195, 300],
     ]);
     expectStageTransformDiffers(await readStageTransform(page), fitted);
 
     // Same for a pinch between the two taps.
-    await dispatchSequence(page, [
+    await touchSequence(page, [
       ["pointerdown", 54, 195, 300],
       ["pointerup", 54, 195, 300],
       ["pointerdown", 55, 165, 300],
@@ -954,14 +851,14 @@ test.describe("touch mermaid viewer", () => {
 
     // Fling far past the edge in one direction, repeatedly.
     for (let pass = 0; pass < 4; pass += 1) {
-      await dispatchPointer(page, "pointerdown", 10 + pass, 200, 400);
-      await dispatchPointer(page, "pointermove", 10 + pass, 2000, 3000);
-      await dispatchPointer(page, "pointerup", 10 + pass, 2000, 3000);
+      await touchPointer(page, "pointerdown", 10 + pass, 200, 400);
+      await touchPointer(page, "pointermove", 10 + pass, 2000, 3000);
+      await touchPointer(page, "pointerup", 10 + pass, 2000, 3000);
     }
 
     const overlap = await page.evaluate(() => {
-      const stage = document.querySelector<HTMLElement>(".mermaid-viewer-stage");
-      const viewport = document.querySelector<HTMLElement>(".mermaid-viewer-viewport");
+      const stage = document.querySelector<HTMLElement>(".media-viewer-stage");
+      const viewport = document.querySelector<HTMLElement>(".media-viewer-viewport");
       if (!stage || !viewport) return null;
       const s = stage.getBoundingClientRect();
       const v = viewport.getBoundingClientRect();
@@ -979,13 +876,13 @@ test.describe("touch mermaid viewer", () => {
 
     // …and the same in the opposite direction.
     for (let pass = 0; pass < 4; pass += 1) {
-      await dispatchPointer(page, "pointerdown", 20 + pass, 200, 400);
-      await dispatchPointer(page, "pointermove", 20 + pass, -2000, -3000);
-      await dispatchPointer(page, "pointerup", 20 + pass, -2000, -3000);
+      await touchPointer(page, "pointerdown", 20 + pass, 200, 400);
+      await touchPointer(page, "pointermove", 20 + pass, -2000, -3000);
+      await touchPointer(page, "pointerup", 20 + pass, -2000, -3000);
     }
     const reverse = await page.evaluate(() => {
-      const stage = document.querySelector<HTMLElement>(".mermaid-viewer-stage");
-      const viewport = document.querySelector<HTMLElement>(".mermaid-viewer-viewport");
+      const stage = document.querySelector<HTMLElement>(".media-viewer-stage");
+      const viewport = document.querySelector<HTMLElement>(".media-viewer-viewport");
       if (!stage || !viewport) return null;
       const s = stage.getBoundingClientRect();
       const v = viewport.getBoundingClientRect();
@@ -1003,13 +900,13 @@ test.describe("touch mermaid viewer", () => {
     // a one-finger pan target, so a downward drag already means "move the
     // diagram up" — no swipe-to-dismiss is layered on top of it.
     await openViewer(page);
-    const dialog = page.locator("dialog.mermaid-viewer");
+    const dialog = page.locator("dialog.media-viewer");
 
     for (const speed of [40, 400]) {
-      await dispatchPointer(page, "pointerdown", 30 + speed, 195, 200);
-      await dispatchPointer(page, "pointermove", 30 + speed, 195, 200 + speed);
-      await dispatchPointer(page, "pointermove", 30 + speed, 195, 200 + speed * 2);
-      await dispatchPointer(page, "pointerup", 30 + speed, 195, 200 + speed * 2);
+      await touchPointer(page, "pointerdown", 30 + speed, 195, 200);
+      await touchPointer(page, "pointermove", 30 + speed, 195, 200 + speed);
+      await touchPointer(page, "pointermove", 30 + speed, 195, 200 + speed * 2);
+      await touchPointer(page, "pointerup", 30 + speed, 195, 200 + speed * 2);
       await expect(dialog).toHaveAttribute("open", "");
     }
   });

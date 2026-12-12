@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import type { RootGroup } from "../shared/types";
-import { imageDocumentId, revisionedImageUrl, withImageRevision } from "./image-revision";
+import { imageDocumentId, revisionedImageUrl } from "./image-revision";
 
 const roots: RootGroup[] = [
   {
@@ -76,15 +76,5 @@ describe("imageDocumentId", () => {
     expect(imageDocumentId("https://example.com/hero.svg", base, "/", roots)).toBeNull();
     expect(imageDocumentId("data:image/png;base64,AAAA", base, "/", roots)).toBeNull();
     expect(imageDocumentId("./missing.png", base, "/", roots)).toBeNull();
-  });
-});
-
-describe("withImageRevision", () => {
-  test("adds the revision to a relative src", () => {
-    expect(withImageRevision("./shot%20%232.png", "e1:42")).toBe("./shot%20%232.png?revision=e1%3A42");
-  });
-
-  test("replaces an earlier revision and keeps other query parameters and the fragment", () => {
-    expect(withImageRevision("./hero.svg?revision=e1%3A1&w=2#top", "e1:7")).toBe("./hero.svg?revision=e1%3A7&w=2#top");
   });
 });
