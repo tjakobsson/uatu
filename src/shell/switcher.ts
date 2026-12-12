@@ -502,7 +502,7 @@ function renderStatus(panel: HTMLElement, current: SwitcherHub): void {
     row = status.querySelector<HTMLElement>(".switcher-status-row")!;
   }
   const value = row.querySelector<HTMLElement>(".switcher-status-value")!;
-  const where = facts.repository && facts.repository !== facts.name
+  const where = facts.repository
     ? `<span class="switcher-status-repo">${escapeHtml(facts.repository)}</span><span class="switcher-sep" aria-hidden="true">·</span><strong>${escapeHtml(facts.name)}</strong>`
     : `<strong>${escapeHtml(facts.name)}</strong>`;
   const state = unavailable ?? (stopped ? "Stopped" : null);
@@ -557,6 +557,8 @@ function renderCheckouts(panel: HTMLElement, current: SwitcherHub): void {
   // footer remain. With + New, its heading stays to carry it.
   const empty = list.querySelector("[role=option]") === null;
   section.hidden = empty && (state.query.trim() !== "" || control === null);
+  // The search is the listbox's combobox: it says whether the list shows.
+  panel.querySelector("#switcher-search")?.setAttribute("aria-expanded", String(!section.hidden));
 }
 
 function renderFooter(panel: HTMLElement, current: SwitcherHub): void {

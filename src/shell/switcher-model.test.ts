@@ -29,6 +29,8 @@ describe("the switcher's words", () => {
       .toBe("Switch. Working in uatu, feat/switcher. 1 workspace awaiting your reply.");
     expect(switcherSpokenName({ repository: null, name: "notes", badge: "" })).toBe("Switch. Working in notes.");
     expect(switcherSpokenName({ repository: "uatu", name: "main", badge: "", stopped: true })).toBe("Switch. Working in uatu, main, stopped.");
+    // A branch that shares the repository's name still follows it.
+    expect(switcherSpokenName({ repository: "docs", name: "docs", badge: "" })).toBe("Switch. Working in docs, docs.");
   });
 
   test("the search matches any field, ignoring case and outer whitespace", () => {

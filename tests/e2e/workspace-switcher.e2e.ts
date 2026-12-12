@@ -79,6 +79,23 @@ test.describe("desktop", () => {
     await captureScreenshot(page, testInfo, "switcher-desktop-open");
   });
 
+  test("a branch that shares its repository's name still follows it on the card and the chip", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    // atlas renamed `main`, on its branch main.
+    await page.route(url => url.pathname === "/api/hub/state", async route => {
+      const answer = await route.fetch();
+      const state = await answer.json() as { workspaces: { id: string; displayName?: string }[] };
+      for (const workspace of state.workspaces) if (workspace.id === "atlas") workspace.displayName = "main";
+      await route.fulfill({ response: answer, json: state });
+    });
+    await page.reload();
+    await expect(page.locator("#hub-toggle")).toHaveAccessibleName("Switch. Working in main, main.");
+    await openSwitcher(page);
+    await expect(page.locator("#switcher-status .switcher-status-repo")).toHaveText("main");
+    await expect(page.locator("#switcher-status")).toHaveText(/Working in\s*main\s*·\s*main/);
+  });
+
   test("with the sidebar collapsed, the rail's switcher opens the same dialog and takes focus back", async ({ hub, hubContext }, testInfo) => {
     const page = await hubContext.newPage();
     await openAtlas(hub, page);
@@ -139,13 +156,17 @@ test.describe("desktop", () => {
     await expect(page.locator("#switcher-checkouts .switcher-repo-heading")).toHaveText(["atlas", "beacon"]);
     expect(await lineOne(checkoutRows(page))).toEqual(["feature/alpha", "fix/pane-heights", "feat/search"]);
 
-    // Nothing matches: the section folds away.
+    await expect(search(page)).toHaveAttribute("aria-expanded", "true");
+
+    // Nothing matches: the section folds away, and the combobox says so.
     await search(page).fill("no-such-checkout");
     await expect(checkoutRows(page)).toHaveCount(0);
     await expect(page.locator("#switcher-checkouts-section")).toBeHidden();
+    await expect(search(page)).toHaveAttribute("aria-expanded", "false");
 
     await search(page).fill("");
     await expect(checkoutRows(page)).toHaveCount(4);
+    await expect(search(page)).toHaveAttribute("aria-expanded", "true");
     await expect(menu(page)).not.toHaveAttribute("data-searching");
     await expect(page.locator("#switcher-status")).toBeVisible();
   });

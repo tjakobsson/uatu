@@ -19,14 +19,16 @@ export function middleTruncate(text: string, max: number): string {
 
 // The spoken name of the touch button (and the chip): where you work, then
 // the badge. `repository` is null outside a repository family, where the
-// name is the workspace's display name.
+// name is the workspace's display name. Inside one the repository always
+// leads, even when the branch shares its name (`docs, docs`), as the status
+// card reads.
 export function switcherSpokenName(input: {
   repository: string | null;
   name: string;
   badge: string;
   stopped?: boolean;
 }): string {
-  const where = input.repository && input.repository !== input.name ? `${input.repository}, ${input.name}` : input.name;
+  const where = input.repository ? `${input.repository}, ${input.name}` : input.name;
   const parts = [`Switch. Working in ${where}${input.stopped ? ", stopped" : ""}.`];
   if (input.badge) parts.push(`${input.badge}.`);
   return parts.join(" ");
