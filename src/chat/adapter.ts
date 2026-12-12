@@ -753,10 +753,11 @@ export class ChatAdapter {
 
   // OpenCode applies prompts to one conversation in admission order. Keep the
   // matching cache commit in that same order even if provider requests settle
-  // out of order; a failed admission must not block the next request.
+  // out of order; a failed admission must not block the next request. Each
+  // admission is a named scheduler task, like the other detached work.
   private enqueuePromptAdmission<T>(conversationId: string, operation: () => Promise<T>): Promise<T> {
     const previous = this.promptAdmissions.get(conversationId) ?? Promise.resolve();
-    const next = previous.then(operation, operation);
+    const next = this.runTask(`prompt.admission:${conversationId}`, () => previous.then(operation, operation));
     const tail = next.then(() => undefined, () => undefined);
     this.promptAdmissions.set(conversationId, tail);
     void tail.then(() => {
@@ -933,10 +934,6 @@ export class ChatAdapter {
     if (this.countedEventTypes.size >= MAX_COUNTED_EVENT_TYPES) return "other";
     this.countedEventTypes.add(seen);
     return type;
-  }
-
-  projectionForTests(id: string): ConversationProjection {
-    return this.projection(id);
   }
 
   private runTask<T>(name: string, work: () => Promise<T>): Promise<T> {

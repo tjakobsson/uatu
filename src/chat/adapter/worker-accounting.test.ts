@@ -20,8 +20,6 @@ function sumInput(item: ConversationItem | undefined): number | undefined {
   return item?.type === "tool" ? item.usage?.input : undefined;
 }
 
-type Coordinator = ReturnType<typeof harness>;
-
 // The module against a fake coordinator: real projections carrying the
 // module's hook, an LRU store whose eviction makes the module forget, the
 // pump's accounting steps behind a real coalescer, and a legacy history read's

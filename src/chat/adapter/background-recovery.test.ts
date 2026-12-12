@@ -19,6 +19,7 @@ import { workerCanStop } from "../worker-state";
 import { ConversationNotFoundError, isSessionInWorkspace } from "../workspace";
 import { EventQueue, FakeProvider, fixtureSession } from "../../../tests/chat/fake-provider";
 import { startOpenCodeV2Fake } from "../../../tests/e2e/opencode-v2-fake";
+import { settlingScheduler } from "../../../tests/chat/settling-scheduler";
 
 async function waitUntil(predicate: () => boolean, attempts = 1_000): Promise<void> {
   for (let attempt = 0; attempt < attempts && !predicate(); attempt += 1) await Bun.sleep(1);
@@ -146,6 +147,8 @@ function harness(provider: FakeProvider, options: HarnessOptions = {}) {
   let controller: AbortController | null = null;
   let running: Promise<void> | null = null;
   let coalescer: ProviderUpdateCoalescer | null = null;
+  // Watches the coalescer's windows and flushes, so a test can wait for them.
+  const coalescerTasks = settlingScheduler();
   const background: BackgroundRecovery = new BackgroundRecovery({
     provider,
     projections: store,
@@ -179,6 +182,7 @@ function harness(provider: FakeProvider, options: HarnessOptions = {}) {
   async function pump(signal: AbortSignal): Promise<void> {
     const local = new ProviderUpdateCoalescer({
       windowMs: options.coalesceWindowMs,
+      taskScheduler: coalescerTasks.scheduler,
       // The coordinator's window fold, less its accounting decorations.
       mergeUpsert: (current, incoming) => {
         const merged = mergeInteraction(current, incoming);
@@ -236,11 +240,7 @@ function harness(provider: FakeProvider, options: HarnessOptions = {}) {
     },
     /** Every live event pushed so far has been handled and its updates applied. */
     async eventsApplied(): Promise<void> {
-      await waitUntil(() => provider.eventQueue.waiting);
-      const window = coalescer as unknown as { timer: unknown; buffers: Map<string, unknown>; settled(): Promise<void> } | null;
-      if (!window) return;
-      await waitUntil(() => window.timer === null && window.buffers.size === 0);
-      await window.settled();
+      await coalescerTasks.eventsApplied(provider);
     },
     async coalescerSettled(): Promise<void> { await coalescer?.settled(); },
     /**
@@ -282,15 +282,22 @@ function harness(provider: FakeProvider, options: HarnessOptions = {}) {
   return h;
 }
 
-/** The module's private recovery bookkeeping, pinned here only for the
- * scheduling-record bounds and cooldown scalars these cases assert. */
-function internals(h: { background: BackgroundRecovery }) {
+/** The module's scheduling records, through its read-only queries. */
+function schedulingRecords(h: { background: BackgroundRecovery }) {
+  return {
+    get: (id: string) => h.background.recoveryRecord(id),
+    has: (id: string) => h.background.recoveryRecord(id) !== undefined,
+    get size() { return h.background.recoveryRecords(); },
+  };
+}
+
+/** Writes the module's private scheduling state. Only the four cases that
+ * inject state no public path produces use it: a pre-spent inconclusive
+ * budget, a full 2,048-record parked cohort (twice) and a retired cooldown
+ * floor. Every read goes through the read-only queries above. */
+function injectSchedulingState(h: { background: BackgroundRecovery }) {
   return h.background as unknown as {
-    pending: Set<Promise<void>>;
-    recoveries: Map<string, {
-      dirty: boolean; running: boolean; failures: number; inconclusiveReads: number; exhaustedAt?: number; timer?: unknown; checkingStarted?: boolean;
-      progress: Map<string, unknown>; sourceProgress?: Map<string, unknown>; sourceProgressBytes?: number; sourceProgressLost?: true;
-    }>;
+    recoveries: Map<string, { inconclusiveReads: number; progress: Map<string, unknown> }>;
     floorUntil: number;
     sourceStartedAt: number;
   };
@@ -576,19 +583,18 @@ describe("background recovery cycles", () => {
       reject = false; let calls = 0;
       return recover(updates, () => ++calls === 1 && (admit?.() ?? true), invalidate);
     });
-    const state = internals(h);
     const pump = h.startPump();
     try {
       provider.eventQueue.push({ type: "server.connected", data: {} });
       await waitUntil(() => reads === 1);
-      const recovery = state.recoveries.get("parent")!;
-      recovery.inconclusiveReads = 2;
+      const recovery = h.background.recoveryRecord("parent")!;
+      injectSchedulingState(h).recoveries.get("parent")!.inconclusiveReads = 2;
       releaseFirst();
       await waitUntil(() => reads === 2);
       expect(projection.has(worker.id)).toBe(false);
-      expect(recovery.progress.has(worker.id)).toBe(false);
+      expect(recovery.progressed(worker.id)).toBe(false);
       expect(recovery.sourceProgress?.has(`row:${worker.id}`) ?? false).toBe(false);
-      releaseSecond(); await Promise.all([...state.pending]);
+      releaseSecond(); await h.background.settled();
       expect(projection.get(worker.id)).toMatchObject({ activity: { kind: "working" } });
       expect(recovery.inconclusiveReads).toBe(1);
     } finally { releaseFirst(); releaseSecond(); intercept.mockRestore(); await h.dispose(); await pump; }
@@ -701,7 +707,7 @@ describe("background recovery cycles", () => {
     const pump = h.startPump();
     provider.eventQueue.push({ type: "server.connected", data: {} });
     await waitUntil(() => reads === 1);
-    provider.eventQueue.push({ normalized: { conversationId: "child", eventType: `${kind}.resolved`, outcome: "handled", updates: [{ kind: "remove", itemId: `${kind}:stale` }] } } as unknown as ProviderEvent);
+    provider.emit({ conversationId: "child", eventType: `${kind}.resolved`, outcome: "handled", updates: [{ kind: "remove", itemId: `${kind}:stale` }] });
     await waitUntil(() => provider.eventQueue.waiting);
     release();
     await waitUntil(() => reads >= 2 && h.activity().working);
@@ -724,7 +730,7 @@ describe("background recovery cycles", () => {
     provider.eventQueue.push({ type: "server.connected", data: {} });
     await waitUntil(() => h.activity().awaiting);
     fail = true;
-    provider.eventQueue.push({ normalized: { conversationId: "child", eventType: "session.execution.succeeded", outcome: "handled", updates: [] } } as unknown as ProviderEvent);
+    provider.emit({ conversationId: "child", eventType: "session.execution.succeeded", outcome: "handled", updates: [] });
     await waitUntil(() => reads >= 2);
     expect(h.activity()).toEqual({ working: true, awaiting: true, unresolved: false });
     fail = false; pending = false;
@@ -748,7 +754,7 @@ describe("background recovery cycles", () => {
     const pump = h.startPump();
     provider.eventQueue.push({ type: "server.connected", data: {} });
     await waitUntil(() => reads === 1);
-    provider.eventQueue.push({ normalized: { conversationId: "session", eventType: "session.inbox.enqueued", outcome: "handled", updates: [{ kind: "upsert", item: { ...running, status: "completed", summary: "Done" } }] } } as unknown as ProviderEvent);
+    provider.emit({ conversationId: "session", eventType: "session.inbox.enqueued", outcome: "handled", updates: [{ kind: "upsert", item: { ...running, status: "completed", summary: "Done" } }] });
     await waitUntil(() => h.projection("session").find(item => item.id === running.id)?.type === "background_task");
     release();
     await waitUntil(() => reads === 2 && !!h.projection("session").find(item => item.id === "task:other"));
@@ -813,11 +819,10 @@ describe("background recovery cycles", () => {
     };
     const h = harness(provider, { coalesceWindowMs: 0, classify: trackClassification });
     h.projection("session").apply({ kind: "upsert", item: known });
-    const pending = internals(h).pending;
     const pump = h.startPump();
     provider.eventQueue.push({ type: "server.connected", data: {} });
     const recoveryFinished = async () => {
-      while (pending.size) await Promise.all([...pending]);
+      while (h.background.readsInFlight()) await h.background.settled();
     };
     const eventsApplied = async () => {
       for (let turn = 0; turn < 1_000 && !provider.eventQueue.waiting; turn++) await realpath(process.cwd());
@@ -925,7 +930,7 @@ describe("background recovery cycles", () => {
 
   test("exhausted recovery ignores chatter until thirty seconds after exhaustion and never polls a quiet parked cycle", async () => {
     const f = await exhaustedRecoveryFixture();
-    const exhaustedAt = internals(f.h).recoveries.get("session")!.exhaustedAt!;
+    const exhaustedAt = f.h.background.recoveryRecord("session")!.exhaustedAt!;
     // Bun's fake timer clock still advances with confinement IO. Pin wall time
     // independently so this asserts the exact boundary, not scheduler speed.
     const now = spyOn(Date, "now").mockReturnValue(exhaustedAt);
@@ -967,15 +972,15 @@ describe("background recovery cycles", () => {
 
   test("capacity rotation preserves an evicted live target's cooldown, including its exact boundary and fresh-evidence exits", async () => {
     const f = await exhaustedRecoveryFixture();
-    const records = internals(f.h).recoveries;
-    const parked = records.get("session")!;
-    const exhaustedAt = parked.exhaustedAt!;
+    const records = schedulingRecords(f.h), injected = injectSchedulingState(f.h).recoveries;
+    const parked = injected.get("session")!;
+    const exhaustedAt = records.get("session")!.exhaustedAt!;
     const now = spyOn(Date, "now").mockReturnValue(exhaustedAt + 1);
     const event = async (id: string, updates: NormalizedProviderEvent["updates"] = []) => {
       await f.event("session.tool.success", updates, id);
     };
     try {
-      for (let index = 1; index < 2_048; index++) records.set(`parked-${index}`, { ...parked, progress: new Map() });
+      for (let index = 1; index < 2_048; index++) injected.set(`parked-${index}`, { ...parked, progress: new Map() });
       f.provider.sessions.push(fixtureSession("fresh"), fixtureSession("another"), fixtureSession("new-worker"));
       await event("fresh"); expect(f.reads()).toBe(4);
       expect(records.has("session")).toBe(false);
@@ -1014,7 +1019,7 @@ describe("background recovery cycles", () => {
 
   for (const renamed of [false, true]) test(`read-side unchanged ${renamed ? "alias" : "native"} rediscovery after source removal cannot renew the three-read cycle`, async () => {
     const f = await exhaustedRecoveryFixture();
-    const records = internals(f.h).recoveries;
+    const records = schedulingRecords(f.h);
     const exhaustedAt = records.get("session")!.exhaustedAt!;
     const now = spyOn(Date, "now").mockReturnValue(exhaustedAt + 30_000);
     const provider = f.provider as ChatProvider;
@@ -1034,14 +1039,14 @@ describe("background recovery cycles", () => {
       }
       expect(f.reads()).toBe(6);
       expect(records.get("session")?.exhaustedAt).toEqual(expect.any(Number));
-      expect(records.get("session")?.timer).toBeUndefined();
+      expect(records.get("session")?.retryScheduled).toBe(false);
       expect(f.h.projection("session").get(f.unknown.id)).toMatchObject({ status: "running", stateUncertain: true });
     } finally { now.mockRestore(); await f.h.dispose(); await f.pump; jest.useRealTimers(); }
   });
 
   for (const limit of ["count", "bytes"] as const) for (const verifiedStart of [false, true]) test(`read-side ${limit} fingerprint overflow cannot renew unchanged native rediscovery${verifiedStart ? " but a verified new worker start extends discovery" : ""}`, async () => {
     const f = await exhaustedRecoveryFixture();
-    const records = internals(f.h).recoveries;
+    const records = schedulingRecords(f.h);
     const exhaustedAt = records.get("session")!.exhaustedAt!;
     const now = spyOn(Date, "now").mockReturnValue(exhaustedAt + 1);
     const nativeCall = limit === "bytes" ? "x".repeat(20_000) : "removed-call-79";
@@ -1068,13 +1073,13 @@ describe("background recovery cycles", () => {
       expect(f.reads()).toBe(verifiedStart ? 7 : 6);
       if (verifiedStart) expect(f.h.projection("session").get("verified-read-start")).toMatchObject({ createdAt: 2, status: "running", stateUncertain: false });
       expect(records.get("session")?.exhaustedAt).toEqual(expect.any(Number));
-      expect(records.get("session")?.timer).toBeUndefined();
+      expect(records.get("session")?.retryScheduled).toBe(false);
     } finally { now.mockRestore(); await f.h.dispose(); await f.pump; jest.useRealTimers(); }
   });
 
   test("conclusive unchanged read evidence clears uncertainty and completes recovery without manufactured progress", async () => {
     const f = await exhaustedRecoveryFixture();
-    const records = internals(f.h).recoveries;
+    const records = schedulingRecords(f.h);
     const now = spyOn(Date, "now").mockReturnValue(records.get("session")!.exhaustedAt! + 30_000);
     const provider = f.provider as ChatProvider;
     const reconcile = provider.reconcileBackgroundTasks!.bind(provider);
@@ -1089,7 +1094,7 @@ describe("background recovery cycles", () => {
 
   test("newer source terminal state fences an older read while safe independent discovery still applies", async () => {
     const f = await exhaustedRecoveryFixture();
-    const records = internals(f.h).recoveries;
+    const records = schedulingRecords(f.h);
     const now = spyOn(Date, "now").mockReturnValue(records.get("session")!.exhaustedAt! + 30_000);
     const provider = f.provider as ChatProvider;
     const reconcile = provider.reconcileBackgroundTasks!.bind(provider);
@@ -1131,7 +1136,7 @@ describe("background recovery cycles", () => {
 
   for (const limit of ["count", "bytes"] as const) test(`removed native source fingerprints stay bounded by ${limit} without turning a retention gap into progress`, async () => {
     const f = await exhaustedRecoveryFixture();
-    const records = internals(f.h).recoveries;
+    const records = schedulingRecords(f.h);
     try {
       for (let index = 0; index < (limit === "count" ? 70 : 1); index++) {
         const id = `removed-${index}`;
@@ -1159,22 +1164,21 @@ describe("background recovery cycles", () => {
 
   for (const cleanup of ["reconnect", "dispose"] as const) test(`${cleanup} retires scalar cooldown fallback and source fingerprint ownership`, async () => {
     const f = await exhaustedRecoveryFixture();
-    const state = internals(f.h);
+    const state = injectSchedulingState(f.h);
     try {
       // These scalars summarize lost scheduling metadata only, never workers.
       state.floorUntil = Date.now() + 30_000;
       state.sourceStartedAt = 1;
       if (cleanup === "reconnect") { await f.emit({ type: "server.connected", data: {} }); expect(f.reads()).toBe(4); }
       else await f.h.dispose();
-      expect(state.floorUntil).toBe(0);
-      expect(state.sourceStartedAt).toBe(-Infinity);
-      if (cleanup === "dispose") expect(state.recoveries.size).toBe(0);
+      expect(f.h.background.retiredCooldown()).toEqual({ floorUntil: 0, sourceStartedAt: -Infinity });
+      if (cleanup === "dispose") expect(f.h.background.recoveryRecords()).toBe(0);
     } finally { await f.h.dispose(); await f.pump; jest.useRealTimers(); }
   });
 
   test("deletion retires split-flush source fingerprints and stale source frames cannot recreate recovery ownership", async () => {
     const f = await exhaustedRecoveryFixture();
-    const records = internals(f.h).recoveries;
+    const records = schedulingRecords(f.h);
     try {
       await f.event("session.inbox.enqueued", [{ kind: "remove", itemId: f.known.id }]);
       expect(records.get("session")?.sourceProgress?.has("call:same-call")).toBe(true);
@@ -1217,10 +1221,10 @@ describe("background recovery cycles", () => {
 
   for (const cleanup of ["deleted", "evicted", "disposed"] as const) test(`parked recovery metadata is retired when its projection is ${cleanup}`, async () => {
     const f = await exhaustedRecoveryFixture();
-    const records = internals(f.h).recoveries;
+    const records = schedulingRecords(f.h);
     try {
-      expect(records.get("session")).toMatchObject({ exhaustedAt: expect.any(Number) });
-      expect(records.get("session")?.timer).toBeUndefined();
+      expect(records.get("session")?.exhaustedAt).toEqual(expect.any(Number));
+      expect(records.get("session")?.retryScheduled).toBe(false);
       if (cleanup === "deleted") {
         await f.emit({ normalized: { eventType: "session.deleted", updates: [], outcome: "handled", sessionLifecycle: { kind: "deleted", id: "session", directory: process.cwd(), title: "Session", createdAt: 1, updatedAt: 1 } } });
       } else if (cleanup === "evicted") for (let index = 0; index < 70; index++) f.h.projection(`evict-${index}`);
@@ -1236,7 +1240,7 @@ describe("background recovery cycles", () => {
     const gate = new Promise<void>(resolve => { release = resolve; });
     Object.assign(provider, { reconcileBackgroundTasks: async () => { maximum = Math.max(maximum, ++concurrent); await gate; concurrent--; return []; } });
     const h = harness(provider);
-    const records = internals(h).recoveries;
+    const records = schedulingRecords(h);
     const pump = h.startPump();
     const classification = spyOn(provider, "listSessions");
     try {
@@ -1253,13 +1257,13 @@ describe("background recovery cycles", () => {
 
   test("a full parked scheduling cohort admits new recovery by evicting only disposable parked metadata", async () => {
     const f = await exhaustedRecoveryFixture();
-    const records = internals(f.h).recoveries;
+    const records = schedulingRecords(f.h), injected = injectSchedulingState(f.h).recoveries;
     try {
       // Populate only scheduling state, not worker/control evidence. The real
       // exhausted session is the oldest parked record; a native event below
       // exercises normal scheduler admission at the retained-count boundary.
-      const parked = records.get("session")!;
-      for (let index = 1; index < 2_048; index++) records.set(`parked-${index}`, { ...parked, progress: new Map() });
+      const parked = injected.get("session")!;
+      for (let index = 1; index < 2_048; index++) injected.set(`parked-${index}`, { ...parked, progress: new Map() });
       f.provider.sessions.push(fixtureSession("fresh"));
       await f.event("session.tool.success", [], "fresh");
       expect(records.size).toBe(2_048);
@@ -1633,7 +1637,7 @@ describe("background recovery cycles", () => {
       await waitUntil(() => reads === 1);
       jest.useFakeTimers();
       release();
-      await flushUntil(() => [...internals(h).recoveries.values()].some(recovery => recovery.timer !== undefined));
+      await flushUntil(() => h.background.recoveryRecord("session")?.retryScheduled === true);
       jest.advanceTimersByTime(999);
       expect(reads).toBe(1);
       jest.advanceTimersByTime(1);

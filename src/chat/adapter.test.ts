@@ -5,29 +5,27 @@ import os from "node:os";
 import path from "node:path";
 
 import { deriveConversationTitle, ChatAdapter, parseSlashCommand } from "./adapter";
-import { ChatQueueFullError, CommandAttachmentsError, CommandSteeringError, ConversationRenameUnsupportedError, InteractionConflictError, InvalidConversationTitleError, InvalidModeSelectionError, InvalidModelSelectionError, InvalidVariantSelectionError, QueuedMessageNotHeldError, SendNowUnavailableError, SendNowUnsupportedError, SteerAlreadyDeliveredError, SteeringUnsupportedError, SteerRefusedError, SteerWithdrawalUnconfirmedError, UnknownAttachmentError, UsageUnsupportedError } from "./adapter/errors";
+import { CommandAttachmentsError, ConversationRenameUnsupportedError, InvalidConversationTitleError, InvalidModeSelectionError, InvalidModelSelectionError, InvalidVariantSelectionError, QueuedMessageNotHeldError, SteerAlreadyDeliveredError, SteerWithdrawalUnconfirmedError, UnknownAttachmentError, UsageUnsupportedError } from "./adapter/errors";
 import { createClaudeEventMemory, normalizeClaudeMessage, normalizeTranscriptEntries } from "./claude/normalization";
 import type { TranscriptEntry } from "./claude/transcript";
-import { normalizeProviderEvent, type ProviderEvent, type ProviderMessage } from "./opencode/v1/normalization";
+import { type ProviderMessage } from "./opencode/v1/normalization";
 import type { BackgroundTaskItem, ChatActionContext } from "./types";
 import type {
-  InboxDelta,
   NormalizedProviderEvent,
   NormalizedProviderUpdate,
-  ChatProvider,
-  ProviderHistoryPage,
 } from "./provider";
-import { InterruptNotAppliedError, OperationOutcomeUnknownError, UnsupportedVariantSelectionError, type SteerConfirmation } from "./provider";
-import type { ChatEvent, ConversationItem, ConversationSnapshot, MessageDelivery, ToolItem, ReversibleHistoryResult, ReversibleHistoryState } from "./types";
+import { OperationOutcomeUnknownError, UnsupportedVariantSelectionError, type SteerConfirmation } from "./provider";
+import type { ChatEvent, ConversationItem, ConversationSnapshot, ConversationStatus, MessageDelivery, UsageReadResult, ToolItem, ReversibleHistoryState } from "./types";
 import { ConversationNotFoundError } from "./workspace";
 import { MetricsRegistry } from "../debug/metrics";
 import type { ConversationInventorySubscription } from "./inventory-broadcaster";
 import { createOpenCodeV2Provider } from "./opencode/v2/provider";
-import { createOpenCodeV2Memory, createOpenCodeV2Normalizer, normalizeStoredMessage, prepareStoredMessage } from "./opencode/v2/normalization";
+import { createOpenCodeV2Memory, createOpenCodeV2Normalizer } from "./opencode/v2/normalization";
 import type { AgentNotificationEvent } from "./notifications";
 import { notificationPipeline } from "../../tests/notification-pipeline";
 import { startOpenCodeV2Fake } from "../../tests/e2e/opencode-v2-fake";
 import { EventQueue, FakeProvider, fixtureSession } from "../../tests/chat/fake-provider";
+import { settlingScheduler } from "../../tests/chat/settling-scheduler";
 import { prompt, reply, rowsOf, taskRow } from "../../tests/chat/subagent-fixtures";
 import { addAcceptedDraft, applyChatEvent, projectionFromSnapshot } from "./projection";
 import { LiveBroker } from "../hub/live-broker";
@@ -38,29 +36,24 @@ import { ChatApiClient } from "./client";
 import { Composer } from "./composer";
 import { decodeReplayCursor } from "./replay";
 import { LruProjectionStore } from "./adapter/conversation-projection";
-import type { WorkerAccounting } from "./adapter/worker-accounting";
-import { CHAT_TEXT_SEAL, CHAT_TURN, CHAT_TURN_CONTINUES, executionEvidence, executionLive, isVisualTurnLive, type ChatStatusLiveness, type ChatTextSeal, type ChatTurnIdentity } from "./turn-liveness";
+import { CHAT_TURN, isVisualTurnLive, type ChatTurnIdentity } from "./turn-liveness";
 import { OPENCODE_AGENT } from "./opencode/descriptor";
 
 // A login this file's fake agents declare; the Hub does not manage it.
 const TEST_LOGIN = { command: "test-agent login", hubManaged: false };
-const TEXT_ENDED_FACT = { [CHAT_TEXT_SEAL]: "ended" as const };
 import { MultiAgentChatService } from "./agents";
 import { VisualReadError, VisualStore } from "./visual-store";
 import type { WorkspaceChatService } from "./service";
 import type { AssistantMessageItem } from "./types";
-import type { ChatTaskScheduler } from "./task-scheduler";
-import { compactWorkerEvidence } from "./worker-dismissal-evidence";
-import { compactWorkers } from "./compact-work";
-import { visibleWorkers, workerDismissible } from "./worker-dismissal-client";
 
 test.each(["completed", "failed", "interrupted"] as const)("Claude producer result ahead of the adapter session await cannot seal the retained prefix before ordered %s", async terminal => {
   const root = path.join(os.tmpdir(), "opencode"); await mkdir(root, { recursive: true });
   const directory = await mkdtemp(path.join(root, "claude-producer-ahead-"));
   const provider = new FakeProvider();
   provider.agent = { id: "claude", name: "Claude", capabilities: [] }; provider.sessions = [fixtureSession("capture")];
-  const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g", coalesceWindowMs: 0 });
-  const projection = adapter.projectionForTests("capture");
+  const projections = new LruProjectionStore();
+  const adapter = new ChatAdapter({ projectionStore: projections, provider, workspacePath: process.cwd(), generation: "g", coalesceWindowMs: 0 });
+  const projection = projections.open("capture");
   provider.listMessages = async () => ({ items: projection.items(), accounting: [] });
   projection.seed(normalizeTranscriptEntries([
     { kind: "assistant", uuid: "old", timestamp: 1, parentUuid: null, isSidechain: false, parentToolUseId: null, message: { id: "old-api", content: [{ type: "text", text: "![Old](old.png)" }] } },
@@ -149,8 +142,9 @@ test.each([
   const provider = new FakeProvider();
   provider.agent = { id: "claude", name: "Claude", capabilities: [] };
   provider.sessions = [fixtureSession("capture")];
-  const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g", coalesceWindowMs: 0 });
-  const projection = adapter.projectionForTests("capture");
+  const projections = new LruProjectionStore();
+  const adapter = new ChatAdapter({ projectionStore: projections, provider, workspacePath: process.cwd(), generation: "g", coalesceWindowMs: 0 });
+  const projection = projections.open("capture");
   // A native history contribution containing the live-normalized rows. The
   // adapter, replay, normalizer, router and persistent visual store are real.
   provider.listMessages = async () => ({ items: projection.items(), accounting: [] });
@@ -329,8 +323,9 @@ test.each([
   provider.agent = { id: "claude", name: "Claude", capabilities: [] };
   provider.sessions = [fixtureSession("capture")];
   provider.listMessages = async () => normalizeTranscriptEntries(entries);
-  const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g", coalesceWindowMs: 0 });
-  const projection = adapter.projectionForTests("capture");
+  const projections = new LruProjectionStore();
+  const adapter = new ChatAdapter({ projectionStore: projections, provider, workspacePath: process.cwd(), generation: "g", coalesceWindowMs: 0 });
+  const projection = projections.open("capture");
   const memory = createClaudeEventMemory();
   let frame = 0;
   const emit = (value: Record<string, unknown>) => {
@@ -446,8 +441,9 @@ test.each([
   provider.sessions = [fixtureSession("capture")];
   const markdown = "![Generated](later.png)";
   provider.pages.set("first", { items: [{ info: { id: "native", role: "assistant", time: { created: 1 } }, parts: [{ id: "native:text:0", type: "text", text: markdown }] }] });
-  const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g", coalesceWindowMs: 0 });
-  const projection = adapter.projectionForTests("capture");
+  const projections = new LruProjectionStore();
+  const adapter = new ChatAdapter({ projectionStore: projections, provider, workspacePath: process.cwd(), generation: "g", coalesceWindowMs: 0 });
+  const projection = projections.open("capture");
   const normalize = createOpenCodeV2Normalizer(process.cwd());
   const memory = createOpenCodeV2Memory();
   const png = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 1]);
@@ -541,13 +537,14 @@ test.each([
 test("real V2 history replacement commits its required removals and one terminal marker together", async () => {
   const directory = process.cwd(), fake = startOpenCodeV2Fake({ directory });
   const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory });
-  const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0 });
+  const projections = new LruProjectionStore();
+  const adapter = new ChatAdapter({ projectionStore: projections, provider, workspacePath: directory, coalesceWindowMs: 0 });
   try {
     const parent = (await provider.createSession("Replacement publication")).id;
     await adapter.prompt(parent, "first", "Retain the first turn"); fake.finish(parent);
     await adapter.prompt(parent, "second", "Replace the second turn"); fake.finish(parent);
     await adapter.history(parent);
-    const projection = adapter.projectionForTests(parent);
+    const projection = projections.open(parent);
     projection.upsert({ id: "notice:cold-fallback", type: "notice", level: "info", message: "Retire this source representation", createdAt: 1 });
     const listMessages = provider.listMessages.bind(provider);
     provider.listMessages = async (...args) => {
@@ -580,7 +577,8 @@ test("real V2 history replacement commits its required removals and one terminal
 for (const failure of ["preparation", "admission"] as const) test(`real V2 mixed history removal and upsert publishes no prefix on ${failure} failure`, async () => {
   const directory = process.cwd(), fake = startOpenCodeV2Fake({ directory });
   const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory });
-  const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0 });
+  const projections = new LruProjectionStore();
+  const adapter = new ChatAdapter({ projectionStore: projections, provider, workspacePath: directory, coalesceWindowMs: 0 });
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
   let retried!: () => void;
@@ -589,7 +587,7 @@ for (const failure of ["preparation", "admission"] as const) test(`real V2 mixed
   try {
     const parent = (await provider.createSession("History publication failure")).id;
     await adapter.history(parent);
-    const projection = adapter.projectionForTests(parent);
+    const projection = projections.open(parent);
     const old = { id: "old", type: "notice" as const, level: "info" as const, message: "Keep until admission", createdAt: 1 };
     projection.upsert(old);
     const cursor = projection.replay.latestCursor();
@@ -631,11 +629,12 @@ for (const failure of ["preparation", "admission"] as const) test(`real V2 mixed
 for (const invalidation of ["exclusion", "visibility boundary"] as const) test(`real V2 oversized history ${invalidation} and upserts commit with one invalidation and converge`, async () => {
   const directory = process.cwd(), fake = startOpenCodeV2Fake({ directory });
   const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory });
-  const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0 });
+  const projections = new LruProjectionStore();
+  const adapter = new ChatAdapter({ projectionStore: projections, provider, workspacePath: directory, coalesceWindowMs: 0 });
   try {
     const parent = (await provider.createSession("Oversized history commit")).id;
     await adapter.history(parent);
-    const projection = adapter.projectionForTests(parent);
+    const projection = projections.open(parent);
     if (invalidation === "exclusion") projection.upsert({ id: "excluded", type: "notice", level: "info", message: "Excluded source row", createdAt: 1 });
     const before = decodeReplayCursor(projection.replay.latestCursor())!;
     const items: BackgroundTaskItem[] = Array.from({ length: 318 }, (_, i) => ({ id: `task:history:${i}`, type: "background_task", taskId: `history:${i}`,
@@ -670,11 +669,12 @@ for (const invalidation of ["exclusion", "visibility boundary"] as const) test(`
 test("real V2 current exclusion invalidates an earlier staged worker removal after native reinsertion", async () => {
   const directory = process.cwd(), fake = startOpenCodeV2Fake({ directory });
   const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory });
-  const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0 });
+  const projections = new LruProjectionStore();
+  const adapter = new ChatAdapter({ projectionStore: projections, provider, workspacePath: directory, coalesceWindowMs: 0 });
   try {
     const parent = (await provider.createSession("Repeated exclusion")).id;
     await adapter.history(parent);
-    const projection = adapter.projectionForTests(parent);
+    const projection = projections.open(parent);
     const old: BackgroundTaskItem = { id: "task:old", taskId: "old", type: "background_task", toolUseId: "shared-launch",
       description: "Old source", createdAt: 1, status: "completed" };
     projection.upsert(old);
@@ -705,13 +705,23 @@ test("real V2 current exclusion invalidates an earlier staged worker removal aft
 test("real adapter rejected bulk hooks retain only read-owned watches and do not reorder recovered permissions", async () => {
   const directory = process.cwd(), fake = startOpenCodeV2Fake({ directory });
   const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory });
-  const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0 });
+  const projections = new LruProjectionStore();
+  const adapter = new ChatAdapter({ projectionStore: projections, provider, workspacePath: directory, coalesceWindowMs: 0 });
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
   let reading: ReturnType<ChatAdapter["history"]> | undefined;
   try {
     const parent = (await provider.createSession("Rejected hook lifetime")).id;
+    // The history read obtains the permissions through the real normalization
+    // path, which orders them, before any recover/replace. A projection hook
+    // only re-observes them.
+    provider.listPermissions = async () => ["first", "second"].map(requestId => ({ requestId, conversationId: parent, action: "read", resources: [requestId] }));
     await adapter.history(parent);
+    const projection = projections.open(parent);
+    const permissions = projection.items().filter(item => item.type === "permission");
+    expect(permissions.map(item => item.id)).toEqual(["permission:first", "permission:second"]);
+    const queueOrders = () => projection.items().flatMap(item => item.type === "permission" ? [[item.id, item.queueOrder]] : []);
+    const orders = queueOrders();
     const watches: Array<{ signal: AbortSignal; included: string[] }> = [];
     const watch = provider.watchWorkerAssociations!.bind(provider);
     provider.watchWorkerAssociations = (id, children, options) => {
@@ -724,17 +734,9 @@ test("real adapter rejected bulk hooks retain only read-owned watches and do not
     provider.listMessages = async (...args) => { entered = true; await gate; return list(...args); };
     reading = adapter.history(parent);
     await waitUntil(() => entered);
-    provider.listPermissions = async () => ["first", "second"].map(requestId => ({ requestId, conversationId: parent, action: "read", resources: [requestId] }));
-    const accounting = (adapter as unknown as { accounting: WorkerAccounting }).accounting;
-    const interactions = (adapter as unknown as { interactions: unknown }).interactions as { pendingPermissions(id: string): Promise<ConversationItem[]>;
-      permissionQueueOrder: { clock: number; orders: Map<string, number> } };
-    // The history caller obtains permissions through this real normalization
-    // path before recover/replace. A projection hook only re-observes them.
-    const permissions = await interactions.pendingPermissions(parent);
-    const orders = new Map(interactions.permissionQueueOrder.orders), clock = interactions.permissionQueueOrder.clock;
     const candidate: BackgroundTaskItem = { id: "task:candidate", taskId: "candidate", type: "background_task", createdAt: 1,
       description: "Uncommitted relationship", childConversationId: "candidate-only-child", status: "completed" };
-    const projection = adapter.projectionForTests(parent), cursor = projection.replay.latestCursor();
+    const cursor = projection.replay.latestCursor(), before = projection.items();
     for (const operation of ["recover", "replace"] as const) {
       let checks = 0;
       const admit = () => ++checks === 1;
@@ -742,10 +744,8 @@ test("real adapter rejected bulk hooks retain only read-owned watches and do not
       if (operation === "recover") expect(projection.recover(items.map(item => ({ kind: "upsert", item })), admit)).toBe(false);
       else expect(() => projection.replace(items, [], admit)).toThrow();
       expect(projection.has(candidate.id)).toBe(false);
-      expect(projection.items().filter(item => item.type === "permission")).toEqual([]);
+      expect(projection.items()).toEqual(before);
       expect(projection.replay.latestCursor()).toBe(cursor);
-      expect(interactions.permissionQueueOrder.orders).toEqual(orders);
-      expect(interactions.permissionQueueOrder.clock).toBe(clock);
     }
     // Extra candidate relationships are deduplicated invalidation watches,
     // not worker admission, and belong to the enclosing bounded history read.
@@ -753,11 +753,14 @@ test("real adapter rejected bulk hooks retain only read-owned watches and do not
     expect(watches.some(watch => !watch.signal.aborted)).toBe(true);
     release(); await reading;
     expect(watches.every(watch => watch.signal.aborted)).toBe(true);
-    expect(accounting.associationReads()).toBe(0);
+    // The read re-listed the same permissions: had a rejected hook forgotten or
+    // re-observed an order, the read would have rebased the queue.
+    expect(queueOrders()).toEqual(orders);
     expect(activeInteractionRequests(projection.items(), parent)[0]?.id).toBe("permission:first");
     expect(projection.has(candidate.id)).toBe(false);
   } finally { release(); await reading?.catch(() => undefined); await adapter.dispose(); await fake.stop(); }
 });
+
 
 for (const scenario of ["4 KiB settlement", "2 KiB settlement", "ordinary reports"] as const) test(`real V2 clustered worker recovery keeps an actively draining child HTTP stream available (${scenario})`, async () => {
   const directory = process.cwd(), fake = startOpenCodeV2Fake({ directory });
@@ -771,7 +774,8 @@ for (const scenario of ["4 KiB settlement", "2 KiB settlement", "ordinary report
       if (event.eventType === "session.usage.updated") consumedReports++;
     }
   };
-  const adapter = new ChatAdapter({ provider, workspacePath: directory });
+  const projections = new LruProjectionStore();
+  const adapter = new ChatAdapter({ projectionStore: projections, provider, workspacePath: directory });
   const envelopes: LiveEnvelope[] = [];
   const asset = "src/assets/uatu-logo.svg";
   const routes = buildRoutes({ mode: "prod", assets: {
@@ -798,8 +802,8 @@ for (const scenario of ["4 KiB settlement", "2 KiB settlement", "ordinary report
     // Thousands of native frames must cross the real provider's serialized
     // pump before checking unchanged rereads, not merely the first recovery.
     await waitUntil(() => scenario === "ordinary reports" ? consumedReports >= 319 : consumedSettlements >= 318, 10_000);
-    await waitUntil(() => adapter.projectionForTests(parent).items().filter(i => i.type === "background_task" && i.status === "completed").length === 318);
-    const cursor = adapter.projectionForTests(parent).replay.latestCursor();
+    await waitUntil(() => projections.open(parent).items().filter(i => i.type === "background_task" && i.status === "completed").length === 318);
+    const cursor = projections.open(parent).replay.latestCursor();
     await waitUntil(() => envelopes.some(e => e.event.kind === "resync" || e.event.kind === "unavailable" || e.cursor === cursor));
     expect(envelopes.filter(e => e.event.kind === "unavailable")).toEqual([]);
     const resyncs = envelopes.filter(e => e.event.kind === "resync");
@@ -840,7 +844,9 @@ for (const scenario of ["4 KiB settlement", "2 KiB settlement", "ordinary report
 for (const failure of ["history", "inventory"] as const) test(`real V2 failed ${failure} recovery keeps child HTTP available and unchanged retries silent`, async () => {
   const directory = process.cwd(), fake = startOpenCodeV2Fake({ directory });
   const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory });
-  const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0 });
+  const projections = new LruProjectionStore();
+  const settle = settlingScheduler();
+  const adapter = new ChatAdapter({ projectionStore: projections, taskScheduler: settle.scheduler, provider, workspacePath: directory, coalesceWindowMs: 0 });
   const envelopes: LiveEnvelope[] = [];
   const asset = "src/assets/uatu-logo.svg";
   const routes = buildRoutes({ mode: "prod", assets: { mermaid: asset, logo: asset, icon192: asset, icon512: asset, manifest: asset,
@@ -851,16 +857,12 @@ for (const failure of ["history", "inventory"] as const) test(`real V2 failed ${
   const broker = new LiveBroker({ isRunning: () => true, workspaceIds: () => [], open({ path, signal }) {
     const url = new URL(path, child.url); url.searchParams.set("t", "fixture-only"); return fetch(url, { signal });
   } }, { retryMinMs: 100, retryMaxMs: 100 });
-  const internals = adapter as unknown as { eventCoalescer: { settled(): Promise<void> } | null;
-    background: { schedule(id: string): void; pending: Set<Promise<unknown>>;
-      recoveries: Map<string, { timer?: ReturnType<typeof setTimeout>; checkingStarted?: boolean }> } };
-  const state = internals.background;
   try {
     const parent = (await provider.createSession("Failed recovery transport")).id;
     const workers = Array.from({ length: 318 }, () => fake.launchWorker(parent, true));
     await adapter.history(parent);
-    await Promise.all([...state.pending]);
-    const projection = adapter.projectionForTests(parent);
+    await Promise.all(settle.recoveries());
+    const projection = projections.open(parent);
     // Running workers can retain substantial output from a prior observation.
     projection.recover(projection.items().flatMap(item => item.type === "background_task"
       ? [{ kind: "upsert" as const, item: { ...item, summary: "x".repeat(4096) } }] : []));
@@ -874,14 +876,16 @@ for (const failure of ["history", "inventory"] as const) test(`real V2 failed ${
     const trigger = async () => {
       const before = failedReads;
       if (failure === "history") fake.workerReport(workers[0]!.childId, `Trigger ${before}`, "high", 0.001);
-      else {
-        const recovery = state.recoveries.get(parent);
-        if (recovery) { clearTimeout(recovery.timer); recovery.timer = undefined; recovery.checkingStarted = true; }
-        state.schedule(parent);
+      // A failed cycle's scheduled retry, brought forward. Before the first
+      // failure no cycle waits: a native content update for the parent (a
+      // new plain answer, which restates no worker) schedules one.
+      else if (!settle.retryNow(`background.retry:${parent}`)) {
+        expect(before).toBe(0);
+        fake.appendHistory(parent, 1);
       }
       await waitUntil(() => failedReads > before);
-      await Promise.all([...state.pending]);
-      await internals.eventCoalescer?.settled();
+      await Promise.all(settle.recoveries());
+      await settle.idle();
     };
     await trigger();
     const cursor = projection.replay.latestCursor();
@@ -918,27 +922,29 @@ for (const preemption of ["native update", "native removal", "rewrite", "evictio
     provider.undo = async () => { mutationEntered = true; await mutationGate; return { outcome: "nothing-to-undo", state }; };
     provider.redo = provider.revert = provider.restore = async () => ({ outcome: "nothing-to-redo", state });
   }
-  const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g", coalesceWindowMs: 0, maxProjections: 1 });
-  const projection = adapter.projectionForTests("parent");
+  const projections = new LruProjectionStore(1);
+  const settle = settlingScheduler();
+  const adapter = new ChatAdapter({ projectionStore: projections, taskScheduler: settle.scheduler, provider, workspacePath: process.cwd(), generation: "g", coalesceWindowMs: 0 });
+  const projection = projections.open("parent");
   let pump = adapter.startEventPump(), mutation: Promise<unknown> | undefined, disposal: Promise<void> | undefined;
   try {
     provider.eventQueue.push({ type: "server.connected", data: {} });
     await waitUntil(() => reads === 1);
     // Observe completion of the admitted async read, not an arbitrary delay;
     // all assertions below cross projection/replay's ordinary interfaces.
-    const admitted = [...(adapter as unknown as { background: { pending: Set<Promise<unknown>> } }).background.pending];
+    const admitted = settle.recoveries();
     if (preemption === "native update" || preemption === "native removal") {
       const updates = rows.map(item => preemption === "native removal" ? { kind: "remove" as const, itemId: item.id }
         : { kind: "upsert" as const, item: { ...item, summary: "New native result" } });
-      provider.eventQueue.push({ normalized: { conversationId: "parent", eventType: "fixture.native", outcome: "handled", updates } } as unknown as ProviderEvent);
-      await liveEventsApplied(adapter, provider);
+      provider.emit({ conversationId: "parent", eventType: "fixture.native", outcome: "handled", updates });
+      await settle.eventsApplied(provider);
     } else if (preemption === "rewrite") projection.replace([]);
-    else if (preemption === "eviction") { await adapter.history("other"); expect(adapter.projectionForTests("parent")).not.toBe(projection); }
+    else if (preemption === "eviction") { await adapter.history("other"); expect(projections.open("parent")).not.toBe(projection); }
     else if (preemption === "generation") {
       provider.eventQueue.close(); await pump;
       provider.eventQueue = new EventQueue(); pump = adapter.startEventPump();
       provider.eventQueue.push({ type: "server.connected", data: {} });
-      await liveEventsApplied(adapter, provider);
+      await settle.eventsApplied(provider);
     } else if (preemption === "mutation") { mutation = adapter.undo("parent", "hold-mutation"); await waitUntil(() => mutationEntered); }
     else disposal = adapter.dispose();
     const cursor = projection.replay.latestCursor();
@@ -975,7 +981,8 @@ test("compact worker evidence retains the real V2 covered-source owner for long 
 for (const recovery of ["empty", "failed", "positive"] as const) for (const kind of ["working", "needs-answer", "checking", "session-active"] as const) test(`compact source strength survives older retained terminal state (${kind}, recovery ${recovery})`, async () => {
   const directory = process.cwd(), fake = startOpenCodeV2Fake({ directory });
   const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory });
-  const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0 });
+  const projections = new LruProjectionStore();
+  const adapter = new ChatAdapter({ projectionStore: projections, provider, workspacePath: directory, coalesceWindowMs: 0 });
   const terminal: BackgroundTaskItem = { type: "background_task", id: "task:one", taskId: "native-one", description: "Fixture", createdAt: 1, status: "completed", activity: { kind: "ended", executionId: "exact", generation: 1, launchRef: "launch:one" } };
   try {
     const parent = (await provider.createSession("Source precedence fixture")).id;
@@ -983,7 +990,7 @@ for (const recovery of ["empty", "failed", "positive"] as const) for (const kind
     const current: BackgroundTaskItem = { ...terminal, status: "running", activity: { ...terminal.activity!, kind, ...(kind === "needs-answer" ? { request: { kind: "question" as const, id: "request" } } : {}) } };
     provider.listMessages = async () => ({ items: [current], completeItems: [current], accounting: [] });
     provider.reconcileBackgroundTasks = async () => { if (recovery === "failed") throw new Error("synthetic unavailable recovery"); return recovery === "positive" ? [current] : []; };
-    adapter.projectionForTests(parent).upsert(terminal);
+    projections.open(parent).upsert(terminal);
     expect((await adapter.workerEvidence(parent)).entries).toEqual([expect.objectContaining({ executionId: "exact", active: kind === "working" || kind === "needs-answer", dismissible: false })]);
   } finally { await adapter.dispose(); await fake.stop(); }
 });
@@ -991,7 +998,8 @@ for (const recovery of ["empty", "failed", "positive"] as const) for (const kind
 for (const weakening of ["ended", "unavailable", "different-execution", "weak-supersession"] as const) test(`compact source strength refuses weaker recovery without newer authority (${weakening})`, async () => {
   const directory = process.cwd(), fake = startOpenCodeV2Fake({ directory });
   const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory });
-  const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0 });
+  const projections = new LruProjectionStore();
+  const adapter = new ChatAdapter({ projectionStore: projections, provider, workspacePath: directory, coalesceWindowMs: 0 });
   try {
     const parent = (await provider.createSession("Weaker recovery fixture")).id;
     await adapter.history(parent); // Isolate this read from independent bootstrap publication.
@@ -1000,9 +1008,9 @@ for (const weakening of ["ended", "unavailable", "different-execution", "weak-su
       : { ...source, status: "completed", ...(weakening === "weak-supersession" ? { id: "task:other", taskId: "native-other" } : {}), activity: { ...source.activity!, kind: "ended", executionId: weakening === "different-execution" || weakening === "weak-supersession" ? "other" : "exact" } };
     provider.listMessages = async () => ({ items: [source], completeItems: [source], accounting: [] });
     provider.reconcileBackgroundTasks = async () => [recovered];
-    adapter.projectionForTests(parent).upsert(source);
+    projections.open(parent).upsert(source);
     await expect(adapter.workerEvidence(parent)).rejects.toThrow("weakened");
-    expect(adapter.projectionForTests(parent).get(source.id)).toMatchObject({ status: "running", activity: { kind: "working", executionId: "exact" } });
+    expect(projections.open(parent).get(source.id)).toMatchObject({ status: "running", activity: { kind: "working", executionId: "exact" } });
     if (weakening === "ended") {
       provider.listMessages = async () => ({ items: [recovered], completeItems: [recovered], accounting: [] });
       expect((await adapter.workerEvidence(parent)).entries).toEqual([expect.objectContaining({ executionId: "exact", active: false, dismissible: true })]);
@@ -1158,7 +1166,8 @@ for (const count of [128, 129, 318]) test(`real V2 cold paginated history conver
   const directory = process.cwd(), fake = startOpenCodeV2Fake({ directory });
   const producer = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory });
   const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory });
-  const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0 });
+  const projections = new LruProjectionStore();
+  const adapter = new ChatAdapter({ projectionStore: projections, provider, workspacePath: directory, coalesceWindowMs: 0 });
   let now = Date.now();
   const clock = spyOn(Date, "now").mockImplementation(() => now);
   try {
@@ -1180,22 +1189,23 @@ for (const count of [128, 129, 318]) test(`real V2 cold paginated history conver
       return pages;
     };
     await range(); await range();
-    const cursor = adapter.projectionForTests(parent).replay.latestCursor();
+    const cursor = projections.open(parent).replay.latestCursor();
     for (let attempt = 0; attempt < 3; attempt++) {
       now += 1_000;
       const pages = await range();
       expect(pages.map(page => page.cursor)).toEqual(pages.map(() => cursor));
     }
     fake.workerReport(workers[0]!.childId, "New native report beyond cache retention", "high", 0.001);
-    await waitUntil(() => adapter.projectionForTests(parent).items().some(item => item.type === "background_task" && item.taskId === workers[0]!.taskId && item.workerSession?.model === "New native report beyond cache retention"));
-    expect(adapter.projectionForTests(parent).replay.latestCursor()).not.toBe(cursor);
+    await waitUntil(() => projections.open(parent).items().some(item => item.type === "background_task" && item.taskId === workers[0]!.taskId && item.workerSession?.model === "New native report beyond cache retention"));
+    expect(projections.open(parent).replay.latestCursor()).not.toBe(cursor);
   } finally { clock.mockRestore(); await adapter.dispose(); await producer.dispose!(); await fake.stop(); }
 }, 30_000);
 
 test("real V2 resumed-worker paginated history reaches a stable cursor and retains native progress", async () => {
   const directory = process.cwd(), fake = startOpenCodeV2Fake({ directory });
   const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory });
-  const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0 });
+  const projections = new LruProjectionStore();
+  const adapter = new ChatAdapter({ projectionStore: projections, provider, workspacePath: directory, coalesceWindowMs: 0 });
   try {
     const parent = (await provider.createSession("Stable recovery pages")).id;
     void adapter.startEventPump();
@@ -1211,14 +1221,14 @@ test("real V2 resumed-worker paginated history reaches a stable cursor and retai
       return pages;
     };
     await range(); await range(); // Warm native pages and independent bootstrap recovery.
-    const cursor = adapter.projectionForTests(parent).replay.latestCursor();
+    const cursor = projections.open(parent).replay.latestCursor();
     for (let attempt = 0; attempt < 3; attempt++) {
       const pages = await range();
       expect(pages.map(page => page.cursor)).toEqual(pages.map(() => cursor));
     }
     fake.workerReport(worker.childId, "Genuine later report", "high", 0.001);
-    await waitUntil(() => adapter.projectionForTests(parent).items().some(item => item.type === "background_task" && item.taskId === resumed.taskId && item.workerSession?.model === "Genuine later report"));
-    expect(adapter.projectionForTests(parent).replay.latestCursor()).not.toBe(cursor);
+    await waitUntil(() => projections.open(parent).items().some(item => item.type === "background_task" && item.taskId === resumed.taskId && item.workerSession?.model === "Genuine later report"));
+    expect(projections.open(parent).replay.latestCursor()).not.toBe(cursor);
     const pages = await range();
     expect(pages[0]!.items).toContainEqual(expect.objectContaining({ taskId: resumed.taskId, workerSession: expect.objectContaining({ model: "Genuine later report" }) }));
   } finally { await adapter.dispose(); await fake.stop(); }
@@ -1261,7 +1271,9 @@ for (const large of [false, true]) test(`real V2 unchanged parent and child snap
       if (event.conversationId === reportChild && event.eventType === "session.usage.updated") usageEventsApplied++;
     }
   };
-  const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0 });
+  const projections = new LruProjectionStore();
+  const settle = settlingScheduler();
+  const adapter = new ChatAdapter({ projectionStore: projections, taskScheduler: settle.scheduler, provider, workspacePath: directory, coalesceWindowMs: 0 });
   try {
     const parent = (await provider.createSession("Repeated recovery")).id;
     const worker = fake.launchWorker(parent, true);
@@ -1280,8 +1292,7 @@ for (const large of [false, true]) test(`real V2 unchanged parent and child snap
     provider.reconcileBackgroundTasks = async (...args) => { recoveryStarted(); return recover(...args); };
     void adapter.startEventPump();
     await started;
-    const pending = (adapter as unknown as { background: { pending: Set<Promise<unknown>> } }).background.pending;
-    await Promise.all([...pending]);
+    await Promise.all(settle.recoveries());
     provider.reconcileBackgroundTasks = recover;
     const listMessages = provider.listMessages.bind(provider);
     let report = 0, reporting = false, cost = 0;
@@ -1291,12 +1302,12 @@ for (const large of [false, true]) test(`real V2 unchanged parent and child snap
         const model = `Concurrent report ${++report}`;
         cost += 0.001;
         fake.workerReport(worker.childId, model, "high", 0.001);
-        await waitUntil(() => adapter.projectionForTests(parent).items().some(item => (item.type === "tool" || item.type === "background_task") && item.workerSession?.model === model));
+        await waitUntil(() => projections.open(parent).items().some(item => (item.type === "tool" || item.type === "background_task") && item.workerSession?.model === model));
         // Step-start exposes the model before step-end/usage changes the same
         // oversized settled row. Complete that real progress inside the read,
         // so the subsequent cursor handoff actually tests unchanged snapshots.
         await waitUntil(() => {
-          const rows = adapter.projectionForTests(parent).items()
+          const rows = projections.open(parent).items()
             .filter(item => (item.type === "tool" || item.type === "background_task") && item.childConversationId === worker.childId);
           return usageEventsApplied >= report && rows.length > 0
             && rows.every(item => (item.type === "tool" || item.type === "background_task") && item.workerSession?.model === model && item.workerSession.costUsd === cost);
@@ -1383,7 +1394,8 @@ for (const lateUsage of [false, true]) test(`real V2 oversized settled result ha
 for (const kind of ["agent", "shell"] as const) for (const local of [false, true]) test(`real V2 ${local ? "local" : "external"} revert keeps live ${kind} but removes its hidden settlement`, async () => {
   const directory = process.cwd(), fake = startOpenCodeV2Fake({ directory });
   const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory });
-  const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0 });
+  const projections = new LruProjectionStore();
+  const adapter = new ChatAdapter({ projectionStore: projections, provider, workspacePath: directory, coalesceWindowMs: 0 });
   try {
     const parent = (await provider.createSession("Independent live work")).id;
     const branch = await adapter.prompt(parent, "branch", "Hide this transcript, not live work", undefined, undefined, undefined, undefined, "steer");
@@ -1407,7 +1419,7 @@ for (const kind of ["agent", "shell"] as const) for (const local of [false, true
       const settledFrom = events.length;
       if ("childId" in worker) fake.settleWorker(worker.childId, "completed", "Hidden completion");
       else { fake.shellPhase(worker.shellId, "exit"); fake.shellPhase(worker.shellId, "capture"); }
-      await waitUntil(() => !adapter.projectionForTests(parent).has(taskId));
+      await waitUntil(() => !projections.open(parent).has(taskId));
       expect(events.slice(settledFrom).some(event => event.type === "item.upsert" && event.item.type === "background_task" && event.item.status !== "running")).toBe(false);
       expect((await adapter.history(parent)).items.some(item => item.id === taskId)).toBe(false);
       fake.externalRevert(parent, null);
@@ -1498,7 +1510,9 @@ test("real V2 delayed reconnect inventory cannot republish a worker after exact 
   let recoveries = 0;
   const recover = provider.reconcileBackgroundTasks!.bind(provider);
   provider.reconcileBackgroundTasks = async (...args) => { recoveries++; return recover(...args); };
-  const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0 });
+  const projections = new LruProjectionStore();
+  const settle = settlingScheduler();
+  const adapter = new ChatAdapter({ projectionStore: projections, taskScheduler: settle.scheduler, provider, workspacePath: directory, coalesceWindowMs: 0 });
   let pump: Promise<void> | undefined;
   try {
     const parent = (await provider.createSession("Delayed inventory revert")).id;
@@ -1525,9 +1539,8 @@ test("real V2 delayed reconnect inventory cannot republish a worker after exact 
       hold = false; release();
       await waitUntil(() => recoveries > beforeRelease);
       // Await the real recovery lane, not an early sample of its empty DOM.
-      const pending = (adapter as unknown as { background: { pending: Set<Promise<unknown>> } }).background.pending;
-      await Promise.all([...pending]);
-      expect(adapter.projectionForTests(parent).has(taskId)).toBe(false);
+      await Promise.all(settle.recoveries());
+      expect(projections.open(parent).has(taskId)).toBe(false);
       expect(events.slice(removal + 1).some(event => event.type === "item.upsert" && event.item.id === taskId)).toBe(false);
       const next = await adapter.subscribe(parent);
       try { expect(next.snapshot.items.some(item => item.id === taskId)).toBe(false); }
@@ -3126,7 +3139,9 @@ test("real V2 Queue conversion freezes image, model, mode and variant once befor
   const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory, fetch: recordingFetch });
   const stored = { id: "11111111-2222-4333-8444-555555555555", mimeType: "image/png", absolutePath: "/fixture/11111111-2222-4333-8444-555555555555.png" };
   const attachment = { id: stored.id, name: "frozen.png", mimeType: stored.mimeType };
-  const adapter = new ChatAdapter({ provider, workspacePath: directory, maxProjections: 1, coalesceWindowMs: 0, resolveAttachment: async id => id === stored.id ? stored : null });
+  const projections = new LruProjectionStore(1);
+  const settle = settlingScheduler();
+  const adapter = new ChatAdapter({ taskScheduler: settle.scheduler, projectionStore: projections, provider, workspacePath: directory, coalesceWindowMs: 0, resolveAttachment: async id => id === stored.id ? stored : null });
   const pump = adapter.startEventPump();
   const configuration = provider.getConversationConfiguration.bind(provider);
   try {
@@ -3158,8 +3173,8 @@ test("real V2 Queue conversion freezes image, model, mode and variant once befor
     const dispatched = dispatches.slice(before).find(call => call.path.endsWith("/prompt"))!.body;
     expect(dispatched).toMatchObject({ text: "", files: [expect.objectContaining({ name: "frozen.png" })] });
     expect(dispatched.id).not.toBe(steer.messageId);
-    await waitUntil(() => adapter.projectionForTests(session.id).has(`message:${dispatched.id}`));
-    await admissionsApplied(adapter);
+    await waitUntil(() => projections.open(session.id).has(`message:${dispatched.id}`));
+    await settle.admissionsSettled();
     expect(reads).toBe(1);
   } finally {
     provider.getConversationConfiguration = configuration;
@@ -3176,7 +3191,8 @@ for (const outcome of ["unknown", "cancel-refused", "delivered-on-cancel", "deli
     return fetch(request);
   }) as typeof fetch;
   const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory, fetch: transport });
-  const adapter = new ChatAdapter({ provider, workspacePath: directory, maxProjections: 1, coalesceWindowMs: 0, steerWithdrawTimeoutMs: 30 });
+  const projections = new LruProjectionStore(1);
+  const adapter = new ChatAdapter({ projectionStore: projections, provider, workspacePath: directory, coalesceWindowMs: 0, steerWithdrawTimeoutMs: 30 });
   const pump = adapter.startEventPump();
   const configuration = provider.getConversationConfiguration.bind(provider);
   let release = () => {};
@@ -3196,7 +3212,7 @@ for (const outcome of ["unknown", "cancel-refused", "delivered-on-cancel", "deli
         reads++;
         if (outcome === "delivered-during-configuration") {
           fake.step(session.id);
-          await waitUntil(() => adapter.projectionForTests(session.id).has(`message:${steer.messageId}`));
+          await waitUntil(() => projections.open(session.id).has(`message:${steer.messageId}`));
         }
       }
       return current;
@@ -3252,7 +3268,9 @@ for (const failure of [
     return fetch(request);
   }) as typeof fetch;
   const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory, fetch: transport });
-  const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0 });
+  const projections = new LruProjectionStore();
+  const settle = settlingScheduler();
+  const adapter = new ChatAdapter({ taskScheduler: settle.scheduler, projectionStore: projections, provider, workspacePath: directory, coalesceWindowMs: 0 });
   const pump = adapter.startEventPump();
   try {
     await waitUntil(() => fake.state().eventSubscribers > 0);
@@ -3267,8 +3285,8 @@ for (const failure of [
     fake.finish(session.id);
     if (failure.definite) await waitUntil(() => fake.state().calls.filter(call => call.includes("/prompt")).length === 2);
     else {
-      await waitUntil(() => adapter.projectionForTests(session.id).status === "completed");
-      await admissionsApplied(adapter);
+      await waitUntil(() => projections.open(session.id).status === "completed");
+      await settle.admissionsSettled();
       expect((await adapter.history(session.id)).queued).toEqual([expect.objectContaining({ id: held.messageId, paused: true })]);
       expect(fake.state().calls.filter(call => call.includes("/prompt"))).toHaveLength(1);
     }
@@ -3292,7 +3310,8 @@ test("real V2 late steer acknowledgement preserves an external interruption", as
     return response;
   }) as typeof fetch;
   const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory, fetch: transport });
-  const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0 });
+  const projections = new LruProjectionStore();
+  const adapter = new ChatAdapter({ projectionStore: projections, provider, workspacePath: directory, coalesceWindowMs: 0 });
   const pump = adapter.startEventPump();
   try {
     await waitUntil(() => fake.state().eventSubscribers > 0);
@@ -3302,7 +3321,7 @@ test("real V2 late steer acknowledgement preserves an external interruption", as
     const steering = adapter.prompt(session.id, "steer", "Pending through interruption", undefined, undefined, undefined, undefined, "steer");
     await accepted;
     await provider.interrupt(session.id, { resume: false });
-    await waitUntil(() => adapter.projectionForTests(session.id).status === "interrupted");
+    await waitUntil(() => projections.open(session.id).status === "interrupted");
     expect((await adapter.history(session.id)).queued).toEqual([expect.objectContaining({ paused: true })]);
     release();
     const result = await steering;
@@ -3330,7 +3349,9 @@ test("real V2 confirmed Stop with a lost response keeps Queue conversion dormant
     return response;
   }) as typeof fetch;
   const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory, fetch: transport });
-  const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0 });
+  const projections = new LruProjectionStore();
+  const settle = settlingScheduler();
+  const adapter = new ChatAdapter({ taskScheduler: settle.scheduler, projectionStore: projections, provider, workspacePath: directory, coalesceWindowMs: 0 });
   const pump = adapter.startEventPump();
   try {
     await waitUntil(() => fake.state().eventSubscribers > 0);
@@ -3340,11 +3361,11 @@ test("real V2 confirmed Stop with a lost response keeps Queue conversion dormant
     loseStop = true;
     const stopping = adapter.abort(session.id, "stop").catch(error => error);
     await applied;
-    await waitUntil(() => adapter.projectionForTests(session.id).status === "interrupted");
+    await waitUntil(() => projections.open(session.id).status === "interrupted");
     release();
     expect(await stopping).toBeInstanceOf(Error);
     const held = await adapter.changeDelivery(session.id, steer.messageId, "hold", "queue");
-    await admissionsApplied(adapter);
+    await settle.admissionsSettled();
     expect((await adapter.history(session.id)).queued).toEqual([
       expect.objectContaining({ id: held.messageId, delivery: "queue", paused: true }),
     ]);
@@ -3370,7 +3391,8 @@ for (const acknowledgement of ["accepted", "lost"] as const) for (const nextPhas
     return response;
   }) as typeof fetch;
   const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory, fetch: transport });
-  const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0 });
+  const projections = new LruProjectionStore();
+  const adapter = new ChatAdapter({ projectionStore: projections, provider, workspacePath: directory, coalesceWindowMs: 0 });
   const pump = adapter.startEventPump();
   try {
     await waitUntil(() => fake.state().eventSubscribers > 0);
@@ -3378,23 +3400,23 @@ for (const acknowledgement of ["accepted", "lost"] as const) for (const nextPhas
     await adapter.prompt(parent.id, "initial", "Initial work");
     const held = await adapter.prompt(parent.id, "held", "Must remain paused", undefined, undefined, undefined, undefined, "queue");
     const child = fake.launchWorker(parent.id, true);
-    await waitUntil(() => adapter.projectionForTests(parent.id).items().some(item => item.type === "background_task"));
+    await waitUntil(() => projections.open(parent.id).items().some(item => item.type === "background_task"));
     delay = true;
     const stopping = adapter.abort(parent.id, "stop").then(value => ({ value }), error => ({ error }));
     await responseArrived;
-    await waitUntil(() => !["running", "sending"].includes(adapter.projectionForTests(parent.id).status));
+    await waitUntil(() => !["running", "sending"].includes(projections.open(parent.id).status));
     fake.settleWorker(child.childId, "completed", "Detached worker completed");
     fake.wakeParent(parent.id);
-    await waitUntil(() => adapter.projectionForTests(parent.id).status === "running");
+    await waitUntil(() => projections.open(parent.id).status === "running");
     if (nextPhase === "completed") {
       fake.finish(parent.id);
-      await waitUntil(() => adapter.projectionForTests(parent.id).status === "completed");
+      await waitUntil(() => projections.open(parent.id).status === "completed");
     }
     release();
     const result = await stopping;
     if (acknowledgement === "lost") expect(result).toHaveProperty("error");
     else expect(result).toEqual({ value: { cancelled: true } });
-    expect(adapter.projectionForTests(parent.id).status).toBe(nextPhase);
+    expect(projections.open(parent.id).status).toBe(nextPhase);
     expect(fake.state().sessions[parent.id]!.running).toBe(nextPhase === "running");
     expect(adapter.activity().working).toBe(nextPhase === "running");
     const snapshot = await adapter.history(parent.id);
@@ -3403,7 +3425,7 @@ for (const acknowledgement of ["accepted", "lost"] as const) for (const nextPhas
     // The new run is stoppable in its own right; Stop is not a future-turn ban.
     if (nextPhase === "running") {
       await adapter.abort(parent.id, "stop-new-run");
-      expect(adapter.projectionForTests(parent.id).status).toBe("interrupted");
+      expect(projections.open(parent.id).status).toBe("interrupted");
       expect(fake.state().sessions[parent.id]!.running).toBe(false);
     }
   } finally { release(); await adapter.stopEventPump(); await pump; await adapter.dispose(); await fake.stop(); }
@@ -3426,24 +3448,25 @@ for (const acknowledgement of ["accepted", "lost"] as const) for (const nextPhas
     return response;
   }) as typeof fetch;
   const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory, fetch: transport });
-  const adapter = new ChatAdapter({ provider, workspacePath: directory, maxProjections: 1, coalesceWindowMs: 0 });
+  const projections = new LruProjectionStore(1);
+  const adapter = new ChatAdapter({ projectionStore: projections, provider, workspacePath: directory, coalesceWindowMs: 0 });
   const pump = adapter.startEventPump();
   try {
     await waitUntil(() => fake.state().eventSubscribers > 0);
     const parent = await provider.createSession("Evicted native wake");
     await adapter.prompt(parent.id, "initial", "Initial work");
     const child = fake.launchWorker(parent.id, true);
-    await waitUntil(() => adapter.projectionForTests(parent.id).items().some(item => item.type === "background_task"));
+    await waitUntil(() => projections.open(parent.id).items().some(item => item.type === "background_task"));
     delay = true;
     const stopping = adapter.abort(parent.id, "stop").then(value => ({ value }), error => ({ error }));
     await responseArrived;
-    await waitUntil(() => !["running", "sending"].includes(adapter.projectionForTests(parent.id).status));
+    await waitUntil(() => !["running", "sending"].includes(projections.open(parent.id).status));
     fake.settleWorker(child.childId, "completed", "Wake after Stop");
     fake.wakeParent(parent.id);
-    await waitUntil(() => adapter.projectionForTests(parent.id).status === "running");
+    await waitUntil(() => projections.open(parent.id).status === "running");
     if (nextPhase === "completed") {
       fake.finish(parent.id);
-      await waitUntil(() => adapter.projectionForTests(parent.id).status === "completed");
+      await waitUntil(() => projections.open(parent.id).status === "completed");
     }
     const other = await provider.createSession("Navigation");
     await adapter.history(other.id);
@@ -3470,7 +3493,8 @@ test("real V2 fresh views use live event truth, not an unknown stored run or an 
   const directory = process.cwd();
   const fake = startOpenCodeV2Fake({ directory });
   const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory });
-  const adapter = new ChatAdapter({ provider, workspacePath: directory, maxProjections: 1, coalesceWindowMs: 0 });
+  const projections = new LruProjectionStore(1);
+  const adapter = new ChatAdapter({ projectionStore: projections, provider, workspacePath: directory, coalesceWindowMs: 0 });
   let pump: Promise<void> | undefined;
   try {
     const unknown = await provider.createSession("No observed execution");
@@ -3483,9 +3507,9 @@ test("real V2 fresh views use live event truth, not an unknown stored run or an 
     await waitUntil(() => fake.state().eventSubscribers > 0);
     const observed = await provider.createSession("Observed execution");
     await adapter.prompt(observed.id, "initial", "Observed native run");
-    await waitUntil(() => adapter.projectionForTests(observed.id).status === "running");
+    await waitUntil(() => projections.open(observed.id).status === "running");
     fake.finish(observed.id);
-    await waitUntil(() => adapter.projectionForTests(observed.id).status === "completed");
+    await waitUntil(() => projections.open(observed.id).status === "completed");
     const other = await provider.createSession("Evict completed view");
     await adapter.history(other.id);
     expect((await adapter.getConversation(observed.id)).status).not.toBe("running");
@@ -3510,7 +3534,8 @@ test("real V2 unrelated inbox and sibling activity do not suppress a valid Stop 
     return response;
   }) as typeof fetch;
   const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory, fetch: transport });
-  const adapter = new ChatAdapter({ provider, workspacePath: directory, maxProjections: 1, coalesceWindowMs: 0 });
+  const projections = new LruProjectionStore(1);
+  const adapter = new ChatAdapter({ projectionStore: projections, provider, workspacePath: directory, coalesceWindowMs: 0 });
   const pump = adapter.startEventPump();
   try {
     await waitUntil(() => fake.state().eventSubscribers > 0);
@@ -3518,19 +3543,19 @@ test("real V2 unrelated inbox and sibling activity do not suppress a valid Stop 
     const sibling = await provider.createSession("Other parent");
     await adapter.prompt(parent.id, "initial", "Initial work");
     const child = fake.launchWorker(parent.id, true);
-    await waitUntil(() => adapter.projectionForTests(parent.id).items().some(item => item.type === "background_task"));
+    await waitUntil(() => projections.open(parent.id).items().some(item => item.type === "background_task"));
     delay = true;
     const stopping = adapter.abort(parent.id, "stop");
     await responseArrived;
-    await waitUntil(() => !["running", "sending"].includes(adapter.projectionForTests(parent.id).status));
+    await waitUntil(() => !["running", "sending"].includes(projections.open(parent.id).status));
     fake.settleWorker(child.childId, "completed", "Notification is not a parent execution");
-    await waitUntil(() => adapter.projectionForTests(parent.id).items().some(item => item.type === "background_task" && item.status === "completed"));
+    await waitUntil(() => projections.open(parent.id).items().some(item => item.type === "background_task" && item.status === "completed"));
     await adapter.prompt(sibling.id, "sibling", "Unrelated running conversation");
-    await waitUntil(() => adapter.projectionForTests(sibling.id).status === "running");
+    await waitUntil(() => projections.open(sibling.id).status === "running");
     await adapter.history(sibling.id); // Evict the captured parent projection.
     release();
     expect(await stopping).toEqual({ cancelled: true });
-    expect(adapter.projectionForTests(parent.id).status).toBe("interrupted");
+    expect(projections.open(parent.id).status).toBe("interrupted");
     expect(fake.state().sessions[parent.id]!.running).toBe(false);
     expect(fake.state().sessions[sibling.id]!.running).toBe(true);
   } finally { release(); await adapter.stopEventPump(); await pump; await adapter.dispose(); await fake.stop(); }
@@ -3829,7 +3854,8 @@ for (const timestamps of ["equal", "increasing", "backwards"] as const) test(`re
   const directory = process.cwd();
   const fake = startOpenCodeV2Fake({ directory });
   const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory });
-  const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0, steerWithdrawTimeoutMs: 80 });
+  const projections = new LruProjectionStore();
+  const adapter = new ChatAdapter({ projectionStore: projections, provider, workspacePath: directory, coalesceWindowMs: 0, steerWithdrawTimeoutMs: 80 });
   let clock: ReturnType<typeof spyOn> | undefined;
   let pump: Promise<void> | undefined;
   try {
@@ -3882,9 +3908,9 @@ for (const timestamps of ["equal", "increasing", "backwards"] as const) test(`re
     // batch is delivered once, with no additional prompt from the held queue.
     for (const text of ["A", "B", "C", "D"]) await switchTo(text, "steer", `resume-${text}`);
     fake.step(session.id);
-    await waitUntil(() => adapter.projectionForTests(session.id).items().filter(item => item.type === "user_message" && ["A", "B", "C", "D"].includes(item.text)).length === 4);
+    await waitUntil(() => projections.open(session.id).items().filter(item => item.type === "user_message" && ["A", "B", "C", "D"].includes(item.text)).length === 4);
     expect((await adapter.history(session.id)).queued).toEqual([]);
-    const messages = adapter.projectionForTests(session.id).items().filter(item => item.type === "user_message" && ["A", "B", "C", "D"].includes(item.text));
+    const messages = projections.open(session.id).items().filter(item => item.type === "user_message" && ["A", "B", "C", "D"].includes(item.text));
     expect(messages.map(item => item.type === "user_message" ? item.text : "")).toEqual(["A", "B", "C", "D"]);
     expect(new Set(messages.map(item => item.id)).size).toBe(4);
   } finally {
@@ -3897,7 +3923,8 @@ test("real V2 Stop with only native steers keeps a later Queue conversion dorman
   const directory = process.cwd();
   const fake = startOpenCodeV2Fake({ directory });
   const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory });
-  const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0 });
+  const settle = settlingScheduler();
+  const adapter = new ChatAdapter({ taskScheduler: settle.scheduler, provider, workspacePath: directory, coalesceWindowMs: 0 });
   const pump = adapter.startEventPump();
   try {
     await waitUntil(() => fake.state().eventSubscribers > 0);
@@ -3907,7 +3934,7 @@ test("real V2 Stop with only native steers keeps a later Queue conversion dorman
     await adapter.abort(session.id, "stop");
     const before = fake.state().calls.filter(call => call.includes("/prompt")).length;
     const converted = await adapter.changeDelivery(session.id, steer.messageId, "convert", "queue");
-    await admissionsApplied(adapter);
+    await settle.admissionsSettled();
     expect((await adapter.history(session.id)).queued).toEqual([
       expect.objectContaining({ id: converted.messageId, text: "Do this later", delivery: "queue", paused: true }),
     ]);
@@ -3935,10 +3962,6 @@ test("side answers preserve foreground/history, never share cached personal resp
   await expect(adapter.generate("local", "other", "Why?")).rejects.toThrow("Side answers are not supported");
   await expect(adapter.prompt("local", "prompt", "/btw Why?")).rejects.toThrow("separate side-answer action");
 });
-
-function applyEvent(adapter: ChatAdapter, conversationId: string, event: ProviderEvent): void {
-  for (const update of normalizeProviderEvent(event).updates) adapter.projectionForTests(conversationId).apply(update);
-}
 
 async function waitUntil(predicate: () => boolean, attempts = 1_000): Promise<void> {
   for (let attempt = 0; attempt < attempts && !predicate(); attempt += 1) await Bun.sleep(1);
@@ -3978,24 +4001,20 @@ async function flushRecoveryIo(): Promise<void> {
   for (let turn = 0; turn < 32; turn++) await realpath(process.cwd());
 }
 
-async function admissionsApplied(adapter: ChatAdapter): Promise<void> {
-  const admissions = (adapter as unknown as { promptAdmissions: Map<string, Promise<void>> }).promptAdmissions;
-  await Promise.all([...admissions.values()]);
-}
-
-// Every live event pushed so far has been handled and its updates applied:
-// the pump has parked on the queue again (it asks for the next event only
-// after the previous one is fully handled) and the coalescer holds nothing
-// buffered or mid-flush. What a fixed sleep only hoped for, which a loaded
-// machine running `bun test --parallel` did not grant.
-async function liveEventsApplied(adapter: ChatAdapter, provider: FakeProvider): Promise<void> {
-  await waitUntil(() => provider.eventQueue.waiting);
-  const coalescer = (adapter as unknown as {
-    eventCoalescer: { timer: unknown; buffers: Map<string, unknown>; settled(): Promise<void> } | null;
-  }).eventCoalescer;
-  if (!coalescer) return;
-  await waitUntil(() => coalescer.timer === null && coalescer.buffers.size === 0);
-  await coalescer.settled();
+// An adapter the test drives the way an agent does, through its event stream:
+// the pump runs, and `report` returns once the pump has applied what the
+// agent sent (the settling scheduler watches the event and its flush).
+function driven(provider: FakeProvider, options: Omit<ConstructorParameters<typeof ChatAdapter>[0], "provider" | "taskScheduler">) {
+  const settle = settlingScheduler();
+  const adapter = new ChatAdapter({ ...options, provider, taskScheduler: settle.scheduler });
+  const pump = adapter.startEventPump(); void pump.catch(() => undefined);
+  const report = async (conversationId: string, ...updates: NormalizedProviderUpdate[]) => {
+    provider.emit({ conversationId, eventType: "fixture.update", outcome: "handled", updates });
+    await settle.eventsApplied(provider);
+  };
+  const status = (conversationId: string, value: ConversationStatus) => report(conversationId, { kind: "status", status: value });
+  const dispose = async () => { await adapter.dispose(); await pump; };
+  return { adapter, settle, report, status, dispose };
 }
 
 async function expectInventorySignal(subscription: ConversationInventorySubscription): Promise<void> {
@@ -4014,14 +4033,15 @@ describe("live notification confinement", () => {
     const result = { id: "task:worker", type: "background_task" as const, taskId: "worker", childConversationId: "child", createdAt: 1, description: "Worker", status: "completed" as const, summary: "Report", resultId: "notice" };
     Object.assign(provider, { reconcileBackgroundTasks: async () => [result] });
     const events: AgentNotificationEvent[] = [];
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), onNotification: event => events.push(event) });
+    const projections = new LruProjectionStore();
+    const adapter = new ChatAdapter({ projectionStore: projections, provider, workspacePath: process.cwd(), onNotification: event => events.push(event) });
     await adapter.history("one");
     const pump = adapter.startEventPump();
     const now = Date.now();
     provider.eventQueue.push({ type: "server.connected", data: {} });
     provider.eventQueue.push({ type: "session.next.step.started", data: { sessionID: "child", assistantMessageID: "child-answer", timestamp: now } });
     provider.eventQueue.push({ type: "session.next.step.ended", data: { sessionID: "child", assistantMessageID: "child-answer", finish: "stop", timestamp: now + 1 } });
-    provider.eventQueue.push({ normalized: { conversationId: "one", eventType: "session.inbox.enqueued", outcome: "handled", updates: [{ kind: "upsert", item: result }] } } as unknown as ProviderEvent);
+    provider.emit({ conversationId: "one", eventType: "session.inbox.enqueued", outcome: "handled", updates: [{ kind: "upsert", item: result }] });
     await waitUntil(() => provider.eventQueue.waiting);
     expect(events.filter(event => event.type === "notification")).toEqual([]);
     // OpenCode, not Uatu, resumes the parent to consume the notification.
@@ -4029,7 +4049,7 @@ describe("live notification confinement", () => {
     provider.eventQueue.push({ type: "session.next.step.ended", data: { sessionID: "one", assistantMessageID: "parent-answer", finish: "stop", timestamp: now + 3 } });
     await waitUntil(() => events.some(event => event.type === "notification"));
     expect(events.filter(event => event.type === "notification")).toEqual([expect.objectContaining({ notification: expect.objectContaining({ conversationId: "one", kind: "turn-completed" }) })]);
-    expect(adapter.projectionForTests("one").items().filter(item => item.type === "background_task")).toEqual([result]);
+    expect(projections.open("one").items().filter(item => item.type === "background_task")).toEqual([result]);
     expect(provider.prompts).toEqual([]);
     expect(provider.interrupts).toEqual([]);
     await adapter.dispose(); await pump;
@@ -4385,19 +4405,20 @@ describe("filtered provider event pump", () => {
   test("validates the current session directory before every publication", async () => {
     const provider = new FakeProvider();
     provider.sessions = [fixtureSession("local"), fixtureSession("foreign", `${process.cwd()}-foreign`)];
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g" });
+    const projections = new LruProjectionStore();
+    const adapter = new ChatAdapter({ projectionStore: projections, provider, workspacePath: process.cwd(), generation: "g" });
     const pump = adapter.startEventPump();
     provider.eventQueue.push({ id: "foreign-event", type: "session.next.text.delta", data: { sessionID: "foreign", partID: "x", delta: "secret" } });
     provider.eventQueue.push({ id: "local-event", type: "session.next.text.delta", data: { sessionID: "local", partID: "x", delta: "safe" } });
-    while (adapter.projectionForTests("local").items().length === 0) await Bun.sleep(1);
+    while (projections.open("local").items().length === 0) await Bun.sleep(1);
     provider.sessions[0] = fixtureSession("local", `${process.cwd()}-moved`);
     provider.eventQueue.push({ id: "moved-event", type: "session.next.text.delta", data: { sessionID: "local", partID: "x", delta: " hidden" } });
     await Bun.sleep(1);
     await adapter.stopEventPump();
     await pump;
 
-    expect(adapter.projectionForTests("foreign").items()).toEqual([]);
-    expect(adapter.projectionForTests("local").items()).toEqual([expect.objectContaining({ markdown: "safe" })]);
+    expect(projections.open("foreign").items()).toEqual([]);
+    expect(projections.open("local").items()).toEqual([expect.objectContaining({ markdown: "safe" })]);
   });
 
   test("a pump failure aborts the provider event signal so surviving streams shut down", async () => {
@@ -4422,7 +4443,8 @@ describe("filtered provider event pump", () => {
     const provider = new FakeProvider();
     provider.sessions = [fixtureSession("local")];
     provider.pages.set("first", { items: [{ id: "msg_history", type: "user", time: { created: 1 }, text: "hello from history" }] });
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g" });
+    const projections = new LruProjectionStore();
+    const adapter = new ChatAdapter({ projectionStore: projections, provider, workspacePath: process.cwd(), generation: "g" });
     await adapter.history("local");
     const pump = adapter.startEventPump();
     provider.eventQueue.push({ id: "echo", type: "message.updated", data: { info: { id: "msg_history", role: "user", sessionID: "local", time: { created: 1 } } } });
@@ -4430,7 +4452,7 @@ describe("filtered provider event pump", () => {
     await adapter.stopEventPump();
     await pump;
 
-    expect(adapter.projectionForTests("local").items()).toEqual([expect.objectContaining({ type: "user_message", text: "hello from history" })]);
+    expect(projections.open("local").items()).toEqual([expect.objectContaining({ type: "user_message", text: "hello from history" })]);
   });
 
   test("coalesces streamed deltas into a single published event per window", async () => {
@@ -4439,7 +4461,8 @@ describe("filtered provider event pump", () => {
     // The window is real time; it has to outlast the pump's handling of three queued deltas on a loaded machine, or
     // they straddle two windows.
     const windowMs = 100;
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g", coalesceWindowMs: windowMs });
+    const projections = new LruProjectionStore();
+    const adapter = new ChatAdapter({ projectionStore: projections, provider, workspacePath: process.cwd(), generation: "g", coalesceWindowMs: windowMs });
     const pump = adapter.startEventPump();
     const { events } = await adapter.subscribe("local");
     const received: ChatEvent[] = [];
@@ -4454,7 +4477,7 @@ describe("filtered provider event pump", () => {
     await adapter.stopEventPump();
     await pump;
 
-    expect(adapter.projectionForTests("local").items()).toEqual([expect.objectContaining({ markdown: "Hello" })]);
+    expect(projections.open("local").items()).toEqual([expect.objectContaining({ markdown: "Hello" })]);
     // Three provider deltas within one window publish a single event.
     expect(received).toHaveLength(1);
     expect(received[0]).toEqual(expect.objectContaining({ type: "item.upsert", item: expect.objectContaining({ markdown: "Hello" }) }));
@@ -4470,7 +4493,8 @@ describe("filtered provider event pump", () => {
     const provider = new FakeProvider();
     provider.sessions = [fixtureSession("local")];
     const windowMs = 100;
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g", coalesceWindowMs: windowMs });
+    const projections = new LruProjectionStore();
+    const adapter = new ChatAdapter({ projectionStore: projections, provider, workspacePath: process.cwd(), generation: "g", coalesceWindowMs: windowMs });
     const pump = adapter.startEventPump();
     const { events } = await adapter.subscribe("local");
     const received: ChatEvent[] = [];
@@ -4483,7 +4507,7 @@ describe("filtered provider event pump", () => {
     await adapter.stopEventPump();
     await pump;
 
-    const row = adapter.projectionForTests("local").items().find(item => item.id === "tool:call_1");
+    const row = projections.open("local").items().find(item => item.id === "tool:call_1");
     expect(row).toEqual(expect.objectContaining({ type: "tool", name: "execute", status: "running", input: JSON.stringify({ code: "await tools.tracker.create_issue({ title: \"Login fails\" })" }) }));
     expect(received).toHaveLength(1);
     expect(received[0]).toEqual(expect.objectContaining({ type: "item.upsert", item: expect.objectContaining({ id: "tool:call_1", input: expect.stringContaining("create_issue") }) }));
@@ -4493,16 +4517,17 @@ describe("filtered provider event pump", () => {
   test("evicts the least recently used idle conversation and keeps subscribed ones", async () => {
     const provider = new FakeProvider();
     provider.sessions = [fixtureSession("a"), fixtureSession("b"), fixtureSession("c")];
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g", maxProjections: 2 });
+    const projections = new LruProjectionStore(2);
+    const adapter = new ChatAdapter({ projectionStore: projections, provider, workspacePath: process.cwd(), generation: "g" });
     const { events } = await adapter.subscribe("a");
     await adapter.subscribe("b").then(result => result.events.cancel());
-    const before = adapter.projectionForTests("a");
+    const before = projections.open("a");
 
     await adapter.getConversation("c");
     await adapter.subscribe("c").then(result => result.events.cancel());
 
     // "a" still has a live subscriber, so "b" is the eviction target.
-    expect(adapter.projectionForTests("a")).toBe(before);
+    expect(projections.open("a")).toBe(before);
     events.cancel();
   });
 });
@@ -4545,18 +4570,22 @@ describe("reversible history coordination", () => {
       await gate;
       return [{ id: "task:old-branch", type: "background_task", taskId: "old-branch", description: "Old branch", createdAt: 1, status: "running" }];
     } });
-    const adapter = new ChatAdapter({ provider: fixture.provider, workspacePath: process.cwd(), generation: "g", coalesceWindowMs: 0 });
-    adapter.projectionForTests("session").apply({ kind: "upsert", item: { id: "message:old-prompt", type: "user_message", text: "old branch", createdAt: 1 } });
+    const projections = new LruProjectionStore();
+    const settle = settlingScheduler();
+    const adapter = new ChatAdapter({ projectionStore: projections, taskScheduler: settle.scheduler, provider: fixture.provider, workspacePath: process.cwd(), generation: "g", coalesceWindowMs: 0 });
     const pump = adapter.startEventPump();
     try {
+      // The old branch's prompt is on screen before the stream connects.
+      fixture.provider.emit({ conversationId: "session", eventType: "fixture.update", outcome: "handled", updates: [{ kind: "upsert", item: { id: "message:old-prompt", type: "user_message", text: "old branch", createdAt: 1 } }] });
+      await settle.eventsApplied(fixture.provider);
       fixture.provider.eventQueue.push({ type: "server.connected", data: {} });
       await waitUntil(() => reads === 1);
       expect((await adapter.undo("session", "undo")).outcome).toBe("changed");
       jest.useFakeTimers(); release(); await flushRecoveryIo();
-      expect(adapter.projectionForTests("session").has("task:old-branch")).toBe(false);
+      expect(projections.open("session").has("task:old-branch")).toBe(false);
       jest.advanceTimersByTime(100); await flushRecoveryIo();
       expect(reads).toBe(2);
-      expect(adapter.projectionForTests("session").items()).toEqual([]);
+      expect(projections.open("session").items()).toEqual([]);
       expect(fixture.provider.prompts).toEqual([]);
     } finally { release(); await adapter.dispose(); await pump; jest.useRealTimers(); }
   });
@@ -4572,7 +4601,8 @@ describe("reversible history coordination", () => {
       return { outcome: "changed", state: fixture.state(), restoredDraft: { text: "discard me" } };
     };
     fixture.provider.redo = async () => ({ outcome: "nothing-to-redo", state: fixture.state() });
-    const adapter = new ChatAdapter({ provider: fixture.provider, workspacePath: process.cwd(), generation: "g", coalesceWindowMs: 40 });
+    const projections = new LruProjectionStore();
+    const adapter = new ChatAdapter({ projectionStore: projections, provider: fixture.provider, workspacePath: process.cwd(), generation: "g", coalesceWindowMs: 40 });
     await adapter.history("session");
     const subscription = await adapter.subscribe("session");
     const iterator = subscription.events[Symbol.asyncIterator]();
@@ -4584,7 +4614,7 @@ describe("reversible history coordination", () => {
     const first = await iterator.next();
     expect(first.value).toEqual(expect.objectContaining({ type: "resync", reason: "conversation-rewritten" }));
     await Bun.sleep(80);
-    expect(adapter.projectionForTests("session").items()).toEqual([]);
+    expect(projections.open("session").items()).toEqual([]);
     const duplicate = await Promise.race([iterator.next(), Bun.sleep(30).then(() => "timeout" as const)]);
     expect(duplicate).toBe("timeout");
 
@@ -4649,7 +4679,8 @@ describe("reversible history coordination", () => {
     const fixture = enabled({ staged: false, canUndo: true, canRedo: false }, [original]);
     fixture.provider.undo = async () => ({ outcome: "nothing-to-undo", state: fixture.state() });
     fixture.provider.redo = async () => ({ outcome: "nothing-to-redo", state: fixture.state() });
-    const adapter = new ChatAdapter({ provider: fixture.provider, workspacePath: process.cwd() });
+    const projections = new LruProjectionStore();
+    const adapter = new ChatAdapter({ projectionStore: projections, provider: fixture.provider, workspacePath: process.cwd() });
     await adapter.history("session");
     const inventory = adapter.subscribeInventory();
     await expectInventorySignal(inventory);
@@ -4685,7 +4716,7 @@ describe("reversible history coordination", () => {
     await Bun.sleep(120);
 
     expect(reads).toBe(1);
-    expect(adapter.projectionForTests("session").items()).toEqual([expect.objectContaining({ text: "keep after move" })]);
+    expect(projections.open("session").items()).toEqual([expect.objectContaining({ text: "keep after move" })]);
 
     inventory.cancel();
     await adapter.stopEventPump();
@@ -4707,20 +4738,21 @@ describe("reversible history coordination", () => {
       return { messageId: input.id };
     };
     let id = 0;
-    const adapter = new ChatAdapter({ provider: fixture.provider, workspacePath: process.cwd(), id: () => `id-${++id}` });
-    adapter.projectionForTests("session").statusUpdate("running");
+    const { adapter, status, dispose } = driven(fixture.provider, { workspacePath: process.cwd(), id: () => `id-${++id}` });
+    await status("session", "running");
     const older = await adapter.prompt("session", "older", "older queued");
     fixture.setState({ staged: true, canUndo: false, canRedo: true });
     await adapter.history("session");
-    adapter.projectionForTests("session").statusUpdate("interrupted");
+    await status("session", "interrupted");
 
     const replacement = await adapter.prompt("session", "replacement", "replacement");
     expect(replacement.pending).toBe(false);
     expect(order).toEqual(["replacement"]);
     expect((await adapter.history("session")).queued).toEqual([expect.objectContaining({ id: older.messageId })]);
-    adapter.projectionForTests("session").statusUpdate("completed");
+    await status("session", "completed");
     await waitUntil(() => order.length === 2);
     expect(order).toEqual(["replacement", "older queued"]);
+    await dispose();
   });
 
 });
@@ -4728,14 +4760,15 @@ describe("reversible history coordination", () => {
 describe("prompt, abort, permission, and question mutations", () => {
   test("catalog changes advance the agent revision and invalidate inventory without a conversation", async () => {
     const provider = new FakeProvider();
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g" });
+    const settle = settlingScheduler();
+    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g", taskScheduler: settle.scheduler });
     const inventory = adapter.subscribeInventory();
     await inventory.next();
     const pump = adapter.startEventPump();
     try {
       expect(adapter.catalogRevision()).toBeUndefined();
       provider.eventQueue.push({ type: "catalog.updated", normalized: { updates: [], outcome: "handled", eventType: "catalog.updated", catalogsChanged: true } });
-      await liveEventsApplied(adapter, provider);
+      await settle.eventsApplied(provider);
       await expectInventorySignal(inventory);
       expect(adapter.catalogRevision()).toBe("g:1");
       expect(provider.sessions).toEqual([]);
@@ -4804,8 +4837,9 @@ describe("prompt, abort, permission, and question mutations", () => {
       }
       return stale;
     };
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g" });
-    const events = adapter.projectionForTests("session").replay.handoff(() => null).subscription;
+    const projections = new LruProjectionStore();
+    const adapter = new ChatAdapter({ projectionStore: projections, provider, workspacePath: process.cwd(), generation: "g" });
+    const events = projections.open("session").replay.handoff(() => null).subscription;
     const iterator = events[Symbol.asyncIterator]();
     const pump = adapter.startEventPump();
 
@@ -4970,7 +5004,7 @@ describe("prompt, abort, permission, and question mutations", () => {
       return { messageId: input.id };
     };
     let message = 0;
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g", id: () => `message-${++message}` });
+    const { adapter, status, dispose } = driven(provider, { workspacePath: process.cwd(), generation: "g", id: () => `message-${++message}` });
 
     const first = adapter.prompt("session", "request-1", "use GPT", openai);
     await firstEntered;
@@ -4988,11 +5022,12 @@ describe("prompt, abort, permission, and question mutations", () => {
     expect(calls).toBe(1);
 
     // The turn ending on its own releases the held message to the provider.
-    adapter.projectionForTests("session").statusUpdate("completed");
+    await status("session", "completed");
     await secondEntered;
     releaseSecond();
     expect((await adapter.history("session")).configuration).toEqual({ model: anthropic });
     expect((await adapter.history("session")).queued).toEqual([]);
+    await dispose();
   });
 
   test("manual rename is confined, idempotent, preserves active turns, and prevents first-prompt overwrite", async () => {
@@ -5006,7 +5041,8 @@ describe("prompt, abort, permission, and question mutations", () => {
       provider.sessions[0] = renamed;
       return renamed;
     };
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g", id: () => "message" });
+    const projections = new LruProjectionStore();
+    const { adapter, status, dispose } = driven(provider, { projectionStore: projections, workspacePath: process.cwd(), generation: "g", id: () => "message" });
     const inventory = adapter.subscribeInventory();
     await expectInventorySignal(inventory);
     const subscriber = await adapter.subscribe("session");
@@ -5025,12 +5061,13 @@ describe("prompt, abort, permission, and question mutations", () => {
 
     await expect(adapter.renameConversation("session", "empty", "  ")).rejects.toBeInstanceOf(InvalidConversationTitleError);
     await expect(adapter.renameConversation("session", "large", "é".repeat(101))).rejects.toBeInstanceOf(InvalidConversationTitleError);
-    adapter.projectionForTests("session").statusUpdate("running");
+    await status("session", "running");
     const whileRunning = await adapter.renameConversation("session", "running", "Renamed while running");
     await expectInventorySignal(inventory);
     expect(whileRunning.conversation).toEqual(expect.objectContaining({ title: "Renamed while running", status: "running" }));
-    expect(adapter.projectionForTests("session").status).toBe("running");
+    expect(projections.open("session").status).toBe("running");
     inventory.cancel();
+    await dispose();
   });
 
   test("a manual rename during prompt validation wins over first-prompt naming", async () => {
@@ -5099,7 +5136,7 @@ describe("prompt, abort, permission, and question mutations", () => {
   test("dispatches recognized slash commands without changing the prompt contract", async () => {
     const provider = new FakeProvider();
     provider.sessions = [fixtureSession("session")];
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g", id: () => "message" });
+    const { adapter, status, dispose } = driven(provider, { workspacePath: process.cwd(), generation: "g", id: () => "message" });
     const model = { providerId: "anthropic", modelId: "claude" };
 
     const accepted = await adapter.prompt("session", "request", "/review   API compatibility", model);
@@ -5108,22 +5145,25 @@ describe("prompt, abort, permission, and question mutations", () => {
     expect(provider.commandCalls).toEqual([{ sessionId: "session", id: "message", name: "review", arguments: "API compatibility", listed: expect.objectContaining({ name: "review", kind: "command" }), model }]);
     expect(provider.prompts).toEqual([]);
 
-    adapter.projectionForTests("session").statusUpdate("completed");
+    await status("session", "completed");
     await adapter.prompt("session", "ordinary", "/missing stays ordinary");
     expect(provider.prompts[0]).toEqual(expect.objectContaining({ text: "/missing stays ordinary" }));
+    await dispose();
   });
 
   test("a command's row reads as the text the provider says it sent, whichever row lands first", async () => {
     const provider = new FakeProvider();
     provider.sessions = [fixtureSession("session")];
     provider.commandText = "@review focus";
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g", id: () => "message" });
+    const projections = new LruProjectionStore();
+    const { adapter, report, dispose } = driven(provider, { projectionStore: projections, workspacePath: process.cwd(), generation: "g", id: () => "message" });
     // The provider's own row can land before the acceptance does.
-    adapter.projectionForTests("session").upsert({ id: "message:message", type: "user_message", createdAt: 1, text: "@review focus", requestId: "message" });
+    await report("session", { kind: "upsert", item: { id: "message:message", type: "user_message", createdAt: 1, text: "@review focus", requestId: "message" } });
     await adapter.prompt("session", "request", "/review focus");
-    const rows = adapter.projectionForTests("session").items().filter(item => item.type === "user_message");
+    const rows = projections.open("session").items().filter(item => item.type === "user_message");
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ id: "message:message", text: "@review focus" });
+    await dispose();
   });
 
   test("derives concise titles without reducing numeric prompts to a generic label", () => {
@@ -5209,7 +5249,7 @@ describe("prompt, abort, permission, and question mutations", () => {
     let modelLists = 0;
     const listModels = provider.listModels.bind(provider);
     provider.listModels = async () => { modelLists += 1; return listModels(); };
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g" });
+    const { adapter, status, dispose } = driven(provider, { workspacePath: process.cwd(), generation: "g" });
 
     await adapter.prompt("session", "r1", "think hard", model, undefined, "high");
     expect(provider.prompts[0]).toEqual(expect.objectContaining({ variant: "high" }));
@@ -5217,10 +5257,10 @@ describe("prompt, abort, permission, and question mutations", () => {
     // checks — and a variant is re-sent with every prompt, so an unchanged
     // one must not pay a provider round trip per message.
     expect(modelLists).toBe(1);
-    adapter.projectionForTests("session").statusUpdate("completed");
+    await status("session", "completed");
     await adapter.prompt("session", "r2", "keep thinking", model, undefined, "high");
     expect(modelLists).toBe(1);
-    adapter.projectionForTests("session").statusUpdate("completed");
+    await status("session", "completed");
     // Unknown for this model — refused before dispatch.
     await expect(adapter.prompt("session", "r3", "nope", model, undefined, "ultra")).rejects.toBeInstanceOf(InvalidVariantSelectionError);
 
@@ -5235,6 +5275,7 @@ describe("prompt, abort, permission, and question mutations", () => {
     // check the variant against, and nothing for it to ride — refused.
     const fresh = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g2" });
     await expect(fresh.prompt("session", "r5", "nope", undefined, undefined, "high")).rejects.toBeInstanceOf(InvalidVariantSelectionError);
+    await dispose();
   });
 
   test("maps a provider's unsupported variant to the client selection error", async () => {
@@ -5264,7 +5305,8 @@ describe("prompt, abort, permission, and question mutations", () => {
       provider.sessions[0] = renamed;
       return renamed;
     };
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g", id: () => "message" });
+    const projections = new LruProjectionStore();
+    const { adapter, status, dispose } = driven(provider, { projectionStore: projections, workspacePath: process.cwd(), generation: "g", id: () => "message" });
 
     const pending = adapter.prompt("session", "r1", "fast turn");
     await enteredRename;
@@ -5272,18 +5314,20 @@ describe("prompt, abort, permission, and question mutations", () => {
     // in flight. "sending" ended at acceptance, so this genuine completion
     // must apply — swallowing it as a straggler would leave the conversation
     // "running" forever and the queue never delivering.
-    adapter.projectionForTests("session").apply({ kind: "status", status: "completed" });
-    expect(adapter.projectionForTests("session").status).toBe("completed");
+    await status("session", "completed");
+    expect(projections.open("session").status).toBe("completed");
     releaseRename();
     await pending;
-    expect(adapter.projectionForTests("session").status).toBe("completed");
+    expect(projections.open("session").status).toBe("completed");
+    await dispose();
   });
 
   test("a completion that outruns the acceptance response wins over the optimistic promotion", async () => {
     const provider = new FakeProvider();
     provider.sessions = [fixtureSession("session")];
     let message = 0;
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g", id: () => `id-${++message}` });
+    const projections = new LruProjectionStore();
+    const { adapter, status, dispose } = driven(provider, { projectionStore: projections, workspacePath: process.cwd(), generation: "g", id: () => `id-${++message}` });
 
     // The classic command route resolves only when the whole turn finishes,
     // so the turn's genuine completion can reach the pump before the
@@ -5301,10 +5345,11 @@ describe("prompt, abort, permission, and question mutations", () => {
     };
     const pending = adapter.prompt("session", "r1", "finishes before acceptance");
     await enteredDispatch;
-    adapter.projectionForTests("session").apply({ kind: "status", status: "completed" });
+    await status("session", "completed");
     releaseAcceptance();
     await pending;
-    expect(adapter.projectionForTests("session").status).toBe("completed");
+    expect(projections.open("session").status).toBe("completed");
+    await dispose();
   });
 
   for (const first of ["background", "stop"] as const) test(`${first} admission serializes against the other parent action without sending held input`, async () => {
@@ -5318,8 +5363,8 @@ describe("prompt, abort, permission, and question mutations", () => {
       backgroundBlockingWork: async () => { calls.push("background"); if (first === "background") await gate; },
       interrupt: async (_id: string, options: { resume: boolean }) => { expect(options).toEqual({ resume: false }); calls.push("stop"); if (first === "stop") await gate; },
     });
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g" });
-    adapter.projectionForTests("session").statusUpdate("running");
+    const { adapter, status, dispose } = driven(provider, { workspacePath: process.cwd(), generation: "g" });
+    await status("session", "running");
     await adapter.prompt("session", "held", "Keep queued", undefined, undefined, undefined, undefined, "queue");
     const start = (kind: "background" | "stop") => kind === "background" ? adapter.backgroundBlockingWork("session", "background") : adapter.abort("session", "stop");
     const one = start(first);
@@ -5332,15 +5377,16 @@ describe("prompt, abort, permission, and question mutations", () => {
     expect(calls).toEqual([first, first === "background" ? "stop" : "background"]);
     expect(provider.prompts).toEqual([]);
     expect((await adapter.history("session")).queued?.map(item => item.text)).toEqual(["Keep queued"]);
-    await adapter.dispose();
+    await dispose();
   });
   test("joins duplicate prompts, holds busy submissions, and preserves content on abort", async () => {
     const provider = new FakeProvider();
     provider.sessions = [fixtureSession("session")];
     let nextId = 0;
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g", id: () => `message-${++nextId}` });
-    const projection = adapter.projectionForTests("session");
-    projection.upsert({ id: "part:answer", type: "assistant_message", createdAt: 1, markdown: "Completed content" });
+    const projections = new LruProjectionStore();
+    const { adapter, report, dispose } = driven(provider, { projectionStore: projections, workspacePath: process.cwd(), generation: "g", id: () => `message-${++nextId}` });
+    await report("session", { kind: "upsert", item: { id: "part:answer", type: "assistant_message", createdAt: 1, markdown: "Completed content" } });
+    const projection = projections.open("session");
 
     const [first, duplicate] = await Promise.all([
       adapter.prompt("session", "request-1", "first"),
@@ -5366,22 +5412,24 @@ describe("prompt, abort, permission, and question mutations", () => {
     expect(provider.prompts).toHaveLength(1);
     await expect(adapter.removeQueued("session", held.messageId, "remove-1")).resolves.toEqual({ removed: true });
     await expect(adapter.removeQueued("session", held.messageId, "remove-2")).rejects.toBeInstanceOf(QueuedMessageNotHeldError);
+    await dispose();
   });
 
   test("maps completed and failed provider transitions", async () => {
     const provider = new FakeProvider();
     provider.sessions = [fixtureSession("session")];
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g" });
+    const projections = new LruProjectionStore();
+    const adapter = new ChatAdapter({ projectionStore: projections, provider, workspacePath: process.cwd(), generation: "g" });
     const pump = adapter.startEventPump();
     provider.eventQueue.push({ id: "idle", type: "session.idle", data: { sessionID: "session" } });
     provider.eventQueue.push({ id: "error", type: "session.error", data: { sessionID: "session", error: { type: "unknown", message: "failed" } } });
-    for (let attempt = 0; attempt < 100 && adapter.projectionForTests("session").status !== "failed"; attempt += 1) {
+    for (let attempt = 0; attempt < 100 && projections.open("session").status !== "failed"; attempt += 1) {
       await Bun.sleep(1);
     }
     await adapter.stopEventPump();
     await pump;
-    expect(adapter.projectionForTests("session").status).toBe("failed");
-    expect(adapter.projectionForTests("session").items()).toContainEqual(expect.objectContaining({ type: "notice", level: "error", message: "failed" }));
+    expect(projections.open("session").status).toBe("failed");
+    expect(projections.open("session").items()).toContainEqual(expect.objectContaining({ type: "notice", level: "error", message: "failed" }));
   });
 });
 
@@ -5395,16 +5443,17 @@ describe("discarded event accounting", () => {
     const provider = new FakeProvider();
     provider.sessions = [fixtureSession("local")];
     const metrics = counters();
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), metrics, coalesceWindowMs: 1 });
+    const projections = new LruProjectionStore();
+    const adapter = new ChatAdapter({ projectionStore: projections, provider, workspacePath: process.cwd(), metrics, coalesceWindowMs: 1 });
     const pump = adapter.startEventPump();
 
     provider.eventQueue.push({ id: "u1", type: "totally.unknown.event", data: { sessionID: "local" } } as never);
     provider.eventQueue.push({ id: "d1", type: "session.next.text.delta", data: { sessionID: "local", partID: "p", delta: "after" } });
-    while (adapter.projectionForTests("local").items().length === 0) await Bun.sleep(1);
+    while (projections.open("local").items().length === 0) await Bun.sleep(1);
 
     expect(metrics.values["chat.event.unrecognized.totally.unknown.event"]).toBe(1);
     // The event after the unrecognized one still landed.
-    expect(JSON.stringify(adapter.projectionForTests("local").items())).toContain("after");
+    expect(JSON.stringify(projections.open("local").items())).toContain("after");
     await adapter.stopEventPump();
     await pump;
   });
@@ -5413,16 +5462,17 @@ describe("discarded event accounting", () => {
     const provider = new FakeProvider();
     provider.sessions = [fixtureSession("local")];
     const metrics = counters();
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), metrics, coalesceWindowMs: 1 });
+    const projections = new LruProjectionStore();
+    const adapter = new ChatAdapter({ projectionStore: projections, provider, workspacePath: process.cwd(), metrics, coalesceWindowMs: 1 });
     const pump = adapter.startEventPump();
 
     // `permission.v2.asked` requires an id; without one its accessor throws.
     provider.eventQueue.push({ id: "bad", type: "permission.v2.asked", data: { sessionID: "local" } } as never);
     provider.eventQueue.push({ id: "d1", type: "session.next.text.delta", data: { sessionID: "local", partID: "p", delta: "survived" } });
-    while (adapter.projectionForTests("local").items().length === 0) await Bun.sleep(1);
+    while (projections.open("local").items().length === 0) await Bun.sleep(1);
 
     expect(metrics.values["chat.event.unparseable.permission.v2.asked"]).toBe(1);
-    expect(JSON.stringify(adapter.projectionForTests("local").items())).toContain("survived");
+    expect(JSON.stringify(projections.open("local").items())).toContain("survived");
     await adapter.stopEventPump();
     await pump;
   });
@@ -5431,13 +5481,14 @@ describe("discarded event accounting", () => {
     const provider = new FakeProvider();
     provider.sessions = [fixtureSession("local")];
     const metrics = counters();
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), metrics, coalesceWindowMs: 1 });
+    const projections = new LruProjectionStore();
+    const adapter = new ChatAdapter({ projectionStore: projections, provider, workspacePath: process.cwd(), metrics, coalesceWindowMs: 1 });
     const pump = adapter.startEventPump();
 
     provider.eventQueue.push({ id: "hb", type: "server.heartbeat", data: {} } as never);
     provider.eventQueue.push({ id: "cd", type: "session.next.compaction.delta", data: { sessionID: "local" } } as never);
     provider.eventQueue.push({ id: "d1", type: "session.next.text.delta", data: { sessionID: "local", partID: "p", delta: "ok" } });
-    while (adapter.projectionForTests("local").items().length === 0) await Bun.sleep(1);
+    while (projections.open("local").items().length === 0) await Bun.sleep(1);
 
     expect(Object.keys(metrics.values).filter(key => key.startsWith("chat.event."))).toEqual([]);
     await adapter.stopEventPump();
@@ -5448,14 +5499,15 @@ describe("discarded event accounting", () => {
     const provider = new FakeProvider();
     provider.sessions = [fixtureSession("local")];
     const metrics = counters();
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), metrics, coalesceWindowMs: 1 });
+    const projections = new LruProjectionStore();
+    const adapter = new ChatAdapter({ projectionStore: projections, provider, workspacePath: process.cwd(), metrics, coalesceWindowMs: 1 });
     const pump = adapter.startEventPump();
 
     for (let index = 0; index < 70; index += 1) {
       provider.eventQueue.push({ id: `u${index}`, type: `unknown.type.${index}`, data: { sessionID: "local" } } as never);
     }
     provider.eventQueue.push({ id: "d1", type: "session.next.text.delta", data: { sessionID: "local", partID: "p", delta: "last" } });
-    while (adapter.projectionForTests("local").items().length === 0) await Bun.sleep(1);
+    while (projections.open("local").items().length === 0) await Bun.sleep(1);
 
     const keys = Object.keys(metrics.values).filter(key => key.startsWith("chat.event.unrecognized."));
     expect(keys.length).toBe(65);
@@ -5468,12 +5520,13 @@ describe("discarded event accounting", () => {
     const provider = new FakeProvider();
     provider.sessions = [fixtureSession("local")];
     const metrics = counters();
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), metrics, coalesceWindowMs: 1 });
+    const projections = new LruProjectionStore();
+    const adapter = new ChatAdapter({ projectionStore: projections, provider, workspacePath: process.cwd(), metrics, coalesceWindowMs: 1 });
     const pump = adapter.startEventPump();
 
     provider.eventQueue.push({ id: "p1", type: "message.part.updated", data: { sessionID: "local", part: { id: "prt", messageID: "m", sessionID: "local", type: "patch" } } } as never);
     provider.eventQueue.push({ id: "d1", type: "session.next.text.delta", data: { sessionID: "local", partID: "p", delta: "after" } });
-    while (adapter.projectionForTests("local").items().length === 0) await Bun.sleep(1);
+    while (projections.open("local").items().length === 0) await Bun.sleep(1);
 
     expect(metrics.values["chat.block.unrecognized.patch"]).toBe(1);
     expect(Object.keys(metrics.values).filter(key => key.startsWith("chat.event."))).toEqual([]);
@@ -5485,13 +5538,14 @@ describe("discarded event accounting", () => {
     const provider = new FakeProvider();
     provider.sessions = [fixtureSession("local")];
     const metrics = counters();
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), metrics, coalesceWindowMs: 1 });
+    const projections = new LruProjectionStore();
+    const adapter = new ChatAdapter({ projectionStore: projections, provider, workspacePath: process.cwd(), metrics, coalesceWindowMs: 1 });
     const pump = adapter.startEventPump();
 
     const normalized = { ...normalizeClaudeMessage({ type: "system", subtype: "model_refusal_no_fallback", uuid: "s1" }, createClaudeEventMemory(), "live"), conversationId: "local" };
     provider.eventQueue.push({ normalized } as never);
     provider.eventQueue.push({ id: "d1", type: "session.next.text.delta", data: { sessionID: "local", partID: "p", delta: "after" } });
-    while (adapter.projectionForTests("local").items().length === 0) await Bun.sleep(1);
+    while (projections.open("local").items().length === 0) await Bun.sleep(1);
 
     expect(metrics.values["chat.event.unrecognized.system.model_refusal_no_fallback"]).toBe(1);
     await adapter.stopEventPump();
@@ -5506,12 +5560,13 @@ describe("discarded event accounting", () => {
     const provider = new FakeProvider();
     provider.sessions = [fixtureSession("local")];
     const registry = new MetricsRegistry();
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), metrics: registry, coalesceWindowMs: 1 });
+    const projections = new LruProjectionStore();
+    const adapter = new ChatAdapter({ projectionStore: projections, provider, workspacePath: process.cwd(), metrics: registry, coalesceWindowMs: 1 });
     const pump = adapter.startEventPump();
 
     provider.eventQueue.push({ id: "u1", type: "question.asked.someday", data: { sessionID: "local" } } as never);
     provider.eventQueue.push({ id: "d1", type: "session.next.text.delta", data: { sessionID: "local", partID: "p", delta: "ok" } });
-    while (adapter.projectionForTests("local").items().length === 0) await Bun.sleep(1);
+    while (projections.open("local").items().length === 0) await Bun.sleep(1);
 
     expect(registry.snapshot().counters["chat.event.unrecognized.question.asked.someday"]).toBe(1);
     await adapter.stopEventPump();
@@ -5522,7 +5577,8 @@ describe("discarded event accounting", () => {
     const provider = new FakeProvider();
     provider.sessions = [fixtureSession("local")];
     const metrics = counters();
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), metrics, coalesceWindowMs: 1 });
+    const projections = new LruProjectionStore();
+    const adapter = new ChatAdapter({ projectionStore: projections, provider, workspacePath: process.cwd(), metrics, coalesceWindowMs: 1 });
     const pump = adapter.startEventPump();
 
     provider.eventQueue.push({
@@ -5531,7 +5587,7 @@ describe("discarded event accounting", () => {
       data: { sessionID: "local", contents: "PRIVATE-FILE-CONTENTS" },
     } as never);
     provider.eventQueue.push({ id: "d1", type: "session.next.text.delta", data: { sessionID: "local", partID: "p", delta: "ok" } });
-    while (adapter.projectionForTests("local").items().length === 0) await Bun.sleep(1);
+    while (projections.open("local").items().length === 0) await Bun.sleep(1);
 
     expect(JSON.stringify(metrics.values)).not.toContain("PRIVATE-FILE-CONTENTS");
     await adapter.stopEventPump();
@@ -5584,8 +5640,9 @@ describe("pending permission recovery", () => {
     }] });
     const listMessages = provider.readMessages.bind(provider);
     provider.readMessages = async (sessionId, options) => (sessionId === "child" ? { items: childVisible as never[] } : listMessages(sessionId, options));
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g", coalesceWindowMs: 1 });
-    const row = () => adapter.projectionForTests("parent").items().find(item => item.type === "tool") as { usage?: { input?: number; output?: number; costUsd?: number } } | undefined;
+    const projections = new LruProjectionStore();
+    const adapter = new ChatAdapter({ projectionStore: projections, provider, workspacePath: process.cwd(), generation: "g", coalesceWindowMs: 1 });
+    const row = () => projections.open("parent").items().find(item => item.type === "tool") as { usage?: { input?: number; output?: number; costUsd?: number } } | undefined;
     await adapter.history("parent");
     expect(row()?.usage?.costUsd).toBe(0.75);
 
@@ -5616,8 +5673,9 @@ describe("pending permission recovery", () => {
     let childVisible: unknown[] = [prompt("p1", 2), reply("m1", 3, 1_000, 0.5), prompt("p2", 6), reply("m2", 7, 400, 0.2)];
     const listMessages = provider.readMessages.bind(provider);
     provider.readMessages = async (sessionId, options) => (sessionId === "child" ? { items: childVisible as never[] } : listMessages(sessionId, options));
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g", coalesceWindowMs: 1 });
-    const rows = () => rowsOf(adapter.projectionForTests("parent").items());
+    const projections = new LruProjectionStore();
+    const adapter = new ChatAdapter({ projectionStore: projections, provider, workspacePath: process.cwd(), generation: "g", coalesceWindowMs: 1 });
+    const rows = () => rowsOf(projections.open("parent").items());
     await adapter.history("parent");
     expect(rows().map(row => row.usage?.costUsd)).toEqual([0.5, 0.2]);
 
@@ -5655,8 +5713,9 @@ describe("pending permission recovery", () => {
       if (sessionId === "parent") return { items: parentVisible as never[] };
       return listMessages(sessionId, options);
     };
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g", coalesceWindowMs: 1 });
-    const row = () => adapter.projectionForTests("parent").items().find(item => item.type === "tool") as { usage?: { costUsd?: number } } | undefined;
+    const projections = new LruProjectionStore();
+    const adapter = new ChatAdapter({ projectionStore: projections, provider, workspacePath: process.cwd(), generation: "g", coalesceWindowMs: 1 });
+    const row = () => projections.open("parent").items().find(item => item.type === "tool") as { usage?: { costUsd?: number } } | undefined;
     await adapter.history("parent");
     expect(row()?.usage?.costUsd).toBe(0.5);
 
@@ -5665,7 +5724,7 @@ describe("pending permission recovery", () => {
     const pump = adapter.startEventPump();
     parentVisible = [launcher];
     provider.eventQueue.push({ type: "session.next.revert.staged", data: { sessionID: "parent" } } as never);
-    while (adapter.projectionForTests("parent").items().some(item => item.id === "message:later")) await Bun.sleep(1);
+    while (projections.open("parent").items().some(item => item.id === "message:later")) await Bun.sleep(1);
     expect(row()?.usage?.costUsd).toBe(0.5);
     await adapter.stopEventPump();
     await pump;
@@ -5683,7 +5742,8 @@ describe("prompt attachments", () => {
   test("locates stored bytes at dispatch and hands the provider neutral refs with the sniffed type", async () => {
     const provider = new FakeProvider();
     provider.sessions = [fixtureSession("session")];
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g", resolveAttachment });
+    const projections = new LruProjectionStore();
+    const adapter = new ChatAdapter({ projectionStore: projections, provider, workspacePath: process.cwd(), generation: "g", resolveAttachment });
     // The client claims image/png; the store sniffed webp. The store wins on
     // both the provider hand-off and the projected reference.
     const accepted = await adapter.prompt("session", "r1", "look at this", undefined, undefined, undefined, [ref("22222222-2222-4333-8444-555555555555", "actually.webp")]);
@@ -5694,7 +5754,7 @@ describe("prompt attachments", () => {
       mimeType: "image/webp",
       absolutePath: "/state/attachments/ws/22222222-2222-4333-8444-555555555555.webp",
     }]);
-    expect(adapter.projectionForTests("session").items()).toContainEqual(expect.objectContaining({
+    expect(projections.open("session").items()).toContainEqual(expect.objectContaining({
       type: "user_message",
       text: "look at this",
       attachments: [{ id: "22222222-2222-4333-8444-555555555555", name: "actually.webp", mimeType: "image/webp" }],
@@ -5824,23 +5884,26 @@ describe("sparse user-message updates preserve attachments", () => {
   test("an attachment-less upsert for the same message keeps the thumbnails", async () => {
     const provider = new FakeProvider();
     provider.sessions = [fixtureSession("session")];
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g" });
-    const projection = adapter.projectionForTests("session");
+    const projections = new LruProjectionStore();
+    const { report, dispose } = driven(provider, { projectionStore: projections, workspacePath: process.cwd(), generation: "g" });
+    const upsert = (item: ConversationItem) => report("session", { kind: "upsert", item });
+    const projection = projections.open("session");
     const attachments = [{ id: "11111111-2222-4333-8444-555555555555", name: "shot.png", mimeType: "image/png" }];
-    projection.upsert({ id: "message:m1", type: "user_message", createdAt: 1, text: "look", requestId: "r1", attachments });
+    await upsert({ id: "message:m1", type: "user_message", createdAt: 1, text: "look", requestId: "r1", attachments });
 
     // A classic event alias knows nothing of attachments: text-only restate.
-    projection.upsert({ id: "message:m1", type: "user_message", createdAt: 1, text: "look" });
+    await upsert({ id: "message:m1", type: "user_message", createdAt: 1, text: "look" });
     expect(projection.items()[0]).toEqual(expect.objectContaining({ text: "look", requestId: "r1", attachments }));
 
     // An empty-parts message.updated frame: empty text AND no attachments.
-    projection.upsert({ id: "message:m1", type: "user_message", createdAt: 1, text: "" });
+    await upsert({ id: "message:m1", type: "user_message", createdAt: 1, text: "" });
     expect(projection.items()[0]).toEqual(expect.objectContaining({ text: "look", attachments }));
 
     // An update that does carry attachments is authoritative, not sparse.
     const replaced = [{ id: "22222222-2222-4333-8444-555555555555", name: "other.png", mimeType: "image/webp" }];
-    projection.upsert({ id: "message:m1", type: "user_message", createdAt: 1, text: "look", attachments: replaced });
+    await upsert({ id: "message:m1", type: "user_message", createdAt: 1, text: "look", attachments: replaced });
     expect(projection.items()[0]).toEqual(expect.objectContaining({ attachments: replaced }));
+    await dispose();
   });
 });
 
@@ -5860,17 +5923,15 @@ describe("image-only prompts reach the provider", () => {
 });
 
 describe("workspace activity summary", () => {
+  // The agent reports each conversation's turn and requests through its event
+  // stream; the test waits until the pump has applied what it pushed.
   function activityAdapter(options: { maxProjections?: number } = {}) {
     let changes = 0;
     const provider = new FakeProvider();
-    const adapter = new ChatAdapter({
-      provider,
-      workspacePath: process.cwd(),
-      generation: "activity",
-      onActivityChange: () => { changes += 1; },
-      ...options,
-    });
-    return { adapter, provider, changes: () => changes };
+    provider.sessions = [fixtureSession("a"), fixtureSession("b")];
+    const projections = new LruProjectionStore(options.maxProjections);
+    const live = driven(provider, { projectionStore: projections, workspacePath: process.cwd(), generation: "activity", onActivityChange: () => { changes += 1; } });
+    return { ...live, provider, projections, changes: () => changes };
   }
 
   function permission(requestId: string, status: "pending" | "resolved" = "pending"): ConversationItem {
@@ -5897,99 +5958,114 @@ describe("workspace activity summary", () => {
     };
   }
 
-  test("a turn in flight in any conversation is working, and only a change of the summary is reported", () => {
-    const { adapter, changes } = activityAdapter();
-    expect(adapter.activity()).toEqual({ working: false, awaiting: false, unresolved: false });
-    adapter.projectionForTests("a").apply({ kind: "status", status: "running" });
-    expect(adapter.activity()).toEqual({ working: true, awaiting: false, unresolved: false });
-    expect(changes()).toBe(1);
-    // A second live turn, and the first ending while the second runs, leave
-    // the summary where it was.
-    adapter.projectionForTests("b").apply({ kind: "status", status: "compacting" });
-    adapter.projectionForTests("a").apply({ kind: "status", status: "completed" });
-    expect(adapter.activity()).toEqual({ working: true, awaiting: false, unresolved: false });
-    expect(changes()).toBe(1);
-    adapter.projectionForTests("b").apply({ kind: "status", status: "idle" });
-    expect(adapter.activity()).toEqual({ working: false, awaiting: false, unresolved: false });
-    expect(changes()).toBe(2);
+  test("a turn in flight in any conversation is working, and only a change of the summary is reported", async () => {
+    const { adapter, status, dispose, changes } = activityAdapter();
+    try {
+      expect(adapter.activity()).toEqual({ working: false, awaiting: false, unresolved: false });
+      await status("a", "running");
+      expect(adapter.activity()).toEqual({ working: true, awaiting: false, unresolved: false });
+      expect(changes()).toBe(1);
+      // A second live turn, and the first ending while the second runs, leave
+      // the summary where it was.
+      await status("b", "compacting");
+      await status("a", "completed");
+      expect(adapter.activity()).toEqual({ working: true, awaiting: false, unresolved: false });
+      expect(changes()).toBe(1);
+      await status("b", "idle");
+      expect(adapter.activity()).toEqual({ working: false, awaiting: false, unresolved: false });
+      expect(changes()).toBe(2);
+    } finally { await dispose(); }
   });
 
-  test("a turn that ends into live background work keeps the workspace working without a change", () => {
-    const { adapter, changes } = activityAdapter();
-    adapter.projectionForTests("a").apply({ kind: "status", status: "running" });
-    expect(adapter.activity()).toEqual({ working: true, awaiting: false, unresolved: false });
-    expect(changes()).toBe(1);
-    // The turn ended but the agent still holds a backgrounded task: the
-    // summary reads the same, so nothing is reported.
-    adapter.projectionForTests("a").apply({ kind: "status", status: "background" });
-    expect(adapter.activity()).toEqual({ working: true, awaiting: false, unresolved: false });
-    expect(changes()).toBe(1);
+  test("a turn that ends into live background work keeps the workspace working without a change", async () => {
+    const { adapter, status, dispose, changes } = activityAdapter();
+    try {
+      await status("a", "running");
+      expect(adapter.activity()).toEqual({ working: true, awaiting: false, unresolved: false });
+      expect(changes()).toBe(1);
+      // The turn ended but the agent still holds a backgrounded task: the
+      // summary reads the same, so nothing is reported.
+      await status("a", "background");
+      expect(adapter.activity()).toEqual({ working: true, awaiting: false, unresolved: false });
+      expect(changes()).toBe(1);
+    } finally { await dispose(); }
   });
 
-  test("background work going quiet stops working with exactly one change", () => {
-    const { adapter, changes } = activityAdapter();
-    adapter.projectionForTests("a").apply({ kind: "status", status: "running" });
-    adapter.projectionForTests("a").apply({ kind: "status", status: "background" });
-    expect(changes()).toBe(1);
-    adapter.projectionForTests("a").apply({ kind: "status", status: "idle" });
-    expect(adapter.activity()).toEqual({ working: false, awaiting: false, unresolved: false });
-    expect(changes()).toBe(2);
+  test("background work going quiet stops working with exactly one change", async () => {
+    const { adapter, status, dispose, changes } = activityAdapter();
+    try {
+      await status("a", "running");
+      await status("a", "background");
+      expect(changes()).toBe(1);
+      await status("a", "idle");
+      expect(adapter.activity()).toEqual({ working: false, awaiting: false, unresolved: false });
+      expect(changes()).toBe(2);
+    } finally { await dispose(); }
   });
 
   test("a conversation deleted while in background stops counting as working", async () => {
-    const { adapter, provider, changes } = activityAdapter();
+    const { adapter, provider, status, dispose, changes } = activityAdapter();
     const local = fixtureSession("a");
     provider.sessions = [local];
-    const pump = adapter.startEventPump();
-    adapter.projectionForTests("a").apply({ kind: "status", status: "running" });
-    adapter.projectionForTests("a").apply({ kind: "status", status: "background" });
-    expect(adapter.activity()).toEqual({ working: true, awaiting: false, unresolved: false });
-    const before = changes();
-    provider.sessions = [];
-    provider.eventQueue.push({ type: "session.deleted", data: { info: local } });
-    await waitUntil(() => changes() > before);
-    await Bun.sleep(20);
-    expect(adapter.activity()).toEqual({ working: false, awaiting: false, unresolved: false });
-    expect(changes() - before).toBe(1);
-    await adapter.dispose();
-    await pump;
+    try {
+      await status("a", "running");
+      await status("a", "background");
+      expect(adapter.activity()).toEqual({ working: true, awaiting: false, unresolved: false });
+      const before = changes();
+      provider.sessions = [];
+      provider.eventQueue.push({ type: "session.deleted", data: { info: local } });
+      await waitUntil(() => changes() > before);
+      await Bun.sleep(20);
+      expect(adapter.activity()).toEqual({ working: false, awaiting: false, unresolved: false });
+      expect(changes() - before).toBe(1);
+    } finally { await dispose(); }
   });
 
-  test("a pending permission or question awaits the user until it settles or is withdrawn", () => {
-    const { adapter, changes } = activityAdapter();
-    adapter.projectionForTests("a").apply({ kind: "upsert", item: permission("p1") });
-    expect(adapter.activity()).toEqual({ working: false, awaiting: true, unresolved: false });
-    expect(changes()).toBe(1);
-    adapter.projectionForTests("b").apply({ kind: "upsert", item: question("q1") });
-    adapter.projectionForTests("a").apply({ kind: "upsert", item: permission("p1", "resolved") });
-    expect(adapter.activity().awaiting).toBe(true);
-    expect(changes()).toBe(1);
-    adapter.projectionForTests("b").apply({ kind: "remove", itemId: "question:q1" });
-    expect(adapter.activity()).toEqual({ working: false, awaiting: false, unresolved: false });
-    expect(changes()).toBe(2);
-    // A resync rewrite rebuilds the timeline from history, which carries no
-    // requests: what it drops no longer counts.
-    adapter.projectionForTests("a").apply({ kind: "upsert", item: permission("p2") });
-    expect(adapter.activity().awaiting).toBe(true);
-    adapter.projectionForTests("a").replace([]);
-    expect(adapter.activity().awaiting).toBe(false);
+  test("a pending permission or question awaits the user until it settles or is withdrawn", async () => {
+    const { adapter, projections, report, dispose, changes } = activityAdapter();
+    try {
+      await report("a", { kind: "upsert", item: permission("p1") });
+      expect(adapter.activity()).toEqual({ working: false, awaiting: true, unresolved: false });
+      expect(changes()).toBe(1);
+      await report("b", { kind: "upsert", item: question("q1") });
+      await report("a", { kind: "upsert", item: permission("p1", "resolved") });
+      expect(adapter.activity().awaiting).toBe(true);
+      expect(changes()).toBe(1);
+      await report("b", { kind: "remove", itemId: "question:q1" });
+      expect(adapter.activity()).toEqual({ working: false, awaiting: false, unresolved: false });
+      expect(changes()).toBe(2);
+      // A resync rewrite rebuilds the timeline from history, which carries no
+      // requests: what it drops no longer counts. (A history read here would
+      // carry the request over, as the provider cannot list its requests, so
+      // the rewrite is injected through the projection store.)
+      await report("a", { kind: "upsert", item: permission("p2") });
+      expect(adapter.activity().awaiting).toBe(true);
+      projections.open("a").replace([]);
+      expect(adapter.activity().awaiting).toBe(false);
+    } finally { await dispose(); }
   });
 
-  test("a waiting request outlives its conversation's eviction and clears on a content-less resolution", () => {
-    const { adapter } = activityAdapter({ maxProjections: 1 });
-    adapter.projectionForTests("a").apply({ kind: "upsert", item: permission("p1") });
-    // Opening another conversation evicts the quiet one — and a conversation
-    // blocked on the user is exactly the quiet one.
-    adapter.projectionForTests("b");
-    const recreated = adapter.projectionForTests("a");
-    expect(recreated.has("permission:p1")).toBe(false);
-    expect(adapter.activity().awaiting).toBe(true);
-    // The classic reply event carries no action or resources, so the fresh
-    // projection drops it for lack of content — but it still settles the
-    // request.
-    recreated.apply({ kind: "upsert", item: { ...permission("p1", "resolved"), resources: [] } as ConversationItem });
-    expect(recreated.has("permission:p1")).toBe(false);
-    expect(adapter.activity().awaiting).toBe(false);
+  test("a waiting request outlives its conversation's eviction and clears on a content-less resolution", async () => {
+    const { adapter, projections, report, dispose } = activityAdapter({ maxProjections: 1 });
+    try {
+      await report("a", { kind: "upsert", item: permission("p1") });
+      const evicted = projections.get("a");
+      // Opening another conversation evicts the quiet one — and a conversation
+      // blocked on the user is exactly the quiet one.
+      await adapter.history("b");
+      expect(projections.get("a")).toBeUndefined();
+      const recreated = projections.open("a");
+      expect(recreated).not.toBe(evicted);
+      expect(recreated.has("permission:p1")).toBe(false);
+      expect(adapter.activity().awaiting).toBe(true);
+      // The classic reply event carries no action or resources, so the fresh
+      // projection drops it for lack of content — but it still settles the
+      // request.
+      await report("a", { kind: "upsert", item: { ...permission("p1", "resolved"), resources: [] } as ConversationItem });
+      expect(projections.get("a")).toBe(recreated);
+      expect(recreated.has("permission:p1")).toBe(false);
+      expect(adapter.activity().awaiting).toBe(false);
+    } finally { await dispose(); }
   });
 
   // Once a conversation leaves the workspace, requireSession rejects its later
@@ -5997,41 +6073,38 @@ describe("workspace activity summary", () => {
   for (const leave of ["moved out of the workspace", "deleted"] as const) {
     for (const [kind, request] of [["permission", permission("p1")], ["question", question("q1")]] as const) {
       test(`a running conversation with a pending ${kind} stops counting once ${leave}`, async () => {
-        const { adapter, provider, changes } = activityAdapter();
+        const { adapter, provider, report, dispose, changes } = activityAdapter();
         const local = fixtureSession("a");
         provider.sessions = [local];
-        const pump = adapter.startEventPump();
-        adapter.projectionForTests("a").apply({ kind: "status", status: "running" });
-        adapter.projectionForTests("a").apply({ kind: "upsert", item: request });
-        expect(adapter.activity()).toEqual({ working: true, awaiting: true, unresolved: false });
-        const before = changes();
+        try {
+          await report("a", { kind: "status", status: "running" }, { kind: "upsert", item: request });
+          expect(adapter.activity()).toEqual({ working: true, awaiting: true, unresolved: false });
+          const before = changes();
 
-        if (leave === "deleted") {
-          provider.sessions = [];
-          provider.eventQueue.push({ type: "session.deleted", data: { info: local } });
-        } else {
-          const moved = fixtureSession("a", `${process.cwd()}-moved`);
-          provider.sessions = [moved];
-          provider.eventQueue.push({ type: "session.updated", data: { info: moved } });
-        }
-        await waitUntil(() => changes() > before);
-        await Bun.sleep(20);
-        expect(adapter.activity()).toEqual({ working: false, awaiting: false, unresolved: false });
-        expect(changes() - before).toBe(1);
+          if (leave === "deleted") {
+            provider.sessions = [];
+            provider.eventQueue.push({ type: "session.deleted", data: { info: local } });
+          } else {
+            const moved = fixtureSession("a", `${process.cwd()}-moved`);
+            provider.sessions = [moved];
+            provider.eventQueue.push({ type: "session.updated", data: { info: moved } });
+          }
+          await waitUntil(() => changes() > before);
+          await Bun.sleep(20);
+          expect(adapter.activity()).toEqual({ working: false, awaiting: false, unresolved: false });
+          expect(changes() - before).toBe(1);
 
-        if (leave === "moved out of the workspace") {
-          // Moving back re-derives activity from new events; the request the
-          // move-out forgot is not resurrected from the retained timeline.
-          provider.sessions = [local];
-          provider.eventQueue.push({ type: "session.updated", data: { info: local } });
-          provider.eventQueue.push({ type: "session.status", data: { sessionID: "a", status: { type: "busy" } } });
-          await waitUntil(() => adapter.activity().working);
-          expect(adapter.activity()).toEqual({ working: true, awaiting: false, unresolved: false });
-          expect(changes() - before).toBe(2);
-        }
-
-        await adapter.dispose();
-        await pump;
+          if (leave === "moved out of the workspace") {
+            // Moving back re-derives activity from new events; the request the
+            // move-out forgot is not resurrected from the retained timeline.
+            provider.sessions = [local];
+            provider.eventQueue.push({ type: "session.updated", data: { info: local } });
+            provider.eventQueue.push({ type: "session.status", data: { sessionID: "a", status: { type: "busy" } } });
+            await waitUntil(() => adapter.activity().working);
+            expect(adapter.activity()).toEqual({ working: true, awaiting: false, unresolved: false });
+            expect(changes() - before).toBe(2);
+          }
+        } finally { await dispose(); }
       });
     }
   }
@@ -6041,36 +6114,35 @@ describe("workspace activity summary", () => {
       (adapter: ChatAdapter) => adapter.listConversations(),
       (adapter: ChatAdapter) => adapter.getConversation("a").catch(() => undefined),
     ]) {
-      const { adapter, provider, changes } = activityAdapter();
-      adapter.projectionForTests("a").apply({ kind: "status", status: "running" });
-      adapter.projectionForTests("a").apply({ kind: "upsert", item: permission("p1") });
-      const before = changes();
-      provider.sessions = [fixtureSession("a", `${process.cwd()}-moved`)];
-      await lookup(adapter);
-      expect(adapter.activity()).toEqual({ working: false, awaiting: false, unresolved: false });
-      expect(changes() - before).toBe(1);
+      const { adapter, provider, report, dispose, changes } = activityAdapter();
+      try {
+        await report("a", { kind: "status", status: "running" }, { kind: "upsert", item: permission("p1") });
+        const before = changes();
+        provider.sessions = [fixtureSession("a", `${process.cwd()}-moved`)];
+        await lookup(adapter);
+        expect(adapter.activity()).toEqual({ working: false, awaiting: false, unresolved: false });
+        expect(changes() - before).toBe(1);
+      } finally { await dispose(); }
     }
   });
 
   test("a conversation that stays in the workspace keeps its activity through lifecycle updates", async () => {
-    const { adapter, provider, changes } = activityAdapter();
+    const { adapter, provider, report, dispose, changes } = activityAdapter();
     const local = fixtureSession("a");
     provider.sessions = [local];
-    const pump = adapter.startEventPump();
-    adapter.projectionForTests("a").apply({ kind: "status", status: "running" });
-    adapter.projectionForTests("a").apply({ kind: "upsert", item: permission("p1") });
-    const before = changes();
-    const inventory = adapter.subscribeInventory();
-    await expectInventorySignal(inventory);
-    provider.eventQueue.push({ type: "session.updated", data: { info: { ...local, title: "Renamed" } } });
-    await expectInventorySignal(inventory);
-    await adapter.listConversations();
-    await adapter.getConversation("a");
-    expect(adapter.activity()).toEqual({ working: true, awaiting: true, unresolved: false });
-    expect(changes()).toBe(before);
-    inventory.cancel();
-    await adapter.dispose();
-    await pump;
+    try {
+      await report("a", { kind: "status", status: "running" }, { kind: "upsert", item: permission("p1") });
+      const before = changes();
+      const inventory = adapter.subscribeInventory();
+      await expectInventorySignal(inventory);
+      provider.eventQueue.push({ type: "session.updated", data: { info: { ...local, title: "Renamed" } } });
+      await expectInventorySignal(inventory);
+      await adapter.listConversations();
+      await adapter.getConversation("a");
+      expect(adapter.activity()).toEqual({ working: true, awaiting: true, unresolved: false });
+      expect(changes()).toBe(before);
+      inventory.cancel();
+    } finally { await dispose(); }
   });
 });
 
@@ -6084,8 +6156,8 @@ describe("plan usage on demand", () => {
     let reads = 0;
     let release!: () => void;
     const report = { plan: { fiveHour: { utilization: 9 } }, readAt: 5 };
-    (provider as unknown as { usageReport: () => Promise<unknown> }).usageReport = async () => undefined;
-    (provider as unknown as { readUsage: (mode: string) => Promise<unknown> }).readUsage = mode => {
+    provider.usageReport = async () => undefined;
+    provider.readUsage = mode => {
       reads += 1;
       expect(mode).toBe("start");
       return new Promise(resolve => { release = () => resolve({ report }); });
@@ -6113,8 +6185,8 @@ describe("plan usage on demand", () => {
     const provider = new FakeProvider();
     provider.agent = { ...provider.agent, capabilities: [...provider.agent.capabilities, "usage"] };
     const modes: string[] = [];
-    const settle: Array<(value: unknown) => void> = [];
-    (provider as unknown as { readUsage: (mode: string) => Promise<unknown> }).readUsage = mode => {
+    const settle: Array<(value: UsageReadResult) => void> = [];
+    provider.readUsage = mode => {
       modes.push(mode);
       return new Promise(resolve => { settle.push(resolve); });
     };
@@ -6158,30 +6230,28 @@ describe("Dock wiring (src/chat/adapter/dock.ts)", () => {
       return accepted;
     };
     let n = 0;
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g", id: () => `id-${++n}`, coalesceWindowMs: 1, steerWithdrawTimeoutMs: options.steerWithdrawTimeoutMs ?? 60, automaticBackgroundTimeoutMs: options.automaticBackgroundTimeoutMs, steerAdmissionTimeoutMs: options.steerAdmissionTimeoutMs, receiptEntries: options.receiptEntries, receiptBytes: options.receiptBytes, receiptTtlMs: options.receiptTtlMs, now: options.now, resolveAttachment: options.resolveAttachment });
-    const inbox = (delta: InboxDelta, eventType = `session.inbox.${delta.kind === "pending" ? "enqueued" : delta.kind === "delivery" ? "delivery.changed" : delta.outcome}`) => {
-      if (delta.kind === "settled") provider.pendingInbox = provider.pendingInbox.filter(entry => entry.id !== delta.id);
-      if (delta.kind === "pending" && delta.delivery === "steer" && !provider.pendingInbox.some(entry => entry.id === delta.id)) provider.pendingInbox = [...provider.pendingInbox, { id: delta.id, text: delta.text, delivery: "steer", at: delta.at }];
-      provider.eventQueue.push({ normalized: { conversationId: "session", updates: [{ kind: "inbox", delta }], outcome: "handled", eventType } });
-    };
-    const steer = (requestId: string, text: string) => adapter.prompt("session", requestId, text, undefined, undefined, undefined, undefined, "steer");
-    const queue = (requestId: string, text: string) => adapter.prompt("session", requestId, text, undefined, undefined, undefined, undefined, "queue");
-    const queued = async () => (await adapter.history("session")).queued ?? [];
-    return { provider, adapter, inbox, steer, queue, queued };
+    const settle = settlingScheduler();
+    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g", id: () => `id-${++n}`, coalesceWindowMs: 1, taskScheduler: settle.scheduler, steerWithdrawTimeoutMs: options.steerWithdrawTimeoutMs ?? 60, automaticBackgroundTimeoutMs: options.automaticBackgroundTimeoutMs, steerAdmissionTimeoutMs: options.steerAdmissionTimeoutMs, receiptEntries: options.receiptEntries, receiptBytes: options.receiptBytes, receiptTtlMs: options.receiptTtlMs, now: options.now, resolveAttachment: options.resolveAttachment });
+    return { provider, adapter, settle };
   }
 
   for (const outcome of ["accepted", "primary-unknown", "follow-up-unknown"] as const) {
     for (const boundary of ["ttl", "entries", "bytes", "recreation"] as const) test(`composite ${outcome} receipt protection ends at ${boundary}, never by read-side replay`, async () => {
       let clock = 0, backgrounds = 0;
-      const { provider, adapter: initial } = steering({ capabilities: ["steering", "send-now", "background-blocking-work"], now: () => clock,
+      const { provider, adapter: initial, settle } = steering({ capabilities: ["steering", "send-now", "background-blocking-work"], now: () => clock,
         ...(boundary === "entries" ? { receiptEntries: 1 } : boundary === "bytes" ? { receiptBytes: 360 } : {}),
       });
       let adapter = initial;
-      const prepare = () => {
-        adapter.projectionForTests("session").statusUpdate("running");
-        adapter.projectionForTests("session").apply({ kind: "upsert", item: { id: "tool:shell", type: "tool", name: "shell", status: "running", createdAt: 1 } });
+      let pump = adapter.startEventPump();
+      // The agent reports a running turn holding a running shell tool.
+      const prepare = async () => {
+        provider.emit({ conversationId: "session", eventType: "fixture.update", outcome: "handled", updates: [
+          { kind: "status", status: "running" },
+          { kind: "upsert", item: { id: "tool:shell", type: "tool", name: "shell", status: "running", createdAt: 1 } },
+        ] });
+        await settle.eventsApplied(provider);
       };
-      prepare();
+      await prepare();
       const admit = provider.prompt.bind(provider);
       provider.prompt = async (...args) => { const result = await admit(...args); if (outcome === "primary-unknown") throw new OperationOutcomeUnknownError(); return result; };
       Object.assign(provider, { backgroundBlockingWork: async () => { backgrounds++; if (outcome === "follow-up-unknown") throw new OperationOutcomeUnknownError(); } });
@@ -6197,16 +6267,18 @@ describe("Dock wiring (src/chat/adapter/dock.ts)", () => {
         clock = 899_999; expect(await send()).toEqual(first); expect(provider.prompts).toHaveLength(1);
         clock = 900_000;
       } else if (boundary === "recreation") {
-        await adapter.dispose();
+        await adapter.dispose(); await pump;
         let id = 100;
-        adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "restart-equivalent", id: () => `recreated-${++id}`, now: () => clock });
-        prepare();
+        provider.eventQueue = new EventQueue();
+        adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "restart-equivalent", id: () => `recreated-${++id}`, now: () => clock, taskScheduler: settle.scheduler });
+        pump = adapter.startEventPump();
+        await prepare();
       } else await send(boundary === "bytes" ? "evict-original-".padEnd(220, "x") : "evict-original");
       const beforeReads = provider.prompts.length;
       await adapter.history("session");
       const { events } = await adapter.subscribe("session"); events.cancel();
       expect(provider.prompts).toHaveLength(beforeReads);
-      prepare();
+      await prepare();
       await send(); // explicit repeat after protection ended; not an automatic retry
       expect(provider.prompts).toHaveLength(boundary === "entries" || boundary === "bytes" ? 3 : 2);
       expect(backgrounds).toBe(outcome === "primary-unknown" ? 0 : provider.prompts.length);
@@ -6216,7 +6288,7 @@ describe("Dock wiring (src/chat/adapter/dock.ts)", () => {
         expect(provider.prompts).toHaveLength(prompts);
         expect(backgrounds).toBe(prompts + 1);
       }
-      await adapter.dispose();
+      await adapter.dispose(); await pump;
     });
   }
 
@@ -6229,18 +6301,22 @@ describe("Dock wiring (src/chat/adapter/dock.ts)", () => {
     provider.agent = { ...provider.agent, capabilities: [...provider.agent.capabilities, "immediate-steering", "send-now"] };
     provider.sessions = [fixtureSession("session")];
     let n = 0;
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g", id: () => `id-${++n}`, coalesceWindowMs: 1, steerAdmissionTimeoutMs: options.steerAdmissionTimeoutMs });
+    const settle = settlingScheduler();
+    const projections = new LruProjectionStore();
+    const adapter = new ChatAdapter({ provider, projectionStore: projections, workspacePath: process.cwd(), generation: "g", id: () => `id-${++n}`, coalesceWindowMs: 1, taskScheduler: settle.scheduler, steerAdmissionTimeoutMs: options.steerAdmissionTimeoutMs });
     const steer = (requestId: string, text: string) => adapter.prompt("session", requestId, text, undefined, undefined, undefined, undefined, "steer");
-    const queue = (requestId: string, text: string) => adapter.prompt("session", requestId, text, undefined, undefined, undefined, undefined, "queue");
-    const status = (value: "running" | "completed" | "interrupted") => provider.eventQueue.push({ normalized: { conversationId: "session", updates: [{ kind: "status", status: value }], outcome: "handled", eventType: `status.${value}` } });
-    // The live timeline: history() rereads the fake's (empty) stored pages.
-    const userRows = async () => adapter.projectionForTests("session").items().filter(item => item.type === "user_message");
-    return { provider, adapter, steer, queue, status, userRows };
+    // The agent reports the turn's status; the pump must be running.
+    const status = async (value: "running" | "completed" | "interrupted") => {
+      provider.emitStatus("session", value);
+      await settle.eventsApplied(provider);
+    };
+    return { provider, adapter, projections, settle, steer, status };
   }
 
   test("a definite refusal crosses the route as a 409 with the agent's reason, and the composer restores the draft", async () => {
-    const { adapter, provider } = immediate();
-    adapter.projectionForTests("session").statusUpdate("running");
+    const { adapter, provider, projections, status } = immediate();
+    const pump = adapter.startEventPump(); void pump.catch(() => undefined);
+    await status("running");
     provider.prompt = async () => { throw new Error("Antigravity finished its turn before the steer was sent"); };
     const asset = "src/assets/uatu-logo.svg";
     const routes = buildRoutes({ mode: "prod", assets: { mermaid: asset, logo: asset, icon192: asset, icon512: asset, manifest: asset,
@@ -6274,25 +6350,25 @@ describe("Dock wiring (src/chat/adapter/dock.ts)", () => {
       expect(texts.get("session")).toBe("Steer that the agent refuses");
       expect(browser.acceptedDrafts).toEqual([]);
       expect(errors.findLast(message => message !== null)).toBe("Antigravity finished its turn before the steer was sent. Draft restored.");
-      expect(adapter.projectionForTests("session").items().filter(item => item.type === "user_message")).toEqual([]);
-    } finally { composer.dispose(); child.stop(true); await adapter.dispose(); }
+      expect(projections.open("session").items().filter(item => item.type === "user_message")).toEqual([]);
+    } finally { composer.dispose(); child.stop(true); await adapter.dispose(); await pump; }
   });
 
   for (const removal of ["left the workspace", "was deleted"] as const) test(`a conversation that ${removal} forgets its refusal notices`, async () => {
-    const { adapter, provider, steer } = immediate();
+    const { adapter, provider, projections, settle, steer, status } = immediate();
     const pump = adapter.startEventPump(); void pump.catch(() => undefined);
     try {
-      adapter.projectionForTests("session").statusUpdate("running");
+      await status("running");
       provider.prompt = async () => ({ messageId: "provisional", createdAt: 5, confirmation: Promise.resolve<SteerConfirmation>({ outcome: "refused", reason: "agy did not take it" }) });
       await steer("r-away", "refused while away");
-      await waitUntil(() => adapter.projectionForTests("session").get("notice:steer-refused:r-away") !== undefined);
+      await waitUntil(() => projections.open("session").get("notice:steer-refused:r-away") !== undefined);
       if (removal === "left the workspace") {
         provider.sessions = [fixtureSession("session", os.tmpdir())];
         await expect(adapter.history("session")).rejects.toBeInstanceOf(ConversationNotFoundError);
         provider.sessions = [fixtureSession("session")];
       } else {
-        provider.eventQueue.push({ normalized: { conversationId: "session", updates: [], outcome: "handled", eventType: "session.deleted", sessionLifecycle: { kind: "deleted", id: "session", directory: process.cwd(), title: "", sparse: true } } });
-        await liveEventsApplied(adapter, provider);
+        provider.emit({ conversationId: "session", updates: [], outcome: "handled", eventType: "session.deleted", sessionLifecycle: { kind: "deleted", id: "session", directory: process.cwd(), title: "", sparse: true } });
+        await settle.eventsApplied(provider);
       }
       // The id comes back (returned to the workspace, or reused): its
       // snapshot starts from the agent's history, not the removed one's notices.
@@ -6306,24 +6382,25 @@ describe("Dock wiring (src/chat/adapter/dock.ts)", () => {
     provider.agent = { ...provider.agent, capabilities: [...provider.agent.capabilities, "immediate-steering", "send-now"] };
     provider.sessions = [fixtureSession("session")];
     const notifications: AgentNotificationEvent[] = [];
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g", coalesceWindowMs: 1, onNotification: event => notifications.push(event) });
+    const settle = settlingScheduler();
+    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g", coalesceWindowMs: 1, taskScheduler: settle.scheduler, onNotification: event => notifications.push(event) });
     const pump = adapter.startEventPump(); void pump.catch(() => undefined);
-    const turn = (status: "running" | "completed", phase: "started" | "completed") => provider.eventQueue.push({ normalized: {
+    const turn = (status: "running" | "completed", phase: "started" | "completed") => provider.emit({
       conversationId: "session", updates: [{ kind: "status", status }], outcome: "handled", eventType: `turn.${phase}`,
       notificationTurns: [{ sourceId: "turn-1", phase, createdAt: Date.now() }],
-    } });
+    });
     const completions = () => notifications.filter(event => event.type === "notification" && event.notification.kind === "turn-completed");
     try {
       await adapter.history("session");
       turn("running", "started");
-      await liveEventsApplied(adapter, provider);
+      await settle.eventsApplied(provider);
       expect(adapter.activity().working).toBe(true);
       const held = await adapter.prompt("session", "r-q", "after the turn", undefined, undefined, undefined, undefined, "queue");
       await adapter.prompt("session", "r-s", "into the turn", undefined, undefined, undefined, undefined, "steer");
       // The provider reports nothing for the earlier prompt's end, so the
       // steered turn is still the same running turn once every event the
       // provider sent has been applied.
-      await liveEventsApplied(adapter, provider);
+      await settle.eventsApplied(provider);
       expect(completions()).toEqual([]);
       expect(adapter.activity().working).toBe(true);
       expect(((await adapter.history("session")).queued ?? []).map(entry => entry.id)).toEqual([held.messageId]);

@@ -158,7 +158,8 @@ test(`latest page backfill keeps a concurrently superseded worker removed (${pri
     if (args[0] === parent && args[1]?.limit === 1) listed = true;
     return page;
   };
-  const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0, historyReadTimeoutMs: 2_000 });
+  const projectionStore = new LruProjectionStore();
+  const adapter = new ChatAdapter({ projectionStore, provider, workspacePath: directory, coalesceWindowMs: 0, historyReadTimeoutMs: 2_000 });
   let reading: ReturnType<typeof adapter.history> | undefined;
   try {
     parent = (await provider.createSession("Final handoff concurrent removal")).id;
@@ -172,7 +173,7 @@ test(`latest page backfill keeps a concurrently superseded worker removed (${pri
     // The background recovery commit: remove the superseded call-scoped row
     // and publish its canonical alias (same launch) in one recovery batch.
     const canonical: BackgroundTaskItem = { ...old, id: `${old.id}:canonical`, taskId: `${old.taskId}:canonical` };
-    const projection = (adapter as unknown as { projection(id: string): { recover(updates: unknown[]): boolean; items(): { type: string; id: string }[] } }).projection(parent);
+    const projection = projectionStore.open(parent);
     expect(projection.recover([{ kind: "remove", itemId: old.id }, { kind: "upsert", item: canonical }])).toBe(true);
     release.release();
     const workers = (items: readonly { type: string; id?: string }[]) => items.filter(item => item.type === "background_task").map(item => item.id);

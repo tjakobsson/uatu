@@ -84,9 +84,9 @@ Each numbered group lands as one commit, or as a short run of commits for the ha
 
 ## 11. Hook removal and coordinator tests
 
-- [ ] 11.1 Rewrite the remaining `adapter.test.ts` tests to drive status through provider events instead of `projectionForTests`, and remove the 49 private-member casts. Verify: `grep` finds no `as unknown as` access to `ChatAdapter` private members
-- [ ] 11.2 Delete `projectionForTests` from `ChatAdapter`. Verify: `projectionForTests` appears nowhere in `src/` or `tests/`
-- [ ] 11.3 Typecheck + `bun run test:ci` green
+- [x] 11.1 Rewrite the remaining `adapter.test.ts` tests to drive status through provider events instead of `projectionForTests`, and remove the 49 private-member casts. Verify: `grep` finds no `as unknown as` access to `ChatAdapter` private members
+- [x] 11.2 Delete `projectionForTests` from `ChatAdapter`. Verify: `projectionForTests` appears nowhere in `src/` or `tests/`
+- [x] 11.3 Typecheck + `bun run test:ci` green
 
 ## 12. Integration checks and PR preparation
 

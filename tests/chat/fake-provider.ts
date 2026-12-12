@@ -13,7 +13,7 @@ import type {
   ProviderSession,
   StoredMessageAccounting,
 } from "../../src/chat/provider";
-import type { ChatAgent, ChatCommand, ChatModel, ConversationConfiguration, MessageDelivery, ModelSelection } from "../../src/chat/types";
+import type { ChatAgent, ChatCommand, ChatModel, ConversationConfiguration, ConversationStatus, MessageDelivery, ModelSelection } from "../../src/chat/types";
 
 export class EventQueue implements AsyncIterable<ProviderEvent> {
   private values: ProviderEvent[] = [];
@@ -89,8 +89,24 @@ export class FakeProvider implements ChatProvider {
   redo?: ChatProvider["redo"];
   revert?: ChatProvider["revert"];
   restore?: ChatProvider["restore"];
+  listBackgroundTasks?: ChatProvider["listBackgroundTasks"];
+  stopTask?: ChatProvider["stopTask"];
+  taskOutput?: ChatProvider["taskOutput"];
+  usageReport?: ChatProvider["usageReport"];
+  readUsage?: ChatProvider["readUsage"];
   configurations = new Map<string, ConversationConfiguration>();
   newConfiguration: ConversationConfiguration = {};
+
+  /** Delivers an already-normalized event, for a shape the 1.x normalizer
+   * does not produce (another generation's sparse update, a bare status). */
+  emit(event: NormalizedProviderEvent): void {
+    this.eventQueue.push({ normalized: event });
+  }
+
+  /** The agent reporting a conversation's status, as its event stream does. */
+  emitStatus(conversationId: string, status: ConversationStatus): void {
+    this.emit({ conversationId, eventType: "fixture.status", outcome: "handled", updates: [{ kind: "status", status }] });
+  }
 
   async listCommands() { return this.commands; }
   async listModels() { return this.models; }

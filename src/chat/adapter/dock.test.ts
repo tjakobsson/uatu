@@ -5,13 +5,13 @@ import path from "node:path";
 
 import { ConversationProjection, LruProjectionStore } from "./conversation-projection";
 import { Dock, type DockContext, type DockDispatchInput } from "./dock";
-import { BackgroundTasksUnsupportedError, ChatQueueFullError, InvalidModeSelectionError, InvalidModelSelectionError, CommandAttachmentsError, CommandSteeringError, InteractionConflictError, InvalidVariantSelectionError, QueuedMessageNotHeldError, SendNowUnavailableError, SendNowUnsupportedError, SteerAlreadyDeliveredError, SteeringUnsupportedError, SteerRefusedError, SteerWithdrawalUnconfirmedError, UnknownAttachmentError } from "./errors";
+import { BackgroundTasksUnsupportedError, ChatQueueFullError, InvalidModeSelectionError, InvalidModelSelectionError, CommandAttachmentsError, CommandSteeringError, InteractionConflictError, InvalidVariantSelectionError, SendNowUnavailableError, SendNowUnsupportedError, SteerAlreadyDeliveredError, SteeringUnsupportedError, SteerRefusedError, SteerWithdrawalUnconfirmedError, UnknownAttachmentError } from "./errors";
 import { ReversibleHistory } from "./reversible-history";
 import { InterruptNotAppliedError, OperationOutcomeUnknownError, UnsupportedVariantSelectionError, type ChatProvider, type InboxDelta, type ProviderAttachment, type ProviderHistoryPage, type SteerConfirmation } from "../provider";
 import { IdempotencyReceipts } from "../receipts";
 import { ConversationReplay } from "../replay";
 import { parsePromptSlashCommand } from "../slash-commands";
-import { isLiveConversationStatus, type ChatActionContext, type ChatEvent, type ConversationConfiguration, type ConversationItem, type ConversationSnapshot, type ConversationStatus, type MessageAttachment, type MessageDelivery, type ModelSelection, type QueuedMessage, type ReversibleHistoryResult, type ReversibleHistoryState } from "../types";
+import { isLiveConversationStatus, type ChatActionContext, type ChatEvent, type ConversationConfiguration, type ConversationItem, type ConversationSnapshot, type ConversationStatus, type MessageAttachment, type MessageDelivery, type ModelSelection, type ReversibleHistoryResult, type ReversibleHistoryState } from "../types";
 import { ConversationNotFoundError } from "../workspace";
 import { createOpenCodeV2Provider } from "../opencode/v2/provider";
 import { addAcceptedDraft, applyChatEvent, projectionFromSnapshot } from "../projection";
@@ -19,13 +19,6 @@ import { EventQueue, FakeProvider, fixtureSession } from "../../../tests/chat/fa
 
 async function waitUntil(predicate: () => boolean, attempts = 1_000): Promise<void> {
   for (let attempt = 0; attempt < attempts && !predicate(); attempt += 1) await Bun.sleep(1);
-  expect(predicate()).toBe(true);
-}
-
-// For promise-only fixtures under a frozen clock: drain work without advancing
-// deadlines (Bun.sleep is itself controlled by native fake timers).
-async function flushUntil(predicate: () => boolean): Promise<void> {
-  for (let attempt = 0; attempt < 1_000 && !predicate(); attempt++) await Promise.resolve();
   expect(predicate()).toBe(true);
 }
 
@@ -2155,7 +2148,7 @@ describe("steering (opencode-v2-steering)", () => {
   });
 
   test("inbox deltas keep the dock: another client's steer joins it, a delivery leaves it, and the snapshot lists steers first", async () => {
-    const { fixture, provider, inbox, queue, queued } = steering();
+    const { fixture, inbox, queue, queued } = steering();
     const pump = fixture.startEventPump();
     const watch = await watchQueue(fixture);
     fixture.status("running");

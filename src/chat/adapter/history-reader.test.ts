@@ -12,7 +12,6 @@ import type { TranscriptEntry } from "../claude/transcript";
 import { ProviderUpdateCoalescer } from "../coalescer";
 import { compactWorkers } from "../compact-work";
 import type { AgentNotificationEvent } from "../notifications";
-import type { ProviderEvent } from "../opencode/v1/normalization";
 import { createOpenCodeV2Memory, createOpenCodeV2Normalizer, normalizeStoredMessage, prepareStoredMessage } from "../opencode/v2/normalization";
 import type { ChatProvider, NormalizedProviderEvent, NormalizedProviderUpdate, ProviderHistoryPage } from "../provider";
 import { IdempotencyReceipts } from "../receipts";
@@ -24,58 +23,13 @@ import { compactWorkerEvidence } from "../worker-dismissal-evidence";
 import { visibleWorkers, workerDismissible } from "../worker-dismissal-client";
 import { ConversationNotFoundError } from "../workspace";
 import { EventQueue, FakeProvider, fixtureSession } from "../../../tests/chat/fake-provider";
+import { settlingScheduler } from "../../../tests/chat/settling-scheduler";
 
 const TEXT_ENDED_FACT = { [CHAT_TEXT_SEAL]: "ended" as const };
 
 async function waitUntil(predicate: () => boolean, attempts = 1_000): Promise<void> {
   for (let attempt = 0; attempt < attempts && !predicate(); attempt += 1) await Bun.sleep(1);
   expect(predicate()).toBe(true);
-}
-
-// For promise-only fixtures under a frozen clock: drain work without advancing
-// deadlines (Bun.sleep is itself controlled by native fake timers).
-async function flushUntil(predicate: () => boolean): Promise<void> {
-  for (let attempt = 0; attempt < 1_000 && !predicate(); attempt++) await Promise.resolve();
-  expect(predicate()).toBe(true);
-}
-
-/**
- * A pass-through task scheduler for the coordinator that knows when its pump
- * has handled every event and its coalescer has applied every update: no
- * event task, window or flush outstanding while the provider's queue waits.
- */
-function settlingScheduler() {
-  const windows = new Set<ReturnType<typeof setTimeout>>();
-  let running = 0;
-  const scheduler: ChatTaskScheduler = {
-    run<T>(name: string, work: () => T | Promise<T>): Promise<T> {
-      let result: Promise<T>;
-      try { result = Promise.resolve(work()); } catch (error) { return Promise.reject(error); }
-      if (name.startsWith("stream.event:") || name.startsWith("coalescer.flush:")) {
-        running++;
-        void result.finally(() => { running--; }).catch(() => undefined);
-      }
-      return result;
-    },
-    setTimeout(name, work, delay) {
-      if (name !== "coalescer.window") return setTimeout(work, delay);
-      const timer = setTimeout(() => { windows.delete(timer); work(); }, delay);
-      windows.add(timer);
-      return timer;
-    },
-    clearTimeout(timer) {
-      if (timer == null) return;
-      windows.delete(timer);
-      clearTimeout(timer);
-    },
-  };
-  return {
-    scheduler,
-    /** Every live event pushed so far has been handled and its updates applied. */
-    eventsApplied: (provider: FakeProvider) => waitUntil(() => provider.eventQueue.waiting && windows.size === 0 && running === 0),
-    /** No coalescer window is open, so nothing is buffered. */
-    windowsClosed: () => windows.size === 0,
-  };
 }
 
 // The reader against a fake coordinator: real projections carrying the
@@ -208,6 +162,7 @@ function coordinator(provider: FakeProvider & { waitForEventStream?: (signal: Ab
   return {
     reader,
     interactions,
+    accounting,
     store,
     projection,
     startEventPump,
@@ -1505,7 +1460,7 @@ test.each(["history", "recovery", "page-only", "ordinary", "different-execution"
       const normalized: NormalizedProviderEvent = {
         conversationId: parent, eventType: "fixture.native", outcome: "handled", updates: [{ kind: "upsert", item }],
       };
-      provider.eventQueue.push({ normalized } as unknown as ProviderEvent);
+      provider.emit(normalized);
       await settle.eventsApplied(provider);
       return (await published()).items;
     }
@@ -1838,8 +1793,7 @@ test.each(["matching", "three-folds", "different-ref", "no-ref", "disjoint-id", 
     const pump = adapter.startEventPump();
     const send = (update: NormalizedProviderUpdate) => new Promise<void>(resolve => {
       consumed = resolve;
-      const normalized: NormalizedProviderEvent = { conversationId: parent, eventType: "fixture.worker", outcome: "handled", updates: [structuredClone(update)] };
-      provider.eventQueue.push({ normalized } as unknown as ProviderEvent);
+      provider.emit({ conversationId: parent, eventType: "fixture.worker", outcome: "handled", updates: [structuredClone(update)] });
     });
     const read = async () => {
       const { snapshot, events } = await adapter.subscribe(parent);
@@ -2079,6 +2033,29 @@ describe("native result fallback supersession", () => {
       } finally { await adapter.dispose(); }
     });
   }
+});
+
+describe("covered read association watch", () => {
+  // Retained graph edges get a read-owned invalidation watch before any
+  // transport can hang; the read gives it back however it ends.
+  test("a covered read holds its association read only while it reads", async () => {
+    const provider = Object.assign(new FakeProvider(), {
+      waitForEventStream: async (_signal: AbortSignal) => {},
+      watchWorkerAssociations: (): never => { throw new Error("no retained relationship to watch"); },
+    });
+    provider.sessions = [fixtureSession("parent")];
+    const gate = Promise.withResolvers<void>();
+    let entered = false;
+    provider.listMessages = async () => { entered = true; await gate.promise; return { items: [], accounting: [] }; };
+    const c = coordinator(provider);
+    try {
+      const reading = c.history("parent");
+      await waitUntil(() => entered);
+      expect(c.accounting.associationReads()).toBe(1);
+      gate.resolve(); await reading;
+      expect(c.accounting.associationReads()).toBe(0);
+    } finally { gate.resolve(); await c.dispose(); }
+  });
 });
 
 describe("native optional accounting ownership", () => {
@@ -2529,14 +2506,14 @@ describe("background work in history reads", () => {
     provider.agent = { ...provider.agent, capabilities: [...provider.agent.capabilities, "background-tasks"] };
     provider.sessions = [fixtureSession("session")];
     const stops: Array<{ sessionId: string; taskId: string }> = [];
-    (provider as unknown as { stopTask: (sessionId: string, taskId: string) => Promise<void> }).stopTask = async (sessionId, taskId) => { stops.push({ sessionId, taskId }); };
-    (provider as unknown as { listBackgroundTasks: () => Promise<unknown[]> }).listBackgroundTasks = async () => [
+    provider.stopTask = async (sessionId, taskId) => { stops.push({ sessionId, taskId }); };
+    provider.listBackgroundTasks = async () => [
       { conversationId: "session", taskId: "b1", description: "Sleep then echo", taskType: "local_bash", toolUseId: "toolu_1", startedAt: 5, outputFile: "/tmp/claude-501/-w/s/tasks/b1.output" },
       { conversationId: "session", taskId: "ada2", description: "Explore", taskType: "local_agent", toolUseId: "toolu_2", startedAt: 6, subagentType: "Explore", prompt: "look around", usage: { totalTokens: 10, toolUses: 1, durationMs: 100 }, childConversationId: "sub:session:ada2" },
       { conversationId: "other", taskId: "b2", description: "Elsewhere", startedAt: 6 },
     ];
     const outputReads: Array<{ sessionId: string; taskId: string; tailBytes: number }> = [];
-    (provider as unknown as { taskOutput: (sessionId: string, taskId: string, options: { tailBytes: number }) => Promise<unknown> }).taskOutput = async (sessionId, taskId, options) => {
+    provider.taskOutput = async (sessionId, taskId, options) => {
       outputReads.push({ sessionId, taskId, tailBytes: options.tailBytes });
       return taskId === "b1" ? { text: "so far", truncated: false, settled: false } : null;
     };
@@ -2577,7 +2554,7 @@ describe("background work in history reads", () => {
     provider.agent = { ...provider.agent, capabilities: [...provider.agent.capabilities, "background-tasks"] };
     provider.sessions = [fixtureSession("session")];
     const listed: Array<{ conversationId: string; taskId: string; description: string; startedAt: number }> = [{ conversationId: "session", taskId: "b1", description: "Job", startedAt: 5 }];
-    (provider as unknown as { listBackgroundTasks: () => Promise<unknown[]> }).listBackgroundTasks = async () => listed;
+    provider.listBackgroundTasks = async () => listed;
     const projectionStore = new LruProjectionStore();
     const adapter = new ChatAdapter({ projectionStore, provider, workspacePath: process.cwd(), generation: "g" });
     const projection = projectionStore.open("session");
@@ -2782,7 +2759,7 @@ describe("background work in history reads", () => {
     provider.eventQueue.push({ type: "server.connected", data: {} });
     await waitUntil(() => provider.eventQueue.waiting);
     completed = true;
-    provider.eventQueue.push({ normalized: { conversationId: "session", eventType: "session.inbox.enqueued", outcome: "handled", updates: [{ kind: "upsert", item: { ...worker, status: "completed", summary: "Confirmed result" } }] } } as unknown as ProviderEvent);
+    provider.emit({ conversationId: "session", eventType: "session.inbox.enqueued", outcome: "handled", updates: [{ kind: "upsert", item: { ...worker, status: "completed", summary: "Confirmed result" } }] });
     await waitUntil(() => projectionStore.open("session").find(item => item.id === worker.id && item.type === "background_task" && item.status === "completed") !== undefined);
     const subscription = await adapter.subscribe("session", { cursor: before.cursor });
     const iterator = subscription.events[Symbol.asyncIterator]();
@@ -2902,7 +2879,7 @@ describe("background work in history reads", () => {
     const provider = new FakeProvider();
     provider.agent = { ...provider.agent, capabilities: [...provider.agent.capabilities, "background-tasks"] };
     provider.sessions = [fixtureSession("session")];
-    (provider as unknown as { listBackgroundTasks: () => Promise<unknown[]> }).listBackgroundTasks = async () => [];
+    provider.listBackgroundTasks = async () => [];
     const projectionStore = new LruProjectionStore();
     const adapter = new ChatAdapter({ projectionStore, provider, workspacePath: process.cwd(), generation: "g" });
     const projection = projectionStore.open("session");

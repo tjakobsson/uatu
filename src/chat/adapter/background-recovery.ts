@@ -59,6 +59,19 @@ type RecoveryCycle = {
   readLifetime?: AbortController;
 };
 
+/** A read-only view of one conversation's recovery scheduling record. */
+export type RecoveryRecordView = {
+  readonly exhaustedAt: number | undefined;
+  readonly retryScheduled: boolean;
+  readonly inconclusiveReads: number;
+  /** Whether this cycle holds a progress mark for the row. */
+  progressed(itemId: string): boolean;
+  /** Retained native source high-water marks, by row and alias key. */
+  readonly sourceProgress: ReadonlyMap<string, Readonly<WorkerRecoveryProgress>> | undefined;
+  readonly sourceProgressBytes: number | undefined;
+  readonly sourceProgressLost: boolean;
+};
+
 function workerRecoveryProgress(item: BackgroundTaskItem): WorkerRecoveryProgress {
   return { startedAt: item.createdAt, reportedAt: item.status === "running" ? -Infinity : item.terminalReportedAt ?? -Infinity, terminal: item.status !== "running" };
 }
@@ -255,6 +268,35 @@ export class BackgroundRecovery {
   /** Settles once the starting stream records its connected marker (or ends). */
   whenReady(): Promise<void> | undefined {
     return this.ready;
+  }
+
+  /** Read-only: how many admitted recovery reads have not finished. */
+  readsInFlight(): number {
+    return this.pending.size;
+  }
+
+  /** Read-only: how many conversations hold a scheduling record (running, queued, retrying or parked). */
+  recoveryRecords(): number {
+    return this.recoveries.size;
+  }
+
+  /** Read-only: one conversation's scheduling record, undefined while it holds none. */
+  recoveryRecord(id: string): RecoveryRecordView | undefined {
+    const recovery = this.recoveries.get(id);
+    return recovery && {
+      get exhaustedAt() { return recovery.exhaustedAt; },
+      get retryScheduled() { return recovery.timer !== undefined; },
+      get inconclusiveReads() { return recovery.inconclusiveReads; },
+      progressed: itemId => recovery.progress.has(itemId),
+      get sourceProgress() { return recovery.sourceProgress; },
+      get sourceProgressBytes() { return recovery.sourceProgressBytes; },
+      get sourceProgressLost() { return recovery.sourceProgressLost === true; },
+    };
+  }
+
+  /** Read-only: the cooldown floor and source high-water mark that retired parked records leave behind. */
+  retiredCooldown(): { floorUntil: number; sourceStartedAt: number } {
+    return { floorUntil: this.floorUntil, sourceStartedAt: this.sourceStartedAt };
   }
 
   // --- Event stream lifecycle, called by the coordinator's pump ---
