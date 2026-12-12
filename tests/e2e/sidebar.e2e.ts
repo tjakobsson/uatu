@@ -254,6 +254,16 @@ test("desktop never renders the touch chrome or size steppers", async ({ page })
   await expect(page.locator("#preview-text-decrease")).toBeHidden();
 });
 
+test("without a Hub no workspace switcher is offered, expanded or collapsed", async ({ page }) => {
+  // This harness is no Hub (touch mode's button: mobile.e2e.ts, ipad.e2e.ts).
+  await expect(page.locator("#hub-control")).toBeHidden();
+  await expect(page.locator("html")).not.toHaveAttribute("data-switcher");
+  await page.locator("#sidebar-collapse").click();
+  await expect(page.locator("#rail-switcher")).toBeHidden();
+  await expect(page.locator("#hub-menu")).toBeHidden();
+  await page.locator("#sidebar-expand").click();
+});
+
 test("declutter defaults: fresh clients hide Git Log; the panes menu no longer lists Selection Inspector", async ({ page }) => {
   // standardBeforeEach cleared localStorage, so this is a fresh client.
   await expect(page.locator('[data-pane-id="change-overview"]')).toBeVisible();

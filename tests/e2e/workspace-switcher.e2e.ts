@@ -325,6 +325,7 @@ test.describe("desktop", () => {
       await expect(row.locator(".hub-menu-state")).toHaveText("Missing folder");
       await expect(row).toHaveAttribute("aria-disabled", "true");
       expect(await row.getAttribute("href")).toBeNull();
+      await expect(row).toHaveAttribute("title", "Folder missing. Restore it externally, then choose Retry refresh from its actions.");
       const here = page.url();
       // Forced: Playwright itself refuses a click on a disabled control.
       await row.click({ force: true });

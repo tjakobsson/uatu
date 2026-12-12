@@ -77,12 +77,6 @@ export function registerSwitcherHub(next: SwitcherHub): void {
   refreshSwitcher();
 }
 
-// Test seam: forget the Hub and the document.
-export function resetSwitcherForTests(): void {
-  hub = null;
-  root = null;
-}
-
 const touchMode = () => uiMode() === "touch";
 
 // The dialog's state while open.
