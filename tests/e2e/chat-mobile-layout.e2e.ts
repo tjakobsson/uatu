@@ -250,8 +250,18 @@ for (const engine of ["chromium", "webkit"] as const) test.describe(`mobile layo
     await expectWorkTranscriptBudget(page, scene.visual);
     if (scene.visual === 230) {
       // Both closed headers (30 + 30), their 8px gap and 4px bottom padding
-      // plus 44px app header and 46px composer leave 68px, not the usual 92.
-      await expect.poll(() => page.locator("#chat-timeline").evaluate(element => element.clientHeight)).toBe(68);
+      // plus the 44px app header and the composer leave the remainder, not
+      // the usual 92. The composer's input keeps its two-line minimum.
+      // Two lines fit here (closed cards, 100% text): no fallback, and the
+      // input is two whole lines tall, not just its current min-height.
+      await expect(page.locator("#chat-surface")).not.toHaveAttribute("data-chat-input-one-line");
+      const input = await page.locator("#chat-input").evaluate(element => {
+        const css = getComputedStyle(element);
+        return { height: element.getBoundingClientRect().height, twoLines: 2 * parseFloat(css.lineHeight) + parseFloat(css.paddingTop) + parseFloat(css.paddingBottom) };
+      });
+      expect(input.height, JSON.stringify(input)).toBeGreaterThanOrEqual(input.twoLines - 0.5);
+      const composer = await page.locator("#chat-composer").evaluate(element => element.getBoundingClientRect().height);
+      await expect.poll(() => page.locator("#chat-timeline").evaluate(element => element.clientHeight)).toBeCloseTo(230 - 44 - 72 - composer, -0.5);
       await expectWorkControlVisible(page.locator("#chat-compact-workers > summary"));
       await expectWorkControlVisible(page.locator("[data-pending-toggle]"));
     }
@@ -982,5 +992,1225 @@ for (const engine of ["chromium", "webkit"] as const) test.describe(`mobile layo
       expect(box.y + box.height).toBeLessThanOrEqual(380);
     }
     await captureScreenshot(page, testInfo, `mobile-${engine}-320-dark-keyboard-picker`);
+  });
+});
+
+/** The composer's own geometry: the space below its last painted row, against
+ *  its normal (top) padding, and where its bottom edge lands. */
+async function composerGap(page: Page) {
+  return page.locator("#chat-composer").evaluate(composer => {
+    const style = getComputedStyle(composer);
+    const box = composer.getBoundingClientRect();
+    const rows = [...composer.querySelectorAll<HTMLElement>(":scope > *, :scope > .chat-composer-actions > *")].filter(node => {
+      const css = getComputedStyle(node);
+      const rect = node.getBoundingClientRect();
+      return css.display !== "contents" && css.position !== "absolute" && css.position !== "fixed" && rect.height > 0 && rect.width > 1;
+    });
+    const last = Math.max(...rows.map(node => node.getBoundingClientRect().bottom));
+    const inner = box.bottom - parseFloat(style.borderBottomWidth);
+    return {
+      gap: inner - last,
+      padding: parseFloat(style.paddingTop),
+      paddingBottom: parseFloat(style.paddingBottom),
+      bottom: box.bottom,
+      rows: rows.map(node => ({ id: node.id || node.className, bottom: node.getBoundingClientRect().bottom })),
+      attributes: ["data-chat-keyboard", "data-chat-editing", "data-chat-compact", "data-chat-short"].filter(name => document.documentElement.hasAttribute(name)),
+    };
+  });
+}
+
+async function panViewport(page: Page, geometry: { height: number; offsetTop: number }) {
+  await page.evaluate(next => {
+    const viewport = window.visualViewport!;
+    Object.defineProperty(viewport, "height", { configurable: true, value: next.height });
+    Object.defineProperty(viewport, "offsetTop", { configurable: true, value: next.offsetTop });
+    viewport.dispatchEvent(new Event("resize"));
+    viewport.dispatchEvent(new Event("scroll"));
+  }, geometry);
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  await expect(page.locator("#chat-surface")).toHaveCSS("--chat-visual-top", `${geometry.offsetTop}px`);
+}
+
+/** A seeded touch conversation; `chips` adds a plan-usage report so the
+ *  composer's usage chip is present. */
+async function bootComposer(page: Page, request: APIRequestContext, { chips = false, capabilities, fullPlan = false, week, planOverride }: { chips?: boolean; capabilities?: string[]; fullPlan?: boolean; week?: number; planOverride?: Record<string, unknown> } = {}) {
+  await request.post("/__e2e/reset");
+  if (capabilities) expect((await request.post("/__e2e/chat", { data: { action: "declareOnly", capabilities } })).ok()).toBe(true);
+  const resetsAt = Date.now() + 3_600_000;
+  // A full report: five windows plus extra usage, the readout at its tallest.
+  const plan = fullPlan ? {
+    fiveHour: { utilization: 9, resetsAt }, sevenDay: { utilization: 25, resetsAt }, sevenDayOpus: { utilization: 40, resetsAt },
+    sevenDaySonnet: { utilization: 12, resetsAt }, sevenDayOauthApps: { utilization: 3, resetsAt },
+    extraUsage: { enabled: true, usedCredits: 12, monthlyLimit: 100, utilization: 12, currency: "USD" },
+  } : planOverride ?? { fiveHour: { utilization: 9, resetsAt }, sevenDay: { utilization: week ?? 25, resetsAt } };
+  chips ||= week !== undefined || planOverride !== undefined;
+  const items = chips || fullPlan ? [
+    { id: "message:u1", type: "user_message", createdAt: 1, text: "Keep going" },
+    { id: "context:report:1", type: "context_report", createdAt: 2, total: 24_000, max: 200_000, plan },
+  ] : [];
+  const seeded = await request.post("/__e2e/chat", { data: { action: "seed", title: "Touch composer", items } });
+  expect(seeded.ok()).toBe(true);
+  const { conversation } = await seeded.json();
+  const { token } = await request.get("/__e2e/terminal-token").then(response => response.json());
+  await page.goto(`/?t=${encodeURIComponent(token)}`);
+  await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "touch");
+  await page.locator("#touch-tab-chat").tap();
+  await expect(page.locator("#chat-conversation-select")).toHaveValue(conversation.id);
+  await expect(page.locator("#chat-send")).toHaveText("Send");
+  if (chips || fullPlan) await expect(page.locator("#chat-plan-usage-summary")).toContainText(`Session 9% · Week ${planOverride ? 25 : week ?? 25}%`);
+  return conversation.id as string;
+}
+
+/** Leaves the composer with the keyboard closed and editing ended. */
+async function blurComposer(page: Page) {
+  await expect.poll(async () => {
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    return page.locator("html").evaluate(node => node.hasAttribute("data-chat-editing"));
+  }).toBe(false);
+}
+
+// 1x1 PNG: real enough for the upload route's byte sniff.
+const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
+
+async function stageImages(page: Page, count: number, name = (index: number) => `shot-${index}.png`) {
+  for (let index = 1; index <= count; index++) {
+    const uploaded = page.waitForResponse(response => response.url().includes("/attachments") && response.request().method() === "POST");
+    await page.locator("#chat-attach-input").setInputFiles({ name: name(index), mimeType: "image/png", buffer: PNG });
+    expect((await uploaded).status()).toBe(201);
+  }
+  await expect(page.locator("#chat-attachments .chat-attachment")).toHaveCount(count);
+}
+
+type Box = { top: number; bottom: number; left: number; right: number; width: number; height: number };
+
+/** Painted boxes of the composer's parts, plus the input's sizing. */
+async function composerLayout(page: Page) {
+  return page.evaluate(() => {
+    const box = (selector: string): Box | null => {
+      const node = document.querySelector(selector);
+      if (!node || node.getClientRects().length === 0) return null;
+      const { top, bottom, left, right, width, height } = node.getBoundingClientRect();
+      return { top, bottom, left, right, width, height };
+    };
+    const input = document.querySelector<HTMLTextAreaElement>("#chat-input")!;
+    const style = getComputedStyle(input);
+    return {
+      composer: box("#chat-composer")!, input: box("#chat-input")!, actions: box(".chat-composer-actions")!,
+      strip: box("#chat-attachments"), count: box("#chat-attachment-count"), usage: box("#chat-plan-usage-summary"),
+      attach: box("#chat-attach"), trigger: box("#chat-configuration-trigger"), send: box("#chat-send")!, stop: box("#chat-stop")!,
+      lineHeight: parseFloat(style.lineHeight), paddingBlock: parseFloat(style.paddingTop) + parseFloat(style.paddingBottom),
+      minHeight: parseFloat(style.minHeight), maxHeight: parseFloat(style.maxHeight),
+      scrollHeight: input.scrollHeight, clientHeight: input.clientHeight, scrollTop: input.scrollTop,
+      visualHeight: parseFloat(getComputedStyle(document.querySelector("#chat-surface")!).getPropertyValue("--chat-visual-height")),
+      inputMax: parseFloat(getComputedStyle(document.querySelector("#chat-surface")!).getPropertyValue("--chat-input-max")),
+    };
+  });
+}
+
+/** The touch usage indicator as painted: its words, colour and band. */
+async function usagePill(page: Page) {
+  return page.locator("#chat-plan-usage-summary").evaluate(node => {
+    const summary = node as HTMLElement;
+    return { name: summary.dataset.pillName ?? "", value: summary.dataset.pillValue ?? "", text: getComputedStyle(node, "::before").content,
+      valueColour: getComputedStyle(node).color, band: node.parentElement!.getAttribute("data-band"),
+      inHeader: Boolean(node.closest(".chat-header .chat-identity")), inComposer: Boolean(node.closest(".chat-composer-actions")) };
+  });
+}
+
+/** The indicator at the right end of the workspace line: the line keeps its
+ *  height, the label truncates first, and its hit area (the summary and its
+ *  invisible extension) stays off the picker row's controls. */
+async function headerUsageGeometry(page: Page) {
+  return page.evaluate(() => {
+    const box = (node: Element | null) => { if (!node || !node.getClientRects().length) return null; const { top, bottom, left, right, width, height } = node.getBoundingClientRect(); return { top, bottom, left, right, width, height }; };
+    const summary = document.querySelector("#chat-plan-usage-summary")!;
+    const rect = summary.getBoundingClientRect();
+    const hit = getComputedStyle(summary, "::after");
+    const area = { top: rect.top - parseFloat(hit.top) * -1, bottom: rect.bottom + parseFloat(hit.bottom) * -1, left: rect.left - parseFloat(hit.left) * -1, right: rect.right + parseFloat(hit.right) * -1 };
+    const controls = ["#chat-conversation-select", "#chat-rename-conversation", "#chat-new-conversation"].map(selector => box(document.querySelector(selector))).filter(Boolean);
+    return { identity: box(document.querySelector(".chat-header .chat-identity"))!, eyebrow: box(document.querySelector("#chat-context"))!, summary: box(summary)!, area, controls: controls as NonNullable<ReturnType<typeof box>>[],
+      header: box(document.querySelector(".chat-header"))!, actionChildren: [...document.querySelectorAll(".chat-composer-actions > *")].filter(node => node.getClientRects().length && getComputedStyle(node).position !== "absolute").map(node => node.id || node.className) };
+  });
+}
+
+function expectHeaderUsage(geometry: Awaited<ReturnType<typeof headerUsageGeometry>>) {
+  const { identity, eyebrow, summary, area, controls } = geometry;
+  const at = JSON.stringify(geometry);
+  expect(Math.abs(summary.right - identity.right), at).toBeLessThanOrEqual(1);
+  expect(summary.top, at).toBeGreaterThanOrEqual(identity.top - 0.5);
+  expect(summary.bottom, at).toBeLessThanOrEqual(identity.bottom + 0.5);
+  expect(eyebrow.right, at).toBeLessThanOrEqual(summary.left + 0.5);
+  for (const control of controls) expect(area.bottom, at).toBeLessThanOrEqual(control.top + 0.5);
+  expect(area.top, at).toBeGreaterThanOrEqual(geometry.header.top - 0.5);
+}
+
+const resolvedColour = (page: Page, token: string) => page.evaluate(token => { const probe = document.createElement("span"); probe.style.color = token; document.body.append(probe); const value = getComputedStyle(probe).color; probe.remove(); return value; }, token);
+
+/** The caret line against the input's visible box, measured independently
+ *  with a mirror of the textarea's wrapping. */
+async function caretVisibility(page: Page) {
+  return page.locator("#chat-input").evaluate((input: HTMLTextAreaElement) => {
+    const css = getComputedStyle(input);
+    const mirror = document.createElement("div");
+    for (const property of ["paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "fontFamily", "fontSize", "fontWeight", "letterSpacing", "lineHeight", "wordSpacing"] as const) mirror.style[property] = css[property];
+    // Wrap at the content box the textarea really has: clientWidth excludes
+    // a scrollbar gutter where the platform draws one.
+    Object.assign(mirror.style, { position: "absolute", visibility: "hidden", top: "0", left: "-9999px", whiteSpace: "pre-wrap", overflowWrap: "break-word", boxSizing: "content-box", border: "0",
+      width: `${input.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight)}px` });
+    // The unchanged text, no marker. The caret's line is found by counting
+    // the line boxes of the text up to and including the character after
+    // the caret (the caret sits before it, on its line); at the end of the
+    // text, or before a newline, it stays on the last character's line, and
+    // just after a newline it starts the next line.
+    const offset = input.selectionDirection === "backward" ? input.selectionStart : input.selectionEnd;
+    const value = input.value;
+    const text = document.createTextNode(value);
+    mirror.append(text);
+    document.body.append(mirror);
+    const line = parseFloat(css.lineHeight);
+    const padTop = parseFloat(css.paddingTop);
+    const mirrorTop = mirror.getBoundingClientRect().top;
+    const lineOf = (top: number) => Math.round((top - mirrorTop - padTop) / line);
+    let index = 0;
+    if (offset < value.length && value[offset] !== "\n") {
+      const range = document.createRange(); range.setStart(text, 0); range.setEnd(text, offset + 1);
+      const rects = [...range.getClientRects()].filter(rect => rect.width > 0 || rect.height > 0);
+      index = lineOf(rects[rects.length - 1]!.top);
+    } else if (offset > 0) {
+      const range = document.createRange(); range.setStart(text, offset - 1); range.setEnd(text, offset);
+      const rects = [...range.getClientRects()];
+      index = lineOf(rects[0]!.top) + (value[offset - 1] === "\n" ? 1 : 0);
+    }
+    const top = padTop + index * line; // includes the top padding, as the textarea's scroll does
+    mirror.remove();
+    const box = input.getBoundingClientRect();
+    const caretTop = box.top + parseFloat(css.borderTopWidth) + top - input.scrollTop;
+    return { caretTop, caretBottom: caretTop + line, boxTop: box.top, boxBottom: box.bottom, scrollTop: input.scrollTop, max: input.scrollHeight - input.clientHeight, focused: document.activeElement === input };
+  });
+}
+
+const TWELVE_LINES = Array.from({ length: 12 }, (_, index) => `Line ${index + 1}`).join("\n");
+
+const centre = (box: Box) => box.top + box.height / 2;
+const LONG_DRAFT = Array.from({ length: 12 }, (_, index) => `Paragraph ${index + 1}: ${"a long pasted draft line ".repeat(4)}`).join("\n\n");
+
+for (const engine of ["chromium", "webkit"] as const) test.describe(`touch composer ${engine}`, () => {
+  test.use({ page: async ({ launchBrowser, baseURL }, use) => {
+    const browser = await launchBrowser(engine);
+    const page = await browser.newPage({ baseURL, viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, reducedMotion: "reduce" });
+    await fakeViewport(page);
+    await use(page);
+    await browser.close();
+  } });
+
+  for (const chips of [false, true]) for (const variant of ["keyboard closed", "keyboard shrinking", "keyboard panning"] as const) test(`no empty space below the composer: ${variant}${chips ? " with usage chips" : ""}`, async ({ page, request }, testInfo) => {
+    await safeAreas(page, { top: 47, bottom: 34, left: 0, right: 0 });
+    await bootComposer(page, request, { chips });
+    const input = page.locator("#chat-input");
+    await expect(input).toHaveValue("");
+    let band = 844;
+    if (variant === "keyboard closed") await blurComposer(page);
+    else {
+      await input.focus();
+      await expect(page.locator("html")).toHaveAttribute("data-chat-editing", "");
+      if (variant === "keyboard shrinking") { band = 450; await visualHeight(page, band); }
+      else { band = 266 + 508; await panViewport(page, { height: 508, offsetTop: 266 }); }
+      await expect(page.locator("html")).toHaveAttribute("data-chat-keyboard", "");
+    }
+    const measured = await composerGap(page);
+    await saveEvidence(testInfo, `composer-gap-${engine}-${variant.replace(/ /g, "-")}${chips ? "-chips" : ""}.json`, JSON.stringify(measured, null, 2));
+    // Against the bottom padding, the edge the empty space would show at.
+    expect(measured.gap, JSON.stringify(measured)).toBeLessThanOrEqual(measured.paddingBottom + 1);
+    if (variant !== "keyboard closed") expect(Math.abs(measured.bottom - band), JSON.stringify(measured)).toBeLessThanOrEqual(1);
+  });
+  test("hardware-keyboard editing adds the bottom safe-area inset exactly once", async ({ page, request }) => {
+    await safeAreas(page, { top: 47, bottom: 34, left: 0, right: 0 });
+    await bootComposer(page, request);
+    await page.locator("#chat-input").focus();
+    await expect(page.locator("html")).toHaveAttribute("data-chat-editing", "");
+    await expect(page.locator("html")).not.toHaveAttribute("data-chat-keyboard");
+    await expect(page.locator("#touch-tab-bar")).toBeHidden();
+    const measured = await composerGap(page);
+    expect(Math.abs(measured.gap - (measured.padding + 34)), JSON.stringify(measured)).toBeLessThanOrEqual(1);
+    expect(Math.abs(measured.bottom - 844), JSON.stringify(measured)).toBeLessThanOrEqual(1);
+  });
+
+  for (const size of [{ width: 390, height: 844 }, { width: 320, height: 568 }]) test(`an empty draft shows two lines at ${size.width}x${size.height}`, async ({ page, request }, testInfo) => {
+    await page.setViewportSize(size);
+    await bootComposer(page, request);
+    await visualHeight(page, size.height);
+    await blurComposer(page);
+    const layout = await composerLayout(page);
+    const twoLines = 2 * layout.lineHeight + layout.paddingBlock;
+    expect(layout.input.height, JSON.stringify(layout)).toBeGreaterThanOrEqual(twoLines - 0.5);
+    expect(layout.input.height, JSON.stringify(layout)).toBeLessThanOrEqual(twoLines + 1);
+    await captureScreenshot(page, testInfo, `composer-${engine}-empty-${size.width}`);
+  });
+
+  test("a long draft grows to its cap in the keyboard band, scrolls inside, and re-clamps when the keyboard dismisses", async ({ page, request }, testInfo) => {
+    await safeAreas(page, { top: 47, bottom: 34, left: 0, right: 0 });
+    const id = await bootComposer(page, request);
+    await control(request, { action: "status", conversationId: id, status: "running" });
+    await expect(page.locator("#chat-stop")).toBeEnabled();
+    const input = page.locator("#chat-input");
+    await input.focus();
+    await visualHeight(page, 380);
+    await expect(page.locator("html")).toHaveAttribute("data-chat-compact", "");
+    await input.fill(LONG_DRAFT);
+    await input.evaluate((element: HTMLTextAreaElement) => element.setSelectionRange(element.value.length, element.value.length));
+    await page.keyboard.type(" end");
+    const draft = await input.inputValue();
+    // The cap: 40% of the band (152), or less where the whole composer
+    // would pass half the band (190 less its other parts).
+    const expectedCap = async () => { const layout = await composerLayout(page); return Math.min(152, Math.round(380 * 0.5 - (layout.composer.height - layout.input.height))); };
+    await expect.poll(async () => (await composerLayout(page)).input.height - await expectedCap()).toBeCloseTo(0, 0);
+    const open = await composerLayout(page);
+    await saveEvidence(testInfo, `composer-cap-${engine}-keyboard.json`, JSON.stringify(open, null, 2));
+    expect(open.inputMax).toBe(await expectedCap());
+    expect(open.composer.height).toBeLessThanOrEqual(380 * 0.5 + 1);
+    expect(open.scrollHeight).toBeGreaterThan(open.clientHeight);
+    // The caret line, at the end of the draft, is scrolled into view.
+    expect(open.scrollTop + open.clientHeight).toBeGreaterThanOrEqual(open.scrollHeight - 2 * open.lineHeight);
+    for (const control of [open.input, open.send, open.stop]) { expect(control.top).toBeGreaterThanOrEqual(0); expect(control.bottom).toBeLessThanOrEqual(380); }
+    expect(open.send.height).toBeGreaterThanOrEqual(44);
+    await captureScreenshot(page, testInfo, `composer-${engine}-long-draft-keyboard`);
+    await blurComposer(page);
+    await visualHeight(page, 844);
+    await expect(page.locator("html")).not.toHaveAttribute("data-chat-keyboard");
+    const closed = await composerLayout(page);
+    expect(closed.inputMax).toBeCloseTo(closed.visualHeight * 0.4, 0);
+    await expect.poll(async () => (await composerLayout(page)).input.height).toBeCloseTo(closed.inputMax, 0);
+    expect((await composerLayout(page)).scrollHeight).toBeGreaterThan(closed.inputMax);
+    await expect(input).toHaveValue(draft);
+    await captureScreenshot(page, testInfo, `composer-${engine}-long-draft-closed`);
+  });
+
+  for (const size of [{ width: 390, height: 844 }, { width: 844, height: 390 }]) test(`staged images sit directly above the input with the keyboard closed at ${size.width}x${size.height}`, async ({ page, request }, testInfo) => {
+    await page.setViewportSize(size);
+    await bootComposer(page, request);
+    await visualHeight(page, size.height);
+    await stageImages(page, 2);
+    await blurComposer(page);
+    const layout = await composerLayout(page);
+    await saveEvidence(testInfo, `composer-attachments-${engine}-${size.width}.json`, JSON.stringify(layout, null, 2));
+    expect(layout.strip, JSON.stringify(layout)).not.toBeNull();
+    expect(layout.count).toBeNull();
+    expect(layout.strip!.bottom).toBeLessThanOrEqual(layout.input.top + 0.5);
+    // Nothing between the thumbnails and the input but the strip's own spacing.
+    expect(layout.input.top - layout.strip!.bottom).toBeLessThanOrEqual(12);
+    expect(layout.actions.top).toBeGreaterThanOrEqual(layout.strip!.bottom);
+    await captureScreenshot(page, testInfo, `composer-${engine}-attachments-${size.width}`);
+  });
+
+  test("compact state shows an image count above the input; tapping it ends editing and the strip returns", async ({ page, request }, testInfo) => {
+    await bootComposer(page, request);
+    await stageImages(page, 2);
+    const input = page.locator("#chat-input");
+    await input.fill("Draft with images");
+    await input.focus();
+    await visualHeight(page, 450);
+    await expect(page.locator("html")).toHaveAttribute("data-chat-compact", "");
+    const count = page.getByRole("button", { name: "2 images", exact: true });
+    await expect(count).toBeVisible();
+    await expect(page.locator("#chat-attachments")).toBeHidden();
+    const layout = await composerLayout(page);
+    await saveEvidence(testInfo, `composer-count-${engine}.json`, JSON.stringify(layout, null, 2));
+    expect(layout.count!.width).toBeGreaterThanOrEqual(44);
+    expect(layout.count!.height).toBeGreaterThanOrEqual(44);
+    expect(layout.count!.bottom).toBeLessThanOrEqual(layout.input.top + 0.5);
+    expect(await count.evaluate(node => { const box = node.getBoundingClientRect(); return document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2) === node; })).toBe(true);
+    for (const control of [layout.input, layout.send, layout.stop]) expect(control.bottom).toBeLessThanOrEqual(450);
+    await captureScreenshot(page, testInfo, `composer-${engine}-attachment-count`);
+    await count.tap();
+    await expect(input).not.toBeFocused();
+    await expect(page.locator("html")).not.toHaveAttribute("data-chat-editing");
+    // The platform closes the keyboard once the input lets go of focus.
+    await visualHeight(page, 844);
+    await expect(page.locator("html")).not.toHaveAttribute("data-chat-compact");
+    await expect(count).toBeHidden();
+    // Focus is not left on the now hidden count.
+    expect(await page.evaluate(() => { const active = document.activeElement; return active === document.body || Boolean(active && active.getClientRects().length); })).toBe(true);
+    await expect(page.locator("#chat-attachments .chat-attachment")).toHaveCount(2);
+    const after = await composerLayout(page);
+    expect(after.strip!.bottom).toBeLessThanOrEqual(after.input.top + 0.5);
+    await expect(input).toHaveValue("Draft with images");
+  });
+
+  test("the caret line stays visible when the keyboard opens and the input shrinks", async ({ page, request }) => {
+    await bootComposer(page, request);
+    const input = page.locator("#chat-input");
+    await input.fill(TWELVE_LINES);
+    await input.focus();
+    await input.evaluate((element: HTMLTextAreaElement) => element.setSelectionRange(element.value.length, element.value.length));
+    // Twelve lines fit with no keyboard (hardware keyboard / closed state).
+    const before = await caretVisibility(page);
+    expect(before.max, JSON.stringify(before)).toBeLessThanOrEqual(1);
+    await visualHeight(page, 380);
+    await expect(page.locator("html")).toHaveAttribute("data-chat-keyboard", "");
+    await expect.poll(async () => { const caret = await caretVisibility(page); return caret.max > 0 && caret.caretTop >= caret.boxTop - 0.5 && caret.caretBottom <= caret.boxBottom + 0.5; }).toBe(true);
+    // The caret elsewhere: only enough scroll to show its line, not the end.
+    await input.evaluate((element: HTMLTextAreaElement) => { element.setSelectionRange(0, 0); element.scrollTop = 0; });
+    await visualHeight(page, 844);
+    await visualHeight(page, 380);
+    const top = await caretVisibility(page);
+    expect(top.scrollTop, JSON.stringify(top)).toBe(0);
+  });
+
+  test("the caret line stays visible when the image count appears under a long draft", async ({ page, request }) => {
+    await bootComposer(page, request);
+    const input = page.locator("#chat-input");
+    await input.fill(LONG_DRAFT);
+    await input.focus();
+    await visualHeight(page, 460);
+    await input.evaluate((element: HTMLTextAreaElement) => { element.setSelectionRange(element.value.length, element.value.length); element.scrollTop = element.scrollHeight; });
+    await expect.poll(async () => { const caret = await caretVisibility(page); return caret.caretBottom <= caret.boxBottom + 0.5; }).toBe(true);
+    await stageImages(page, 2);
+    await expect(page.getByRole("button", { name: "2 images", exact: true })).toBeVisible();
+    await input.focus();
+    await expect.poll(async () => { const caret = await caretVisibility(page); return caret.caretTop >= caret.boxTop - 0.5 && caret.caretBottom <= caret.boxBottom + 0.5; }).toBe(true);
+  });
+
+  test("a caret inside a word that wraps to the next line is revealed on that line", async ({ page, request }) => {
+    await bootComposer(page, request);
+    const input = page.locator("#chat-input");
+    // Eleven short lines, then a short word and a long one that cannot fit
+    // after it, so the long word wraps whole onto the next line.
+    const lines = Array.from({ length: 11 }, (_, index) => `Line ${index + 1}`);
+    const last = `aaaaaaaaaaaaaaaa ${"b".repeat(30)}`;
+    await input.fill([...lines, last].join("\n"));
+    await input.focus();
+    // The caret three letters into the long word.
+    await input.evaluate((element: HTMLTextAreaElement, at) => element.setSelectionRange(at, at), [...lines, ""].join("\n").length + 17 + 3);
+    await visualHeight(page, 380);
+    await expect(page.locator("html")).toHaveAttribute("data-chat-keyboard", "");
+    await expect.poll(async () => { const caret = await caretVisibility(page); return caret.max > 0 && caret.caretTop >= caret.boxTop - 0.5 && caret.caretBottom <= caret.boxBottom + 0.5; }).toBe(true);
+  });
+
+  test("under the one-line fallback a refit does not scroll away from a caret inside a wrapped word", async ({ page, request }) => {
+    await bootComposer(page, request);
+    await page.setViewportSize({ width: 844, height: 390 });
+    await visualHeight(page, 390);
+    const input = page.locator("#chat-input");
+    const before = ["First line", "Second line", "Third line"].join("\n");
+    const last = `aaaaaaaaaaaaaaaa ${"b".repeat(30)}`;
+    await input.fill(`${before}\n${last}`);
+    await input.focus();
+    // A keyboard band so short that only one line of input fits.
+    await visualHeight(page, 70);
+    await expect(page.locator("#chat-surface")).toHaveAttribute("data-chat-input-one-line", "");
+    // The caret three letters into the long word, which wraps whole onto the
+    // next line; scroll so that line is the one showing.
+    await input.evaluate((element: HTMLTextAreaElement, at) => element.setSelectionRange(at, at), before.length + 1 + 17 + 3);
+    const shown = await caretVisibility(page);
+    await input.evaluate((element: HTMLTextAreaElement, delta) => { element.scrollTop += delta; }, shown.caretTop - shown.boxTop - 6);
+    await expect.poll(async () => { const caret = await caretVisibility(page); return caret.caretTop >= caret.boxTop - 0.5 && caret.caretBottom <= caret.boxBottom + 0.5; }).toBe(true);
+    // A width-only refit: the image count joins the row and narrows the input.
+    await stageImages(page, 1);
+    await expect(input).toBeFocused();
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    const after = await caretVisibility(page);
+    expect(after.caretTop, JSON.stringify(after)).toBeGreaterThanOrEqual(after.boxTop - 0.5);
+    expect(after.caretBottom, JSON.stringify(after)).toBeLessThanOrEqual(after.boxBottom + 0.5);
+  });
+
+  for (const into of [0, 3]) test(`a caret ${into ? "inside" : "at the start of"} a wrapped word is revealed on its line under a shrink and under the one-line fallback`, async ({ page, request }) => {
+    await bootComposer(page, request);
+    const input = page.locator("#chat-input");
+    const lines = Array.from({ length: 11 }, (_, index) => `Line ${index + 1}`);
+    const last = `aaaaaaaaaaaaaaaa ${"b".repeat(30)}`;
+    await input.fill([...lines, last].join("\n"));
+    await input.focus();
+    const at = [...lines, ""].join("\n").length + 17 + into;
+    await input.evaluate((element: HTMLTextAreaElement, offset) => element.setSelectionRange(offset, offset), at);
+    await visualHeight(page, 380);
+    await expect(page.locator("html")).toHaveAttribute("data-chat-keyboard", "");
+    await expect.poll(async () => { const caret = await caretVisibility(page); return caret.max > 0 && caret.caretTop >= caret.boxTop - 0.5 && caret.caretBottom <= caret.boxBottom + 0.5; }).toBe(true);
+    // One-line fallback in short landscape, the caret's line showing; a
+    // width-only refit must not scroll away from it.
+    await page.setViewportSize({ width: 844, height: 390 });
+    await visualHeight(page, 390);
+    await input.focus();
+    await visualHeight(page, 70);
+    await expect(page.locator("#chat-surface")).toHaveAttribute("data-chat-input-one-line", "");
+    await input.evaluate((element: HTMLTextAreaElement, offset) => element.setSelectionRange(offset, offset), at);
+    const shown = await caretVisibility(page);
+    await input.evaluate((element: HTMLTextAreaElement, delta) => { element.scrollTop += delta; }, shown.caretTop - shown.boxTop - 6);
+    await expect.poll(async () => { const caret = await caretVisibility(page); return caret.caretTop >= caret.boxTop - 0.5 && caret.caretBottom <= caret.boxBottom + 0.5; }).toBe(true);
+    await stageImages(page, 1);
+    await expect(input).toBeFocused();
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    const after = await caretVisibility(page);
+    expect(after.caretTop, JSON.stringify(after)).toBeGreaterThanOrEqual(after.boxTop - 0.5);
+    expect(after.caretBottom, JSON.stringify(after)).toBeLessThanOrEqual(after.boxBottom + 0.5);
+  });
+
+  test("a backward selection keeps its active caret visible when the input shrinks", async ({ page, request }) => {
+    await bootComposer(page, request);
+    const input = page.locator("#chat-input");
+    await input.fill(TWELVE_LINES);
+    await input.focus();
+    // Selected upwards from the end to the first line: the caret is at the top.
+    await input.evaluate((element: HTMLTextAreaElement) => element.setSelectionRange(3, element.value.length, "backward"));
+    await visualHeight(page, 380);
+    await expect(page.locator("html")).toHaveAttribute("data-chat-keyboard", "");
+    await expect.poll(async () => { const caret = await caretVisibility(page); return caret.max > 0 && caret.caretTop >= caret.boxTop - 0.5 && caret.caretBottom <= caret.boxBottom + 0.5; }).toBe(true);
+  });
+
+  test("short landscape with the keyboard open puts the image count on the action row", async ({ page, request }, testInfo) => {
+    await bootComposer(page, request);
+    await page.setViewportSize({ width: 844, height: 390 });
+    await visualHeight(page, 390);
+    await stageImages(page, 3);
+    await page.locator("#chat-input").focus();
+    await visualHeight(page, 230);
+    await expect(page.locator("html")).toHaveAttribute("data-chat-wide-short", "");
+    await expect(page.getByRole("button", { name: "3 images", exact: true })).toBeVisible();
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    const layout = await composerLayout(page);
+    await saveEvidence(testInfo, `composer-count-row-${engine}.json`, JSON.stringify(layout, null, 2));
+    const count = layout.count!;
+    // On the row shared by the input and the actions, before Attach.
+    expect(count.top, JSON.stringify(layout)).toBeGreaterThanOrEqual(layout.input.top - 0.5);
+    expect(count.right, JSON.stringify(layout)).toBeLessThanOrEqual(layout.attach!.left - 7.5);
+    expect(count.left, JSON.stringify(layout)).toBeGreaterThanOrEqual(layout.input.right + 7.5);
+    expect(count.height).toBeGreaterThanOrEqual(44);
+    // No attachments row: the composer is that one row plus its padding.
+    const row = Math.max(layout.input.height, layout.actions.height, count.height);
+    expect(layout.composer.height, JSON.stringify(layout)).toBeLessThanOrEqual(row + 2 * 4 + 2 + 1);
+    expect(await page.locator("#chat-composer").evaluate(node => getComputedStyle(node).paddingTop)).toBe("4px");
+    await containedControls(page, 230);
+    await captureScreenshot(page, testInfo, `composer-${engine}-count-row-230`);
+  });
+
+  /** Every composer control inside the composer, the band and the viewport,
+   *  each a 44px target that receives its own tap. */
+  async function expectComposerControlsInside(page: Page, band: number, width: number, ids: string[]) {
+    const geometry = await page.evaluate(ids => {
+      const composer = document.querySelector("#chat-composer")!.getBoundingClientRect();
+      return { composer: composer.toJSON(), controls: ids.map(id => {
+        const node = document.getElementById(id)!;
+        const box = node.getBoundingClientRect();
+        const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+        return { id, box: box.toJSON(), owned: Boolean(hit && node.contains(hit)) };
+      }) };
+    }, ids);
+    const at = JSON.stringify(geometry);
+    // Side by side, no control overlaps the next on its row.
+    const row = geometry.controls.map(control => control.box).sort((a, b) => a.left - b.left);
+    for (let index = 1; index < row.length; index++) {
+      if (row[index]!.top < row[index - 1]!.bottom - 1 && row[index]!.bottom > row[index - 1]!.top + 1) expect(row[index]!.left, at).toBeGreaterThanOrEqual(row[index - 1]!.right - 0.5);
+    }
+    for (const { box, owned, id } of geometry.controls) {
+      expect(box.left, `${id} ${at}`).toBeGreaterThanOrEqual(geometry.composer.left - 0.5);
+      expect(box.right, `${id} ${at}`).toBeLessThanOrEqual(Math.min(geometry.composer.right, width) + 0.5);
+      expect(box.bottom, `${id} ${at}`).toBeLessThanOrEqual(band + 0.5);
+      expect(box.height, `${id} ${at}`).toBeGreaterThanOrEqual(44);
+      expect(box.width, `${id} ${at}`).toBeGreaterThanOrEqual(44);
+      expect(owned, `${id} ${at}`).toBe(true);
+    }
+  }
+
+  for (const size of [{ width: 667, height: 375 }, { width: 844, height: 390 }]) test(`short landscape with the keyboard open, an image and an error keeps every control inside at ${size.width}x${size.height}`, async ({ page, request }, testInfo) => {
+    await bootComposer(page, request);
+    await page.setViewportSize(size);
+    await visualHeight(page, size.height);
+    await stageImages(page, 1);
+    const input = page.locator("#chat-input");
+    await input.fill("A draft that will be refused");
+    await page.route("**/prompts", route => route.fulfill({ status: 400, json: { error: "Refused by the agent" } }));
+    const refused = page.waitForResponse(response => response.url().endsWith("/prompts") && response.status() === 400);
+    await page.locator("#chat-send").tap();
+    await refused;
+    await input.focus();
+    await visualHeight(page, 230);
+    await expect(page.locator("html")).toHaveAttribute("data-chat-wide-short", "");
+    await expect(page.locator("#chat-composer-error")).toBeVisible();
+    await expect(page.getByRole("button", { name: "1 image", exact: true })).toBeVisible();
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    await captureScreenshot(page, testInfo, `composer-${engine}-landscape-error-count-${size.width}`);
+    await expectComposerControlsInside(page, 230, size.width, ["chat-attachment-count", "chat-attach", "chat-configuration-trigger", "chat-send", "chat-stop"]);
+  });
+
+  test("a cross-day standing on the action row at 320px keeps Stop inside", async ({ page, request }, testInfo) => {
+    await page.setViewportSize({ width: 320, height: 568 });
+    const id = await bootComposer(page, request);
+    await visualHeight(page, 568);
+    const resetsAt = Date.now() + 2 * 86_400_000;
+    const item = { id: "notice:rate-limit", type: "notice", createdAt: 3, level: "warning", message: "Approaching your 7-day rate limit (77% used).", code: "rate-limit-warning", resetsAt };
+    expect((await request.post("/__e2e/chat", { data: { action: "item", conversationId: id, item } })).ok()).toBe(true);
+    await expect(page.locator("#chat-plan-usage-summary")).toBeVisible();
+    await page.locator("#chat-input").focus();
+    await visualHeight(page, 300);
+    await expect(page.locator("html")).toHaveAttribute("data-chat-short", "");
+    await expect.poll(async () => (await usagePill(page)).inComposer).toBe(true);
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    await captureScreenshot(page, testInfo, `composer-${engine}-standing-row-320`);
+    await expectComposerControlsInside(page, 300, 320, ["chat-attach", "chat-configuration-trigger", "chat-plan-usage-summary", "chat-send", "chat-stop"]);
+    // The full words stay in the name.
+    await expect(page.locator("#chat-plan-usage-summary")).toHaveAttribute("aria-label", /^Limit: Near rate limit · resets \S+ \d{1,2}:\d{2}$/);
+  });
+
+  test("the compact composer keeps a small block padding", async ({ page, request }) => {
+    await bootComposer(page, request);
+    await page.locator("#chat-input").focus();
+    await visualHeight(page, 380);
+    await expect(page.locator("html")).toHaveAttribute("data-chat-compact", "");
+    const padding = await page.locator("#chat-composer").evaluate(node => [getComputedStyle(node).paddingTop, getComputedStyle(node).paddingBottom]);
+    expect(padding).toEqual(["4px", "4px"]);
+  });
+
+  test("a 460px keyboard band collapses images and holds the composer to half the visible Chat", async ({ page, request }, testInfo) => {
+    await bootComposer(page, request);
+    await stageImages(page, 3);
+    const input = page.locator("#chat-input");
+    await input.fill(LONG_DRAFT);
+    // A refused send leaves the draft, the images and an error line.
+    await page.route("**/prompts", route => route.fulfill({ status: 400, json: { error: "Refused by the agent" } }));
+    const refused = page.waitForResponse(response => response.url().endsWith("/prompts") && response.status() === 400);
+    await page.locator("#chat-send").tap();
+    await refused;
+    await expect(page.locator("#chat-composer-error")).toBeVisible();
+    await expect(input).toHaveValue(LONG_DRAFT);
+    await input.focus();
+    // iPhone 13 portrait: the keyboard leaves about 460px, just over the
+    // 450px compact line.
+    await visualHeight(page, 460);
+    await expect(page.locator("html")).toHaveAttribute("data-chat-keyboard", "");
+    await expect(page.locator("html")).not.toHaveAttribute("data-chat-compact");
+    await expect(page.getByRole("button", { name: "3 images", exact: true })).toBeVisible();
+    await expect(page.locator("#chat-attachments")).toBeHidden();
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    const layout = await composerLayout(page);
+    const timeline = await page.locator("#chat-timeline").evaluate(node => { const box = node.getBoundingClientRect(); return { top: box.top, bottom: box.bottom, height: box.height }; });
+    await saveEvidence(testInfo, `composer-half-portrait-${engine}.json`, JSON.stringify({ layout, timeline }, null, 2));
+    expect(layout.composer.height, JSON.stringify(layout)).toBeLessThanOrEqual(layout.visualHeight * 0.5 + 1);
+    expect(timeline.height).toBeGreaterThan(40);
+    expect(timeline.bottom).toBeLessThanOrEqual(layout.composer.top + 0.5);
+    expect(layout.scrollHeight).toBeGreaterThan(layout.clientHeight);
+    await containedControls(page, 460);
+    await captureScreenshot(page, testInfo, `composer-${engine}-half-portrait-460`);
+  });
+
+  test("a phone in landscape with the keyboard open shows images as the count", async ({ page, request }) => {
+    await bootComposer(page, request);
+    await page.setViewportSize({ width: 844, height: 390 });
+    await visualHeight(page, 390);
+    await stageImages(page, 2);
+    await page.locator("#chat-input").focus();
+    // 844x390 with a 300px keyboard band. In phone landscape every keyboard
+    // band is under the 450px compact line, so both rules agree here.
+    await visualHeight(page, 300);
+    await expect(page.locator("html")).toHaveAttribute("data-chat-keyboard", "");
+    await expect(page.getByRole("button", { name: "2 images", exact: true })).toBeVisible();
+    await expect(page.locator("#chat-attachments")).toBeHidden();
+    const layout = await composerLayout(page);
+    // On the input's row, before Attach (short landscape has no count row).
+    expect(layout.count!.top).toBeGreaterThanOrEqual(layout.input.top - 0.5);
+    expect(layout.count!.right).toBeLessThanOrEqual(layout.attach!.left - 7.5);
+    expect(layout.composer.height).toBeLessThanOrEqual(layout.visualHeight * 0.5 + 1);
+  });
+
+  test("short landscape with the keyboard closed holds the composer to half the visible Chat", async ({ page, request }, testInfo) => {
+    await bootComposer(page, request);
+    await page.setViewportSize({ width: 844, height: 390 });
+    await visualHeight(page, 390);
+    await stageImages(page, 2);
+    await page.locator("#chat-input").fill(Array.from({ length: 8 }, (_, index) => `Line ${index + 1} of a long landscape draft`).join("\n"));
+    await blurComposer(page);
+    await expect(page.locator("#chat-attachments")).toBeVisible();
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    const layout = await composerLayout(page);
+    await saveEvidence(testInfo, `composer-half-landscape-${engine}.json`, JSON.stringify(layout, null, 2));
+    expect(layout.composer.height, JSON.stringify(layout)).toBeLessThanOrEqual(layout.visualHeight * 0.5 + 1);
+    expect(layout.input.height).toBeGreaterThanOrEqual(layout.minHeight - 0.5);
+    await captureScreenshot(page, testInfo, `composer-${engine}-half-landscape`);
+  });
+
+  test("a tablet keyboard that leaves more than 450px keeps the full strip", async ({ page, request }, testInfo) => {
+    await bootComposer(page, request, { chips: true });
+    await page.setViewportSize({ width: 768, height: 1024 });
+    await visualHeight(page, 1024);
+    await stageImages(page, 2);
+    await page.locator("#chat-input").focus();
+    await visualHeight(page, 700);
+    await expect(page.locator("html")).toHaveAttribute("data-chat-keyboard", "");
+    await expect(page.locator("html")).not.toHaveAttribute("data-chat-compact");
+    // Only phones collapse images whenever the keyboard is open.
+    await expect(page.locator("#chat-attachments")).toBeVisible();
+    await expect(page.locator("#chat-attachment-count")).toBeHidden();
+    // Usage is hidden while the keyboard is open (no standing).
+    await expect(page.locator("#chat-plan-usage-summary")).toBeHidden();
+    const layout = await composerLayout(page);
+    expect(layout.strip!.bottom).toBeLessThanOrEqual(layout.input.top + 0.5);
+    await captureScreenshot(page, testInfo, `composer-${engine}-tablet-keyboard`);
+  });
+
+  for (const size of [{ width: 390, height: 844 }, { width: 320, height: 568 }]) test(`plan usage shows at the right end of the workspace line and opens the readout at ${size.width}x${size.height}`, async ({ page, request }, testInfo) => {
+    await page.setViewportSize(size);
+    // The line's height without any usage, for comparison.
+    await bootComposer(page, request);
+    await visualHeight(page, size.height);
+    await blurComposer(page);
+    const bare = await page.locator(".chat-header .chat-identity").evaluate(node => node.getBoundingClientRect().toJSON());
+    await bootComposer(page, request, { week: 77 });
+    await visualHeight(page, size.height);
+    const input = page.locator("#chat-input");
+    await input.fill("First line of a draft\nSecond line of a draft");
+    await blurComposer(page);
+    const pill = await usagePill(page);
+    const geometry = await headerUsageGeometry(page);
+    await saveEvidence(testInfo, `header-usage-${engine}-${size.width}.json`, JSON.stringify({ pill, geometry, bare }, null, 2));
+    await captureScreenshot(page, testInfo, `header-usage-${engine}-${size.width}`);
+    expect(pill).toMatchObject({ name: "Week", value: "77%", band: "warning", inHeader: true });
+    expect(pill.text).toMatch(/Week.*77%/);
+    expectHeaderUsage(geometry);
+    expect(geometry.identity.height).toBeLessThanOrEqual(bare.height + 0.5);
+    // The picker row's controls still own their taps.
+    for (const id of ["chat-conversation-select", "chat-new-conversation"]) {
+      expect(await page.locator(`#${id}`).evaluate(node => { const box = node.getBoundingClientRect(); return node.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)); }), id).toBe(true);
+    }
+    // The action row: Attach, model pill, Send, Stop and no usage.
+    const layout = await composerLayout(page);
+    expect(geometry.actionChildren.some(name => /chat-composer-chips/.test(name))).toBe(false);
+    const row = [layout.attach!, layout.trigger!, layout.send, layout.stop].sort((a, b) => a.left - b.left);
+    for (const control of row) { expect(control.height).toBeGreaterThanOrEqual(44); expect(control.width).toBeGreaterThanOrEqual(44); }
+    for (let index = 1; index < row.length; index++) expect(row[index]!.left - row[index - 1]!.right).toBeGreaterThanOrEqual(7.5);
+    await expect(page.locator("#chat-plan-usage-summary")).toHaveAttribute("aria-label", "Plan usage: Week 77% · Session 9%");
+    // Opening anchors the readout below the header line, heading reachable.
+    await page.locator("#chat-plan-usage-summary").tap();
+    await expect(page.locator("#chat-plan-readout")).toBeVisible();
+    expect(await page.locator("#chat-plan-readout").evaluate(node => {
+      const head = node.querySelector("#chat-plan-readout-head")!.getBoundingClientRect();
+      const hit = document.elementFromPoint(head.x + 4, head.y + head.height / 2);
+      const header = document.querySelector(".chat-header")!.getBoundingClientRect();
+      const box = node.getBoundingClientRect();
+      return Boolean(hit && node.querySelector("#chat-plan-readout-head")!.contains(hit)) && box.top >= header.bottom - 1 && box.bottom <= document.querySelector("#chat-surface")!.getBoundingClientRect().bottom + 0.5;
+    })).toBe(true);
+    await captureScreenshot(page, testInfo, `header-usage-${engine}-${size.width}-readout`);
+    await page.locator("#chat-plan-usage-summary").tap();
+    await expect(page.locator("#chat-plan-readout")).toBeHidden();
+    // Hidden with the keyboard open (no standing).
+    await input.focus();
+    await visualHeight(page, size.height > 500 ? 460 : 300);
+    await expect(page.locator("html")).toHaveAttribute("data-chat-keyboard", "");
+    await expect(page.locator("#chat-plan-usage-summary")).toBeHidden();
+  });
+
+  test("short landscape hides the workspace line, so usage sits on the action row", async ({ page, request }, testInfo) => {
+    await bootComposer(page, request, { week: 77 });
+    await page.setViewportSize({ width: 844, height: 390 });
+    await visualHeight(page, 390);
+    await blurComposer(page);
+    await expect(page.locator("html")).toHaveAttribute("data-chat-short", "");
+    await expect.poll(async () => (await usagePill(page)).inComposer).toBe(true);
+    await expect(page.locator("#chat-plan-usage-summary")).toBeVisible();
+    const layout = await composerLayout(page);
+    await captureScreenshot(page, testInfo, `header-usage-${engine}-844-row`);
+    const row = [layout.attach!, layout.trigger!, layout.usage!, layout.send, layout.stop].sort((a, b) => a.left - b.left);
+    for (const control of row) { expect(control.height).toBeGreaterThanOrEqual(44); expect(control.width).toBeGreaterThanOrEqual(44); }
+    for (let index = 1; index < row.length; index++) expect(row[index]!.left - row[index - 1]!.right).toBeGreaterThanOrEqual(7.5);
+    await page.locator("#chat-plan-usage-summary").tap();
+    await expect(page.locator("#chat-plan-readout")).toBeVisible();
+    await page.locator("#chat-plan-usage-summary").tap();
+    await expect(page.locator("#chat-plan-readout")).toBeHidden();
+    // Back to portrait: the workspace line returns, and usage with it.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await visualHeight(page, 844);
+    await expect.poll(async () => (await usagePill(page)).inHeader).toBe(true);
+  });
+
+  test("the indicator is grey below 75%, amber from 75% and red from 90%, and absent with no plan", async ({ page, request }) => {
+    for (const [week, band, token] of [[50, "normal", "var(--text-subtle)"], [80, "warning", "var(--warning, #b7791f)"], [95, "danger", "var(--danger, #cf4f57)"]] as const) {
+      await bootComposer(page, request, { week });
+      await blurComposer(page);
+      const pill = await usagePill(page);
+      expect(pill, String(week)).toMatchObject({ name: "Week", value: `${week}%`, band, inHeader: true });
+      expect(pill.valueColour, String(week)).toBe(await resolvedColour(page, token));
+    }
+    await bootComposer(page, request);
+    await expect(page.locator("#chat-plan-usage")).toBeHidden();
+  });
+
+  test("a conversation's cost without plan windows reads Cost and its amount", async ({ page, request }) => {
+    const id = await bootComposer(page, request);
+    // A priced usage carrier, as an agent without plan windows reports it.
+    expect((await request.post("/__e2e/chat", { data: { action: "item", conversationId: id, item: { id: "usage:cost", type: "assistant_message", createdAt: 5, markdown: "",
+      usage: { input: 10_000, output: 100, cacheRead: 0, cacheWrite: 0, costUsd: 1.5 }, model: { providerId: "openai", modelId: "gpt-5" }, agent: "build" } } })).ok()).toBe(true);
+    await expect(page.locator("#chat-plan-usage-summary")).toBeVisible();
+    await blurComposer(page);
+    expect(await usagePill(page)).toMatchObject({ name: "Cost", value: "$1.50", band: "normal", inHeader: true });
+    await expect(page.locator("#chat-plan-usage-summary")).toHaveAttribute("aria-label", /^Conversation cost: /);
+  });
+
+  test("the indicator's accessible name starts with what it shows, also under a rejection", async ({ page, request }) => {
+    const resetsAt = Date.now() + 3_600_000;
+    const id = await bootComposer(page, request, { planOverride: { fiveHour: { utilization: 9, resetsAt }, sevenDay: { utilization: 25, resetsAt }, modelScoped: [{ label: "Fable", utilization: 83, resetsAt }] } });
+    await blurComposer(page);
+    const summary = page.locator("#chat-plan-usage-summary");
+    expect(await usagePill(page)).toMatchObject({ name: "Fable", value: "83%", band: "warning" });
+    await expect(summary).toHaveAttribute("aria-label", "Plan usage: Fable 83% · Session 9% · Week 25%");
+    const item = { id: "notice:rate-limit", type: "notice", createdAt: 3, level: "error", message: "Rate limit reached for your 7-day window.", code: "rate-limit-rejected", resetsAt };
+    expect((await request.post("/__e2e/chat", { data: { action: "item", conversationId: id, item } })).ok()).toBe(true);
+    await expect(page.locator("#chat-plan-usage")).toHaveAttribute("data-band", "danger");
+    expect(await usagePill(page)).toMatchObject({ name: "Fable", value: "83%" });
+    await expect(summary).toHaveAttribute("aria-label", /^Plan usage: Fable 83% · Rate limited · resets \d{1,2}:\d{2}/);
+  });
+
+  for (const size of [{ width: 390, height: 844 }, { width: 320, height: 568 }]) test(`a standing resetting on another day shows its whole reset in the header at ${size.width}x${size.height}`, async ({ page, request }) => {
+    await page.setViewportSize(size);
+    const id = await bootComposer(page, request);
+    await visualHeight(page, size.height);
+    const resetsAt = Date.now() + 2 * 86_400_000;
+    const item = { id: "notice:rate-limit", type: "notice", createdAt: 3, level: "warning", message: "Approaching your 7-day rate limit (77% used).", code: "rate-limit-warning", resetsAt };
+    expect((await request.post("/__e2e/chat", { data: { action: "item", conversationId: id, item } })).ok()).toBe(true);
+    await expect(page.locator("#chat-plan-usage-summary")).toBeVisible();
+    await blurComposer(page);
+    const pill = await usagePill(page);
+    expect(pill.name).toBe("Limit");
+    expect(pill.value).toMatch(/^\S+ \d{1,2}:\d{2}$/);
+    // The summary is laid out at its whole text width (nothing clipped); the
+    // workspace label gives way.
+    const fit = await page.locator("#chat-plan-usage-summary").evaluate(node => {
+      const css = getComputedStyle(node, "::before");
+      const probe = document.createElement("span");
+      probe.textContent = `${(node as HTMLElement).dataset.pillName} ${(node as HTMLElement).dataset.pillValue} \u25BE`;
+      Object.assign(probe.style, { font: css.font, whiteSpace: "nowrap", position: "absolute", visibility: "hidden" });
+      document.body.append(probe);
+      const text = probe.getBoundingClientRect().width;
+      probe.remove();
+      return { text, box: node.getBoundingClientRect().width };
+    });
+    expect(fit.text, JSON.stringify(fit)).toBeLessThanOrEqual(fit.box + 0.5);
+    expectHeaderUsage(await headerUsageGeometry(page));
+    await expect(page.locator("#chat-plan-usage-summary")).toHaveAttribute("aria-label", /^Limit: Near rate limit · resets \S+ \d{1,2}:\d{2}$/);
+  });
+
+  for (const level of ["warning", "rejected"] as const) test(`a ${level} rate-limit standing reads Limit and its reset, and stays visible with the keyboard open`, async ({ page, request }, testInfo) => {
+    const id = await bootComposer(page, request);
+    await expect(page.locator("#chat-plan-usage")).toBeHidden();
+    const resetsAt = Date.now() + 3_600_000;
+    const item = level === "warning"
+      ? { id: "notice:rate-limit", type: "notice", createdAt: 3, level: "warning", message: "Approaching your 7-day rate limit (77% used).", code: "rate-limit-warning", resetsAt }
+      : { id: "notice:rate-limit", type: "notice", createdAt: 3, level: "error", message: "Rate limit reached for your 7-day window.", code: "rate-limit-rejected", resetsAt };
+    expect((await request.post("/__e2e/chat", { data: { action: "item", conversationId: id, item } })).ok()).toBe(true);
+    const summary = page.locator("#chat-plan-usage-summary");
+    await expect(page.locator("#chat-plan-usage")).toHaveAttribute("data-band", level === "warning" ? "warning" : "danger");
+    await expect(summary).toHaveAttribute("aria-label", level === "warning" ? /^Limit: Near rate limit · resets / : /^Limit: Rate limited · resets /);
+    await blurComposer(page);
+    const pill = await usagePill(page);
+    expect(pill).toMatchObject({ name: "Limit", inHeader: true });
+    expect(pill.value).toMatch(/\d{1,2}:\d{2}/);
+    expect(pill.valueColour).toBe(await resolvedColour(page, level === "warning" ? "var(--warning, #b7791f)" : "var(--danger, #cf4f57)"));
+    await captureScreenshot(page, testInfo, `header-usage-${engine}-standing-${level}`);
+    await summary.tap();
+    await expect(page.locator("#chat-plan-readout-standing")).toBeVisible();
+    await expect(page.locator("#chat-plan-readout-standing")).toContainText("Resets");
+    await summary.tap();
+    const input = page.locator("#chat-input");
+    await input.focus();
+    // A keyboard band over the short line: the workspace line stays, and so
+    // does the standing in it.
+    await visualHeight(page, 460);
+    await expect(page.locator("html")).toHaveAttribute("data-chat-keyboard", "");
+    await expect(page.locator("html")).not.toHaveAttribute("data-chat-short");
+    await expect(summary).toBeVisible();
+    expect(await usagePill(page)).toMatchObject({ inHeader: true });
+    // A short band hides the workspace line: the standing moves to the
+    // composer summary, and a tap there opens the readout keeping focus.
+    await visualHeight(page, 380);
+    await expect(page.locator("html")).toHaveAttribute("data-chat-short", "");
+    await expect.poll(async () => (await usagePill(page)).inComposer).toBe(true);
+    await expect(summary).toBeVisible();
+    await containedControls(page, 380);
+    const box = (await summary.boundingBox())!;
+    expect(box.height).toBeGreaterThanOrEqual(44);
+    await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(page.locator("#chat-plan-readout")).toBeVisible();
+    await expect(input).toBeFocused();
+  });
+
+  /** Whether a point is painted by an element (or its descendant). */
+  const hits = (page: Page, selector: string, point: (box: DOMRect) => [number, number]) => page.locator(selector).evaluate((node, source) => {
+    const box = node.getBoundingClientRect();
+    const [x, y] = new Function("box", `return (${source})(box)`)(box) as [number, number];
+    const hit = document.elementFromPoint(x, y);
+    return { owned: Boolean(hit && node.contains(hit)), hit: hit ? hit.id || hit.className : null };
+  }, point.toString());
+
+  for (const band of [844, 380]) test(`the usage pill leaves a Pending row's actions their own taps (${band === 844 ? "keyboard closed" : "380px band"})`, async ({ page, request }) => {
+    await request.post("/__e2e/reset");
+    // Steering gives the queued row its Steer action, directly above the composer.
+    await request.post("/__e2e/chat", { data: { action: "declareOnly", capabilities: ["modes", "models", "commands", "questions", "permissions", "subagents", "variants", "context", "conversation-rename", "attachments", "steering"] } });
+    const resetsAt = Date.now() + 3_600_000;
+    const seeded = await (await request.post("/__e2e/chat", { data: { action: "seed", title: "Pending above composer", items: [
+      { id: "message:u1", type: "user_message", createdAt: 1, text: "Start" },
+      { id: "context:report:1", type: "context_report", createdAt: 2, total: 24_000, max: 200_000, plan: { fiveHour: { utilization: 9, resetsAt }, sevenDay: { utilization: 39, resetsAt } } },
+    ] } })).json();
+    const { token } = await request.get("/__e2e/terminal-token").then(response => response.json());
+    await page.goto(`/?t=${encodeURIComponent(token)}`);
+    await page.locator("#touch-tab-chat").tap();
+    await expect(page.locator("#chat-conversation-select")).toHaveValue(seeded.conversation.id);
+    await request.post("/__e2e/chat", { data: { action: "status", conversationId: seeded.conversation.id, status: "running" } });
+    await expect(page.locator("#chat-stop")).toBeEnabled();
+    const input = page.locator("#chat-input");
+    await input.fill("Queued while the turn runs");
+    const queued = page.waitForResponse(response => response.url().endsWith("/prompts"));
+    await input.press("Alt+Enter");
+    await queued;
+    const toggle = page.locator("[data-pending-toggle]");
+    if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.tap();
+    await expect(page.locator("[data-queue-steer]")).toBeVisible();
+    if (band === 380) { await input.focus(); await visualHeight(page, 380); } else await blurComposer(page);
+    for (const selector of ["[data-queue-steer]", "[data-queue-edit]", "[data-queue-remove]"]) {
+      expect(await hits(page, selector, box => [box.x + box.width / 2, box.y + box.height / 2]), selector).toMatchObject({ owned: true });
+    }
+    const mutations: string[] = [];
+    page.on("request", sent => { if (sent.method() !== "GET") mutations.push(`${sent.method()} ${new URL(sent.url()).pathname}`); });
+    const steer = (await page.locator("[data-queue-steer]").boundingBox())!;
+    await page.touchscreen.tap(steer.x + steer.width / 2, steer.y + steer.height / 2);
+    await expect.poll(() => mutations.length).toBeGreaterThan(0);
+    await expect(page.locator("#chat-plan-readout")).toBeHidden();
+  });
+
+  for (const band of [844, 380]) test(`the usage pill leaves a worker's Stop its own tap (${band === 844 ? "keyboard closed" : "380px band"})`, async ({ page, request }) => {
+    await request.post("/__e2e/reset");
+    await request.post("/__e2e/chat", { data: { action: "agents", count: 2 } });
+    const resetsAt = Date.now() + 3_600_000;
+    const seeded = await (await request.post("/__e2e/chat", { data: { action: "seed", agent: "claude", title: "Worker above composer", items: [
+      { id: "message:u1", type: "user_message", createdAt: 1, text: "Run it in the background" },
+      { id: "context:report:1", type: "context_report", createdAt: 2, total: 24_000, max: 200_000, plan: { fiveHour: { utilization: 9, resetsAt }, sevenDay: { utilization: 39, resetsAt } } },
+      { id: "task:b2f6", type: "background_task", createdAt: 3, taskId: "b2f6", description: "Sleep then report", taskType: "local_bash", toolUseId: "tool:bg", status: "running" },
+    ] } })).json();
+    const { token } = await request.get("/__e2e/terminal-token").then(response => response.json());
+    await page.goto(`/?t=${encodeURIComponent(token)}`);
+    await page.locator("#touch-tab-chat").tap();
+    await page.locator("#chat-conversation-select").selectOption(seeded.conversation.id);
+    await expect(page.locator("#chat-plan-usage-summary")).toBeVisible();
+    await page.locator("#chat-compact-workers > summary").tap();
+    const stop = page.locator("#chat-compact-workers [data-stop-task]").first();
+    await expect(stop).toBeVisible();
+    if (band === 380) { await page.locator("#chat-input").focus(); await visualHeight(page, 380); } else await blurComposer(page);
+    expect(await hits(page, "#chat-compact-workers [data-stop-task]", box => [box.x + box.width / 2, box.y + box.height / 2])).toMatchObject({ owned: true });
+    const mutations: string[] = [];
+    page.on("request", sent => { if (sent.method() !== "GET") mutations.push(`${sent.method()} ${new URL(sent.url()).pathname}`); });
+    const box = (await stop.boundingBox())!;
+    await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+    await expect.poll(() => mutations.length).toBeGreaterThan(0);
+    await expect(page.locator("#chat-plan-readout")).toBeHidden();
+  });
+
+  for (const band of [844, 380]) test(`the usage pill leaves the transcript's last line uncovered (${band === 844 ? "keyboard closed" : "380px band"})`, async ({ page, request }) => {
+    const id = await bootComposer(page, request, { week: 39 });
+    for (let index = 1; index <= 6; index++) {
+      await request.post("/__e2e/chat", { data: { action: "item", conversationId: id, item: { id: `answer:${index}`, type: "assistant_message", createdAt: 10 + index, markdown: `Answer ${index}. ${"Readable conversation content. ".repeat(14)}` } } });
+    }
+    await expect(page.locator('[data-chat-item-id="answer:6"]')).toBeVisible();
+    if (band === 380) { await page.locator("#chat-input").focus(); await visualHeight(page, 380); } else await blurComposer(page);
+    await page.locator("#chat-timeline").evaluate(node => { node.scrollTop = node.scrollHeight; });
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    // The last painted line of the last answer, just above its bottom edge.
+    const last = await page.locator('[data-chat-item-id="answer:6"]').evaluate(node => {
+      const range = document.createRange(); range.selectNodeContents(node);
+      const lines = [...range.getClientRects()].filter(rect => rect.height > 0);
+      const line = lines[lines.length - 1]!;
+      const hit = document.elementFromPoint(line.left + 4, line.top + line.height / 2);
+      return { owned: Boolean(hit && node.contains(hit)), hit: hit ? hit.id || hit.className : null, y: line.top };
+    });
+    expect(last, JSON.stringify(last)).toMatchObject({ owned: true });
+  });
+
+  test("compact notices withhold hints and keep errors", async ({ page, request }, testInfo) => {
+    await boot(page, request);
+    await submit(page, "Start the work");
+    const input = page.locator("#chat-input");
+    const hint = page.locator("#chat-queue-discovery");
+    await input.fill("Discover queue");
+    await expect(hint).toBeVisible();
+    await input.focus();
+    await visualHeight(page, 380);
+    await expect(page.locator("html")).toHaveAttribute("data-chat-compact", "");
+    await expect(hint).toBeHidden();
+    await expect(page.locator("#chat-composer-notices")).toBeHidden();
+    await page.route("**/prompts", route => route.fulfill({ status: 400, json: { error: "Refused by the agent" } }));
+    const refused = page.waitForResponse(response => response.url().endsWith("/prompts") && response.status() === 400);
+    await page.locator("#chat-send").tap();
+    await refused;
+    const feedback = page.locator("#chat-composer-error, #chat-action-feedback").filter({ visible: true });
+    await expect(feedback).toHaveCount(1);
+    await expect(feedback).toContainText("Refused");
+    expect((await feedback.boundingBox())!.y + (await feedback.boundingBox())!.height).toBeLessThanOrEqual(380);
+    await expect(hint).toBeHidden();
+    await captureScreenshot(page, testInfo, `composer-${engine}-compact-error`);
+    await page.unroute("**/prompts");
+    await blurComposer(page);
+    await visualHeight(page, 844);
+    await expect(page.locator("html")).not.toHaveAttribute("data-chat-compact");
+    await expect(input).toHaveValue("Discover queue");
+    await expect(hint).toBeVisible();
+    await expect(feedback).toHaveCount(1);
+  });
+
+  test("an agent without attachments shares the composer layout", async ({ page, request }, testInfo) => {
+    const measure = async (capabilities?: string[]) => {
+      await bootComposer(page, request, { chips: true, capabilities });
+      await visualHeight(page, 844);
+      await blurComposer(page);
+      const empty = await composerLayout(page);
+      const gap = await composerGap(page);
+      await page.locator("#chat-input").fill(LONG_DRAFT);
+      const long = await composerLayout(page);
+      await page.locator("#chat-input").fill("");
+      return { empty, gap, long };
+    };
+    const withAttachments = await measure();
+    expect(withAttachments.empty.attach).not.toBeNull();
+    const without = await measure(["modes", "models", "commands", "questions", "permissions", "subagents", "variants", "context", "conversation-rename"]);
+    await saveEvidence(testInfo, `composer-agents-${engine}.json`, JSON.stringify({ withAttachments, without }, null, 2));
+    await expect(page.locator("#chat-attach")).toHaveCount(0);
+    expect(without.empty.attach).toBeNull();
+    expect(without.empty.strip).toBeNull();
+    expect(without.empty.count).toBeNull();
+    for (const key of ["minHeight", "maxHeight", "inputMax"] as const) expect(without.empty[key]).toBe(withAttachments.empty[key]);
+    expect(without.empty.input.height).toBeCloseTo(withAttachments.empty.input.height, 0);
+    expect(without.long.input.height).toBeCloseTo(withAttachments.long.input.height, 0);
+    expect(without.gap.gap).toBeCloseTo(withAttachments.gap.gap, 0);
+    // No empty slot above the input where a strip or count would be.
+    expect(without.empty.input.top - without.empty.composer.top).toBeCloseTo(withAttachments.empty.input.top - withAttachments.empty.composer.top, 0);
+    // The usage indicator sits in the header, above the composer, for both.
+    for (const run of [withAttachments, without]) expect(run.empty.usage!.bottom).toBeLessThanOrEqual(run.empty.composer.top);
+    expect(without.empty.actions.height).toBeCloseTo(withAttachments.empty.actions.height, 0);
+  });
+  test("a long draft refits to the new band after rotating while Chat is hidden", async ({ page, request }, testInfo) => {
+    await bootComposer(page, request);
+    const input = page.locator("#chat-input");
+    await input.fill(LONG_DRAFT);
+    await blurComposer(page);
+    await expect.poll(async () => (await composerLayout(page)).input.height).toBeGreaterThan(200);
+    await page.locator("#touch-tab-files").tap();
+    await expect(page.locator("#chat-surface")).toBeHidden();
+    await page.setViewportSize({ width: 844, height: 390 });
+    await visualHeight(page, 390);
+    await page.locator("#touch-tab-chat").tap();
+    await expect(page.locator("#chat-surface")).toBeVisible();
+    await expect.poll(async () => {
+      const layout = await composerLayout(page);
+      return Math.abs(layout.input.height - Math.max(layout.minHeight, Math.round(layout.visualHeight * 0.4)));
+    }).toBeLessThanOrEqual(1);
+    const layout = await composerLayout(page);
+    await saveEvidence(testInfo, `composer-hidden-rotate-${engine}.json`, JSON.stringify(layout, null, 2));
+    expect(layout.inputMax).toBe(Math.round(layout.visualHeight * 0.4));
+    expect(layout.scrollHeight).toBeGreaterThan(layout.clientHeight);
+    await expect(input).toHaveValue(LONG_DRAFT);
+  });
+
+  test("under the one-line fallback a long draft cannot push the controls out of the band", async ({ page, request }, testInfo) => {
+    await loaded(page, request);
+    await page.locator("#chat-input").blur();
+    await page.locator("[data-pending-toggle]").tap();
+    await page.locator("#chat-compact-workers > summary").tap();
+    await expect(page.locator("#chat-compact-workers")).toHaveAttribute("open", "");
+    await page.addStyleTag({ content: "html { font-size: 200% !important; }" });
+    await page.setViewportSize({ width: 844, height: 390 });
+    const input = page.locator("#chat-input");
+    await input.focus();
+    await visualHeight(page, 230);
+    await expect(page.locator("#chat-surface")).toHaveAttribute("data-chat-input-one-line", "");
+    await input.fill(Array.from({ length: 6 }, (_, index) => `Line ${index + 1}`).join("\n"));
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    const layout = await composerLayout(page);
+    await saveEvidence(testInfo, `composer-fallback-growth-${engine}.json`, JSON.stringify(layout, null, 2));
+    expect(layout.scrollHeight).toBeGreaterThan(layout.clientHeight);
+    for (const control of [layout.input, layout.send, layout.stop, layout.attach!, layout.trigger!]) expect(control.bottom, JSON.stringify(layout)).toBeLessThanOrEqual(230.5);
+    await containedControls(page, 230);
+    await captureScreenshot(page, testInfo, `composer-${engine}-fallback-long-draft`);
+  });
+
+  test("compact hides the device-only dismissal note", async ({ page, request }) => {
+    await loaded(page, request);
+    const note = page.locator("#chat-composer-notices .chat-worker-dismissal-notice");
+    await blurComposer(page);
+    await expect(note).toHaveText("Worker dismissals apply only on this device.");
+    await expect(note).toBeVisible();
+    await expect(note).not.toHaveAttribute("data-feedback");
+    await page.locator("#chat-input").focus();
+    await visualHeight(page, 380);
+    await expect(page.locator("html")).toHaveAttribute("data-chat-compact", "");
+    await expect(note).toBeHidden();
+  });
+  test("expanded cards and a compact image count keep Send in the keyboard band with a long draft", async ({ page, request }, testInfo) => {
+    await loaded(page, request);
+    await stageImages(page, 2);
+    await page.locator("#chat-input").blur();
+    await page.locator("[data-pending-toggle]").tap();
+    await page.locator("#chat-compact-workers > summary").tap();
+    await expect(page.locator("#chat-compact-workers")).toHaveAttribute("open", "");
+    const input = page.locator("#chat-input");
+    await input.fill(LONG_DRAFT);
+    await input.focus();
+    await visualHeight(page, 380);
+    await expect(page.locator("html")).toHaveAttribute("data-chat-compact", "");
+    await expect(page.getByRole("button", { name: "2 images", exact: true })).toBeVisible();
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    const layout = await composerLayout(page);
+    const dock = await page.locator("#chat-work-dock").evaluate(node => ({ box: node.getBoundingClientRect().toJSON(), style: node.getAttribute("style"), cramped: node.hasAttribute("data-work-cramped"), min: getComputedStyle(node).minHeight, max: getComputedStyle(node).maxHeight, overflow: document.querySelector("#chat-surface")!.hasAttribute("data-work-overflow"), surfaceStyle: document.querySelector("#chat-surface")!.getAttribute("style") }));
+    await saveEvidence(testInfo, `composer-cards-images-${engine}.json`, JSON.stringify({ layout, dock }, null, 2));
+    expect(layout.composer.bottom, JSON.stringify(layout)).toBeLessThanOrEqual(380.5);
+    expect(layout.scrollHeight).toBeGreaterThan(layout.clientHeight);
+    await containedControls(page, 380);
+    expect(await page.locator("#chat-surface").evaluate(node => node.scrollHeight - node.clientHeight)).toBeLessThanOrEqual(1);
+  });
+
+  test("a notice that narrows the input in short landscape refits the draft", async ({ page, request }) => {
+    await bootComposer(page, request);
+    await page.setViewportSize({ width: 844, height: 390 });
+    await visualHeight(page, 390);
+    const input = page.locator("#chat-input");
+    await input.fill("A draft that fits two lines at full width but wraps to a third line once a notice takes a column beside it in short landscape.");
+    await expect.poll(async () => { const layout = await composerLayout(page); return layout.scrollHeight - layout.clientHeight; }).toBeLessThanOrEqual(1);
+    const wide = (await composerLayout(page)).input.width;
+    await page.route("**/prompts", route => route.fulfill({ status: 400, json: { error: "Refused by the agent" } }));
+    const refused = page.waitForResponse(response => response.url().endsWith("/prompts") && response.status() === 400);
+    await page.locator("#chat-send").tap();
+    await refused;
+    await expect(page.locator("#chat-composer-error")).toBeVisible();
+    await expect.poll(async () => (await composerLayout(page)).input.width).toBeLessThan(wide - 50);
+    await expect.poll(async () => { const layout = await composerLayout(page); return layout.scrollHeight - layout.clientHeight; }).toBeLessThanOrEqual(1);
+  });
+
+  test("a full usage readout stays inside the surface in short landscape", async ({ page, request }, testInfo) => {
+    await bootComposer(page, request, { fullPlan: true });
+    await page.setViewportSize({ width: 844, height: 390 });
+    await visualHeight(page, 390);
+    await stageImages(page, 2);
+    await page.locator("#chat-input").fill(LONG_DRAFT);
+    await blurComposer(page);
+    await page.locator("#chat-plan-usage-summary").tap();
+    const readout = page.locator("#chat-plan-readout");
+    await expect(readout).toBeVisible();
+    const geometry = await readout.evaluate(node => {
+      const box = node.getBoundingClientRect();
+      const surface = document.querySelector("#chat-surface")!.getBoundingClientRect();
+      const head = node.querySelector("#chat-plan-readout-head")!.getBoundingClientRect();
+      const hit = document.elementFromPoint(head.x + 4, head.y + head.height / 2);
+      return { top: box.top, bottom: box.bottom, surfaceTop: surface.top, scroll: node.scrollHeight - node.clientHeight, headHit: Boolean(hit && node.querySelector("#chat-plan-readout-head")!.contains(hit)) };
+    });
+    await saveEvidence(testInfo, `composer-readout-${engine}.json`, JSON.stringify(geometry, null, 2));
+    expect(geometry.top, JSON.stringify(geometry)).toBeGreaterThanOrEqual(geometry.surfaceTop - 0.5);
+    expect(geometry.headHit, JSON.stringify(geometry)).toBe(true);
+    expect(geometry.scroll).toBeGreaterThan(0);
+    await captureScreenshot(page, testInfo, `composer-${engine}-readout-landscape`);
+  });
+  test("many staged images with long names stay one bounded row in short landscape at 200% text", async ({ page, request }, testInfo) => {
+    await bootComposer(page, request);
+    await page.setViewportSize({ width: 844, height: 390 });
+    await visualHeight(page, 390);
+    await page.addStyleTag({ content: "html { font-size: 200% !important; }" });
+    await stageImages(page, 4, index => `screenshot-of-the-long-running-build-failure-number-${index}-with-a-very-long-name.png`);
+    await blurComposer(page);
+    await expect(page.locator("html")).toHaveAttribute("data-chat-wide-short", "");
+    await expect(page.locator("html")).not.toHaveAttribute("data-chat-compact");
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    const layout = await composerLayout(page);
+    const strip = await page.locator("#chat-attachments").evaluate(node => ({ height: node.getBoundingClientRect().height, scrollWidth: node.scrollWidth, clientWidth: node.clientWidth, overflowX: getComputedStyle(node).overflowX }));
+    const surfaceBottom = await page.locator("#chat-surface").evaluate(node => node.getBoundingClientRect().bottom);
+    await saveEvidence(testInfo, `composer-strip-landscape-${engine}.json`, JSON.stringify({ layout, strip, surfaceBottom }, null, 2));
+    await captureScreenshot(page, testInfo, `composer-${engine}-strip-landscape-200`);
+    for (const control of [layout.input, layout.send, layout.stop]) expect(control.bottom, JSON.stringify({ layout, strip, surfaceBottom })).toBeLessThanOrEqual(surfaceBottom + 0.5);
+    expect(layout.strip!.bottom).toBeLessThanOrEqual(layout.input.top + 0.5);
+    // One row that scrolls sideways, every remove control still reachable.
+    expect(strip.scrollWidth).toBeGreaterThan(strip.clientWidth);
+    const remove = page.getByRole("button", { name: /^Remove screenshot-of-the-long-running-build-failure-number-4/ });
+    await remove.scrollIntoViewIfNeeded();
+    expect(await remove.evaluate(node => { const box = node.getBoundingClientRect(); return node.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)); })).toBe(true);
+  });
+  test("a login notice that appears in the keyboard band re-caps a long draft", async ({ page, request }, testInfo) => {
+    await bootComposer(page, request);
+    // Staged images leave the input's row less room, so a new chrome row has
+    // to come out of the input's cap.
+    await stageImages(page, 2);
+    const input = page.locator("#chat-input");
+    await input.fill(LONG_DRAFT);
+    await input.focus();
+    await visualHeight(page, 380);
+    await expect(page.locator("html")).toHaveAttribute("data-chat-compact", "");
+    await expect.poll(async () => (await composerLayout(page)).send.bottom).toBeLessThanOrEqual(380.5);
+    const before = (await composerLayout(page)).inputMax;
+    // A live login-status change: the notice shows above the composer
+    // without resizing the composer, the dock or the surface.
+    expect((await request.post("/__e2e/chat", { data: { action: "login", login: "missing" } })).ok()).toBe(true);
+    const notice = page.locator("#chat-login-notice");
+    await expect(notice).toBeVisible();
+    await expect.poll(async () => (await composerLayout(page)).send.bottom).toBeLessThanOrEqual(380.5);
+    const layout = await composerLayout(page);
+    await saveEvidence(testInfo, `composer-login-notice-${engine}.json`, JSON.stringify({ layout, notice: await notice.boundingBox() }, null, 2));
+    // Half the band usually binds here already; the cap never grows.
+    expect(layout.inputMax).toBeLessThanOrEqual(before);
+    await containedControls(page, 380);
+    await expect(input).toHaveValue(LONG_DRAFT);
+  });
+});
+
+for (const engine of ["chromium", "webkit"] as const) test.describe(`touch composer with a scrollbar gutter ${engine}`, () => {
+  // A touch layout on a device with classic (non-overlay) scrollbars: the
+  // textarea's wrapping room is its width less the scrollbar gutter.
+  test.use({ page: async ({ launchBrowser, baseURL }, use) => {
+    const browser = await launchBrowser(engine);
+    const page = await browser.newPage({ baseURL, viewport: { width: 390, height: 844 }, hasTouch: true, reducedMotion: "reduce" });
+    await page.addInitScript(() => localStorage.setItem("uatu:presentation:v1:%2F:uatu:ui-mode", "touch"));
+    await fakeViewport(page);
+    await use(page);
+    await browser.close();
+  } });
+
+  test("the caret line is measured at the wrapping width the gutter leaves", async ({ page, request }) => {
+    await request.post("/__e2e/reset");
+    const { token } = await request.get("/__e2e/terminal-token").then(response => response.json());
+    await page.goto(`/?t=${encodeURIComponent(token)}`);
+    await page.locator("#touch-tab-chat").click();
+    await page.getByRole("button", { name: "New conversation", exact: true }).click();
+    await expect(page.locator("#chat-conversation-select")).not.toHaveValue("");
+    await page.addStyleTag({ content: "#chat-input { scrollbar-gutter: stable; }" });
+    const input = page.locator("#chat-input");
+    await input.fill("a wrapping word ".repeat(160).trim());
+    await input.focus();
+    await input.evaluate((element: HTMLTextAreaElement) => { element.setSelectionRange(element.value.length, element.value.length); element.scrollTop = element.scrollHeight; });
+    await visualHeight(page, 380);
+    await expect(page.locator("html")).toHaveAttribute("data-chat-keyboard", "");
+    await expect.poll(async () => { const caret = await caretVisibility(page); return caret.caretTop >= caret.boxTop - 0.5 && caret.caretBottom <= caret.boxBottom + 0.5; }).toBe(true);
+  });
+});
+
+for (const engine of ["chromium", "webkit"] as const) test.describe(`touch to desktop composer ${engine}`, () => {
+  test.use({ page: async ({ launchBrowser, baseURL }, use) => {
+    const browser = await launchBrowser(engine);
+    // A touch-capable laptop: the layout toggle is offered where touch is.
+    const page = await browser.newPage({ baseURL, viewport: { width: 1280, height: 900 }, hasTouch: true, reducedMotion: "reduce" });
+    await page.addInitScript(() => {
+      localStorage.setItem("uatu:presentation:v1:%2F:uatu:ui-mode", "touch");
+      localStorage.setItem("uatu:presentation:v1:%2F:uatu:chat-panel", JSON.stringify({ open: true, fraction: 0.6 }));
+    });
+    await use(page);
+    await browser.close();
+  } });
+
+  test("switching to desktop refits a long touch draft to the 192px desktop cap", async ({ page, request }) => {
+    await request.post("/__e2e/reset");
+    const { token } = await request.get("/__e2e/terminal-token").then(response => response.json());
+    await page.goto(`/?t=${encodeURIComponent(token)}`);
+    await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "touch");
+    await page.addStyleTag({ content: "html { font-size: 200% !important; }" });
+    await page.locator("#touch-tab-chat").click();
+    await page.getByRole("button", { name: "New conversation", exact: true }).click();
+    await expect(page.locator("#chat-conversation-select")).not.toHaveValue("");
+    const input = page.locator("#chat-input");
+    await input.fill(LONG_DRAFT);
+    await expect.poll(() => input.evaluate(node => node.getBoundingClientRect().height)).toBeGreaterThan(192);
+    await input.blur();
+    await page.locator("#touch-tab-files").click();
+    await page.getByRole("button", { name: "Switch to desktop layout", exact: true }).click();
+    await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "desktop");
+    await expect(input).toBeVisible();
+    await expect.poll(() => input.evaluate(node => node.getBoundingClientRect().height)).toBeCloseTo(192, 0);
+    await expect(input).toHaveValue(LONG_DRAFT);
   });
 });

@@ -3258,6 +3258,75 @@ html:not([data-ui-mode="touch"]) .app-shell:has(.terminal-panel[data-dock="right
   flex-shrink: 0;
 }
 
+/* A reload of the document on screen failed; the last good render stays in
+   place below, so this is a quiet chip, not a banner. Once the retries are
+   used up it carries a Retry button. */
+.preview-reload-notice[hidden],
+.preview-reload-retry[hidden] {
+  display: none;
+}
+
+.preview-reload-notice {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.7rem;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  color: light-dark(#6f4e00, #eac54f);
+  border: 1px solid var(--notice-warn-border);
+  background: var(--notice-warn-bg);
+  padding: 0.1rem 0.5rem;
+  /* Not a full pill: in a preview column narrower than the message (Chat or
+     a right-docked terminal beside it) the chip shrinks and its text wraps,
+     and a pill's round ends would clip the wrapped lines. */
+  border-radius: 0.6rem;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.preview-reload-message {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.preview-reload-retry {
+  flex-shrink: 0;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.preview-reload-retry:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+/* Touch target, matching the 44px the rest of touch mode guarantees. Drawn
+   as an overlay, as on .connection-state: growing the button would push the
+   preview header open whenever the chip appears. Keyed on the pointer, not
+   the ui-mode attribute. */
+@media (pointer: coarse) {
+  .preview-reload-retry {
+    position: relative;
+  }
+
+  .preview-reload-retry::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: max(100%, 44px);
+    height: 44px;
+    transform: translate(-50%, -50%);
+  }
+}
+
 /* Toolbar in the preview header. View chooser and Layout chooser live
    here as separate pills (they each carry their own background and
    border via .view-control / .layout-chooser), so the toolbar itself is
@@ -3949,6 +4018,8 @@ html[data-ui-mode="touch"] .files-query-control:not(.is-open):has(input:placehol
 /* Inline image preview. Centered, fits within the preview pane, retains its */
 /* aspect ratio. A subtle checkerboard backdrop makes transparency obvious. */
 .image-preview {
+  --image-preview-max-height: 75vh;
+  --image-preview-border: 1px;
   display: grid;
   place-items: center;
   min-height: 40vh;
@@ -3957,7 +4028,7 @@ html[data-ui-mode="touch"] .files-query-control:not(.is-open):has(input:placehol
 
 .image-preview img {
   max-width: 100%;
-  max-height: 75vh;
+  max-height: var(--image-preview-max-height);
   object-fit: contain;
   background-color: light-dark(#ffffff, #161b22);
   background-image:
@@ -3967,8 +4038,37 @@ html[data-ui-mode="touch"] .files-query-control:not(.is-open):has(input:placehol
     linear-gradient(-45deg, transparent 75%, light-dark(#f0f2f5, #21262d) 75%);
   background-size: 16px 16px;
   background-position: 0 0, 0 8px, 8px -8px, -8px 0;
-  border: 1px solid var(--border-soft);
+  border: var(--image-preview-border) solid var(--border-soft);
   border-radius: 0.375rem;
+}
+
+/* The caps bound the image's content, its border outside them, as without
+   inline zoom: an image as wide as the column runs past it by its border.
+   Its frame holds the whole image, content and border, borrowing the
+   border's width from either side (negative margins), so it can be the
+   column plus the border yet centre as the image alone did; the image's own
+   width cap inside it is the column's width again (the frame's less the
+   border). At fit and zoomed the frame is the image's box, and nothing
+   around it moves. */
+.image-preview .media-zoom-frame:not(.is-fluid) {
+  margin-inline: calc(-1 * var(--image-preview-border));
+  max-width: calc(100% + 2 * var(--image-preview-border));
+}
+
+.image-preview .media-zoom-frame .media-zoom-stage {
+  max-width: calc(100% - 2 * var(--image-preview-border));
+}
+
+/* A fluid image (see .media-zoom-frame.is-fluid) is narrowed below the column
+   by its height cap, as it is unframed: the frame follows, through the aspect
+   ratio of the image's content box that the controller measured. The caps
+   bound the image's content, its border outside them, as without inline
+   zoom: the frame is the content the cap allows plus that border. */
+.image-preview .media-zoom-frame.is-fluid {
+  width: min(
+    100%,
+    calc(var(--image-preview-max-height) * var(--media-zoom-ratio, 1) + 2 * var(--image-preview-border))
+  );
 }
 
 .metadata-card {
@@ -4119,7 +4219,13 @@ html[data-ui-mode="touch"] .files-query-control:not(.is-open):has(input:placehol
 /* Per-line gutter. Each source line is a `.uatu-cl` block; its number is drawn
    with a `::before` from `data-ln` (NOT a DOM node) so `code.textContent`
    stays equal to the source. `--uatu-ln-width` is set inline per <pre> from
-   the line-count's digit width. */
+   the line-count's digit width.
+
+   Nothing per line may be positioned (relative/absolute) or otherwise create
+   its own render layer: WebKit walks every layer on each style-changing
+   rendering update, so an 11k-line file made every keystroke anywhere on the
+   page cost ~300 ms in Safari and UatuCode Desktop. The number is a float
+   instead, pulled into the gutter by a negative margin. */
 .preview pre.has-line-numbers {
   padding: 1rem 1rem 1rem 0;
   line-height: 1.5;
@@ -4135,7 +4241,6 @@ html[data-ui-mode="touch"] .files-query-control:not(.is-open):has(input:placehol
 
 .preview pre.has-line-numbers .uatu-cl {
   display: block;
-  position: relative;
   white-space: pre;
   padding-left: var(--uatu-ln-width, 3.5rem);
   min-height: 1.5em;
@@ -4154,10 +4259,18 @@ html[data-ui-mode="touch"] .files-query-control:not(.is-open):has(input:placehol
 
 .preview pre.has-line-numbers .uatu-cl::before {
   content: attr(data-ln);
-  position: absolute;
-  left: 0;
-  top: 0;
+  /* A float, not an inline-block: an inline number would add a line-break
+     opportunity after itself, so in wrap mode a line opening with one long
+     unbroken token (minified JS, a URL, base64) broke there and started its
+     code a row below its number. A float takes no part in line breaking.
+     Its margin box is zero wide (-W + (W - 1.05rem) + 1.05rem), so the code
+     starts at the padding edge and every wrapped row starts at that edge too;
+     the number sits on the line's first row. */
+  float: left;
+  margin-left: calc(-1 * var(--uatu-ln-width, 3.5rem));
+  margin-right: 1.05rem;
   width: calc(var(--uatu-ln-width, 3.5rem) - 1.05rem);
+  white-space: nowrap;
   text-align: right;
   user-select: none;
   color: var(--text-subtle);
@@ -4264,8 +4377,8 @@ html[data-ui-mode="touch"] .files-query-control:not(.is-open):has(input:placehol
 
 /* Honor Mermaid's intended display size. The trigger shrink-wraps the SVG
    so each diagram renders at the size the library chose — small flowcharts
-   stay compact, complex diagrams grow, wide flowcharts span the column. The
-   modal viewer is the "look closer" affordance for any diagram. */
+   stay compact, complex diagrams grow, wide flowcharts span the column. It
+   sits in an inline-zoom frame (below), which takes on its box. */
 .mermaid-trigger {
   position: relative;
   display: inline-block;
@@ -4286,12 +4399,13 @@ html[data-ui-mode="touch"] .files-query-control:not(.is-open):has(input:placehol
   outline: none;
 }
 
-.mermaid-trigger:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 4px;
-}
-
-.mermaid-trigger > svg {
+/* A diagram's SVG with no viewer button around it is capped the same way: a
+   syntax error Mermaid draws (inside a wrapper of its own), or a diagram that
+   rendered in a body the preview no longer presents (src/preview/media-zoom.ts
+   adds the button only for a body it presents). */
+.mermaid-trigger > svg,
+.mermaid > svg,
+.mermaid > div > svg {
   display: block;
   /* SVG keeps its `width="W"` attribute (Mermaid's intended display size)
      so the SVG has an explicit intrinsic width. `max-width: 100%`
@@ -4303,11 +4417,151 @@ html[data-ui-mode="touch"] .files-query-control:not(.is-open):has(input:placehol
   height: auto !important;
 }
 
-.mermaid-trigger-badge {
+/* Inline media zoom (src/zoom/inline.ts). The frame takes on the media's
+   at-fit layout box, so at fit nothing moves: inline-block, capped to the
+   column, line-height 0 so no strut adds height, and the media sitting on the
+   frame's baseline, so the frame's baseline is the media's bottom edge, where
+   a baseline-aligned image's bottom sat before. The frame carries the image's
+   own alignment (set by src/preview/media-zoom.ts). At fit the stage is the
+   frame's box, so nothing needs clipping until the media is zoomed. */
+.media-zoom-frame {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  line-height: 0;
+  vertical-align: baseline;
+}
+
+/* An image sized against its containing block would size against the
+   shrink-to-fit frame instead: with no natural width (an SVG with only a
+   viewBox) it collapses, and a percentage width resolves against itself. The
+   controller marks such a frame fluid, and the frame takes the image's
+   percentage, or the whole width, with a percentage image filling it. */
+.media-zoom-frame.is-fluid {
+  width: var(--media-zoom-fluid-width, 100%);
+}
+
+/* A percentage image fills its frame, as the controller classified it
+   (`is-fluid-percentage`, from the width HTML reads, `50% ` included, never
+   the raw attribute); its side margins (`hspace`) are the frame's, so the
+   frame reserves what the bare image did. */
+.media-zoom-frame.is-fluid-percentage:not(.is-zoomed) .media-zoom-stage {
+  width: 100%;
+  margin-left: 0;
+  margin-right: 0;
+}
+
+.media-zoom-clip > .media-zoom-activator,
+.media-zoom-frame .media-zoom-stage {
+  vertical-align: baseline;
+}
+
+/* The clip a zoom is cut to. At fit it has no box of its own, so the
+   activator lays out exactly as it would in the frame; zoomed it is the
+   frame's box. The toolbar is the frame's other child, outside the clip, so
+   narrow media can show it beyond its box. */
+.media-zoom-clip {
+  display: contents;
+}
+
+.media-zoom-activator {
+  cursor: zoom-in;
+}
+
+/* The focus ring goes on the frame: a zoomed frame clips its content, and an
+   outline drawn by the activator itself would be cut off. */
+.media-zoom-clip > .media-zoom-activator:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+.media-zoom-frame:has(> .media-zoom-clip > .media-zoom-activator:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Zoomed: the frame is held at its fit box (inline width/height set by the
+   controller) and the stage leaves the flow to be laid out at the committed
+   scaled size, so vector media is redrawn sharp. The sizes and transform are
+   custom properties on the frame, so a clone of the stage (the viewer's)
+   carries none of them. */
+.media-zoom-frame.is-zoomed {
+  /* A drag pans; it must not select. */
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.media-zoom-frame.is-zoomed > .media-zoom-clip {
+  position: absolute;
+  inset: 0;
+  display: block;
+  overflow: hidden;
+  contain: strict;
+}
+
+.media-zoom-frame.is-zoomed > .media-zoom-clip > .media-zoom-activator:not(.media-zoom-stage) {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.media-zoom-frame.is-zoomed .media-zoom-activator {
+  cursor: grab;
+}
+
+.media-zoom-frame.is-zoomed.is-panning .media-zoom-activator {
+  cursor: grabbing;
+}
+
+/* The stage's margins (an image's `hspace`) are on the frame while zoomed
+   (src/zoom/inline.ts), so the stage covers the frame from its origin. */
+.media-zoom-frame.is-zoomed .media-zoom-stage {
+  position: absolute !important;
+  top: 0;
+  left: 0;
+  margin: 0 !important;
+  box-sizing: border-box !important;
+  width: var(--media-zoom-width) !important;
+  height: var(--media-zoom-height) !important;
+  max-width: none !important;
+  max-height: none !important;
+  transform: var(--media-zoom-transform);
+  transform-origin: 0 0;
+}
+
+.media-zoom-frame.is-pixelated .media-zoom-stage {
+  image-rendering: pixelated;
+}
+
+/* The toolbar sits in the media's top-right corner. Media narrower than
+   COMPACT_MEDIA_PX (200 CSS px) would be hidden by it, so there it sits
+   outside the frame instead (below). */
+.media-zoom-toolbar {
   position: absolute;
   top: 0.4rem;
   right: 0.4rem;
+  z-index: 1;
+  box-sizing: border-box;
+  max-width: calc(100% - 0.8rem);
   display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.2rem;
+  padding: 0.2rem;
+  line-height: 1;
+  background: var(--surface-raised);
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.16);
+  visibility: hidden;
+  opacity: 0;
+  transition: opacity 120ms ease, visibility 0s linear 120ms;
+}
+
+.media-zoom-button {
+  display: inline-flex;
+  flex: 0 1 auto;
+  min-width: 0;
   align-items: center;
   justify-content: center;
   width: 1.6rem;
@@ -4316,26 +4570,175 @@ html[data-ui-mode="touch"] .files-query-control:not(.is-open):has(input:placehol
   font-size: 0.95rem;
   line-height: 1;
   color: var(--text-subtle);
-  background: var(--surface-muted);
-  border: 1px solid var(--border-soft);
+  background: transparent;
+  border: 0;
   border-radius: 4px;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 120ms ease;
+  cursor: pointer;
+  appearance: none;
 }
 
-.mermaid-trigger:hover .mermaid-trigger-badge,
-.mermaid-trigger:focus-visible .mermaid-trigger-badge {
-  opacity: 1;
+.media-zoom-button:hover {
+  color: var(--text-strong);
+  background: var(--surface-muted);
 }
 
-@media (hover: none) {
-  .mermaid-trigger-badge {
+.media-zoom-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* Narrow media (src/zoom/inline.ts marks it compact): the toolbar sits just
+   above the frame, left-aligned with it, or below it when the space above is
+   out of view, and moves left as far as it would otherwise leave the visible
+   area (--media-zoom-toolbar-shift). It touches the frame, so the pointer
+   never leaves the frame's hover on its way to the toolbar. */
+.media-zoom-frame.is-compact > .media-zoom-toolbar {
+  top: auto;
+  right: auto;
+  bottom: 100%;
+  left: var(--media-zoom-toolbar-shift, 0);
+  max-width: none;
+  flex-wrap: nowrap;
+}
+
+.media-zoom-frame.is-compact.has-toolbar-below > .media-zoom-toolbar {
+  top: 100%;
+  bottom: auto;
+}
+
+/* Narrow media running past both edges of the view (taller than it): the
+   toolbar sits beside the media, or over it as a last resort, at the top of
+   the part in view (src/zoom/inline.ts sets the offsets). */
+/* Narrow media in a visible area narrower than its toolbar in one row (a
+   clipping pane): the toolbar takes rows as wide as that area. */
+.media-zoom-frame.is-compact.has-toolbar-wrapped > .media-zoom-toolbar {
+  width: var(--media-zoom-toolbar-width);
+  flex-wrap: wrap;
+  justify-content: flex-start;
+}
+
+.media-zoom-frame.is-compact.has-toolbar-beside > .media-zoom-toolbar {
+  top: var(--media-zoom-toolbar-top, 0);
+  bottom: auto;
+  left: var(--media-zoom-toolbar-left, 0);
+}
+
+/* One icon per action in both toolbars, inline and in the viewer: each
+   control carries its action in data-zoom-action. Fit (back to the whole
+   media) and expand (open the fullscreen viewer) are deliberately unlike.
+   Generated, so the inline toolbar adds no text for Find to index. */
+:is(.media-zoom-button, .media-viewer-button)[data-zoom-action="zoom-out"]::before { content: "−"; }
+:is(.media-zoom-button, .media-viewer-button)[data-zoom-action="zoom-in"]::before { content: "+"; }
+:is(.media-zoom-button, .media-viewer-button)[data-zoom-action="fit"]::before { content: "⊡"; }
+:is(.media-zoom-button, .media-viewer-button)[data-zoom-action="expand"]::before { content: "⛶"; }
+:is(.media-zoom-button, .media-viewer-button)[data-zoom-action="actual-pixels"]::before { content: "1:1"; }
+:is(.media-zoom-button, .media-viewer-button)[data-zoom-action="open-link"]::before { content: "↗"; }
+:is(.media-zoom-button, .media-viewer-button)[data-zoom-action="close"]::before { content: "×"; }
+
+/* A zoom control at its limit stays focusable (aria-disabled), dimmed. */
+:is(.media-zoom-button, .media-viewer-button)[aria-disabled="true"] {
+  opacity: 0.4;
+  cursor: default;
+}
+
+:is(.media-zoom-button, .media-viewer-button)[aria-disabled="true"]:hover {
+  background: transparent;
+}
+
+/* The status regions that announce zoom levels (src/zoom/announce.ts). */
+.media-zoom-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* A pointer that hovers sees the toolbar on hover and on keyboard focus.
+   Small media (badges, icons) never offers it, nor does any media until the
+   controller has measured it (src/zoom/inline.ts marks frames small until then). */
+@media (hover: hover) {
+  .media-zoom-frame:not(.is-small):hover > .media-zoom-toolbar,
+  .media-zoom-frame:not(.is-small):focus-within > .media-zoom-toolbar {
+    visibility: visible;
     opacity: 1;
+    transition-delay: 0s;
   }
 }
 
-.mermaid-viewer {
+/* Keyboard focus on the media or its toolbar shows the whole toolbar whatever
+   the primary pointer, so a touch-first device with a keyboard gets it too. A
+   tap's focus is not :focus-visible, so touch at fit still shows none. */
+.media-zoom-frame:not(.is-small):has(:focus-visible) > .media-zoom-toolbar {
+  visibility: visible;
+  opacity: 1;
+  transition-delay: 0s;
+}
+
+/* Touch: pinch zooms, so the toolbar is only the way back — fit and expand,
+   shown once the media is zoomed. Where the primary pointer hovers (a
+   touchscreen laptop), media a touch zoomed shows them too
+   (src/zoom/inline.ts marks it is-touch-zoomed): a finger leaves no hover. */
+.media-zoom-frame.is-zoomed.is-touch-zoomed > .media-zoom-toolbar {
+  visibility: visible;
+  opacity: 1;
+  transition-delay: 0s;
+}
+
+@media (hover: none) {
+  .media-zoom-frame.is-zoomed > .media-zoom-toolbar {
+    visibility: visible;
+    opacity: 1;
+    transition-delay: 0s;
+  }
+
+  /* Zoom in and out are for keyboard focus here. Focus moving from the media
+     to them leaves the media first, and a control that stopped being
+     rendered at that instant could not take it. So they leave the row and
+     turn transparent at once, but stay focusable through the toolbar's own
+     fade, as its visibility does (display: none cannot be held that way). */
+  .media-zoom-frame:not(:has(:focus-visible)) .media-zoom-zoom-in,
+  .media-zoom-frame:not(:has(:focus-visible)) .media-zoom-zoom-out {
+    position: absolute;
+    opacity: 0;
+    visibility: hidden;
+    transition: visibility 0s linear 120ms;
+  }
+}
+
+/* The same for media a touch zoomed where the primary pointer hovers (a
+   touchscreen laptop), while nothing hovers it: a pinch zooms, and the
+   toolbar a touch shows is fit and expand, on any device. */
+.media-zoom-frame.is-touch-zoomed:not(:hover):not(:has(:focus-visible)) .media-zoom-zoom-in,
+.media-zoom-frame.is-touch-zoomed:not(:hover):not(:has(:focus-visible)) .media-zoom-zoom-out {
+  position: absolute;
+  opacity: 0;
+  visibility: hidden;
+  transition: visibility 0s linear 120ms;
+}
+
+@media (pointer: coarse) {
+  .media-zoom-button {
+    width: 2.75rem;
+    height: 2.75rem;
+    font-size: 1.2rem;
+  }
+
+  /* Four 44px targets only just fit the narrowest box that keeps the toolbar
+     inside (COMPACT_MEDIA_PX): they stay in one row and give up width there. */
+  .media-zoom-toolbar {
+    flex-wrap: nowrap;
+  }
+}
+
+.media-viewer {
+  /* Its height is what the chrome measures to keep a row of controls whole
+     in a very short view (cqh, see .media-viewer-toolbar). */
+  container-type: size;
   /* Fullscreen modal — use the entire browser canvas.
 
      Sized against the DYNAMIC viewport, like the fullscreen terminal panel
@@ -4362,11 +4765,11 @@ html[data-ui-mode="touch"] .files-query-control:not(.is-open):has(input:placehol
   overflow: hidden;
 }
 
-.mermaid-viewer::backdrop {
+.media-viewer::backdrop {
   background: light-dark(rgba(15, 23, 42, 0.55), rgba(0, 0, 0, 0.65));
 }
 
-.mermaid-viewer-viewport {
+.media-viewer-viewport {
   position: absolute;
   inset: 0;
   overflow: hidden;
@@ -4375,13 +4778,13 @@ html[data-ui-mode="touch"] .files-query-control:not(.is-open):has(input:placehol
   touch-action: none;
 }
 
-.mermaid-viewer-viewport.is-panning {
+.media-viewer-viewport.is-panning {
   cursor: grabbing;
 }
 
-.mermaid-viewer-stage {
-  /* Anchored at viewport (0,0) so JS-managed translate(tx, ty) scale(s) is
-     the single source of position truth. Earlier we relied on flex centering
+.media-viewer-stage {
+  /* Anchored at viewport (0,0) so the JS-managed translate(tx, ty) — plus a
+     scale() while a gesture runs — is the single source of position truth. Earlier we relied on flex centering
      plus a JS-computed center offset; the two compose and push the stage
      off-screen for non-square shapes. */
   position: absolute;
@@ -4392,43 +4795,204 @@ html[data-ui-mode="touch"] .files-query-control:not(.is-open):has(input:placehol
   will-change: transform;
   user-select: none;
   pointer-events: none;
+  /* An edge and a shadow, so light media stays distinct from a light
+     backdrop (and dark from dark) wherever it is panned. */
+  box-shadow:
+    0 0 0 1px var(--border-soft),
+    0 4px 20px light-dark(rgba(15, 23, 42, 0.18), rgba(0, 0, 0, 0.55));
 }
 
-.mermaid-viewer-stage > svg {
+/* The stage's layout size is the committed scaled size (set by
+   src/zoom/viewer.ts), and the media fills it, so vector content is redrawn
+   at the displayed scale once zooming settles. */
+.media-viewer-stage > svg,
+.media-viewer-stage > img {
   display: block;
   max-width: none;
-  width: auto;
-  height: auto;
+  max-height: none;
+  width: 100%;
+  height: 100%;
 }
 
-.mermaid-viewer-toolbar {
+/* Raster media shown above its native size renders as sharp pixel blocks. */
+.media-viewer-stage.is-pixelated > img {
+  image-rendering: pixelated;
+}
+
+/* The toolbar and the optional caption float centred over the media. Each
+   is scaled back by the page's pinch-zoom while the viewer is open
+   (src/zoom/viewer.ts places the dialog on the visual viewport), so it keeps
+   its usual on-screen size however far the page is zoomed; every length is
+   divided or multiplied to match. Landscape on a notched device puts the
+   sensor housing on one side and the rounded corners on both, so each is
+   held inside the safe box and centred in it. Each places itself at the
+   bottom or the top. */
+.media-viewer-toolbar,
+.media-viewer-caption {
+  --page-zoom: var(--media-viewer-page-zoom, 1);
   position: absolute;
-  /* Clear of the home indicator in portrait. The inset is zero everywhere it
-     does not apply, so this is not a touch-only rule. */
-  bottom: calc(1rem + env(safe-area-inset-bottom));
   left: 50%;
-  transform: translateX(-50%);
-  /* Landscape on a notched device puts the sensor housing on one side and the
-     rounded corners on both; a centered bar can still reach under them once it
-     grows to 44px targets. Constrain it to the safe box and let it scroll
-     rather than let a control sit under the housing. */
-  max-width: calc(100% - env(safe-area-inset-left) - env(safe-area-inset-right) - 2rem);
-  margin-left: calc((env(safe-area-inset-left) - env(safe-area-inset-right)) / 2);
-  display: inline-flex;
-  gap: 0.25rem;
-  padding: 0.3rem;
+  transform: translateX(-50%) scale(calc(1 / var(--page-zoom)));
+  max-width: calc(100% * var(--page-zoom) - env(safe-area-inset-left) - env(safe-area-inset-right) - 2rem);
+  margin-left: calc((env(safe-area-inset-left) - env(safe-area-inset-right)) / 2 / var(--page-zoom));
+  box-sizing: border-box;
   background: var(--surface-raised);
   border: 1px solid var(--border-soft);
-  border-radius: 999px;
+  /* Each takes at most its share of the height the two have between their
+     margins, so in a very short view (a phone held landscape with the
+     keyboard up) neither runs past the dialog or over the other; past its
+     share it scrolls inside itself, every control and every line of the
+     caption still reachable. The toolbar gets three fifths, never less than
+     one row of its controls; the caption a third, never more than what the
+     toolbar leaves, but never less than one full line. Where that minimum
+     chrome does not fit between the margins, the toolbar's bottom margin
+     gives way first, down to nothing; past that the toolbar comes first:
+     it stays in view, over the caption. The room is the dialog's height
+     less the margins, scaled back by the page zoom as the element is. */
+  /* The device's safe-area insets, through properties of their own. */
+  --media-viewer-safe-top: env(safe-area-inset-top);
+  --media-viewer-safe-bottom: env(safe-area-inset-bottom);
+  /* One budget for the dialog's height, shared by every band in it: the
+     safe areas, which never give way; a caption's band, while one shows (its
+     top margin, its one line at least, and the gap below it); and a row of
+     controls, which gets what is left (`--media-viewer-row-room`). In that
+     row a control is its ideal size, or as much less as the room needs, but
+     never under its floor (44px on a coarse pointer; else 2rem, but never
+     above 44px, so a large root font cannot raise it past the room a 44px
+     row was promised); the toolbar's padding
+     and gaps, then its border, then its bottom margin give way to what is
+     left, down to nothing. So the caption and a row of controls never
+     overlap while the view has the room for both at their minimum, whatever
+     the root font, the insets or the view's height; with less, the toolbar
+     comes first, over the caption. */
+  --media-viewer-control-floor: min(2rem, 44px);
+  --media-viewer-control-ideal: 2rem;
+  --media-viewer-toolbar-pad: 0.3rem;
+  --media-viewer-toolbar-gap: 0.25rem;
+  --media-viewer-caption-band: 0px;
+  --media-viewer-row-room: calc(
+    100cqh * var(--page-zoom) - var(--media-viewer-safe-top) - var(--media-viewer-safe-bottom) - var(--media-viewer-caption-band)
+  );
+  /* Whole pixels: a row a scroll lands on (scroll offsets are whole) is
+     then shown whole. The room and the ideal round down, the floor up, and
+     the floor is applied last, so a fractional floor (2rem at a 16.25px
+     root) is never undercut. */
+  --media-viewer-control-floor-px: round(up, var(--media-viewer-control-floor), 1px);
+  --media-viewer-control: clamp(
+    var(--media-viewer-control-floor-px),
+    round(down, var(--media-viewer-row-room), 1px),
+    max(var(--media-viewer-control-floor-px), round(down, var(--media-viewer-control-ideal), 1px))
+  );
+  --media-viewer-slack: calc(var(--media-viewer-row-room) - var(--media-viewer-control));
+  --media-viewer-toolbar-border: round(down, clamp(0px, calc(var(--media-viewer-slack) / 2), 1px), 1px);
+  --media-viewer-toolbar-inset: round(down, clamp(0px, calc(var(--media-viewer-slack) / 2 - 1px), var(--media-viewer-toolbar-pad)), 1px);
+  --media-viewer-toolbar-row: calc(
+    var(--media-viewer-control) + 2 * var(--media-viewer-toolbar-inset) + 2 * var(--media-viewer-toolbar-border)
+  );
+  --media-viewer-caption-line: calc(0.85rem * 1.2 + 0.5rem + 2px);
+  --media-viewer-chrome-room: calc(
+    (100% - (1.75rem + var(--media-viewer-safe-top) + var(--media-viewer-safe-bottom)) / var(--page-zoom)) * var(--page-zoom)
+  );
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* Overflowing its share, the toolbar's own vertical drag scrolls it, and
+   the caption takes input so it can be scrolled (see syncOverflow in
+   src/zoom/viewer.ts). */
+.media-viewer-toolbar.is-overflowing {
+  touch-action: pan-y;
+}
+
+/* A caption on show takes its band out of the row's budget, on the toolbar
+   and on the caption alike, so both reckon with the same row. */
+.media-viewer-caption:not([hidden]),
+.media-viewer-caption:not([hidden]) ~ .media-viewer-toolbar {
+  --media-viewer-caption-band: calc(0.75rem + var(--media-viewer-caption-line) + 0.25rem);
+}
+
+.media-viewer-caption.is-overflowing {
+  pointer-events: auto;
+  touch-action: pan-y;
+}
+
+.media-viewer-toolbar {
+  /* Clear of the home indicator in portrait: the safe-area inset is zero
+     everywhere it does not apply, so this is not a touch-only rule, and it
+     never gives way. The 1rem margin above it does: it is what the row's
+     budget has left over its row, up to 1rem, down to nothing (see the
+     budget above); past that the toolbar sits over the caption. */
+  bottom: calc(
+    (
+        var(--media-viewer-safe-bottom) +
+          clamp(0px, var(--media-viewer-row-room) - var(--media-viewer-toolbar-row), 1rem)
+      ) / var(--page-zoom)
+  );
+  transform-origin: 50% 100%;
+  /* A centered bar can still reach under the safe area once it grows to 44px
+     targets, so the controls wrap into rows rather than spill past the safe
+     box: six 44px controls (linked raster media) are wider than a 320px
+     phone's. The bar is as wide as its controls in one row (max-content)
+     until that exceeds the box. */
+  width: max-content;
+  max-height: max(var(--media-viewer-toolbar-row), calc(var(--media-viewer-chrome-room) * 0.6));
+  /* A drag from anywhere on it, a control included, pans the media (the
+     gesture tracker has it, see src/zoom/viewer.ts), unless it overflows. */
+  touch-action: none;
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: round(down, clamp(0px, calc(var(--media-viewer-slack) / 2 - 1px), var(--media-viewer-toolbar-gap)), 1px);
+  padding: var(--media-viewer-toolbar-inset);
+  border-width: var(--media-viewer-toolbar-border);
+  /* A pill in one row (the radius exceeds half its height), a rounded box
+     once wrapped. */
+  border-radius: 1.75rem;
   box-shadow: 0 4px 16px rgba(15, 23, 42, 0.18);
 }
 
-.mermaid-viewer-button {
+/* The optional caption (chat shows the attachment's name), across the top
+   clear of the safe area. Fitting its share, it takes no input (pointer
+   events pass through it), yet a press on it is classified by where it
+   lands as the viewer's chrome (viewer.ts, onChrome): it never closes the
+   viewer as the backdrop does, nor pairs into a double-tap. Overflowing
+   its share, it takes input so it can scroll (.is-overflowing, above). The name is shown as
+   given, in full: its spaces
+   kept, a long one wrapped (anywhere, for a name without spaces) rather than
+   cut short. A file name is bounded, and fit keeps the media clear of
+   however many lines it takes (fitBandsOf). */
+.media-viewer-caption {
+  top: calc((0.75rem + var(--media-viewer-safe-top)) / var(--page-zoom));
+  transform-origin: 50% 0;
+  width: max-content;
+  max-height: max(
+    var(--media-viewer-caption-line),
+    min(calc(var(--media-viewer-chrome-room) / 3), calc(var(--media-viewer-chrome-room) - var(--media-viewer-toolbar-row) - 0.25rem))
+  );
+  margin-block: 0;
+  padding: 0.25rem 0.75rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  text-align: center;
+  font-size: 0.85rem;
+  line-height: 1.2;
+  color: var(--text-strong);
+  /* A pill in one line, a rounded box once wrapped. */
+  border-radius: 1rem;
+  pointer-events: none;
+}
+
+.media-viewer-caption[hidden] {
+  display: none;
+}
+
+.media-viewer-button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 2rem;
-  height: 2rem;
+  /* The one control size, which the toolbar's row height counts on too. */
+  min-width: var(--media-viewer-control);
+  height: var(--media-viewer-control);
   padding: 0 0.6rem;
   font-size: 1.1rem;
   line-height: 1;
@@ -4440,16 +5004,38 @@ html[data-ui-mode="touch"] .files-query-control:not(.is-open):has(input:placehol
   appearance: none;
 }
 
-.mermaid-viewer-button:hover {
+.media-viewer-button:hover {
   background: var(--surface-muted);
 }
 
-.mermaid-viewer-button:focus-visible {
+.media-viewer-button:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
-.mermaid-viewer-close {
+/* Opened by a click or a tap, focus on close shows no ring until a key is
+   pressed in the viewer (src/zoom/viewer.ts). */
+.media-viewer[data-pointer-opened] .media-viewer-button:focus-visible {
+  outline: none;
+}
+
+/* The zoom level, relative to fit, between zoom out and zoom in. */
+.media-viewer-zoom-level {
+  align-self: center;
+  min-width: 3.25em;
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  color: var(--text-subtle);
+}
+
+/* Empty until the first fit writes it, but holding its place: the toolbar
+   the fit measures is the one it shows (src/zoom/viewer.ts, fitBandsOf). */
+.media-viewer-zoom-level:empty {
+  visibility: hidden;
+}
+
+.media-viewer-close {
   font-size: 1.3rem;
   color: var(--text-subtle);
 }
@@ -4458,15 +5044,17 @@ html[data-ui-mode="touch"] .files-query-control:not(.is-open):has(input:placehol
    persisted UI mode — the same rule the terminal keybar and size steppers
    follow. An iPad in desktop mode still has fingers. */
 @media (pointer: coarse) {
-  .mermaid-viewer-button {
-    min-width: 2.75rem;
-    height: 2.75rem;
+  .media-viewer-button {
     padding: 0 0.75rem;
   }
 
-  .mermaid-viewer-toolbar {
-    gap: 0.35rem;
-    padding: 0.35rem;
+  /* Targets of at least 44px, whatever the root font size or the room. */
+  .media-viewer-toolbar,
+  .media-viewer-caption {
+    --media-viewer-control-floor: 44px;
+    --media-viewer-control-ideal: 2.75rem;
+    --media-viewer-toolbar-pad: 0.35rem;
+    --media-viewer-toolbar-gap: 0.35rem;
   }
 }
 
@@ -6129,6 +6717,11 @@ html[data-ui-mode="desktop"][data-notification-chat] .chat-expand-strip {
 }
 
 .chat-attachments[hidden] {
+  display: none;
+}
+
+/* Touch's compact composer alone shows the count (see the touch owner block). */
+.chat-attachment-count {
   display: none;
 }
 
@@ -9508,13 +10101,23 @@ html[data-ui-mode="touch"] .chat-command-menu {
 }
 
 html[data-ui-mode="touch"] .chat-composer textarea {
-  min-height: 2.35rem;
-  max-height: 8rem;
+  /* Two lines at any text size (2.7em is 2lh at the 1.35 line-height, for
+     engines without lh), capped by the viewport controller's one cap. */
+  min-height: calc(2.7em + 0.8rem);
+  min-height: calc(2lh + 0.8rem);
+  max-height: var(--chat-input-max, 12rem);
   padding: 0.4rem 0.3rem;
   border: 0;
   outline: 0;
   background: transparent;
   font-size: 16px;
+}
+
+/* Only where two lines cannot fit with the controls inside the band (the
+   viewport controller measures it), the input holds one line instead. */
+html[data-ui-mode="touch"] .chat-surface[data-chat-input-one-line] .chat-composer textarea {
+  min-height: calc(1.35em + 0.8rem);
+  min-height: calc(1lh + 0.8rem);
 }
 
 html[data-ui-mode="touch"] .chat-configuration-dialog input,
@@ -11262,30 +11865,47 @@ html[data-ui-mode="touch"] .chat-surface[data-chat-rail] .chat-timeline {
   display: none;
 }
 
-.chat-visual-enlarge {
+/* The inline zoom frame (src/zoom/inline.ts) is the visual's block box and
+   is always exactly the image's box: zooming sizes the image to the frame. */
+.chat-visual-preview > .media-zoom-frame {
   display: block;
   width: fit-content;
   max-width: 100%;
-  padding: 0;
-  border: 0;
   border-radius: 0.4rem;
   background: var(--surface);
+}
+
+.chat-visual-enlarge {
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
   cursor: zoom-in;
 }
 
-/* A viewBox-only SVG needs a definite containing width; shrink-to-fit
-   creates a percentage-sizing cycle and can collapse the image to zero. */
-.chat-visual.is-svg .chat-visual-enlarge {
-  width: 100%;
-}
-
-.chat-visual-enlarge img {
+/* A plain image (inside a disclosure's summary, with no zoom) is capped to
+   the message's width as a framed one is. */
+.chat-visual-enlarge img,
+.chat-visual-plain {
   display: block;
   width: auto;
   height: auto;
   max-width: 100%;
   max-height: none;
   border-radius: inherit;
+}
+
+/* A viewBox-only SVG needs a definite containing width; shrink-to-fit
+   creates a percentage-sizing cycle and collapses the image to zero. The
+   inline controller marks such a frame fluid (src/zoom/inline.ts), and the
+   frame, button and image then fill the message width together, so the frame
+   stays the image's box. An SVG that declares its size keeps it. */
+.chat-visual-preview > .media-zoom-frame.is-fluid,
+.chat-visual-preview > .media-zoom-frame.is-fluid > .media-zoom-clip > .chat-visual-enlarge,
+.chat-visual-preview > .media-zoom-frame.is-fluid > .media-zoom-clip > .chat-visual-enlarge img {
+  width: 100%;
 }
 
 .chat-visual-controls {
@@ -11318,14 +11938,11 @@ html[data-ui-mode="touch"] .chat-surface[data-chat-rail] .chat-timeline {
   margin-left: auto;
 }
 
-.chat-visual-controls button:focus-visible,
-.chat-visual-enlarge:focus-visible {
+/* The enlarge button's focus ring is drawn on its zoom frame (see
+   .media-zoom-frame), which a zoomed image cannot cover. */
+.chat-visual-controls button:focus-visible {
   outline: 2px solid var(--text-strong);
   outline-offset: 3px;
-}
-
-.chat-visual-enlarge:focus-visible {
-  outline-offset: -2px;
 }
 
 .chat-visual-fallback,
@@ -11352,60 +11969,6 @@ html[data-ui-mode="touch"] .chat-surface[data-chat-rail] .chat-timeline {
 .chat-visual-status:not(:empty) {
   display: block;
   margin-top: 0.4rem;
-}
-
-/* Full-size attachment viewer. */
-.chat-image-viewer {
-  padding: 0;
-  border: none;
-  background: transparent;
-  max-width: none;
-  max-height: none;
-}
-
-.chat-image-viewer::backdrop {
-  background: rgba(0, 0, 0, 0.72);
-}
-
-.chat-image-viewer-body {
-  margin: 0;
-  width: min(92vw, 1400px);
-  display: grid;
-  justify-items: center;
-  gap: 0.5rem;
-  cursor: zoom-out;
-}
-
-.chat-image-viewer-body img {
-  max-width: min(92vw, 1400px);
-  max-height: 85vh;
-  border-radius: 0.5rem;
-  background: var(--surface);
-}
-
-.chat-image-viewer-name {
-  color: #fff;
-  font-size: 0.85em;
-  max-width: 92vw;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.chat-image-viewer-close {
-  position: fixed;
-  top: 1rem;
-  right: 1rem;
-  display: grid;
-  place-items: center;
-  width: 2.5rem;
-  height: 2.5rem;
-  border: none;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.15);
-  color: #fff;
-  font-size: 1.4rem;
-  cursor: pointer;
 }
 
 /* In-app "an agent needs your answer" notices for other workspaces
@@ -11563,24 +12126,6 @@ html[data-ui-mode="touch"][data-chat-short] .chat-conversation-controls :is(sele
   min-height: 2.75rem;
 }
 
-html[data-ui-mode="touch"]:is([data-chat-compact], [data-chat-wide-short]) .chat-composer {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  padding-block: 0.125rem;
-}
-html[data-ui-mode="touch"]:is([data-chat-compact], [data-chat-wide-short]) .chat-composer[hidden] { display: none; }
-html[data-ui-mode="touch"]:is([data-chat-compact], [data-chat-wide-short]) .chat-composer textarea {
-  flex: 1 1 0;
-  width: 0;
-  min-width: 0;
-  height: 2.75rem !important;
-  min-height: 2.75rem;
-  max-height: 2.75rem;
-}
-html[data-ui-mode="touch"]:is([data-chat-compact], [data-chat-wide-short]) .chat-composer-actions { display: contents; }
-html[data-ui-mode="touch"]:is([data-chat-compact], [data-chat-wide-short]) .chat-composer-actions > :not(.chat-send-group) { display: none; }
-html[data-ui-mode="touch"]:is([data-chat-compact], [data-chat-wide-short]) .chat-send-group { flex: 0 0 auto; }
 html[data-ui-mode="touch"][data-chat-wide-short] .chat-work-dock > :not(#chat-queue):not(#chat-compact-workers),
 html[data-ui-mode="touch"][data-chat-wide-short] .chat-queue-breakdown,
 html[data-ui-mode="touch"][data-chat-wide-short] .chat-queue-model-note,
@@ -11610,46 +12155,8 @@ html[data-ui-mode="touch"] .chat-conversation-controls select { font-size: 1rem;
 /* Touch keeps one deliberate worker disclosure and one pending disclosure.
    Their existing rows/handlers remain the inspection and mutation owners. */
 .chat-queue-items[hidden] { display: none; }
-html[data-ui-mode="touch"] .chat-composer-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .chat-composer-notices { max-height: 4.5rem; overflow: auto; overscroll-behavior: contain; overflow-wrap: anywhere; }
 .chat-composer-notices:not(:has(> :not([hidden]))) { display: none; }
-/* Feedback owns a bounded, keyboard-scrollable band, never the draft's flex
-   remainder. The leading unresolved notice stays visible as work settles. */
-html[data-ui-mode="touch"]:is([data-chat-compact], [data-chat-wide-short]) .chat-composer {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 2px 8px;
-}
-html[data-ui-mode="touch"]:is([data-chat-compact], [data-chat-wide-short]) .chat-composer textarea {
-  grid-column: 1;
-  grid-row: 1;
-  width: 100%;
-  box-sizing: border-box;
-}
-html[data-ui-mode="touch"]:is([data-chat-compact], [data-chat-wide-short]) .chat-send-group {
-  grid-column: 2;
-  grid-row: 1;
-}
-html[data-ui-mode="touch"]:is([data-chat-compact], [data-chat-wide-short]) #chat-send { width: 2.75rem; }
-html[data-ui-mode="touch"]:is([data-chat-compact], [data-chat-wide-short]) .chat-composer-notices {
-  grid-column: 1 / -1;
-  grid-row: 2;
-  min-width: 0;
-  max-height: 44px;
-  overflow: auto;
-  overscroll-behavior: contain;
-  overflow-wrap: anywhere;
-}
-html[data-ui-mode="touch"]:is([data-chat-compact], [data-chat-wide-short]) .chat-composer-notices > p { margin: 0; }
-@media (min-width: 600px) {
-  html[data-ui-mode="touch"][data-chat-wide-short] .chat-composer:has(.chat-composer-notices > :not([hidden])) {
-    grid-template-columns: minmax(140px, 1fr) minmax(140px, 25%) auto;
-  }
-  html[data-ui-mode="touch"][data-chat-wide-short] .chat-composer-notices { grid-column: 2; grid-row: 1; }
-  html[data-ui-mode="touch"][data-chat-wide-short] .chat-composer:has(.chat-composer-notices > :not([hidden])) .chat-send-group { grid-column: 3; }
-}
-html[data-ui-mode="touch"] .chat-send-group { margin-left: auto; max-width: 100%; height: auto; min-height: 44px; flex-wrap: wrap; justify-content: flex-end; }
-html[data-ui-mode="touch"] .chat-composer-status { align-self: flex-end; }
 html[data-ui-mode="touch"] #chat-configuration-trigger { display: none; }
 .chat-compact-workers[hidden] { display: none; }
 .chat-pending-toggle {
@@ -11812,7 +12319,24 @@ html[data-ui-mode="touch"] .chat-queued-message .chat-queued-action { min-width:
   html[data-ui-mode="touch"] .chat-queue-header:has([data-queue-send-now]) { position: static; }
 }
 #chat-send.is-holding { box-shadow: inset 0 2px 4px #0005; }
-html[data-ui-mode="touch"] .chat-composer-actions { flex-wrap: nowrap; width: 100%; gap: 8px; }
+/* Touch composer: the one owner block. One grid, top to bottom: staged
+   attachments (or their compact count), the input, the action row, then
+   notices. Compact and short-landscape states change what an area shows,
+   never the row order. No row-gap: an empty area must cost no space. */
+html[data-ui-mode="touch"] .chat-composer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: "attachments" "input" "actions" "notices";
+}
+html[data-ui-mode="touch"] .chat-composer[hidden] { display: none; }
+/* Staged images are one row that scrolls sideways: however many, and however
+   long their names, they cannot push the input and Send below the band. */
+html[data-ui-mode="touch"] .chat-attachments { grid-area: attachments; flex-wrap: nowrap; min-width: 0; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; }
+html[data-ui-mode="touch"] .chat-attachments > .chat-attachment { flex: 0 0 auto; max-width: min(14rem, 70%); }
+html[data-ui-mode="touch"] .chat-attachment-count { grid-area: attachments; }
+html[data-ui-mode="touch"] .chat-composer textarea { grid-area: input; width: 100%; }
+html[data-ui-mode="touch"] .chat-composer-notices { grid-area: notices; min-width: 0; }
+html[data-ui-mode="touch"] .chat-composer-actions { grid-area: actions; align-self: center; display: flex; flex-wrap: nowrap; align-items: center; width: 100%; min-width: 0; min-height: 44px; gap: 8px; margin-top: 0.25rem; }
 html[data-ui-mode="touch"] #chat-attach { display: inline-flex; flex: 0 0 44px; width: 44px; height: 44px; align-items: center; justify-content: center; }
 html[data-ui-mode="touch"] #chat-configuration-trigger { display: flex; flex: 1 1 0; width: 0; min-width: 44px; min-height: 44px; padding: 3px 6px; flex-direction: column; justify-content: center; gap: 2px; overflow: hidden; }
 html[data-ui-mode="touch"] #chat-configuration-done { min-width: 44px; min-height: 44px; }
@@ -11820,30 +12344,152 @@ html[data-ui-mode="touch"] #chat-configuration-trigger > :is(.chat-configuration
 html[data-ui-mode="touch"] :is(.chat-inline-configuration, .chat-inline-context) { display: block; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11px; line-height: 16px; text-align: left; }
 html[data-ui-mode="touch"] .chat-inline-context { color: var(--accent); }
 html[data-ui-mode="touch"] .chat-composer-status { display: none; }
-html[data-ui-mode="touch"] .chat-send-group { flex: 0 0 auto; display: flex; flex-wrap: nowrap; gap: 8px; margin: 0; min-height: 44px; height: 44px; }
+html[data-ui-mode="touch"] .chat-send-group { order: 1; flex: 0 0 auto; display: flex; flex-wrap: nowrap; gap: 8px; margin: 0; min-height: 44px; height: 44px; }
 html[data-ui-mode="touch"] :is(#chat-send, #chat-stop) { flex: 0 0 44px; width: 44px; height: 44px; min-width: 44px; min-height: 44px; padding-inline: 2px; box-sizing: border-box; font-size: 11px; }
 html[data-ui-mode="touch"] #chat-send { order: 0; }
 html[data-ui-mode="touch"] #chat-stop { order: 2; }
 /* Occupancy is already in the picker pill on touch; retain desktop breakdown. */
 html[data-ui-mode="touch"] #chat-context-usage { display: none; }
-/* Keep unique account usage controls on their own row, not squeezed inline. */
-html[data-ui-mode="touch"] .chat-composer-actions:has(> .chat-composer-chips:not([hidden])) { flex-wrap: wrap; }
-html[data-ui-mode="touch"] .chat-composer-chips { flex: 0 0 100%; }
-html[data-ui-mode="touch"]:is([data-chat-compact], [data-chat-wide-short]) .chat-composer { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; padding-block: 0; }
-html[data-ui-mode="touch"]:is([data-chat-compact], [data-chat-wide-short]) .chat-composer textarea { grid-row: 1; grid-column: 1; width: 100%; }
-html[data-ui-mode="touch"]:is([data-chat-compact], [data-chat-wide-short]) .chat-composer-actions { display: flex; grid-row: 2; grid-column: 1 / -1; margin-top: 0; }
-html[data-ui-mode="touch"]:is([data-chat-compact], [data-chat-wide-short]) .chat-composer-actions > .chat-send-group { display: flex; }
-html[data-ui-mode="touch"]:is([data-chat-compact], [data-chat-wide-short]) .chat-composer-notices { grid-row: 3; grid-column: 1; }
-html[data-ui-mode="touch"][data-chat-compact]:not([data-chat-wide-short]) .chat-composer:has(.chat-composer-notices > :not([hidden])) { grid-template-columns: minmax(140px, 1fr) minmax(140px, 1fr); column-gap: 8px; }
-html[data-ui-mode="touch"][data-chat-compact]:not([data-chat-wide-short]) .chat-composer-notices { grid-row: 1; grid-column: 2; }
-@media (min-width: 600px) {
-  html[data-ui-mode="touch"][data-chat-wide-short] .chat-composer { grid-template-columns: minmax(140px, 1fr) minmax(360px, 1fr); gap: 8px; }
-  html[data-ui-mode="touch"][data-chat-wide-short] .chat-composer-actions { grid-row: 1; grid-column: 2; }
-  html[data-ui-mode="touch"][data-chat-wide-short] .chat-composer-notices { grid-row: 2; grid-column: 1 / -1; }
-  html[data-ui-mode="touch"][data-chat-wide-short] .chat-composer:has(.chat-composer-notices > :not([hidden])) { grid-template-columns: minmax(140px, 1fr) minmax(140px, 25%) minmax(300px, auto); }
-  html[data-ui-mode="touch"][data-chat-wide-short] .chat-composer:has(.chat-composer-notices > :not([hidden])) .chat-composer-actions { grid-row: 1; grid-column: 3; }
-  html[data-ui-mode="touch"][data-chat-wide-short] .chat-composer:has(.chat-composer-notices > :not([hidden])) .chat-composer-notices { grid-row: 1; grid-column: 2; }
+/* Touch shows plan usage at the right end of the workspace line above the
+   conversation picker (decided on a real-device review), one line such as
+   "Week 77%" with a chevron; the workspace label truncates first. ui.ts
+   moves the chip there in touch mode and back to the composer on desktop,
+   and onto the composer's action row in a short band, which hides the
+   workspace line. The line is the summary's data attributes drawn
+   as pseudo-content; the summary keeps the chip's text and its aria-label
+   carries the full words. */
+html[data-ui-mode="touch"] .chat-header { position: relative; }
+html[data-ui-mode="touch"] .chat-header .chat-identity { display: flex; align-items: center; gap: 0.5rem; }
+html[data-ui-mode="touch"] .chat-header .chat-identity > .eyebrow { flex: 1 1 auto; min-width: 0; }
+html[data-ui-mode="touch"] .chat-identity > .chat-composer-chips { flex: 0 0 auto; display: flex; min-width: 0; }
+html[data-ui-mode="touch"] .chat-composer-chips > .chat-plan-usage { flex: 0 0 auto; }
+html[data-ui-mode="touch"] .chat-plan-usage > .chat-plan-usage-summary {
+  position: relative;
+  /* Block-level, so no line box of the details' own font adds height. */
+  display: flex;
+  align-items: center;
+  max-width: none;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--text-subtle);
+  font-size: 0;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: visible;
 }
+html[data-ui-mode="touch"] .chat-plan-usage-summary::before {
+  content: attr(data-pill-name) " " attr(data-pill-value) " \25BE";
+  font-size: 0.68rem;
+  line-height: 1.2;
+}
+/* The line is shorter than a 44px target: the hit area extends invisibly up
+   to the header's top padding and down into the row gap, never onto the
+   picker row's controls. */
+html[data-ui-mode="touch"] .chat-identity .chat-plan-usage-summary::after {
+  content: "";
+  position: absolute;
+  inset: -0.45rem -0.5rem -0.4rem;
+}
+html[data-ui-mode="touch"] .chat-plan-usage[data-band="warning"] > .chat-plan-usage-summary { color: var(--warning, #b7791f); }
+html[data-ui-mode="touch"] .chat-plan-usage[data-band="danger"] > .chat-plan-usage-summary { color: var(--danger, #cf4f57); }
+/* In a short band, where the workspace line is hidden, it is a one-line chip
+   on the action row like the model pill. */
+/* The model pill gives way first (it only grows into free room), then this
+   chip truncates, never below a 44px target; the name keeps the full words. */
+html[data-ui-mode="touch"] .chat-composer-actions > .chat-composer-chips { flex: 0 1 auto; min-width: 44px; overflow: hidden; }
+html[data-ui-mode="touch"] .chat-composer-actions .chat-plan-usage { min-width: 0; max-width: 100%; }
+html[data-ui-mode="touch"] .chat-composer-actions .chat-plan-usage > .chat-plan-usage-summary { max-width: 100%; }
+html[data-ui-mode="touch"] .chat-composer-actions .chat-plan-usage-summary::before { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+html[data-ui-mode="touch"] .chat-composer-actions .chat-plan-usage > .chat-plan-usage-summary {
+  box-sizing: border-box;
+  min-width: 44px;
+  height: 44px;
+  padding: 3px 8px;
+  border: 1px solid var(--border-medium);
+  border-radius: 0.4rem;
+  background: var(--surface);
+}
+html[data-ui-mode="touch"] .chat-composer-actions .chat-plan-usage-summary::before { font-size: 11px; }
+/* With the keyboard open it is hidden, except while a rate limit stands. */
+html[data-ui-mode="touch"][data-chat-keyboard] .chat-composer-chips:not(:has(> .chat-plan-usage[data-standing])) { display: none; }
+/* The readout hangs below the header line in the header (its containing
+   block), or above the composer from there; either way it may use only the
+   visible band, scrolling inside beyond that. */
+html[data-ui-mode="touch"] .chat-composer-actions .chat-plan-readout { bottom: 100%; max-height: min(60vh, 32rem, calc(var(--chat-visual-height, 100dvh) - 100% - 0.5rem)); }
+html[data-ui-mode="touch"] .chat-identity .chat-plan-readout { top: 100%; bottom: auto; right: 0.5rem; max-height: min(60vh, 32rem, calc(var(--chat-visual-height, 100dvh) - 100% - 0.5rem)); }
+/* Staged images collapse to a count while the software keyboard is open on a
+   phone, at any band height (an iPhone 13's 460px band sits just over the
+   compact line), and in the compact state on any device. A phone is a
+   viewport whose shorter side is under 600px: iPhones (390x844, 844x390)
+   are, iPads (768x1024 either way) are not, and it matches wide-short's
+   600px line. Tablets with the keyboard open above the compact line keep
+   the strip. Compact also keeps only errors and action feedback in the
+   notice band. */
+html[data-ui-mode="touch"][data-chat-compact] .chat-attachments { display: none; }
+html[data-ui-mode="touch"][data-chat-compact] .chat-attachment-count:not([hidden]) { display: inline-flex; }
+@media (max-width: 599px), (max-height: 599px) {
+  html[data-ui-mode="touch"][data-chat-keyboard] .chat-attachments { display: none; }
+  html[data-ui-mode="touch"][data-chat-keyboard] .chat-attachment-count:not([hidden]) { display: inline-flex; }
+}
+html[data-ui-mode="touch"] .chat-attachment-count:not([hidden]) {
+  justify-self: start;
+  align-items: center;
+  min-width: 44px;
+  min-height: 44px;
+  margin-bottom: 0.25rem;
+  padding: 0 0.85rem;
+  border: 1px solid var(--border-medium);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text-strong);
+  font: inherit;
+  font-size: 0.875rem;
+}
+html[data-ui-mode="touch"][data-chat-compact] :is(#chat-keyboard-hint, #chat-queue-discovery, #chat-configuration-scope, .chat-worker-dismissal-notice:not([data-feedback])) { display: none; }
+html[data-ui-mode="touch"][data-chat-compact] .chat-composer-notices:not(:has(> :is(#chat-action-feedback, #chat-composer-error, .chat-worker-dismissal-notice[data-feedback]):not([hidden]))) { display: none; }
+/* Short bands reclaim the composer's own chrome and bound the notice band. */
+html[data-ui-mode="touch"]:is([data-chat-compact], [data-chat-wide-short]) .chat-composer { --chat-composer-pad-block: 4px; padding-block: var(--chat-composer-pad-block); }
+/* Under the one-line fallback there is no room left: the padding yields
+   too. The controller decides the fallback as if the padding were present,
+   so dropping it cannot flip the decision back. */
+html[data-ui-mode="touch"]:is([data-chat-compact], [data-chat-wide-short]) .chat-surface[data-chat-input-one-line] .chat-composer { padding-block: 0; }
+html[data-ui-mode="touch"]:is([data-chat-compact], [data-chat-wide-short]) .chat-composer-actions { margin-top: 0; }
+html[data-ui-mode="touch"]:is([data-chat-compact], [data-chat-wide-short]) .chat-composer-notices { max-height: 44px; }
+html[data-ui-mode="touch"]:is([data-chat-compact], [data-chat-wide-short]) .chat-composer-notices > p { margin: 0; }
+/* Short landscape keeps Send beside the input; attachments still span the
+   row directly above it, and a shown notice takes a middle column. */
+html[data-ui-mode="touch"][data-chat-wide-short] .chat-composer {
+  grid-template-columns: minmax(140px, 1fr) minmax(360px, 1fr);
+  grid-template-areas: "attachments attachments" "input actions" "notices notices";
+  column-gap: 8px;
+}
+html[data-ui-mode="touch"][data-chat-wide-short]:not([data-chat-compact]) .chat-composer:has(.chat-composer-notices > :not([hidden])),
+html[data-ui-mode="touch"][data-chat-wide-short][data-chat-compact] .chat-composer:has(.chat-composer-notices > :is(#chat-action-feedback, #chat-composer-error, .chat-worker-dismissal-notice[data-feedback]):not([hidden])) {
+  grid-template-columns: minmax(140px, 1fr) minmax(140px, 25%) minmax(300px, auto);
+  grid-template-areas: "attachments attachments attachments" "input notices actions";
+}
+/* With the keyboard open in short landscape, the image count joins that row
+   just before Attach instead of taking a row of its own. */
+html[data-ui-mode="touch"][data-chat-wide-short][data-chat-compact] .chat-composer:has(.chat-attachment-count:not([hidden])) {
+  grid-template-columns: minmax(140px, 1fr) auto minmax(360px, 1fr);
+  grid-template-areas: "attachments attachments attachments" "input count actions" "notices notices notices";
+}
+/* Input, notice, count and actions side by side need about 720px; narrower
+   landscape phones (667x375) keep the count beside the input and stack the
+   notice below instead. */
+html[data-ui-mode="touch"][data-chat-wide-short][data-chat-compact] .chat-composer:has(.chat-attachment-count:not([hidden])):has(.chat-composer-notices > :is(#chat-action-feedback, #chat-composer-error, .chat-worker-dismissal-notice[data-feedback]):not([hidden])) {
+  grid-template-columns: minmax(140px, 1fr) auto minmax(360px, 1fr);
+  grid-template-areas: "attachments attachments attachments" "input count actions" "notices notices notices";
+}
+@media (min-width: 720px) {
+  html[data-ui-mode="touch"][data-chat-wide-short][data-chat-compact] .chat-composer:has(.chat-attachment-count:not([hidden])):has(.chat-composer-notices > :is(#chat-action-feedback, #chat-composer-error, .chat-worker-dismissal-notice[data-feedback]):not([hidden])) {
+    grid-template-columns: minmax(140px, 1fr) minmax(140px, 25%) auto minmax(300px, auto);
+    grid-template-areas: "attachments attachments attachments attachments" "input notices count actions";
+  }
+}
+html[data-ui-mode="touch"][data-chat-wide-short][data-chat-compact] .chat-attachment-count { grid-area: count; align-self: center; margin-bottom: 0; }
 /* A worker disclosure retains its bottom dock across keyboard and orientation
    changes. Resizing an already-open list is not a request for a top sheet. */
 /* At the smallest visual bands conversation space yields before fixed headers. */
@@ -11853,8 +12499,6 @@ html[data-ui-mode="touch"][data-chat-answering] #chat-compact-workers { display:
 /* Fixed physical target minima, not rem-scaled empty chrome, leave room for
    both headers and a whole selected action at enlarged landscape text. */
 html[data-ui-mode="touch"]:is([data-chat-wide-short], [data-chat-short]) .chat-conversation-controls :is(select, button):not([hidden]) { min-height: 44px; height: 44px; padding-block: 0; }
-html[data-ui-mode="touch"]:is([data-chat-wide-short], [data-chat-short]) .chat-composer textarea { height: 44px !important; min-height: 44px; max-height: 44px; }
-html[data-ui-mode="touch"][data-chat-wide-short] .chat-composer-actions { min-height: 44px; }
 html[data-ui-mode="touch"][data-chat-wide-short] :is(.chat-compact-workers > summary, .chat-workers-dismiss) { min-height: 28px; }
 html[data-ui-mode="touch"][data-chat-wide-short] .chat-worker-row .chat-task-stop { min-height: 44px; height: 44px; padding-block: 0; align-self: flex-start; }
 html[data-ui-mode="touch"] .chat-subagent-open { min-height: 2.75rem; }

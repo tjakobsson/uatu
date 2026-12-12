@@ -1,4 +1,5 @@
 import type { TimelineAnchorController, AnchorGeometry, TimelinePosition } from "./anchor";
+import { consumedByZoom } from "../zoom/gestures";
 
 /** Shell line anchors can supply the same operations without depending on DOM rows. */
 export type CoordinatedScrollAnchor = Pick<TimelineAnchorController,
@@ -570,6 +571,21 @@ export class CoordinatedScrollOwner {
     return true;
   }
 
+  /**
+   * Scroll by `delta` for the reader: movement their own gesture asked for
+   * that the browser could not apply natively (a touch pan a zoomed visual
+   * hands on at its edge, under `touch-action: none`). Unlike `revealBy`, it
+   * is the reader's movement, never placement: upward pauses following at
+   * once, as upward touch input does, and downward is classified by the
+   * scroll it produces, so deliberate arrival near the bottom resumes
+   * following. An inactive owner still scrolls for the reader (there is no
+   * following then to pause): it stays the scroller's one writer.
+   */
+  readerScrollBy(delta: number): void {
+    if (delta < 0) this.pause();
+    this.scroller.scrollTop = this.scroller.scrollTop + delta;
+  }
+
   private pauseAtCurrent(upwardPending: boolean): void {
     const geometry = this.options.measure(!this.pendingPosition, false);
     this.options.anchor.pause(geometry);
@@ -771,9 +787,14 @@ export class CoordinatedScrollOwner {
     this.touchPaused = false;
     this.touchY = this.ownsInput(event) && !this.inTextControl(event) ? event.touches[0]?.clientY ?? null : null;
   };
+  /** A move inline zoom consumed (a zoomed visual panning under the finger,
+   * consumedByZoom) cannot scroll the transcript, so it says nothing about
+   * where the reader wants to be. One any other control prevented still
+   * counts, as it always has. */
   private touchMove = (event: TouchEvent): void => {
     const y = event.touches[0]?.clientY;
-    if (y !== undefined && this.touchY !== null && this.ownsInput(event) && !this.inTextControl(event)) {
+    if (y !== undefined && this.touchY !== null && !consumedByZoom(event)
+      && this.ownsInput(event) && !this.inTextControl(event)) {
       if (y > this.touchY) {
         if (!this.touchPaused || this.options.anchor.isPinned()) {
           this.pause();
@@ -783,12 +804,14 @@ export class CoordinatedScrollOwner {
     } else this.touchPaused = false;
     this.touchY = y ?? null;
   };
+  /** A key inline zoom consumed (an arrow key panning a zoomed visual) cannot
+   * scroll the transcript, as with touchMove. */
   private keyDown = (event: KeyboardEvent): void => {
     if (!event.defaultPrevented) this.cancelNavigationReveal();
     if (this.ownsInput(event)) this.focusNavigation = null;
     // Choice controls consume navigation keys too (e.g. radio ArrowUp).
     const target = event.target as Element | null;
-    if (!this.ownsInput(event) || target?.closest?.("input, textarea, select") || this.inTextControl(event)) return;
+    if (!this.ownsInput(event) || consumedByZoom(event) || target?.closest?.("input, textarea, select") || this.inTextControl(event)) return;
     if (["ArrowUp", "PageUp", "Home"].includes(event.key) || (event.key === " " && event.shiftKey)) this.pause();
   };
 

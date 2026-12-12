@@ -5,11 +5,14 @@ import { clearPreviewType, previewPathElement, previewTitleElement, setPreviewBa
 import { hideViewToggle } from "../preview/view-mode";
 import { mountLayoutToolbar } from "../preview/layout";
 import { refreshOutline } from "../preview/outline";
-import { setFollowEnabled, syncFollowToggle } from "../shell/follow";
 import { documentIndex } from "../shell/document-state";
 import "./preview.css";
 
 let unsubscribe: (() => void) | null = null;
+// Play turns Follow off. The shell supplies that step: importing shell/follow
+// here would close an import cycle through preview/mount (see preview.test.ts).
+let beforeAudition = () => {};
+export function onPreviewAudition(handler: () => void): void { beforeAudition = handler; }
 export function releaseMediaPreview(): void {
   if (!unsubscribe) return;
   unsubscribe(); unsubscribe = null;
@@ -40,7 +43,7 @@ export function renderMediaPreview(doc: DocumentMeta, epoch: string | null): voi
   play.onclick = () => {
     const latest = latestSource();
     if (!latest) return;
-    setFollowEnabled(false); syncFollowToggle(); mediaPlayer.audition(latest, [latest]);
+    beforeAudition(); mediaPlayer.audition(latest, [latest]);
   };
   retry.onclick = () => {
     const current = mediaPlayer.snapshot().source;

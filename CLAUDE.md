@@ -28,7 +28,11 @@ src/
 │                   the root (provider/types/adapter/agents/replay/
 │                   receipts/client/validation/timeline-renderer/ui;
 │                   ansi renders tool output as terminal text against the
-│                   terminal's palette; conversation-totals folds priced
+│                   terminal's palette; media-viewer opens attachments and
+│                   visuals in zoom/'s shared viewer behind the blob:/same-
+│                   origin source guard; attachment-view is the one contract
+│                   for the attributes that let an attachment open in it;
+│                   conversation-totals folds priced
 │                   usage carriers and task rows into the cost receipt, which
 │                   receipt-view itemizes by agent, type, or model;
 │                   task-inspection drives the running-task drill-down —
@@ -117,16 +121,46 @@ src/
 │                   Hub dashboard) + worktree-live
 │                   (its `worktrees` live-invalidation subscription),
 │                   attention-notice (the in-page "needs your answer"
-│                   notice for other workspaces) — the app-wide chrome and
+│                   notice for other workspaces), front-surface (whether
+│                   the Preview is the surface in front, and its change
+│                   event) — the app-wide chrome and
 │                   the appState singleton
 ├── preview/        the right pane — mounting rendered HTML, view-mode
 │                   chooser, layout (split/stacked), diff view,
 │                   svg-images (visibility-bound image loading and suspension),
-│                   mermaid trigger, anchors, image/binary fallbacks,
+│                   mermaid (theme, lazy-render re-observation), media-zoom
+│                   (inline zoom and the viewer for preview images and
+│                   diagrams, and the zoom session that carries them across
+│                   edits of the shown file),
+│                   responsive-pick (a responsive image's source selection
+│                   and the pick the viewer waits for), anchors,
+│                   image/binary fallbacks,
 │                   metadata card, code-block decorations
 ├── media/          page-local controller (one source/generation/captured order),
 │                   paused preview presentation, persistent dock, and measured
 │                   viewport reservation; playback never enters personal state
+├── zoom/           media zoom for the preview and chat — the engine
+│                   (transform: fit, clamp, anchored zoom, the viewer's
+│                   keep-visible and inline cover pan bounds, actual pixels;
+│                   gestures: the pan/pinch/tap/double-tap state machine fed
+│                   by Pointer or Touch events; motion: the intent-to-
+│                   transform step, keyboard pan and the commit-at-rest
+│                   protocol both surfaces share; announce: the polite live
+│                   region for zoom-level changes; wheel: the viewer's wheel
+│                   deltas in pixels; actions: the toolbar
+│                   actions and their names, shared by both toolbars), the media descriptor
+│                   (media: kind, identity, link, small-media test), the
+│                   inline controller (inline: a frame holding the clip,
+│                   which holds the activator, and the toolbar beside the
+│                   clip, never inside it; no wheel listener, touch-action by zoom
+│                   state; the zoom carry that matches re-rendered media;
+│                   toolbar-placement puts its compact toolbar where it
+│                   shows, clear of the page's sticky and fixed elements),
+│                   and the one shared fullscreen viewer (viewer:
+│                   `dialog.media-viewer`, layout committed at rest and
+│                   exposed as `data-zoom-state`). Surfaces pass in what they
+│                   know; zoom/ imports nothing from preview/, chat/ or
+│                   shell/ (boundary.test.ts), so zoom is never persisted
 ├── sidebar/        the left pane — tree-view, recent-model/recent-view
 │                   (incremental disk-write projection and windowed list),
 │                   ignored-visibility (Files options), panes
@@ -214,7 +248,15 @@ src/
                     branch/destination rules shared by client and Hub),
                     document-updates (versioned snapshots/patches and the
                     keyed reducer used by Hub and browser), hub-return (the
-                    Back location's storage key and record)
+                    Back location's storage key and record), revision-url
+                    (a watched file's URL without its revision, shared by
+                    the preview's SVG loader and zoom's media identity),
+                    while-inert (runs a step with an element inert, then
+                    restores its original state),
+                    srcset (a srcset's candidates by the HTML parsing rules,
+                    shared by the preview's pick and render/'s sanitizer),
+                    link-click (whether a link click carries a modifier,
+                    shared by inline zoom and the preview's anchors)
 ```
 
 Outside `src/`: `desktop/macos/` is **UatuCode Desktop**, the SwiftUI macOS
@@ -313,22 +355,32 @@ is path-filtered (`.github/workflows/desktop-ci.yml`); it builds with plain
   `dev` / password `dev`) with `testdata/watch-docs` registered and opened
 - `bun test` — unit suite, one file at a time (about 3 min on a CI runner)
 - `bun run test:ci` — the same suite in parallel, and what CI's required
-  `unit` job runs: `bun test --parallel=4` (four worker processes, each file
-  isolated) with `tests/unit-timings.json` starting the slowest files first;
-  the longest file, `src/hub/worktree-lifecycle.integration.test.ts`, sets
-  the floor (on a 6-core laptop about 70 s, against about 280 s one file at
-  a time). Under that contention a test must wait for the event it asserts
+  `unit` job runs: `scripts/test-ci.ts` runs `bun test --parallel=N` (N
+  worker processes, each file isolated) with `tests/unit-timings.json`
+  starting the slowest files first; the longest file,
+  `src/hub/worktree-lifecycle.integration.test.ts`, sets the floor (4
+  workers on a 6-core laptop took about 70 s, against about 280 s one file
+  at a time). Under that contention a test must wait for the event it asserts
   on (a process exit, a pump that has handled an event), never for a fixed
   delay, and a test driving real processes or real Git may need a budget
   above the 5 s default.
   Refresh the timings with `bun run test:ci --update-timings` when files
   move a lot
+- Worker count, for `test:ci` and Playwright alike: one per available core
+  (`os.availableParallelism()`), from 1 to 8, so CI's 4-core runners get 4.
+  `UATU_TEST_WORKERS=<n>` sets it exactly, past 8 too (up to 1000). One helper,
+  `scripts/test-workers.ts`; `scripts/playwright-policy.test.ts` holds the
+  policy. The ceiling limits load, not ports: e2e ports are per worker slot,
+  and every e2e run refuses a resolved count (including `--workers`) whose
+  port ranges would overlap or include browser-blocked ports (≤ 10080)
+  (`checkPortLayout` in `tests/e2e/ports.ts`); the host's ephemeral range is
+  not checked
 - When developing Uatu inside a Hub-managed workspace, credential tests may
   discover Uatu's projected Git/SSH wrappers. Use a clean tool environment for
   those tests; do not change product behavior to accommodate nested projection.
 - `bun run test:e2e` — the whole Playwright suite, both projects (about 870
-  tests, 4 workers, `fullyParallel`, retries only on CI). CI splits the `e2e`
-  project into two legs by file list (`UATU_E2E_LEG=1`/`2`, see
+  tests, one worker per core up to 8, `fullyParallel`, retries only on CI).
+  CI splits the `e2e` project into two legs by file list (`UATU_E2E_LEG=1`/`2`, see
   `playwright.config.ts`; each leg takes about 15–17 min on a 4-core runner)
   and runs `perf` in its own job, then merges their blob reports into one
   HTML report. Unset, `UATU_E2E_LEG` runs the whole project.
@@ -338,5 +390,10 @@ is path-filtered (`.github/workflows/desktop-ci.yml`); it builds with plain
   `bun run test:e2e:no-perf` (the `e2e` project) skips them. Tag a new
   budget test `@perf`; make deterministic work counters its pass criterion
   and keep wall-clock time as evidence or a loose guard.
+  The 2-worker cap counts only perf workers. In a combined
+  `bun run test:e2e`, perf tests share the machine with the functional
+  workers: on an 8-core machine up to 7 beside one perf worker, 6 beside two
+  (CI's 4-core runners run `perf` in its own job). For the old load, run
+  `bun run test:e2e:perf` alone or set `UATU_TEST_WORKERS=4`.
 - `bun run build` — compile the single-file `dist/uatu` binary
 - `bun run check:licenses` — license audit

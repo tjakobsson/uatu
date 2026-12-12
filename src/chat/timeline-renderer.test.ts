@@ -1500,6 +1500,8 @@ describe("presentation details", () => {
       const entry = queued({ id: "image", text: "Before", attachments: [{ id: "image/id", name: '<unsafe>.png', mimeType: "image/png" }] });
       dock.render(host, [entry], steering);
       const view = host.querySelector<HTMLButtonElement>("[data-attachment-view]")!;
+      // The recorded type travels with the thumbnail, for the viewer to read.
+      expect(view.getAttribute("data-attachment-view-type")).toBe("image/png");
       const image = host.querySelector("img")!;
       image.dispatchEvent(new dom.window.Event("error"));
       expect(view.disabled).toBe(true);

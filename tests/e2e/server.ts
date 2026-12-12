@@ -194,7 +194,13 @@ const fakeAttachmentStore = {
 };
 // Keep capture state in the test fixture, never the operator's real Uatu state.
 // All routers represent the same workspace and share its reader and snapshots.
-const fakeVisualStore = new VisualStore(E2E_WORKSPACE_ROOT, path.join(E2E_WORKSPACE_ROOT, "..", "chat-visual-state"));
+// The state lives as long as this process: fake conversation ids restart with
+// every process, so a run that reused an earlier run's records would reach
+// captures it never made. It outlives `/__e2e/reset`, which keeps the store
+// and its in-memory admissions; shutdown removes it. The store creates the
+// directory on its first capture, so a process that fails to start leaves none.
+const visualStateRoot = path.join(os.tmpdir(), `uatu-e2e-chat-visual-state-${crypto.randomUUID()}`);
+const fakeVisualStore = new VisualStore(E2E_WORKSPACE_ROOT, visualStateRoot);
 
 // fakeRouters[n - 1] offers the first n fakes.
 const fakeRouters = E2E_FAKE_AGENTS.map((_, index) => new MultiAgentChatService({
@@ -336,6 +342,8 @@ async function handleE2EReset(request: Request): Promise<Response> {
   let body: {
     file?: string;
     extras?: Record<string, string>;
+    // Binary files (images), base64-encoded, written with `extras`.
+    binaryExtras?: Record<string, string>;
     dirty?: Record<string, string>;
     git?: boolean;
     nonGit?: boolean;
@@ -417,15 +425,19 @@ async function handleE2EReset(request: Request): Promise<Response> {
   if (previousWorkspaceRoot !== E2E_WORKSPACE_ROOT) {
     await fs.rm(previousWorkspaceRoot, { recursive: true, force: true });
   }
+  const writeSeed = async (relativePath: string, contents: string | Buffer) => {
+    const target = path.join(activeWorkspaceRoot, relativePath);
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    await fs.writeFile(target, contents);
+  };
   if (body.extras) {
-    for (const [relativePath, contents] of Object.entries(body.extras)) {
-      const target = path.join(activeWorkspaceRoot, relativePath);
-      await fs.mkdir(path.dirname(target), { recursive: true });
-      await fs.writeFile(target, contents, "utf8");
-    }
+    for (const [relativePath, contents] of Object.entries(body.extras)) await writeSeed(relativePath, contents);
     // A seeded root README must stay the default selection; the write above
     // just reset the mtime the workspace reset gave it.
     if (Object.hasOwn(body.extras, "README.md")) await promoteRootReadme(activeWorkspaceRoot);
+  }
+  if (body.binaryExtras) {
+    for (const [relativePath, base64] of Object.entries(body.binaryExtras)) await writeSeed(relativePath, Buffer.from(base64, "base64"));
   }
   if (body.uatuConfig) {
     await fs.writeFile(
@@ -1090,6 +1102,8 @@ const shutdown = async () => {
   for (const router of fakeRouters) await router.dispose().catch(() => undefined);
   await openCodeV2Router?.dispose().catch(() => undefined);
   await openCodeV2Fake.stop().catch(() => undefined);
+  // Every router holding the visual store is disposed above.
+  await fs.rm(visualStateRoot, { recursive: true, force: true }).catch(() => undefined);
   await watchSession.stop();
   await server.stop(true);
   process.exit(0);

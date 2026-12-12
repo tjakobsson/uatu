@@ -4,11 +4,12 @@ import { activeInteractionRequests } from "./interaction-order";
 import { workerExecutionClockRuns, workerState, workerStateLabel } from "./worker-state";
 import type { BackgroundTaskItem } from "./types";
 import { escapeHtml, escapeHtmlAttribute } from "../shared/html";
+import { ATTACHMENT_VIEW_SELECTOR, attachmentViewAttributes, clearAttachmentView } from "./attachment-view";
 import { loginActionMarkup, type LoginAction } from "./login-action";
 import { renderTerminalText, tailStart, terminalLinesToHtml, terminalTextToHtml } from "./ansi";
 import { appState } from "../shell/state";
 import { renderChatMarkdown } from "./markdown";
-import { decorateChatVisuals, reconcileChatVisuals } from "./visual-ui";
+import { decorateChatVisuals, reconcileChatVisuals, releaseChatVisuals } from "./visual-ui";
 import { retainShellSelection, ShellOutputController, type ShellMutationHooks, type ShellOutputMetadata, type ShellPresentation } from "./shell-output";
 import { measureChatWork } from "./performance";
 import { resolveWorkspaceFileReference } from "./file-references";
@@ -262,6 +263,8 @@ export class TimelineRenderer {
         node.addEventListener("toggle", () => { if (node.hasAttribute("open")) materialize(); });
       }
       if (completedAssistant) decorateAssistantCopyActions(node);
+      // The entry rebuilt: its old node is discarded, with its visuals' zoom.
+      if (entry) releaseChatVisuals(entry.node);
       entry?.node.remove();
       this.entries.set(item.id, { node, item, active, variant });
       nodes.set(item.id, node);
@@ -384,6 +387,7 @@ export class TimelineRenderer {
         this.shells.get(id)?.dispose();
         this.shells.delete(id);
         deferredBodies.delete(entry.node);
+        releaseChatVisuals(entry.node);
         entry.node.remove();
         this.entries.delete(id);
       }
@@ -551,7 +555,11 @@ export class TimelineRenderer {
     } else if (!retainShellPresentation) this.shellPresentations.clear();
     for (const shell of this.shells.values()) shell.dispose();
     this.shells.clear();
-    for (const entry of this.entries.values()) deferredBodies.delete(entry.node);
+    for (const entry of this.entries.values()) {
+      deferredBodies.delete(entry.node);
+      // The timeline is cleared: no entry's visual will be reused.
+      releaseChatVisuals(entry.node);
+    }
     this.entries.clear();
     this.draftEntries.clear();
     this.groupEntries.clear();
@@ -1077,9 +1085,10 @@ function renderMessageAttachments(attachments: readonly MessageAttachment[] | un
     if (!attachment.id) {
       return `<span class="chat-message-attachment is-missing" role="listitem"><span class="chat-attachment-missing" aria-hidden="true">?</span><span class="chat-attachment-name">${name}</span></span>`;
     }
-    const src = escapeHtmlAttribute(appUrl(`/api/chat/attachments/${encodeURIComponent(attachment.id)}`));
+    const source = appUrl(`/api/chat/attachments/${encodeURIComponent(attachment.id)}`);
+    const src = escapeHtmlAttribute(source);
     const label = escapeHtmlAttribute(`View ${attachment.name} full size`);
-    return `<span class="chat-message-attachment" role="listitem"><button type="button" class="chat-attachment-view" data-attachment-view="${src}" data-attachment-view-name="${escapeHtmlAttribute(attachment.name)}" aria-label="${label}"><img class="chat-message-attachment-thumb" src="${src}" alt="${escapeHtmlAttribute(attachment.name)}" loading="lazy"></button><span class="chat-attachment-name">${name}</span></span>`;
+    return `<span class="chat-message-attachment" role="listitem"><button type="button" class="chat-attachment-view" ${attachmentViewAttributes({ source, name: attachment.name, type: attachment.mimeType })} aria-label="${label}"><img class="chat-message-attachment-thumb" src="${src}" alt="${escapeHtmlAttribute(attachment.name)}" loading="lazy"></button><span class="chat-attachment-name">${name}</span></span>`;
   });
   return `<div class="chat-message-attachments" role="list" aria-label="Attached images">${entries.join("")}</div>`;
 }
@@ -1096,10 +1105,10 @@ export function decorateAttachmentImages(root: HTMLElement): void {
       placeholder.textContent = "?";
       image.closest(".chat-message-attachment")?.classList.add("is-missing");
       // Bytes are gone; a viewer opening on this reference has nothing to show.
-      const view = image.closest<HTMLButtonElement>("[data-attachment-view]");
+      const view = image.closest<HTMLButtonElement>(ATTACHMENT_VIEW_SELECTOR);
       if (view) {
         view.disabled = true;
-        view.removeAttribute("data-attachment-view");
+        clearAttachmentView(view);
       }
       image.replaceWith(placeholder);
     }, { once: true });

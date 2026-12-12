@@ -2962,6 +2962,97 @@ describe("chat reversible-history composer", () => {
     } finally { window.dispatchEvent(new Event("pagehide")); }
   });
 
+  test("an uncertain steer status check re-reads when live events supersede its snapshot", async () => {
+    const { document, window } = parseHTML(html);
+    installDomGlobals(document, window);
+    document.documentElement.setAttribute("data-ui-mode", "desktop");
+    document.documentElement.setAttribute("data-chat-panel", "open");
+    stubConversationSelect(document);
+    const stale = deferred<ConversationSnapshot>();
+    const cursorAt = (sequence: number) => btoa(JSON.stringify({ v: 1, g: "g", s: sequence }));
+    const running = (id: string) => ({ ...snapshot(id), conversation: { ...conversation(id), status: "running" as const } });
+    const queued: QueuedMessage[] = [{ id: "steer", text: "Steer with uncertain outcome", queuedAt: 1, delivery: "steer" }];
+    const worker = { id: "answer:worker", type: "assistant_message" as const, createdAt: 2, markdown: "Worker launched" };
+    let reads = 0, streams = 0;
+    let handlers: Parameters<ChatApiClient["stream"]>[2];
+    const api = questionApi(document, { capabilities: ["steering"] });
+    // The status check's snapshot was taken before the live events below;
+    // only the re-read covers them.
+    api.snapshot = async id => ++reads === 1 ? { ...running(id), cursor: cursorAt(0) }
+      : reads === 2 ? stale.promise : { ...running(id), cursor: cursorAt(2), items: [worker], queued };
+    api.stream = (_id, _cursor, next) => { handlers = next; streams++; return { close() {} }; };
+    api.prompt = async () => ({ messageId: "steer", pending: true, delivery: "steer", configuration: {}, automaticBackground: "unknown" });
+    try {
+      const { initChat } = await import(`./ui.ts?superseded-live-status-check=${Date.now()}`);
+      initChat(api);
+      await waitUntil(() => streams === 1);
+      const input = document.querySelector<HTMLTextAreaElement>("#chat-input")!;
+      submit(document.querySelector<HTMLFormElement>("#chat-composer")!, input, "Steer with uncertain outcome");
+      await waitUntil(() => reads === 2);
+      handlers!.event({ type: "conversation.queue", generation: "g", sequence: 1, conversationId: "one", queued, change: { kind: "steered", messageId: "steer" } }, cursorAt(1));
+      handlers!.event({ type: "item.upsert", generation: "g", sequence: 2, conversationId: "one", item: worker }, cursorAt(2));
+      stale.resolve({ ...running("one"), cursor: cursorAt(0) });
+      const warning = document.querySelector("#chat-action-feedback")!;
+      await waitUntil(() => warning.textContent!.includes("Status checked; automatic backgrounding still unconfirmed"));
+      await flush();
+      expect(reads).toBe(3);
+      expect(streams).toBe(2);
+      expect(warning.textContent).not.toContain("Status check unavailable");
+      expect(document.querySelector('[data-chat-item-id="answer:worker"]')?.textContent).toContain("Worker launched");
+    } finally { window.dispatchEvent(new Event("pagehide")); }
+  });
+
+  test("an uncertain steer status check re-reads when a live event moves the cursor during its second paging pass", async () => {
+    const { document, window } = parseHTML(html);
+    installDomGlobals(document, window);
+    document.documentElement.setAttribute("data-ui-mode", "desktop");
+    document.documentElement.setAttribute("data-chat-panel", "open");
+    stubConversationSelect(document);
+    const overtaken = deferred<ConversationSnapshot>();
+    const cursorAt = (sequence: number) => btoa(JSON.stringify({ v: 1, g: "g", s: sequence }));
+    const running = (id: string) => ({ ...snapshot(id), conversation: { ...conversation(id), status: "running" as const } });
+    const worker = { id: "answer:worker", type: "assistant_message" as const, createdAt: 3, markdown: "Worker launched" };
+    const calls: Array<string | undefined> = [];
+    let streams = 0;
+    let handlers: Parameters<ChatApiClient["stream"]>[2];
+    const api = questionApi(document, { capabilities: ["steering"] });
+    // The reader holds the whole history (no older cursor), so the status
+    // check pages back to the beginning: pass 0 sees its page publish a newer
+    // cursor and warms the range; pass 1 is overtaken by a live event.
+    api.snapshot = async (id, cursor) => {
+      calls.push(cursor);
+      const read = calls.length;
+      if (read === 1) return { ...running(id), cursor: cursorAt(0) };
+      if (read === 2) return { ...running(id), cursor: cursorAt(0), olderCursor: "older-a" };
+      if (read === 3) return { ...running(id), cursor: cursorAt(1), items: [] };
+      if (read === 4) return { ...running(id), cursor: cursorAt(1), olderCursor: "older-b" };
+      if (read === 5) return overtaken.promise;
+      return { ...running(id), cursor: cursorAt(2), items: [worker] };
+    };
+    api.stream = (_id, _cursor, next) => { handlers = next; streams++; return { close() {} }; };
+    api.prompt = async () => ({ messageId: "steer", pending: true, delivery: "steer", configuration: {}, automaticBackground: "unknown" });
+    try {
+      const { initChat } = await import(`./ui.ts?paging-superseded-status-check=${Date.now()}`);
+      initChat(api);
+      await waitUntil(() => streams === 1);
+      const input = document.querySelector<HTMLTextAreaElement>("#chat-input")!;
+      submit(document.querySelector<HTMLFormElement>("#chat-composer")!, input, "Steer with uncertain outcome");
+      await waitUntil(() => calls.length === 5, () => `snapshot calls ${JSON.stringify(calls)}`);
+      expect(calls).toEqual([undefined, undefined, "older-a", undefined, "older-b"]);
+      // The next live sequence (no gap, so no resync of its own) moves the
+      // cursor the verifying pass expected to stay put.
+      handlers!.event({ type: "item.upsert", generation: "g", sequence: 1, conversationId: "one", item: worker }, cursorAt(1));
+      overtaken.resolve({ ...running("one"), cursor: cursorAt(2), items: [] });
+      const warning = document.querySelector("#chat-action-feedback")!;
+      await waitUntil(() => /Status (checked|check unavailable)/.test(warning.textContent!), () => warning.textContent ?? "");
+      await flush();
+      expect(calls.length, JSON.stringify(calls)).toBe(6);
+      expect(warning.textContent).toContain("Status checked; automatic backgrounding still unconfirmed");
+      expect(warning.textContent).not.toContain("Status check unavailable");
+      expect(document.querySelector('[data-chat-item-id="answer:worker"]')?.textContent).toContain("Worker launched");
+    } finally { window.dispatchEvent(new Event("pagehide")); }
+  });
+
   for (const range of ["complete", "partial", "removed-boundary", "tool-boundary"] as const) test(`bulk resync retains the loaded history range from fresh capped pages and the reading anchor: ${range}`, async () => {
     const { document, window } = parseHTML(html);
     installDomGlobals(document, window);
@@ -4926,6 +5017,32 @@ describe("chat reversible-history composer", () => {
       await Bun.sleep(20);
       window.dispatchEvent(new Event("pagehide"));
       URL.revokeObjectURL = originalRevoke;
+    }
+  });
+});
+
+describe("composer autosize", () => {
+  test("grows to the touch cap, and to a fixed 192px on desktop whatever the root font", async () => {
+    const { document, window } = parseHTML(html);
+    installDomGlobals(document, window);
+    const { autosize } = await import(`./ui.ts?autosize=${Date.now()}`);
+    const previous = Object.getOwnPropertyDescriptor(globalThis, "getComputedStyle");
+    let cap = "";
+    // Desktop's 12rem max-height at a 20px root: the cap must not follow it.
+    Object.defineProperty(globalThis, "getComputedStyle", { configurable: true, value: () => ({ maxHeight: "240px", getPropertyValue: (name: string) => name === "--chat-input-max" ? cap : "" }) });
+    try {
+      const input = { style: { height: "" }, scrollHeight: 400 } as unknown as HTMLTextAreaElement;
+      autosize(input);
+      expect(input.style.height).toBe("192px");
+      cap = "152px"; // touch: the viewport controller's --chat-input-max
+      autosize(input);
+      expect(input.style.height).toBe("152px");
+      Object.assign(input, { scrollHeight: 60 });
+      autosize(input);
+      expect(input.style.height).toBe("60px");
+    } finally {
+      if (previous) Object.defineProperty(globalThis, "getComputedStyle", previous);
+      else Reflect.deleteProperty(globalThis, "getComputedStyle");
     }
   });
 });

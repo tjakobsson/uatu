@@ -1,5 +1,5 @@
-import { expect, test } from "./fixtures";
-import { openTerminal, typeInTerminal } from "./terminal-helpers";
+import { expect, standardBeforeEach, test } from "./fixtures";
+import { authorizeTerminal, openTerminal, typeInTerminal } from "./terminal-helpers";
 
 // Real-browser sanity for the terminal panel: toggle visibility from the
 // sidebar entry, exercise the close-confirmation modal, minimize/fullscreen,
@@ -7,6 +7,8 @@ import { openTerminal, typeInTerminal } from "./terminal-helpers";
 // `terminal-server.test.ts` covers stdin/stdout/disposeAll at the WS level,
 // and adding a real shell to e2e would be flaky in CI.
 
+// The shared setup (standardBeforeEach), then the terminal's authorization,
+// which its reset would otherwise end (ARCHITECTURE.md, "Add an e2e test").
 const SHARED_BEFORE = async ({
   page,
   request,
@@ -14,39 +16,18 @@ const SHARED_BEFORE = async ({
   page: import("@playwright/test").Page;
   request: import("@playwright/test").APIRequestContext;
 }) => {
-  await request.post("/__e2e/reset");
-  // The `request` fixture uses an isolated cookie context that doesn't
-  // reach the `page` browser. Use the real user flow: hit /?t=<token> so
-  // the page-side captureTerminalToken() runs and POSTs /api/auth from the
-  // page context — that's what mints the cookie in the browser context.
-  const tokenResp = await request.get("/__e2e/terminal-token");
-  const tokenBody = await tokenResp.json();
-  if (!tokenBody.enabled) {
+  await standardBeforeEach(page, request);
+  if (!(await authorizeTerminal(page, request))) {
     test.skip(true, "terminal backend unavailable on this platform");
   }
-  await page.goto(`/?t=${encodeURIComponent(tokenBody.token)}`);
-  // Clear any persisted UI state from a previous test so the panel starts
-  // hidden and pristine.
+  // The terminal's own cleanup: the panel starts hidden and pristine.
   await page.evaluate(() => {
     try {
       window.sessionStorage.removeItem("uatu:terminal-visible");
-      window.localStorage.clear();
     } catch {
       // best-effort
     }
   });
-  // Wait for /api/auth to settle (cookie set) before any test work runs.
-  await page
-    .waitForFunction(
-      () =>
-        document.cookie.includes("uatu_term=") ||
-        window.sessionStorage.getItem("uatu:terminal-token") !== null,
-      undefined,
-      { timeout: 5000 },
-    )
-    .catch(() => {
-      // Cookie is HttpOnly so document.cookie won't see it — fall back.
-    });
   await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
 };
 

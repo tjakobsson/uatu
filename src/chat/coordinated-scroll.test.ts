@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { parseHTML } from "linkedom";
 import { TimelineAnchorController } from "./anchor";
 import { CoordinatedScrollOwner, coordinatedScrollOwner } from "./coordinated-scroll";
+import { consumeForZoom } from "../zoom/gestures";
 
 const disposals: Array<() => void> = [];
 afterEach(() => { for (const dispose of disposals.splice(0).reverse()) dispose(); });
@@ -332,6 +333,41 @@ describe("coordinated scrolling", () => {
     expect(f.owner.capturePosition()).toEqual(expected);
   });
 
+  // A gesture the browser could not scroll natively (a touch pan a zoomed
+  // visual hands on at its edge) is still the reader's own movement.
+  test("a reader scroll upward pauses following at once, and the owner does not write over it", () => {
+    const f = fixture(() => "smooth");
+    expect(f.anchor.isPinned()).toBe(true);
+    f.owner.readerScrollBy(-40);
+    expect(f.anchor.isPinned()).toBe(false);
+    expect(f.element.scrollTop).toBe(260);
+    f.event("scroll");
+    const before = f.writes.length;
+    f.grow(900); f.owner.request(true); f.flush(16); f.flush(320);
+    expect(f.writes.slice(before)).toEqual([]);
+    expect(f.element.scrollTop).toBe(260);
+    expect(f.anchor.isPinned()).toBe(false);
+  });
+  test("a reader scroll downward to within 48px of the bottom resumes following, unlike a navigation reveal", () => {
+    for (const scroll of ["reader", "reveal"] as const) {
+      const f = fixture(() => "smooth");
+      f.move(200); f.owner.pause();
+      f.move(199); f.event("scroll");
+      if (scroll === "reader") f.owner.readerScrollBy(70);
+      else expect(f.owner.revealBy(70)).toBe(true);
+      f.event("scroll");
+      expect(f.element.scrollTop).toBe(269);
+      expect(f.anchor.isPinned()).toBe(scroll === "reader");
+    }
+  });
+  test("an inactive owner still scrolls for the reader, with no following to pause", () => {
+    const f = fixture();
+    f.hide();
+    f.owner.readerScrollBy(-40);
+    expect(f.element.scrollTop).toBe(260);
+    f.show();
+    expect(f.anchor.isPinned()).toBe(true);
+  });
   test("native downward timeline arrival respects the 48px boundary", () => {
     for (const gap of [49, 48, 47.9, 20, 0.4, 0]) {
       const f = fixture(() => "smooth");
@@ -1826,6 +1862,61 @@ describe("coordinated scrolling", () => {
     f.owner.latest(); f.event("keydown", { key: "PageUp" });
     expect(f.anchor.isPinned()).toBe(false);
     expect(f.frames.size).toBe(0);
+  });
+  test("a touch drag that content consumed (a zoomed visual panning) does not pause following", () => {
+    const f = fixture();
+    const media = f.document.createElement("span");
+    f.element.append(media);
+    // As the inline zoom controller does once it owns the touch sequence.
+    media.addEventListener("touchmove", event => consumeForZoom(event));
+    f.owner.latest();
+    const touch = (name: string, clientY: number) => {
+      const event = Object.assign(new f.document.defaultView!.Event(name, { bubbles: true, cancelable: true }), { touches: [{ clientY }] });
+      media.dispatchEvent(event as unknown as Event);
+    };
+    touch("touchstart", 100);
+    touch("touchmove", 140);
+    touch("touchmove", 180);
+    expect(f.anchor.isPinned()).toBe(true);
+    expect(f.frames.size).toBe(1);
+    // The same drag left to the browser scrolls the transcript up.
+    f.event("touchstart", { touches: [{ clientY: 100 }] });
+    f.event("touchmove", { touches: [{ clientY: 140 }] });
+    expect(f.anchor.isPinned()).toBe(false);
+  });
+  test("a key that content consumed (a zoomed visual panning) does not pause following", () => {
+    const f = fixture();
+    const media = f.document.createElement("span");
+    f.element.append(media);
+    // As the inline zoom controller does for an arrow key on zoomed media.
+    media.addEventListener("keydown", event => consumeForZoom(event));
+    f.owner.latest();
+    for (const key of ["ArrowUp", "PageUp", "Home"]) {
+      media.dispatchEvent(Object.assign(new f.document.defaultView!.Event("keydown", { bubbles: true, cancelable: true }), { key }));
+    }
+    expect(f.anchor.isPinned()).toBe(true);
+    // The same key left to the browser scrolls the transcript up.
+    f.event("keydown", { key: "ArrowUp" });
+    expect(f.anchor.isPinned()).toBe(false);
+  });
+  test("a key or drag some other control consumed still pauses following: only inline zoom's own consumption is no reading intent", () => {
+    const f = fixture();
+    const control = f.document.createElement("span");
+    f.element.append(control);
+    // An unrelated control (a custom list, say) that prevents the default.
+    control.addEventListener("keydown", event => event.preventDefault());
+    control.addEventListener("touchmove", event => event.preventDefault());
+    f.owner.latest();
+    control.dispatchEvent(Object.assign(new f.document.defaultView!.Event("keydown", { bubbles: true, cancelable: true }), { key: "ArrowUp" }));
+    expect(f.anchor.isPinned()).toBe(false);
+    f.owner.latest();
+    const touch = (name: string, clientY: number) => {
+      const event = Object.assign(new f.document.defaultView!.Event(name, { bubbles: true, cancelable: true }), { touches: [{ clientY }] });
+      control.dispatchEvent(event as unknown as Event);
+    };
+    touch("touchstart", 100);
+    touch("touchmove", 140);
+    expect(f.anchor.isPinned()).toBe(false);
   });
   test("a touch gesture inside a text control does not move the conversation", () => {
     const f = fixture();
