@@ -7,6 +7,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 
 import { classifyFile } from "../document/classify";
+import { statContainedFile } from "../document/contained-file";
 import { loadIgnoreMatcher, type IgnoreMatcher } from "../ignore/engine";
 import { safeGit } from "../document/git-base-ref";
 import type { DocumentMeta, RootGroup } from "../shared/types";
@@ -114,7 +115,7 @@ export async function scanRoots(
       continue;
     }
 
-    const stat = await fs.stat(entry.absolutePath).catch(() => null);
+    const stat = await statContainedFile(entry.parentDir, entry.absolutePath).catch(() => null);
     if (!stat) {
       roots.push({
         id: entry.absolutePath,
@@ -210,8 +211,8 @@ async function walkAllFiles(
       continue;
     }
 
-    const stat = await fs.stat(absolutePath);
-    const kind = await classifyFile(absolutePath, entry.name);
+    const stat = await statContainedFile(rootPath, absolutePath);
+    const kind = await classifyFile(absolutePath, entry.name, rootPath);
     docs.push({
       id: absolutePath,
       name: entry.name,
