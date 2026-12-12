@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { Composer, steersWhileBusy, type ComposerConversation, type ComposerPresentation, type ComposerTransport } from "./composer";
 import { ChatTransportError } from "./client";
-import { ConversationProjection } from "./adapter";
+import { ConversationProjection } from "./adapter/conversation-projection";
 import { ConversationReplay } from "./replay";
 import { IdempotencyReceipts } from "./receipts";
 import { applyChatEvent } from "./projection";

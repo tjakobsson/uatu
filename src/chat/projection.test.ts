@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { ChatEvent, ConversationSnapshot } from "./types";
-import { ConversationProjection } from "./adapter";
+import { ConversationProjection } from "./adapter/conversation-projection";
 import { addAcceptedDraft, applyChatEvent, confirmAcceptedDraft, dropQueuedMessage, noteQueuedMessage, prependSnapshot, projectionFromSnapshot, refreshFromSnapshot, markDraftUnconfirmed } from "./projection";
 import { ConversationReplay } from "./replay";
 import { contextReadout } from "./context-readout";

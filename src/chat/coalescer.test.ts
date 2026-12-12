@@ -3,7 +3,7 @@ import { ProviderUpdateCoalescer } from "./coalescer";
 import { createProviderEventMemory, normalizeProviderEvent } from "./opencode/v1/normalization";
 import { createClaudeEventMemory, normalizeClaudeMessage } from "./claude/normalization";
 import type { NormalizedProviderUpdate } from "./provider";
-import { ConversationProjection } from "./adapter";
+import { ConversationProjection } from "./adapter/conversation-projection";
 import { ConversationReplay } from "./replay";
 import { CHAT_TEXT_SEAL, CHAT_TURN, provisionalTurn, type ChatTextSeal, type ChatTurnIdentity } from "./turn-liveness";
 import type { AssistantMessageItem } from "./types";

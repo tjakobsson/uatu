@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { ChatAdapter } from "../../adapter";
+import { LruProjectionStore } from "../../adapter/conversation-projection";
 import type { BackgroundTaskItem } from "../../types";
 import { workerDismissalEvidence } from "../../worker-dismissal-evidence";
 import { createOpenCodeV2Provider } from "./provider";
@@ -210,7 +211,8 @@ test(`covered running replacement withdraws a retained inference without invento
   }) as typeof globalThis.fetch;
   const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory, fetch: transport });
   provider.reconcileBackgroundTasks = async () => { throw new Error("Optional inventory unavailable"); };
-  const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0, historyReadTimeoutMs: 2_000 });
+  const projectionStore = new LruProjectionStore();
+  const adapter = new ChatAdapter({ projectionStore, provider, workspacePath: directory, coalesceWindowMs: 0, historyReadTimeoutMs: 2_000 });
   try {
     parent = (await provider.createSession("Covered replacement withdraws inference")).id;
     const worker = fake.launchRequestWorker(parent); child = worker.childId;
@@ -229,7 +231,7 @@ test(`covered running replacement withdraws a retained inference without invento
       expect(row?.activity?.endedAt).toBeUndefined();
       // Same unresolved evidence as the provider's page, not the old outcome.
       expect(workerDismissalEvidence(row)).toEqual(workerDismissalEvidence(page));
-      expect(workerRow(adapter.projectionForTests(parent).items(), worker.taskId)).toMatchObject({ status: "running", stateUncertain: true });
+      expect(workerRow(projectionStore.open(parent).items(), worker.taskId)).toMatchObject({ status: "running", stateUncertain: true });
     }
     expect(fake.state().unhandled).toEqual([]);
   } finally { await adapter.dispose(); await fake.stop(); }
@@ -265,7 +267,8 @@ test(`complete-source report replaces a retained off-page inference (${state})`,
   }) as typeof globalThis.fetch;
   const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory, fetch: transport });
   provider.reconcileBackgroundTasks = async () => { throw new Error("Optional inventory unavailable"); };
-  const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0, historyReadTimeoutMs: 2_000 });
+  const projectionStore = new LruProjectionStore();
+  const adapter = new ChatAdapter({ projectionStore, provider, workspacePath: directory, coalesceWindowMs: 0, historyReadTimeoutMs: 2_000 });
   try {
     parent = (await provider.createSession("Complete-source report over retained inference")).id;
     const worker = fake.launchRequestWorker(parent); child = worker.childId;
@@ -280,7 +283,7 @@ test(`complete-source report replaces a retained off-page inference (${state})`,
     for (let read = 0; read < 2; read++) {
       const row = workerRow((await adapter.history(parent, { limit: 1 })).items, worker.taskId);
       if (row) expect(row).toMatchObject({ status, resultId: "actual-report", summary: "Actual result" });
-      expect(workerRow(adapter.projectionForTests(parent).items(), worker.taskId)).toMatchObject({ status, resultId: "actual-report", summary: "Actual result" });
+      expect(workerRow(projectionStore.open(parent).items(), worker.taskId)).toMatchObject({ status, resultId: "actual-report", summary: "Actual result" });
     }
     expect(fake.state().unhandled).toEqual([]);
   } finally { await adapter.dispose(); await fake.stop(); }

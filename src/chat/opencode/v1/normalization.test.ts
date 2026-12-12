@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { createProviderEventMemory, normalizeProviderEvent, normalizeProviderMessage, storedMessageUsage, storedPromptId } from "./normalization";
 import { ConversationReplay } from "../../replay";
 import { ProviderTextReconciler } from "../../text-reconciler";
-import { ConversationProjection } from "../../adapter";
+import { ConversationProjection } from "../../adapter/conversation-projection";
 import { parseConversationItem } from "../../validation";
 import { visualAdmissionIdentity } from "../../visual-identity";
 import { CHAT_STATUS_REPEAT, CHAT_TEXT_SEAL, CHAT_TURN_CONTINUES, isVisualTurnLive, type ChatStatusLiveness, type ChatTextSeal } from "../../turn-liveness";

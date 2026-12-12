@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { ConversationProjection } from "./adapter";
+import { ConversationProjection } from "./adapter/conversation-projection";
 import { ConversationReplay, decodeReplayCursor, encodeReplayCursor } from "./replay";
 import { parseChatEvent } from "./validation";
 import type { ChatEvent } from "./types";

@@ -14,6 +14,7 @@ import { InterruptNotAppliedError, OperationOutcomeUnknownError, ReversibleHisto
 import { IdempotencyReceipts } from "./receipts";
 import { BackgroundTasksUnsupportedError, ChatQueueFullError, CommandAttachmentsError, CommandSteeringError, ConversationRenameUnsupportedError, InteractionConflictError, InvalidConversationTitleError, InvalidModelSelectionError, InvalidModeSelectionError, InvalidPermissionChoiceError, InvalidVariantSelectionError, QueuedMessageNotHeldError, ReversibleHistoryUnsupportedError, ScheduledWakeupsUnsupportedError, SendNowUnavailableError, SendNowUnsupportedError, SideGenerationUnsupportedError, SteerAlreadyDeliveredError, SteeringUnsupportedError, SteerRefusedError, SteerWithdrawalUnconfirmedError, UnknownAttachmentError, UsageUnsupportedError } from "./adapter/errors";
 import { ConversationReplay, type ReplaySubscription } from "./replay";
+import { ConversationProjection, HistoryReadChangedError, LruProjectionStore, mergeInteraction, preserveClosedTurn, replacesHistoryOnlyOutcome, sameConversationItems, snapshotTurns, transferWorkerOutcomeVeto, turnEvidenceChanged, withWorkerOutcomeVeto, workerOutcomeVeto, workerRecoveryAliases, workerVetoBatch, type BufferedWorker, type ConversationProjectionStore, type WorkerWithOutcomeVeto } from "./adapter/conversation-projection";
 import { ProviderTextReconciler } from "./text-reconciler";
 import { activeInteractionRequests, PermissionQueueOrder } from "./interaction-order";
 import { parsePromptSlashCommand, sideQuestionOperation } from "./slash-commands";
@@ -124,11 +125,6 @@ function sameWorkerExecutionAliases(left: readonly string[] | undefined, right: 
   return ids.size === new Set(right ?? []).size && (right ?? []).every(id => ids.has(id));
 }
 
-function workerRecoveryAliases(item: BackgroundTaskItem): string[] {
-  return [...(item.toolUseIds ?? []), ...(item.toolUseId ? [item.toolUseId] : [])].map(id => `call:${id}`)
-    .concat(item.resultId ? [`result:${item.resultId}`] : []);
-}
-
 // Recovery can learn a canonical worker identity after a live placeholder.
 // Share only alias matching; snapshot and stream callers own their distinct
 // missing-worker uncertainty and publication policies.
@@ -149,231 +145,6 @@ function indexRecoveredBackgroundTasks(tasks: readonly BackgroundTaskItem[]) {
   };
 }
 
-type WorkerExecutionScope = Pick<BackgroundTaskItem, "id" | "taskId" | "taskType" | "childConversationId">;
-
-function sameWorkerExecutionScope(current: WorkerExecutionScope, source: WorkerExecutionScope): boolean {
-  return source.id === current.id && source.taskId === current.taskId && source.taskType === current.taskType
-    && source.childConversationId === current.childConversationId;
-}
-
-function workerExecutionIds(item: BackgroundTaskItem): string[] {
-  return [
-    ...(item.activity?.executionAliases ?? []), ...(item.activity?.executionId ? [item.activity.executionId] : []),
-  ];
-}
-
-function sameWorkerExecution(current: BackgroundTaskItem, source: BackgroundTaskItem): boolean {
-  return sameWorkerExecutionScope(current, source)
-    && workerExecutionIds(source).some(id => workerExecutionIds(current).includes(id));
-}
-
-function restatesWorkerOutcome(item: BackgroundTaskItem): boolean {
-  return item.status === "running" || item.stateUncertain === true && item.outcomeWithheld !== false;
-}
-
-// Keep the original scope on the worker row through spreads and replay
-// preparation, but off the wire. It can only deny dismissal; it never supplies
-// activity, a public identity, or Stop proof.
-const workerOutcomeVeto = Symbol("workerOutcomeVeto");
-type WorkerOutcomeVeto = WorkerExecutionScope & {
-  executionIds: readonly string[];
-  launch: { ref?: string; generation?: number; conflict?: true };
-  dormant?: true;
-  // Set when a proven alias no longer fits. Unrecorded aliases mean no
-  // same-scope restatement can be proven disjoint, so every one matches.
-  saturated?: true;
-};
-type WorkerWithOutcomeVeto = BackgroundTaskItem & { [workerOutcomeVeto]?: WorkerOutcomeVeto };
-
-// Only buffered worker rows need their original veto inputs at publication.
-// The linked inputs live and retire with the coalescer's folded item.
-const workerVetoBatch = Symbol("workerVetoBatch");
-type WorkerVetoBatch = { item: ConversationItem; prior?: WorkerVetoBatch };
-type BufferedWorker = WorkerWithOutcomeVeto & { [workerVetoBatch]?: WorkerVetoBatch };
-
-const nativeWorkerLaunchRef = /^v1:launch:(0|[1-9]\d*):[a-f0-9]{64}$/;
-
-function workerVetoLaunch(activity: BackgroundTaskItem["activity"]): WorkerOutcomeVeto["launch"] {
-  const { launchRef, generation } = activity ?? {};
-  // V2 Running history can omit the separate generation. Its native launch
-  // reference already scopes the retained invocation and birth to a stream.
-  const ref = launchRef || undefined;
-  const encoded = ref && nativeWorkerLaunchRef.exec(ref);
-  if (encoded) {
-    const streamGeneration = Number(encoded[1]);
-    if (!Number.isSafeInteger(streamGeneration) || generation !== undefined && generation !== streamGeneration) return { ref, generation, conflict: true };
-    return { ref, generation: streamGeneration };
-  }
-  if (ref?.startsWith("v1:launch:") || generation !== undefined && (!Number.isSafeInteger(generation) || generation < 0)) {
-    return { ref, generation, conflict: true };
-  }
-  return { ref, generation };
-}
-
-function contradictsWorkerVetoLaunch(known: WorkerOutcomeVeto["launch"], next: WorkerOutcomeVeto["launch"]): boolean {
-  return next.conflict === true || known.ref !== undefined && next.ref !== undefined && known.ref !== next.ref
-    || known.generation !== undefined && next.generation !== undefined && known.generation !== next.generation;
-}
-
-function workerVetoStreamGap(known: WorkerOutcomeVeto["launch"], next: WorkerOutcomeVeto["launch"]): boolean {
-  // A stream change cannot qualify a new launch or disprove an old one.
-  // Preserve the existing older replay rule, but not conflicting claims.
-  return !known.conflict && !next.conflict && known.generation !== undefined && next.generation !== undefined
-    && (next.generation < known.generation || next.generation > known.generation && (!next.ref || nativeWorkerLaunchRef.test(next.ref)));
-}
-
-/** Two qualified bindings of one execution: keep `base`'s scope and launch
- * and add every alias `other` proves. Past the bound, or if either side is
- * already saturated, keep every known alias and fail closed. Deny-only. */
-function unionWorkerOutcomeVetoes(base: WorkerOutcomeVeto, other: WorkerOutcomeVeto): WorkerOutcomeVeto {
-  const known = new Set(base.executionIds);
-  const added = base.saturated || other.saturated ? [] : other.executionIds.filter(id => !known.has(id));
-  if (!added.length && (base.saturated || !other.saturated)) return base;
-  const saturated = base.saturated || other.saturated || known.size + added.length > WORKER_DISMISSAL_ALIAS_LIMIT;
-  return { ...base, ...(saturated ? { saturated: true as const } : { executionIds: [...base.executionIds, ...added] }) };
-}
-
-function withWorkerOutcomeVeto(current: ConversationItem | undefined, incoming: WorkerWithOutcomeVeto,
-  target: WorkerWithOutcomeVeto = incoming, coveredLaunch?: BackgroundTaskItem): BackgroundTaskItem {
-  const worker: WorkerWithOutcomeVeto | undefined = current?.type === "background_task" ? current : undefined;
-  const priorBinding = worker?.[workerOutcomeVeto];
-  if (!priorBinding && worker?.outcomeWithheld !== true
-    && target.outcomeWithheld === incoming.outcomeWithheld && incoming.outcomeWithheld !== false) return target;
-  const binding = (item: BackgroundTaskItem, executionIds = workerExecutionIds(item), launch = workerVetoLaunch(item.activity)): WorkerOutcomeVeto => {
-    const { id, taskId, taskType, childConversationId } = item;
-    return { id, taskId, taskType, childConversationId, executionIds, launch };
-  };
-  const ids = workerExecutionIds(incoming);
-  const launch = workerVetoLaunch(incoming.activity);
-  const previouslyBound = worker?.outcomeWithheld === true && !priorBinding?.dormant;
-  const matches = (veto: WorkerOutcomeVeto) => sameWorkerExecutionScope(veto, incoming) && (veto.saturated
-    || (ids.length ? ids.some(id => veto.executionIds.includes(id)) : !contradictsWorkerVetoLaunch(veto.launch, launch)));
-  const previous = priorBinding ?? (worker?.outcomeWithheld === true ? binding(worker) : undefined);
-  const generationGap = previous && !ids.length && sameWorkerExecutionScope(previous, incoming)
-    && workerVetoStreamGap(previous.launch, launch);
-  const restatement = restatesWorkerOutcome(incoming);
-  let retained = previous && matches(previous) && (previouslyBound
-    || ids.length && (previous.saturated || workerDismissalIdentities(incoming).some(id => previous.executionIds.includes(id))))
-    ? previous : undefined;
-  // A qualified overlap proves the same execution. The provider may omit
-  // aliases whose launcher evidence is incomplete, so remember every proven
-  // alias: a later row exposing only an earlier one still restates this
-  // execution. Past the bound, stop learning and fail closed (`saturated`).
-  let provenOverlap = false;
-  if (retained && ids.length) {
-    const qualified = workerDismissalIdentities(incoming);
-    const known = new Set(retained.executionIds);
-    if (qualified.some(id => known.has(id))) {
-      provenOverlap = true;
-      const added = retained.saturated ? [] : qualified.filter(id => !known.has(id));
-      const saturated = known.size + added.length > WORKER_DISMISSAL_ALIAS_LIMIT;
-      // Exact native IDs survive reconnects. Only a qualified overlap can
-      // refine the private comparison used by subsequent ID-less updates.
-      const betterLaunch = !launch.conflict && launch.generation !== undefined
-        && Number.isSafeInteger(launch.generation) && launch.generation >= 0
-        && (retained.launch.generation === undefined || launch.generation > retained.launch.generation
-          || launch.generation === retained.launch.generation && retained.launch.ref === undefined && launch.ref !== undefined);
-      if (added.length || betterLaunch) retained = { ...retained, launch: betterLaunch ? launch : retained.launch,
-        ...(saturated ? { saturated: true as const } : { executionIds: [...retained.executionIds, ...added] }) };
-    }
-  }
-  // A replaced page may witness continuity only for a matching execution and
-  // only when the selected row does not contradict it. Never copy its fields.
-  let launchGap = false;
-  if (previous && !previous.executionIds.length && ids.length && sameWorkerExecutionScope(previous, incoming)
-    && !previous.launch.conflict) {
-    const pageLaunch = !launch.ref && coveredLaunch && sameWorkerExecutionScope(coveredLaunch, incoming)
-      ? workerVetoLaunch(coveredLaunch.activity) : undefined;
-    const overlapsPage = coveredLaunch && sameWorkerExecution(coveredLaunch, incoming);
-    const witness = overlapsPage && pageLaunch && !contradictsWorkerVetoLaunch(pageLaunch, launch) ? pageLaunch : launch;
-    const disjointPage = previous.launch.ref && coveredLaunch && pageLaunch && !pageLaunch.conflict && !overlapsPage && workerExecutionIds(coveredLaunch).length
-      && pageLaunch.ref === previous.launch.ref && pageLaunch.generation === previous.launch.generation;
-    launchGap = !disjointPage && (workerVetoStreamGap(previous.launch, witness)
-      || (!previous.launch.ref || !witness.ref) && !contradictsWorkerVetoLaunch(previous.launch, witness));
-    if (!witness.conflict && previous.launch.ref && previous.launch.generation !== undefined
-      && witness.ref === previous.launch.ref && witness.generation === previous.launch.generation) {
-      const qualified = workerDismissalIdentities(incoming);
-      if (qualified.length) retained = binding(incoming, qualified, witness);
-    }
-  }
-  const carried = incoming[workerOutcomeVeto];
-  // An incoming source's own denial can supply its own launch witness;
-  // inherited markers and unmarked sparse updates cannot learn one.
-  const ownLaunch = launch.ref && launch.generation !== undefined && !launch.conflict;
-  const keepsOwnDenial = !ids.length && (!ownLaunch
-    || retained?.executionIds.length && retained.launch.ref === launch.ref && retained.launch.generation === launch.generation);
-  // Reapplying the covered row must not invalidate its own denial just
-  // because its launch hints conflict. The hints still qualify no identity.
-  const sameConflictingDenial = carried && !carried.executionIds.length && !ids.length
-    && carried.launch.conflict && launch.conflict && sameWorkerExecutionScope(carried, incoming)
-    && carried.launch.ref === launch.ref && carried.launch.generation === launch.generation;
-  // A fresh denial of a proven-overlapping execution keeps the remembered union.
-  // A saturated veto cannot prove disjointness, so a same-scope one stays.
-  // A carried denial (from a fresh source or an alias transfer) and the row's
-  // own qualified veto describe one execution: union them, never choose.
-  const qualifiedRetained = keepsOwnDenial || provenOverlap || retained?.saturated ? retained : undefined;
-  const veto = incoming.outcomeWithheld === true && (!carried || !carried.dormant && (matches(carried) || sameConflictingDenial))
-    ? (carried && (provenOverlap || retained?.saturated) ? unionWorkerOutcomeVetoes(carried, retained!) : carried ?? qualifiedRetained)
-      ?? binding(incoming, ids, launch)
-    : restatement ? retained : undefined;
-  // Protect the public row during an unresolved gap, including from local
-  // row/launcher marks. The private binding still requires qualified proof.
-  const dormant = restatement && (launchGap || !ids.length && (generationGap
-    || !previouslyBound && previous && matches(previous))) ? previous : undefined;
-  let retainedBinding = veto ?? dormant;
-  if (veto?.dormant) {
-    const { dormant: _gap, ...bound } = veto;
-    retainedBinding = bound;
-  } else if (!veto && dormant && !dormant.dormant) {
-    retainedBinding = { ...dormant, dormant: true };
-  }
-  const withheld = retainedBinding !== undefined;
-  if (target.outcomeWithheld === (withheld ? true : undefined) && target[workerOutcomeVeto] === retainedBinding) return target;
-  const item = { ...target };
-  if (withheld) {
-    item.outcomeWithheld = true;
-  } else {
-    delete item.outcomeWithheld;
-  }
-  if (retainedBinding) item[workerOutcomeVeto] = retainedBinding;
-  else delete item[workerOutcomeVeto];
-  return item;
-}
-
-/** Alias supersession changes only the row's identity. Rescope the prior
- * row's denial to the canonical row and let the ordinary rules decide: a
- * qualified alias overlap in the same task type and child keeps it; another
- * execution, scope or fresh terminal evidence does not. Deny-only. */
-function transferWorkerOutcomeVeto(prior: WorkerWithOutcomeVeto, canonical: WorkerWithOutcomeVeto): BackgroundTaskItem {
-  const binding = prior[workerOutcomeVeto];
-  if (!binding && prior.outcomeWithheld !== true) return canonical;
-  const rescoped: WorkerWithOutcomeVeto = { ...prior, id: canonical.id, taskId: canonical.taskId };
-  if (binding) rescoped[workerOutcomeVeto] = { ...binding, id: canonical.id, taskId: canonical.taskId };
-  const earlier = canonical[workerOutcomeVeto];
-  if (!earlier) return withWorkerOutcomeVeto(rescoped, canonical);
-  // An earlier predecessor already bound this row. Qualify this one against
-  // the recovered row alone, then union what it proves.
-  const { [workerOutcomeVeto]: _earlier, outcomeWithheld: _withheld, ...recovered } = canonical;
-  const next = (withWorkerOutcomeVeto(rescoped, recovered) as WorkerWithOutcomeVeto)[workerOutcomeVeto];
-  if (!next || next.dormant) return canonical;
-  const item: WorkerWithOutcomeVeto = { ...canonical, outcomeWithheld: true };
-  item[workerOutcomeVeto] = earlier.dormant ? unionWorkerOutcomeVetoes(next, earlier) : unionWorkerOutcomeVetoes(earlier, next);
-  return item;
-}
-
-/** Covered native evidence may withdraw an inference, never an explicit report. */
-function replacesHistoryOnlyOutcome(current: ConversationItem | undefined, source: ConversationItem | undefined): boolean {
-  // Covered activity is independent of outcome/Stop proof. A retained native
-  // end can survive removal of the idle that formerly justified an outcome.
-  return current?.type === "background_task" && current.status !== "running" && !current.resultId
-    && current.summary === undefined && current.terminalReportedAt === undefined
-    && source?.type === "background_task" && source.status === "running"
-    && source.childConversationId !== undefined && sameWorkerExecution(current, source)
-    && (source.activity?.kind === "unavailable" && source.stateUncertain === true
-      || source.activity?.kind === "working" || source.activity?.kind === "needs-answer" || source.activity?.kind === "session-active"
-      || source.activity?.kind === "ended" && !source.resultId && source.summary === undefined && source.terminalReportedAt === undefined);
-}
-
 type MessageModel = WorkerMessageModel;
 type InventorySessionMetadata = {
   inWorkspace: boolean;
@@ -383,7 +154,6 @@ type InventorySessionMetadata = {
 };
 type CachedAssociationCounterproof = { parentId: string; childIds: readonly string[]; transcriptKeys: ReadonlySet<string> };
 type HistoryCoverage = { signal: AbortSignal; projection: ConversationProjection; workerSources: WorkerSourceRead; cachedAssociations: readonly CachedAssociationCounterproof[]; refreshAttribution: boolean; assertCurrent: () => void; dirty: () => boolean; revertExclusions: Set<string>; merge: (items: ConversationItem[]) => ConversationItem[]; changed: (id: string) => boolean; conversation: () => ConversationSummary | undefined; inboxReconciled: boolean; markInboxReconciled: () => void; steerCorrelations: ReadonlyMap<string, string>; questionTick: number; replacement?: true };
-class HistoryReadChangedError extends Error {}
 
 /** Evidence flows from shared accounting owners to each enclosing read before
  * transport retirement. Followers own independent leases, including transitive
@@ -584,6 +354,10 @@ export type ChatAdapterOptions = {
   receiptBytes?: number;
   receiptTtlMs?: number;
   maxProjections?: number;
+  /** Optional projection store; by default an LRU bounded by `maxProjections`,
+   * which is ignored when a store is given. Tests inject one to reach a
+   * conversation's projection. */
+  projectionStore?: ConversationProjectionStore;
   coalesceWindowMs?: number;
   /** Optional scheduler for detached recovery work; native scheduling by default. */
   taskScheduler?: ChatTaskScheduler;
@@ -618,7 +392,7 @@ export class ChatAdapter {
   private readonly resolveAttachment: ChatAdapterOptions["resolveAttachment"];
   private readonly replayBytes: number;
   private readonly id: () => string;
-  private readonly projections = new Map<string, ConversationProjection>();
+  private readonly projections: ConversationProjectionStore;
   private readonly replayClock = { next: 0 };
   private readonly permissionQueueOrder = new PermissionQueueOrder();
   private readonly receipts: IdempotencyReceipts;
@@ -692,7 +466,6 @@ export class ChatAdapter {
   private readonly pendingInteractions = new Map<string, Set<string>>();
   private readonly onActivityChange: (() => void) | undefined;
   private lastActivity: ChatActivity = { working: false, awaiting: false, unresolved: false };
-  private readonly maxProjections: number;
   private readonly coalesceWindowMs: number | undefined;
   private readonly taskScheduler: ChatTaskScheduler | undefined;
   private readonly metrics: ChatEventMetrics | undefined;
@@ -836,7 +609,8 @@ export class ChatAdapter {
     this.resolveAttachment = options.resolveAttachment;
     this.generation = options.generation ?? randomBytes(16).toString("base64url");
     this.replayBytes = options.replayBytes ?? 256 * 1024;
-    this.maxProjections = options.maxProjections ?? 64;
+    this.projections = options.projectionStore ?? new LruProjectionStore(options.maxProjections);
+    this.projections.attach({ create: id => this.createProjection(id), evicted: id => this.forgetProjection(id) });
     this.coalesceWindowMs = options.coalesceWindowMs;
     this.taskScheduler = options.taskScheduler;
     this.metrics = options.metrics;
@@ -4057,7 +3831,7 @@ export class ChatAdapter {
         const coalescer = this.eventCoalescer;
         if (!coalescer) return;
         this.decorateLauncherRows(parentId, childId, coalescer, sources);
-        if (sources && this.projections.has(parentId)) {
+        if (sources && this.projections.get(parentId) !== undefined) {
           coalescer.flushAll();
           await coalescer.settled();
           if (signal.aborted) return;
@@ -5810,7 +5584,7 @@ export class ChatAdapter {
     });
     this.eventCoalescer = coalescer;
     const reconcileInboxes = () => {
-      for (const id of new Set([...this.projections.keys(), ...this.pendingSteers.keys()])) {
+      for (const id of new Set([...Array.from(this.projections.entries(), ([id]) => id), ...this.pendingSteers.keys()])) {
         if (this.provider.waitForEventStream) void this.runTask(`stream.history:${id}`, () => this.history(id).catch(() => undefined));
         else void this.reconcilePendingSteers(id).catch(() => undefined);
       }
@@ -6009,7 +5783,7 @@ export class ChatAdapter {
       if (this.provider.waitForEventStream) this.invalidateNativeHistoryAccounting();
       for (const recovery of this.backgroundRecoveries.values()) { clearChatTimeout(this.taskScheduler, recovery.timer); recovery.timer = undefined; recovery.checking?.finish(); delete recovery.checkingStarted; }
       if (this.provider.reconcileBackgroundTasks && !this.disposed) {
-        for (const [id, projection] of this.projections) {
+        for (const [id, projection] of this.projections.entries()) {
           for (const item of projection.items()) if (item.type === "background_task" && item.status === "running") projection.apply({ kind: "upsert", item: unverifyWorkerTask(item) });
           this.trackBackgroundActivity(id, projection, projection.status);
         }
@@ -6420,7 +6194,7 @@ export class ChatAdapter {
     const listed = new Set(ids);
     // The same request can be held by its owner and its parent. Publish order
     // corrections to both before either surface can offer a different head.
-    for (const projection of this.projections.values()) {
+    for (const [, projection] of this.projections.entries()) {
       for (const item of projection.filter(item => item.type === "permission" && item.status === "pending" && listed.has(item.id))) {
         if (item.type !== "permission") continue;
         const ordered = this.permissionQueueOrder.observe(item);
@@ -6470,7 +6244,7 @@ export class ChatAdapter {
   private syncRecoveredPermission(item: ConversationItem): void {
     if (item.type !== "permission" || item.status !== "pending" || !item.conversationId) return;
     const parentId = this.sessionParents.get(item.conversationId);
-    for (const [id, projection] of this.projections) {
+    for (const [id, projection] of this.projections.entries()) {
       // An existing mirrored request also proves the destination if the
       // parent lookup is temporarily unavailable. It does not create a view.
       if (id !== item.conversationId && id !== parentId
@@ -6485,7 +6259,7 @@ export class ChatAdapter {
    * owning request. Either the owner or its parent may be refreshed first. */
   private retireRecoveredPermission(item: PermissionRequest, conversationId: string): void {
     const owner = item.conversationId ?? conversationId;
-    for (const [id, projection] of this.projections) {
+    for (const [id, projection] of this.projections.entries()) {
       const current = projection.get(item.id);
       if (current?.type === "permission" && current.status === "pending" && (current.conversationId ?? id) === owner) {
         projection.apply({ kind: "remove", itemId: item.id });
@@ -6954,13 +6728,10 @@ export class ChatAdapter {
   }
 
   private projection(id: string): ConversationProjection {
-    const existing = this.projections.get(id);
-    if (existing) {
-      // Re-insert to record recency; the Map doubles as the LRU order.
-      this.projections.delete(id);
-      this.projections.set(id, existing);
-      return existing;
-    }
+    return this.projections.open(id);
+  }
+
+  private createProjection(id: string): ConversationProjection {
     const projection = new ConversationProjection(new ConversationReplay(this.generation, id, this.replayBytes, this.replayClock), (status, sourceTransition) => {
       // `background` is not a live turn: the process is up for the tasks,
       // but the conversation accepts a prompt. Retrying and compacting are.
@@ -7005,28 +6776,23 @@ export class ChatAdapter {
     // Seed existing event truth without firing a new transition: recreating a
     // view is not evidence of another execution and must not fence a Stop.
     projection.status = this.liveTurns.get(id) ?? this.stoppingTurns.get(id)?.status ?? "idle";
-    this.projections.set(id, projection);
-    for (const [candidateId, candidate] of this.projections) {
-      if (this.projections.size <= this.maxProjections) break;
-      if (candidateId === id || candidate.replay.subscriberCount() > 0) continue;
-      // Evicted conversations lose their ring. The shared high-water mark
-      // gives a replacement a newer boundary without retaining tombstones;
-      // old subscriptions still receive an explicit retention-gap resync.
-      this.projections.delete(candidateId);
-      if (this.backgroundRecoveries.get(candidateId)?.exhaustedAt !== undefined) this.retireBackgroundRecovery(candidateId);
-      this.configurations.delete(candidateId);
-      forgetAttributions(this.attributionEpochs, candidateId);
-      forgetAttributions(this.attributionArrivals, candidateId);
-      forgetAttributions(this.childUsage, candidateId);
-      forgetAttributions(this.childSessionCosts, candidateId);
-      forgetAttributions(this.childModels, candidateId);
-      forgetAttributions(this.childPrompts, candidateId);
-      forgetAttributions(this.childTranscripts, candidateId);
-      forgetAttributions(this.removedLaunchers, candidateId);
-      forgetAttributions(this.removedChildAttribution, candidateId);
-      forgetAttributions(this.completeAttributions, candidateId);
-    }
     return projection;
+  }
+
+  /** The store evicted `id`'s projection: drop what was kept only for it. */
+  private forgetProjection(id: string): void {
+    if (this.backgroundRecoveries.get(id)?.exhaustedAt !== undefined) this.retireBackgroundRecovery(id);
+    this.configurations.delete(id);
+    forgetAttributions(this.attributionEpochs, id);
+    forgetAttributions(this.attributionArrivals, id);
+    forgetAttributions(this.childUsage, id);
+    forgetAttributions(this.childSessionCosts, id);
+    forgetAttributions(this.childModels, id);
+    forgetAttributions(this.childPrompts, id);
+    forgetAttributions(this.childTranscripts, id);
+    forgetAttributions(this.removedLaunchers, id);
+    forgetAttributions(this.removedChildAttribution, id);
+    forgetAttributions(this.completeAttributions, id);
   }
 
   private summary(session: ProviderSession, status: ConversationStatus = this.projections.get(session.id)?.status ?? this.liveTurns.get(session.id) ?? this.stoppingTurns.get(session.id)?.status ?? "idle"): ConversationSummary {
@@ -7085,602 +6851,10 @@ function sameReversibleHistory(left: ReversibleHistoryState | undefined, right: 
     && JSON.stringify(left.revertedMessages) === JSON.stringify(right.revertedMessages);
 }
 
-function sameConversationItems(left: ConversationItem[], right: ConversationItem[]): boolean {
-  return JSON.stringify(left) === JSON.stringify(right);
-}
-
 function workerRepresentsFallback(item: ConversationItem, { resultId, childConversationId, report }: WorkerResultFallback): boolean {
   return !!report && item.type === "background_task" && item.taskType === "agent" && !item.stateUncertain
     && item.resultId === resultId && item.childConversationId === childConversationId
     && item.status === report.status && item.summary === report.summary;
-}
-
-// How a projection reports its interaction requests (permissions, questions)
-// becoming pending or settling, and its timeline being rebuilt wholesale.
-export type ProjectionInteractionHooks = {
-  pending(itemId: string): void;
-  settled(itemId: string): void;
-  cleared(): void;
-  permission?(item: PermissionRequest): PermissionRequest;
-};
-
-export class ConversationProjection {
-  // Bound to projected worker rows, not a historical/tombstone cache. Exact
-  // native message/call anchors survive optional enrichment outages only.
-  private readonly workerOrigins = new Map<string, { createdAt: number; worker?: string; taskType?: string; keys: Set<string> }>();
-  // Only exact, actually materialized fallback relations enter this map. Its
-  // lifetime and size are bounded by this projection's notice rows, not ids
-  // guessed from notice-shaped strings or arbitrary synthetic messages.
-  private readonly workerFallbacks = new Map<string, WorkerResultFallback & { stored: boolean }>();
-
-  workerFallbackOriginAbsent(item: ConversationItem, source: NonNullable<ProviderHistoryPage["workerOriginCoverage"]>): boolean {
-    const prior = this.workerFallbacks.get(item.id);
-    return !!prior?.stored && sameConversationItems([item], [prior.fallback])
-      && !source.some(origin => !origin.toolUseId && origin.messageId === prior.resultId);
-  }
-
-  matchesWorkerFallback(item: ConversationItem, relation: WorkerResultFallback): boolean {
-    if (sameConversationItems([item], [relation.fallback])) return true;
-    const prior = this.workerFallbacks.get(item.id);
-    // Only the exact materialized native relation can bridge enqueue/storage
-    // clocks. Changed content and arbitrary notice-shaped ids cannot borrow it.
-    return !!prior && prior.resultId === relation.resultId && prior.childConversationId === relation.childConversationId
-      && sameConversationItems([item], [prior.fallback])
-      && sameConversationItems([{ ...prior.fallback, createdAt: relation.fallback.createdAt }], [relation.fallback]);
-  }
-
-  rememberWorkerFallbacks(items: ConversationItem[], relations: readonly WorkerResultFallback[], changed?: (id: string) => boolean, storedOrigins?: ProviderHistoryPage["workerOriginCoverage"]): void {
-    const candidates = new Map(items.map(item => [item.id, item]));
-    for (const relation of relations) {
-      const current = this.get(relation.fallback.id), prior = this.workerFallbacks.get(relation.fallback.id);
-      const storedOrigin = storedOrigins?.some(origin => !origin.toolUseId && origin.messageId === relation.resultId
-        && origin.childConversationId === relation.childConversationId);
-      // Delivery can be learned from storage even when its new normalized
-      // presentation is a worker, not the retained enqueue-time notice.
-      if (prior && current && !changed?.(current.id) && storedOrigin && this.matchesWorkerFallback(current, relation)) prior.stored = true;
-      const item = candidates.get(relation.fallback.id);
-      if (item && !changed?.(item.id) && sameConversationItems([item], [relation.fallback])) {
-        const stored = !!prior?.stored && prior.resultId === relation.resultId && prior.childConversationId === relation.childConversationId
-          && sameConversationItems([prior.fallback], [relation.fallback])
-          || !!storedOrigin;
-        this.workerFallbacks.set(item.id, { ...relation, stored });
-      }
-    }
-  }
-
-  rememberFallbackStoredOrigins(origins: NonNullable<ProviderHistoryPage["workerOriginCoverage"]>): void {
-    for (const relation of this.workerFallbacks.values()) if (origins.some(origin => !origin.toolUseId && origin.messageId === relation.resultId)) relation.stored = true;
-  }
-
-  private pruneWorkerFallback(item: ConversationItem): void {
-    const prior = this.workerFallbacks.get(item.id);
-    if (prior && !sameConversationItems([item], [prior.fallback])) this.workerFallbacks.delete(item.id);
-  }
-
-  private matchingWorkerOrigins(item: BackgroundTaskItem, source: NonNullable<ProviderHistoryPage["workerOriginCoverage"]>): Set<string> {
-    const calls = new Set([...(item.toolUseIds ?? []), ...(item.toolUseId ? [item.toolUseId] : [])]);
-    return new Set(source.filter(origin => (!origin.taskType || origin.taskType === item.taskType) && (!origin.childConversationId || origin.childConversationId === item.childConversationId)
-      && (!origin.outputFile || origin.outputFile === item.outputFile)
-      && (origin.toolUseId ? calls.has(origin.toolUseId) : origin.messageId === item.resultId))
-      .map(origin => JSON.stringify([origin.messageId, origin.toolUseId ?? null])));
-  }
-
-  workerOriginsAbsent(item: BackgroundTaskItem, source: NonNullable<ProviderHistoryPage["workerOriginCoverage"]>): boolean {
-    const prior = this.workerOrigins.get(item.id);
-    // Automatic recovery can publish a native-only inference veto before this
-    // projection has read its parent page. Its exact native call identity still
-    // permits a later complete parent source to withdraw that historical row;
-    // absence never establishes an outcome, activity or Stop authority.
-    if (!prior && item.outcomeWithheld && item.taskType === "agent" && item.toolUseId
-      && item.id === `task:${item.taskId}` && item.taskId.startsWith("v2:") && item.taskId.endsWith(`:${item.toolUseId}`)
-      && !item.resultId && !workerExecutionClockRuns(item)) return this.matchingWorkerOrigins(item, source).size === 0;
-    if (!prior || prior.createdAt !== item.createdAt || prior.worker !== (item.childConversationId ?? item.outputFile) || prior.taskType !== item.taskType) return false;
-    const current = this.matchingWorkerOrigins(item, source);
-    return ![...prior.keys].some(key => current.has(key));
-  }
-
-  workerReportOriginAbsent(item: BackgroundTaskItem, source: NonNullable<ProviderHistoryPage["workerOriginCoverage"]>): boolean {
-    const prior = this.workerOrigins.get(item.id);
-    if (!item.resultId || !prior || prior.createdAt !== item.createdAt || prior.worker !== (item.childConversationId ?? item.outputFile) || prior.taskType !== item.taskType) return false;
-    const key = JSON.stringify([item.resultId, null]);
-    return prior.keys.has(key) && !this.matchingWorkerOrigins(item, source).has(key);
-  }
-
-  workerLaunchOriginPresent(item: BackgroundTaskItem, source: NonNullable<ProviderHistoryPage["workerOriginCoverage"]>): boolean {
-    const prior = this.workerOrigins.get(item.id);
-    if (!prior || prior.createdAt !== item.createdAt || prior.worker !== (item.childConversationId ?? item.outputFile) || prior.taskType !== item.taskType) return false;
-    const current = this.matchingWorkerOrigins(item, source);
-    return [...prior.keys].some(key => (JSON.parse(key) as [string, string | null])[1] !== null && current.has(key));
-  }
-
-  rememberWorkerOrigins(items: ConversationItem[], source: NonNullable<ProviderHistoryPage["workerOriginCoverage"]>, changed?: (id: string) => boolean, append = false): void {
-    for (const item of items) {
-      if (item.type !== "background_task" || changed?.(item.id)) continue;
-      const keys = this.matchingWorkerOrigins(item, source);
-      if (!keys.size) continue;
-      const worker = item.childConversationId ?? item.outputFile;
-      const prior = this.workerOrigins.get(item.id);
-      if (append && prior?.createdAt === item.createdAt && prior.worker === worker && prior.taskType === item.taskType) {
-        const calls = new Set([...(item.toolUseIds ?? []), ...(item.toolUseId ? [item.toolUseId] : [])]);
-        const incomingCalls = new Set(source.flatMap(origin => origin.toolUseId ? [origin.toolUseId] : []));
-        for (const key of prior.keys) {
-          const [message, call] = JSON.parse(key) as [string, string | null];
-          // At most one live anchor per retained native call/result. A reused
-          // call cannot accumulate an unbounded per-row history registry.
-          if (call ? calls.has(call) && !incomingCalls.has(call) : message === item.resultId) keys.add(key);
-        }
-      }
-      this.workerOrigins.set(item.id, { createdAt: item.createdAt, worker, taskType: item.taskType, keys });
-    }
-  }
-  status: ConversationStatus = "idle";
-  // Last boundary whose timeline was reconciled, not merely read for queue
-  // policy. Projection eviction naturally retires this view's authority.
-  reconciledHistoryVisibility?: { state: ReversibleHistoryState; boundaryId?: string | null };
-  private timeline = new Map<string, ConversationItem>();
-  private text = new ProviderTextReconciler();
-  // Only concurrent covered reads retain change fences. No permanent removal
-  // tombstones: each owner releases its set on completion, abort or deadline.
-  private readonly historyReads = new Set<{ changed: Set<string>; workerAliases: Set<string>; conversation?: ConversationSummary }>();
-  private replacementRevision = 0;
-  private mutationRevision = 0;
-
-  beginHistoryRead() {
-    const changed = new Set<string>();
-    const workerAliases = new Set<string>();
-    const read: { changed: Set<string>; workerAliases: Set<string>; conversation?: ConversationSummary } = { changed, workerAliases };
-    const revision = this.replacementRevision;
-    this.historyReads.add(read);
-    return {
-      current: () => revision === this.replacementRevision,
-      changed: (id: string) => changed.has(id),
-      conversation: () => read.conversation,
-      workerChanged: (item: BackgroundTaskItem) => workerRecoveryAliases(item).some(alias => workerAliases.has(alias)),
-      merge: (items: ConversationItem[]) => {
-        const merged = new Map(items.map(item => [item.id, item]));
-        for (const id of changed) {
-          const current = this.timeline.get(id);
-          if (current) merged.set(id, current); else merged.delete(id);
-        }
-        return [...merged.values()].sort((left, right) => left.createdAt - right.createdAt);
-      },
-      release: () => { this.historyReads.delete(read); },
-    };
-  }
-
-  private historyChanged(id: string): void {
-    this.mutationRevision++;
-    for (const read of this.historyReads) read.changed.add(id);
-  }
-
-  private touchWorker(item: ConversationItem | undefined): void {
-    if (item?.type !== "background_task" || !this.historyReads.size) return;
-    const aliases = workerRecoveryAliases(item);
-    for (const read of this.historyReads) for (const alias of aliases) read.workerAliases.add(alias);
-  }
-
-  // Source observation precedes coalescing; direct projection updates use the
-  // same fence below. Sets live only until their owning covered read releases.
-  touchWorkerOccurrences(updates: readonly NormalizedProviderUpdate[]): void {
-    if (!this.historyReads.size) return;
-    for (const update of updates) {
-      if (update.kind === "upsert") {
-        this.touchWorker(this.timeline.get(update.item.id));
-        this.touchWorker(update.item);
-      } else if (update.kind === "remove") this.touchWorker(this.timeline.get(update.itemId));
-    }
-  }
-
-  constructor(
-    readonly replay: ConversationReplay,
-    // Every status change flows through statusUpdate, so this single hook is
-    // how the adapter keeps its eviction-proof live-turn set accurate.
-    private readonly onStatus?: (status: ConversationStatus, sourceTransition: boolean) => void,
-    // Every interaction request's lifecycle, so the adapter can keep an
-    // eviction-proof record of what awaits the user.
-    private readonly interactions?: ProjectionInteractionHooks,
-    // Presentation relationships must reach active enclosing reads before the
-    // row is visible to their live merge, including direct seeds/replacements.
-    private readonly beforePublish?: (item: ConversationItem, current?: ConversationItem, incoming?: ConversationItem) => void,
-  ) {}
-
-  has(itemId: string): boolean {
-    return this.timeline.has(itemId);
-  }
-
-  get(itemId: string): ConversationItem | undefined {
-    return this.timeline.get(itemId);
-  }
-
-  /** Adapter-owned presentation only: no native progress or history invalidation.
-   * Activity object matching prevents a deadline from overwriting newer evidence,
-   * while allowing unrelated attribution updates to preserve the same window.
-   * `activity` is the Checking presentation, or the pre-check evidence (possibly
-   * none) that an ended window restores.
-   */
-  workerCheckingPresentation(expected: BackgroundTaskItem, activity: WorkerActivity | undefined): BackgroundTaskItem | undefined {
-    const current = this.timeline.get(expected.id);
-    if (current?.type !== "background_task" || current.activity !== expected.activity || current.status !== "running"
-      || current.activity && !["checking", "unavailable", "session-active"].includes(current.activity.kind)
-      || !current.activity && !current.stateUncertain) return undefined;
-    const { activity: _previous, ...rest } = current;
-    const item: BackgroundTaskItem = activity ? { ...rest, activity } : rest;
-    this.mutationRevision++;
-    this.timeline.set(item.id, item);
-    this.replay.publish({ type: "item.upsert", item });
-    return item;
-  }
-
-  items(): ConversationItem[] {
-    return [...this.timeline.values()].sort((left, right) => left.createdAt - right.createdAt || left.id.localeCompare(right.id));
-  }
-
-  /** First match in insertion order, for lookups that need no timeline order. */
-  find(predicate: (item: ConversationItem) => boolean): ConversationItem | undefined {
-    for (const item of this.timeline.values()) if (predicate(item)) return item;
-    return undefined;
-  }
-
-  /** Every matching item, unordered — `items()` sorts the whole timeline, which a per-event caller cannot afford. */
-  filter(predicate: (item: ConversationItem) => boolean): ConversationItem[] {
-    const found: ConversationItem[] = [];
-    for (const item of this.timeline.values()) if (predicate(item)) found.push(item);
-    return found;
-  }
-
-  seed(items: ConversationItem[]): void {
-    this.mutationRevision++;
-    for (const item of snapshotTurns(items)) {
-      const current = this.timeline.get(item.id);
-      const interaction = mergeInteraction(current, item);
-      const merged = interaction.type === "permission" ? this.interactions?.permission?.(interaction) ?? interaction : interaction;
-      this.pruneWorkerFallback(merged);
-      this.beforePublish?.(merged, current, item);
-      this.timeline.set(item.id, merged);
-      if (merged.type === "permission" || merged.type === "question") {
-        if (merged.status === "pending") this.interactions?.pending(merged.id);
-        else this.interactions?.settled(merged.id);
-      }
-      if (item.type === "assistant_message") this.text.seed(item.id.replace(/^part:/, ""), item.markdown);
-      else if (item.type === "reasoning") this.text.seed(item.id.replace(/^part:|^reasoning:/, ""), item.text);
-    }
-  }
-
-  /** A synchronous, validated row recovery. Fallible merge/provenance hooks
-   * run against the old view; a reentrant mutation or revoked admission aborts
-   * the candidate. Only then swap the complete map and publish its bounded
-   * effective change set. Interaction notifications observe the complete new
-   * view and an already committed replay boundary, never a row-by-row prefix. */
-  recover(updates: readonly Extract<NormalizedProviderUpdate, { kind: "upsert" | "remove" }>[], admit: () => boolean = () => true, invalidate = false,
-    coveredLaunchFor?: (itemId: string) => BackgroundTaskItem | undefined, vetoOnlyRows?: ReadonlySet<string>): boolean {
-    if (!admit()) return false;
-    const revision = this.mutationRevision, cursor = this.replay.latestCursor();
-    const prior = this.timeline, staged = new Map(prior);
-    const touched = new Set<string>(), settled = new Set<string>();
-    const firstRemoval = new Map<string, number>(), lastUpsert = new Map<string, number>();
-    for (const [index, update] of updates.entries()) {
-      if (update.kind === "remove") {
-        if (!firstRemoval.has(update.itemId)) firstRemoval.set(update.itemId, index);
-        staged.delete(update.itemId); touched.add(update.itemId); settled.add(update.itemId);
-        continue;
-      }
-      const incoming = preserveClosedTurn(prior.get(update.item.id), snapshotTurn(update.item)), current = staged.get(incoming.id);
-      const interaction = mergeInteraction(current, incoming, coveredLaunchFor?.(incoming.id));
-      const merged = interaction.type === "permission" ? this.interactions?.permission?.(interaction) ?? interaction : interaction;
-      if ((merged.type === "permission" || merged.type === "question") && merged.status !== "pending") settled.add(merged.id);
-      if (merged.type === "question" && !merged.questions.length
-        || merged.type === "permission" && !merged.resources.length && merged.plan === undefined) continue;
-      this.beforePublish?.(merged, current, incoming);
-      staged.set(merged.id, merged); touched.add(merged.id);
-      lastUpsert.set(merged.id, index);
-    }
-    const publication = this.replay.prepareBatch((function* () {
-      // A deliberate remove/reinsert is a replacement, not a sparse upsert.
-      // Folding it to its final row would let browser merges retain revoked
-      // child/usage/control fields. Preserve its ordered reset pair when the
-      // complete batch fits; oversized batches still become one resync.
-      for (const [index, update] of updates.entries()) {
-        const id = update.kind === "remove" ? update.itemId : update.item.id;
-        const before = prior.get(id), item = staged.get(id);
-        if (update.kind === "remove") {
-          if (before && firstRemoval.get(id) === index) yield { type: "item.remove" as const, itemId: id };
-        } else if (item && lastUpsert.get(id) === index
-          && (!before || firstRemoval.has(id) || !sameConversationItems([before], [item]))) {
-          yield { type: "item.upsert" as const, item };
-        }
-      }
-      // A fitting visibility change keeps its existing ordered row events and
-      // terminal invalidation. An oversized plan collapses the entire batch,
-      // including this marker, to the single resync chosen by prepareBatch.
-      if (invalidate) yield { type: "resync" as const, reason: "conversation-rewritten" as const };
-    })());
-    if (!admit() || this.mutationRevision !== revision || this.replay.latestCursor() !== cursor) return false;
-    // No callback or await between the last admission check and publication.
-    this.timeline = staged;
-    for (const id of touched) {
-      const before = prior.get(id), item = staged.get(id);
-      // A veto-only restatement still stores its private binding, but it
-      // neither changed public evidence nor fences concurrent history reads.
-      if (vetoOnlyRows?.has(id) && before && item && !firstRemoval.has(id) && sameConversationItems([before], [item])) this.mutationRevision++;
-      else { this.touchWorker(before); this.touchWorker(item); this.historyChanged(id); }
-      if (item) {
-        this.pruneWorkerFallback(item);
-        if (item.type === "assistant_message") this.text.seed(item.id.replace(/^part:/, ""), item.markdown);
-        else if (item.type === "reasoning") this.text.seed(item.id.replace(/^part:|^reasoning:/, ""), item.text);
-      } else {
-        this.workerOrigins.delete(id); this.workerFallbacks.delete(id);
-        this.text.forget(id); this.text.forget(id.replace(/^part:|^reasoning:/, ""));
-      }
-    }
-    publication();
-    for (const id of settled) this.interactions?.settled(id);
-    for (const id of touched) {
-      const item = staged.get(id);
-      if ((item?.type === "permission" || item?.type === "question") && item.status === "pending") this.interactions?.pending(id);
-    }
-    return true;
-  }
-
-  /** Replace the complete visible state, preserving seed (not sparse upsert)
-   * semantics. Required source removals and the terminal rewrite marker share
-   * one prepared publication. All fallible hooks/text preparation run against
-   * the old view, before the admission check and state swap. */
-  replace(items: ConversationItem[], removals: readonly string[] = [], admit: () => boolean = () => true): ChatEvent {
-    if (!admit()) throw new HistoryReadChangedError();
-    const revision = this.mutationRevision, cursor = this.replay.latestCursor(), prior = this.timeline;
-    const staged = new Map<string, ConversationItem>(), text = new ProviderTextReconciler();
-    const notifications: ConversationItem[] = [], prunedFallbacks = new Set<string>();
-    for (const item of snapshotTurns(items)) {
-      const current = staged.get(item.id), interaction = mergeInteraction(current, preserveClosedTurn(prior.get(item.id), item));
-      const merged = interaction.type === "permission" ? this.interactions?.permission?.(interaction) ?? interaction : interaction;
-      const fallback = this.workerFallbacks.get(merged.id);
-      if (fallback && !sameConversationItems([merged], [fallback.fallback])) prunedFallbacks.add(merged.id);
-      this.beforePublish?.(merged, current, item);
-      staged.set(item.id, merged); notifications.push(merged);
-      if (item.type === "assistant_message") text.seed(item.id.replace(/^part:/, ""), item.markdown);
-      else if (item.type === "reasoning") text.seed(item.id.replace(/^part:|^reasoning:/, ""), item.text);
-    }
-    const publication = this.replay.prepareBatch((function* () {
-      for (const itemId of new Set(removals)) if (prior.has(itemId)) yield { type: "item.remove" as const, itemId };
-      yield { type: "resync" as const, reason: "conversation-rewritten" as const };
-    })());
-    if (!admit() || this.mutationRevision !== revision || this.replay.latestCursor() !== cursor) throw new HistoryReadChangedError();
-    // No callback or await between final admission, complete state swap and
-    // publication. A queued coalescer flush cannot run inside this commit.
-    this.timeline = staged; this.text = text;
-    const retained = new Set(staged.keys());
-    for (const id of this.workerOrigins.keys()) if (!retained.has(id)) this.workerOrigins.delete(id);
-    for (const id of this.workerFallbacks.keys()) if (!retained.has(id) || prunedFallbacks.has(id)) this.workerFallbacks.delete(id);
-    this.replacementRevision++;
-    for (const id of prior.keys()) this.historyChanged(id);
-    for (const id of staged.keys()) this.historyChanged(id);
-    const event = publication()!; // Every replacement includes its marker.
-    this.interactions?.cleared();
-    for (const item of notifications) {
-      if (item.type === "permission" || item.type === "question") {
-        if (item.status === "pending") this.interactions?.pending(item.id);
-        else this.interactions?.settled(item.id);
-      }
-    }
-    return event;
-  }
-
-  apply(update: NormalizedProviderUpdate): ChatEvent | undefined {
-    if (update.kind === "upsert") return this.upsert(orderedTurn(this.timeline.get(update.item.id), update.item));
-    if (update.kind === "remove") {
-      this.workerOrigins.delete(update.itemId);
-      this.workerFallbacks.delete(update.itemId);
-      this.touchWorker(this.timeline.get(update.itemId));
-      this.historyChanged(update.itemId);
-      this.timeline.delete(update.itemId);
-      this.interactions?.settled(update.itemId);
-      // A removed item's stream is over: its reconciler text goes with it,
-      // or a long conversation would keep every replaced streaming block.
-      this.text.forget(update.itemId);
-      this.text.forget(update.itemId.replace(/^part:|^reasoning:/, ""));
-      return this.replay.publish({ type: "item.remove", itemId: update.itemId });
-    }
-    // Status reports apply unconditionally, including a completion that
-    // lands while a dispatch is still awaiting acceptance: the classic
-    // command route resolves only when the whole turn finishes, so that
-    // completion is genuine and dropping it would stick the conversation at
-    // "running" with the queue frozen. The cost is that a straggling
-    // duplicate of the PREVIOUS turn's completion (the merged native and
-    // classic streams can both announce one end) may release the next held
-    // message early — bounded harm, because delivery admits with the
-    // provider's own queue semantics and OpenCode holds it until the active
-    // turn actually ends; only removability is lost early. Without turn
-    // identity on status events the two cases cannot be told apart here.
-    if (update.kind === "status") return this.statusUpdate(update.status, update.message, true, update as typeof update & ChatStatusLiveness);
-    // An inbox delta is the adapter's, applied to its pending-steer map
-    // before updates reach a projection; one that arrives here is a no-op.
-    if (update.kind === "inbox") return undefined;
-    const wasNew = update.item !== undefined && !this.timeline.has(update.itemId);
-    if (wasNew && update.item) this.timeline.set(update.itemId, orderedTurn(undefined, update.item));
-    const before = this.text.value(update.identity);
-    const delta = update.mode === "cumulative"
-      ? this.text.cumulative(update.identity, update.text)
-      : this.text.incremental(update.identity, update.text);
-    const currentText = this.text.value(update.identity);
-    const textItem = this.timeline.get(update.itemId);
-    if (textItem?.type === "reasoning") {
-      const status = update.item?.type === "reasoning" ? update.item.status : textItem.status;
-      // The live stream never reports thinking time, so it is measured here:
-      // the completing event's timestamp against the item's first appearance.
-      const finishedNow = status === "completed" && textItem.status !== "completed" && update.item !== undefined;
-      const durationMs = textItem.durationMs ?? (finishedNow ? Math.max(0, update.item!.createdAt - textItem.createdAt) : undefined);
-      return this.upsert({ ...textItem, text: currentText, status, ...(durationMs === undefined ? {} : { durationMs }) });
-    }
-    // Reply liveness facts travel with whole items: a text update supplies
-    // them only when it creates the row, never for an existing one.
-    if (wasNew && textItem?.type === "assistant_message") return this.upsert({ ...textItem, markdown: currentText });
-    if (update.mode === "cumulative" && before !== currentText && !currentText.startsWith(before)) {
-      const item = this.timeline.get(update.itemId);
-      if (item?.type === "assistant_message") return this.upsert({ ...item, markdown: currentText });
-      if (item?.type === "reasoning") return this.upsert({ ...item, text: currentText });
-    }
-    if (!delta) return undefined;
-    const item = this.timeline.get(update.itemId);
-    if (item?.type === "assistant_message") this.timeline.set(item.id, { ...item, markdown: currentText });
-    else if (item?.type === "reasoning") this.timeline.set(item.id, { ...item, text: currentText });
-    this.historyChanged(update.itemId);
-    return this.replay.publish({ type: "item.text_delta", itemId: update.itemId, delta });
-  }
-
-  upsert(item: ConversationItem): ChatEvent | undefined {
-    item = snapshotTurn(item);
-    const current = this.timeline.get(item.id);
-    let interaction: ConversationItem;
-    const worker = item.type === "background_task" ? item as BufferedWorker : undefined;
-    const batch = worker?.[workerVetoBatch];
-    if (worker && batch) {
-      const { [workerVetoBatch]: _batch, ...incoming } = worker;
-      item = incoming;
-      const folded = mergeInteraction(current, incoming) as WorkerWithOutcomeVeto;
-      // Decide only the veto in delivery order against the row actually
-      // being replaced. Keep the ordinary folded presentation unchanged.
-      const inputs: ConversationItem[] = [];
-      for (let node: WorkerVetoBatch | undefined = batch; node; node = node.prior) inputs.push(node.item);
-      let decided = current;
-      for (let index = inputs.length - 1; index >= 0; index--) decided = mergeInteraction(decided, inputs[index]!);
-      delete folded.outcomeWithheld;
-      delete folded[workerOutcomeVeto];
-      if (decided?.type === "background_task") {
-        if (decided.outcomeWithheld === true) folded.outcomeWithheld = true;
-        const veto = (decided as WorkerWithOutcomeVeto)[workerOutcomeVeto];
-        if (veto) folded[workerOutcomeVeto] = veto;
-      }
-      interaction = folded;
-    } else {
-      interaction = mergeInteraction(current, item);
-    }
-    const merged = interaction.type === "permission" ? this.interactions?.permission?.(interaction) ?? interaction : interaction;
-    this.pruneWorkerFallback(merged);
-    this.touchWorker(current);
-    this.touchWorker(merged);
-    // A settled request clears the adapter's record even when the frame is
-    // dropped below for lack of content: that record outlives eviction, and a
-    // recreated projection may see nothing of the request but its resolution.
-    if ((merged.type === "permission" || merged.type === "question") && merged.status !== "pending") this.interactions?.settled(merged.id);
-    // A resolution for a question this projection never saw (asked frame
-    // missed, projection evicted) has no question content to render, and an
-    // empty questions array fails client validation — publishing it would
-    // trade one lost frame for a stream resync loop.
-    if (merged.type === "question" && merged.questions.length === 0) return undefined;
-    // Same for a permission resolution whose ask was never projected: the
-    // classic `permission.replied` event carries no action or resources, and
-    // an empty resources array fails client validation the same way. A plan
-    // approval is the exception on both sides: it legitimately names no
-    // resources — the plan itself is the content — and client validation
-    // accepts empty resources exactly when a plan is present.
-    if (merged.type === "permission" && merged.resources.length === 0 && merged.plan === undefined) return undefined;
-    this.historyChanged(item.id);
-    this.beforePublish?.(merged, current, item);
-    this.timeline.set(item.id, merged);
-    if ((merged.type === "permission" || merged.type === "question") && merged.status === "pending") this.interactions?.pending(merged.id);
-    if (merged.type === "assistant_message") this.text.seed(merged.id.replace(/^part:/, ""), merged.markdown);
-    if (merged.type === "reasoning") this.text.seed(merged.id.replace(/^part:|^reasoning:/, ""), merged.text);
-    return this.replay.publish({ type: "item.upsert", item: merged });
-  }
-
-  /** Commit private provenance only: public equality does not imply equal proof. */
-  refreshEquivalentTool(expected: ToolItem, incoming: ToolItem): void {
-    if (this.timeline.get(expected.id) !== expected || !sameConversationItems([expected], [incoming])) return;
-    this.beforePublish?.(incoming, expected, incoming);
-    this.timeline.set(expected.id, incoming);
-    // Older covered reads must merge these newer references, without a replay
-    // frame or mutating the frozen proof held by a historical snapshot.
-    this.historyChanged(expected.id);
-  }
-
-  // Ordered continuation of the current turn: a failed status that is not its
-  // end, and a completed status that only repeated one already ordered while
-  // the turn was live.
-  private turnContinues = false;
-  private repeatContinues = false;
-
-  /** Copy the current primitive hint into this snapshot, never a shared token. */
-  withVisualStatus(summary: ConversationSummary): ConversationSummary & ChatStatusLiveness {
-    const { [CHAT_TURN_CONTINUES]: _previous, [CHAT_REPEAT_CONTINUES]: _repeat, ...current } = summary as typeof summary & ChatStatusLiveness;
-    if (this.repeatContinues && this.status === "completed" && summary.status === "completed") return { ...current, [CHAT_REPEAT_CONTINUES]: true };
-    return this.turnContinues && this.status === "failed" && summary.status === "failed"
-      ? { ...current, [CHAT_TURN_CONTINUES]: true }
-      : current;
-  }
-
-  statusUpdate(status: ConversationStatus, message?: string, sourceTransition = true, liveness?: ChatStatusLiveness): ChatEvent {
-    // Only a completed status can be a repeat; on any other the marker is
-    // ignored, and the status is processed (and published) as usual.
-    const repeat = status === "completed" && liveness?.[CHAT_STATUS_REPEAT] === true;
-    this.repeatContinues = repeat && (isLiveConversationStatus(this.status) || this.turnContinues || this.repeatContinues);
-    this.status = status;
-    // A status is a repeat or a continuation, never both: a repeat may keep
-    // the turn's liveness (above) but never restore it.
-    // "Turn continues" means something only on a failed status that is not a
-    // repeat; on completed or interrupted it is ignored.
-    this.turnContinues = !repeat && status === "failed" && liveness?.[CHAT_TURN_CONTINUES] === true;
-    // A terminal status whose turn continues is not its end, and a repeat is
-    // not a boundary. Actual ordered terminal statuses seal retained replies
-    // before a later execution can reuse them, with no extra wire events.
-    if (sourceTransition && !repeat && isTerminalStatus(status) && !this.turnContinues) {
-      for (const [id, sealed] of sealOpenTurns(this.timeline.values())) {
-        this.timeline.set(id, sealed);
-        this.historyChanged(id);
-      }
-    }
-    this.onStatus?.(status, sourceTransition);
-    return this.replay.publish({ type: "conversation.status", status, message,
-      ...(this.turnContinues ? { [CHAT_TURN_CONTINUES]: true as const } : {}),
-      ...(repeat ? { [CHAT_STATUS_REPEAT]: true as const } : {}),
-      ...(this.repeatContinues ? { [CHAT_REPEAT_CONTINUES]: true as const } : {}) });
-  }
-
-  conversationUpdate(conversation: ConversationSummary): ChatEvent {
-    for (const read of this.historyReads) read.conversation = conversation;
-    return this.replay.publish({ type: "conversation.updated", conversation });
-  }
-
-  requirePending(requestId: string, type: "permission" | "question"): void {
-    const item = this.timeline.get(`${type}:${requestId}`);
-    if (!item || (item.type !== "permission" && item.type !== "question") || item.type !== type || item.status !== "pending") {
-      throw new InteractionConflictError();
-    }
-    const own = this.replay.conversationId;
-    const owner = item.conversationId ?? own;
-    const active = activeInteractionRequests(this.items(), own).find(candidate => (candidate.conversationId ?? own) === owner);
-    if (active?.id !== item.id) throw new InteractionConflictError();
-  }
-
-  validateQuestionOutcome(requestId: string, outcome: QuestionOutcome): void {
-    if (outcome.kind === "rejected") return;
-    const item = this.timeline.get(`question:${requestId}`);
-    if (!item || item.type !== "question" || outcome.answers.length !== item.questions.length) throw new InteractionConflictError("invalid question response");
-    for (let index = 0; index < item.questions.length; index += 1) {
-      const question = item.questions[index]!;
-      const answers = outcome.answers[index]!;
-      if (answers.length === 0 && question.optional) continue;
-      if (answers.length === 0 || answers.some(answer => typeof answer !== "string" || answer.trim().length === 0)) {
-        throw new InteractionConflictError("question requires a non-empty answer");
-      }
-      if (!question.multiple && answers.length !== 1) throw new InteractionConflictError("question requires exactly one answer");
-      const labels = new Set(question.options.map(option => option.label));
-      if (answers.some(answer => !labels.has(answer) && !question.allowFreeForm)) {
-        throw new InteractionConflictError("question does not allow free-form answers");
-      }
-    }
-  }
-
-  resolvePermission(requestId: string, outcome: PermissionOutcome, choiceId?: string): void {
-    const item = this.timeline.get(`permission:${requestId}`);
-    if (!item || item.type !== "permission") throw new InteractionConflictError();
-    this.upsert({ ...item, status: "resolved", outcome, ...(choiceId ? { choiceId } : {}) });
-  }
-
-  resolveQuestion(requestId: string, outcome: QuestionOutcome): void {
-    const item = this.timeline.get(`question:${requestId}`);
-    if (!item || item.type !== "question") throw new InteractionConflictError();
-    this.upsert({ ...item, status: "resolved", outcome });
-  }
 }
 
 const MAX_CHILD_ATTRIBUTIONS = 512;
@@ -7948,185 +7122,6 @@ function latestModel(byMessage: Map<string, MessageModel> | undefined): string |
     }
   }
   return latest?.value.model;
-}
-
-// Turn tokens (see turn-liveness.ts). These functions are the only place a
-// token is frozen, copied, sealed, preserved or compared: normalizers write
-// tokens, and the router only reads the ones a projection publishes.
-
-function turnOf(item: ConversationItem | undefined): ChatTurnToken | undefined {
-  return (item as (ConversationItem & ChatTurnIdentity) | undefined)?.[CHAT_TURN];
-}
-
-function withTurn(item: ConversationItem, turn: ChatTurnToken): ConversationItem {
-  const replaced: ConversationItem & ChatTurnIdentity = { ...item, [CHAT_TURN]: turn };
-  return replaced;
-}
-
-/** Capture turn evidence with the snapshot's text/cursor, before returning its
- * promise. Normalization may close a shared provisional token before any
- * awaiting service/router resumes. Never freeze or mutate the producer's own
- * token: queued frames still need it, and ordered status sealing replaces
- * retained rows independently. Copies belong only to this bounded snapshot. */
-function snapshotTurn(item: ConversationItem, turns?: Map<ChatTurnToken, ChatTurnToken>): ConversationItem {
-  const turn = turnOf(item);
-  if (!turn || Object.isFrozen(turn)) return item;
-  let captured = turns?.get(turn);
-  if (!captured) { captured = Object.freeze({ completed: turn.completed, authority: turn.authority }); turns?.set(turn, captured); }
-  return withTurn(item, captured);
-}
-
-function snapshotTurns(items: ConversationItem[]): ConversationItem[] {
-  const turns = new Map<ChatTurnToken, ChatTurnToken>();
-  return items.map(item => snapshotTurn(item, turns));
-}
-
-/** Apply is ordered; producer normalization is not. A producer may already
- * have closed its provisional token while this earlier row awaited
- * requireSession. Enroll immutable projection-owned evidence, never that
- * producer's future completion: an already-closed row id cannot be reopened by
- * a late frame. Authoritative evidence comes only from stored rows
- * (seed/recover/replace and direct upserts), so ordered provider input that
- * carries it is treated as carrying no token. */
-function orderedTurn(current: ConversationItem | undefined, incoming: ConversationItem): ConversationItem {
-  const turn = incoming.type === "assistant_message" ? turnOf(incoming) : undefined;
-  if (!turn) return incoming;
-  if (turn.authority === "authoritative") {
-    const { [CHAT_TURN]: _ignored, ...unannotated } = incoming as ConversationItem & ChatTurnIdentity;
-    return unannotated as ConversationItem;
-  }
-  const retained = turnOf(current);
-  return withTurn(incoming, retained && Object.isFrozen(retained) ? retained : Object.freeze({ completed: false, authority: "provisional" }));
-}
-
-/** Row ids do not move between turns. A closed provisional token is never
- * reopened by an open provisional or unannotated row. Authoritative evidence
- * is taken as the row carries it (a reply never carries both kinds). */
-function preserveClosedTurn(current: ConversationItem | undefined, incoming: ConversationItem): ConversationItem {
-  if (current?.type !== "assistant_message" || incoming.type !== "assistant_message") return incoming;
-  const turn = turnOf(current);
-  return turn?.authority === "provisional" && turn.completed && !turnOf(incoming)?.completed ? withTurn(incoming, turn) : incoming;
-}
-
-/** The replacement row for every reply whose turn is still open. Replace rows,
- * not shared tokens: queued earlier frames and snapshots keep their original
- * text and execution boundary. Replies of one turn share their closed token. */
-function sealOpenTurns(items: Iterable<ConversationItem>): Array<[string, ConversationItem]> {
-  const closedTurns = new Map<ChatTurnToken, ChatTurnToken>();
-  const sealed: Array<[string, ConversationItem]> = [];
-  for (const item of items) {
-    const turn = item.type === "assistant_message" ? turnOf(item) : undefined;
-    if (!turn || turn.completed) continue;
-    let closed = closedTurns.get(turn);
-    if (!closed) { closed = Object.freeze({ completed: true, authority: turn.authority }); closedTurns.set(turn, closed); }
-    sealed.push([item.id, withTurn(item, closed)]);
-  }
-  return sealed;
-}
-
-/** Whether a recovered row carries turn evidence its projected row lacks. */
-function turnEvidenceChanged(current: ConversationItem | undefined, incoming: ConversationItem): boolean {
-  const turn = turnOf(incoming);
-  return turn !== undefined && turn.completed !== turnOf(current)?.completed;
-}
-
-function mergeInteraction(current: ConversationItem | undefined, incoming: ConversationItem, coveredLaunch?: BackgroundTaskItem): ConversationItem {
-  if (!current || current.type !== incoming.type) return incoming;
-  if (current.type === "user_message" && incoming.type === "user_message") {
-    // Same rule as text below: an update that omits attachments is sparse —
-    // classic event aliases and empty-parts message.updated frames know
-    // nothing of them — not an instruction to strip the thumbnails.
-    const attachments = incoming.attachments ?? current.attachments;
-    const preserved = attachments?.length ? { attachments } : {};
-    if (current.requestId && !incoming.requestId) return { ...incoming, text: current.text, requestId: current.requestId, ...preserved };
-    // A history-loaded message carries no requestId, and message.updated events
-    // normalize with empty parts — an empty incoming text is "no new content",
-    // not a blanking instruction.
-    if (!incoming.text) return { ...incoming, text: current.text, ...preserved };
-    return { ...incoming, ...preserved };
-  }
-  if (current.type === "assistant_message" && incoming.type === "assistant_message") {
-    // Facts the incoming row omits, or carries as explicit undefined, are kept.
-    const merged = mergeAssistantMessage(current, withRetainedReplyFacts(current, incoming));
-    // A reconnect's first observed delta is not this retained part's birth.
-    // Preserve only against explicitly weak text-start evidence, not against
-    // real native starts or general message/model/usage corrections.
-    return preserveClosedTurn(current, (incoming as typeof incoming & OpenCodeTextStart)[OPENCODE_TEXT_START_FALLBACK] === true
-      ? { ...merged, createdAt: current.createdAt } : merged);
-  }
-  // Resolved interactions are terminal. The merged provider streams preserve
-  // order only within themselves, so a delayed classic alias of an ask can
-  // land after the native reply — accepting its "pending" would reopen a card
-  // OpenCode no longer accepts an answer for (and carry the old outcome onto
-  // a pending item, which fails client validation).
-  if (current.type === "permission" && incoming.type === "permission") {
-    const reopened = current.status === "resolved" && incoming.status === "pending";
-    return {
-      ...current,
-      ...incoming,
-      action: incoming.action === "permission" ? current.action : incoming.action,
-      resources: incoming.resources.length ? incoming.resources : current.resources,
-      // Same sparse rule: a second announcement without the agent's
-      // always-patterns (the v2 `save` is optional, a reply carries none)
-      // says nothing about them, and must not blank the ones already known.
-      ...(incoming.alwaysPatterns?.length ? {} : current.alwaysPatterns !== undefined ? { alwaysPatterns: current.alwaysPatterns } : {}),
-      ...(reopened ? { status: "resolved" as const, outcome: current.outcome } : {}),
-    };
-  }
-  if (current.type === "question" && incoming.type === "question") {
-    const reopened = current.status === "resolved" && incoming.status === "pending";
-    return {
-      ...current,
-      ...incoming,
-      questions: incoming.questions.length ? incoming.questions : current.questions,
-      ...(reopened ? { status: "resolved" as const, outcome: current.outcome } : {}),
-    };
-  }
-  // A settled background task is terminal too: a late progress patch or a
-  // stale running snapshot must neither reopen it nor drop its summary.
-  if (current.type === "background_task" && incoming.type === "background_task") {
-    const keepTerminal = current.status !== "running";
-    const merged = {
-      ...current,
-      ...incoming,
-      status: keepTerminal && incoming.status === "running" ? current.status : incoming.status,
-      ...(incoming.summary ?? current.summary ? { summary: incoming.summary ?? current.summary } : {}),
-    };
-    // A progress note belongs to a running task only.
-    if (merged.status !== "running") delete merged.progress;
-    return withWorkerOutcomeVeto(current, incoming, merged, coveredLaunch);
-  }
-  if (current.type === "tool" && incoming.type === "tool") {
-    const keepTerminal = current.status === "completed" || current.status === "failed" || current.status === "cancelled";
-    return {
-      ...current,
-      ...incoming,
-      name: incoming.name === "tool" ? current.name : incoming.name,
-      status: keepTerminal && (incoming.status === "pending" || incoming.status === "running") ? current.status : incoming.status,
-      input: incoming.input ?? current.input,
-      output: incoming.output ?? current.output,
-      error: incoming.error ?? current.error,
-      // A subagent's attribution is mirrored from its child session, so it
-      // arrives on its own upsert and must survive the tool part's own
-      // updates — which know nothing about it.
-      childConversationId: incoming.childConversationId ?? current.childConversationId,
-      model: incoming.model ?? current.model,
-      ...(current.usage || incoming.usage ? { usage: { ...current.usage, ...incoming.usage } } : {}),
-      ...(incoming.descendants ?? current.descendants ? { descendants: incoming.descendants ?? current.descendants } : {}),
-    };
-  }
-  if (current.type === "command" && incoming.type === "command") {
-    const keepTerminal = current.status === "completed" || current.status === "failed" || current.status === "cancelled";
-    return {
-      ...current,
-      ...incoming,
-      command: incoming.command === "command" ? current.command : incoming.command,
-      status: keepTerminal && (incoming.status === "pending" || incoming.status === "running") ? current.status : incoming.status,
-      output: incoming.output ?? current.output,
-      exitCode: incoming.exitCode ?? current.exitCode,
-    };
-  }
-  return incoming;
 }
 
 type HistoryCursor = { provider: string };

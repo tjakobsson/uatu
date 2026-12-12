@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { MultiAgentChatService, parseQualifiedConversationId, qualifyConversationId, UnknownAgentError, type RegisteredChatAgent } from "./agents";
-import { ConversationProjection } from "./adapter";
+import { ConversationProjection } from "./adapter/conversation-projection";
 import { createAcpMemory, normalizeAcpUpdate } from "./antigravity/normalization";
 import { createClaudeEventMemory, normalizeClaudeMessage, normalizeTranscriptEntries } from "./claude/normalization";
 import { readSessionTranscript } from "./claude/transcript";

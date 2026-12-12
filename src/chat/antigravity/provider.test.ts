@@ -11,6 +11,7 @@ import { pathAgentRuntime } from "../path-agent-runtime";
 import { LazyChatService } from "../service";
 import type { AntigravityPriceTable } from "./pricing";
 import { ChatAdapter } from "../adapter";
+import { LruProjectionStore } from "../adapter/conversation-projection";
 import { applyChatEvent, type ChatProjection } from "../projection";
 import { contextReadout } from "../context-readout";
 import { SIGTERM_GRACE_MS } from "../../session-contract/spawn";
@@ -354,12 +355,13 @@ describe.skipIf(process.platform === "win32")("AntigravityProvider", () => {
       // The adapter is the only consumer of the provider's events here.
       const fake = await installFakeAgy();
       const provider = new AntigravityProvider({ workspacePath: fake.workspace, executable: fake.executable, env: fake.env });
-      const adapter = new ChatAdapter({ provider, workspacePath: fake.workspace });
+      const projectionStore = new LruProjectionStore();
+      const adapter = new ChatAdapter({ projectionStore, provider, workspacePath: fake.workspace });
       cleanups.push(async () => { await adapter.dispose(); await provider.dispose(); await fake.remove(); });
       void adapter.startEventPump().catch(() => undefined);
       const { conversation } = await adapter.createConversation();
       await adapter.prompt(conversation.id, "r1", "command: run");
-      const pending = () => adapter.projectionForTests(conversation.id).items().find(item => item.type === "permission" && item.status === "pending") as Extract<ConversationItem, { type: "permission" }> | undefined;
+      const pending = () => projectionStore.open(conversation.id).items().find(item => item.type === "permission" && item.status === "pending") as Extract<ConversationItem, { type: "permission" }> | undefined;
       for (let i = 0; i < 1_000 && !pending(); i++) await Bun.sleep(5);
       const card = pending()!;
       expect(card).toEqual(expect.objectContaining({ action: "echo hi", resources: ["echo hi"] }));

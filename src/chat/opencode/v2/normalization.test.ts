@@ -12,7 +12,7 @@ import { compactWorkers } from "../../compact-work";
 import { BackgroundControls, BackgroundWorkers, prepareTool } from "./background";
 import { visualAdmissionIdentity } from "../../visual-identity";
 import { CHAT_TEXT_SEAL, CHAT_TURN_CONTINUES, executionLive, isVisualTurnLive, type ChatStatusLiveness, type ChatTextSeal } from "../../turn-liveness";
-import { ConversationProjection } from "../../adapter";
+import { ConversationProjection } from "../../adapter/conversation-projection";
 import { ConversationReplay, decodeReplayCursor } from "../../replay";
 import { applyChatEvent, prependSnapshot, projectionFromSnapshot } from "../../projection";
 import { livenessChecker, livenessConformance } from "../../../../tests/fixtures/liveness-conformance";
