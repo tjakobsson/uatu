@@ -88,3 +88,22 @@ export const {
   hubReturnHref,
   hubReturnLocation,
 } = createHubReturnRules();
+
+// Calls `write` whenever this page is shown and its location may have moved:
+// now, on a page-cache restore, on Back/Forward, as the page is left, and
+// as it comes back into view. Never while hidden, so a tab going into the
+// background cannot overwrite the one coming to the front, whichever of
+// their events comes first. Returns the same guarded write for callers that
+// move the location themselves. Self-contained (no imports, no closure over
+// module scope): the stopped-session page inlines it with toString().
+export function writeWhileShown(doc: Document, win: Window, write: () => void): () => void {
+  const shown = () => {
+    if (doc.visibilityState === "visible") write();
+  };
+  shown();
+  win.addEventListener("pageshow", shown);
+  win.addEventListener("popstate", shown);
+  win.addEventListener("pagehide", shown);
+  doc.addEventListener("visibilitychange", shown);
+  return shown;
+}

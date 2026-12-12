@@ -175,8 +175,10 @@ export function mountHubReturn(doc: Document, win: Window, key: string, stateEve
 
 // Inlined into the stopped-session page with toString(): self-contained, no
 // imports. Records this stopped workspace's location while the page is shown,
-// using the shared `createHubReturnRules().hubReturnLocation` builder so the
-// stopped page and running SPA follow one URL/label/credential rule.
+// using the shared `createHubReturnRules().hubReturnLocation` builder and the
+// shared `writeWhileShown` (both shared/hub-return.ts, inlined the same way),
+// so the stopped page and running SPA follow one URL/label/credential rule
+// and one rule for when to write.
 export function recordStoppedHubReturn(
   doc: Document,
   win: Window,
@@ -186,17 +188,13 @@ export function recordStoppedHubReturn(
   name: string,
   basePath: string,
   buildLocation: (workspace: string, folder: string, name: string, url: URL, basePath: string) => HubReturnLocation,
+  whileShown: (doc: Document, win: Window, write: () => void) => unknown,
 ): void {
   if (!folder) return;
-  const write = () => {
-    if (doc.visibilityState !== "visible") return;
+  whileShown(doc, win, () => {
     let url: URL;
     try { url = new URL(win.location.href); } catch { return; }
     const location = buildLocation(workspace, folder, name, url, basePath);
     try { win.localStorage.setItem(key, JSON.stringify(location)); } catch {}
-  };
-  write();
-  win.addEventListener("pageshow", write);
-  win.addEventListener("pagehide", write);
-  doc.addEventListener("visibilitychange", write);
+  });
 }
