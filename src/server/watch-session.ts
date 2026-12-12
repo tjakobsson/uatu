@@ -4,6 +4,7 @@ import { lstat, readdir, realpath, stat } from "node:fs/promises";
 import type { Stats } from "node:fs";
 import { EventEmitter } from "node:events";
 import path from "node:path";
+import { statContainedFile } from "../document/contained-file";
 import { loadIgnoreMatcher } from "../ignore/engine";
 import { collectRepositorySnapshots } from "../document/git-data";
 import { isFollowableFile, type BuildSummary, type RootGroup } from "../shared/types";
@@ -376,8 +377,8 @@ export function createWatchSession(entries: WatchEntry[], initialFollow: boolean
       if (isPolicyFile(entry, path.resolve(file)) && !index.isIgnoredPath(file) && (root.ready || event === "change" || event === "unlink")) {
         if (path.basename(file) === ".gitignore") {
           queueAllClassifications();
-          // Policy metadata updates its own row, but is not Follow intent.
-          index.observe(event, file, stats, true);
+          // Suppress Follow, but still recheck the poller's path below the root.
+          index.observe(event, file, undefined, true);
           // Which folders are ignored as a whole may have changed.
           void reconcileIgnoredFolders(entry);
           return;
@@ -458,7 +459,7 @@ export function createWatchSession(entries: WatchEntry[], initialFollow: boolean
           next.index.pin(id);
           const relative = rootRelative(entry, id);
           if (next.index.documents.has(id) || !relative) continue;
-          const stats = await containedFile(entry, relative, id);
+          const stats = await containedFile(entry, id);
           if (stats?.isFile() && next.index.policy.accepts(id, stats)) {
             next.index.observe("add", id, stats, true);
             trackAdmitted(next, id);
@@ -490,24 +491,9 @@ export function createWatchSession(entries: WatchEntry[], initialFollow: boolean
     return promise;
   }
 
-  // The file at `id` if it is a real file reached through real directories
-  // inside the root: no symlinked component and no realpath escape.
-  async function containedFile(entry: WatchEntry, relative: string, id: string): Promise<Stats | null> {
+  function containedFile(entry: WatchEntry, id: string): Promise<Stats | null> {
     const base = entry.kind === "dir" ? entry.absolutePath : entry.parentDir;
-    const realBase = await realpath(base).catch(() => null);
-    const realFile = await realpath(id).catch(() => null);
-    if (!realBase || !realFile) return null;
-    const contained = path.relative(realBase, realFile);
-    if (contained === ".." || contained.startsWith(`..${path.sep}`) || path.isAbsolute(contained)) return null;
-    let current = base;
-    let leafStats: Stats | null = null;
-    for (const segment of relative.split("/")) {
-      current = path.join(current, segment);
-      const stats = await lstat(current).catch(() => null);
-      if (!stats || stats.isSymbolicLink()) return null;
-      leafStats = stats;
-    }
-    return leafStats;
+    return statContainedFile(base, id).catch(() => null);
   }
 
   // A file admitted directly inside an unlisted ignored folder is unknown to
@@ -567,7 +553,7 @@ export function createWatchSession(entries: WatchEntry[], initialFollow: boolean
       if (child.isSymbolicLink() || !root.index.policy.accepts(file, child)) continue;
       if (child.isDirectory()) root.index.admitFolder(file);
       else if (child.isFile()) {
-        const stats = await lstat(file).catch(() => null);
+        const stats = await statContainedFile(entry.absolutePath, file).catch(() => null);
         if (stats?.isFile()) root.index.observe("add", file, stats, true);
       }
     }
@@ -637,7 +623,7 @@ export function createWatchSession(entries: WatchEntry[], initialFollow: boolean
         const matcher = await loadIgnoreMatcher({ rootPath: entry.kind === "dir" ? entry.absolutePath : entry.parentDir,
           respectGitignore: options.respectGitignore ?? DEFAULT_RESPECT_GITIGNORE, isSingleFileRoot: entry.kind === "file" });
         if (entry.kind === "dir" && matcher.shouldIgnore(relative)) continue;
-        const leafStats = await containedFile(entry, relative, id);
+        const leafStats = await containedFile(entry, id);
         if (!leafStats) continue;
         // Pinned before admission, so a full live-write window cannot evict
         // the very file being opened.
