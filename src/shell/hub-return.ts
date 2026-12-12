@@ -10,47 +10,16 @@
 // Hub, or when the Hub named no user.
 
 import { appBasePath } from "../shared/app-url";
-import { stripBasePath } from "../shared/base-path";
-import { HUB_USER_SCOPE_META, hubReturnStorageKey, type HubReturnLocation } from "../shared/hub-return";
+import {
+  HUB_USER_SCOPE_META,
+  hubLocationDetail,
+  hubLocationLabel,
+  hubReturnHref,
+  hubReturnLocation,
+  hubReturnStorageKey,
+} from "../shared/hub-return";
 
-// What is open, from the URL: a commit, or a document's path. Null for the
-// workspace's root.
-export function hubLocationDetail(url: URL, basePath: string): string | null {
-  const commit = url.searchParams.get("commit");
-  if (commit) return `commit ${commit.slice(0, 7)}`;
-  const rest = stripBasePath(url.pathname, basePath);
-  if (!rest || rest === "/") return null;
-  try {
-    return decodeURIComponent(rest.slice(1));
-  } catch {
-    return rest.slice(1);
-  }
-}
-
-export function hubLocationLabel(name: string, detail: string | null): string {
-  return detail ? `${name} · ${detail}` : name;
-}
-
-// Query parameters that carry a credential: the workspace token `t`
-// (terminal/client.ts hoists it out of the URL, but leaves it there when its
-// sessionStorage write fails). The record must never hold one.
-const CREDENTIAL_PARAMS: readonly string[] = ["t"];
-
-// The in-app location without its credentials.
-export function hubReturnHref(url: URL): string {
-  const clean = new URL(url);
-  for (const name of CREDENTIAL_PARAMS) clean.searchParams.delete(name);
-  return `${clean.pathname}${clean.search}${clean.hash}`;
-}
-
-export function hubReturnLocation(workspace: string, folder: string, name: string, url: URL, basePath: string): HubReturnLocation {
-  return {
-    workspace,
-    path: folder,
-    label: hubLocationLabel(name, hubLocationDetail(url, basePath)),
-    href: hubReturnHref(url),
-  };
-}
+export { hubLocationDetail, hubLocationLabel, hubReturnHref, hubReturnLocation };
 
 // Set once the page knows it runs under a Hub that named its user.
 let remember: (() => void) | null = null;

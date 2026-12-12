@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { parseHTML } from "linkedom";
 
 import { sessionBasePath } from "../session-contract/paths";
+import { hubReturnLocation } from "../shared/hub-return";
 import { HUB_STATE_EVENT, hubReturnBar, hubReturnKey, mountHubReturn, recordStoppedHubReturn } from "./hub-return";
 
 const key = hubReturnKey("alice");
@@ -58,7 +59,7 @@ test("recordStoppedHubReturn writes the stopped session's location when visible,
       location: { href },
       localStorage: { setItem: (name: string, val: string) => values.set(name, val) },
     });
-    recordStoppedHubReturn(document as unknown as Document, window as unknown as Window, key, "atlas", "/home/me/atlas", "Atlas", "/s/atlas/");
+    recordStoppedHubReturn(document as unknown as Document, window as unknown as Window, key, "atlas", "/home/me/atlas", "Atlas", "/s/atlas/", hubReturnLocation);
     const raw = values.get(key);
     return raw ? JSON.parse(raw) : null;
   };

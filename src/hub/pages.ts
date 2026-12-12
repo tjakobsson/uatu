@@ -9,6 +9,7 @@
 import logoAssetPath from "../assets/uatu-logo.svg" with { type: "file" };
 
 import { escapeHtml } from "../shared/html";
+import { createHubReturnRules } from "../shared/hub-return";
 import { sessionBasePath } from "../session-contract/paths";
 import { PWA_ICON_VERSION } from "../pwa/icons";
 import { worktreeDialogScript } from "../shell/worktree-dialog";
@@ -2889,7 +2890,7 @@ export function stoppedSessionPage(
     : `No workspace <strong>${escapeHtml(workspaceId)}</strong> is registered on this hub.`;
   const jsonInScript = (value: unknown) => JSON.stringify(value).replaceAll("<", "\\u003c");
   const recordReturn = registered && returnContext
-    ? `\n  <script type="module">(${recordStoppedHubReturn.toString()})(document, window, ${jsonInScript(hubReturnKey(returnContext.user))}, ${jsonInScript(workspaceId)}, ${jsonInScript(returnContext.path)}, ${jsonInScript(name)}, ${jsonInScript(sessionBasePath(encodeURIComponent(workspaceId)))});</script>`
+    ? `\n  <script type="module">(${recordStoppedHubReturn.toString()})(document, window, ${jsonInScript(hubReturnKey(returnContext.user))}, ${jsonInScript(workspaceId)}, ${jsonInScript(returnContext.path)}, ${jsonInScript(name)}, ${jsonInScript(sessionBasePath(encodeURIComponent(workspaceId)))}, (${createHubReturnRules.toString()})().hubReturnLocation);</script>`
     : "";
   // A registered stopped workspace offers Start and Configure directly
   // instead of dead-ending on a link back to the dashboard.

@@ -378,6 +378,13 @@ function positionPanel(): void {
   place(rect.bottom + 6, rect.left);
 }
 
+// Whether the workspace switcher dialog is currently open. Used by other
+// document-level Escape listeners (e.g. the terminal panel) so they yield to
+// the switcher and its popups.
+export function workspaceSwitcherOpen(): boolean {
+  return state.open;
+}
+
 function onDocumentKeydown(event: KeyboardEvent): void {
   if (!state.open) return;
   const panel = $<HTMLElement>("#hub-menu");
@@ -388,8 +395,10 @@ function onDocumentKeydown(event: KeyboardEvent): void {
     const active = document.activeElement;
     if (active && (active.closest?.("dialog[open]") || hub?.ownsPopup(active))) return;
     // Escape is the switcher's alone: a surface behind it (the document
-    // Outline) must not close too.
+    // Outline, the terminal panel's capture listener on `document`) must not
+    // act on it too.
     event.preventDefault();
+    event.stopImmediatePropagation();
     event.stopPropagation();
     closeSwitcher();
     return;

@@ -3483,7 +3483,7 @@ html:not([data-ui-mode="touch"]) .app-shell:has(.terminal-panel[data-dock="right
 .sidebar-pane {
   display: flex;
   flex-direction: column;
-  min-height: 72px;
+  min-height: 0;
   flex: 1 1 0;
   border: 0;
   border-top: 1px solid var(--border-soft);
@@ -5333,14 +5333,22 @@ html[data-ui-mode="touch"] .files-query-control:not(.is-open):has(input:placehol
     max-height: none;
   }
 
-  /* Desktop-mode stacking only: in touch mode the Files tab renders the
-     stack inside a fixed-height surface where the desktop flex allocation
-     (inline flex-basis from stored pane heights) must keep working — an
-     !important auto basis here would let content-sized panes squeeze the
-     tree. */
-  html:not([data-ui-mode="touch"]) .sidebar-pane {
+  /* Desktop-mode stacking: undragged panes size to content (with 45vh on Files)
+     so rotating from landscape to portrait never traps them at a stale fitted
+     height, while explicitly dragged/fitted panes keep their inline flex basis. */
+  html:not([data-ui-mode="touch"]) .sidebar-pane:not([data-pane-fitted="true"]) {
     flex-basis: auto !important;
     max-height: none;
+  }
+
+  html:not([data-ui-mode="touch"]) .sidebar-pane[data-pane-fitted="true"] {
+    max-height: none;
+  }
+
+  html:not([data-ui-mode="touch"]) .sidebar-pane[data-pane-fitted="true"] > .pane-body {
+    height: auto;
+    max-height: none;
+    flex: 1 1 0;
   }
 
   .pane-body {

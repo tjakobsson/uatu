@@ -378,10 +378,13 @@ export function syncPaneDom() {
     if (touch && !collapsed) {
       // The accordion's one expanded pane takes the rest of the stack.
       element.style.flex = "1 1 0px";
+      delete element.dataset.paneFitted;
     } else if (!touch && state.height && !collapsed) {
       element.style.flex = `${pane.id === growPaneId ? 1 : 0} 1 ${state.height}px`;
+      element.dataset.paneFitted = "true";
     } else {
       element.style.removeProperty("flex");
+      delete element.dataset.paneFitted;
     }
     syncPaneTitle(element, pane, touch, collapsed);
     const button = element.querySelector<HTMLButtonElement>("[data-pane-collapse]");
@@ -540,6 +543,8 @@ function startBoundaryDrag(grown: HTMLElement, partner: HTMLElement): { move: (d
       }
       grown.style.flex = `0 0 ${next.grown}px`;
       partner.style.flex = `0 0 ${next.partner}px`;
+      grown.dataset.paneFitted = "true";
+      partner.dataset.paneFitted = "true";
       const fitted = new Map([[grownId, next.grown], [partnerId, next.partner]]);
       const requests = fit
         ? requestsForFittedHeights(fit.panes.map(pane => pane.request), fit.available, fitted)

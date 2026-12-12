@@ -34,93 +34,73 @@
 
 import { CHAT_SURFACE_ACTIVE_EVENT, chatSurfaceInView } from "../chat/surface-visibility";
 import { appBasePath, appUrl, workspaceIdFromBasePath } from "../shared/app-url";
+import { HUB_WORKSPACE_PATH_META } from "../shared/hub-return";
 import type { WorkspaceActivity } from "../shared/live-protocol";
 import { AttentionNotices, renderAttentionNotices } from "./attention-notice";
+import {
+  OTHER_FOLDERS_HEADING,
+  checkoutBranchLabel,
+  checkoutName,
+  checkoutRank,
+  checkoutRepositoryKey,
+  checkoutRow,
+  chipBranchLabel,
+  classifyCheckoutState,
+  currentSessionRunning,
+  groupCheckouts,
+  layoutCheckouts,
+  orderCheckouts,
+  repositoryName,
+  repositoryTitle,
+  workspaceMenuDetail,
+  workspaceMenuDetailShown,
+  workspaceMenuState,
+  workspaceName,
+  type CheckoutGroup,
+  type CheckoutRow,
+  type CheckoutStateKind,
+  type CheckoutsLayout,
+  type HubWorkspaceSummary,
+  type WorkspaceActivityMap,
+  type WorkspaceMenuState,
+} from "./checkout-model";
 import { trackHubLocation } from "./hub-return";
 import { awaitConfirmedLive, holdManualReload, liveChannel } from "./live";
 import { setCurrentSessionRunning } from "./session-running";
-import { workspaceIsCheckout } from "./worktree-dialog";
 import { refreshSwitcher, registerSwitcherHub, type SwitcherHub, type SwitcherHubFacts } from "./switcher";
-import { distinguishingTails, type StartState, type SwitcherBadge } from "./switcher-model";
-import { createCheckoutsView } from "./switcher-checkouts";
+import { type StartState, type SwitcherBadge } from "./switcher-model";
+import { createCheckoutsView, reconcileMenuEntries } from "./switcher-checkouts";
 import { watchWorktreeInventory, WORKTREES_CHANGED_EVENT } from "./worktree-live";
 
-export type HubWorkspaceSummary = {
-  id: string;
-  // Mutable human label; the id stays the routing identity. Pre-display-name
-  // hubs are tolerated by falling back to the id.
-  displayName: string;
-  path: string;
-  running: boolean;
-  parentId?: string;
-  repositoryId?: string;
-  branch?: string;
-  detached?: boolean;
-  availability?: "missing" | "replaced";
-  readonly sourceRef?: string;
-  // Verified provenance of a registered child checkout, as the Hub decided
-  // it: never inferred from names or paths here.
-  ownership?: "main" | "uatu" | "external" | "uncertain";
-  // Present and true on a main checkout that can host linked worktrees.
-  createWorktree?: boolean;
-  // The workspace's own credential assignments, flattened for display. On a
-  // main checkout these ARE the policy its children inherit live, which the
-  // worktree dialog discloses at registration.
-  authentication?: string;
-  signing?: string;
+export {
+  OTHER_FOLDERS_HEADING,
+  checkoutBranchLabel,
+  checkoutName,
+  checkoutRank,
+  checkoutRepositoryKey,
+  checkoutRow,
+  chipBranchLabel,
+  classifyCheckoutState,
+  currentSessionRunning,
+  groupCheckouts,
+  layoutCheckouts,
+  orderCheckouts,
+  reconcileMenuEntries,
+  repositoryName,
+  repositoryTitle,
+  workspaceIdFromBasePath,
+  workspaceMenuDetail,
+  workspaceMenuDetailShown,
+  workspaceMenuState,
+  workspaceName,
+  type CheckoutGroup,
+  type CheckoutRow,
+  type CheckoutStateKind,
+  type CheckoutsLayout,
+  type HubWorkspaceSummary,
+  type WorkspaceActivityMap,
+  type WorkspaceMenuState,
 };
-
-// A workspace's own name: its display name, or its stable id on a hub from
-// before display names.
-export function workspaceName(workspace: Pick<HubWorkspaceSummary, "id" | "displayName">): string {
-  return workspace.displayName || workspace.id;
-}
-
-// A checkout's own name (a Checkouts row's line 1, the attention notices):
-// the branch for a worktree on one, and otherwise the display name — a main
-// checkout's is its repository's, and a detached worktree's tells it apart
-// from its detached siblings, its `Detached HEAD` being line 2's fact.
-export function checkoutName(workspace: HubWorkspaceSummary): string {
-  return (workspace.parentId && !workspace.detached && workspace.branch) || workspaceName(workspace);
-}
-
-// Duplicate display names are legal; the menu disambiguates them with the
-// workspace path (or stable id when no path is known).
-function sameNamed(workspaces: readonly HubWorkspaceSummary[], workspace: HubWorkspaceSummary): HubWorkspaceSummary[] {
-  const label = checkoutName(workspace);
-  return workspaces.filter(candidate => checkoutName(candidate) === label
-    && (!workspace.parentId || (candidate.parentId === workspace.parentId && candidate.repositoryId === workspace.repositoryId)));
-}
-
-export function workspaceMenuDetail(
-  workspaces: HubWorkspaceSummary[],
-  workspace: HubWorkspaceSummary,
-): string | null {
-  if (sameNamed(workspaces, workspace).length < 2) return null;
-  return workspace.path || workspace.id;
-}
-
-// The same detail as a row's line 2 shows it: the shortest tail of the path
-// that the others of that name do not share (`…/work/api`), as repository
-// headings do, so a phone's narrow line keeps the part that tells them
-// apart. Accessible names keep the whole path.
-export function workspaceMenuDetailShown(
-  workspaces: HubWorkspaceSummary[],
-  workspace: HubWorkspaceSummary,
-): string | null {
-  const duplicates = sameNamed(workspaces, workspace);
-  if (duplicates.length < 2) return null;
-  return distinguishingTails(duplicates.map(entry => entry.path || entry.id))[duplicates.indexOf(workspace)] ?? workspace.path ?? workspace.id;
-}
-
-// The base-path parser lives with the URL chokepoint (the live channel keys
-// its stream by the same id); re-exported so the switcher's callers and
-// tests keep one import.
-export { workspaceIdFromBasePath };
-
-// Live facts per workspace, from the activity topic. Absent means "not
-// reported yet": the hub state list still says whether it runs.
-export type WorkspaceActivityMap = ReadonlyMap<string, WorkspaceActivity>;
 
 // Folds an activity update into the hub state list: `running` is the fact
 // the two sources share, and the chip's dot reads the list. Unknown
@@ -202,92 +182,6 @@ export function switcherBadgeLabel(badge: SwitcherBadge): string {
     case "working":
       return `Agents working in ${badge.count} ${plural}`;
   }
-}
-
-// One checkout state classification shared by the Checkouts row's state word
-// (`workspaceMenuState`) and its sort rank (`checkoutRank`), so a row's label
-// and ordering can never drift. The running states are exclusive by
-// construction: finished requires neither working nor awaiting. Within one
-// workspace the order is awaiting, working, finished — unlike the chip's
-// ranking across workspaces — because work starting again clears finished.
-export type CheckoutStateKind = "missing" | "replaced" | "stopped" | "awaiting" | "working" | "finished" | "idle";
-
-export function classifyCheckoutState(
-  workspace: HubWorkspaceSummary,
-  activity: WorkspaceActivityMap,
-): CheckoutStateKind {
-  if (workspace.availability) return workspace.availability;
-  if (!workspace.running) return "stopped";
-  const facts = activity.get(workspace.id);
-  if (!facts?.running) return "idle";
-  if (facts.awaiting) return "awaiting";
-  if (facts.working) return "working";
-  if (facts.finished) return "finished";
-  return "idle";
-}
-
-// A Checkouts row's state word (line 2). Running and idle needs no word — the
-// live dot says it — so the row only speaks when there is something to say.
-export type WorkspaceMenuState = { text: string; tone: "stopped" | "working" | "awaiting" | "finished" } | null;
-
-// `workspaces` is the Hub list the entry belongs to: a missing registration is
-// named a checkout or a folder by the same rule the dashboard uses.
-export function workspaceMenuState(
-  workspace: HubWorkspaceSummary,
-  activity: WorkspaceActivityMap,
-  workspaces: readonly HubWorkspaceSummary[],
-): WorkspaceMenuState {
-  switch (classifyCheckoutState(workspace, activity)) {
-    case "missing":
-      return { text: workspaceIsCheckout(workspace, workspaces) ? "Missing checkout" : "Missing folder", tone: "stopped" };
-    case "replaced":
-      return { text: "Identity conflict", tone: "stopped" };
-    case "stopped":
-      return { text: "Stopped", tone: "stopped" };
-    case "awaiting":
-      return { text: "Awaiting you", tone: "awaiting" };
-    case "working":
-      return { text: "Working", tone: "working" };
-    case "finished":
-      return { text: "Finished", tone: "finished" };
-    case "idle":
-      return null;
-  }
-}
-
-export function chipBranchLabel(workspaces: HubWorkspaceSummary[], currentId: string): string | null {
-  const current = workspaces.find(workspace => workspace.id === currentId);
-  if (!current || repositoryTitle(workspaces, currentId) === null) return null;
-  return checkoutBranchLabel(current);
-}
-
-// Whether the hub's list says the current session runs. Unlisted is
-// unknown, not stopped: a forgotten workspace has no session to start, and
-// the indicator must not offer one.
-export function currentSessionRunning(workspaces: HubWorkspaceSummary[], currentId: string | null): boolean | null {
-  const current = workspaces.find(workspace => workspace.id === currentId);
-  return current ? current.running : null;
-}
-
-// The repository the current workspace belongs to, by name: the status card's
-// leading half and the chip's spoken name. The family rule is
-// `checkoutRepositoryKey`'s, the one the Checkouts groups use, so the card
-// and the groups never disagree. Null outside any repository family, which
-// is also what tells the chip it has no branch to name.
-export function repositoryTitle(
-  workspaces: HubWorkspaceSummary[],
-  currentId: string | null,
-): string | null {
-  const current = workspaces.find(workspace => workspace.id === currentId);
-  if (!current) return null;
-  const key = checkoutRepositoryKey(workspaces, current);
-  return key === null ? null : repositoryName(workspaces, key);
-}
-
-// A checkout's current branch, as a label. Detached and unknown are explicit;
-// neither is ever guessed to be main.
-export function checkoutBranchLabel(workspace: HubWorkspaceSummary): string {
-  return workspace.detached ? "Detached HEAD" : workspace.branch || "Branch unknown";
 }
 
 // Whether a failed switcher start is the locked-credential rejection from
@@ -442,286 +336,6 @@ async function fetchHubState(): Promise<HubStateSummary | null> {
   } catch {
     return null;
   }
-}
-
-// What a menu entry stands for, independent of its node and its place in the
-// list: a repository header by its main checkout's id, a row's item (its link
-// and its More actions button) by its workspace's id, and otherwise what
-// `menuFocusKey` says. Dividers have none.
-function menuEntryKey(element: Element): string | null {
-  const repository = element.getAttribute("data-repository");
-  if (repository !== null) return `repository:${repository}`;
-  const row = element.getAttribute("data-row-for");
-  if (row !== null) return `row:${row}`;
-  return menuFocusKey(element);
-}
-
-// Brings `container`'s children to `next`, keeping every existing child whose
-// signature matches the entry built for the same thing. Entries are matched
-// by identity (`menuEntryKey`), never by position: a background refresh that
-// inserts, removes or regroups a workspace above the row being pressed must
-// not replace that row between mousedown and mouseup, or the click is lost.
-// Entries without an identity (dividers) are matched by signature, and a
-// duplicated identity pairs off in document order. Kept entries already in
-// order stay where they are and only the rest are moved, so an insert or a
-// removal touches no kept node at all.
-// The switcher re-renders on every list answer and activity report while it
-// is open, including the refresh its own opening starts; replacing every
-// node each time would drop a click, hover, or keyboard focus that landed on
-// an entry meanwhile.
-//
-// `elsewhere` offers entries kept outside `container` (rows still inside the
-// group they were in, or loose rows a group now takes): a matching one is
-// moved in rather than rebuilt, so a row keeps its node when the list flips
-// between flat and grouped.
-export function reconcileMenuEntries(container: Element, next: Element[], signatures: WeakMap<Element, string>, elsewhere: readonly Element[] = []): void {
-  const matchKey = (node: Element): string | null => {
-    const key = menuEntryKey(node);
-    if (key !== null) return `key:${key}`;
-    const signature = signatures.get(node);
-    return signature === undefined ? null : `signature:${signature}`;
-  };
-  const pool = new Map<string, Element[]>();
-  const oldIndex = new Map<Element, number>();
-  [...container.children].forEach((child, index) => {
-    oldIndex.set(child, index);
-    const key = matchKey(child);
-    if (key === null) return;
-    const bucket = pool.get(key);
-    if (bucket) bucket.push(child);
-    else pool.set(key, [child]);
-  });
-  for (const node of elsewhere) {
-    if (node.parentElement === container) continue;
-    const key = matchKey(node);
-    if (key === null) continue;
-    const bucket = pool.get(key);
-    if (bucket) bucket.push(node);
-    else pool.set(key, [node]);
-  }
-  const resolved = next.map(node => {
-    const key = matchKey(node);
-    const existing = key === null ? undefined : pool.get(key)?.shift();
-    if (existing === undefined) return node;
-    const signature = signatures.get(node);
-    return signature !== undefined && signatures.get(existing) === signature ? existing : node;
-  });
-  const keep = new Set(resolved);
-  for (const child of [...container.children]) {
-    if (!keep.has(child)) child.remove();
-  }
-  // The kept children that may stay put: the longest run of them already in
-  // the new relative order (a longest increasing subsequence of their old
-  // indices). Everything else is inserted around them.
-  const kept = resolved.filter(node => oldIndex.has(node));
-  const tails: number[] = [];
-  const previous: number[] = [];
-  kept.forEach((node, index) => {
-    const value = oldIndex.get(node)!;
-    let low = 0;
-    let high = tails.length;
-    while (low < high) {
-      const middle = (low + high) >> 1;
-      if (oldIndex.get(kept[tails[middle]!]!)! < value) low = middle + 1;
-      else high = middle;
-    }
-    previous[index] = low > 0 ? tails[low - 1]! : -1;
-    tails[low] = index;
-  });
-  const stable = new Set<Element>();
-  for (let index = tails.length > 0 ? tails[tails.length - 1]! : -1; index >= 0; index = previous[index]!) {
-    stable.add(kept[index]!);
-  }
-  let anchor: Element | null = null;
-  for (let index = resolved.length - 1; index >= 0; index -= 1) {
-    const node = resolved[index]!;
-    if (!stable.has(node)) container.insertBefore(node, anchor);
-    anchor = node;
-  }
-}
-
-// What a focusable menu entry stands for, independent of its node: a
-// workspace row by its stable id, a fork control by the stable id of the
-// main checkout it forks, the dashboard and sign-out links by their target.
-// Never a spoken name: display names may repeat across repositories, so two
-// fork controls can both read "Add worktree to docs", and a refresh would
-// hand focus (and the next Enter) to the wrong repository's control. A fork
-// control and its main checkout's row share an id, so they key apart by kind.
-function menuFocusKey(element: Element | null): string | null {
-  if (!element) return null;
-  const workspaceId = element.getAttribute("data-workspace-id");
-  if (workspaceId !== null) return `workspace:${workspaceId}`;
-  const forkFor = element.getAttribute("data-fork-for");
-  if (forkFor !== null) return `fork:${forkFor}`;
-  const label = element.getAttribute("aria-label");
-  if (label !== null) return `label:${label}`;
-  const href = element.getAttribute("href");
-  return href === null ? null : `href:${href}`;
-}
-
-const CHECKOUT_STATE_RANK: Record<CheckoutStateKind, number> = {
-  awaiting: 0,
-  working: 1,
-  finished: 2,
-  idle: 3,
-  stopped: 5,
-  missing: 6,
-  replaced: 6,
-};
-
-// Where a Checkouts row ranks: who needs you first, stopped and unavailable
-// last (the order Navigator's board uses).
-export function checkoutRank(
-  workspace: HubWorkspaceSummary,
-  activity: WorkspaceActivityMap,
-): number {
-  return CHECKOUT_STATE_RANK[classifyCheckoutState(workspace, activity)];
-}
-
-// The Checkouts list: every workspace but the current one (the status card
-// names it), by rank, then by name, then by id.
-export function orderCheckouts(
-  workspaces: HubWorkspaceSummary[],
-  activity: WorkspaceActivityMap,
-  currentId: string | null,
-): HubWorkspaceSummary[] {
-  return workspaces.filter(workspace => workspace.id !== currentId)
-    .map(workspace => ({ workspace, rank: checkoutRank(workspace, activity), name: checkoutName(workspace) }))
-    .sort((a, b) => a.rank - b.rank || a.name.localeCompare(b.name) || a.workspace.id.localeCompare(b.workspace.id))
-    .map(entry => entry.workspace);
-}
-
-// The repository family a workspace belongs to, by its main checkout's id: a
-// child's parent, or the workspace itself when it is a Git checkout by the
-// one rule its row actions use too (workspaceIsCheckout: it can host
-// worktrees, has children, or reports a HEAD). Null outside any repository
-// family. Read from the Hub's explicit facts, never from names.
-// Whether a main checkout can fork (`createWorktree`) is a separate fact:
-// + New reads that, not this.
-export function checkoutRepositoryKey(workspaces: readonly HubWorkspaceSummary[], workspace: HubWorkspaceSummary): string | null {
-  if (workspace.parentId) return workspace.parentId;
-  return workspaceIsCheckout(workspace, workspaces) ? workspace.id : null;
-}
-
-// A repository family's name: its main checkout's, or the key itself while
-// the list does not name the main checkout.
-export function repositoryName(workspaces: readonly HubWorkspaceSummary[], key: string): string {
-  const main = workspaces.find(workspace => workspace.id === key);
-  return main ? workspaceName(main) : key;
-}
-
-// The heading of the folders outside any repository family.
-export const OTHER_FOLDERS_HEADING = "Other folders";
-
-// `detail` tells apart repositories that share a name: their main
-// checkout's path, or its stable id when no path is known. `shortDetail` is
-// the shortest tail of it that still tells them apart, for the heading.
-export type CheckoutGroup = { key: string | null; name: string; detail: string | null; shortDetail: string | null; workspaces: HubWorkspaceSummary[] };
-
-// The Checkouts list in groups, one per repository (design: "Checkouts by
-// repository"). Headings show only when more than one repository is present,
-// counting the current checkout's own repository even when it has no other
-// row: a list that is all another repository's must say so. Folders outside
-// any repository never count toward that, but go last when headings show. The current
-// repository's group comes first, then the others by name, then the folders
-// outside any repository; rows keep `orderCheckouts`' order within a group.
-export function groupCheckouts(
-  workspaces: HubWorkspaceSummary[],
-  activity: WorkspaceActivityMap,
-  currentId: string | null,
-): { headings: boolean; groups: CheckoutGroup[] } {
-  const current = workspaces.find(workspace => workspace.id === currentId);
-  const currentKey = current ? checkoutRepositoryKey(workspaces, current) : undefined;
-  const byKey = new Map<string | null, HubWorkspaceSummary[]>();
-  for (const workspace of orderCheckouts(workspaces, activity, currentId)) {
-    const key = checkoutRepositoryKey(workspaces, workspace);
-    const bucket = byKey.get(key);
-    if (bucket) bucket.push(workspace);
-    else byKey.set(key, [workspace]);
-  }
-  const keys = new Set(byKey.keys());
-  if (currentKey !== undefined) keys.add(currentKey);
-  const name = (key: string | null) => key === null ? OTHER_FOLDERS_HEADING : repositoryName(workspaces, key);
-  const detail = (key: string | null): string | null => {
-    if (key === null) return null;
-    const own = name(key);
-    if (![...keys].some(other => other !== null && other !== key && name(other) === own)) return null;
-    return workspaces.find(workspace => workspace.id === key)?.path || key;
-  };
-  // Other folders always last, also when the current workspace is one of
-  // them; then the current repository first.
-  const rank = (key: string | null) => key === null ? 2 : key === currentKey ? 0 : 1;
-  const details = new Map([...keys].map(key => [key, detail(key)]));
-  const shortDetail = (key: string | null): string | null => {
-    const own = details.get(key);
-    if (own == null) return null;
-    const sharing = [...keys].filter(other => details.get(other) != null && name(other) === name(key));
-    return distinguishingTails(sharing.map(other => details.get(other)!))[sharing.indexOf(key)]!;
-  };
-  const groups = [...byKey].map(([key, members]) => ({ key, name: name(key), detail: details.get(key) ?? null, shortDetail: shortDetail(key), workspaces: members }))
-    .sort((a, b) => rank(a.key) - rank(b.key) || a.name.localeCompare(b.name) || (a.key ?? "").localeCompare(b.key ?? ""));
-  return { headings: [...keys].filter(key => key !== null).length > 1, groups };
-}
-
-// The Checkouts list as shown. With headings, one group per repository
-// (`groupCheckouts`). Without them (one repository, plain folders beside it
-// or not) one flat list in the order of who needs you, across repository and
-// folders alike (`orderCheckouts`), each row carrying the repository a search
-// matches it by (null for a folder outside any repository).
-export type CheckoutsLayout =
-  | { headings: true; groups: CheckoutGroup[] }
-  | { headings: false; rows: { workspace: HubWorkspaceSummary; repository: string | null }[] };
-
-export function layoutCheckouts(
-  workspaces: HubWorkspaceSummary[],
-  activity: WorkspaceActivityMap,
-  currentId: string | null,
-): CheckoutsLayout {
-  const { headings, groups } = groupCheckouts(workspaces, activity, currentId);
-  if (headings) return { headings, groups };
-  const repository = new Map(groups.flatMap(group => group.workspaces.map(workspace => [workspace.id, group.key === null ? null : group.name] as const)));
-  return {
-    headings,
-    rows: orderCheckouts(workspaces, activity, currentId).map(workspace => ({ workspace, repository: repository.get(workspace.id) ?? null })),
-  };
-}
-
-export type CheckoutRow = {
-  // Line 1: the checkout's name.
-  name: string;
-  // Line 2: muted facts as shown; `state` is the one state word, if any.
-  facts: string[];
-  // The same facts in full (a whole path), for the accessible name and
-  // the search.
-  spokenFacts: string[];
-  state: WorkspaceMenuState;
-  // The status mark: a live dot, a hollow one, or a spinner while busy.
-  mark: "live" | "hollow" | "busy";
-};
-
-// What one Checkouts row says (design: "What each row shows"). Its
-// repository is its group's heading, never a fact on the row.
-export function checkoutRow(
-  workspaces: HubWorkspaceSummary[],
-  workspace: HubWorkspaceSummary,
-  activity: WorkspaceActivityMap,
-): CheckoutRow {
-  const name = checkoutName(workspace);
-  const facts: string[] = [];
-  // A Git checkout's branch, unless line 1 already is it.
-  if (checkoutRepositoryKey(workspaces, workspace) !== null) {
-    const branch = checkoutBranchLabel(workspace);
-    if (branch !== name) facts.push(branch);
-  }
-  const spokenFacts = [...facts];
-  const detail = workspaceMenuDetail(workspaces, workspace);
-  if (detail !== null) {
-    facts.push(workspaceMenuDetailShown(workspaces, workspace)!);
-    spokenFacts.push(detail);
-  }
-  const state = workspaceMenuState(workspace, activity, workspaces);
-  const mark = !workspace.running || workspace.availability ? "hollow" : state?.tone === "working" ? "busy" : "live";
-  return { name, facts, spokenFacts, state, mark };
 }
 
 export function initHubNav(): void {
@@ -980,10 +594,13 @@ export function initHubNav(): void {
     worktreeApi = state.worktreeApi;
     registerSwitcherHub(hubPart);
     // Where this page is, for the Hub dashboard's and Settings' Back control.
-    // Pinned to the folder that served this page: if another tab forgets this
-    // workspace and reuses its slug for a different folder, later refreshes
-    // must never make this stale tab write Back with the replacement's path.
-    const initialPath = state.workspaces.find(entry => entry.id === currentId)?.path ?? "";
+    // Pinned to the folder that served this HTML response (meta uatu-hub-path,
+    // falling back to the initial list answer when absent): if another tab
+    // forgets this workspace and reuses its slug for a different folder even
+    // before the first state read, this stale tab never writes Back with the
+    // replacement's path.
+    const servedPath = document.querySelector(`meta[name="${HUB_WORKSPACE_PATH_META}"]`)?.getAttribute("content") ?? "";
+    const initialPath = servedPath || state.workspaces.find(entry => entry.id === currentId)?.path || "";
     trackHubLocation(currentId, () => {
       if (initialPath === "") return null;
       const current = latest.find(entry => entry.id === currentId);

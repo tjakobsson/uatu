@@ -70,7 +70,7 @@ export function distinguishingTails(paths: readonly string[]): string[] {
 // --- Search -------------------------------------------------------------------
 
 function searchNeedle(query: string): string {
-  return query.trim().toLowerCase().replace(/^#/, "");
+  return query.trim().toLowerCase();
 }
 
 export function matchesSearch(fields: readonly (string | null | undefined)[], query: string): boolean {

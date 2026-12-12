@@ -1762,6 +1762,7 @@ export function createHubFetchHandler(deps: HubDeps) {
           ? { observeSnapshot: (conversationId: string, value: unknown) => observeWorkerProjection(deps.workerDismissals!, workspaceId, conversationId, value) }
           : {}),
         hubUserScope: hubUserScope(session.user),
+        hubWorkspacePath: registry.byId(workspaceId)?.path,
       });
     }
 

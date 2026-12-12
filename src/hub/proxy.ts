@@ -23,7 +23,8 @@ import { CHAT_OPERATION_RECEIPT_HEADER, HOP_BY_HOP_HEADERS } from "../session-co
 import type { SessionLink } from "../session-contract/link";
 import { classifySessionRequest, sessionSuffix, snapshotConversationSegment } from "../session-contract/paths";
 import { CHAT_ACTION_BODY_BYTES, CHILD_POLICY_HEADER, type VerifiedChatPolicy } from "../session-contract/policy";
-import { HUB_USER_SCOPE_META } from "../shared/hub-return";
+import { escapeHtmlAttribute } from "../shared/html";
+import { HUB_USER_SCOPE_META, HUB_WORKSPACE_PATH_META } from "../shared/hub-return";
 import { HubOperationReceipts } from "./operation-receipts";
 
 import type { RunningSession } from "./backend";
@@ -54,11 +55,15 @@ export type ProxyHttpOptions = {
   // Names the signed-in Hub user on a proxied page (a base64url string, see
   // hub/hub-return.ts) so its Back location is per user.
   hubUserScope?: string;
+  // Names the registered folder path that served this workspace page, so a
+  // stale tab whose slug is later reused for a different folder never writes
+  // Back against the replacement.
+  hubWorkspacePath?: string;
 };
 
 export async function proxyHttp(request: Request, session: RunningSession, policy?: VerifiedChatPolicy,
   options: ProxyHttpOptions = {}): Promise<Response> {
-  const { observeSnapshot, hubUserScope } = options;
+  const { observeSnapshot, hubUserScope, hubWorkspacePath } = options;
   const { link } = session;
   const requestUrl = new URL(request.url);
   const target = link.url(requestUrl);
@@ -217,7 +222,9 @@ export async function proxyHttp(request: Request, session: RunningSession, polic
     upstream = new HTMLRewriter().on("head", { element(head) {
       const userScope = hubUserScope && /^[A-Za-z0-9_-]+$/.test(hubUserScope)
         ? `<meta name="${HUB_USER_SCOPE_META}" content="${hubUserScope}">` : "";
-      head.prepend(`<meta name="uatu-hub" content="true">${userScope}`, { html: true });
+      const workspacePath = hubWorkspacePath
+        ? `<meta name="${HUB_WORKSPACE_PATH_META}" content="${escapeHtmlAttribute(hubWorkspacePath)}">` : "";
+      head.prepend(`<meta name="uatu-hub" content="true">${userScope}${workspacePath}`, { html: true });
     } }).transform(upstream);
     upstream.headers.delete("content-length");
     upstream.headers.delete("etag");

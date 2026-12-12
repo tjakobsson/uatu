@@ -31,10 +31,11 @@ describe("the switcher's words", () => {
     expect(switcherSpokenName({ repository: "uatu", name: "main", badge: "", stopped: true })).toBe("Switch. Working in uatu, main, stopped.");
   });
 
-  test("the search matches any field, ignoring case and a leading #", () => {
+  test("the search matches any field, ignoring case and outer whitespace", () => {
     expect(matchesSearch(["feature/alpha", "atlas"], "ALPHA")).toBe(true);
     expect(matchesSearch(["feature/alpha", "atlas"], "  atl ")).toBe(true);
-    expect(matchesSearch(["issue-42"], "#42")).toBe(true);
+    expect(matchesSearch(["issue-42"], "#42")).toBe(false);
+    expect(matchesSearch(["issue-42"], "#")).toBe(false);
     expect(matchesSearch(["feature/alpha", null, undefined], "beacon")).toBe(false);
     expect(matchesSearch([], "")).toBe(true);
   });

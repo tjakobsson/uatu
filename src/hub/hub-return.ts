@@ -156,8 +156,8 @@ export function mountHubReturn(doc: Document, win: Window, key: string, stateEve
 
 // Inlined into the stopped-session page with toString(): self-contained, no
 // imports. Records this stopped workspace's location while the page is shown,
-// matching shell/hub-return.ts so navigating from a stopped session page to
-// Dashboard or Configure remembers where the reader came from.
+// using the shared `createHubReturnRules().hubReturnLocation` builder so the
+// stopped page and running SPA follow one URL/label/credential rule.
 export function recordStoppedHubReturn(
   doc: Document,
   win: Window,
@@ -166,31 +166,14 @@ export function recordStoppedHubReturn(
   folder: string,
   name: string,
   basePath: string,
+  buildLocation: (workspace: string, folder: string, name: string, url: URL, basePath: string) => HubReturnLocation,
 ): void {
   if (!folder) return;
-  const prefix = basePath.endsWith("/") ? basePath.slice(0, -1) : basePath;
   const write = () => {
     if (doc.visibilityState !== "visible") return;
     let url: URL;
     try { url = new URL(win.location.href); } catch { return; }
-    const commit = url.searchParams.get("commit");
-    let detail: string | null = null;
-    if (commit) {
-      detail = `commit ${commit.slice(0, 7)}`;
-    } else if (url.pathname.startsWith(`${prefix}/`)) {
-      const tail = url.pathname.slice(prefix.length + 1);
-      if (tail) {
-        try { detail = decodeURIComponent(tail); } catch { detail = tail; }
-      }
-    }
-    const clean = new URL(url.href);
-    clean.searchParams.delete("t");
-    const location: HubReturnLocation = {
-      workspace,
-      path: folder,
-      label: detail ? `${name} · ${detail}` : name,
-      href: `${clean.pathname}${clean.search}${clean.hash}`,
-    };
+    const location = buildLocation(workspace, folder, name, url, basePath);
     try { win.localStorage.setItem(key, JSON.stringify(location)); } catch {}
   };
   write();

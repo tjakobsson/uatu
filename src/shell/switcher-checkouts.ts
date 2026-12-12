@@ -1,18 +1,18 @@
 // The Checkouts list view for the workspace switcher (shell/hub-nav.ts):
 // renders checkout rows, repository headings, each row's More actions menu,
 // and the `+ New` worktree menu, keeping row wrappers and links as stable
-// DOM nodes across live refreshes and regrouping so an active press or open
-// menu is never dropped.
+// DOM nodes across live refreshes and regrouping, and deferring live DOM
+// shifts while a pointer press is in flight so an active press or open menu
+// is never dropped.
 
 import {
   checkoutName,
   checkoutRow,
   layoutCheckouts,
-  reconcileMenuEntries,
   workspaceMenuDetail,
   type HubWorkspaceSummary,
   type WorkspaceActivityMap,
-} from "./hub-nav";
+} from "./checkout-model";
 import { closeSwitcher, focusSwitcherControl, switcherPanel } from "./switcher";
 import { START_WORDS, matchesSearch, type StartState } from "./switcher-model";
 import {
@@ -23,6 +23,122 @@ import {
   worktreeRowActions,
   type WorktreeDialogSource,
 } from "./worktree-dialog";
+
+// What a focusable menu entry stands for, independent of its node: a
+// workspace row by its stable id, a fork control by the stable id of the
+// main checkout it forks, the dashboard and sign-out links by their target.
+// Never a spoken name: display names may repeat across repositories, so two
+// fork controls can both read "Add worktree to docs", and a refresh would
+// hand focus (and the next Enter) to the wrong repository's control. A fork
+// control and its main checkout's row share an id, so they key apart by kind.
+function menuFocusKey(element: Element | null): string | null {
+  if (!element) return null;
+  const workspaceId = element.getAttribute("data-workspace-id");
+  if (workspaceId !== null) return `workspace:${workspaceId}`;
+  const forkFor = element.getAttribute("data-fork-for");
+  if (forkFor !== null) return `fork:${forkFor}`;
+  const label = element.getAttribute("aria-label");
+  if (label !== null) return `label:${label}`;
+  const href = element.getAttribute("href");
+  return href === null ? null : `href:${href}`;
+}
+
+// What a menu entry stands for, independent of its node and its place in the
+// list: a repository header by its main checkout's id, a row's item (its link
+// and its More actions button) by its workspace's id, and otherwise what
+// `menuFocusKey` says. Dividers have none.
+function menuEntryKey(element: Element): string | null {
+  const repository = element.getAttribute("data-repository");
+  if (repository !== null) return `repository:${repository}`;
+  const row = element.getAttribute("data-row-for");
+  if (row !== null) return `row:${row}`;
+  return menuFocusKey(element);
+}
+
+// Brings `container`'s children to `next`, keeping every existing child whose
+// signature matches the entry built for the same thing. Entries are matched
+// by identity (`menuEntryKey`), never by position: a background refresh that
+// inserts, removes or regroups a workspace above the row being pressed must
+// not replace that row between mousedown and mouseup, or the click is lost.
+// Entries without an identity (dividers) are matched by signature, and a
+// duplicated identity pairs off in document order. Kept entries already in
+// order stay where they are and only the rest are moved, so an insert or a
+// removal touches no kept node at all.
+//
+// `elsewhere` offers entries kept outside `container` (rows still inside the
+// group they were in, or loose rows a group now takes): a matching one is
+// moved in rather than rebuilt, so a row keeps its node when the list flips
+// between flat and grouped.
+export function reconcileMenuEntries(
+  container: Element,
+  next: Element[],
+  signatures: WeakMap<Element, string>,
+  elsewhere: readonly Element[] = [],
+): void {
+  const matchKey = (node: Element): string | null => {
+    const key = menuEntryKey(node);
+    if (key !== null) return `key:${key}`;
+    const signature = signatures.get(node);
+    return signature === undefined ? null : `signature:${signature}`;
+  };
+  const pool = new Map<string, Element[]>();
+  const oldIndex = new Map<Element, number>();
+  [...container.children].forEach((child, index) => {
+    oldIndex.set(child, index);
+    const key = matchKey(child);
+    if (key === null) return;
+    const bucket = pool.get(key);
+    if (bucket) bucket.push(child);
+    else pool.set(key, [child]);
+  });
+  for (const node of elsewhere) {
+    if (node.parentElement === container) continue;
+    const key = matchKey(node);
+    if (key === null) continue;
+    const bucket = pool.get(key);
+    if (bucket) bucket.push(node);
+    else pool.set(key, [node]);
+  }
+  const resolved = next.map(node => {
+    const key = matchKey(node);
+    const existing = key === null ? undefined : pool.get(key)?.shift();
+    if (existing === undefined) return node;
+    const signature = signatures.get(node);
+    return signature !== undefined && signatures.get(existing) === signature ? existing : node;
+  });
+  const keep = new Set(resolved);
+  for (const child of [...container.children]) {
+    if (!keep.has(child)) child.remove();
+  }
+  // The kept children that may stay put: the longest run of them already in
+  // the new relative order (a longest increasing subsequence of their old
+  // indices). Everything else is inserted around them.
+  const kept = resolved.filter(node => oldIndex.has(node));
+  const tails: number[] = [];
+  const previous: number[] = [];
+  kept.forEach((node, index) => {
+    const value = oldIndex.get(node)!;
+    let low = 0;
+    let high = tails.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (oldIndex.get(kept[tails[middle]!]!)! < value) low = middle + 1;
+      else high = middle;
+    }
+    previous[index] = low > 0 ? tails[low - 1]! : -1;
+    tails[low] = index;
+  });
+  const stable = new Set<Element>();
+  for (let index = tails.length > 0 ? tails[tails.length - 1]! : -1; index >= 0; index = previous[index]!) {
+    stable.add(kept[index]!);
+  }
+  let anchor: Element | null = null;
+  for (let index = resolved.length - 1; index >= 0; index -= 1) {
+    const node = resolved[index]!;
+    if (!stable.has(node)) container.insertBefore(node, anchor);
+    anchor = node;
+  }
+}
 
 type RowActionId = "refresh" | "delete" | "forget";
 
@@ -65,6 +181,46 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
   // popup of the switcher's, mounted inside its panel.
   let popup: HTMLElement | null = null;
   const menuEntrySignatures = new WeakMap<Element, string>();
+
+  // Defer live layout shifts while a pointer is pressed on a row (between
+  // pointerdown and pointerup/pointercancel): inserting a repository heading
+  // above the row mid-press would otherwise shift the row down before release
+  // and swallow the click.
+  const boundContainers = new WeakSet<HTMLElement>();
+  let pointerHeld = false;
+  let lastQuery: string | null = null;
+  let deferredRender: { container: HTMLElement; query: string } | null = null;
+
+  const bindPointerGuard = (container: HTMLElement) => {
+    if (boundContainers.has(container)) return;
+    boundContainers.add(container);
+    const release = () => {
+      if (!pointerHeld) return;
+      pointerHeld = false;
+      window.removeEventListener("pointerup", release, true);
+      window.removeEventListener("pointercancel", release, true);
+      window.removeEventListener("blur", release);
+      const pending = deferredRender;
+      deferredRender = null;
+      if (pending && pending.container.isConnected) {
+        // Flush on the next task, strictly after pointerup, mouseup, and the
+        // synthesized click finish hit-testing against the unshifted row.
+        setTimeout(() => {
+          if (!pointerHeld && pending.container.isConnected) {
+            renderCheckoutsNow(pending.container, pending.query);
+          }
+        }, 0);
+      }
+    };
+    container.addEventListener("pointerdown", event => {
+      const target = event.target as HTMLElement | null;
+      if (!target?.closest(".switcher-row, .switcher-row-more")) return;
+      pointerHeld = true;
+      window.addEventListener("pointerup", release, true);
+      window.addEventListener("pointercancel", release, true);
+      window.addEventListener("blur", release);
+    });
+  };
 
   // Where the switcher's popups mount: inside its aria-modal panel, so
   // assistive technology that hides everything outside a modal still
@@ -119,10 +275,10 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
   };
 
   // What a row's More actions menu offers, by the rule the dashboard's rows
-  // use (worktreeRowActions): Retry refresh re-reads the Hub's list; Delete
-  // worktree and Remove from Uatu open the worktree dialog's own guarded
-  // confirmations, which need the Hub's published worktree family.
-  // `choose` is handed the row's button, where focus goes back.
+  // use (worktreeRowActions): Retry refresh forces an authoritative identity
+  // check for linked worktrees (so a restored `replaced` checkout bypasses the
+  // 2-second presentation cache) and re-reads the Hub's list; Delete worktree
+  // and Remove from Uatu open the worktree dialog's own guarded confirmations.
   const rowMenuItems = (workspace: HubWorkspaceSummary) => {
     const latest = host.workspaces();
     const allowed = worktreeRowActions(workspace, latest, checkoutName(workspace));
@@ -137,7 +293,10 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
         label: "Retry refresh",
         choose: button => {
           button.focus();
-          void host.refreshHubState().then(() => {
+          const recheck = api && (workspace.parentId || workspace.availability === "replaced")
+            ? fetch(`${api}?source=${encodeURIComponent(workspace.parentId ?? workspace.id)}`).then(() => {}, () => {})
+            : Promise.resolve();
+          void recheck.then(() => host.refreshHubState()).then(() => {
             if (button.isConnected) return;
             const panel = switcherPanel();
             const focused = document.activeElement;
@@ -319,10 +478,8 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
     }
   };
 
-  // The Checkouts rows. Updated in place and reconciled into the list, so
-  // every row and its link stay the same DOM node across background refreshes,
-  // regrouping, and disambiguation updates: a click or press on it survives.
-  const renderCheckouts = (container: HTMLElement, query: string) => {
+  const renderCheckoutsNow = (container: HTMLElement, query: string) => {
+    lastQuery = query;
     const latest = host.workspaces();
     const activity = host.activity();
     const rowStart = host.rowStart();
@@ -480,6 +637,21 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
     }
     reconcileMenuEntries(container, nextGroups, menuEntrySignatures);
     syncRowMenu();
+  };
+
+  // The Checkouts rows. Updated in place and reconciled into the list, so
+  // every row and its link stay the same DOM node across background refreshes,
+  // regrouping, and disambiguation updates; while a pointer press is active on
+  // a row, background refreshes with the same query wait until release so a
+  // newly inserted heading cannot shift the row away under the pointer.
+  const renderCheckouts = (container: HTMLElement, query: string) => {
+    bindPointerGuard(container);
+    if (pointerHeld && query === lastQuery) {
+      deferredRender = { container, query };
+      return;
+    }
+    deferredRender = null;
+    renderCheckoutsNow(container, query);
   };
 
   // `+ New` in the Checkouts heading: the worktree menu of the current

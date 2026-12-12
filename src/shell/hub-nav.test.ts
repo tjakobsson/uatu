@@ -2019,4 +2019,39 @@ describe("+ New when main checkouts share a display name", () => {
     // Identity, compared as booleans: a linkedom node diff never finishes printing.
     expect(page.fork() === fork).toBe(true);
   });
+
+  test("when the slug was reused before the first /api/hub/state read, uatu-hub-path blocks writing Back for the replacement", async () => {
+    const { document, window } = parseHTML(
+      `<!doctype html><html><head><meta name="uatu-base-path" content="/s/docs-a/"><meta name="uatu-hub-user" content="YWxpY2U"><meta name="uatu-hub-path" content="/src/original/docs-a"></head><body>`
+        + `<div id="hub-control" hidden><button id="hub-toggle"><span id="hub-label"></span></button></div>`
+        + `<div id="hub-menu" hidden></div></body></html>`,
+    );
+    const stored = new Map<string, string>();
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+    Object.assign(window, {
+      location: new URL("http://hub.test/s/docs-a/NOTES.md"),
+      localStorage: {
+        getItem: (k: string) => stored.get(k) ?? null,
+        setItem: (k: string, v: string) => { stored.set(k, v); },
+      },
+    });
+    setGlobal("document", document);
+    setGlobal("window", window);
+    setGlobal("fetch", async (url: string) => {
+      if (url !== "/api/hub/state") return Response.json({ error: "unexpected" }, { status: 404 });
+      return Response.json({
+        workspaces: [{ id: "docs-a", displayName: "docs-a", path: "/src/replacement/docs-a", running: true }],
+      });
+    });
+    installLiveChannelForTests({
+      onActivity() { return () => {}; },
+      onStreamOpened() { return () => {}; },
+      subscribe() { return { close() {} }; },
+      dispose() {},
+    } as unknown as LiveChannel);
+    initHubNav();
+    const control = document.querySelector<HTMLElement>("#hub-control")!;
+    await waitFor(() => !control.hidden, 200);
+    expect(stored.size).toBe(0);
+  });
 });
