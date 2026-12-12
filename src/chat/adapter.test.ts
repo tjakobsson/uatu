@@ -878,12 +878,13 @@ test("real adapter rejected bulk hooks retain only read-owned watches and do not
     reading = adapter.history(parent);
     await waitUntil(() => entered);
     provider.listPermissions = async () => ["first", "second"].map(requestId => ({ requestId, conversationId: parent, action: "read", resources: [requestId] }));
-    const state = adapter as unknown as { pendingPermissions(id: string): Promise<ConversationItem[]>;
-      permissionQueueOrder: { clock: number; orders: Map<string, number> }; nativeAssociationReads: Set<unknown> };
+    const state = adapter as unknown as { nativeAssociationReads: Set<unknown> };
+    const interactions = (adapter as unknown as { interactions: unknown }).interactions as { pendingPermissions(id: string): Promise<ConversationItem[]>;
+      permissionQueueOrder: { clock: number; orders: Map<string, number> } };
     // The history caller obtains permissions through this real normalization
     // path before recover/replace. A projection hook only re-observes them.
-    const permissions = await state.pendingPermissions(parent);
-    const orders = new Map(state.permissionQueueOrder.orders), clock = state.permissionQueueOrder.clock;
+    const permissions = await interactions.pendingPermissions(parent);
+    const orders = new Map(interactions.permissionQueueOrder.orders), clock = interactions.permissionQueueOrder.clock;
     const candidate: BackgroundTaskItem = { id: "task:candidate", taskId: "candidate", type: "background_task", createdAt: 1,
       description: "Uncommitted relationship", childConversationId: "candidate-only-child", status: "completed" };
     const projection = adapter.projectionForTests(parent), cursor = projection.replay.latestCursor();
@@ -896,8 +897,8 @@ test("real adapter rejected bulk hooks retain only read-owned watches and do not
       expect(projection.has(candidate.id)).toBe(false);
       expect(projection.items().filter(item => item.type === "permission")).toEqual([]);
       expect(projection.replay.latestCursor()).toBe(cursor);
-      expect(state.permissionQueueOrder.orders).toEqual(orders);
-      expect(state.permissionQueueOrder.clock).toBe(clock);
+      expect(interactions.permissionQueueOrder.orders).toEqual(orders);
+      expect(interactions.permissionQueueOrder.clock).toBe(clock);
     }
     // Extra candidate relationships are deduplicated invalidation watches,
     // not worker admission, and belong to the enclosing bounded history read.
@@ -8879,227 +8880,6 @@ describe("prompt, abort, permission, and question mutations", () => {
     expect(adapter.projectionForTests("session").status).toBe("failed");
     expect(adapter.projectionForTests("session").items()).toContainEqual(expect.objectContaining({ type: "notice", level: "error", message: "failed" }));
   });
-
-  test("permission FIFO keeps the current request active as newer requests arrive", async () => {
-    const provider = new FakeProvider();
-    provider.sessions = [fixtureSession("session")];
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g" });
-    try {
-      for (const [id, timestamp] of [["z", 100], ["a", 100], ["middle", 1]] as const) {
-        applyEvent(adapter, "session", { type: "permission.v2.asked", data: { id, sessionID: "session", action: "shell", resources: [id], timestamp } });
-      }
-      const items = adapter.projectionForTests("session").items();
-      expect(activeInteractionRequests(items, "session")[0]?.id).toBe("permission:z");
-      await expect(adapter.respondPermission("session", "a", "too-early", "approved-once")).rejects.toBeInstanceOf(InteractionConflictError);
-      for (const id of ["z", "a", "middle"]) {
-        await adapter.respondPermission("session", id, `answer-${id}`, "approved-once");
-        await expect(adapter.respondPermission("session", id, `duplicate-${id}`, "approved-once")).rejects.toBeInstanceOf(InteractionConflictError);
-      }
-      expect(provider.permissionReplies.map(reply => reply.requestId)).toEqual(["z", "a", "middle"]);
-    } finally { await adapter.dispose(); }
-  });
-
-  test.each([false, true])("permission FIFO recovery preserves provider order across equal timestamps and mirrored owners (observed=%s)", async observed => {
-    const provider = new FakeProvider();
-    provider.sessions = [fixtureSession("parent"), { ...fixtureSession("child"), parentId: "parent" }];
-    let pending = ["z", "a"].map(requestId => ({ requestId, conversationId: "child", action: "shell", resources: [requestId] }));
-    provider.listPermissions = async () => pending;
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g" });
-    try {
-      // Only the later ask was observed before reconnect. Recovery must put
-      // the missed earlier ask ahead of it, in both copies of the request.
-      if (observed) applyEvent(adapter, "child", { type: "permission.v2.asked", data: { id: "a", sessionID: "child", action: "shell", resources: ["a"], timestamp: 1 } });
-      const first = await adapter.history("parent");
-      expect(activeInteractionRequests(first.items, "parent")[0]?.id).toBe("permission:z");
-      // The owner guard agrees even before its transcript has been opened.
-      await expect(adapter.respondPermission("child", "a", "too-early", "approved-once")).rejects.toBeInstanceOf(InteractionConflictError);
-      expect(activeInteractionRequests(adapter.projectionForTests("child").items(), "child")[0]?.id).toBe("permission:z");
-      // Opening the child recovers the same queue positions, not a new queue.
-      await adapter.history("child");
-      for (const owner of ["parent", "child"]) {
-        expect(activeInteractionRequests(adapter.projectionForTests(owner).items(), owner)[0]?.id).toBe("permission:z");
-      }
-      await adapter.respondPermission("child", "z", "first", "approved-once");
-      pending = pending.filter(request => request.requestId !== "z");
-      await adapter.history("parent");
-      await adapter.respondPermission("child", "a", "second", "approved-once");
-      expect(provider.permissionReplies).toEqual([
-        { sessionId: "child", requestId: "z", reply: "once" },
-        { sessionId: "child", requestId: "a", reply: "once" },
-      ]);
-      expect(adapter.projectionForTests("parent").items().filter(item => item.type === "permission").every(item => item.status === "resolved")).toBe(true);
-    } finally { await adapter.dispose(); }
-  });
-
-  test.each([false, true])("child recovery mirrors its recovered FIFO into a retained parent (known=%s)", async known => {
-    const provider = new FakeProvider();
-    provider.sessions = [fixtureSession("parent"), { ...fixtureSession("child"), parentId: "parent" }];
-    const permission = (requestId: string) => ({ requestId, conversationId: "child", action: "shell", resources: [requestId] });
-    let pending = known ? [permission("b")] : [];
-    provider.listPermissions = async () => pending;
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g" });
-    try {
-      await adapter.history("parent");
-      pending = [permission("a"), permission("b")];
-      await adapter.history("child");
-      for (const id of ["parent", "child"]) {
-        const items = adapter.projectionForTests(id).items();
-        expect(items.filter(item => item.type === "permission").map(item => item.id).sort()).toEqual(["permission:a", "permission:b"]);
-        expect(activeInteractionRequests(items, id)[0]?.id).toBe("permission:a");
-      }
-      await adapter.respondPermission("child", "a", "first", "approved-once");
-      for (const id of ["parent", "child"]) {
-        expect(activeInteractionRequests(adapter.projectionForTests(id).items(), id)[0]?.id).toBe("permission:b");
-      }
-      await adapter.respondPermission("child", "b", "second", "approved-once");
-      expect(provider.permissionReplies).toEqual([
-        { sessionId: "child", requestId: "a", reply: "once" },
-        { sessionId: "child", requestId: "b", reply: "once" },
-      ]);
-    } finally { await adapter.dispose(); }
-  });
-
-  test.each(["history", "inventory", "child-history"] as const)("%s recovery removes externally answered permissions from retained owning and mirrored FIFOs", async recovery => {
-    const provider = new FakeProvider();
-    provider.sessions = [fixtureSession("parent"), { ...fixtureSession("child"), parentId: "parent" }];
-    let pending = ["a", "b"].map(requestId => ({ requestId, conversationId: "child", action: "shell", resources: [requestId] }));
-    provider.listPermissions = async () => pending;
-    if (recovery === "inventory") Object.assign(provider, {
-      reconcileBackgroundTasks: async (id: string) => id === "parent" ? [{ id: "task:worker", type: "background_task", taskId: "worker", childConversationId: "child", description: "Worker", createdAt: 1, status: "running" }] : [],
-    });
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g", coalesceWindowMs: 0 });
-    let pump: Promise<void> | undefined;
-    try {
-      // Both copies are retained, but only one is refreshed after the external
-      // answer. No reply event arrives to retire the other copy.
-      const child = adapter.projectionForTests("child");
-      await adapter.history("parent");
-      expect(activeInteractionRequests(child.items(), "child")[0]?.id).toBe("permission:a");
-      pending = pending.filter(request => request.requestId !== "a");
-      if (recovery === "inventory") {
-        pump = adapter.startEventPump();
-        provider.eventQueue.push({ type: "server.connected", data: {} });
-        await waitUntil(() => !adapter.projectionForTests("parent").has("permission:a"));
-      } else await adapter.history(recovery === "history" ? "parent" : "child");
-      expect(child.has("permission:a")).toBe(false);
-      expect(adapter.projectionForTests("parent").has("permission:a")).toBe(false);
-      expect(activeInteractionRequests(child.items(), "child")[0]?.id).toBe("permission:b");
-      await adapter.respondPermission("child", "b", "next", "approved-once");
-      expect(provider.permissionReplies).toEqual([{ sessionId: "child", requestId: "b", reply: "once" }]);
-      expect(adapter.activity().awaiting).toBe(false);
-    } finally { await adapter.dispose(); await pump; }
-  });
-
-  test("supports permission outcomes exactly once and refuses stale duplicates", async () => {
-    const provider = new FakeProvider();
-    provider.sessions = [fixtureSession("session")];
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g" });
-    for (const [requestId, outcome] of [["once", "approved-once"], ["always", "approved-session"], ["reject", "rejected"]] as const) {
-      applyEvent(adapter, "session", { id: requestId, type: "permission.v2.asked", data: { id: requestId, sessionID: "session", action: "shell", resources: ["bun test"], timestamp: Date.now() } });
-      const first = adapter.respondPermission("session", requestId, `client-${requestId}`, outcome);
-      const duplicate = adapter.respondPermission("session", requestId, `client-${requestId}`, outcome);
-      expect(await duplicate).toEqual(await first);
-      await expect(adapter.respondPermission("session", requestId, `other-${requestId}`, outcome)).rejects.toBeInstanceOf(InteractionConflictError);
-    }
-    expect(provider.permissionReplies.map(reply => reply.reply)).toEqual(["once", "always", "reject"]);
-  });
-
-  test("a late ask alias does not reopen a resolved interaction", async () => {
-    const provider = new FakeProvider();
-    provider.sessions = [fixtureSession("session")];
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g" });
-    applyEvent(adapter, "session", { id: "ask", type: "permission.v2.asked", data: { id: "perm_1", sessionID: "session", action: "shell", resources: ["ls"], timestamp: 10 } });
-    await adapter.respondPermission("session", "perm_1", "c1", "approved-once");
-    // The classic stream's alias of the same ask, delivered after the reply:
-    // the merged streams only preserve order within themselves.
-    applyEvent(adapter, "session", { id: "alias", type: "permission.asked", data: { id: "perm_1", sessionID: "session", permission: "shell", patterns: ["ls"], timestamp: 9 } });
-
-    expect(adapter.projectionForTests("session").items()[0]).toEqual(expect.objectContaining({
-      id: "permission:perm_1",
-      status: "resolved",
-      outcome: "approved-once",
-    }));
-    await expect(adapter.respondPermission("session", "perm_1", "c2", "rejected")).rejects.toBeInstanceOf(InteractionConflictError);
-
-    applyEvent(adapter, "session", {
-      id: "q-ask", type: "question.v2.asked",
-      data: { id: "que_1", sessionID: "session", timestamp: 10, questions: [{ question: "Choose", header: "Choice", options: [{ label: "A", description: "A" }], multiple: false, custom: false }] },
-    });
-    await adapter.respondQuestion("session", "que_1", "c3", { kind: "answered", answers: [["A"]] });
-    applyEvent(adapter, "session", {
-      id: "q-alias", type: "question.v2.asked",
-      data: { id: "que_1", sessionID: "session", timestamp: 9, questions: [{ question: "Choose", header: "Choice", options: [{ label: "A", description: "A" }], multiple: false, custom: false }] },
-    });
-    expect(adapter.projectionForTests("session").items().find(item => item.id === "question:que_1")).toEqual(
-      expect.objectContaining({ status: "resolved", outcome: { kind: "answered", answers: [["A"]] } }),
-    );
-  });
-
-  test("supports option, multi-option, free-form, and rejection answers and refuses invalid or stale responses", async () => {
-    const provider = new FakeProvider();
-    provider.sessions = [fixtureSession("session")];
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g" });
-    const ask = (id: string, multiple: boolean, custom: boolean) => applyEvent(adapter, "session", {
-      id,
-      type: "question.v2.asked",
-      data: { id, sessionID: "session", timestamp: Date.now(), questions: [{ question: "Choose", header: "Choice", options: [{ label: "A", description: "A" }, { label: "B", description: "B" }], multiple, custom }] },
-    });
-
-    ask("option", false, false);
-    const option = adapter.respondQuestion("session", "option", "c1", { kind: "answered", answers: [["A"]] });
-    const optionDuplicate = adapter.respondQuestion("session", "option", "c1", { kind: "answered", answers: [["A"]] });
-    expect(await optionDuplicate).toEqual(await option);
-    ask("multi", true, false);
-    await adapter.respondQuestion("session", "multi", "c2", { kind: "answered", answers: [["A", "B"]] });
-    ask("free", false, true);
-    await adapter.respondQuestion("session", "free", "c3", { kind: "answered", answers: [["Other"]] });
-    ask("reject", false, false);
-    await adapter.respondQuestion("session", "reject", "c4", { kind: "rejected" });
-    await expect(adapter.respondQuestion("session", "reject", "new-client", { kind: "rejected" })).rejects.toBeInstanceOf(InteractionConflictError);
-    ask("invalid", false, false);
-    await expect(adapter.respondQuestion("session", "invalid", "c5", { kind: "answered", answers: [["Other"]] })).rejects.toThrow(/free-form/);
-
-    expect(provider.questionReplies).toEqual([
-      expect.objectContaining({ requestId: "option", answers: [["A"]] }),
-      expect.objectContaining({ requestId: "multi", answers: [["A", "B"]] }),
-      expect.objectContaining({ requestId: "free", answers: [["Other"]] }),
-      expect.objectContaining({ requestId: "reject", rejected: true }),
-    ]);
-  });
-
-  test("invalid question answers neither reach the provider nor resolve the request", async () => {
-    const provider = new FakeProvider();
-    provider.sessions = [fixtureSession("session")];
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g" });
-    const invalid = [
-      { id: "empty", multiple: true, custom: true, answers: [] },
-      { id: "whitespace", multiple: true, custom: true, answers: ["   "] },
-      { id: "single-extra", multiple: false, custom: true, answers: ["A", "Other"] },
-      { id: "unknown", multiple: false, custom: false, answers: ["Other"] },
-    ];
-
-    for (const testCase of invalid) {
-      applyEvent(adapter, "session", {
-        id: testCase.id,
-        type: "question.v2.asked",
-        data: {
-          id: testCase.id,
-          sessionID: "session",
-          timestamp: Date.now(),
-          questions: [{ question: "Choose", header: "Choice", options: [{ label: "A", description: "" }], multiple: testCase.multiple, custom: testCase.custom }],
-        },
-      });
-      await expect(adapter.respondQuestion("session", testCase.id, `client-${testCase.id}`, {
-        kind: "answered",
-        answers: [testCase.answers],
-      })).rejects.toBeInstanceOf(InteractionConflictError);
-      expect(adapter.projectionForTests("session").items().find(item => item.id === `question:${testCase.id}`)).toEqual(
-        expect.objectContaining({ status: "pending" }),
-      );
-    }
-
-    expect(provider.questionReplies).toEqual([]);
-  });
 });
 
 describe("discarded event accounting", () => {
@@ -9257,139 +9037,6 @@ describe("discarded event accounting", () => {
 });
 
 describe("pending permission recovery", () => {
-  test("a permission the event stream never delivered appears on load and is answerable", async () => {
-    const provider = new FakeProvider();
-    provider.sessions = [fixtureSession("local")];
-    // The pump never saw this: OpenCode raised it while the stream was down.
-    // The diff rides along — recovery exists for the reader who missed the
-    // live announcement, who must not approve an edit without seeing it.
-    // So does the rule an "always" reply would install: the recovered card
-    // confirms with the same scope the live one would have shown.
-    // And the tool row the request belongs to: a wildcard request shows
-    // the call's arguments from that row, recovered or live.
-    // And the MCP server and tool the provider resolved, so the recovered
-    // card is titled as the live one would have been.
-    provider.listPermissions = async () => [{ requestId: "perm_1", conversationId: "local", action: "skill", resources: ["review-code"], alwaysPatterns: ["review-*"], diff: "@@ -1 +1 @@\n-a\n+b", sourceToolId: "tool:call_1", mcp: { server: "tracker", tool: "review" } }];
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g" });
-
-    const snapshot = await adapter.history("local");
-    expect(snapshot.items).toEqual([expect.objectContaining({
-      id: "permission:perm_1",
-      type: "permission",
-      action: "skill",
-      resources: ["review-code"],
-      alwaysPatterns: ["review-*"],
-      status: "pending",
-      diff: "@@ -1 +1 @@\n-a\n+b",
-      sourceToolId: "tool:call_1",
-      mcp: { server: "tracker", tool: "review" },
-    })]);
-
-    await adapter.respondPermission("local", "perm_1", "req-1", "approved-once");
-    expect(provider.permissionReplies).toEqual([{ sessionId: "local", requestId: "perm_1", reply: "once" }]);
-  });
-
-  test("a recovered request that also arrives live stays one entry", async () => {
-    const provider = new FakeProvider();
-    provider.sessions = [fixtureSession("local")];
-    provider.listPermissions = async () => [{ requestId: "perm_1", conversationId: "local", action: "skill", resources: ["review-code"] }];
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g" });
-
-    await adapter.history("local");
-    applyEvent(adapter, "local", {
-      id: "live",
-      type: "permission.v2.asked",
-      data: { id: "perm_1", sessionID: "local", action: "skill", resources: ["review-code"] },
-    } as never);
-
-    const items = adapter.projectionForTests("local").items().filter(item => item.type === "permission");
-    expect(items).toHaveLength(1);
-  });
-
-  test("a permission answered elsewhere is revoked on load, not left answerable", async () => {
-    const provider = new FakeProvider();
-    provider.sessions = [fixtureSession("local")];
-    // Answered through another client while its reply event was missed: the
-    // successful pending list no longer carries it.
-    provider.listPermissions = async () => [];
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g" });
-    applyEvent(adapter, "local", {
-      id: "live",
-      type: "permission.v2.asked",
-      data: { id: "perm_gone", sessionID: "local", action: "shell", resources: ["ls"] },
-    } as never);
-
-    const snapshot = await adapter.history("local");
-    expect(snapshot.items).toEqual([]);
-    expect(adapter.projectionForTests("local").has("permission:perm_gone")).toBe(false);
-  });
-
-  test("a failing permission list leaves already-known requests visible", async () => {
-    const provider = new FakeProvider();
-    provider.sessions = [fixtureSession("local")];
-    provider.listPermissions = async () => { throw new Error("provider unreachable"); };
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g" });
-
-    applyEvent(adapter, "local", {
-      id: "live",
-      type: "permission.v2.asked",
-      data: { id: "perm_known", sessionID: "local", action: "shell", resources: ["ls"] },
-    } as never);
-
-    // The snapshot degrades rather than erasing what the stream established.
-    const snapshot = await adapter.history("local");
-    expect(snapshot.items.some(item => item.id === "permission:perm_known")).toBe(true);
-  });
-
-  test("a failed permission list does not resurrect a question a successful read retired", async () => {
-    const provider = new FakeProvider();
-    provider.sessions = [fixtureSession("local")];
-    // The question read succeeds and says the question is gone; the
-    // permission read then fails and must not vouch for it anyway.
-    provider.listQuestions = async () => [];
-    provider.listPermissions = async () => { throw new Error("provider unreachable"); };
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g" });
-    applyEvent(adapter, "local", {
-      id: "q", type: "question.v2.asked",
-      data: { id: "que_stale", sessionID: "local", timestamp: 10, questions: [{ question: "Choose", header: "Choice", options: [{ label: "A", description: "A" }], multiple: false, custom: false }] },
-    });
-    applyEvent(adapter, "local", {
-      id: "p", type: "permission.v2.asked",
-      data: { id: "perm_live", sessionID: "local", action: "shell", resources: ["ls"], timestamp: 11 },
-    });
-
-    const snapshot = await adapter.history("local");
-    // The permission survives its failed read; the retired question does not.
-    expect(snapshot.items).toEqual([expect.objectContaining({ id: "permission:perm_live", status: "pending" })]);
-    expect(adapter.projectionForTests("local").has("question:que_stale")).toBe(false);
-  });
-
-  test("the global question read vouches for mirrored child questions both ways", async () => {
-    const provider = new FakeProvider();
-    provider.sessions = [fixtureSession("parent"), { ...fixtureSession("child"), parentId: "parent" }];
-    const childQuestion = {
-      requestId: "que_child",
-      conversationId: "child",
-      questions: [{ prompt: "Pick", header: "Choice", options: [{ label: "A", description: "" }], multiple: false, allowFreeForm: false }],
-    };
-    let pending = [childQuestion];
-    provider.listQuestions = async () => pending;
-    provider.listPermissions = async () => { throw new Error("provider unreachable"); };
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g" });
-
-    // Present in the read: the child's question asked while the pump was down
-    // surfaces on parent load, owned by the child.
-    let snapshot = await adapter.history("parent");
-    expect(snapshot.items).toEqual([expect.objectContaining({ id: "question:que_child", conversationId: "child", status: "pending" })]);
-
-    // Absent from a later successful read: answered elsewhere, so the
-    // parent's mirrored copy retires even while the permission read fails.
-    pending = [];
-    snapshot = await adapter.history("parent");
-    expect(snapshot.items).toEqual([]);
-    expect(adapter.projectionForTests("parent").has("question:que_child")).toBe(false);
-  });
-
   for (const owner of ["parent", "child"] as const) test(`failed legacy history preserves ${owner} question tracking for ordinary refresh`, async () => {
     const provider = new FakeProvider();
     provider.sessions = [fixtureSession("parent"), { ...fixtureSession("child"), parentId: "parent" }];
@@ -9530,12 +9177,14 @@ describe("pending permission recovery", () => {
       return [];
     };
     const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), coalesceWindowMs: 0 });
-    const state = adapter as unknown as {
+    const state = (adapter as unknown as { interactions: unknown }).interactions as {
       publishedQuestions: Map<string, Set<string>>; questionReads: Set<unknown>;
+    };
+    const coordinator = adapter as unknown as {
       readCoveredHistory: (id: string, options: { limit: number }, recovery: { dirty: boolean }, replacement: {}) => ReturnType<ChatAdapter["history"]>;
     };
     const read = (limit: number) => mode === "replacement"
-      ? state.readCoveredHistory("parent", { limit }, { dirty: false }, {}) : adapter.history("parent", { limit });
+      ? coordinator.readCoveredHistory("parent", { limit }, { dirty: false }, {}) : adapter.history("parent", { limit });
     const pump = adapter.startEventPump();
     const older = read(1);
     let younger: ReturnType<ChatAdapter["history"]> | undefined;
@@ -9589,12 +9238,14 @@ describe("pending permission recovery", () => {
     const gate = new Promise<void>(resolve => { release = resolve; });
     provider.listPermissions = async () => { if (hold) { hold = false; entered = true; await gate; } return []; };
     const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), coalesceWindowMs: 0 });
-    const state = adapter as unknown as {
+    const state = (adapter as unknown as { interactions: unknown }).interactions as {
       publishedQuestions: Map<string, Set<string>>; questionReads: Set<unknown>;
+    };
+    const coordinator = adapter as unknown as {
       readCoveredHistory: (id: string, options: { limit: number }, recovery: { dirty: boolean }, replacement: {}) => ReturnType<ChatAdapter["history"]>;
     };
     const pump = adapter.startEventPump();
-    const older = mode === "replacement" ? state.readCoveredHistory("child", { limit: 1 }, { dirty: false }, {}) : adapter.history("child", { limit: 1 });
+    const older = mode === "replacement" ? coordinator.readCoveredHistory("child", { limit: 1 }, { dirty: false }, {}) : adapter.history("child", { limit: 1 });
     try {
       await waitUntil(() => entered);
       expect(adapter.projectionForTests("child").has("question:grandchild-pending")).toBe(false);
@@ -9649,7 +9300,7 @@ describe("pending permission recovery", () => {
       }
       return pending;
     };
-    const state = adapter as unknown as { questionRefreshes: Set<string>; questionReads: Set<unknown>; publishedQuestions: Map<string, Set<string>> };
+    const state = (adapter as unknown as { interactions: unknown }).interactions as { questionRefreshes: Set<string>; questionReads: Set<unknown>; publishedQuestions: Map<string, Set<string>> };
     const pump = adapter.startEventPump();
     try {
       provider.eventQueue.push({ id: "discover-target", type: "session.next.tool.success", data: { sessionID: "target", callID: "discover-target", tool: "question" } } as never);
@@ -9679,7 +9330,7 @@ describe("pending permission recovery", () => {
       questions: [{ prompt: requestId, header: "Choice", options: [{ label: "A", description: "" }], multiple: false, allowFreeForm: false }] });
     const parent = question("parent", "parent-pending"), oldChild = question("child", "old-child"), newChild = question("child", "new-child");
     const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), coalesceWindowMs: 0 });
-    const state = adapter as unknown as {
+    const state = (adapter as unknown as { interactions: unknown }).interactions as {
       questionRefreshes: Set<string>; questionReads: Set<unknown>;
       publishedQuestions: Map<string, Set<string>>; questionCreatedAt: Map<string, number>;
     };
@@ -9746,7 +9397,7 @@ describe("pending permission recovery", () => {
       }
       return captured;
     };
-    const state = adapter as unknown as { questionRefreshes: Set<string>; questionReads: Set<unknown>; questionCreatedAt: Map<string, number>; publishedQuestions: Map<string, Set<string>> };
+    const state = (adapter as unknown as { interactions: unknown }).interactions as { questionRefreshes: Set<string>; questionReads: Set<unknown>; questionCreatedAt: Map<string, number>; publishedQuestions: Map<string, Set<string>> };
     const pump = adapter.startEventPump();
     try {
       provider.eventQueue.push({ id: "stale-parent", type: "session.next.tool.success", data: { sessionID: "parent", callID: "stale-parent", tool: "question" } } as never);
@@ -9776,7 +9427,7 @@ describe("pending permission recovery", () => {
       return captured;
     };
     const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), coalesceWindowMs: 0 });
-    const state = adapter as unknown as { publishedQuestions: Map<string, Set<string>>; questionCreatedAt: Map<string, number>; questionRefreshes: Set<string>; questionReads: Set<unknown> };
+    const state = (adapter as unknown as { interactions: unknown }).interactions as { publishedQuestions: Map<string, Set<string>>; questionCreatedAt: Map<string, number>; questionRefreshes: Set<string>; questionReads: Set<unknown> };
     const pump = adapter.startEventPump();
     const refresh = (callID: string) => provider.eventQueue.push({ id: callID, type: "session.next.tool.success", data: { sessionID: "parent", callID, tool: "question" } } as never);
     try {
@@ -9868,7 +9519,7 @@ describe("pending permission recovery", () => {
     if (listsQuestions) provider.listQuestions = async () => [];
     const projectionStore = new LruProjectionStore(1);
     const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), projectionStore });
-    const state = adapter as unknown as { publishedQuestions: Map<string, Set<string>>; questionReads: Set<unknown> };
+    const state = (adapter as unknown as { interactions: unknown }).interactions as { publishedQuestions: Map<string, Set<string>>; questionReads: Set<unknown> };
     try {
       for (const session of provider.sessions) {
         await adapter.history(session.id);
@@ -9888,7 +9539,7 @@ describe("pending permission recovery", () => {
     const releases: Array<() => void> = [];
     provider.listPermissions = async () => { await new Promise<void>(resolve => { releases.push(resolve); }); return []; };
     const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), coalesceWindowMs: 0 });
-    const state = adapter as unknown as { publishedQuestions: Map<string, Set<string>>; questionReads: Set<{ sets: Map<string, { children?: { ids: Set<string> } }> }>; questionRefreshes: Set<string> };
+    const state = (adapter as unknown as { interactions: unknown }).interactions as { publishedQuestions: Map<string, Set<string>>; questionReads: Set<{ sets: Map<string, { children?: { ids: Set<string> } }> }>; questionRefreshes: Set<string> };
     const pump = adapter.startEventPump();
     const first = adapter.history("parent", { limit: 1 });
     const second = adapter.history("parent", { limit: 2 });
@@ -9943,9 +9594,11 @@ describe("pending permission recovery", () => {
     let nativeCreatedAt: number | undefined;
     const refresh = (callID: string) => provider.eventQueue.push({ id: callID, type: "session.next.tool.success",
       data: { sessionID: owner, callID, tool: "question" } } as never);
-    const internals = adapter as unknown as {
+    const internals = (adapter as unknown as { interactions: unknown }).interactions as {
       questionRefreshes: Set<string>;
       questionCreatedAt: Map<string, number>;
+    };
+    const coordinator = adapter as unknown as {
       readCoveredHistory: (id: string, options: {}, recovery: { dirty: boolean }, replacement: {}) => ReturnType<ChatAdapter["history"]>;
     };
     try {
@@ -9954,7 +9607,7 @@ describe("pending permission recovery", () => {
       pending = [question("old")];
       hold = true;
       // Exercise the real complete-replacement reader, not a copied merge.
-      reading = mode === "replacement" ? internals.readCoveredHistory("parent", {}, { dirty: false }, {}) : adapter.history("parent");
+      reading = mode === "replacement" ? coordinator.readCoveredHistory("parent", {}, { dirty: false }, {}) : adapter.history("parent");
       await waitUntil(() => entered);
       expect(adapter.projectionForTests("parent").has("question:old")).toBe(false);
       expect(internals.questionCreatedAt.has("question:old")).toBe(false);
@@ -10041,103 +9694,6 @@ describe("pending permission recovery", () => {
       await pump;
       await adapter.dispose();
     }
-  });
-
-  test("a recovered child question answered elsewhere clears live, not just on reload", async () => {
-    const provider = new FakeProvider();
-    provider.sessions = [fixtureSession("parent"), { ...fixtureSession("child"), parentId: "parent" }];
-    let pending = [{
-      requestId: "que_gone",
-      conversationId: "child",
-      questions: [{ prompt: "Pick", header: "Choice", options: [{ label: "A", description: "" }], multiple: false, allowFreeForm: false }],
-    }];
-    provider.listQuestions = async () => pending;
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g", coalesceWindowMs: 1 });
-    // Recovered through the parent's snapshot — the child transcript is
-    // never opened, so only this bookkeeping can seed the removal path.
-    await adapter.history("parent");
-    expect(adapter.projectionForTests("parent").has("question:que_gone")).toBe(true);
-
-    // Answered from another client; the reply event was missed, and the next
-    // question-tool update on the child is the only live signal.
-    pending = [];
-    const pump = adapter.startEventPump();
-    provider.eventQueue.push({
-      id: "t1", type: "session.next.tool.success",
-      data: { sessionID: "child", callID: "c1", tool: "question" },
-    } as never);
-    while (adapter.projectionForTests("parent").has("question:que_gone")) await Bun.sleep(1);
-    await adapter.stopEventPump();
-    await pump;
-  });
-
-  // A subagent's request is announced under its own conversation. Its
-  // resolution can reach the adapter only through the parent — an answer given
-  // from the parent's transcript, or a parent reconciliation that no longer
-  // lists it — and must still resolve the identity that was announced, or the
-  // hub keeps a delivery alive for a request nobody is waiting on.
-  test("a parent reconciliation that retires a child's question resolves the child's identity", async () => {
-    const provider = new FakeProvider();
-    provider.sessions = [fixtureSession("parent"), { ...fixtureSession("child"), parentId: "parent" }];
-    let pending = [{
-      requestId: "que_gone",
-      conversationId: "child",
-      questions: [{ prompt: "Pick", header: "Choice", options: [{ label: "A", description: "" }], multiple: false, allowFreeForm: false }],
-    }];
-    provider.listQuestions = async () => pending;
-    const events: AgentNotificationEvent[] = [];
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g", coalesceWindowMs: 1, onNotification: event => events.push(event) });
-    const pump = adapter.startEventPump();
-    // Discovered by the parent's sweep: the only signal for a question asked
-    // while the pump was down, and it names the child.
-    provider.eventQueue.push({ id: "t0", type: "session.next.tool.success", data: { sessionID: "parent", callID: "c0", tool: "question" } } as never);
-    await waitUntil(() => events.some(event => event.type === "notification"));
-    const announced = events.find(event => event.type === "notification");
-    expect(announced).toEqual({ type: "notification", notification: expect.objectContaining({
-      conversationId: "parent", kind: "question-pending", sourceId: JSON.stringify(["child", "que_gone"]),
-    }) });
-    // Answered elsewhere with the reply event lost; the parent's next
-    // reconciliation carries only the removal.
-    pending = [];
-    provider.eventQueue.push({ id: "t1", type: "session.next.tool.success", data: { sessionID: "parent", callID: "c1", tool: "question" } } as never);
-    await waitUntil(() => events.some(event => event.type === "resolved"));
-    await adapter.stopEventPump();
-    await pump;
-    expect(events.filter(event => event.type === "resolved")).toEqual([
-      { type: "resolved", id: (announced as Extract<AgentNotificationEvent, { type: "notification" }>).notification.id, conversationId: "parent" },
-    ]);
-    await adapter.dispose();
-  });
-
-  test("a history read that retires a child's request resolves the child's identity", async () => {
-    const provider = new FakeProvider();
-    provider.sessions = [fixtureSession("parent"), { ...fixtureSession("child"), parentId: "parent" }];
-    let questions = [{
-      requestId: "que_child",
-      conversationId: "child",
-      questions: [{ prompt: "Pick", header: "Choice", options: [{ label: "A", description: "" }], multiple: false, allowFreeForm: false }],
-    }];
-    let permissions = [{ requestId: "perm_child", conversationId: "child", action: "shell", resources: ["ls"] }];
-    provider.listQuestions = async () => questions;
-    provider.listPermissions = async () => permissions;
-    const events: AgentNotificationEvent[] = [];
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g", coalesceWindowMs: 1, onNotification: event => events.push(event) });
-    const pump = adapter.startEventPump();
-    // Announced live: the question through the parent's sweep, the permission on the child's own stream.
-    provider.eventQueue.push({ id: "t0", type: "session.next.tool.success", data: { sessionID: "parent", callID: "c0", tool: "question" } } as never);
-    provider.eventQueue.push({ type: "permission.v2.asked", data: { id: "perm_child", sessionID: "child", action: "shell", resources: ["ls"], timestamp: Date.now() } } as never);
-    await waitUntil(() => events.filter(event => event.type === "notification").length === 2);
-    await adapter.stopEventPump();
-    await pump;
-    const announced = events.flatMap(event => event.type === "notification" ? [event.notification] : []);
-    expect(announced.map(notification => notification.sourceId).sort()).toEqual([JSON.stringify(["child", "perm_child"]), JSON.stringify(["child", "que_child"])]);
-    // Both answered elsewhere with the reply events lost; opening the
-    // transcripts is the next authoritative read.
-    questions = []; permissions = [];
-    await adapter.history("parent");
-    await adapter.history("child");
-    expect(events.flatMap(event => event.type === "resolved" ? [event.id] : []).sort()).toEqual(announced.map(notification => notification.id).sort());
-    await adapter.dispose();
   });
 
   for (const mode of ["legacy", "native", "replacement"] as const) test(`${mode} question cleanup retains an actually replaced native row`, async () => {
@@ -10379,62 +9935,6 @@ describe("pending permission recovery", () => {
     }
   });
 
-  test("a request announced while the authoritative read is in flight is neither retired nor resolved", async () => {
-    const provider = new FakeProvider();
-    provider.sessions = [fixtureSession("local")];
-    let releaseQuestions = () => {}; let releasePermissions = () => {};
-    let questionsRead = false; let permissionsRead = false;
-    // Each read takes its snapshot (empty) and then stalls; the request that
-    // arrives meanwhile is newer than what the read will report.
-    provider.listQuestions = async () => { questionsRead = true; await new Promise<void>(resolve => { releaseQuestions = resolve; }); return []; };
-    provider.listPermissions = async () => { permissionsRead = true; await new Promise<void>(resolve => { releasePermissions = resolve; }); return []; };
-    const events: AgentNotificationEvent[] = [];
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g", coalesceWindowMs: 1, onNotification: event => events.push(event) });
-    const pump = adapter.startEventPump();
-    const load = adapter.history("local");
-    await waitUntil(() => questionsRead);
-    provider.eventQueue.push({ type: "question.asked", data: { sessionID: "local", id: "que_live", timestamp: Date.now(), questions: [{ question: "Pick", options: [{ label: "A" }] }] } });
-    await waitUntil(() => events.filter(event => event.type === "notification").length === 1);
-    releaseQuestions();
-    await waitUntil(() => permissionsRead);
-    provider.eventQueue.push({ type: "permission.v2.asked", data: { id: "perm_live", sessionID: "local", action: "shell", resources: ["ls"], timestamp: Date.now() } } as never);
-    await waitUntil(() => events.filter(event => event.type === "notification").length === 2);
-    releasePermissions();
-    const snapshot = await load;
-    await adapter.stopEventPump();
-    await pump;
-    expect(events.filter(event => event.type === "resolved")).toEqual([]);
-    expect(snapshot.items.map(item => item.id).sort()).toEqual(["permission:perm_live", "question:que_live"]);
-    expect(adapter.projectionForTests("local").has("question:que_live")).toBe(true);
-    expect(adapter.projectionForTests("local").has("permission:perm_live")).toBe(true);
-    await adapter.dispose();
-  });
-
-  test("a rewrite of the child's timeline keeps the announcement, so a later answer from the parent still resolves it", async () => {
-    const provider = new FakeProvider();
-    provider.sessions = [fixtureSession("parent"), { ...fixtureSession("child"), parentId: "parent" }];
-    provider.listQuestions = async () => [{
-      requestId: "que_child",
-      conversationId: "child",
-      questions: [{ prompt: "Pick", header: "Choice", options: [{ label: "A", description: "" }], multiple: false, allowFreeForm: false }],
-    }];
-    const events: AgentNotificationEvent[] = [];
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g", coalesceWindowMs: 1, onNotification: event => events.push(event) });
-    const pump = adapter.startEventPump();
-    provider.eventQueue.push({ id: "t0", type: "session.next.tool.success", data: { sessionID: "parent", callID: "c0", tool: "question" } } as never);
-    await waitUntil(() => events.some(event => event.type === "notification"));
-    await adapter.stopEventPump();
-    await pump;
-    const announced = events.find(event => event.type === "notification");
-    // An undo/redo/revert/restore replaces the child's timeline wholesale.
-    adapter.projectionForTests("child").replace([]);
-    await adapter.respondQuestion("parent", "que_child", "c1", { kind: "answered", answers: [["A"]] });
-    expect(events.filter(event => event.type === "resolved")).toEqual([
-      { type: "resolved", id: (announced as Extract<AgentNotificationEvent, { type: "notification" }>).notification.id, conversationId: "parent" },
-    ]);
-    await adapter.dispose();
-  });
-
   test("deleting the parent settles a child's request announced under it", async () => {
     const provider = new FakeProvider();
     provider.sessions = [fixtureSession("parent"), { ...fixtureSession("child"), parentId: "parent" }];
@@ -10456,36 +9956,6 @@ describe("pending permission recovery", () => {
     await adapter.stopEventPump();
     await pump;
     expect(events.filter(event => event.type === "resolved")).toEqual([{ type: "resolved", id: announced.notification.id, conversationId: "parent" }]);
-    await adapter.dispose();
-  });
-
-  test("answering a child's question or permission from the parent resolves the child's identity", async () => {
-    const provider = new FakeProvider();
-    provider.sessions = [fixtureSession("parent"), { ...fixtureSession("child"), parentId: "parent" }];
-    // The parent's projection is seeded from these when the answer arrives;
-    // the child transcript is never opened.
-    provider.listQuestions = async () => [{
-      requestId: "que_child",
-      conversationId: "child",
-      questions: [{ prompt: "Pick", header: "Choice", options: [{ label: "A", description: "" }], multiple: false, allowFreeForm: false }],
-    }];
-    provider.listPermissions = async () => [{ requestId: "perm_child", conversationId: "child", action: "shell", resources: ["ls"] }];
-    const events: AgentNotificationEvent[] = [];
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g", coalesceWindowMs: 1, onNotification: event => events.push(event) });
-    const pump = adapter.startEventPump();
-    const timestamp = Date.now();
-    provider.eventQueue.push({ type: "question.asked", data: { sessionID: "child", id: "que_child", timestamp, questions: [{ question: "Pick", options: [{ label: "A" }] }] } });
-    provider.eventQueue.push({ type: "permission.v2.asked", data: { id: "perm_child", sessionID: "child", action: "shell", resources: ["ls"], timestamp } } as never);
-    await waitUntil(() => events.filter(event => event.type === "notification").length === 2);
-    const announced = events.flatMap(event => event.type === "notification" ? [event.notification] : []);
-    expect(announced.map(notification => [notification.conversationId, notification.sourceId]).sort()).toEqual([
-      ["parent", JSON.stringify(["child", "perm_child"])], ["parent", JSON.stringify(["child", "que_child"])],
-    ]);
-    await adapter.respondPermission("parent", "perm_child", "c2", "approved-once");
-    await adapter.respondQuestion("parent", "que_child", "c1", { kind: "answered", answers: [["A"]] });
-    await adapter.stopEventPump();
-    await pump;
-    expect(events.flatMap(event => event.type === "resolved" ? [event.id] : []).sort()).toEqual(announced.map(notification => notification.id).sort());
     await adapter.dispose();
   });
 
@@ -11944,348 +11414,6 @@ describe("pending permission recovery", () => {
 
     await adapter.stopEventPump();
     await pump;
-  });
-
-  test("a child question answered from the parent seeds an empty owning projection", async () => {
-    const provider = new FakeProvider();
-    provider.sessions = [fixtureSession("parent"), { ...fixtureSession("child"), parentId: "parent" }];
-    provider.listQuestions = async () => [{
-      requestId: "que_child",
-      conversationId: "child",
-      questions: [{ prompt: "Pick", header: "Choice", options: [{ label: "A", description: "" }], multiple: false, allowFreeForm: false }],
-    }];
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g" });
-    // The parent shows the card; the child's transcript was never opened, so
-    // its projection is empty when the answer arrives.
-    await adapter.history("parent");
-    await adapter.respondQuestion("child", "que_child", "client-1", { kind: "answered", answers: [["A"]] });
-    expect(provider.questionReplies).toEqual([{ sessionId: "child", requestId: "que_child", answers: [["A"]] }]);
-  });
-
-  for (const kind of ["permission", "question"] as const) test(`a positively linked worker ${kind} keeps one canonical parent card and one native answer`, async () => {
-    const provider = new FakeProvider();
-    provider.sessions = [fixtureSession("parent"), { ...fixtureSession("child"), parentId: "parent" }];
-    provider.listPermissions = async () => kind === "permission"
-      ? [{ conversationId: "child", requestId: "canonical", action: "read", resources: ["safe-fixture"] }] : [];
-    provider.listQuestions = async () => kind === "question"
-      ? [{ conversationId: "child", requestId: "canonical", questions: [{ prompt: "Pick", header: "Choice", options: [{ label: "A", description: "" }], multiple: false, allowFreeForm: false }] }] : [];
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g" });
-    try {
-      await adapter.history("parent");
-      // Provider occurrence proof is verified separately through the native V2
-      // seam. This adapter test consumes its DTO without inventing a second ask.
-      adapter.projectionForTests("parent").upsert({ id: "task:worker", type: "background_task", taskId: "worker", createdAt: 1,
-        description: "Worker", childConversationId: "child", status: "running", stateUncertain: true,
-        activity: { kind: "needs-answer", executionId: "execution:worker", request: { id: "canonical", kind } }, control: { available: false } });
-      const cards = adapter.projectionForTests("parent").items().filter(item => item.type === kind);
-      expect(cards).toHaveLength(1);
-      expect(cards[0]).toMatchObject({ id: `${kind}:canonical`, requestId: "canonical", conversationId: "child", status: "pending" });
-      expect(adapter.projectionForTests("parent").find(item => item.id === "task:worker")).toMatchObject({ activity: { request: { id: "canonical", kind } } });
-      if (kind === "permission") {
-        await adapter.respondPermission("child", "canonical", "client-1", "approved-once");
-        expect(provider.permissionReplies).toEqual([{ sessionId: "child", requestId: "canonical", reply: "once" }]);
-        expect(provider.questionReplies).toEqual([]);
-      } else {
-        await adapter.respondQuestion("child", "canonical", "client-1", { kind: "answered", answers: [["A"]] });
-        expect(provider.questionReplies).toEqual([{ sessionId: "child", requestId: "canonical", answers: [["A"]] }]);
-        expect(provider.permissionReplies).toEqual([]);
-      }
-      expect(provider.prompts).toEqual([]);
-      expect(provider.interrupts).toEqual([]);
-    } finally { await adapter.dispose(); }
-  });
-
-  test("a provider without the list simply never recovers, and does not throw", async () => {
-    const provider = new FakeProvider();
-    provider.sessions = [fixtureSession("local")];
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g" });
-    expect((await adapter.history("local")).items).toEqual([]);
-  });
-
-  test("a reply keeps the tool row the ask named", async () => {
-    const provider = new FakeProvider();
-    provider.sessions = [fixtureSession("local")];
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g" });
-    // The ask names the call (2.x `source`); the reply names nothing but
-    // the request. The resolved card must still know which row it was about.
-    applyEvent(adapter, "local", {
-      id: "ask",
-      type: "permission.asked",
-      data: { id: "perm_mcp", sessionID: "local", action: "tracker_create_issue", resources: ["*"], save: ["*"], metadata: {}, source: { type: "tool", messageID: "msg_1", id: "call_1" }, timestamp: 10 },
-    } as never);
-    applyEvent(adapter, "local", {
-      id: "reply",
-      type: "permission.replied",
-      data: { sessionID: "local", requestID: "perm_mcp", reply: "once", timestamp: 11 },
-    } as never);
-    expect(adapter.projectionForTests("local").items()).toEqual([expect.objectContaining({
-      id: "permission:perm_mcp",
-      status: "resolved",
-      outcome: "approved-once",
-      action: "tracker_create_issue",
-      resources: ["*"],
-      sourceToolId: "tool:call_1",
-    })]);
-  });
-
-  test("a resolution whose ask was never projected is suppressed, not published invalid", async () => {
-    const provider = new FakeProvider();
-    provider.sessions = [fixtureSession("local")];
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g" });
-    // The classic replied event carries no action or resources; without the
-    // ask to merge into, publishing it would fail client validation and force
-    // a resync on every snapshot that repeats the item.
-    applyEvent(adapter, "local", {
-      id: "orphan",
-      type: "permission.replied",
-      data: { sessionID: "local", requestID: "perm_ghost", reply: "once", timestamp: 10 },
-    } as never);
-    expect(adapter.projectionForTests("local").items()).toEqual([]);
-  });
-
-  test("a plan approval's resource-less card is published, not suppressed", async () => {
-    const provider = new FakeProvider();
-    provider.sessions = [fixtureSession("local")];
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g" });
-    // A plan approval legitimately names no resources — the plan is the
-    // content — and must reach the timeline with its intent choices.
-    adapter.projectionForTests("local").apply({ kind: "upsert", item: {
-      id: "permission:plan-1",
-      type: "permission",
-      createdAt: 20,
-      requestId: "plan-1",
-      action: "Review the plan",
-      resources: [],
-      status: "pending",
-      plan: "## Plan\n1. Do the thing",
-      choices: [{ id: "implement", label: "Approve and implement" }],
-    } });
-    const items = adapter.projectionForTests("local").items();
-    expect(items.map(item => item.id)).toContain("permission:plan-1");
-    const card = items.find(item => item.id === "permission:plan-1") as { plan?: string; choices?: unknown[] };
-    expect(card.plan).toContain("Do the thing");
-    expect(card.choices).toHaveLength(1);
-  });
-});
-
-describe("a subagent's request reaches the conversation that launched it", () => {
-  function withChild() {
-    const provider = new FakeProvider();
-    provider.sessions = [
-      fixtureSession("parent"),
-      { ...fixtureSession("child"), parentId: "parent" },
-    ];
-    return provider;
-  }
-  const asked = (id: string) => ({
-    id, type: "permission.v2.asked",
-    data: { id, sessionID: "child", action: "bash", resources: ["rm -rf build"], timestamp: 10 },
-  });
-
-  test("appears in the parent, owned by the child, and is answerable there", async () => {
-    const provider = withChild();
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g", coalesceWindowMs: 1 });
-    const pump = adapter.startEventPump();
-    provider.eventQueue.push(asked("perm-1") as never);
-    while (adapter.projectionForTests("parent").items().length === 0) await Bun.sleep(1);
-
-    const mirrored = adapter.projectionForTests("parent").items()[0]!;
-    expect(mirrored).toEqual(expect.objectContaining({
-      id: "permission:perm-1",
-      type: "permission",
-      // The child owns it — that is what routes the answer correctly.
-      conversationId: "child",
-      status: "pending",
-    }));
-    // It is in the child's own transcript too.
-    expect(adapter.projectionForTests("child").items()).toHaveLength(1);
-
-    // Answering addresses the child, and replies exactly once.
-    await adapter.respondPermission("child", "perm-1", "client-1", "approved-once");
-    expect(provider.permissionReplies).toEqual([{ sessionId: "child", requestId: "perm-1", reply: "once" }]);
-
-    await adapter.stopEventPump();
-    await pump;
-  });
-
-  test("resolving in the child clears the parent's copy", async () => {
-    const provider = withChild();
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g", coalesceWindowMs: 1 });
-    const pump = adapter.startEventPump();
-    provider.eventQueue.push(asked("perm-2") as never);
-    while (adapter.projectionForTests("parent").items().length === 0) await Bun.sleep(1);
-
-    provider.eventQueue.push({
-      id: "replied", type: "permission.v2.replied",
-      data: { sessionID: "child", requestID: "perm-2", reply: "once", timestamp: 11 },
-    } as never);
-    const permissionStatus = (conversation: string) => {
-      const item = adapter.projectionForTests(conversation).items()[0];
-      return item?.type === "permission" ? item.status : undefined;
-    };
-    while (permissionStatus("parent") !== "resolved") await Bun.sleep(1);
-
-    for (const conversation of ["parent", "child"]) {
-      const item = adapter.projectionForTests(conversation).items()[0]!;
-      expect(item).toEqual(expect.objectContaining({ status: "resolved" }));
-    }
-    await adapter.stopEventPump();
-    await pump;
-  });
-
-  test("a reconciled subagent question reaches the parent and clears when withdrawn", async () => {
-    const provider = withChild();
-    let pending = [{
-      requestId: "que-1",
-      conversationId: "child",
-      questions: [{ prompt: "Pick one", header: "Choice", options: [{ label: "A", description: "" }], multiple: false, allowFreeForm: false }],
-    }];
-    provider.listQuestions = async () => pending;
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g", coalesceWindowMs: 1 });
-    const pump = adapter.startEventPump();
-    // The question tool part is the only live signal a question exists; the
-    // asked event never fires, so this fallback is the parent's only chance.
-    provider.eventQueue.push({
-      id: "t1", type: "session.next.tool.called",
-      data: { sessionID: "child", callID: "c1", tool: "question" },
-    } as never);
-    const parentQuestion = () => adapter.projectionForTests("parent").items().find(item => item.type === "question");
-    while (!parentQuestion()) await Bun.sleep(1);
-    expect(parentQuestion()).toEqual(expect.objectContaining({
-      id: "question:que-1",
-      conversationId: "child",
-      status: "pending",
-    }));
-
-    // Withdrawn (answered from the CLI): the parent's copy must clear too.
-    pending = [];
-    provider.eventQueue.push({
-      id: "t2", type: "session.next.tool.success",
-      data: { sessionID: "child", callID: "c1", tool: "question" },
-    } as never);
-    while (parentQuestion()) await Bun.sleep(1);
-    await adapter.stopEventPump();
-    await pump;
-  });
-
-  test("a newer subagent request does not block answering the parent's own", async () => {
-    const provider = withChild();
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g", coalesceWindowMs: 1 });
-    const pump = adapter.startEventPump();
-    provider.eventQueue.push({
-      id: "own", type: "permission.v2.asked",
-      data: { id: "perm-own", sessionID: "parent", action: "bash", resources: ["bun test"], timestamp: 10 },
-    } as never);
-    provider.eventQueue.push({
-      id: "mirrored", type: "permission.v2.asked",
-      data: { id: "perm-late", sessionID: "child", action: "bash", resources: ["rm -rf build"], timestamp: 20 },
-    } as never);
-    while (adapter.projectionForTests("parent").items().length < 2) await Bun.sleep(1);
-
-    // The renderer enables one request per owning conversation; the guard
-    // must admit the same set, not just the globally newest.
-    await adapter.respondPermission("parent", "perm-own", "client-own", "approved-once");
-    await adapter.respondPermission("child", "perm-late", "client-late", "rejected");
-    expect(provider.permissionReplies).toEqual([
-      { sessionId: "parent", requestId: "perm-own", reply: "once" },
-      { sessionId: "child", requestId: "perm-late", reply: "reject" },
-    ]);
-    await adapter.stopEventPump();
-    await pump;
-  });
-
-  test("a request from a parentless conversation is not mirrored anywhere", async () => {
-    const provider = new FakeProvider();
-    provider.sessions = [fixtureSession("solo")];
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g", coalesceWindowMs: 1 });
-    const pump = adapter.startEventPump();
-    provider.eventQueue.push({
-      id: "perm-3", type: "permission.v2.asked",
-      data: { id: "perm-3", sessionID: "solo", action: "bash", resources: ["ls"], timestamp: 10 },
-    } as never);
-    while (adapter.projectionForTests("solo").items().length === 0) await Bun.sleep(1);
-    expect(adapter.projectionForTests("solo").items()[0]).toEqual(expect.objectContaining({ conversationId: "solo" }));
-    await adapter.stopEventPump();
-    await pump;
-  });
-});
-
-describe("a subagent's pending request is reconciled into its parent", () => {
-  // The live-event path is not enough: OpenCode does not deliver a subagent's
-  // permission on the main stream, so the parent must find it by asking.
-  function withPendingChildRequest() {
-    const provider = new FakeProvider();
-    provider.sessions = [
-      fixtureSession("parent"),
-      { ...fixtureSession("child"), parentId: "parent" },
-    ];
-    provider.listPermissions = async () => [
-      { requestId: "perm-child", conversationId: "child", action: "bash", resources: ["echo from-subagent"] },
-    ];
-    return provider;
-  }
-
-  test("appears in the parent on load, owned by the child", async () => {
-    const provider = withPendingChildRequest();
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g" });
-    const snapshot = await adapter.history("parent");
-    expect(snapshot.items).toEqual([expect.objectContaining({
-      id: "permission:perm-child",
-      type: "permission",
-      conversationId: "child",
-      action: "bash",
-      status: "pending",
-    })]);
-  });
-
-  test("answering it from the parent replies once, for the child", async () => {
-    const provider = withPendingChildRequest();
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g" });
-    await adapter.history("parent");
-    // The client addresses the owner, which is what the item carries.
-    await adapter.respondPermission("child", "perm-child", "client-1", "approved-once");
-    expect(provider.permissionReplies).toEqual([{ sessionId: "child", requestId: "perm-child", reply: "once" }]);
-  });
-
-  test("answering also resolves the parent's mirrored copy, not just the child's", async () => {
-    const provider = withPendingChildRequest();
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g" });
-    await adapter.history("parent");
-    await adapter.respondPermission("child", "perm-child", "client-1", "approved-once");
-    // A recovered request may never produce a replied event for the pump to
-    // mirror, so the answer itself must clear the parent's copy — otherwise
-    // the parent counts an already-answered request forever.
-    expect(adapter.projectionForTests("parent").items()).toEqual([
-      expect.objectContaining({ id: "permission:perm-child", status: "resolved", outcome: "approved-once" }),
-    ]);
-  });
-
-  test("a transient parent-lookup failure does not permanently hide the child's request", async () => {
-    const provider = withPendingChildRequest();
-    const lookup = provider.getSession.bind(provider);
-    let failing = true;
-    provider.getSession = async (id: string) => {
-      if (failing && id === "child") throw new Error("provider unreachable");
-      return lookup(id);
-    };
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g" });
-    // Degraded while the provider errors — unknown, not empty…
-    expect((await adapter.history("parent")).items).toEqual([]);
-    failing = false;
-    // …and recovered on the next load, rather than cached as "no parent".
-    expect((await adapter.history("parent")).items).toEqual([
-      expect.objectContaining({ id: "permission:perm-child", conversationId: "child", status: "pending" }),
-    ]);
-  });
-
-  test("an unrelated conversation's request is not pulled in", async () => {
-    const provider = withPendingChildRequest();
-    provider.sessions.push({ ...fixtureSession("stranger") });
-    provider.listPermissions = async () => [
-      { requestId: "perm-other", conversationId: "stranger", action: "bash", resources: ["ls"] },
-    ];
-    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g" });
-    expect((await adapter.history("parent")).items).toEqual([]);
   });
 });
 

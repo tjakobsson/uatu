@@ -29,9 +29,9 @@ Each numbered group lands as one commit, or as a short run of commits for the ha
 
 ## 5. Interactions
 
-- [ ] 5.1 Extract `src/chat/adapter/interactions.ts`: the permission and question registry, creation timestamps, announcement ticks, mirroring to parents, announcements and notification observation. Until group 7, parent lookups come from the coordinator's context. Verify: `publishedQuestions`, `questionReads`, `announced` and `pendingInteractions` are no longer `ChatAdapter` fields
-- [ ] 5.2 Move the permission and question tests (including the #596 approval regressions) into `interactions.test.ts` and drive them through the module interface. Verify: the moved tests pass and the originals are deleted
-- [ ] 5.3 Typecheck + `bun run test:ci` green
+- [x] 5.1 Extract `src/chat/adapter/interactions.ts`: the permission and question registry, creation timestamps, announcement ticks, mirroring to parents, announcements and notification observation. Until group 7, parent lookups come from the coordinator's context. Verify: `publishedQuestions`, `questionReads`, `announced` and `pendingInteractions` are no longer `ChatAdapter` fields
+- [x] 5.2 Move the permission and question tests (including the #596 approval regressions) into `interactions.test.ts` and drive them through the module interface. Verify: the moved tests pass and the originals are deleted
+- [x] 5.3 Typecheck + `bun run test:ci` green
 
 ## 6. Background recovery
 

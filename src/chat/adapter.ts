@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { compactWorkerEvidence, validatedWorkerDismissalSource, workerDismissalSourceStrength, workerSourceIsProtected, WORKER_EVIDENCE_LIMIT, WorkerEvidenceError, type WorkerEvidenceSnapshot } from "./worker-dismissal-evidence";
 import { WORKER_DISMISSAL_ALIAS_LIMIT, workerDismissalIdentities } from "./worker-dismissal-identity";
-import { AgentNotificationTracker, type AgentNotificationEvent } from "./notifications";
+import type { AgentNotificationEvent } from "./notifications";
 
 import { boundedSet } from "../shared/bounded-map";
 import { ProviderUpdateCoalescer } from "./coalescer";
@@ -10,14 +10,14 @@ import { ConversationInventoryBroadcaster, type ConversationInventorySubscriptio
 import type { InboxDelta, NormalizedProviderEvent, NormalizedProviderUpdate, NormalizedSessionLifecycle, StoredMessageAccounting, ProviderHistoryPage, WorkerSourceGuard, WorkerResultFallback, WorkerRecoverySource, WorkerAssociationWatch } from "./provider";
 import { describeToolDetail } from "./tool-detail";
 import { mergeAssistantMessage, sameUsage, TOKEN_USAGE_COMPONENTS } from "./usage";
-import { InterruptNotAppliedError, OperationOutcomeUnknownError, UnsupportedVariantSelectionError, type ChatProvider, type SteerConfirmation, type ProviderAttachment, type ProviderPermissionReply, type ProviderSession } from "./provider";
+import { InterruptNotAppliedError, OperationOutcomeUnknownError, UnsupportedVariantSelectionError, type ChatProvider, type SteerConfirmation, type ProviderAttachment, type ProviderSession } from "./provider";
 import { IdempotencyReceipts } from "./receipts";
-import { BackgroundTasksUnsupportedError, ChatQueueFullError, CommandAttachmentsError, CommandSteeringError, ConversationRenameUnsupportedError, InteractionConflictError, InvalidConversationTitleError, InvalidModelSelectionError, InvalidModeSelectionError, InvalidPermissionChoiceError, InvalidVariantSelectionError, QueuedMessageNotHeldError, ScheduledWakeupsUnsupportedError, SendNowUnavailableError, SendNowUnsupportedError, SideGenerationUnsupportedError, SteerAlreadyDeliveredError, SteeringUnsupportedError, SteerRefusedError, SteerWithdrawalUnconfirmedError, UnknownAttachmentError, UsageUnsupportedError } from "./adapter/errors";
+import { BackgroundTasksUnsupportedError, ChatQueueFullError, CommandAttachmentsError, CommandSteeringError, ConversationRenameUnsupportedError, InteractionConflictError, InvalidConversationTitleError, InvalidModelSelectionError, InvalidModeSelectionError, InvalidVariantSelectionError, QueuedMessageNotHeldError, ScheduledWakeupsUnsupportedError, SendNowUnavailableError, SendNowUnsupportedError, SideGenerationUnsupportedError, SteerAlreadyDeliveredError, SteeringUnsupportedError, SteerRefusedError, SteerWithdrawalUnconfirmedError, UnknownAttachmentError, UsageUnsupportedError } from "./adapter/errors";
 import { ConversationReplay, type ReplaySubscription } from "./replay";
+import { Interactions, type QuestionSetRead } from "./adapter/interactions";
 import { ReversibleHistory, sameReversibleHistory } from "./adapter/reversible-history";
 import { ConversationProjection, HistoryReadChangedError, LruProjectionStore, mergeInteraction, preserveClosedTurn, replacesHistoryOnlyOutcome, sameConversationItems, snapshotTurns, transferWorkerOutcomeVeto, turnEvidenceChanged, withWorkerOutcomeVeto, workerOutcomeVeto, workerRecoveryAliases, workerVetoBatch, type BufferedWorker, type ConversationProjectionStore, type WorkerWithOutcomeVeto } from "./adapter/conversation-projection";
 import { ProviderTextReconciler } from "./text-reconciler";
-import { activeInteractionRequests, PermissionQueueOrder } from "./interaction-order";
 import { parsePromptSlashCommand, sideQuestionOperation } from "./slash-commands";
 import { isLiveConversationStatus, steerRefusedNotice } from "./types";
 import { OPENCODE_TEXT_START_FALLBACK, type OpenCodeTextStart } from "./opencode/normalization-types";
@@ -43,12 +43,10 @@ import type {
   MessageAttachment,
   MessageDelivery,
   PermissionOutcome,
-  PermissionRequest,
   ModelSelection,
   QueueChangeKind,
   QueuedMessage,
   QuestionOutcome,
-  QuestionRequest,
   ReversibleHistoryResult,
   SubagentLine,
   TokenUsage,
@@ -365,12 +363,7 @@ export type ChatAdapterOptions = {
   onNotification?: (event: AgentNotificationEvent) => void;
 };
 
-type QuestionSetObservation = { ids: Set<string>; age: number };
-type QuestionSetCoverage = { parentId?: string; own?: QuestionSetObservation; children?: QuestionSetObservation };
-type QuestionSetRead = { conversationId: string; parentId?: string; scope: Set<string>; sets: Map<string, QuestionSetCoverage>; age: number; conflicted: boolean; revision: number };
-
 export class ChatAdapter {
-  private readonly notifications: AgentNotificationTracker;
   readonly generation: string;
   private readonly provider: ChatProvider;
   private readonly workspacePath: string;
@@ -379,29 +372,7 @@ export class ChatAdapter {
   private readonly id: () => string;
   private readonly projections: ConversationProjectionStore;
   private readonly replayClock = { next: 0 };
-  private readonly permissionQueueOrder = new PermissionQueueOrder();
   private readonly receipts: IdempotencyReceipts;
-  // Question item ids currently published per conversation, so a question that
-  // stops being pending can be withdrawn from the timeline.
-  private readonly publishedQuestions = new Map<string, Set<string>>();
-  // Empty reconciliation authority belongs only to overlapping reads, never
-  // to the adapter's retained conversation state.
-  private readonly questionReads = new Set<QuestionSetRead>();
-  private questionReadClock = 0;
-  private readonly questionRefreshes = new Set<string>();
-  private readonly questionCreatedAt = new Map<string, number>();
-  private readonly permissionCreatedAt = new Map<string, number>();
-  // What each pending question/permission was announced as, by item id: the
-  // owning conversation and the launching conversation it appeared under. A
-  // removal has no item to read these from, and the conversation reporting it
-  // may be the parent — a subagent's request is answered from the parent's
-  // transcript, or retired by a reconciliation — so the resolution is built
-  // from this record, with no provider lookup that could fail and drop it.
-  // The tick orders an announcement against an authoritative pending read: a
-  // request announced after the read began is pending now whatever the older
-  // snapshot lists.
-  private interactionClock = 0;
-  private readonly announced = new Map<string, { owner: string; destination: string; tick: number }>();
   private readonly sessionParents = new Map<string, string | null>();
   private readonly inventorySessions = new Map<string, InventorySessionMetadata>();
   // Ids this adapter has listed as visible conversations. A list fetch does
@@ -445,10 +416,6 @@ export class ChatAdapter {
   private backgroundConnected = false;
   private backgroundReady?: Promise<void>;
   private backgroundReadyResolve?: () => void;
-  // Pending permission and question item ids per conversation, adapter-level
-  // like liveTurns: a conversation blocked on the user goes quiet and is
-  // exactly the one an LRU pass evicts, and its request must still count.
-  private readonly pendingInteractions = new Map<string, Set<string>>();
   private readonly onActivityChange: (() => void) | undefined;
   private lastActivity: ChatActivity = { working: false, awaiting: false, unresolved: false };
   private readonly coalesceWindowMs: number | undefined;
@@ -466,6 +433,7 @@ export class ChatAdapter {
   private readonly nativeAssociationReads = new Set<CachedAssociationRead>();
   private readonly promptAdmissions = new Map<string, Promise<void>>();
   private readonly reversibleHistory: ReversibleHistory;
+  private readonly interactions: Interactions;
   // Messages accepted while the conversation was busy, held here until the
   // turn ends. Adapter-level like liveTurns, not projection state: a held
   // message must survive projection eviction, or an LRU pass would silently
@@ -583,7 +551,6 @@ export class ChatAdapter {
   private disposed = false;
 
   constructor(options: ChatAdapterOptions) {
-    this.notifications = new AgentNotificationTracker({ emit: options.onNotification ?? (() => {}), now: options.now });
     this.provider = options.provider;
     this.workspacePath = options.workspacePath;
     this.resolveAttachment = options.resolveAttachment;
@@ -606,6 +573,19 @@ export class ChatAdapter {
       maxBytes: options.receiptBytes ?? 512 * 1024,
       ttlMs: options.receiptTtlMs ?? 15 * 60_000,
       now: options.now,
+    });
+    this.interactions = new Interactions({
+      provider: this.provider,
+      projections: this.projections,
+      taskScheduler: this.taskScheduler,
+      onNotification: options.onNotification,
+      now: options.now,
+      receipt: (key, operation) => this.receipts.run(key, operation),
+      requireSession: conversationId => this.requireSession(conversationId),
+      parentOf: conversationId => this.parentOf(conversationId),
+      isChildOf: (candidate, parentId) => this.isChildOf(candidate, parentId),
+      knownParent: conversationId => this.sessionParents.get(conversationId),
+      activityMayHaveChanged: () => this.activityMayHaveChanged(),
     });
     this.reversibleHistory = new ReversibleHistory({
       provider: this.provider,
@@ -820,7 +800,7 @@ export class ChatAdapter {
         let refreshAttribution = false;
         // Dirty replacement retries belong to the same read. They must not
         // turn its later accepted announcements into pre-read retirement targets.
-        const questionTick = this.interactionClock;
+        const questionTick = this.interactions.tick();
         while (true) {
           if (this.taskScheduler) await this.taskScheduler.run(`history.attempt:${id}`, () => undefined);
           recovery.dirty = false;
@@ -860,10 +840,10 @@ export class ChatAdapter {
   }
 
   private async readHistory(id: string, options: { cursor?: string; limit?: number; workers?: true }, coverage?: HistoryCoverage): Promise<ConversationSnapshot> {
-    const questionTick = coverage?.questionTick ?? this.interactionClock;
+    const questionTick = coverage?.questionTick ?? this.interactions.tick();
     for (let attempt = 0; ; attempt++) {
-      const questions: QuestionSetRead = { conversationId: id, scope: new Set(), sets: new Map(), age: 0, conflicted: false, revision: 0 };
-      const release = () => { this.questionReads.delete(questions); };
+      const questions = this.interactions.questionRead(id);
+      const release = () => { this.interactions.releaseQuestionRead(questions); };
       coverage?.signal.addEventListener("abort", release, { once: true });
       try { return await this.readHistoryWithQuestions(id, options, coverage, questions, questionTick); }
       catch (error) {
@@ -1490,211 +1470,10 @@ export class ChatAdapter {
       },
     });
     coverage?.assertCurrent();
-    // OpenCode 1.18 never emits `question.v2.asked`, so a pending question is
-    // invisible to the event stream and only the provider knows about it.
-    // Asking here is what makes an open question answerable at all. A failed
-    // list degrades the snapshot (the next refresh republishes) but must not
-    // rewrite the published set — that would erase live questions.
-    let questionsReconciled = false;
-    let commitQuestionTracking: (() => void) | undefined;
-    let reconcileQuestionFreshness: (() => void) | undefined;
-    let questionTrackingCurrent: (() => boolean) | undefined;
-    if (this.provider.listQuestions) try {
-      questionRead.parentId = session.parentId;
-      questionRead.scope = await this.questionReadScope(id, session.parentId);
-      coverage?.assertCurrent();
-      questionRead.age = ++this.questionReadClock;
-      if (!this.disposed) this.questionReads.add(questionRead);
-      const pendingNow = await this.pendingQuestions(id, false);
-      coverage?.assertCurrent();
-      for (const pending of pendingNow) {
-        if (items.some(item => item.id === pending.id)) continue;
-        items.push(pending);
-      }
-      {
-        questionsReconciled = true;
-        // A successful read is authoritative: it carries this conversation's
-        // own questions and its children's, so one absent from it was
-        // answered elsewhere while its only live signal was missed.
-        const live = new Set(pendingNow.map(item => item.id));
-        const projection = this.projection(id);
-        for (const existing of projection.items()) {
-          if (existing.type !== "question" || existing.status !== "pending" || live.has(existing.id) || coverage?.changed(existing.id)) continue;
-          // Announced after the read began: the snapshot predates it, so it
-          // stays on the timeline and its notification stays pending.
-          if ((this.announced.get(existing.id)?.tick ?? 0) > questionTick) { if (!items.some(item => item.id === existing.id)) items.push(existing); continue; }
-          stageHistoryRemoval(existing.id, () => {
-            // A child's newer announcement can precede its awaited parent
-            // mirror without changing this row's identity. Retire only the
-            // announcement covered by this read, not the newer notification.
-            if ((this.announced.get(existing.id)?.tick ?? 0) > questionTick) return;
-            this.questionCreatedAt.delete(existing.id);
-            this.resolveAnnounced(existing.id);
-          });
-        }
-      }
-      const tracking = new Map<string, Set<string>>([[id, new Set(pendingNow.map(item => item.id))]]);
-      if (pendingNow.length > 0) {
-        // A recovered child question is ALSO recorded under its owning child:
-        // the child's next question-tool update computes removals against
-        // that set, and the pump mirrors them into this conversation. Keyed
-        // only under the parent, an answer given elsewhere left the parent
-        // offering a question OpenCode no longer had — 409 until reload.
-        // The sweep is child-inclusive, but each derived subset covers only
-        // that child's own questions, not the child's children.
-        const byChild = new Map<string, Set<string>>();
-        for (const item of pendingNow) {
-          if (item.type !== "question") continue;
-          const owner = item.conversationId ?? id;
-          if (owner === id) continue;
-          const set = byChild.get(owner) ?? new Set<string>();
-          set.add(item.id);
-          byChild.set(owner, set);
-        }
-        for (const [owner, ids] of byChild) tracking.set(owner, ids);
-      }
-      const questionAuthority = (item: QuestionRequest): QuestionSetObservation | undefined => {
-        return this.questionAuthority(questionRead, item);
-      };
-      const refreshedQuestion = (item: QuestionRequest) => questionAuthority(item) !== undefined;
-      const ownsQuestion = (item: QuestionRequest) => questionAuthority(item)?.ids.has(item.id) ?? true;
-      const retainCurrentQuestion = (item: QuestionRequest) => (refreshedQuestion(item) && ownsQuestion(item))
-        || ((this.announced.get(item.id)?.tick ?? 0) > questionTick
-          && historyRemovals.get(item.id)?.expected !== item);
-      reconcileQuestionFreshness = () => {
-        // An older source may have committed rows after our absence sweep.
-        // Reread rather than granting its completion newer source authority.
-        if (questionRead.conflicted) throw new HistoryReadChangedError();
-        // A tool refresh owns a complete newer set, including absence. An old
-        // read must neither resurrect its unprojected rows nor retire current
-        // ones. Carry current rows for replacement/seed as well as recovery.
-        for (let index = items.length - 1; index >= 0; index--) {
-          const item = items[index]!;
-          if (item.type === "question" && !ownsQuestion(item)) items.splice(index, 1);
-        }
-        for (const [itemId, removal] of historyRemovals) {
-          // An announcement can precede its awaited parent mirror. Its tick
-          // protects notification/timestamp retirement, not the old parent
-          // row already covered by this read's absence. A newer set retaining
-          // this question revokes removal; row replacement has its own fence.
-          if (removal.expected?.type === "question" && refreshedQuestion(removal.expected) && ownsQuestion(removal.expected)) historyRemovals.delete(itemId);
-        }
-        for (const item of projection.items()) {
-          if (item.type !== "question") continue;
-          if (!ownsQuestion(item) && !retainCurrentQuestion(item)) {
-            // Scoped newer absence also governs a row an overlapping older
-            // publication inserted after our initial removal sweep.
-            stageHistoryRemoval(item.id, () => {
-              if ((this.announced.get(item.id)?.tick ?? 0) > questionTick) return;
-              this.questionCreatedAt.delete(item.id);
-              this.resolveAnnounced(item.id);
-            });
-            continue;
-          }
-          if (!retainCurrentQuestion(item)) continue;
-          const index = items.findIndex(candidate => candidate.id === item.id);
-          if (index < 0) items.push(item);
-          else items[index] = item;
-        }
-        // Hooks may invalidate admission, but cannot admit another stale set.
-        const revision = questionRead.revision;
-        questionTrackingCurrent = () => questionRead.revision === revision;
-      };
-      commitQuestionTracking = () => {
-        // Tracking is removal authority for the next tool refresh. Publish it
-        // only with these rows, retaining later native announcements under the
-        // same questionTick fence as removals. An unrelated permission update
-        // must not prevent newly recovered questions from being tracked.
-        for (const item of projection.items()) {
-          if (item.type !== "question" || item.status !== "pending"
-            || (this.announced.get(item.id)?.tick ?? 0) <= questionTick) continue;
-          tracking.get(id)!.add(item.id);
-          const owner = item.conversationId ?? id;
-          if (owner !== id) {
-            const ids = tracking.get(owner) ?? new Set<string>();
-            ids.add(item.id);
-            tracking.set(owner, ids);
-          }
-        }
-        for (const item of pendingNow) {
-          if (item.type !== "question" || !ownsQuestion(item) || this.questionCreatedAt.has(item.id)) continue;
-          const current = projection.get(item.id);
-          if (current?.type === "question" && current.status === "pending") this.questionCreatedAt.set(item.id, current.createdAt);
-        }
-        for (const [owner, ids] of tracking) {
-          // A concurrent parent/child refresh or history owns its newer set.
-          const newer = questionRead.sets.has(owner);
-          const pending = new Set([...ids].filter(itemId => {
-            const item = projection.get(itemId);
-            return item?.type === "question" && item.status === "pending"
-              && (ownsQuestion(item) || (this.announced.get(itemId)?.tick ?? 0) > questionTick);
-          }));
-          if (newer) {
-            for (const itemId of this.publishedQuestions.get(owner) ?? []) {
-              const known = projection.get(itemId) ?? pendingNow.find(item => item.id === itemId) ?? historyRemovals.get(itemId)?.expected;
-              if (known?.type === "question" && !ownsQuestion(known) && (this.announced.get(itemId)?.tick ?? 0) <= questionTick) continue;
-              pending.add(itemId);
-            }
-          }
-          const children = owner === id;
-          const observed = questionRead.sets.get(owner);
-          // A newer owner-only subset cannot renew older child-inclusive
-          // evidence. Preserve ages independently for the two coverage scopes.
-          const age = Math.max(questionRead.age, observed?.children?.age ?? 0, children ? 0 : observed?.own?.age ?? 0);
-          this.publishQuestionSet(owner, pending, age, questionRead, children);
-        }
-      };
-    } catch { /* unknown, not empty */ }
-    // A permission is otherwise knowable only from a live event: it has no
-    // history representation, so one raised while the pump was restarting
-    // would strand its turn with nothing on screen. Reconciling here — the
-    // moment a user is actually looking at the conversation — makes it
-    // answerable. Ids match the event path's, so a request that also arrives
-    // live converges on one entry instead of rendering twice.
-    try {
-      const permissionTick = this.interactionClock;
-      const pendingNow = await this.pendingPermissions(id);
-      coverage?.assertCurrent();
-      for (const pending of pendingNow) {
-        if (items.some(item => item.id === pending.id)) continue;
-        items.push(pending);
-      }
-      // A successful read is authoritative the other way too: a known pending
-      // permission absent from it was answered somewhere else while its reply
-      // event was missed, and the card must be revoked — otherwise a
-      // reconnecting client could answer a request OpenCode no longer has.
-      // Skipped entirely when the provider cannot list at all: that is
-      // unknown, not empty. Mirrored child copies survive correctly because
-      // pendingPermissions includes the children's requests.
-      if (this.provider.listPermissions) {
-        const live = new Set(pendingNow.map(item => item.id));
-        const projection = this.projection(id);
-        for (const existing of projection.items()) {
-          if (existing.type !== "permission" || existing.status !== "pending" || live.has(existing.id) || coverage?.changed(existing.id)) continue;
-          if ((this.announced.get(existing.id)?.tick ?? 0) > permissionTick) { if (!items.some(item => item.id === existing.id)) items.push(existing); continue; }
-          stageHistoryRemoval(existing.id, () => {
-            // A child can announce this request again before its async parent
-            // mirror replaces our row. Recheck the read's interaction fence
-            // before retiring other copies or resolving that newer announcement.
-            if ((this.announced.get(existing.id)?.tick ?? 0) > permissionTick) return;
-            this.retireRecoveredPermission(existing, id);
-          });
-        }
-      }
-    } catch {
-      // Unknown, not empty. `seed` replaces the timeline from history, and
-      // history carries no interaction requests at all — so without carrying
-      // the live ones over, a failed list would erase a request the event
-      // stream established and strand the turn waiting on it. But this
-      // failure only vouches for what its own read governs: permissions,
-      // plus questions only when the question read failed too. A question a
-      // successful read just retired stays retired.
-      for (const existing of this.projection(id).items()) {
-        if ((existing.type !== "permission" && existing.type !== "question") || existing.status !== "pending") continue;
-        const vouchedGone = existing.type === "question" && questionsReconciled;
-        if (!vouchedGone && !items.some(item => item.id === existing.id)) items.push(existing);
-      }
-    }
+    const interactionStage = await this.interactions.stageHistory(id, {
+      parentId: session.parentId, items, questionRead, questionTick, historyRemovals, stageHistoryRemoval,
+      ...(coverage ? { assertCurrent: () => coverage.assertCurrent(), changed: (itemId: string) => coverage.changed(itemId) } : {}),
+    });
     coverage?.assertCurrent();
     const visibility = coverage && this.provider.getHistoryRevertBoundary && this.agent().capabilities.includes("reversible-history") ? page.revertVisibility : undefined;
     const currentBoundary = visibility ? await this.provider.getHistoryRevertBoundary!(id, { signal: coverage!.signal, expectedBoundary: visibility.boundaryId }) : undefined;
@@ -1746,7 +1525,7 @@ export class ChatAdapter {
         return this.correlateSteerMessage(id, item, coverage.steerCorrelations);
       }));
     }
-    reconcileQuestionFreshness?.();
+    interactionStage.reconcileFreshness(projection);
     // The live-task snapshot above was taken before several awaits; a task
     // that settled in the projection meanwhile keeps its settled row.
     for (let index = 0; index < items.length; index += 1) {
@@ -1950,7 +1729,7 @@ export class ChatAdapter {
         // retention. Commit only after the covered read's final validation.
         projection.replace(items, recoveryUpdates.flatMap(update => update.kind === "remove" ? [update.itemId] : []), () => {
           coverage?.assertCurrent(); coverage?.workerSources.assertCurrent();
-          return !this.disposed && this.projections.get(id) === projection && (questionTrackingCurrent?.() ?? true);
+          return !this.disposed && this.projections.get(id) === projection && interactionStage.current();
         });
         // Replacement preparation/admission may fail. Do not discard buffered
         // native events until the complete replacement has actually committed.
@@ -1980,7 +1759,7 @@ export class ChatAdapter {
         }
         if (!projection.recover(recoveryUpdates, () => {
           coverage?.assertCurrent(); coverage?.workerSources.assertCurrent();
-          return !this.disposed && this.projections.get(id) === projection && (questionTrackingCurrent?.() ?? true);
+          return !this.disposed && this.projections.get(id) === projection && interactionStage.current();
         }, removed || !!visibilityChanged, coveredLaunchFor, vetoOnlyRows)) throw new HistoryReadChangedError();
       }
       // Publication and eligibility share the covering read's final fence.
@@ -2004,10 +1783,10 @@ export class ChatAdapter {
         .map(([itemId]) => ({ kind: "remove" as const, itemId })));
     }
     for (const [itemId, removal] of historyRemovals) if (!projection.has(itemId)) removal.retired?.();
-    commitQuestionTracking?.();
+    interactionStage.commit(projection);
     for (let index = 0; index < items.length; index++) {
       const item = items[index]!;
-      this.syncRecoveredPermission(item);
+      this.interactions.syncRecoveredPermission(item);
       // Another read may have corrected the shared order while this read
       // awaited parentage. Return the same canonical metadata as the guard.
       if (item.type === "permission") items[index] = projection.get(item.id) ?? item;
@@ -2081,10 +1860,10 @@ export class ChatAdapter {
    * answer on every change.
    */
   activity(): ChatActivity {
-    return { working: this.liveTurns.size > 0 || this.backgroundWork.size > 0, awaiting: this.pendingInteractions.size > 0, unresolved: this.unresolvedBackgroundWork.size > 0 };
+    return { working: this.liveTurns.size > 0 || this.backgroundWork.size > 0, awaiting: this.interactions.awaiting(), unresolved: this.unresolvedBackgroundWork.size > 0 };
   }
 
-  pendingNotifications() { return this.notifications.pendingSnapshot(); }
+  pendingNotifications() { return this.interactions.pendingNotifications(); }
 
   // Deduplicated at the source: a second conversation starting while one
   // already runs does not change the summary.
@@ -2093,27 +1872,6 @@ export class ChatAdapter {
     if (next.working === this.lastActivity.working && next.awaiting === this.lastActivity.awaiting && next.unresolved === this.lastActivity.unresolved) return;
     this.lastActivity = next;
     this.onActivityChange?.();
-  }
-
-  private trackInteraction(conversationId: string, itemId: string, pending: boolean): void {
-    const ids = this.pendingInteractions.get(conversationId);
-    if (pending) {
-      if (ids) ids.add(itemId);
-      else this.pendingInteractions.set(conversationId, new Set([itemId]));
-    } else if (ids) {
-      ids.delete(itemId);
-      if (ids.size === 0) this.pendingInteractions.delete(conversationId);
-    }
-    this.activityMayHaveChanged();
-  }
-
-  // Also reached when a timeline is rewritten (undo, redo, revert, restore).
-  // Announcement records outlive that: the request is still pending for the
-  // agent and the hub, and only an explicit resolution — or the
-  // conversation's loss below — settles what was announced.
-  private forgetInteractions(conversationId: string): void {
-    this.pendingInteractions.delete(conversationId);
-    this.activityMayHaveChanged();
   }
 
   // A conversation that is deleted or has left the workspace can neither work
@@ -2130,23 +1888,12 @@ export class ChatAdapter {
       admission.retired = true;
       this.admittingSteers.delete(key);
     }
-    // Owned by it, or announced under it: a child's request appears in its
-    // launching conversation, and that conversation's loss settles it too —
-    // no child event is guaranteed to follow.
-    for (const [itemId, record] of this.announced) if (record.owner === conversationId || record.destination === conversationId) this.resolveAnnounced(itemId);
-    for (const notification of this.notifications.pendingSnapshot()) {
-      try {
-        if (JSON.parse(notification.sourceId)[0] !== conversationId || notification.kind === "turn-completed") continue;
-        this.notifications.observe({ type: "interaction", origin: "live", conversationId: notification.conversationId, sourceId: notification.sourceId,
-          kind: notification.kind, pending: false, createdAt: Date.now() });
-      } catch { /* only interaction source ids are owner/request tuples */ }
-    }
-    this.notifications.forgetConversation(conversationId);
+    this.interactions.forgetConversation(conversationId);
     this.liveTurns.delete(conversationId);
     this.settledTurns.delete(conversationId);
     this.backgroundWork.delete(conversationId);
     this.unresolvedBackgroundWork.delete(conversationId);
-    this.forgetInteractions(conversationId);
+    this.activityMayHaveChanged();
   }
 
   // The adapter's only workspace classification. Every path that learns a
@@ -2185,7 +1932,7 @@ export class ChatAdapter {
   dispose(): Promise<void> {
     if (this.disposalPromise) return this.disposalPromise;
     this.disposed = true;
-    this.questionReads.clear();
+    this.interactions.dispose();
     for (const admission of this.admittingSteers.values()) admission.retired = true;
     this.admittingSteers.clear();
     for (const recovery of this.backgroundRecoveries.values()) { clearChatTimeout(this.taskScheduler, recovery.timer); recovery.checking?.finish(); recovery.readLifetime?.abort(); }
@@ -3717,38 +3464,7 @@ export class ChatAdapter {
   }
 
   respondPermission(conversationId: string, requestId: string, clientRequestId: string, outcome: PermissionOutcome, choiceId?: string): Promise<{ outcome: PermissionOutcome }> {
-    return this.receipts.run(`permission:${conversationId}:${requestId}:${clientRequestId}`, async () => {
-      const session = await this.requireSession(conversationId);
-      const projection = this.projection(conversationId);
-      // A subagent's request can be answered from the parent without its own
-      // transcript ever having been opened, so the owning projection may be
-      // empty. Reconcile it against OpenCode's pending set before judging the
-      // request stale — otherwise the card is visible, answerable, and refused.
-      if (!projection.has(`permission:${requestId}`)) await this.seedPendingPermissions(conversationId);
-      projection.requirePending(requestId, "permission");
-      // An approval intent is only meaningful against what the card
-      // offered: a rejection carries none, an offered set requires one of
-      // its own ids, and a generic permission accepts none — otherwise a
-      // Claude plan silently maps an unknown intent to implement, or a
-      // rejection renders as though a choice was approved.
-      const pendingItem = projection.items().find(item => item.id === `permission:${requestId}`);
-      const offered = (pendingItem?.type === "permission" ? pendingItem.choices ?? [] : []).map(choice => choice.id);
-      if (outcome === "rejected") {
-        if (choiceId !== undefined) throw new InvalidPermissionChoiceError("a rejection does not carry an approval intent");
-      } else if (offered.length > 0) {
-        if (choiceId === undefined || !offered.includes(choiceId)) {
-          throw new InvalidPermissionChoiceError(`the approval must name one of the offered intents: ${offered.join(", ")}`);
-        }
-      } else if (choiceId !== undefined) {
-        throw new InvalidPermissionChoiceError("this permission offers no approval intents");
-      }
-      const reply: ProviderPermissionReply = outcome === "approved-once" ? "once" : outcome === "approved-session" ? "always" : "reject";
-      await this.provider.replyPermission(conversationId, requestId, reply, choiceId);
-      projection.resolvePermission(requestId, outcome, choiceId);
-      await this.observeNotifications({ conversationId, updates: [{ kind: "remove", itemId: `permission:${requestId}` }], outcome: "handled", eventType: "permission.answered" });
-      this.resolveMirroredCopy(session.parentId, `permission:${requestId}`, parent => parent.resolvePermission(requestId, outcome, choiceId));
-      return { outcome };
-    });
+    return this.interactions.respondPermission(conversationId, requestId, clientRequestId, outcome, choiceId);
   }
 
   /**
@@ -3943,41 +3659,7 @@ export class ChatAdapter {
   }
 
   respondQuestion(conversationId: string, requestId: string, clientRequestId: string, outcome: QuestionOutcome): Promise<{ outcome: QuestionOutcome }> {
-    return this.receipts.run(`question:${conversationId}:${requestId}:${clientRequestId}`, async () => {
-      const session = await this.requireSession(conversationId);
-      const projection = this.projection(conversationId);
-      // Same reconciliation as permissions: a subagent's question answered
-      // from the parent may target a projection that was never populated (the
-      // child transcript never opened, or LRU-evicted). The card is visible
-      // and answerable, so judge it against OpenCode's pending set, not
-      // against an empty projection.
-      if (!projection.has(`question:${requestId}`)) await this.seedPendingQuestions(conversationId);
-      projection.requirePending(requestId, "question");
-      projection.validateQuestionOutcome(requestId, outcome);
-      if (outcome.kind === "rejected") await this.provider.rejectQuestion(conversationId, requestId);
-      else await this.provider.replyQuestion(conversationId, requestId, outcome.answers);
-      projection.resolveQuestion(requestId, outcome);
-      await this.observeNotifications({ conversationId, updates: [{ kind: "remove", itemId: `question:${requestId}` }], outcome: "handled", eventType: "question.answered" });
-      this.resolveMirroredCopy(session.parentId, `question:${requestId}`, parent => parent.resolveQuestion(requestId, outcome));
-      return { outcome };
-    });
-  }
-
-  /**
-   * Resolves the parent's mirrored copy of a subagent's request after the
-   * provider accepted the answer. The live path mirrors resolutions through
-   * the pump, but a request that was *recovered* from the pending list — its
-   * events never reached us, which is why reconciliation exists — may produce
-   * no replied event either. Without this the parent keeps counting an
-   * already-answered request forever, and every further click conflicts.
-   */
-  private resolveMirroredCopy(parentId: string | undefined, itemId: string, resolve: (parent: ConversationProjection) => void): void {
-    if (!parentId) return;
-    const parent = this.projections.get(parentId);
-    if (parent?.has(itemId)) resolve(parent);
-    // An evicted parent has no copy left to resolve, but its eviction-proof
-    // pending record must not outlive the answer.
-    else this.trackInteraction(parentId, itemId, false);
+    return this.interactions.respondQuestion(conversationId, requestId, clientRequestId, outcome);
   }
 
   // Counts an event the pump could not use, by type. Never records a payload:
@@ -4003,42 +3685,6 @@ export class ChatAdapter {
     if (this.countedEventTypes.size >= MAX_COUNTED_EVENT_TYPES) return "other";
     this.countedEventTypes.add(seen);
     return type;
-  }
-
-  /**
-   * Mirrors a subagent's interaction requests into the conversation that
-   * launched it. The child stays the owner: the mirrored item keeps the child's
-   * `conversationId`, so answering from either place addresses the child and
-   * one `requirePending` guard and receipt key govern the reply.
-   *
-   * Resolutions mirror too, so answering in the child clears the parent's copy.
-   */
-  private async mirrorToParent(
-    conversationId: string,
-    updates: NormalizedProviderUpdate[],
-    coalescer: ProviderUpdateCoalescer,
-  ): Promise<void> {
-    // Removals mirror too: a question withdrawn in the child (answered from
-    // the CLI, no longer pending) must also leave the parent's timeline.
-    const interactions = updates.filter(update =>
-      (update.kind === "upsert" && (update.item.type === "permission" || update.item.type === "question"))
-      || (update.kind === "remove" && /^(?:permission|question):/.test(update.itemId)));
-    if (interactions.length === 0) return;
-    let parentId: string | undefined;
-    try {
-      parentId = (await this.provider.getSession(conversationId))?.parentId;
-    } catch {
-      return; // Unknown parentage is not a reason to drop the child's own copy.
-    }
-    if (!parentId) return;
-    coalescer.push(parentId, interactions.map(update => update.kind === "upsert"
-      ? {
-        ...update,
-        // Owner preserved deliberately: this is a view of the child's request,
-        // not a second request the parent owns.
-        item: { ...update.item, conversationId },
-      }
-      : update));
   }
 
   /**
@@ -5458,7 +5104,7 @@ export class ChatAdapter {
           this.reversibleHistory.scheduleReconciliation(normalized.conversationId, normalized.revertLifecycle);
           continue;
         }
-        await this.observeNotifications(normalized);
+        await this.interactions.observeNotifications(normalized);
         if (normalized.configuration) {
           const current = await this.configuration(normalized.conversationId);
           const configuration = { ...current, ...normalized.configuration };
@@ -5523,7 +5169,7 @@ export class ChatAdapter {
         // publish the difference; without this a question is invisible until
         // the next snapshot, which meant reloading the browser to see it.
         if (normalized.updates.some(isQuestionToolUpdate)) {
-          this.refreshQuestions(normalized.conversationId, coalescer, eventSession.parentId);
+          this.interactions.refreshQuestions(normalized.conversationId, coalescer, eventSession.parentId);
         }
         // A subagent's request is otherwise only visible inside the child's
         // transcript — excluded from the picker, reachable solely through the
@@ -5531,7 +5177,7 @@ export class ChatAdapter {
         // sign that anything is waiting. Mirror it into the launching
         // conversation, carrying the child's id so the answer still goes to
         // the child.
-        await this.mirrorToParent(normalized.conversationId, normalized.updates, coalescer);
+        await this.interactions.mirrorToParent(normalized.conversationId, normalized.updates, coalescer);
         // The same reasoning as the mirror, for cost rather than requests: a
         // subagent's model and token spend live in its own session, which the
         // parent's client never sees.
@@ -5735,7 +5381,7 @@ export class ChatAdapter {
       recovery.dirty = false;
       this.backgroundRecoveryCount++;
       const generation = this.backgroundStreamGeneration;
-      const interactionTick = this.interactionClock;
+      const interactionTick = this.interactions.tick();
       const readProjection = this.projection(id);
       // One presentation window per admitted cycle, never per retry or paint.
       // This is not native evidence and must not touch the read's source fences.
@@ -5787,7 +5433,7 @@ export class ChatAdapter {
             }
             workerSources.observe(source.workerSource);
           } }),
-          Promise.allSettled([this.pendingPermissions(id), this.pendingQuestions(id)]),
+          this.interactions.readPending(id),
         ]);
       }).then(([tasks, interactions]) => {
         if (this.disposed || this.backgroundRecoveries.get(id) !== recovery || generation !== this.backgroundStreamGeneration) return;
@@ -5857,31 +5503,7 @@ export class ChatAdapter {
         // At most one retained marker per projected worker row, including
         // omitted rows kept uncertain. No growing retired-identity registry.
         for (const id of recovery.progress.keys()) if (!projection.has(id)) recovery.progress.delete(id);
-        // Inventory recovery must expose already-pending child requests even
-        // when no parent is selected. Failed reads are unknown, not empty;
-        // per-item and stream-generation fences also govern these snapshots.
-        for (const [index, type] of (["permission", "question"] as const).entries()) {
-          if (!(type === "permission" ? this.provider.listPermissions : this.provider.listQuestions)) continue;
-          const result = interactions[index]!;
-          if (result.status !== "fulfilled") continue;
-          const live = new Set(result.value.map(item => item.id));
-          for (const known of projection.items()) {
-            if (known.type !== type || known.status !== "pending" || live.has(known.id)
-              || fence.changed(known.id)
-              || (this.announced.get(known.id)?.tick ?? 0) > interactionTick) continue;
-            projection.apply({ kind: "remove", itemId: known.id });
-            if (known.type === "permission") this.retireRecoveredPermission(known, id);
-            else this.resolveAnnounced(known.id);
-          }
-          for (const item of result.value) {
-            if (fence.changed(item.id)) continue;
-            if ((item.type === "permission" || item.type === "question") && !this.announced.has(item.id)) {
-              this.announced.set(item.id, { owner: item.conversationId ?? id, destination: id, tick: ++this.interactionClock });
-            }
-            projection.apply({ kind: "upsert", item });
-            this.syncRecoveredPermission(item);
-          }
-        }
+        this.interactions.applyRecovered(id, projection, interactions, interactionTick, fence.changed);
         this.syncBackgroundState(id);
         recovery.failures = interactions.some(result => result.status === "rejected") ? recovery.failures + 1 : 0;
         if (progress) recovery.inconclusiveReads = 0;
@@ -5942,99 +5564,6 @@ export class ChatAdapter {
       }));
       this.backgroundPending.add(pending);
     }
-  }
-
-  /**
-   * Pending questions as timeline items. Ids match the `question.v2.asked`
-   * shape so an event-emitting provider and this fallback converge on one
-   * item rather than rendering the same question twice.
-   */
-  /** Throws on provider failure — an errored list is unknown, not empty. */
-  private async pendingPermissions(id: string): Promise<ConversationItem[]> {
-    if (!this.provider.listPermissions) return [];
-    const startedAt = this.permissionQueueOrder.beginRead();
-    const pending = await this.provider.listPermissions();
-    // A child-only refresh also needs its verified parent destination. Cache
-    // that metadata before the accepted recovery is published synchronously.
-    if (pending.some(request => request.conversationId === id)) await this.parentOf(id).catch(() => null);
-    const ids = pending.map(request => `permission:${request.requestId}`);
-    this.permissionQueueOrder.reconcile(ids, startedAt);
-    const listed = new Set(ids);
-    // The same request can be held by its owner and its parent. Publish order
-    // corrections to both before either surface can offer a different head.
-    for (const [, projection] of this.projections.entries()) {
-      for (const item of projection.filter(item => item.type === "permission" && item.status === "pending" && listed.has(item.id))) {
-        if (item.type !== "permission") continue;
-        const ordered = this.permissionQueueOrder.observe(item);
-        if (ordered.queueOrder !== item.queueOrder) projection.upsert(ordered);
-      }
-    }
-    const items: ConversationItem[] = [];
-    for (const request of pending) {
-      // This conversation's own request, or one owned by a subagent it
-      // launched. OpenCode does not deliver a subagent's request on the main
-      // event stream, so without the parentage check the parent shows a task
-      // running and no sign that anything is waiting on the user.
-      if (request.conversationId !== id && !await this.isChildOf(request.conversationId, id)) continue;
-      const itemId = `permission:${request.requestId}`;
-      // Stable createdAt for the same reason questions keep one: a fresh
-      // Date.now() on every reconciliation would keep moving the card.
-      const createdAt = this.permissionCreatedAt.get(itemId) ?? Date.now();
-      this.permissionCreatedAt.set(itemId, createdAt);
-      const item = this.permissionQueueOrder.observe({
-        id: itemId,
-        type: "permission" as const,
-        createdAt,
-        // The owner, never the conversation being rendered: this is what makes
-        // an answer given from the parent reach the subagent.
-        conversationId: request.conversationId,
-        requestId: request.requestId,
-        action: request.action,
-        resources: request.resources,
-        status: "pending" as const,
-        // The recovered card must show what the live one would have —
-        // this path exists for the reader who missed that event.
-        ...(request.alwaysPatterns === undefined ? {} : { alwaysPatterns: request.alwaysPatterns }),
-        ...(request.diff === undefined ? {} : { diff: request.diff }),
-        ...(request.plan === undefined ? {} : { plan: request.plan }),
-        ...(request.choices === undefined ? {} : { choices: request.choices }),
-        ...(request.sourceToolId === undefined ? {} : { sourceToolId: request.sourceToolId }),
-        ...(request.mcp === undefined ? {} : { mcp: request.mcp }),
-      });
-      items.push(item);
-    }
-    return items;
-  }
-
-  /** Called only after the read's resolution/history fences have accepted it.
-   * Whichever transcript recovered a queue head, its retained owner and
-   * mirrored parent must offer the same request. Never reopen resolved copies. */
-  private syncRecoveredPermission(item: ConversationItem): void {
-    if (item.type !== "permission" || item.status !== "pending" || !item.conversationId) return;
-    const parentId = this.sessionParents.get(item.conversationId);
-    for (const [id, projection] of this.projections.entries()) {
-      // An existing mirrored request also proves the destination if the
-      // parent lookup is temporarily unavailable. It does not create a view.
-      if (id !== item.conversationId && id !== parentId
-        && !projection.find(candidate => candidate.type === "permission" && candidate.conversationId === item.conversationId)) continue;
-      const current = projection.get(item.id);
-      if (current?.type === "permission" && current.status === "resolved") continue;
-      if (!current || !sameConversationItems([current], [item])) projection.upsert(item);
-    }
-  }
-
-  /** An accepted pending-list absence retires every retained copy of the same
-   * owning request. Either the owner or its parent may be refreshed first. */
-  private retireRecoveredPermission(item: PermissionRequest, conversationId: string): void {
-    const owner = item.conversationId ?? conversationId;
-    for (const [id, projection] of this.projections.entries()) {
-      const current = projection.get(item.id);
-      if (current?.type === "permission" && current.status === "pending" && (current.conversationId ?? id) === owner) {
-        projection.apply({ kind: "remove", itemId: item.id });
-      }
-    }
-    this.permissionCreatedAt.delete(item.id);
-    this.resolveAnnounced(item.id);
   }
 
   /** The provider's live background tasks for this conversation, as running rows. */
@@ -6155,259 +5684,10 @@ export class ChatAdapter {
     }
   }
 
-  /** Publishes a conversation's own pending permissions into its projection. */
-  private async seedPendingPermissions(conversationId: string): Promise<void> {
-    try {
-      const projection = this.projection(conversationId);
-      for (const item of await this.pendingPermissions(conversationId)) {
-        if (!projection.has(item.id)) projection.apply({ kind: "upsert", item });
-        this.syncRecoveredPermission(item);
-      }
-    } catch { /* unknown, not empty — requirePending still decides */ }
-  }
-
   /** Cached because a reconciliation may ask about the same session twice. */
   private async isChildOf(candidate: string, parentId: string): Promise<boolean> {
     if (candidate === parentId) return false;
     return (await this.parentOf(candidate)) === parentId;
-  }
-
-  /** Throws on provider failure — an errored list is unknown, not empty. */
-  private async pendingQuestions(id: string, rememberTimestamps = true): Promise<QuestionRequest[]> {
-    if (!this.provider.listQuestions) return [];
-    const pending = await this.provider.listQuestions();
-    const items: QuestionRequest[] = [];
-    for (const request of pending) {
-      // This conversation's own, or a subagent's it launched — the same
-      // parentage rule as permissions, and for the same reason: a question
-      // asked while the pump was down is otherwise invisible in the only
-      // conversation the user actually has open.
-      if (request.conversationId !== id && !await this.isChildOf(request.conversationId, id)) continue;
-      const itemId = `question:${request.requestId}`;
-      // First-seen time, remembered: the provider gives no timestamp, and a
-      // fresh Date.now() on every republish would keep moving the question
-      // down the timeline as its tool part ticks over.
-      const createdAt = this.questionCreatedAt.get(itemId) ?? Date.now();
-      if (rememberTimestamps) this.questionCreatedAt.set(itemId, createdAt);
-      items.push({
-        id: itemId,
-        type: "question" as const,
-        createdAt,
-        // The owner, never the conversation being rendered — what routes an
-        // answer given from the parent to the subagent.
-        conversationId: request.conversationId,
-        requestId: request.requestId,
-        questions: request.questions,
-        status: "pending" as const,
-        ...(request.source === undefined ? {} : { source: request.source }),
-        ...(request.intro === undefined ? {} : { intro: request.intro }),
-        ...(request.link === undefined ? {} : { link: request.link }),
-        ...(request.schema === undefined ? {} : { schema: request.schema }),
-      });
-    }
-    return items;
-  }
-
-  /** Publishes a conversation's pending questions into its projection. */
-  private async seedPendingQuestions(conversationId: string): Promise<void> {
-    try {
-      const projection = this.projection(conversationId);
-      for (const item of await this.pendingQuestions(conversationId)) {
-        if (!projection.has(item.id)) projection.apply({ kind: "upsert", item });
-      }
-    } catch { /* unknown, not empty — requirePending still decides */ }
-  }
-
-  private async questionReadScope(id: string, parentId: string | undefined): Promise<Set<string>> {
-    const scope = new Set([id]);
-    let parent: string | null | undefined = parentId;
-    while (parent && !scope.has(parent)) {
-      scope.add(parent);
-      parent = await this.parentOf(parent);
-    }
-    return scope;
-  }
-
-  /** Retain pending removal authority; lend empty-set authority only to reads
-   * already in flight. Each read observes the latest set, not a mutation log. */
-  private publishQuestionSet(owner: string, pending: Set<string>, age: number, source: QuestionSetRead, children: boolean): void {
-    if (pending.size) this.publishedQuestions.set(owner, pending);
-    else this.publishedQuestions.delete(owner);
-    for (const read of this.questionReads) {
-      // A source proves its ancestor path before listing. This includes
-      // newly discovered children's empty sets without borrowing authority
-      // from unrelated roots (or requiring a retained tree/revision registry).
-      if (read === source || (owner !== read.conversationId && !source.scope.has(read.conversationId)
-        && !(children && owner === read.parentId))) continue;
-      if (age < read.age) {
-        // Older publication is not a newer observation. It can introduce rows
-        // after this read's sweep, so revoke its admission and retry instead.
-        read.conflicted = true;
-        read.revision++;
-        continue;
-      }
-      const coverage: QuestionSetCoverage = read.sets.get(owner) ?? {};
-      const kind = children ? "children" : "own";
-      if (age <= read.age || age < (coverage[kind]?.age ?? 0)) continue;
-      coverage.parentId = owner === source.conversationId ? source.parentId : source.conversationId;
-      coverage[kind] = { ids: pending, age };
-      read.sets.set(owner, coverage);
-      read.revision++;
-    }
-  }
-
-  private questionAuthority(read: QuestionSetRead, item: QuestionRequest): QuestionSetObservation | undefined {
-    const owner = item.conversationId ?? read.conversationId;
-    const owning = read.sets.get(owner);
-    const parent = owner === read.conversationId ? read.parentId : owning?.parentId ?? this.sessionParents.get(owner);
-    const applicable = [read.sets.get(read.conversationId)?.children, owning?.own, owning?.children,
-      parent ? read.sets.get(parent)?.children : undefined];
-    return applicable.reduce<QuestionSetObservation | undefined>((latest, fact) => fact && (!latest || fact.age > latest.age) ? fact : latest, undefined);
-  }
-
-  /**
-   * Republishes the pending-question set for one conversation: upserts what is
-   * pending now and removes what no longer is (answered elsewhere, or from the
-   * CLI). Fire-and-forget with one refresh in flight per conversation — a turn
-   * emits many `question` tool updates and each must not become a round trip.
-   */
-  private refreshQuestions(conversationId: string, coalescer: ProviderUpdateCoalescer, parentId?: string): void {
-    if (!this.provider.listQuestions || this.questionRefreshes.has(conversationId)) return;
-    this.questionRefreshes.add(conversationId);
-    void this.runTask(`questions.refresh:${conversationId}`, async () => {
-      try {
-        const scope = await this.questionReadScope(conversationId, parentId);
-        const questionTick = this.interactionClock;
-        for (let attempt = 0; attempt < 3; attempt++) {
-          const source: QuestionSetRead = { conversationId, parentId, scope, sets: new Map(), age: ++this.questionReadClock, conflicted: false, revision: 0 };
-          if (!this.disposed) this.questionReads.add(source);
-          try {
-            let items = await this.pendingQuestions(conversationId, false);
-            if (source.conflicted) continue;
-            const projection = this.projection(conversationId);
-            const current = projection.items().filter((item): item is QuestionRequest => item.type === "question" && item.status === "pending");
-            // Prefer a fresh list while retries remain. On the final attempt
-            // reconcile applicable membership instead of abandoning discovery:
-            // a child's empty set cannot exclude its parent's own question.
-            if (source.sets.size && attempt < 2) continue;
-            const authority = (item: QuestionRequest) => this.questionAuthority(source, item);
-            items = items.filter(item => authority(item)?.ids.has(item.id) ?? true);
-            // Younger history can discover a question absent from the captured
-            // list. Borrow its committed row, but not a grandchild outside this
-            // list's coverage. References live only for this active read.
-            for (const owner of source.sets.keys()) {
-              for (const item of this.projections.get(owner)?.items() ?? []) {
-                if (item.type !== "question" || item.status !== "pending") continue;
-                const itemOwner = item.conversationId ?? owner;
-                const parent = source.sets.get(itemOwner)?.parentId ?? this.sessionParents.get(itemOwner);
-                if (itemOwner !== conversationId && parent !== conversationId) continue;
-                if (!authority(item)?.ids.has(item.id) || items.some(candidate => candidate.id === item.id)) continue;
-                items.push(item);
-              }
-            }
-            for (const item of current) {
-              if (!authority(item)?.ids.has(item.id) && (this.announced.get(item.id)?.tick ?? 0) <= questionTick) continue;
-              const index = items.findIndex(candidate => candidate.id === item.id);
-              if (index < 0) items.push(item);
-              else items[index] = item;
-            }
-            for (const item of items) if (!this.questionCreatedAt.has(item.id)) this.questionCreatedAt.set(item.id, item.createdAt);
-            const live = new Set(items.map(item => item.id));
-            const previous = this.publishedQuestions.get(conversationId) ?? new Set<string>();
-            const updates: NormalizedProviderUpdate[] = items.map(item => ({ kind: "upsert", item }));
-            for (const id of previous) {
-              if (live.has(id)) continue;
-              updates.push({ kind: "remove", itemId: id });
-              this.questionCreatedAt.delete(id);
-            }
-            // Only evidence covering this entire owner's set can renew its
-            // child-inclusive age; descendant/owner-only facts keep their scope.
-            const age = Math.max(source.age, source.sets.get(conversationId)?.children?.age ?? 0);
-            this.publishQuestionSet(conversationId, live, age, source, true);
-            if (updates.length > 0) {
-              await this.observeNotifications({ conversationId, updates, outcome: "handled", eventType: "questions.refreshed" });
-              coalescer.push(conversationId, updates);
-              // This fallback is the only path that discovers a subagent's
-              // question at all (no asked event exists), and the pump's mirror
-              // only sees the original tool update — so without mirroring here
-              // the parent shows a task running and no sign anything is waiting.
-              await this.mirrorToParent(conversationId, updates, coalescer);
-            }
-            return;
-          } finally { this.questionReads.delete(source); }
-        }
-      }
-      // A failed refresh must reach THIS catch with the published set intact:
-      // treating it as an empty pending list would remove live questions and
-      // leave the agent blocked with nothing on screen to answer.
-      catch { /* a failed refresh leaves the next tool update to retry */ }
-      finally { this.questionRefreshes.delete(conversationId); }
-    });
-  }
-
-  /**
-   * Resolves a request exactly as it was announced — same owner, same
-   * launching conversation — from the record kept at announcement, so a
-   * removal reported by the parent, or by a reconciliation that retires the
-   * card, needs no provider lookup. False when nothing was announced under
-   * this id: there is then nothing pending to resolve.
-   */
-  private resolveAnnounced(itemId: string): boolean {
-    const match = /^(question|permission):(.+)$/.exec(itemId);
-    const known = match ? this.announced.get(itemId) : undefined;
-    if (!match || !known) return false;
-    this.announced.delete(itemId);
-    this.notifications.observe({
-      type: "interaction", origin: "live", conversationId: known.destination,
-      sourceId: JSON.stringify([known.owner, match[2]]),
-      kind: match[1] === "question" ? "question-pending" : "permission-pending",
-      pending: false, createdAt: Date.now(),
-    });
-    return true;
-  }
-
-  private async observeNotifications(event: NormalizedProviderEvent): Promise<void> {
-    if (!event.conversationId) return;
-    if (!event.notificationTurns?.length && !event.updates.some(update =>
-      update.kind === "upsert" && (update.item.type === "question" || update.item.type === "permission")
-      || update.kind === "remove" && /^(question|permission):/.test(update.itemId))) return;
-    const session = await this.requireSession(event.conversationId);
-    for (const turn of event.notificationTurns ?? []) {
-      this.notifications.observe({ ...turn, origin: "live", type: "turn", conversationId: session.id, child: Boolean(session.parentId) });
-    }
-    // Child requests appear in their launching conversation. Use the owning
-    // session in the source key so mirroring never creates a second alert.
-    let destination = session;
-    const visited = new Set([session.id]);
-    while (destination.parentId && !visited.has(destination.parentId)) {
-      visited.add(destination.parentId);
-      destination = await this.requireSession(destination.parentId);
-    }
-    for (const update of event.updates) {
-      if (update.kind === "upsert" && (update.item.type === "question" || update.item.type === "permission")) {
-        const item = update.item;
-        const owner = item.conversationId ?? session.id;
-        if (item.status !== "pending" && this.resolveAnnounced(item.id)) continue;
-        if (item.status === "pending") this.announced.set(item.id, { owner, destination: destination.id, tick: ++this.interactionClock });
-        this.notifications.observe({
-          type: "interaction", origin: "live", conversationId: destination.id,
-          sourceId: JSON.stringify([owner, item.requestId]),
-          kind: item.type === "question" ? "question-pending" : "permission-pending",
-          pending: item.status === "pending", createdAt: item.createdAt,
-        });
-      } else if (update.kind === "remove") {
-        const match = /^(question|permission):(.+)$/.exec(update.itemId);
-        if (!match || this.resolveAnnounced(update.itemId)) continue;
-        // Never announced here — nothing is pending under it, but a resolution
-        // after a lost pending frame must still reach the hub.
-        this.notifications.observe({
-          type: "interaction", origin: "live", conversationId: destination.id,
-          sourceId: JSON.stringify([session.id, match[2]]),
-          kind: match[1] === "question" ? "question-pending" : "permission-pending",
-          pending: false, createdAt: Date.now(),
-        });
-      }
-    }
   }
 
   private async requireSession(id: string): Promise<ProviderSession> {
@@ -6529,15 +5809,7 @@ export class ChatAdapter {
       }
       this.publishPausedChanges(id);
       this.activityMayHaveChanged();
-    }, {
-      pending: itemId => this.trackInteraction(id, itemId, true),
-      settled: itemId => {
-        this.trackInteraction(id, itemId, false);
-        this.permissionQueueOrder.forget(itemId);
-      },
-      cleared: () => this.forgetInteractions(id),
-      permission: item => this.permissionQueueOrder.observe(item),
-    }, (item, current, incoming) => {
+    }, this.interactions.projectionHooks(id), (item, current, incoming) => {
       this.carryLauncherAccounting(item, current, incoming);
       this.watchProjectionAssociations(id, item);
     });
