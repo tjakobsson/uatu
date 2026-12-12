@@ -24,8 +24,8 @@ import { initFollowToggle, setFollowEnabled, syncFollowToggle } from "./shell/fo
 import { onPreviewAudition } from "./media/preview";
 import { initActiveSurfaceTracking } from "./find/active-surface";
 import { initFindBar } from "./find/find-bar";
-import { holdFindShortcutsWhile, initFindShortcuts, registerProjectSearch } from "./find/shortcut";
-import { holdTerminalShortcutsWhile } from "./terminal/panel";
+import { initFindShortcuts, registerProjectSearch } from "./find/shortcut";
+import { holdShortcutsWhile } from "./shared/shortcut-hold";
 import { initSearchPane, openSearchPane } from "./sidebar/search-pane";
 import { initUiMode } from "./shell/ui-mode";
 import { initNarrowLayoutOffer } from "./shell/narrow-layout-offer";
@@ -122,8 +122,7 @@ initPreviewTextSize();
 initSwitcher();
 // The switcher is modal: while it is open, find, project search and the
 // terminal's shortcuts do not act on the surfaces behind it.
-holdFindShortcutsWhile(switcherOpen);
-holdTerminalShortcutsWhile(switcherOpen);
+holdShortcutsWhile(switcherOpen);
 initHubNav();
 initSidebarWidth();
 initGitLogControls();

@@ -54,6 +54,7 @@ import { createVisualViewportSizer } from "../shared/visual-viewport";
 import { presentationLocalStorage, presentationSessionStorage } from "../shell/presentation-storage";
 import { persistPersonalWorkspaceState } from "../shell/personal-state";
 import { onUiModeChange, uiMode } from "../shell/ui-mode";
+import { shortcutsHeld } from "../shared/shortcut-hold";
 import {
   activeTab,
   onActiveTabChange,
@@ -204,15 +205,6 @@ type TerminalPaneEntry = {
   hostElement: HTMLElement;
   closeButton: HTMLButtonElement;
 };
-
-// A modal that owns the keyboard (the workspace switcher) registers here
-// rather than this module importing it, as find/shortcut.ts takes it: while
-// it holds, none of the panel's shortcuts reach the surfaces behind it.
-let shortcutsHeld: () => boolean = () => false;
-
-export function holdTerminalShortcutsWhile(held: (() => boolean) | null): void {
-  shortcutsHeld = held ?? (() => false);
-}
 
 // `setupTerminalPanel` runs once at boot when the backend is enabled. It
 // builds the controller closure and wires every header button + the sidebar

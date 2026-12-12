@@ -7,6 +7,7 @@
 // tree click.
 
 import { detectIsMac } from "../terminal/clipboard";
+import { shortcutsHeld } from "../shared/shortcut-hold";
 import { getActiveSurface } from "./active-surface";
 import type { FindEngine } from "./engine";
 import {
@@ -32,16 +33,6 @@ let projectSearch: ((seed: string) => void) | null = null;
 
 export function registerProjectSearch(open: ((seed: string) => void) | null): void {
   projectSearch = open;
-}
-
-// A modal that owns the keyboard (the workspace switcher) registers here
-// rather than this module importing it: while it holds, no find shortcut
-// reaches a surface behind it, so ⌘F, ⇧⌘F and ⌘G cannot change what the
-// modal covers. The browser's own handling of the key is left alone.
-let shortcutsHeld: () => boolean = () => false;
-
-export function holdFindShortcutsWhile(held: (() => boolean) | null): void {
-  shortcutsHeld = held ?? (() => false);
 }
 
 // Selections seed both find and search, with the same clamping: a multi-line
