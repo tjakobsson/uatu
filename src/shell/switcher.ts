@@ -61,7 +61,7 @@ export type SwitcherHub = {
   ownsPopup(node: Node): boolean;
   // Closes any open popup (row actions or `+ New` menu), returning true when
   // one was open.
-  closePopup?(restoreFocus?: boolean): boolean;
+  closePopup(restoreFocus?: boolean): boolean;
   startCurrent(): void;
   footerLinks(): { label: string; href: string }[];
   refresh(): void;
@@ -92,6 +92,9 @@ const $ = <T extends HTMLElement>(selector: string) => document.querySelector<T>
 // Every control that opens the switcher: the desktop chip, touch mode's
 // button, and the collapsed sidebar rail's glyph.
 const OPENERS = "#hub-toggle, #switcher-button, #rail-switcher";
+// The face that opens the switcher by default and takes focus back: the tab
+// bar's button on touch, the sidebar chip on desktop.
+const defaultOpener = () => $<HTMLElement>(touchMode() ? "#switcher-button" : "#hub-toggle");
 
 export function initSwitcher(): void {
   if (root === document) return;
@@ -187,10 +190,7 @@ function renderChrome(): void {
     }
     const dot = toggle.querySelector<HTMLElement>(".indicator-dot");
     if (dot) dot.className = facts.live ? "indicator-dot is-live" : "indicator-dot";
-    toggle.toggleAttribute("data-stopped", facts.running === false);
-    paintBadge(toggle.querySelector<HTMLElement>("#hub-activity-badge"), facts.badge);
-    toggle.setAttribute("aria-label", spoken);
-    toggle.title = spoken;
+    paintFace(toggle, facts, spoken, true);
   }
 
   if (button) {
@@ -199,17 +199,20 @@ function renderChrome(): void {
       name.textContent = middleTruncate(facts.name, 18);
       name.title = facts.name;
     }
-    paintBadge(button.querySelector<HTMLElement>(".hub-activity-badge"), facts.badge);
-    button.toggleAttribute("data-stopped", facts.running === false);
-    button.setAttribute("aria-label", spoken);
+    paintFace(button, facts, spoken, false);
   }
 
-  if (rail) {
-    paintBadge(rail.querySelector<HTMLElement>(".hub-activity-badge"), facts.badge);
-    rail.toggleAttribute("data-stopped", facts.running === false);
-    rail.setAttribute("aria-label", spoken);
-    rail.title = spoken;
-  }
+  if (rail) paintFace(rail, facts, spoken, true);
+}
+
+// What every switcher face (the desktop chip, the touch button, the rail's
+// glyph) carries: the badge, the stopped dimming and the spoken name, which
+// the chip and the rail also show as their tooltip.
+function paintFace(face: HTMLElement, facts: SwitcherHubFacts, spoken: string, tooltip: boolean): void {
+  paintBadge(face.querySelector<HTMLElement>(".hub-activity-badge"), facts.badge);
+  face.toggleAttribute("data-stopped", facts.running === false);
+  face.setAttribute("aria-label", spoken);
+  if (tooltip) face.title = spoken;
 }
 
 function paintBadge(badge: HTMLElement | null, value: SwitcherHubFacts["badge"]): void {
@@ -275,7 +278,7 @@ export function openSwitcher(options: { opener?: HTMLElement } = {}): void {
   const panel = $<HTMLElement>("#hub-menu");
   if (!panel || !hub) return;
   closeBackgroundPopovers(panel);
-  const opener = options.opener ?? (touchMode() ? $<HTMLElement>("#switcher-button") : $<HTMLElement>("#hub-toggle"));
+  const opener = options.opener ?? defaultOpener();
   state.opener = opener ?? null;
   state.query = "";
   state.active = null;
@@ -302,7 +305,7 @@ export function openSwitcher(options: { opener?: HTMLElement } = {}): void {
 export function closeSwitcher(options: { restoreFocus?: boolean } = {}): void {
   const panel = $<HTMLElement>("#hub-menu");
   if (!panel || !state.open) return;
-  hub?.closePopup?.(false);
+  hub?.closePopup(false);
   state.open = false;
   panel.hidden = true;
   fitSheetToVisualViewport(panel, false);
@@ -311,7 +314,7 @@ export function closeSwitcher(options: { restoreFocus?: boolean } = {}): void {
   for (const control of document.querySelectorAll(OPENERS)) control.setAttribute("aria-expanded", "false");
   if (options.restoreFocus !== false) {
     const opener = state.opener;
-    const fallback = touchMode() ? $<HTMLElement>("#switcher-button") : $<HTMLElement>("#hub-toggle");
+    const fallback = defaultOpener();
     for (const candidate of new Set([opener, fallback])) {
       if (!candidate?.isConnected) continue;
       candidate.focus({ preventScroll: true });
@@ -390,7 +393,7 @@ function onDocumentKeydown(event: KeyboardEvent): void {
     event.preventDefault();
     event.stopImmediatePropagation();
     event.stopPropagation();
-    if (hub?.closePopup?.(true)) return;
+    if (hub?.closePopup(true)) return;
     closeSwitcher();
     return;
   }
@@ -499,8 +502,8 @@ function renderStatus(panel: HTMLElement, current: SwitcherHub): void {
   const where = facts.repository
     ? `<span class="switcher-status-repo">${escapeHtml(facts.repository)}</span><span class="switcher-sep" aria-hidden="true">·</span><strong>${escapeHtml(facts.name)}</strong>`
     : `<strong>${escapeHtml(facts.name)}</strong>`;
-  const state = unavailable ?? (stopped ? "Stopped" : null);
-  const valueHtml = `${where}${state ? `<span class="switcher-sep" aria-hidden="true">·</span><span class="switcher-status-stopped">${escapeHtml(state)}</span>` : ""}`;
+  const notRunning = unavailable ?? (stopped ? "Stopped" : null);
+  const valueHtml = `${where}${notRunning ? `<span class="switcher-sep" aria-hidden="true">·</span><span class="switcher-status-stopped">${escapeHtml(notRunning)}</span>` : ""}`;
   if (value.dataset.html !== valueHtml) {
     value.dataset.html = valueHtml;
     value.innerHTML = valueHtml;

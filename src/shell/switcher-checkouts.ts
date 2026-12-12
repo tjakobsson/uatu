@@ -33,44 +33,24 @@ import {
   type WorktreeMenuItem,
 } from "./worktree-dialog";
 
-// What a focusable row or control entry stands for, independent of its node:
-// a workspace row by its stable id, a fork control by the stable id of the
-// main checkout it forks, or a link by its label/href. Never a spoken name for
-// fork controls: display names may repeat across repositories, and a fork
-// control and its main checkout's row share an id, so they key apart by kind.
-function checkoutFocusKey(element: Element | null): string | null {
-  if (!element) return null;
-  const workspaceId = element.getAttribute("data-workspace-id");
-  if (workspaceId !== null) return `workspace:${workspaceId}`;
-  const forkFor = element.getAttribute("data-fork-for");
-  if (forkFor !== null) return `fork:${forkFor}`;
-  const label = element.getAttribute("aria-label");
-  if (label !== null) return `label:${label}`;
-  const href = element.getAttribute("href");
-  return href === null ? null : `href:${href}`;
-}
-
 // What a Checkouts entry stands for, independent of its node and its place in
-// the list: a repository header by its main checkout's id, a row's item (or
-// its More actions button, in the row actions layer) by its workspace's id,
-// and otherwise what `checkoutFocusKey` says. Dividers have none.
+// the list: a repository group by its key (`data-repository`), and a row's
+// item, or its More actions button in the row actions layer, by its
+// workspace's id (`data-row-for`). Those are the only entries reconciled.
 function checkoutEntryKey(element: Element): string | null {
   const repository = element.getAttribute("data-repository");
   if (repository !== null) return `repository:${repository}`;
   const row = element.getAttribute("data-row-for");
-  if (row !== null) return `row:${row}`;
-  return checkoutFocusKey(element);
+  return row === null ? null : `row:${row}`;
 }
 
-// Brings `container`'s children to `next`, keeping every existing child whose
-// signature matches the entry built for the same thing. Entries are matched
-// by identity (`checkoutEntryKey`), never by position: a background refresh that
+// Brings `container`'s children to `next`, keeping every existing child that
+// stands for the same entry as one in `next`. Entries are matched by identity
+// (`checkoutEntryKey`), never by position: a background refresh that
 // inserts, removes or regroups a workspace above the row being pressed must
 // not replace that row between mousedown and mouseup, or the click is lost.
-// Entries without an identity (dividers) are matched by signature, and a
-// duplicated identity pairs off in document order. Kept entries already in
-// order stay where they are and only the rest are moved, so an insert or a
-// removal touches no kept node at all.
+// Kept entries already in order stay where they are and only the rest are
+// moved, so an insert or a removal touches no kept node at all.
 //
 // `elsewhere` offers entries kept outside `container` (rows still inside the
 // group they were in, or loose rows a group now takes): a matching one is
@@ -79,39 +59,26 @@ function checkoutEntryKey(element: Element): string | null {
 export function reconcileCheckoutEntries(
   container: Element,
   next: Element[],
-  signatures: WeakMap<Element, string>,
   elsewhere: readonly Element[] = [],
 ): void {
-  const matchKey = (node: Element): string | null => {
-    const key = checkoutEntryKey(node);
-    if (key !== null) return `key:${key}`;
-    const signature = signatures.get(node);
-    return signature === undefined ? null : `signature:${signature}`;
-  };
-  const pool = new Map<string, Element[]>();
+  const pool = new Map<string, Element>();
   const oldIndex = new Map<Element, number>();
   [...container.children].forEach((child, index) => {
     oldIndex.set(child, index);
-    const key = matchKey(child);
-    if (key === null) return;
-    const bucket = pool.get(key);
-    if (bucket) bucket.push(child);
-    else pool.set(key, [child]);
+    const key = checkoutEntryKey(child);
+    if (key !== null && !pool.has(key)) pool.set(key, child);
   });
   for (const node of elsewhere) {
     if (node.parentElement === container) continue;
-    const key = matchKey(node);
-    if (key === null) continue;
-    const bucket = pool.get(key);
-    if (bucket) bucket.push(node);
-    else pool.set(key, [node]);
+    const key = checkoutEntryKey(node);
+    if (key !== null && !pool.has(key)) pool.set(key, node);
   }
   const resolved = next.map(node => {
-    const key = matchKey(node);
-    const existing = key === null ? undefined : pool.get(key)?.shift();
+    const key = checkoutEntryKey(node);
+    const existing = key === null ? undefined : pool.get(key);
     if (existing === undefined) return node;
-    const signature = signatures.get(node);
-    return signature !== undefined && signatures.get(existing) === signature ? existing : node;
+    pool.delete(key!);
+    return existing;
   });
   const keep = new Set(resolved);
   for (const child of [...container.children]) {
@@ -196,7 +163,6 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
   // popup of the switcher's, mounted inside its panel.
   let popup: HTMLElement | null = null;
   let closeOpenPopup: ((restore?: boolean) => void) | null = null;
-  const checkoutEntrySignatures = new WeakMap<Element, string>();
 
   // Defer live layout shifts while a primary/middle pointer button is pressed
   // on a row (between pointerdown and pointerup/pointercancel): inserting a
@@ -253,19 +219,21 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
     return panel ? { container: panel } : {};
   };
 
-  // The main checkout this session belongs to (itself, or its parent).
+  // The main checkout `workspace` belongs to: its parent, or itself.
+  const mainOf = (workspace: HubWorkspaceSummary): HubWorkspaceSummary =>
+    workspace.parentId ? host.workspaces().find(entry => entry.id === workspace.parentId) ?? workspace : workspace;
+
+  // The main checkout this session belongs to.
   const mainCheckout = (): HubWorkspaceSummary | undefined => {
-    const latest = host.workspaces();
-    const current = latest.find(entry => entry.id === host.currentId());
-    return current?.parentId ? latest.find(entry => entry.id === current.parentId) ?? current : current;
+    const current = host.workspaces().find(entry => entry.id === host.currentId());
+    return current && mainOf(current);
   };
 
   // The worktree dialog's repository for `workspace`: its main checkout (a
   // child's parent, or itself), named as the switcher names it, with the
   // credential summary its children inherit.
   const dialogSource = (workspace: HubWorkspaceSummary): WorktreeDialogSource => {
-    const latest = host.workspaces();
-    const main = workspace.parentId ? latest.find(entry => entry.id === workspace.parentId) ?? workspace : workspace;
+    const main = mainOf(workspace);
     return {
       id: main.id,
       name: checkoutName(main),
@@ -404,7 +372,6 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
     item.className = "switcher-row-item";
     item.setAttribute("role", "none");
     item.dataset.rowFor = workspaceId;
-    checkoutEntrySignatures.set(item, `row:${workspaceId}`);
 
     const link = document.createElement("a");
     link.className = "hub-menu-item switcher-row";
@@ -560,7 +527,7 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
     const buttons = [...container.querySelectorAll<HTMLElement>(".switcher-row-item")]
       .map(item => rowNodes.get(item.dataset.rowFor ?? "")?.more)
       .filter((button): button is HTMLButtonElement => button != null);
-    reconcileCheckoutEntries(layer, buttons, checkoutEntrySignatures);
+    reconcileCheckoutEntries(layer, buttons);
     positionRowActions(layer);
   };
 
@@ -668,7 +635,7 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
       // One repository: one flat list in status order, no heading.
       const next = layout.rows.map(({ workspace, repository }) => buildRow(workspace, repository))
         .filter((row): row is HTMLElement => row !== null);
-      reconcileCheckoutEntries(container, next, checkoutEntrySignatures, shownRows);
+      reconcileCheckoutEntries(container, next, shownRows);
       placeRowActions(container);
       syncRowMenu();
       return;
@@ -696,7 +663,6 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
         const rowsElement = document.createElement("div");
         rowsElement.className = "switcher-repo-rows";
         element.append(heading, rowsElement);
-        checkoutEntrySignatures.set(element, `repository:${key}`);
       }
       // Repositories sharing a name carry their path (or id) as a muted
       // second part: in the heading, the shortest tail that tells them apart
@@ -719,10 +685,10 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
       else if (heading.title !== group.detail) heading.title = group.detail;
       const groupLabel = group.detail === null ? group.name : `${group.name}, ${group.detail}`;
       if (element.getAttribute("aria-label") !== groupLabel) element.setAttribute("aria-label", groupLabel);
-      reconcileCheckoutEntries(element.querySelector(".switcher-repo-rows")!, rows, checkoutEntrySignatures, shownRows);
+      reconcileCheckoutEntries(element.querySelector(".switcher-repo-rows")!, rows, shownRows);
       nextGroups.push(element);
     }
-    reconcileCheckoutEntries(container, nextGroups, checkoutEntrySignatures);
+    reconcileCheckoutEntries(container, nextGroups);
     placeRowActions(container);
     syncRowMenu();
   };
