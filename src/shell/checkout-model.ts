@@ -294,7 +294,9 @@ export function layoutCheckouts(
 }
 
 export type CheckoutRow = {
-  // Line 1: the checkout's name.
+  // Line 1: the checkout's pull request (when its branch has one), else its
+  // name.
+  pullRequest: { number: number; title: string } | null;
   name: string;
   // Line 2: muted facts as shown; `state` is the one state word, if any.
   facts: string[];
@@ -312,13 +314,16 @@ export function checkoutRow(
   workspaces: HubWorkspaceSummary[],
   workspace: HubWorkspaceSummary,
   activity: WorkspaceActivityMap,
+  options: { pullRequest?: { number: number; title: string } | null } = {},
 ): CheckoutRow {
   const name = checkoutName(workspace);
+  const pullRequest = options.pullRequest ?? null;
   const facts: string[] = [];
-  // A Git checkout's branch, unless line 1 already is it.
+  // A Git checkout's branch, unless line 1 already is it (a pull request on
+  // line 1 leaves the branch to line 2).
   if (checkoutRepositoryKey(workspaces, workspace) !== null) {
     const branch = checkoutBranchLabel(workspace);
-    if (branch !== name) facts.push(branch);
+    if (pullRequest !== null || branch !== name) facts.push(branch);
   }
   const spokenFacts = [...facts];
   const detail = checkoutDetail(workspaces, workspace);
@@ -328,7 +333,7 @@ export function checkoutRow(
   }
   const state = checkoutStateWord(workspace, activity, workspaces);
   const mark = !workspace.running || workspace.availability ? "hollow" : state?.tone === "working" ? "busy" : "live";
-  return { name, facts, spokenFacts, state, mark };
+  return { pullRequest, name, facts, spokenFacts, state, mark };
 }
 
 // Folds an activity update into the hub state list: `running` is the fact

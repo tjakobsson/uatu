@@ -206,9 +206,11 @@
         </div>
 
         <!-- The workspace switcher's desktop chip (shell/switcher.ts): hidden
-             unless the session is served through a uatu hub, and hidden in
-             touch mode, where the tab bar's switcher button takes its place.
-             It names the checkout this page works in. -->
+             unless the session is served through a uatu hub or serves GitHub
+             data, and hidden in touch mode, where the tab bar's switcher
+             button takes its place. Line 1 names the checkout this page
+             works in; line 2, only while a pull request is viewed, says so
+             with the way back. -->
         <div class="sidebar-hub-row" id="hub-control" hidden>
           <div class="switcher-chip">
             <button
@@ -236,8 +238,12 @@
                 <path d="M5 6.5 8 3.5l3 3M5 9.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
               </svg>
             </button>
+            <div id="switcher-chip-viewing" class="switcher-chip-viewing" hidden></div>
           </div>
         </div>
+        <!-- The Viewing strip on the Files tab (touch): `Viewing #n` with
+             `← Back to <branch>`, only while a pull request is viewed. -->
+        <div id="viewing-strip-files" class="viewing-strip" hidden></div>
         <div class="sidebar-mode-row" id="sidebar-mode-row">
           <button
             id="follow-toggle"
@@ -277,9 +283,30 @@
         </div>
 
         <div class="sidebar-body pane-stack">
+          <!-- Pull request (src/sidebar/pull-request-pane.ts). Authored
+               unavailable: it joins the stack only once the session answers
+               with GitHub data, so sessions without it never show it. -->
+          <section class="sidebar-pane" data-pane-id="pull-request" data-pane-unavailable hidden>
+            <header class="pane-header">
+              <h2>Pull request</h2>
+              <div class="pane-meta"><span id="pull-request-pane-meta" class="pr-pane-meta"></span><span id="pull-request-updated" class="pr-pane-updated" aria-hidden="true" hidden>Updated just now</span></div>
+              <div class="pane-actions">
+                <button id="pull-request-browse" class="pane-action" type="button" aria-label="Browse pull requests…" title="Browse pull requests: open another one"><svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="6.75" cy="6.75" r="4.75"/><path d="m10.25 10.25 4 4"/></svg></button>
+                <button id="pull-request-refresh" class="pane-action" type="button" aria-label="Refresh pull request from GitHub" title="Refresh from GitHub">↻</button>
+                <button class="pane-action" type="button" data-pane-collapse="pull-request" aria-label="Collapse Pull request" title="Collapse pane">−</button>
+                <button class="pane-action" type="button" data-pane-hide="pull-request" aria-label="Hide Pull request" title="Hide pane">×</button>
+              </div>
+            </header>
+            <div id="pull-request-pane" class="pane-body pull-request-pane-body"></div>
+            <p id="pull-request-live" class="sr-only" role="status" aria-live="polite"></p>
+            <div class="pane-resizer" data-pane-resizer="pull-request" role="separator" aria-orientation="horizontal" aria-label="Resize Pull request"></div>
+          </section>
           <section class="sidebar-pane" data-pane-id="change-overview">
             <header class="pane-header">
               <h2>Change Overview</h2>
+              <!-- "Local branch" whenever this pane's comparison isn't the
+                   pull request's diff (sidebar/pull-request-scope.ts). -->
+              <div class="pane-meta"><span id="change-overview-scope" class="pane-scope-note" hidden></span></div>
               <div class="pane-actions">
                 <button class="pane-action" type="button" data-pane-collapse="change-overview" aria-label="Collapse Change Overview" title="Collapse pane">−</button>
                 <button class="pane-action" type="button" data-pane-hide="change-overview" aria-label="Hide Change Overview" title="Hide pane">×</button>
@@ -380,6 +407,23 @@
                   <input id="files-query" type="search" aria-label="Filter filenames and paths" placeholder="Filter files" title="Filter filenames and paths" autocomplete="off" spellcheck="false">
                   <button id="files-query-clear" type="button" aria-label="Clear filename filter" title="Clear filename filter">×</button>
                 </div>
+              </div>
+              <!-- A picked pull request's changed files, in place of the
+                   toolbar and the workspace tree (sidebar/pull-request-scope.ts). -->
+              <div id="pr-scope" class="pr-scope" hidden>
+                <!-- One toolbar row on desktop (the pane's chrome, so its
+                     minimum height keeps tree rows below it); two on touch. -->
+                <div class="pr-scope-head pane-toolbar">
+                  <div id="pr-scope-bar" class="pr-scope-bar"></div>
+                  <!-- Changed files only, or every file at the PR head (the head's
+                       tree; opening one shows it in the PR file view). -->
+                  <div id="pr-scope-switch" class="view-control pr-scope-switch" role="radiogroup" aria-label="Files to list">
+                    <button type="button" class="view-segment is-active" role="radio" aria-checked="true" data-pr-scope-mode="changed">Changed <span class="pr-scope-switch-count" data-pr-scope-changed-count></span></button>
+                    <button type="button" class="view-segment" role="radio" aria-checked="false" tabindex="-1" data-pr-scope-mode="all">All files</button>
+                  </div>
+                </div>
+                <div id="pr-scope-tree" class="tree" aria-label="Files changed in the pull request"></div>
+                <p id="pr-scope-message" class="tree-empty" hidden></p>
               </div>
               <div id="tree" class="tree"></div>
               <div id="recent-files" class="recent-files" hidden></div>
@@ -545,9 +589,12 @@
            somewhere to hand focus back to. It is never focused automatically —
            only by user action or by dismissing find. -->
       <main class="preview-shell" tabindex="-1">
+        <!-- The Viewing strip on the Preview tab (touch; desktop while the
+             sidebar is collapsed). -->
+        <div id="viewing-strip-preview" class="viewing-strip" hidden></div>
         <header class="preview-header">
           <div class="preview-heading">
-            <p class="eyebrow">Preview</p>
+            <p class="eyebrow"><span class="eyebrow-preview">Preview</span><span class="eyebrow-pull-request">Pull request</span></p>
             <h2 id="preview-title">No document selected</h2>
             <div class="preview-meta">
               <code id="preview-path">Waiting for viewable files</code>
@@ -562,6 +609,26 @@
             <div id="file-facts-strip" class="file-facts-strip" hidden></div>
           </div>
           <div class="preview-toolbar" role="group" aria-label="Preview controls">
+            <!-- The pull request preview's own tabs; shown only while it is
+                 the preview target (html[data-preview-kind]). -->
+            <div id="pr-view-control" class="view-control pr-view-control" role="tablist" aria-label="Pull request view">
+              <button id="pr-tab-conversation" class="view-segment" type="button" role="tab" aria-controls="pr-panel-conversation" data-pr-tab="conversation">Conversation <span class="pr-tab-count" data-pr-tab-count="conversation"></span></button>
+              <button id="pr-tab-files" class="view-segment" type="button" role="tab" aria-controls="pr-panel-files" tabindex="-1" data-pr-tab="files"><span>Files<span class="pr-tab-long"> changed</span></span> <span class="pr-tab-count" data-pr-tab-count="files"></span></button>
+              <!-- The open file of the PR file view (pull-request-file.ts), a
+                   crumb tab while one is open or was last opened. -->
+              <button id="pr-tab-file" class="view-segment pr-tab-file" type="button" role="tab" aria-controls="preview" tabindex="-1" data-pr-tab="file" hidden><svg class="pr-icon" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6"/></svg><span class="pr-tab-file-name" data-pr-tab-file-name></span></button>
+            </div>
+            <!-- The file view: ‹ n of m › through the changed files in tree
+                 order; the counter opens Jump to file. -->
+            <div id="pr-file-nav" class="pr-file-nav" role="group" aria-label="Changed files" hidden></div>
+            <!-- Touch mode: the review state in the tabs row (diff-review.ts
+                 renderReviewBar, surface "header"): Review, or Finish (n)
+                 while a review is pending. -->
+            <div id="pr-view-review" class="pr-header-review" role="region" aria-label="Your review" hidden></div>
+            <a id="pr-view-github" class="action-icon pr-view-github" href="#" target="_blank" rel="noopener noreferrer" title="Open on GitHub" aria-label="Open on GitHub (opens in a new tab)">↗</a>
+            <!-- Files changed: the one Jump to file control (the list of every
+                 file), at the end of the pinned tabs row. -->
+            <button id="pr-view-jump" class="pr-view-jump" type="button" hidden aria-label="Jump to file" title="Jump to file"><svg class="pr-icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6h12M9 12h12M9 18h12"/><path d="M4 6h.01M4 12h.01M4 18h.01"/></svg><span class="pr-view-jump-label">Jump to file</span></button>
             <div
               id="view-control"
               class="view-control"
@@ -1341,9 +1408,9 @@
       </button>
       </div>
       <!-- The switcher button (workspace-switcher): not a tab. It names the
-           checkout this page works in, carries the other workspaces'
-           attention badge, and opens the switcher. Hidden unless the page is
-           served through a uatu hub. -->
+           checkout this page works in, carries an eye pill while a pull
+           request is viewed and the other workspaces' attention badge, and
+           opens the switcher. Hidden unless the switcher is offered. -->
       <button
         id="switcher-button"
         class="touch-switcher"
@@ -1356,6 +1423,10 @@
       >
         <span class="touch-switcher-top">
           <svg class="switcher-glyph" viewBox="0 0 16 16" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="4.5" cy="3.5" r="1.6"/><circle cx="4.5" cy="12.5" r="1.6"/><circle cx="11.5" cy="5.5" r="1.6"/><path d="M4.5 5.1v5.8M11.5 7.1c0 2.6-3.2 2.4-6.2 4"/></svg>
+          <span class="switcher-eye-pill" aria-hidden="true" hidden>
+            <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8s-2.4 4.5-6.5 4.5S1.5 8 1.5 8Z"/><circle cx="8" cy="8" r="1.9"/></svg>
+            <span class="switcher-eye-pill-number"></span>
+          </span>
         </span>
         <span class="touch-switcher-name" aria-hidden="true"></span>
         <span class="hub-activity-badge" aria-hidden="true" hidden></span>
@@ -1389,7 +1460,7 @@
               aria-autocomplete="list"
               aria-expanded="false"
               aria-controls="switcher-checkouts"
-              aria-label="Search checkouts"
+              aria-label="Search checkouts and pull requests"
             />
           </div>
           <div class="switcher-scroll">
@@ -1403,12 +1474,25 @@
                    outside the listbox, which holds only options and groups,
                    laid over its row's right end. -->
               <div class="switcher-row-actions"></div>
+              <div id="switcher-creating" class="switcher-list switcher-creating" role="list" aria-label="Being created" hidden></div>
+            </section>
+            <section id="switcher-pull-requests-section" class="switcher-section" role="group" aria-labelledby="switcher-pull-requests-heading" hidden>
+              <div class="switcher-section-head">
+                <h3 id="switcher-pull-requests-heading">Pull requests<span id="switcher-pr-repo" class="switcher-pr-repo"></span></h3>
+                <span id="switcher-repo-menu-slot"></span>
+                <span id="switcher-filter-slot" class="switcher-section-action"></span>
+              </div>
+              <div id="switcher-pr-notes"></div>
+              <div id="switcher-pull-requests" class="switcher-list" role="listbox" aria-labelledby="switcher-pull-requests-heading"></div>
+              <div id="switcher-pr-more"></div>
             </section>
           </div>
           <div id="switcher-footer" class="switcher-footer" hidden></div>
         </div>
       </div>
+      <div id="switcher-step" class="switcher-step" role="group" hidden></div>
     </div>
+    <p id="switcher-live" class="sr-only" role="status" aria-live="polite"></p>
 
     <div
       id="terminal-confirm"

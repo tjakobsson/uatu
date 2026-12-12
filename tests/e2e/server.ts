@@ -55,6 +55,12 @@ import { createWatchSession } from "../../src/server/watch-session";
 import { startMediaHttpBoundary, type MediaHttpBoundary } from "../../src/server/media-http-boundary";
 import { classifyFile } from "../../src/document/classify";
 import { collectRepositorySnapshots } from "../../src/document/git-data";
+import { GitHubApi } from "../../src/github/api";
+import { FakeGithubService } from "../../src/github/fake";
+import { GhGithubService } from "../../src/github/gh-service";
+import { clearPullRequestBases, onPullRequestBaseChange } from "../../src/document/pull-request-base";
+import { GITHUB_FAKE_ENV, GITHUB_FAKE_SCENARIO_ENV, type GithubService } from "../../src/github/service";
+import { FakeGitHub } from "../fixtures/github-fake";
 import {
   buildFetchFallback,
   buildRoutes,
@@ -105,6 +111,8 @@ let nativeWatch = false;
 let failDiscovery = false;
 let activeWorkspaceRoot = E2E_WORKSPACE_ROOT;
 let activeEntries: WatchEntry[] = [];
+// The second watched repository a reset's `secondRepository` asked for.
+let secondRepositoryRoot: string | null = null;
 let personalState: Record<string, unknown> = { version: 1 };
 const fakeChatAgent = new FakeE2EChatService({
   agentName: process.env.UATU_E2E_PRIMARY_AGENT_NAME ?? undefined,
@@ -268,6 +276,8 @@ const terminalEnabled = await terminalBackendAvailable();
 const initialSession = await createSession({ resetWorkspace: process.env.UATU_E2E_PRESERVE_WORKSPACE !== "1" });
 let watchSession = initialSession.session;
 let sessionToken = initialSession.token;
+// As src/cli.ts does: a new pull request base collects Git data again.
+onPullRequestBaseChange(() => watchSession.requestRepositoryCollection());
 
 // The brokered live stream, exactly as a hub would mount it, over this one
 // workspace: the SPA opens only /api/hub/live, so the harness brokers its
@@ -356,6 +366,20 @@ async function handleE2EReset(request: Request): Promise<Response> {
     releaseRepositories?: boolean;
     nativeWatch?: boolean;
     failDiscovery?: boolean;
+    // Serve /api/github/* from a fresh in-memory fake (src/github/fake.ts),
+    // `true` or a scenario name. `"transport"` instead runs the real service
+    // (src/github/gh-service.ts) over the transport-level fake
+    // (tests/fixtures/github-fake.ts, fixture acme/widgets) with `origin` at
+    // github.com/acme/widgets; it needs `git: true`. Absent: every GitHub
+    // route answers 404, as before, so suites that don't ask see no pull
+    // request surfaces.
+    github?: boolean | string;
+    // A second watched root beside the workspace: a separate Git repository
+    // named `docs-site` (in the OS temp directory), so the session has two
+    // repositories. Needs `git: true`. `"github"` also gives it `origin` at
+    // github.com/acme/docs, which the transport fake answers with the same
+    // pull requests as acme/widgets (with `github: "transport"`).
+    secondRepository?: boolean | "github";
   } = {};
   try {
     const text = await request.text();
@@ -412,7 +436,14 @@ async function handleE2EReset(request: Request): Promise<Response> {
     typeof body.respectGitignore === "boolean" ? body.respectGitignore : true;
   activeFollow = typeof body.follow === "boolean" ? body.follow : true;
   personalState = { version: 1 };
+  clearPullRequestBases();
+  e2eGithubTransport = null;
+  e2eGithubBare = null;
+  await Promise.all(e2eGithubRemotes.splice(0).map(remote => fs.rm(remote, { recursive: true, force: true })));
+  e2eGithub = body.github && body.github !== "transport" ? new FakeGithubService({ scenario: typeof body.github === "string" ? body.github : undefined }) : environmentGithub();
 
+  if (secondRepositoryRoot) await fs.rm(path.dirname(secondRepositoryRoot), { recursive: true, force: true });
+  secondRepositoryRoot = null;
   const previousWorkspaceRoot = activeWorkspaceRoot;
   activeWorkspaceRoot = E2E_WORKSPACE_ROOT;
   await resetE2EWorkspace();
@@ -449,6 +480,21 @@ async function handleE2EReset(request: Request): Promise<Response> {
   if (discoveryGate || failDiscovery) await fs.writeFile(path.join(activeWorkspaceRoot, "indexing-gate.unknown"), "Waiting for discovery\n");
   if (body.git) {
     await initE2EGitRepository();
+  }
+  if (body.git && body.secondRepository) secondRepositoryRoot = await initSecondRepository();
+  if (secondRepositoryRoot && body.secondRepository === "github") await safeGit(secondRepositoryRoot, ["remote", "add", "origin", "git@github.com:acme/docs.git"]);
+  if (body.github === "transport") {
+    await safeGit(activeWorkspaceRoot, ["remote", "add", "origin", "git@github.com:acme/widgets.git"]);
+    e2eGithubTransport = new FakeGitHub({ siblings: body.secondRepository === "github" ? ["docs"] : [] });
+    e2eGithub = new GhGithubService({
+      api: new GitHubApi(e2eGithubTransport),
+      mode: "full",
+      repositoryRoot: id => watchSession.getRepositories()?.find(repository => repository.id === id)?.rootPath ?? null,
+      // Hermetic: no global or system Git config takes part in a fetch, which
+      // `/__e2e/github` points at a local bare remote (never github.com).
+      gitEnv: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+      log: () => undefined,
+    });
   }
   if (body.dirty) {
     for (const [relativePath, contents] of Object.entries(body.dirty)) {
@@ -906,6 +952,120 @@ async function handleE2EChat(request: Request): Promise<Response> {
   return Response.json({ error: "invalid chat control" }, { status: 400 });
 }
 
+// The process's own GitHub backend: the in-memory fake when it opts in with
+// UATU_GITHUB_FAKE=1, as a real child has it (hub-fixtures.ts sets it for
+// `hubGithubFake` specs, whose children are never reset over HTTP). Never
+// the real `gh` transport (github-guard.test.ts checks this file).
+function environmentGithub(): GithubService | null {
+  return process.env[GITHUB_FAKE_ENV] === "1" ? new FakeGithubService({ scenario: process.env[GITHUB_FAKE_SCENARIO_ENV] }) : null;
+}
+
+// The PR review backend for the current test: what its reset asked for, else
+// the process's own.
+let e2eGithub: GithubService | null = environmentGithub();
+// The transport fake behind the real service (`github: "transport"`), and the
+// bare remotes `/__e2e/github` made for it.
+let e2eGithubTransport: FakeGitHub | null = null;
+const e2eGithubRemotes: string[] = [];
+
+// The bare remote standing in for GitHub's Git side of #42, once
+// `own-pull-request` made it (`push-head` commits there).
+let e2eGithubBare: string | null = null;
+
+// `/__e2e/github` (transport mode only): makes fixture pull request #42 the
+// workspace's own. The checkout moves to its head branch `feature/login` at
+// HEAD; a local bare clone stands in for GitHub's Git side (it publishes
+// `refs/pull/42/head`, and `url.<bare>.insteadOf` sends every fetch of
+// `origin` there: nothing reaches github.com); `files` become #42's changed
+// files, with the patches Git computes against `main`. `base` picks D7's case:
+// `exact` (GitHub's base commit is `main`, local), `stale` (GitHub's base is
+// one commit past the local `origin/main`, published only on the bare remote)
+// or `missing` (a base branch that exists nowhere locally). `commit` writes
+// and commits files on the branch first (their paths may then be `files`);
+// `threadPath` moves #42's line threads (a current one, an old-side one and
+// an outdated one) to that file.
+type OwnPullRequestBody = { files?: string[]; base?: "exact" | "stale" | "missing"; commit?: Record<string, string>; threadPath?: string };
+async function makeOwnPullRequest(body: OwnPullRequestBody): Promise<Response> {
+  const fake = e2eGithubTransport;
+  if (!fake) return Response.json({ error: "reset with github: \"transport\" first" }, { status: 409 });
+  const root = activeWorkspaceRoot;
+  const git = async (cwd: string, args: string[]) => {
+    const result = await safeGit(cwd, ["-c", "commit.gpgsign=false", ...args]);
+    if (!result.ok) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+    return result.stdout.trim();
+  };
+  const main = await git(root, ["rev-parse", "main"]);
+  const bare = await fs.mkdtemp(path.join(os.tmpdir(), "uatu-e2e-github-"));
+  e2eGithubRemotes.push(bare);
+  await git(os.tmpdir(), ["clone", "--quiet", "--bare", root, bare]);
+  await git(root, ["checkout", "--quiet", "-b", "feature/login"]);
+  if (body.commit) {
+    for (const [relativePath, contents] of Object.entries(body.commit)) {
+      await fs.writeFile(path.join(root, relativePath), contents, "utf8");
+      await git(root, ["add", "--", relativePath]);
+    }
+    await git(root, ["commit", "--quiet", "-m", "pull request files"]);
+    await git(bare, ["fetch", "--quiet", root, "feature/login"]);
+  }
+  const head = await git(root, ["rev-parse", "HEAD"]);
+  await git(bare, ["update-ref", "refs/pull/42/head", head]);
+  await git(root, ["config", `url.${bare}.insteadOf`, "git@github.com:acme/widgets.git"]);
+  const base = body.base ?? "exact";
+  if (base === "missing") {
+    fake.setBase(42, "release/9.9", "9".repeat(40));
+  } else {
+    await git(root, ["update-ref", "refs/remotes/origin/main", main]);
+    let baseOid = main;
+    if (base === "stale") {
+      baseOid = await git(bare, ["commit-tree", `${main}^{tree}`, "-p", main, "-m", "main moved on GitHub"]);
+      await git(bare, ["update-ref", "refs/heads/main", baseOid]);
+    }
+    fake.setBase(42, "main", baseOid);
+  }
+  fake.pushHead(42, head);
+  const files = [];
+  for (const file of body.files ?? []) {
+    const diff = await git(root, ["diff", "--no-ext-diff", `${main}...HEAD`, "--", file]);
+    const patch = diff.slice(Math.max(0, diff.indexOf("@@")));
+    const additions = patch.split("\n").filter(line => line.startsWith("+")).length;
+    const deletions = patch.split("\n").filter(line => line.startsWith("-")).length;
+    files.push({ filename: file, status: diff.includes("new file mode") ? "added" : "modified", additions, deletions, changes: additions + deletions, patch });
+  }
+  fake.setFiles(42, files);
+  if (body.threadPath) {
+    for (const thread of fake.record(42).reviewThreads.nodes) {
+      if (thread.subjectType === "LINE") thread.path = body.threadPath;
+    }
+  }
+  e2eGithubBare = bare;
+  return Response.json({ ok: true, head, main });
+}
+
+// `/__e2e/github { action: "push-head", files }`: #42 gets a new commit on
+// GitHub only. The commit is made in the bare remote (root-level `files`
+// rewritten), published as `refs/pull/42/head`, and named by the transport
+// fake; the checkout doesn't have it until a fetch.
+async function pushOwnPullRequestHead(body: { files?: Record<string, string> }): Promise<Response> {
+  const fake = e2eGithubTransport;
+  const bare = e2eGithubBare;
+  if (!fake || !bare) return Response.json({ error: "make the own pull request first" }, { status: 409 });
+  const git = async (args: string[], input?: string) => {
+    const result = await safeGit(bare, ["-c", "commit.gpgsign=false", "-c", "user.name=GitHub", "-c", "user.email=github@example.test", ...args], input === undefined ? {} : { input });
+    if (!result.ok) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+    return result.stdout.trim();
+  };
+  const previous = await git(["rev-parse", "refs/pull/42/head"]);
+  const entries = new Map((await git(["ls-tree", previous])).split("\n").filter(Boolean).map(line => [line.slice(line.indexOf("\t") + 1), line]));
+  for (const [name, contents] of Object.entries(body.files ?? {})) {
+    const blob = await git(["hash-object", "-w", "--stdin"], contents);
+    entries.set(name, `100644 blob ${blob}\t${name}`);
+  }
+  const tree = await git(["mktree"], `${[...entries.values()].join("\n")}\n`);
+  const head = await git(["commit-tree", tree, "-p", previous, "-m", "more work on GitHub"]);
+  await git(["update-ref", "refs/pull/42/head", head]);
+  fake.pushHead(42, head);
+  return Response.json({ ok: true, head });
+}
 let server: ReturnType<typeof Bun.serve>;
 let boundary: MediaHttpBoundary<ReturnType<typeof Bun.serve>> | undefined;
 let workspaceRoutes!: ReturnType<typeof buildRoutes>;
@@ -969,6 +1129,9 @@ const inner = Bun.serve({
       handleE2EReset,
       handleE2EPersonalState,
       handleE2EChat,
+      // Read per request: a reset may switch the fake on or off. Never the
+      // real `gh` transport (github-guard.test.ts checks this file).
+      get github() { return e2eGithub; },
     })),
   },
   fetch: async (request, srv) => {
@@ -978,6 +1141,12 @@ const inner = Bun.serve({
     // Root-relative for the comparisons below; outside the prefix the
     // fallback answers 404 itself.
     const pathname = stripBasePath(url.pathname, E2E_BASE_PATH);
+    if (pathname === "/__e2e/github" && request.method === "POST") {
+      const body = (await request.json().catch(() => ({}))) as { action?: string };
+      if (body.action === "own-pull-request") return makeOwnPullRequest(body as OwnPullRequestBody);
+      if (body.action === "push-head") return pushOwnPullRequestHead(body as { files?: Record<string, string> });
+      return Response.json({ error: "unknown action" }, { status: 400 });
+    }
     if (pathname === "/__e2e/terminal-sessions-delay") {
       if (request.method === "POST") {
         const body = (await request.json()) as { release?: boolean };
@@ -1132,7 +1301,7 @@ async function createSession(options: { resetWorkspace: boolean }) {
   }
   const entryPaths = activeFilePath
     ? [`${activeWorkspaceRoot}/${activeFilePath}`]
-    : [activeWorkspaceRoot];
+    : [activeWorkspaceRoot, ...(secondRepositoryRoot ? [secondRepositoryRoot] : [])];
   const entries = await resolveWatchRoots(entryPaths, process.cwd());
   activeEntries = entries;
   const heldDiscovery = discoveryGate;
@@ -1157,6 +1326,17 @@ async function createSession(options: { resetWorkspace: boolean }) {
   if (heldDiscovery) void started.catch(error => console.error(error));
   else await started;
   return { session, token };
+}
+
+// `docs-site`: a one-commit repository on `main` with no remote.
+async function initSecondRepository(): Promise<string> {
+  const root = path.join(await fs.mkdtemp(path.join(os.tmpdir(), "uatu-e2e-second-")), "docs-site");
+  await fs.mkdir(root, { recursive: true });
+  await fs.writeFile(path.join(root, "GUIDE.md"), "# Docs site\n\nThe second repository.\n", "utf8");
+  await safeGit(root, ["init", "--initial-branch=main"]);
+  await safeGit(root, ["add", "."]);
+  await safeGit(root, ["-c", "commit.gpgsign=false", "-c", "user.name=Uatu Test", "-c", "user.email=uatu@example.test", "commit", "-m", "docs site"]);
+  return root;
 }
 
 async function initE2EGitRepository() {

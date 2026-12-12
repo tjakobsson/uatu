@@ -40,6 +40,7 @@ import { AttentionNotices, renderAttentionNotices } from "./attention-notice";
 import {
   applyWorkspaceActivity,
   checkoutName,
+  checkoutBranchLabel,
   checkoutStateWord,
   chipBranchLabel,
   currentSessionRunning,
@@ -268,7 +269,8 @@ export function initHubNav(): void {
   // node cannot carry it. Cleared once the workspace runs.
   const rowStart = new Map<string, StartState>();
 
-  // A start of `workspace` from the switcher: a row or the status card. Only
+  // A start of `workspace` from the switcher: a row, the status card, or Go
+  // to its worktree (a pull request's). Only
   // a successful start of ANOTHER workspace navigates:
   // the current one is already on screen, and its page recovers from the
   // stream once the session is back (the connection indicator offers the
@@ -342,6 +344,31 @@ export function initHubNav(): void {
     startCurrent: () => {
       const current = latest.find(entry => entry.id === currentId);
       if (current) startAndGo(current);
+    },
+    // The current repository's checkout of `branch` (a pull request's), if any.
+    findCheckout: branch => {
+      const main = checkoutsView.mainCheckout();
+      if (!main) return null;
+      const match = latest.find(entry => (entry.id === main.id || entry.parentId === main.id) && entry.branch === branch && !entry.detached);
+      if (!match) return null;
+      const state = checkoutStateWord(match, activity, latest);
+      return { id: match.id, label: checkoutBranchLabel(match), current: match.id === currentId, state: state?.text ?? null, tone: state?.tone ?? null };
+    },
+    goTo: id => {
+      const workspace = latest.find(entry => entry.id === id);
+      if (!workspace || workspace.availability) return;
+      if (workspace.running) hubNavigation(hubWorkspaceUrl(workspace.id));
+      else startAndGo(workspace);
+    },
+    repositoryName: () => {
+      const main = checkoutsView.mainCheckout();
+      return main ? workspaceName(main) : "this repository";
+    },
+    // A pull request checkout is created from the main checkout, through the
+    // Hub's published worktree family (shell/pull-request-checkout.ts).
+    worktreeSource: () => {
+      const main = checkoutsView.mainCheckout();
+      return worktreeApi && main?.createWorktree ? { api: worktreeApi, sourceId: main.id } : null;
     },
     footerLinks: () => [
       { label: "Hub dashboard", href: "/" },

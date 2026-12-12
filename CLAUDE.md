@@ -108,8 +108,11 @@ src/
 │                   visible rectangle and device safe areas), tab-bar (touch mode's
 │                   bottom Files/Preview/Chat/Terminal tabs), switcher (the
 │                   workspace switcher: the tab bar's fifth button, the
-│                   desktop chip, one dialog saying where you work;
-│                   switcher-model holds its own pure rules) + hub-nav (the
+│                   desktop chip, one dialog saying where you work and what
+│                   you view, its Pull requests and the view-or-check-out
+│                   choice; switcher-model holds its own pure rules;
+│                   pull-request-checkout creates a pull request's worktree
+│                   through the Hub's worktree family) + hub-nav (the
 │                   Hub's part: workspace list, live activity, and session
 │                   reconciliation) + checkout-model (pure Hub checkout
 │                   classification, naming, ordering, grouping, row rules,
@@ -129,7 +132,19 @@ src/
 │                   event) — the app-wide chrome and
 │                   the appState singleton
 ├── preview/        the right pane — mounting rendered HTML, view-mode
-│                   chooser, layout (split/stacked), diff view,
+│                   chooser (view-host lets the PR file view take it),
+│                   layout (split/stacked), diff view (and
+│                   diff-pr-review: its pull request threads, inline only
+│                   when the session proves it is the PR's diff;
+│                   pr-file-link: "Review this file in #n"), the pull
+│                   request preview: pull-request-view (Conversation /
+│                   Files changed / the file crumb), diff-review (Files
+│                   changed with inline review; diff-review-lines its
+│                   keyboard and line mapping), pull-request-file (one file
+│                   at the PR head in Rendered / Source / Diff, thread
+│                   marks; pure rules in pull-request-file-model),
+│                   pr-composer + pr-drafts (composer and its page-local
+│                   drafts), review-dialogs (finish / discard),
 │                   svg-images (visibility-bound image loading and suspension),
 │                   mermaid (theme, lazy-render re-observation), media-zoom
 │                   (inline zoom and the viewer for preview images and
@@ -169,10 +184,13 @@ src/
 │                   ignored-visibility (Files options), panes
 │                   shell/render, change-overview, git-log, files-filter,
 │                   search-pane (⇧⌘F project search: pane + result model +
-│                   open-and-jump), pane-stack (the pure height allocation
-│                   with per-pane minimums); in touch mode the whole pane
-│                   stack renders fullscreen as the Files tab, an accordion
-│                   with one pane expanded
+│                   open-and-jump), pull-request-pane (the branch's or the
+│                   viewed pull request: summary, review, merge readiness),
+│                   pull-request-scope (+ -model: the Files pane's tree of a
+│                   viewed PR's changed or all files), pane-stack (the pure
+│                   height allocation with per-pane minimums); in touch mode
+│                   the whole pane stack renders fullscreen as the Files tab,
+│                   an accordion with one pane expanded
 ├── terminal/       the embedded xterm panel — client + server +
 │                   auth + pty + pane-state + panel UI
 ├── cli/            CLI domain — parse (flags, usage text, and the refusal
@@ -201,8 +219,15 @@ src/
 ├── document/       document + repository git concerns — metadata, diff,
 │                   classify, git-base-ref, git-data (the repository-level
 │                   sweep: changed files, commit log, repo metadata),
-│                   language detection
-├── render/         source → HTML (markdown, asciidoc, mermaid sanitization)
+│                   language detection; git-objects (a commit's blobs and
+│                   tree straight from Git, LFS pointers), pull-request-refs
+│                   (the explicit, narrow pull request fetch into
+│                   refs/uatu/pull/<n>/head, pruned to 20), pull-request-base
+│                   (the branch's pull request base that `base` resolves
+│                   from, set by the GitHub service; no src/github import)
+├── render/         source → HTML (markdown, asciidoc, mermaid sanitization;
+│                   `sourceLines` adds each block's `data-source-line` for
+│                   the PR file view's Rendered thread markers)
 ├── ignore/         engine + config (the `.uatu.json ignore` block — explicit
 │                   exposure excludes, narrow build/dist output includes, and
 │                   legacy initial ignored-visibility defaults)
@@ -244,6 +269,23 @@ src/
 │                   handle to a running session); its real-process check is
 │                   `session.integration.test.ts`, its test adapter
 │                   `tests/contracts/session-link.ts`
+├── github/         GitHub pull request review — service (the GithubService
+│                   seam and the UATU_GITHUB off|read|full choice) + gh-service
+│                   (the real one: detection, event-driven refresh, writes
+│                   with re-checks; error: the routes' refusal type) over gh (the `gh api` transport: argv,
+│                   stdin bodies, --include) + api + classify (statuses from
+│                   status/headers/GraphQL errors) + remote (base repository,
+│                   branch facts) + ops/ (one pinned query and soft parser per
+│                   call, readiness) + markdown + anchoring (whether a document
+│                   Diff is the pull request's own diff, design D8); fake +
+│                   fake-data (the
+│                   in-memory demo backend, UATU_GITHUB_FAKE=1); http (the
+│                   /api/github/* handlers); the browser half: client,
+│                   pull-request-store, availability, readiness, present,
+│                   connect. tests/fixtures/github-fake.ts is the
+│                   transport-level fake over hand-written fixtures;
+│                   tests/fixtures/pull-request-remote.ts a local bare
+│                   remote standing in for GitHub's Git side
 ├── watchdog/       main + capture — heartbeat-driven hang recovery
 ├── debug/          cache + metrics + the heartbeat integration test
 ├── pwa/            PWA assets, shared browser notification enrollment UI,
@@ -252,7 +294,10 @@ src/
                     + worktree-branches (the worktree wire DTOs/errors and
                     branch/destination rules shared by client and Hub),
                     document-updates (versioned snapshots/patches and the
-                    keyed reducer used by Hub and browser), hub-return (the
+                    keyed reducer used by Hub and browser), git-fetch-failure
+                    (what a failed `git fetch` said, for Hub and child),
+                    github-contract (the pull request wire types shared by
+                    child and browser), hub-return (the
                     Back location's storage key and record,
                     createHubReturnRules: its URL, label and credential
                     rules, and writeWhileShown: when to write it, shared by
@@ -265,7 +310,9 @@ src/
                     srcset (a srcset's candidates by the HTML parsing rules,
                     shared by the preview's pick and render/'s sanitizer),
                     link-click (whether a link click carries a modifier,
-                    shared by inline zoom and the preview's anchors)
+                    shared by inline zoom and the preview's anchors),
+                    tree-order (the Files pane's path order, shared by the PR
+                    scope and Files changed)
 ```
 
 Outside `src/`: `desktop/macos/` is **UatuCode Desktop**, the SwiftUI macOS

@@ -40,9 +40,19 @@ export function createHubReturnRules() {
   // sessionStorage write fails). The record must never hold one.
   const CREDENTIAL_PARAMS: readonly string[] = ["t"];
 
-  // What is open, from the URL: a commit, or a document's path. Null for the
+  // What is open, from the URL: a pull request (`#n`, with its title when
+  // `pullRequestTitle` knows it), a commit, or a document's path. Null for the
   // workspace's root.
-  const hubLocationDetail = (url: URL, basePath: string): string | null => {
+  const hubLocationDetail = (
+    url: URL,
+    basePath: string,
+    pullRequestTitle?: (number: number) => string | null,
+  ): string | null => {
+    const pr = url.searchParams.get("pr");
+    if (pr && /^[1-9]\d*$/.test(pr)) {
+      const title = pullRequestTitle?.(Number(pr)) ?? null;
+      return title ? `#${pr} ${title}` : `#${pr}`;
+    }
     const commit = url.searchParams.get("commit");
     if (commit) return `commit ${commit.slice(0, 7)}`;
     const prefix = basePath.endsWith("/") ? basePath.slice(0, -1) : basePath;
@@ -72,10 +82,11 @@ export function createHubReturnRules() {
     name: string,
     url: URL,
     basePath: string,
+    pullRequestTitle?: (number: number) => string | null,
   ): HubReturnLocation => ({
     workspace,
     path: folder,
-    label: hubLocationLabel(name, hubLocationDetail(url, basePath)),
+    label: hubLocationLabel(name, hubLocationDetail(url, basePath, pullRequestTitle)),
     href: hubReturnHref(url),
   });
 

@@ -63,13 +63,18 @@ describe("checkoutRow", () => {
 
   test("a worktree is named by its branch, which line 2 doesn't repeat; line 2 holds one state", () => {
     expect(checkoutRow(all, child, awaiting))
-      .toEqual({ name: "fix/pane-heights", facts: [], spokenFacts: [], state: { text: "Awaiting you", tone: "awaiting" }, mark: "live" });
+      .toEqual({ pullRequest: null, name: "fix/pane-heights", facts: [], spokenFacts: [], state: { text: "Awaiting you", tone: "awaiting" }, mark: "live" });
     expect(checkoutRow(all, child, new Map())).toMatchObject({ name: "fix/pane-heights", facts: [], state: null });
   });
 
   test("a main checkout: the repository, then its branch; stopped is hollow", () => {
     expect(checkoutRow(all, docs, new Map()))
-      .toEqual({ name: "octo-docs", facts: ["main"], spokenFacts: ["main"], state: { text: "Stopped", tone: "stopped" }, mark: "hollow" });
+      .toEqual({ pullRequest: null, name: "octo-docs", facts: ["main"], spokenFacts: ["main"], state: { text: "Stopped", tone: "stopped" }, mark: "hollow" });
+  });
+
+  test("a worktree whose branch has a pull request: the pull request on line 1, the branch on line 2", () => {
+    expect(checkoutRow(all, child, awaiting, { pullRequest: { number: 636, title: "fix(sidebar): restore pane heights" } }))
+      .toMatchObject({ pullRequest: { number: 636, title: "fix(sidebar): restore pane heights" }, name: "fix/pane-heights", facts: ["fix/pane-heights"] });
   });
 
   test("another repository's worktree leaves its repository to the group heading; a busy one has a spinner", () => {

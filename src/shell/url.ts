@@ -10,8 +10,10 @@ import { renderSidebar } from "../sidebar/shell";
 import { renderCommitMessage } from "../preview/commit-message";
 import { syncFollowToggle } from "./follow";
 import type { RepositorySnapshot } from "../shared/types";
-import { pushCommitPreview } from "./history";
-import { appState } from "./state";
+import { pushCommitPreview, pushPullRequestPreview } from "./history";
+import { appState, type SurfacePreviewMode } from "./state";
+import { pullRequestPreviewParams, pullRequestRepository, pullRequestStore, type PullRequestPreviewParams } from "../github/pull-request-store";
+
 import { setPreviewMode, setSelectedId } from "./selection";
 import { setFollowEnabled } from "./follow";
 
@@ -92,4 +94,93 @@ function renderCommitPreviewUnavailable(resolved: Exclude<CommitPreviewResolutio
     "Commit preview unavailable",
     `Commit ${resolved.sha} is not available in the current Git Log data for ${resolved.repository.label}.`,
   );
+}
+
+// --- Pull request preview (`?repository=<id>&pr=<n>[&tab=files]`) ---------
+
+export type PullRequestRenderOptions = Omit<PullRequestPreviewParams, "repositoryId" | "number">;
+type PullRequestRenderer = (mode: Extract<SurfacePreviewMode, { kind: "pull-request" }>, options?: PullRequestRenderOptions) => void;
+
+// The view (src/preview/pull-request-view.ts) registers itself when app.ts
+// loads it. A static import from here would pull the whole PR view into
+// shell/events.ts's import cycle and reorder module evaluation (TDZ).
+let renderPullRequestPreview: PullRequestRenderer = () => undefined;
+
+export function registerPullRequestPreviewRenderer(renderer: PullRequestRenderer): void {
+  renderPullRequestPreview = renderer;
+}
+
+export type { PullRequestPreviewParams };
+
+export function pullRequestPreviewParamsFromUrl(): PullRequestPreviewParams | null {
+  const url = new URL(window.location.href);
+  if (appPathname(url.pathname) !== "/") return null;
+  return pullRequestPreviewParams(url.searchParams, pullRequestRepository(appState.repositories)?.id ?? null);
+}
+
+// A `?pr=<n>` arrival before the session has collected Git data (a session
+// just started: documents are served first, repositories after) can't name
+// its repository yet. Boot waits instead of falling back to the default
+// document; the first repository update then opens the pull request, or,
+// once Git data is in with no repository to read it from, says so.
+let pendingPullRequest: { number: number; unavailable: () => void } | null = null;
+
+// `unavailable` runs when Git data arrives without a repository to read it
+// from (boot's notice over the default view).
+export function awaitPullRequestRepository(number: number, unavailable: () => void): void {
+  pendingPullRequest = { number, unavailable };
+}
+
+// Called after every repository update. True when it opened the preview.
+export function resolvePendingPullRequestPreview(): boolean {
+  const pending = pendingPullRequest;
+  if (pending === null) return false;
+  // The reader went elsewhere meanwhile: their choice stands.
+  if (appState.previewMode.kind !== "empty") {
+    pendingPullRequest = null;
+    return false;
+  }
+  const params = pullRequestPreviewParamsFromUrl();
+  if (params) {
+    pendingPullRequest = null;
+    activatePullRequestPreview(params, { pushHistory: false });
+    return true;
+  }
+  if (appState.repositoryFreshness.status === "pending") return false;
+  pendingPullRequest = null;
+  pending.unavailable();
+  return true;
+}
+
+// Opening a pull request's preview also makes it the workspace's current pull
+// request (the branch's own, or a picked one), so the URL restores the pick on
+// reload and Back/Forward.
+export function activatePullRequestPreview(params: PullRequestPreviewParams, options: { pushHistory: boolean }) {
+  setFollowEnabled(false);
+  setSelectedId(null);
+  setPreviewMode({ kind: "pull-request", repositoryId: params.repositoryId, number: params.number });
+  // A pull request of another of the workspace's Git repositories makes that
+  // one the pull request repository first, so the pick is read from it.
+  pullRequestStore.chooseRepository(params.repositoryId);
+  pullRequestStore.select(params.number);
+  syncFollowToggle();
+  if (options.pushHistory) pushPullRequestPreview(params.repositoryId, params.number, params.tab, { file: params.file, thread: params.thread, path: params.path, rev: params.rev });
+  renderSidebar();
+  renderPullRequestPreview(appState.previewMode as Extract<SurfacePreviewMode, { kind: "pull-request" }>, renderOptions(params));
+}
+
+// The one re-render entry for URL-addressed previews, used when document
+// state changes underneath them. The pull request view keeps its DOM (and any
+// draft in its composers) when it is already showing the same target.
+export function renderSurfacePreview(mode: SurfacePreviewMode) {
+  if (mode.kind === "commit") renderCommitPreview(mode);
+  // The URL keeps the open tab (replaced in place on every switch).
+  else {
+    const params = pullRequestPreviewParamsFromUrl();
+    renderPullRequestPreview(mode, params ? renderOptions(params) : {});
+  }
+}
+
+function renderOptions(params: PullRequestPreviewParams): PullRequestRenderOptions {
+  return { tab: params.tab, file: params.file, thread: params.thread, path: params.path, rev: params.rev };
 }
