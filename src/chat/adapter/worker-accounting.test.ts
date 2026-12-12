@@ -66,22 +66,11 @@ function harness(provider: FakeProvider, options: { coalesceWindowMs?: number; m
       windowMs: options.coalesceWindowMs,
       mergeUpsert: (left, right) => accounting.foldUpsert(left, right, mergeInteraction),
       onFlush: (id, queued) => {
-        const { updates, rewritten, accepted } = accounting.screenFlush(queued);
-        if (!updates.length) return;
+        const screen = accounting.screenFlush(queued);
+        if (!screen.updates.length) return;
         const target = projection(id);
-        for (const update of updates) {
-          const accept = accepted.get(update);
-          const before = accept && update.kind === "upsert" ? target.get(update.item.id) : undefined;
-          const applied = target.apply(update);
-          if (accept && applied?.type === "item.upsert") accept(before, applied.item);
-        }
-        const settled = new Set<string>();
-        for (const update of updates) {
-          if (update.kind !== "upsert" || (update.item.type !== "tool" && update.item.type !== "background_task") || !update.item.childConversationId) continue;
-          if (rewritten.has(update.item.childConversationId) || settled.has(update.item.childConversationId)) continue;
-          settled.add(update.item.childConversationId);
-          accounting.settleLauncherRows(id, update.item.childConversationId, target);
-        }
+        for (const update of screen.updates) accounting.applyScreened(screen, target, update, item => item);
+        accounting.settleFlushedLaunchers(id, target, screen);
       },
     });
     coalescer = current;

@@ -189,6 +189,16 @@ export type AccountingHistoryStage = {
 };
 
 /** What the coordinator lends worker accounting (design D8, D11). */
+/** The pump's screen of one flush (`screenFlush`): the surviving updates, the
+ * children whose rows a rewrite settled, the visible rewrites and their
+ * acceptance callbacks. */
+export type FlushScreen = {
+  updates: NormalizedProviderUpdate[];
+  rewritten: Set<string>;
+  visible: Set<NormalizedProviderUpdate>;
+  accepted: Map<NormalizedProviderUpdate, (before: ConversationItem | undefined, actual: ConversationItem | undefined) => void>;
+};
+
 export type WorkerAccountingContext = {
   provider: Pick<ChatProvider, "getSession" | "listMessages" | "waitForEventStream" | "watchWorkerAssociations">;
   projections: Pick<ConversationProjectionStore, "get">;
@@ -360,12 +370,7 @@ export class WorkerAccounting {
    * updates, the children whose rows a rewrite settled, the visible rewrites
    * and their acceptance callbacks.
    */
-  screenFlush(queued: NormalizedProviderUpdate[]): {
-    updates: NormalizedProviderUpdate[];
-    rewritten: Set<string>;
-    visible: Set<NormalizedProviderUpdate>;
-    accepted: Map<NormalizedProviderUpdate, (before: ConversationItem | undefined, actual: ConversationItem | undefined) => void>;
-  } {
+  screenFlush(queued: NormalizedProviderUpdate[]): FlushScreen {
     const rewritten = new Set<string>();
     const visible = new Set<NormalizedProviderUpdate>();
     const accepted = new Map<NormalizedProviderUpdate, (before: ConversationItem | undefined, actual: ConversationItem | undefined) => void>();
@@ -1792,6 +1797,39 @@ export class WorkerAccounting {
         if (original) this.rewritePublications.set(update.kind === "upsert" ? update.item : update, { original, cohort, context: sources, visible: false, current });
       }
       coalescer.push(parentId, updates);
+    }
+  }
+
+  /**
+   * Applies one screened update to `projection`. A native row passes through
+   * `present` after the row it replaces is read; a visible rewrite's
+   * acceptance then sees the row before and after.
+   */
+  applyScreened(screen: FlushScreen, projection: ConversationProjection, update: NormalizedProviderUpdate, present: (item: ConversationItem) => ConversationItem): void {
+    const accept = screen.accepted.get(update);
+    const before = accept && update.kind === "upsert" ? projection.get(update.item.id) : undefined;
+    const applied = projection.apply(update.kind === "upsert" ? { ...update, item: present(update.item) } : update);
+    if (accept && applied?.type === "item.upsert") accept(before, applied.item);
+  }
+
+  /**
+   * A fast subagent can start and report inside one coalescer window: its
+   * usage arrives while the parent's task row is still buffered, so
+   * attributeSubagent found no row to decorate and only banked the figures.
+   * The row exists now — settle any banked attribution onto task rows this
+   * flush just materialized, or a child that never speaks again leaves its
+   * row bare until the parent is reopened. Every row of that child is
+   * settled, not only the new one: a further task's row changes which
+   * messages the earlier rows answer for. A child a rewrite settled is left.
+   */
+  settleFlushedLaunchers(conversationId: string, projection: ConversationProjection, screen: FlushScreen): void {
+    const settled = new Set<string>();
+    for (const update of screen.updates) {
+      if (update.kind !== "upsert" || (update.item.type !== "tool" && update.item.type !== "background_task") || !update.item.childConversationId) continue;
+      if (screen.rewritten.has(update.item.childConversationId)) continue;
+      if (settled.has(update.item.childConversationId)) continue;
+      settled.add(update.item.childConversationId);
+      this.settleLauncherRows(conversationId, update.item.childConversationId, projection);
     }
   }
 

@@ -27,6 +27,21 @@ src/
 ├── chat/           the agent chat surface — shared seam + machinery at
 │                   the root (provider/types/adapter/agents/replay/
 │                   receipts/client/validation/timeline-renderer/ui;
+│                   adapter is the coordinator: the provider handle, the
+│                   event pump's one dispatch order, the admission lane,
+│                   receipts, live turns, configurations and the activity
+│                   signal, over its modules in adapter/ — errors (what
+│                   it throws to callers), conversation-projection (one
+│                   conversation's timeline, the projection store and
+│                   worker-result provenance), reversible-history (Undo,
+│                   Redo, Revert, Restore), interactions (permission and
+│                   question requests, notifications), background-recovery
+│                   (background tasks and wakeups, their recovery cycles
+│                   and actions), worker-accounting (subagent spend
+│                   attributed to launcher rows), dock (the Dock: the
+│                   Composer's pending steers and held messages, the
+│                   submission decision) and history-reader (Native
+│                   history pages into the displayed conversation);
 │                   ansi renders tool output as terminal text against the
 │                   terminal's palette; media-viewer opens attachments and
 │                   visuals in zoom/'s shared viewer behind the blob:/same-

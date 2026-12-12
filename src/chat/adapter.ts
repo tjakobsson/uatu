@@ -1,14 +1,12 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { compactWorkerEvidence, type WorkerEvidenceSnapshot } from "./worker-dismissal-evidence";
-import { WORKER_DISMISSAL_ALIAS_LIMIT, workerDismissalIdentities } from "./worker-dismissal-identity";
 import type { AgentNotificationEvent } from "./notifications";
 
 import { boundedSet } from "../shared/bounded-map";
 import { ProviderUpdateCoalescer } from "./coalescer";
 import { chatTask, type ChatTaskScheduler } from "./task-scheduler";
 import { ConversationInventoryBroadcaster, type ConversationInventorySubscription } from "./inventory-broadcaster";
-import type { NormalizedProviderEvent, NormalizedProviderUpdate, NormalizedSessionLifecycle, WorkerResultFallback } from "./provider";
-import { mergeAssistantMessage } from "./usage";
+import type { NormalizedProviderEvent, NormalizedProviderUpdate, NormalizedSessionLifecycle } from "./provider";
 import { InterruptNotAppliedError, UnsupportedVariantSelectionError, type ChatProvider, type ProviderAttachment, type ProviderSession } from "./provider";
 import { IdempotencyReceipts } from "./receipts";
 import { CommandAttachmentsError, ConversationRenameUnsupportedError, InvalidConversationTitleError, InvalidModelSelectionError, InvalidModeSelectionError, InvalidVariantSelectionError, SideGenerationUnsupportedError, UnknownAttachmentError, UsageUnsupportedError } from "./adapter/errors";
@@ -19,24 +17,18 @@ import { Dock, type PromptAcceptance } from "./adapter/dock";
 import { HistoryReader } from "./adapter/history-reader";
 import { BackgroundRecovery } from "./adapter/background-recovery";
 import { WorkerAccounting } from "./adapter/worker-accounting";
-import { ConversationProjection, LruProjectionStore, mergeInteraction, sameConversationItems, snapshotTurns, workerVetoBatch, type BufferedWorker, type ConversationProjectionStore } from "./adapter/conversation-projection";
-import { ProviderTextReconciler } from "./text-reconciler";
+import { ConversationProjection, LruProjectionStore, snapshotTurns, StreamProvenance, type ConversationProjectionStore } from "./adapter/conversation-projection";
 import { parsePromptSlashCommand, sideQuestionOperation } from "./slash-commands";
 import { isLiveConversationStatus } from "./types";
-import { OPENCODE_TEXT_START_FALLBACK, type OpenCodeTextStart } from "./opencode/normalization-types";
-import { CHAT_REPEAT_CONTINUES, CHAT_STATUS_REPEAT, CHAT_TURN, CHAT_TURN_CONTINUES, isTerminalStatus, withRetainedReplyFacts, type ChatStatusLiveness, type ChatTurnIdentity, type ChatTurnToken } from "./turn-liveness";
 import type { ChatActionContext, AutomaticBackgroundFeedback } from "./types";
-import { unverifyWorkerTask, workerExecutionClockRuns } from "./worker-state";
 import type {
   BackgroundTaskOutput,
   ChatActivity,
   ChatAgent,
   ChatMode,
-  ChatEvent,
   ChatCommand,
   ChatModel,
   ConversationConfiguration,
-  ConversationItem,
   ConversationSnapshot,
   ConversationStatus,
   ConversationSummary,
@@ -156,7 +148,6 @@ export class ChatAdapter {
   private readonly accounting: WorkerAccounting;
   private readonly dock: Dock;
   private readonly historyReader: HistoryReader;
-  private readonly historyReadTimeoutMs: number;
   // Mirrors a running OpenCode TUI: once this adapter accepts a prompt, the
   // next conversation starts from that process-local selection. A fresh
   // adapter falls back to OpenCode's durable config/recent-model policy.
@@ -179,7 +170,7 @@ export class ChatAdapter {
     this.taskScheduler = options.taskScheduler;
     this.metrics = options.metrics;
     this.id = options.id ?? randomUUID;
-    this.historyReadTimeoutMs = options.historyReadTimeoutMs ?? DEFAULT_HISTORY_READ_TIMEOUT_MS;
+    const historyReadTimeoutMs = options.historyReadTimeoutMs ?? DEFAULT_HISTORY_READ_TIMEOUT_MS;
     this.onActivityChange = options.onActivityChange;
     this.receipts = new IdempotencyReceipts({
       maxEntries: options.receiptEntries ?? 1_000,
@@ -210,7 +201,7 @@ export class ChatAdapter {
       provider: this.provider,
       projections: this.projections,
       taskScheduler: this.taskScheduler,
-      historyReadTimeoutMs: this.historyReadTimeoutMs,
+      historyReadTimeoutMs,
       automaticBackgroundTimeoutMs: options.automaticBackgroundTimeoutMs ?? 15_000,
       interactions: this.interactions,
       receipt: (key, operation) => this.receipts.run(key, operation),
@@ -270,7 +261,7 @@ export class ChatAdapter {
       provider: this.provider,
       projections: this.projections,
       taskScheduler: this.taskScheduler,
-      historyReadTimeoutMs: this.historyReadTimeoutMs,
+      historyReadTimeoutMs,
       generation: this.generation,
       stream: () => this.pumpController,
       disposed: () => this.disposed,
@@ -922,18 +913,15 @@ export class ChatAdapter {
     return this.interactions.respondQuestion(conversationId, requestId, clientRequestId, outcome);
   }
 
-  // Counts an event the pump could not use, by type. Never records a payload:
-  // a payload can carry file contents, and the count is what is actionable.
-  private countDiscard(outcome: "unrecognized" | "unparseable", eventType: string): void {
-    if (!this.metrics) return;
-    this.metrics.inc(`chat.event.${outcome}.${this.countedType("event", eventType)}`);
-  }
-
-  // Counts a content block (or part) skipped inside a recognized event, by
-  // block type, under the same distinct-type cap as events.
-  private countSkippedBlock(blockType: string): void {
-    if (!this.metrics) return;
-    this.metrics.inc(`chat.block.unrecognized.${this.countedType("block", blockType)}`);
+  // Counts what the pump could not use: an event, by type, and each content
+  // block (or part) skipped inside a recognized event, by block type. Never
+  // records a payload: a payload can carry file contents, and the count is
+  // what is actionable.
+  private countDiscards(event: Pick<NormalizedProviderEvent, "outcome" | "eventType" | "skippedBlocks">): void {
+    if (event.outcome === "unrecognized" || event.outcome === "unparseable") {
+      this.metrics?.inc(`chat.event.${event.outcome}.${this.countedType("event", event.eventType)}`);
+    }
+    for (const blockType of event.skippedBlocks ?? []) this.metrics?.inc(`chat.block.unrecognized.${this.countedType("block", blockType)}`);
   }
 
   // The counter key for a type: itself while the bounded key space has room,
@@ -955,12 +943,14 @@ export class ChatAdapter {
     return chatTask(this.taskScheduler, name, work);
   }
 
+  /**
+   * The event pump (design D10). Each provider event is handed to the modules
+   * in the numbered order below, and each coalescer flush to them in the order
+   * `flush` lists. A later step may rely on an earlier one, so reorder only
+   * deliberately.
+   */
   private async pump(signal: AbortSignal): Promise<void> {
-    // Metadata follows coalescer-owned item objects, never the wire item.
-    // Discarded/unmaterialized updates leave no projection provenance entry.
-    const sourceOrigins = new WeakMap<ConversationItem, NonNullable<NormalizedProviderEvent["workerOriginUpdates"]>>();
-    const fallbackDeliveries = new WeakMap<NormalizedProviderUpdate, NonNullable<NormalizedProviderEvent["workerOriginUpdates"]>>();
-    const sourceFallbacks = new WeakMap<ConversationItem, WorkerResultFallback[]>();
+    const provenance = new StreamProvenance();
     const coalescer = new ProviderUpdateCoalescer({
       windowMs: this.coalesceWindowMs,
       taskScheduler: this.taskScheduler,
@@ -968,239 +958,101 @@ export class ChatAdapter {
       // them, so a sparse frame landing right behind a full one cannot
       // strip what the full one carried (a 2.x tool call's input).
       // Worker accounting decides a queued rewrite's precedence and carries the
-      // receipt binding; the native fold is the projection's.
-      mergeUpsert: (current, incoming) => this.accounting.foldUpsert(current, incoming, (current, incoming) => {
-        let merged = mergeInteraction(current, incoming);
-        if (merged.type === "background_task") {
-          const prior = (current as BufferedWorker)[workerVetoBatch] ?? { item: current };
-          const buffered: BufferedWorker = { ...merged, [workerVetoBatch]: { item: incoming, prior } };
-          merged = buffered;
-        }
-        const origins = new Map([...(sourceOrigins.get(current) ?? []), ...(sourceOrigins.get(incoming) ?? [])]
-          .map(origin => [origin.toolUseId ? `call:${origin.toolUseId}` : `result:${origin.messageId}`, origin]));
-        if (origins.size) sourceOrigins.set(merged, [...origins.values()]);
-        const fallbacks = [...new Map([...(sourceFallbacks.get(current) ?? []), ...(sourceFallbacks.get(incoming) ?? [])]
-          .filter(relation => sameConversationItems([merged], [relation.fallback]))
-          .map(relation => [relation.fallback.id, relation])).values()];
-        if (fallbacks.length) sourceFallbacks.set(merged, fallbacks);
-        return merged;
-      }),
-      onFlush: async (conversationId, queued) => {
-        // Read-owned accounting rewrites survive only while current.
-        const { updates, rewritten, visible: validRewrites, accepted: acceptedRewrites } = this.accounting.screenFlush(queued);
-        if (!updates.length) return;
-        // Not gated on the abort signal: a graceful stop still applies
-        // whatever the coalescer buffered in its final window.
-        if (updates.every(update => fallbackDeliveries.has(update))) {
-          // Metadata alone cannot recreate an evicted projection or republish
-          // unrelated user delivery/accounting state. Its notice must survive.
-          const projection = this.projections.get(conversationId);
-          for (const update of updates) projection?.rememberFallbackStoredOrigins(fallbackDeliveries.get(update)!);
-          return;
-        }
-        const projection = this.projection(conversationId);
-        if (this.provider.waitForEventStream && projection.reconciledHistoryVisibility?.state.staged && !updates.every(update => validRewrites.has(update))) {
-          // Staged native transcript and live inventory have distinct owners.
-          // Reconcile their canonical views rather than publishing a hidden
-          // launcher or terminal result directly from a live update.
-          for (const update of updates) if (update.kind === "status") projection.apply(update);
-          const generation = this.background.generation();
-          const fence = projection.beginHistoryRead();
-          try { await this.history(conversationId); }
-          catch {
-            projection.recover(projection.items().flatMap(item => item.type === "background_task" && item.status === "running"
-              && !fence.changed(item.id) && !fence.workerChanged(item)
-              ? [{ kind: "upsert" as const, item: unverifyWorkerTask(item) }] : []),
-            () => !signal.aborted && !this.disposed && this.projections.get(conversationId) === projection
-              && generation === this.background.generation() && fence.current()
-              && !this.reversibleHistory.revertInFlight(conversationId));
-            if (this.provider.reconcileBackgroundTasks) this.background.sync(conversationId);
-          } finally { fence.release(); }
-          return;
-        }
-        const workerProgress = this.background.observeSource(conversationId, projection, updates);
-        for (const update of updates) {
-          const accept = acceptedRewrites.get(update);
-          const before = accept && update.kind === "upsert" ? projection.get(update.item.id) : undefined;
-          const applied = projection.apply(update.kind === "upsert" ? { ...update, item: this.dock.correlate(conversationId, update.item) } : update);
-          if (accept && applied?.type === "item.upsert") accept(before, applied.item);
-          if (fallbackDeliveries.has(update)) projection.rememberFallbackStoredOrigins(fallbackDeliveries.get(update)!);
-          if (update.kind === "upsert" && sourceOrigins.has(update.item)) {
-            const current = projection.get(update.item.id);
-            if (current) projection.rememberWorkerOrigins([current], sourceOrigins.get(update.item)!, undefined, true);
-          }
-          if (update.kind === "upsert" && sourceFallbacks.has(update.item)) {
-            const current = projection.get(update.item.id);
-            if (current) projection.rememberWorkerFallbacks([current], sourceFallbacks.get(update.item)!);
-          }
-        }
-        this.background.flushed(conversationId, projection, workerProgress);
-        // A fast subagent can start and report inside one coalescer window:
-        // its usage arrives while the parent's task row is still buffered, so
-        // attributeSubagent found no row to decorate and only banked the
-        // figures. The row exists now — settle any banked attribution onto
-        // task rows this flush just materialized, or a child that never
-        // speaks again leaves its row bare until the parent is reopened.
-        // Every row of that child is settled, not only the new one: a further
-        // task's row changes which messages the earlier rows answer for.
-        const settled = new Set<string>();
-        for (const update of updates) {
-          if (update.kind !== "upsert" || (update.item.type !== "tool" && update.item.type !== "background_task") || !update.item.childConversationId) continue;
-          if (rewritten.has(update.item.childConversationId)) continue;
-          if (settled.has(update.item.childConversationId)) continue;
-          settled.add(update.item.childConversationId);
-          this.accounting.settleLauncherRows(conversationId, update.item.childConversationId, projection);
-        }
-      },
+      // receipt binding; the native fold, with its provenance, is the projection's.
+      mergeUpsert: (current, incoming) => this.accounting.foldUpsert(current, incoming, (current, incoming) => provenance.fold(current, incoming)),
+      onFlush: (conversationId, queued) => this.flush(conversationId, queued, provenance, signal),
     });
     this.eventCoalescer = coalescer;
-    const reconcileInboxes = () => {
-      for (const id of new Set([...Array.from(this.projections.entries(), ([id]) => id), ...this.dock.conversationsWithSteers()])) {
-        if (this.provider.waitForEventStream) void this.runTask(`stream.history:${id}`, () => this.history(id).catch(() => undefined));
-        else void this.dock.reconcileInbox(id).catch(() => undefined);
-      }
-    };
     // Native V2 has no replay: subscribe before reading recovery truth, then
     // keep consuming deltas while the read is in flight (the inbox tick fence
     // protects newer changes). Legacy providers have no readiness handshake.
-    if (!this.provider.waitForEventStream) reconcileInboxes();
+    if (!this.provider.waitForEventStream) this.reconcileInboxes();
     try {
       for await (const normalized of this.provider.events(signal)) {
         // An injected scheduler can acknowledge the complete event consumer,
         // including metadata awaits; iterator yield alone only acknowledges
         // delivery. The omitted-scheduler path adds no await or queued work.
-        let finishTask: (() => void) | undefined;
-        if (this.taskScheduler) {
-          let start!: () => void, rejectStart!: (error: unknown) => void;
-          const started = new Promise<void>((resolve, reject) => { start = resolve; rejectStart = reject; });
-          const finished = new Promise<void>(resolve => { finishTask = resolve; });
-          void this.taskScheduler.run(`stream.event:${normalized.eventType}`, () => { start(); return finished; }).catch(rejectStart);
-          await started;
-        }
+        const finishTask = this.taskScheduler ? await this.eventTask(this.taskScheduler, normalized.eventType) : undefined;
         try {
-        if (signal.aborted) break;
-        if ((this.provider.reconcileBackgroundTasks || this.provider.waitForEventStream) && normalized.eventType === "server.connected") {
-          if (this.provider.waitForEventStream) this.accounting.invalidateNativeHistoryAccounting();
-          this.background.streamConnected(signal);
-        }
-        if (this.provider.waitForEventStream && normalized.eventType === "server.connected") reconcileInboxes();
-        this.background.observeEvent(normalized);
-        if (normalized.catalogsChanged) {
-          this.catalogSequence += 1;
-          this.inventory.invalidate();
-        }
-        if (normalized.outcome === "unrecognized" || normalized.outcome === "unparseable") {
-          this.countDiscard(normalized.outcome, normalized.eventType);
-        }
-        for (const blockType of normalized.skippedBlocks ?? []) this.countSkippedBlock(blockType);
-        if (normalized.sessionLifecycle) {
-          await this.applySessionLifecycle(normalized.sessionLifecycle);
           if (signal.aborted) break;
-          // A deleted session is already gone. Its event metadata is the full
-          // confinement and parentage authority; never follow it with a lookup.
-          if (normalized.sessionLifecycle.kind === "deleted") continue;
-        }
-        if (!normalized.conversationId) continue;
-        // An event with no timeline updates can still carry a child's model
-        // or token report — exactly what a message with only tool or
-        // reasoning parts emits. Attribution must see those; only an event
-        // carrying nothing at all is skipped.
-        if (normalized.updates.length === 0 && normalized.assistantUsage === undefined && normalized.assistantModel === undefined
-          && normalized.sessionCostUsd === undefined && normalized.removedMessageId === undefined && normalized.configuration === undefined && normalized.revertLifecycle === undefined && !normalized.notificationTurns?.length) continue;
-        // Confinement is checked per event as it arrives, never at flush time:
-        // a session that moves out of the workspace must stop publishing from
-        // that moment, and events received while it was confined stay valid.
-        let eventSession: ProviderSession;
-        try {
-          eventSession = await this.requireSession(normalized.conversationId);
-        } catch (error) {
-          if (error instanceof ConversationNotFoundError) continue;
-          throw error;
-        }
-        if (signal.aborted) break;
-        if (normalized.revertLifecycle) {
-          coalescer.discard(normalized.conversationId);
-          this.reversibleHistory.scheduleReconciliation(normalized.conversationId, normalized.revertLifecycle);
-          continue;
-        }
-        await this.interactions.observeNotifications(normalized);
-        if (normalized.configuration) {
-          const current = await this.configuration(normalized.conversationId);
-          const configuration = { ...current, ...normalized.configuration };
-          if (normalized.replaceModel && normalized.configuration.model) {
-            configuration.model = normalized.configuration.model;
-            if (normalized.configuration.variant) configuration.variant = normalized.configuration.variant;
-            else delete configuration.variant;
+          // 1. A (re)connected stream: native history accounting from before
+          //    it is void, background recovery restarts its stream evidence,
+          //    and native inboxes are reread.
+          if (normalized.eventType === "server.connected") {
+            if (this.provider.waitForEventStream) this.accounting.invalidateNativeHistoryAccounting();
+            if (this.provider.reconcileBackgroundTasks || this.provider.waitForEventStream) this.background.streamConnected(signal);
+            if (this.provider.waitForEventStream) this.reconcileInboxes();
           }
-          this.configurations.set(normalized.conversationId, configuration);
-          if (!sameConfiguration(current, configuration)) {
-            this.projection(normalized.conversationId).replay.publish({ type: "conversation.configuration", configuration });
+          // 2. Background recovery sees every event, before any filtering.
+          this.background.observeEvent(normalized);
+          // 3. The coordinator's own bookkeeping: catalog revision, discard counts.
+          if (normalized.catalogsChanged) this.catalogsChanged();
+          this.countDiscards(normalized);
+          // 4. Session lifecycle: inventory, and the activity of a session that
+          //    left. A deleted session is already gone. Its event metadata is
+          //    the full confinement and parentage authority; never follow it
+          //    with a lookup.
+          if (normalized.sessionLifecycle) {
+            await this.applySessionLifecycle(normalized.sessionLifecycle);
+            if (signal.aborted) break;
+            if (normalized.sessionLifecycle.kind === "deleted") continue;
           }
-        }
-        // Inbox deltas are the dock's, applied in order and at once; the
-        // timeline updates that may ride the same event go through the
-        // coalescer as before.
-        const timelineUpdates: NormalizedProviderUpdate[] = [];
-        for (const update of normalized.updates) {
-          if (update.kind === "inbox") {
-            this.dock.applyInboxDelta(normalized.conversationId, update.delta);
-            // The dock settles immediately. Stored-result provenance follows
-            // the same serialized handoff as its possibly buffered notice.
-            if (update.delta.kind === "settled" && update.delta.outcome === "delivered"
-              && normalized.workerOriginUpdates?.some(origin => !origin.toolUseId && origin.messageId === update.delta.id)) timelineUpdates.push(update);
+          // 5. Only a conversation's event that carries something goes on.
+          const conversationId = normalized.conversationId;
+          if (!conversationId || !carriesConversationWork(normalized)) continue;
+          // 6. Confinement is checked per event as it arrives, never at flush
+          //    time: a session that moves out of the workspace must stop
+          //    publishing from that moment, and events received while it was
+          //    confined stay valid.
+          let eventSession: ProviderSession;
+          try {
+            eventSession = await this.requireSession(conversationId);
+          } catch (error) {
+            if (error instanceof ConversationNotFoundError) continue;
+            throw error;
           }
-          else timelineUpdates.push(update);
-        }
-        // A coalesced add/remove may never reach the timeline. Active reads
-        // still need its occurrence identity to respect the newer removal.
-        this.projections.get(normalized.conversationId)?.touchWorkerOccurrences(timelineUpdates);
-        if (normalized.workerOriginUpdates?.length) {
-          const projection = this.projection(normalized.conversationId);
-          // Delivery can confirm an already projected notification-only result.
-          // Launcher origins instead follow their verified normalized upsert,
-          // so a reused call cannot re-anchor an unrelated retained row.
-          projection.rememberWorkerOrigins(projection.items(), normalized.workerOriginUpdates.filter(origin => !origin.toolUseId), undefined, true);
-          for (const update of timelineUpdates) if (update.kind === "upsert" && update.item.type === "background_task") sourceOrigins.set(update.item, normalized.workerOriginUpdates);
-        }
-        if (normalized.workerResultFallbacks?.length) for (const update of timelineUpdates) if (update.kind === "upsert") {
-          const relations = normalized.workerResultFallbacks.filter(relation => sameConversationItems([update.item], [relation.fallback]));
-          if (relations.length) sourceFallbacks.set(update.item, relations);
-        }
-        if (normalized.workerOriginUpdates?.length) for (const update of timelineUpdates) {
-          if (update.kind === "inbox" && update.delta.kind === "settled" && update.delta.outcome === "delivered") {
-            fallbackDeliveries.set(update, normalized.workerOriginUpdates.filter(origin => !origin.toolUseId && origin.messageId === update.delta.id));
+          if (signal.aborted) break;
+          // 7. A revert lifecycle is reversible history's alone: what the
+          //    coalescer holds is stale, and nothing else in the event applies.
+          if (normalized.revertLifecycle) {
+            coalescer.discard(conversationId);
+            this.reversibleHistory.scheduleReconciliation(conversationId, normalized.revertLifecycle);
+            continue;
           }
-        }
-        if (this.provider.waitForEventStream) this.historyReader.markDirty(normalized.conversationId,
-          !this.projections.get(normalized.conversationId)?.reconciledHistoryVisibility?.state.staged);
-        coalescer.push(normalized.conversationId, timelineUpdates);
-        if (this.provider.waitForEventStream && normalized.updates.some(update => update.kind === "inbox" && update.delta.kind === "settled"
-          && update.delta.outcome === "delivered" && !this.projection(normalized.conversationId!).has(`message:${update.delta.id}`)
-          && !timelineUpdates.some(candidate => candidate.kind === "upsert" && candidate.item.id === `message:${update.delta.id}`))) {
-          if (!this.historyReader.markDirty(normalized.conversationId)) {
-            const conversationId = normalized.conversationId;
-            void this.runTask(`event.history:${conversationId}`, () => this.history(conversationId).catch(() => undefined));
-          }
-        }
-        // OpenCode never emits `question.v2.asked`, so the arrival of the
-        // `question` tool part is the only live signal that a question was
-        // asked or answered. Ask the provider for the real pending set and
-        // publish the difference; without this a question is invisible until
-        // the next snapshot, which meant reloading the browser to see it.
-        if (normalized.updates.some(isQuestionToolUpdate)) {
-          this.interactions.refreshQuestions(normalized.conversationId, coalescer, eventSession.parentId);
-        }
-        // A subagent's request is otherwise only visible inside the child's
-        // transcript — excluded from the picker, reachable solely through the
-        // parent's subagent row — so the parent shows a task running and no
-        // sign that anything is waiting. Mirror it into the launching
-        // conversation, carrying the child's id so the answer still goes to
-        // the child.
-        await this.interactions.mirrorToParent(normalized.conversationId, normalized.updates, coalescer);
-        // The same reasoning as the mirror, for cost rather than requests:
-        // worker accounting attributes a subagent's spend and its own
-        // launchers to the rows above it.
-        await this.accounting.observe(normalized.conversationId, normalized, coalescer);
+          // 8. Interactions: the agent's notification turns.
+          await this.interactions.observeNotifications(normalized);
+          // 9. The conversation's configuration (the coordinator's cache).
+          if (normalized.configuration) await this.applyEventConfiguration(conversationId, normalized);
+          // 10. The Dock applies inbox deltas in order and at once; the
+          //     timeline updates riding the same event go through the coalescer.
+          this.dock.applyInboxDeltas(conversationId, normalized.updates);
+          const timelineUpdates = provenance.timelineUpdates(normalized);
+          // 11. A coalesced add/remove may never reach the timeline. Active
+          //     reads still need its occurrence identity to respect the newer
+          //     removal.
+          this.projections.get(conversationId)?.touchWorkerOccurrences(timelineUpdates);
+          // 12. Worker-result provenance follows the updates into the coalescer.
+          provenance.observe(normalized, timelineUpdates, () => this.projection(conversationId));
+          // 13. History reader: covered reads of this conversation reread.
+          this.historyReader.eventArrived(conversationId);
+          // 14. The timeline updates enter the coalescer (see `flush`).
+          coalescer.push(conversationId, timelineUpdates);
+          // 15. History reader: a delivered steer whose row nothing will
+          //     bring is reread from history.
+          if (this.historyReader.missedDelivery(conversationId, normalized.updates, timelineUpdates)) this.rereadHistory("event.history", conversationId);
+          // 16. Interactions: a `question` tool part refreshes the pending
+          //     questions.
+          this.interactions.observeQuestionTools(conversationId, normalized.updates, coalescer, eventSession.parentId);
+          // 17. Interactions: a subagent's request is otherwise only visible
+          //     inside the child's transcript — excluded from the picker,
+          //     reachable solely through the parent's subagent row — so the
+          //     parent shows a task running and no sign that anything is
+          //     waiting. Mirror it into the launching conversation, carrying
+          //     the child's id so the answer still goes to the child.
+          await this.interactions.mirrorToParent(conversationId, normalized.updates, coalescer);
+          // 18. Worker accounting, for cost rather than requests: a subagent's
+          //     spend and its own launchers are attributed to the rows above it.
+          await this.accounting.observe(conversationId, normalized, coalescer);
         } finally { finishTask?.(); }
       }
     } finally {
@@ -1210,6 +1062,92 @@ export class ChatAdapter {
       if (this.provider.waitForEventStream) this.accounting.invalidateNativeHistoryAccounting();
       this.background.withdrawStreamEvidence();
       if (this.eventCoalescer === coalescer) this.eventCoalescer = null;
+    }
+  }
+
+  /**
+   * One coalescer flush of `conversationId`'s buffered updates, in the
+   * numbered order below. Not gated on the abort signal: a graceful stop still
+   * applies whatever the coalescer buffered in its final window.
+   */
+  private async flush(conversationId: string, queued: NormalizedProviderUpdate[], provenance: StreamProvenance, signal: AbortSignal): Promise<void> {
+    // 1. Worker accounting screens read-owned rewrites; they survive only
+    //    while current.
+    const screen = this.accounting.screenFlush(queued);
+    if (!screen.updates.length) return;
+    // 2. Delivery notices alone are metadata: they cannot recreate an evicted
+    //    projection or republish unrelated user delivery or accounting state,
+    //    but the notice must survive.
+    if (provenance.onlyDeliveryNotices(screen.updates)) {
+      provenance.rememberDeliveryNotices(this.projections.get(conversationId), screen.updates);
+      return;
+    }
+    const projection = this.projection(conversationId);
+    // 3. History reader: under a staged native transcript, a history read
+    //    reconciles the canonical views instead of this flush publishing.
+    if (this.historyReader.defersFlush(projection, screen.updates, screen.visible)) {
+      await this.historyReader.reconcileDeferredFlush(conversationId, projection, screen.updates, signal, () => this.history(conversationId));
+      return;
+    }
+    // 4. Background recovery observes the source before it is applied.
+    const workerProgress = this.background.observeSource(conversationId, projection, screen.updates);
+    // 5. Each update in turn: the Dock correlates a native user row with its
+    //    request, worker accounting applies it, then its worker-result
+    //    provenance settles onto the projection.
+    for (const update of screen.updates) {
+      this.accounting.applyScreened(screen, projection, update, item => this.dock.correlate(conversationId, item));
+      provenance.applied(projection, update);
+    }
+    // 6. Background recovery settles the worker progress the flush made.
+    this.background.flushed(conversationId, projection, workerProgress);
+    // 7. Worker accounting settles banked attribution onto the launcher rows
+    //    this flush materialized.
+    this.accounting.settleFlushedLaunchers(conversationId, projection, screen);
+  }
+
+  // Opens the injected scheduler's task for one event's complete consumer and
+  // resolves, once it has started, to the call that finishes it.
+  private async eventTask(scheduler: ChatTaskScheduler, eventType: string): Promise<() => void> {
+    let start!: () => void, rejectStart!: (error: unknown) => void, finish!: () => void;
+    const started = new Promise<void>((resolve, reject) => { start = resolve; rejectStart = reject; });
+    const finished = new Promise<void>(resolve => { finish = resolve; });
+    void scheduler.run(`stream.event:${eventType}`, () => { start(); return finished; }).catch(rejectStart);
+    await started;
+    return finish;
+  }
+
+  // Every held projection and every conversation with pending steers
+  // reconciles its inbox: through a history read on a native stream, from the
+  // Dock's own inbox read otherwise.
+  private reconcileInboxes(): void {
+    for (const id of new Set([...Array.from(this.projections.entries(), ([id]) => id), ...this.dock.conversationsWithSteers()])) {
+      if (this.provider.waitForEventStream) this.rereadHistory("stream.history", id);
+      else void this.dock.reconcileInbox(id).catch(() => undefined);
+    }
+  }
+
+  // A detached history read of `id`, through history() like any other.
+  private rereadHistory(name: string, id: string): void {
+    void this.runTask(`${name}:${id}`, () => this.history(id).catch(() => undefined));
+  }
+
+  private catalogsChanged(): void {
+    this.catalogSequence += 1;
+    this.inventory.invalidate();
+  }
+
+  // An event's configuration merges onto the cached one; a change is published.
+  private async applyEventConfiguration(conversationId: string, event: Pick<NormalizedProviderEvent, "configuration" | "replaceModel">): Promise<void> {
+    const current = await this.configuration(conversationId);
+    const configuration = { ...current, ...event.configuration };
+    if (event.replaceModel && event.configuration?.model) {
+      configuration.model = event.configuration.model;
+      if (event.configuration.variant) configuration.variant = event.configuration.variant;
+      else delete configuration.variant;
+    }
+    this.configurations.set(conversationId, configuration);
+    if (!sameConfiguration(current, configuration)) {
+      this.projection(conversationId).replay.publish({ type: "conversation.configuration", configuration });
     }
   }
 
@@ -1343,9 +1281,12 @@ function inventoryVisible(metadata: InventorySessionMetadata | undefined): boole
   return metadata?.inWorkspace === true && metadata.parentId === null && !metadata.deleted;
 }
 
-/** A `question` tool part moving in any direction: asked, answered, or failed. */
-function isQuestionToolUpdate(update: NormalizedProviderUpdate): boolean {
-  return update.kind === "upsert" && update.item.type === "tool" && update.item.name.toLowerCase() === "question";
+// An event with no timeline updates can still carry a child's model or token
+// report — exactly what a message with only tool or reasoning parts emits.
+// Attribution must see those; only an event carrying nothing at all is skipped.
+function carriesConversationWork(event: NormalizedProviderEvent): boolean {
+  return event.updates.length > 0 || event.assistantUsage !== undefined || event.assistantModel !== undefined
+    || event.sessionCostUsd !== undefined || event.removedMessageId !== undefined || event.configuration !== undefined || event.revertLifecycle !== undefined || !!event.notificationTurns?.length;
 }
 
 export function parseSlashCommand(text: string, commands: ChatCommand[]): { name: string; arguments: string; command: ChatCommand } | undefined {

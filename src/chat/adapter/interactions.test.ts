@@ -18,10 +18,6 @@ async function waitUntil(predicate: () => boolean, attempts = 1_000): Promise<vo
   expect(predicate()).toBe(true);
 }
 
-function isQuestionToolUpdate(update: NormalizedProviderUpdate): boolean {
-  return update.kind === "upsert" && update.item.type === "tool" && update.item.name.toLowerCase() === "question";
-}
-
 // The module against a fake coordinator: real projections carrying the
 // module's hooks, receipts, and worker accounting's cached parent lookup. The
 // pump, history-read and background-recovery helpers make the calls the
@@ -81,7 +77,7 @@ function harness(provider: FakeProvider, options: { onNotification?: (event: Age
       const session = await requireSession(id);
       await interactions.observeNotifications(normalized);
       sink.push(id, normalized.updates);
-      if (normalized.updates.some(isQuestionToolUpdate)) interactions.refreshQuestions(id, sink, session.parentId);
+      interactions.observeQuestionTools(id, normalized.updates, sink, session.parentId);
       await interactions.mirrorToParent(id, normalized.updates, sink);
     },
     /** A legacy history read with an empty transcript: the interaction stage, then the read's commit order. */

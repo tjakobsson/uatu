@@ -289,8 +289,24 @@ src/
 │                         side-effect-free so the unit suite can import them
 ├── chat/                 The agent chat surface, shared across agents:
 │                         seam types (provider.ts, types.ts), the adapter
-│                         (queue/replay/receipts/recovery), the multi-agent
-│                         registry + router (agents.ts — qualified
+│                         coordinator (adapter.ts: the provider handle, the
+│                         event pump's one dispatch order, the admission
+│                         lane, receipts, live turns, configurations and the
+│                         activity signal) over its modules in adapter/:
+│                         errors.ts (the errors it throws to callers),
+│                         conversation-projection.ts (one conversation's
+│                         timeline, the projection store, worker-result
+│                         provenance), reversible-history.ts (Undo, Redo,
+│                         Revert, Restore), interactions.ts (permission and
+│                         question requests, notifications),
+│                         background-recovery.ts (background tasks and
+│                         wakeups, their recovery cycles and actions),
+│                         worker-accounting.ts (subagent spend attributed to
+│                         launcher rows), dock.ts (the Dock: the Composer's
+│                         pending steers and held messages, the submission
+│                         decision) and history-reader.ts (Native history
+│                         pages into the displayed conversation), the
+│                         multi-agent registry + router (agents.ts — qualified
 │                         conversation ids, per-agent status, merged
 │                         inventory), client transport + validation, the
 │                         timeline renderer, the browser Composer workflow

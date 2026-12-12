@@ -773,6 +773,17 @@ export class Interactions {
   }
 
   /**
+   * OpenCode never emits `question.v2.asked`, so the arrival of the `question`
+   * tool part is the only live signal that a question was asked or answered.
+   * Ask the provider for the real pending set and publish the difference;
+   * without this a question is invisible until the next snapshot, which meant
+   * reloading the browser to see it.
+   */
+  observeQuestionTools(conversationId: string, updates: readonly NormalizedProviderUpdate[], coalescer: UpdateSink, parentId?: string): void {
+    if (updates.some(isQuestionToolUpdate)) this.refreshQuestions(conversationId, coalescer, parentId);
+  }
+
+  /**
    * Republishes the pending-question set for one conversation: upserts what is
    * pending now and removes what no longer is (answered elsewhere, or from the
    * CLI). Fire-and-forget with one refresh in flight per conversation — a turn
@@ -916,4 +927,9 @@ export class Interactions {
       }
     }
   }
+}
+
+/** A `question` tool part moving in any direction: asked, answered, or failed. */
+function isQuestionToolUpdate(update: NormalizedProviderUpdate): boolean {
+  return update.kind === "upsert" && update.item.type === "tool" && update.item.name.toLowerCase() === "question";
 }

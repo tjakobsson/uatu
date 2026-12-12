@@ -4,7 +4,9 @@
 // complete coverage compact worker evidence and replacement page for), the
 // coverage of a native stream (bounded read owners, their dirty rereads and
 // the one reusable read per conversation), the revert boundary, and the
-// cursor.
+// cursor. The pump's history steps are its too: an event's dirty marks, the
+// reread of a delivery nothing will bring, and the flush a staged native
+// transcript defers to a read.
 //
 // Every other module takes part through a stage it prepares against the old
 // view, without visible side effects, and commits only when the read does:
@@ -26,6 +28,7 @@ import type { ChatProvider, NormalizedProviderUpdate, ProviderHistoryPage, Provi
 import type { ChatTaskScheduler } from "../task-scheduler";
 import type { ConversationConfiguration, ConversationItem, ConversationSnapshot, ConversationStatus, ConversationSummary, ToolItem } from "../types";
 import { validatedWorkerDismissalSource, workerDismissalSourceStrength, WORKER_EVIDENCE_LIMIT, WorkerEvidenceError } from "../worker-dismissal-evidence";
+import { unverifyWorkerTask } from "../worker-state";
 
 const DEFAULT_PAGE_SIZE = 50;
 
@@ -60,10 +63,10 @@ export type HistoryReaderContext = {
   reversibleHistoryOffered(): boolean;
   discardBufferedUpdates(conversationId: string): void;
   interactions: Pick<Interactions, "tick" | "questionRead" | "releaseQuestionRead" | "stageHistory" | "syncRecoveredPermission">;
-  background: Pick<BackgroundRecovery, "whenReady" | "generation" | "stageHistory">;
+  background: Pick<BackgroundRecovery, "whenReady" | "generation" | "stageHistory" | "sync">;
   accounting: Pick<WorkerAccounting, "openAssociationRead" | "workerSources" | "stageHistory">;
   dock: Pick<Dock, "steerCorrelations" | "stageHistory">;
-  reversibleHistory: Pick<ReversibleHistory, "current" | "read" | "stageHistory">;
+  reversibleHistory: Pick<ReversibleHistory, "current" | "read" | "stageHistory" | "revertInFlight">;
 };
 
 export class HistoryReader {
@@ -131,6 +134,61 @@ export class HistoryReader {
       marked = true;
     }
     return marked;
+  }
+
+  /**
+   * A native event arrived for `id`: covered reads on this stream reread. While
+   * the reconciled boundary is staged, only replacement reads are marked.
+   */
+  eventArrived(id: string): void {
+    if (!this.ctx.provider.waitForEventStream) return;
+    this.markDirty(id, !this.ctx.projections.get(id)?.reconciledHistoryVisibility?.state.staged);
+  }
+
+  /**
+   * Whether the event settled a steer as delivered whose user row neither the
+   * projection nor the event carries, and no covered read will reread it: the
+   * caller rereads the history itself. Marks covered reads dirty as it decides.
+   */
+  missedDelivery(id: string, updates: readonly NormalizedProviderUpdate[], timelineUpdates: readonly NormalizedProviderUpdate[]): boolean {
+    return !!this.ctx.provider.waitForEventStream && updates.some(update => update.kind === "inbox" && update.delta.kind === "settled"
+      && update.delta.outcome === "delivered" && !this.ctx.projections.open(id).has(`message:${update.delta.id}`)
+      && !timelineUpdates.some(candidate => candidate.kind === "upsert" && candidate.item.id === `message:${update.delta.id}`))
+      && !this.markDirty(id);
+  }
+
+  /**
+   * Whether a live flush must wait for a read instead of publishing: the
+   * staged native transcript and the live inventory have distinct owners, so
+   * a live update could publish a hidden launcher or terminal result. Visible
+   * worker-accounting rewrites are already the read's.
+   */
+  defersFlush(projection: ConversationProjection, updates: readonly NormalizedProviderUpdate[], visibleRewrites: ReadonlySet<NormalizedProviderUpdate>): boolean {
+    return !!this.ctx.provider.waitForEventStream && !!projection.reconciledHistoryVisibility?.state.staged
+      && !updates.every(update => visibleRewrites.has(update));
+  }
+
+  /**
+   * A deferred flush (`defersFlush`): applies its status updates, then
+   * reconciles the canonical views through `read`, the coordinator's display
+   * read of `id`. A failed read marks the running workers it did not see
+   * change as unverified, while the view, stream and boundary are still the
+   * ones it began with.
+   */
+  async reconcileDeferredFlush(id: string, projection: ConversationProjection, updates: readonly NormalizedProviderUpdate[], signal: AbortSignal, read: () => Promise<unknown>): Promise<void> {
+    for (const update of updates) if (update.kind === "status") projection.apply(update);
+    const generation = this.ctx.background.generation();
+    const fence = projection.beginHistoryRead();
+    try { await read(); }
+    catch {
+      projection.recover(projection.items().flatMap(item => item.type === "background_task" && item.status === "running"
+        && !fence.changed(item.id) && !fence.workerChanged(item)
+        ? [{ kind: "upsert" as const, item: unverifyWorkerTask(item) }] : []),
+      () => !signal.aborted && !this.ctx.disposed() && this.ctx.projections.get(id) === projection
+        && generation === this.ctx.background.generation() && fence.current()
+        && !this.ctx.reversibleHistory.revertInFlight(id));
+      if (this.ctx.provider.reconcileBackgroundTasks) this.ctx.background.sync(id);
+    } finally { fence.release(); }
   }
 
   private async readCovered(id: string, options: HistoryReadOptions, recovery: { dirty: boolean }, replacement?: { isCurrent?: () => boolean }): Promise<ConversationSnapshot> {

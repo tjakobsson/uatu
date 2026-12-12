@@ -28,7 +28,7 @@ import type { BackgroundRecovery } from "./background-recovery";
 import type { ReversibleHistory } from "./reversible-history";
 import { boundedSet } from "../../shared/bounded-map";
 import { hasVerifiedBlockingWork } from "../blocking-work";
-import { OperationOutcomeUnknownError, type ChatProvider, type InboxDelta, type ProviderAttachment, type ProviderSession, type SteerConfirmation } from "../provider";
+import { OperationOutcomeUnknownError, type ChatProvider, type InboxDelta, type NormalizedProviderUpdate, type ProviderAttachment, type ProviderSession, type SteerConfirmation } from "../provider";
 import { parsePromptSlashCommand } from "../slash-commands";
 import { isLiveConversationStatus, steerRefusedNotice } from "../types";
 import type { AutomaticBackgroundFeedback, AutomaticBackgroundOutcome, BackgroundTaskItem, ChatActionContext, ConversationConfiguration, ConversationItem, ConversationStatus, ConversationSummary, MessageAttachment, MessageDelivery, ModelSelection, NoticeItem, QueueChangeKind, QueuedMessage } from "../types";
@@ -982,6 +982,11 @@ export class Dock {
     return requestId ? { ...item, requestId } : item;
   }
 
+  /** An event's inbox changes, applied in order and at once (`applyInboxDelta`). */
+  applyInboxDeltas(conversationId: string, updates: readonly NormalizedProviderUpdate[]): void {
+    for (const update of updates) if (update.kind === "inbox") this.applyInboxDelta(conversationId, update.delta);
+  }
+
   /**
    * One inbox change from the agent's stream (D3): a user steer pending, an
    * entry settled, a delivery switched. Applied to the pending-steer map,
@@ -1314,7 +1319,7 @@ export class Dock {
     }
     if ("outcome" in outcome && outcome.outcome === "refused") {
       const notice = steerRefusedNotice(input.requestId, outcome.reason, Date.now());
-      this.steerRefusals.set(conversationId, [...(this.steerRefusals.get(conversationId) ?? []).filter(known => known.id !== notice.id), notice].slice(-20));
+      this.steerRefusals.set(conversationId, [...(this.steerRefusals.get(conversationId) ?? []).filter(known => known.id !== notice.id), notice].slice(-STEER_REFUSALS_LIMIT));
       this.ctx.projection(conversationId).upsert(notice);
       return;
     }
@@ -1400,7 +1405,6 @@ export class Dock {
     if (!this.pendingSteers.has(conversationId) && !this.heldQueues.has(conversationId) && !this.publishedPaused.has(conversationId)) return;
     const before = this.publishedPaused.get(conversationId) ?? new Set<string>();
     const dock = this.queuedMessages(conversationId);
-    const present = new Set(dock.map(entry => entry.id));
     for (const entry of dock) {
       if (entry.paused && !before.has(entry.id)) this.publishQueue(conversationId, { kind: "paused", messageId: entry.id });
       else if (!entry.paused && before.has(entry.id)) this.publishQueue(conversationId, { kind: "resumed", messageId: entry.id });

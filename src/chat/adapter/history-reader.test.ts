@@ -78,10 +78,6 @@ function settlingScheduler() {
   };
 }
 
-function isQuestionToolUpdate(update: NormalizedProviderUpdate): boolean {
-  return update.kind === "upsert" && update.item.type === "tool" && update.item.name.toLowerCase() === "question";
-}
-
 // The reader against a fake coordinator: real projections carrying the
 // interaction and accounting hooks, real interactions, worker accounting,
 // background recovery and reversible history, an inert Dock stage, and a pump
@@ -162,14 +158,9 @@ function coordinator(provider: FakeProvider & { waitForEventStream?: (signal: Ab
       taskScheduler: coalescerTasks.scheduler,
       mergeUpsert: (left, right) => accounting.foldUpsert(left, right, mergeInteraction),
       onFlush: (id, queued) => {
-        const { updates, accepted } = accounting.screenFlush(queued);
+        const screen = accounting.screenFlush(queued);
         const target = projection(id);
-        for (const update of updates) {
-          const accept = accepted.get(update);
-          const before = accept && update.kind === "upsert" ? target.get(update.item.id) : undefined;
-          const applied = target.apply(update);
-          if (accept && applied?.type === "item.upsert") accept(before, applied.item);
-        }
+        for (const update of screen.updates) accounting.applyScreened(screen, target, update, item => item);
       },
     });
     coalescer = current;
@@ -188,9 +179,9 @@ function coordinator(provider: FakeProvider & { waitForEventStream?: (signal: Ab
         }
         if (signal.aborted) break;
         await interactions.observeNotifications(normalized);
-        if (provider.waitForEventStream) reader.markDirty(id, !store.get(id)?.reconciledHistoryVisibility?.state.staged);
+        reader.eventArrived(id);
         current.push(id, normalized.updates.filter(update => update.kind !== "inbox"));
-        if (normalized.updates.some(isQuestionToolUpdate)) interactions.refreshQuestions(id, current, session.parentId);
+        interactions.observeQuestionTools(id, normalized.updates, current, session.parentId);
         await interactions.mirrorToParent(id, normalized.updates, current);
         await accounting.observe(id, normalized, current);
       }
@@ -305,12 +296,13 @@ describe("stage commits", () => {
         },
         syncRecoveredPermission: () => {},
       },
-      background: { whenReady: () => undefined, generation: () => 0, stageHistory: async () => backgroundStage() },
+      background: { whenReady: () => undefined, generation: () => 0, stageHistory: async () => backgroundStage(), sync: () => {} },
       accounting: { openAssociationRead: () => undefined, workerSources: signal => new WorkerSourceRead(signal), stageHistory: () => accountingStage() },
       dock: { steerCorrelations: () => new Map(), stageHistory: () => ({ correlate: item => item, reconcileInbox: async () => {}, addRefusalNotices: () => {},
         queued: () => { log.push("dock.queued"); return []; } }) },
       reversibleHistory: {
         current: () => undefined,
+        revertInFlight: () => false,
         read: async () => {
           if (options.failReversibleRead?.()) throw new Error("reversible state unavailable");
           return state;

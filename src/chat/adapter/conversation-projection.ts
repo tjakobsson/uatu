@@ -1,12 +1,13 @@
 // One conversation's projected timeline (`ConversationProjection`), the
-// store that holds the per-conversation projections, and the helpers the
+// store that holds the per-conversation projections, the event stream's
+// worker-result provenance (`StreamProvenance`), and the helpers the
 // projection shares with the coordinator in `../adapter.ts`: turn tokens,
 // interaction merging and the worker outcome-veto rules.
 
 import { InteractionConflictError } from "./errors";
 import { activeInteractionRequests } from "../interaction-order";
 import { OPENCODE_TEXT_START_FALLBACK, type OpenCodeTextStart } from "../opencode/normalization-types";
-import type { NormalizedProviderUpdate, ProviderHistoryPage, WorkerResultFallback } from "../provider";
+import type { NormalizedProviderEvent, NormalizedProviderUpdate, ProviderHistoryPage, WorkerResultFallback } from "../provider";
 import type { ConversationReplay } from "../replay";
 import { ProviderTextReconciler } from "../text-reconciler";
 import { CHAT_REPEAT_CONTINUES, CHAT_STATUS_REPEAT, CHAT_TURN, CHAT_TURN_CONTINUES, isTerminalStatus, withRetainedReplyFacts, type ChatStatusLiveness, type ChatTurnIdentity, type ChatTurnToken } from "../turn-liveness";
@@ -1091,4 +1092,96 @@ export function workerRepresentsFallback(item: ConversationItem, { resultId, chi
   return !!report && item.type === "background_task" && item.taskType === "agent" && !item.stateUncertain
     && item.resultId === resultId && item.childConversationId === childConversationId
     && item.status === report.status && item.summary === report.summary;
+}
+
+type WorkerOrigins = NonNullable<NormalizedProviderEvent["workerOriginUpdates"]>;
+
+/**
+ * Worker-result provenance for one event stream (the pump creates one per
+ * run). An event's worker origins and result fallbacks follow the
+ * coalescer-owned objects they arrived with, through the native fold, until
+ * the flush applies them to the projection. A discarded or never-materialized
+ * update leaves no provenance behind.
+ */
+export class StreamProvenance {
+  private readonly origins = new WeakMap<ConversationItem, WorkerOrigins>();
+  private readonly deliveries = new WeakMap<NormalizedProviderUpdate, WorkerOrigins>();
+  private readonly fallbacks = new WeakMap<ConversationItem, WorkerResultFallback[]>();
+
+  /** The event's timeline updates: everything but inbox deltas, plus a
+   * delivered settlement whose stored-result origin the event carries — that
+   * provenance follows the same serialized handoff as its possibly buffered
+   * notice. Pure; the Dock applies the inbox deltas themselves. */
+  timelineUpdates(event: Pick<NormalizedProviderEvent, "updates" | "workerOriginUpdates">): NormalizedProviderUpdate[] {
+    return event.updates.filter(update => update.kind !== "inbox"
+      || update.delta.kind === "settled" && update.delta.outcome === "delivered"
+        && !!event.workerOriginUpdates?.some(origin => !origin.toolUseId && origin.messageId === update.delta.id));
+  }
+
+  /**
+   * Records an event's provenance before its timeline updates enter the
+   * coalescer. Delivery can confirm an already projected notification-only
+   * result at once; launcher origins instead follow their verified normalized
+   * upsert, so a reused call cannot re-anchor an unrelated retained row.
+   */
+  observe(event: Pick<NormalizedProviderEvent, "workerOriginUpdates" | "workerResultFallbacks">, timelineUpdates: readonly NormalizedProviderUpdate[], open: () => ConversationProjection): void {
+    const origins = event.workerOriginUpdates;
+    if (origins?.length) {
+      const projection = open();
+      projection.rememberWorkerOrigins(projection.items(), origins.filter(origin => !origin.toolUseId), undefined, true);
+      for (const update of timelineUpdates) if (update.kind === "upsert" && update.item.type === "background_task") this.origins.set(update.item, origins);
+    }
+    if (event.workerResultFallbacks?.length) for (const update of timelineUpdates) if (update.kind === "upsert") {
+      const relations = event.workerResultFallbacks.filter(relation => sameConversationItems([update.item], [relation.fallback]));
+      if (relations.length) this.fallbacks.set(update.item, relations);
+    }
+    if (origins?.length) for (const update of timelineUpdates) {
+      if (update.kind === "inbox" && update.delta.kind === "settled" && update.delta.outcome === "delivered") {
+        this.deliveries.set(update, origins.filter(origin => !origin.toolUseId && origin.messageId === update.delta.id));
+      }
+    }
+  }
+
+  /** The projection's native fold for two buffered rows, carrying both rows'
+   * provenance and a worker's original veto inputs onto the merged object. */
+  fold(current: ConversationItem, incoming: ConversationItem): ConversationItem {
+    let merged = mergeInteraction(current, incoming);
+    if (merged.type === "background_task") {
+      const prior = (current as BufferedWorker)[workerVetoBatch] ?? { item: current };
+      const buffered: BufferedWorker = { ...merged, [workerVetoBatch]: { item: incoming, prior } };
+      merged = buffered;
+    }
+    const origins = new Map([...(this.origins.get(current) ?? []), ...(this.origins.get(incoming) ?? [])]
+      .map(origin => [origin.toolUseId ? `call:${origin.toolUseId}` : `result:${origin.messageId}`, origin]));
+    if (origins.size) this.origins.set(merged, [...origins.values()]);
+    const fallbacks = [...new Map([...(this.fallbacks.get(current) ?? []), ...(this.fallbacks.get(incoming) ?? [])]
+      .filter(relation => sameConversationItems([merged], [relation.fallback]))
+      .map(relation => [relation.fallback.id, relation])).values()];
+    if (fallbacks.length) this.fallbacks.set(merged, fallbacks);
+    return merged;
+  }
+
+  /** Whether a flush carries only delivery notices: metadata that cannot
+   * recreate an evicted projection or republish anything. */
+  onlyDeliveryNotices(updates: readonly NormalizedProviderUpdate[]): boolean {
+    return updates.every(update => this.deliveries.has(update));
+  }
+
+  /** Applies a metadata-only flush's notices to a held projection, if any. */
+  rememberDeliveryNotices(projection: ConversationProjection | undefined, updates: readonly NormalizedProviderUpdate[]): void {
+    for (const update of updates) projection?.rememberFallbackStoredOrigins(this.deliveries.get(update)!);
+  }
+
+  /** Settles one just-applied update's provenance onto the projection. */
+  applied(projection: ConversationProjection, update: NormalizedProviderUpdate): void {
+    if (this.deliveries.has(update)) projection.rememberFallbackStoredOrigins(this.deliveries.get(update)!);
+    if (update.kind === "upsert" && this.origins.has(update.item)) {
+      const current = projection.get(update.item.id);
+      if (current) projection.rememberWorkerOrigins([current], this.origins.get(update.item)!, undefined, true);
+    }
+    if (update.kind === "upsert" && this.fallbacks.has(update.item)) {
+      const current = projection.get(update.item.id);
+      if (current) projection.rememberWorkerFallbacks([current], this.fallbacks.get(update.item)!);
+    }
+  }
 }

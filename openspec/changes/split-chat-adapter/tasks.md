@@ -77,10 +77,10 @@ Each numbered group lands as one commit, or as a short run of commits for the ha
 
 ## 10. Event pump and coordinator
 
-- [ ] 10.1 Rewrite the pump in `adapter.ts` to dispatch each provider event to the modules in one explicit, commented order. Verify: the pump body is a dispatch list, with no inline cluster logic
-- [ ] 10.2 Confirm that the coordinator holds only cross-cutting state: the provider handle, the projection store and eviction, the admission lane, receipts, live and stopping turns, configurations, the activity signal and the task scheduler. Also confirm that each module's context holds only what that module uses. Verify by reading the `ChatAdapter` field list
-- [ ] 10.3 Update the chat entry in the CLAUDE.md `src/` folder map and the ARCHITECTURE.md folder tour (:291–292) to describe the coordinator and the `src/chat/adapter/` modules. Verify: both name every module
-- [ ] 10.4 Typecheck + `bun run test:ci` green
+- [x] 10.1 Rewrite the pump in `adapter.ts` to dispatch each provider event to the modules in one explicit, commented order. Verify: the pump body is a dispatch list, with no inline cluster logic
+- [x] 10.2 Confirm that the coordinator holds only cross-cutting state: the provider handle, the projection store and eviction, the admission lane, receipts, live and stopping turns, configurations, the activity signal and the task scheduler. Also confirm that each module's context holds only what that module uses. Verify by reading the `ChatAdapter` field list
+- [x] 10.3 Update the chat entry in the CLAUDE.md `src/` folder map and the ARCHITECTURE.md folder tour (:291–292) to describe the coordinator and the `src/chat/adapter/` modules. Verify: both name every module
+- [x] 10.4 Typecheck + `bun run test:ci` green
 
 ## 11. Hook removal and coordinator tests
 

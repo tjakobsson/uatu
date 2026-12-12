@@ -1,6 +1,6 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 
-import { ConversationProjection, LruProjectionStore } from "./conversation-projection";
+import { ConversationProjection, LruProjectionStore, StreamProvenance } from "./conversation-projection";
 import { createClaudeEventMemory, normalizeClaudeMessage, normalizeTranscriptEntries } from "../claude/normalization";
 import type { TranscriptEntry } from "../claude/transcript";
 import { normalizeProviderEvent } from "../opencode/v1/normalization";
@@ -671,4 +671,60 @@ test("the default projection store evicts the least recently opened idle project
   subscription.cancel();
   expect(store.open("b")).not.toBe(b);
   expect(evicted).toEqual(["b", "c", "a"]);
+});
+
+describe("stream provenance", () => {
+  const projection = () => new ConversationProjection(new ConversationReplay("g", "c", 100_000));
+  const delivered: NormalizedProviderUpdate = { kind: "inbox", delta: { kind: "settled", id: "result-1", outcome: "delivered" } };
+  const status: NormalizedProviderUpdate = { kind: "status", status: "running" };
+
+  test("only a delivered settlement whose stored-result origin rides the event joins the timeline", () => {
+    const provenance = new StreamProvenance();
+    const otherDelivery: NormalizedProviderUpdate = { kind: "inbox", delta: { kind: "settled", id: "steer-2", outcome: "delivered" } };
+    const switched: NormalizedProviderUpdate = { kind: "inbox", delta: { kind: "delivery", id: "result-1", delivery: "queue" } };
+    expect(provenance.timelineUpdates({ updates: [delivered, otherDelivery, switched, status], workerOriginUpdates: [{ messageId: "result-1" }] })).toEqual([delivered, status]);
+    expect(provenance.timelineUpdates({ updates: [delivered, status] })).toEqual([status]);
+    // A launcher origin names a call, not a stored result: it confirms no delivery.
+    expect(provenance.timelineUpdates({ updates: [delivered], workerOriginUpdates: [{ messageId: "result-1", toolUseId: "call" }] })).toEqual([]);
+  });
+
+  test("a flush of delivery notices alone marks a held projection's fallback as stored", () => {
+    const provenance = new StreamProvenance();
+    const target = projection();
+    const notice = { id: "notice:result-1", type: "notice" as const, createdAt: 1, level: "info" as const, message: "Worker finished" };
+    target.rememberWorkerFallbacks([notice], [{ resultId: "result-1", childConversationId: "child", fallback: notice }]);
+    expect(target.workerFallbackOriginAbsent(notice, [])).toBe(false);
+
+    provenance.observe({ workerOriginUpdates: [{ messageId: "result-1" }] }, [delivered], () => target);
+    expect(provenance.onlyDeliveryNotices([delivered])).toBe(true);
+    expect(provenance.onlyDeliveryNotices([delivered, status])).toBe(false);
+    provenance.rememberDeliveryNotices(undefined, [delivered]); // an evicted projection is not recreated
+    provenance.rememberDeliveryNotices(target, [delivered]);
+    expect(target.workerFallbackOriginAbsent(notice, [])).toBe(true);
+  });
+
+  test("the fold carries a buffered worker's launcher origin onto the merged row, and applying it settles the origin", () => {
+    const origin = { messageId: "launch", toolUseId: "call-1", childConversationId: "child", taskType: "agent" as const };
+    const running: BackgroundTaskItem = { id: "task:t", type: "background_task", createdAt: 1, taskId: "t", description: "Explore", taskType: "agent", toolUseId: "call-1", childConversationId: "child", status: "running" };
+    const settled: BackgroundTaskItem = { ...running, status: "completed", summary: "Done" };
+    const provenance = new StreamProvenance();
+    const target = projection();
+    provenance.observe({ workerOriginUpdates: [origin] }, [{ kind: "upsert", item: running }], () => target);
+    const merged = provenance.fold(running, settled);
+    expect(merged).toMatchObject({ status: "completed", summary: "Done" });
+
+    const update: NormalizedProviderUpdate = { kind: "upsert", item: merged };
+    target.apply(update);
+    expect(target.workerLaunchOriginPresent(target.get("task:t") as BackgroundTaskItem, [origin])).toBe(false);
+    provenance.applied(target, update);
+    expect(target.workerLaunchOriginPresent(target.get("task:t") as BackgroundTaskItem, [origin])).toBe(true);
+
+    // A row folded without provenance carries none.
+    const bare = new StreamProvenance();
+    const untouched = projection();
+    const plain: NormalizedProviderUpdate = { kind: "upsert", item: bare.fold(running, settled) };
+    untouched.apply(plain);
+    bare.applied(untouched, plain);
+    expect(untouched.workerLaunchOriginPresent(untouched.get("task:t") as BackgroundTaskItem, [origin])).toBe(false);
+  });
 });
