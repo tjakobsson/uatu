@@ -58,22 +58,6 @@ import { WORKER_DISMISSAL_ALIAS_LIMIT } from "./worker-dismissal-identity";
 import { compactWorkers } from "./compact-work";
 import { visibleWorkers, workerDismissible } from "./worker-dismissal-client";
 
-test("a repriced carrier that lands during a history read reaches that read's result only if the read publishes it (#591)", () => {
-  const projection = new ConversationProjection(new ConversationReplay("g", "c", 100_000));
-  const carrier = (id: string, usage: import("./types").TokenUsage) => ({ id: `usage:${id}`, type: "assistant_message" as const, createdAt: 1, markdown: "", usage, model: { providerId: "openai", modelId: "listed" } });
-  const fence = projection.beginHistoryRead();
-  // Neither carrier is shown yet: the read is what will publish them.
-  expect(projection.stashRepriced(carrier("page", { input: 10, costUsd: 0.01, costEstimated: true }))).toBe(true);
-  expect(projection.stashRepriced(carrier("off-page", { input: 10, costUsd: 0.02, costEstimated: true }))).toBe(true);
-  expect(projection.stashRepriced(carrier("paid", { input: 10, costUsd: 0.03, costEstimated: true }))).toBe(true);
-  const merged = fence.merge([carrier("page", { input: 10, costUsd: 0 }), carrier("paid", { input: 10, costUsd: 0.5 })]);
-  // The page's zero takes the price; the off-page carrier stays out; a real cost is never replaced.
-  expect(merged.map(item => [item.id, (item as import("./types").AssistantMessageItem).usage?.costUsd])).toEqual([["usage:page", 0.01], ["usage:paid", 0.5]]);
-  fence.release();
-  // With no read in flight there is nothing to hold it for.
-  expect(projection.stashRepriced(carrier("later", { input: 10, costUsd: 0.01, costEstimated: true }))).toBe(false);
-});
-
 test("merging a tool row clears costEstimated when a native cost replaces an estimate (#591)", () => {
   const projection = new ConversationProjection(new ConversationReplay("g", "c", 100_000));
   const base: ToolItem = { id: "tool:sub", type: "tool", createdAt: 1, name: "subagent", status: "running", childConversationId: "child" };
@@ -3731,54 +3715,7 @@ test("real V2 live delivery completion and worker metadata survive an older in-f
   } finally { release(); await reading?.catch(() => undefined); await adapter.dispose(); await fake.stop(); }
 });
 
-test("a list-price republish during a native history read does not make it read again (#591)", async () => {
-  const directory = process.cwd();
-  const fake = startOpenCodeV2Fake({ directory });
-  let release!: () => void;
-  const gate = new Promise<void>(resolve => { release = resolve; });
-  const prices = new ListPrices(async () => {
-    await gate;
-    return { table: priceTable({ openai: { id: "openai", models: { sub: { id: "Subscription Fixture", cost: { text: { input: { price: 2 }, output: { price: 10 } } } } } } }) };
-  });
-  const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory, listPrices: prices });
-  // Event types the adapter has finished applying: the generator resumes past
-  // `yield` only when the pump asks for the next event.
-  const applied: string[] = [];
-  const events = provider.events.bind(provider);
-  provider.events = async function* (signal) { for await (const event of events(signal)) { yield event; applied.push(event.eventType); } };
-  const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0, historyReadTimeoutMs: 10_000 });
-  try {
-    const session = await provider.createSession("Republish during a read");
-    await adapter.prompt(session.id, "initial", "Initial work");
-    await adapter.history(session.id);
-    // A zero-cost OpenAI step while the catalog is still loading: queued for republishing.
-    fake.workerReport(session.id, "Subscription Fixture", "high", 0, "openai");
-    const carrier = () => adapter.projectionForTests(session.id).items().find(item => item.type === "assistant_message" && item.id.startsWith("usage:")) as import("./types").AssistantMessageItem | undefined;
-    await waitUntil(() => carrier()?.usage?.costUsd === 0);
-    // Its session total follows the step; let it land before the read, so only the republish could dirty it.
-    await waitUntil(() => applied.includes("session.usage.updated"), 10_000);
-    // Every history attempt, including one served from the provider's cache.
-    let attempts = 0;
-    const listMessages = provider.listMessages.bind(provider);
-    provider.listMessages = (sessionId, options) => { if (sessionId === session.id) attempts += 1; return listMessages(sessionId, options); };
-    const reads = () => fake.state().calls.filter(call => call.startsWith(`GET /api/session/${session.id}/message`)).length;
-    fake.holdNextMessageRead(session.id);
-    // The complete-replacement reader (as after a revert), which a native change dirties.
-    const internals = adapter as unknown as { readCoveredHistory: (id: string, options: {}, recovery: { dirty: boolean }, replacement: {}) => ReturnType<ChatAdapter["history"]> };
-    const reading = internals.readCoveredHistory(session.id, {}, { dirty: false }, {});
-    await waitUntil(() => fake.state().heldMessageRead !== null && reads() > 0);
-    const before = attempts;
-    release();
-    await prices.settled();
-    await waitUntil(() => (carrier()?.usage?.costUsd ?? 0) > 0);
-    fake.releaseMessageRead();
-    await reading;
-    // The held read completes once; a price publication is not a native change to read again for.
-    expect(attempts).toBe(before);
-  } finally { await adapter.dispose(); await fake.stop(); }
-});
-
-test("a list-price republish reprices only usage already shown, never usage the conversation does not hold (#591)", async () => {
+test("a late list-price catalog rereads what is open: zeros become estimates on the receipt, the task row and the worker row, and a real cost stands (#591)", async () => {
   const directory = process.cwd();
   const fake = startOpenCodeV2Fake({ directory });
   let release!: () => void;
@@ -3789,308 +3726,111 @@ test("a list-price republish reprices only usage already shown, never usage the 
   });
   const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory, listPrices: prices });
   const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0, historyReadTimeoutMs: 10_000 });
-  const held = (id: string) => (adapter as unknown as { projections: Map<string, { has(id: string): boolean; items(): import("./types").ConversationItem[] }> }).projections.get(id);
+  // The fake's steps: 1,200 input and 120 output tokens at $2 and $10 per million.
+  const listed = (1_200 * 2 + 120 * 10) / 1e6;
+  const carriers = (id: string) => adapter.projectionForTests(id).items().filter((item): item is import("./types").AssistantMessageItem => item.type === "assistant_message" && item.id.startsWith("usage:"));
   try {
-    const shown = await provider.createSession("Shown");
-    const unseen = await provider.createSession("Read outside the conversation's view");
-    fake.workerReport(shown.id, "Subscription Fixture", "high", 0, "openai");
-    fake.workerReport(unseen.id, "Subscription Fixture", "high", 0, "openai");
-    const pump = adapter.startEventPump();
-    try {
-      // Read by the provider for something other than this view (as an off-page or
-      // accounting read is): its zero is queued, but the conversation holds no carrier.
-      // Queued first, so it is republished before the shown one.
-      await provider.listMessages(unseen.id, { limit: 100 });
-      await adapter.history(shown.id);
-      expect(held(unseen.id)?.items().some(item => item.id.startsWith("usage:")) ?? false).toBe(false);
-      release();
-      await prices.settled();
-      const carrier = () => held(shown.id)?.items().find(item => item.type === "assistant_message" && item.id.startsWith("usage:")) as import("./types").AssistantMessageItem | undefined;
-      await waitUntil(() => (carrier()?.usage?.costUsd ?? 0) > 0);
-      // The shown carrier is repriced; the unseen one is not published into a receipt.
-      expect(held(unseen.id)?.items().some(item => item.id.startsWith("usage:")) ?? false).toBe(false);
-    } finally { await adapter.stopEventPump(); await pump; }
-  } finally { await adapter.dispose(); await fake.stop(); }
-});
-
-test("a repriced publication replaces only a zero, including one still buffered, never a real cost (#591)", async () => {
-  const directory = process.cwd();
-  const fake = startOpenCodeV2Fake({ directory });
-  const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory });
-  // A coalescing window, so a native zero is still buffered when its reprice lands right behind it.
-  const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 50, historyReadTimeoutMs: 10_000 });
-  const usage = { input: 1200, output: 100, reasoning: 20, cacheRead: 0, cacheWrite: 0, costUsd: 0.0036, costEstimated: true as const };
-  const model = { providerId: "openai", modelId: "Subscription Fixture" };
-  // Reprices as the provider republishes them, injected right after the next step's end.
-  let reprice: ((ended: { conversationId: string; messageId: string }) => string) | undefined;
-  let repricesApplied = 0;
-  // Runs once the pump has taken the reprice, while it may still sit in the coalescing window.
-  let afterReprice: (() => void) | undefined;
-  const events = provider.events.bind(provider);
-  provider.events = async function* (signal) {
-    for await (const event of events(signal)) {
-      yield event;
-      if (event.eventType === "session.step.ended" && event.conversationId && event.assistantUsage && reprice) {
-        const messageId = reprice({ conversationId: event.conversationId, messageId: event.assistantUsage.messageId });
-        reprice = undefined;
-        yield { conversationId: event.conversationId, eventType: "uatu.list-prices", outcome: "handled", repriced: true,
-          updates: [{ kind: "upsert", item: { id: `usage:${messageId}`, type: "assistant_message", createdAt: 1, markdown: "", usage, model } }], assistantUsage: { messageId, usage } };
-        // The pump asks for the next event only once it has applied this one.
-        repricesApplied += 1;
-        afterReprice?.(); afterReprice = undefined;
-      }
-    }
-  };
-  try {
-    const session = await provider.createSession("Reprice guards");
-    await adapter.prompt(session.id, "initial", "Initial work");
-    await adapter.history(session.id);
-    const carrier = (messageId: string) => adapter.projectionForTests(session.id).get(`usage:${messageId}`) as import("./types").AssistantMessageItem | undefined;
-    // A zero repriced while still buffered: the price lands.
-    let zero = "";
-    reprice = ended => (zero = ended.messageId);
-    fake.workerReport(session.id, "Subscription Fixture", "high", 0, "openai");
-    await waitUntil(() => zero !== "" && carrier(zero)?.usage?.costUsd === 0.0036, 5_000);
-    expect(carrier(zero)?.usage?.costUsd).toBe(0.0036);
-    // A read in flight that will publish an already-priced step at zero (it read
-    // an expired catalog) takes the reprice that lands meanwhile; a real cost it
-    // publishes still stands.
-    const fence = adapter.projectionForTests(session.id).beginHistoryRead();
-    try {
-      const applied = repricesApplied;
-      reprice = () => zero;
-      fake.workerReport(session.id, "Other", "high", undefined, "openai");
-      await waitUntil(() => repricesApplied > applied, 5_000);
-      const read = (cost: number) => ({ id: `usage:${zero}`, type: "assistant_message" as const, createdAt: 1, markdown: "", usage: { ...usage, costEstimated: undefined, costUsd: cost }, model });
-      expect((fence.merge([read(0)])[0] as import("./types").AssistantMessageItem).usage?.costUsd).toBe(0.0036);
-      expect((fence.merge([read(0.5)])[0] as import("./types").AssistantMessageItem).usage?.costUsd).toBe(0.5);
-    } finally { fence.release(); }
-    // A zero still shown while a read is in flight: the reprice shows at once,
-    // yet a real cost that read returns still stands, and a zero it returns is priced.
-    const zeros = () => adapter.projectionForTests(session.id).items().filter(item => item.type === "assistant_message" && item.id.startsWith("usage:") && item.usage?.costUsd === 0);
-    fake.workerReport(session.id, "Subscription Fixture", "high", 0, "openai");
-    await waitUntil(() => zeros().length === 1, 5_000);
-    const shownZero = zeros()[0]!.id.slice("usage:".length);
-    const inFlight = adapter.projectionForTests(session.id).beginHistoryRead();
-    try {
-      const applied = repricesApplied;
-      reprice = () => shownZero;
-      fake.workerReport(session.id, "Other", "high", undefined, "openai");
-      await waitUntil(() => repricesApplied > applied && carrier(shownZero)?.usage?.costUsd === 0.0036, 5_000);
-      const read = (cost: number) => ({ id: `usage:${shownZero}`, type: "assistant_message" as const, createdAt: 1, markdown: "", usage: { ...usage, costEstimated: undefined, costUsd: cost }, model });
-      const native = (inFlight.merge([read(0.5)])[0] as import("./types").AssistantMessageItem).usage;
-      expect(native?.costUsd).toBe(0.5);
-      expect(native?.costEstimated).toBeUndefined();
-      expect((inFlight.merge([read(0)])[0] as import("./types").AssistantMessageItem).usage).toMatchObject({ costUsd: 0.0036, costEstimated: true });
-    } finally { inFlight.release(); }
-    // A reprice still in the coalescing window never replaces a real cost that lands
-    // before the window flushes (as a history read committing OpenCode's own price).
-    fake.workerReport(session.id, "Subscription Fixture", "high", 0, "openai");
-    await waitUntil(() => zeros().length === 1, 5_000);
-    const raced = zeros()[0]!.id.slice("usage:".length);
-    afterReprice = () => adapter.projectionForTests(session.id).seed([{ id: `usage:${raced}`, type: "assistant_message", createdAt: 1, markdown: "", usage: { ...usage, costEstimated: undefined, costUsd: 0.25 }, model }]);
-    reprice = () => raced;
-    fake.workerReport(session.id, "Other", "high", undefined, "openai");
-    await waitUntil(() => afterReprice === undefined, 5_000);
-    // A later step in the same conversation flushes the window the reprice sits in.
-    fake.workerReport(session.id, "Flush", "high", undefined, "openai");
-    await waitUntil(() => adapter.projectionForTests(session.id).items().some(item => item.type === "assistant_message" && item.model?.modelId === "Flush"), 5_000);
-    expect(carrier(raced)?.usage?.costUsd).toBe(0.25);
-    expect(carrier(raced)?.usage?.costEstimated).toBeUndefined();
-    // A real cost, shown, then a stale reprice for that step (carried behind a later step): the real cost stands.
-    let paid = "";
-    reprice = ended => (paid = ended.messageId);
-    reprice = undefined;
-    fake.workerReport(session.id, "Subscription Fixture", "high", 0.5, "openai");
-    await waitUntil(() => [...adapter.projectionForTests(session.id).items()].some(item => item.type === "assistant_message" && item.usage?.costUsd === 0.5), 5_000);
-    paid = adapter.projectionForTests(session.id).items().find(item => item.type === "assistant_message" && item.usage?.costUsd === 0.5)!.id.slice("usage:".length);
-    let carried = false;
-    reprice = () => { carried = true; return paid; };
-    fake.workerReport(session.id, "Other", "high", undefined, "openai");
-    await waitUntil(() => carried, 5_000);
-    await adapter.history(session.id);
-    expect(carrier(paid)?.usage).toMatchObject({ costUsd: 0.5 });
-    expect(carrier(paid)?.usage?.costEstimated).toBeUndefined();
-  } finally { await adapter.dispose(); await fake.stop(); }
-});
-
-test("a repriced child step never pairs a prompt: it reprices spend, not which task it answered (#591)", async () => {
-  const directory = process.cwd();
-  const fake = startOpenCodeV2Fake({ directory });
-  const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory });
-  const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0, historyReadTimeoutMs: 10_000 });
-  const usage = { input: 1200, output: 100, reasoning: 20, cacheRead: 0, cacheWrite: 0, costUsd: 0.0036, costEstimated: true as const };
-  let reprice: { conversationId: string; messageId: string } | undefined;
-  const events = provider.events.bind(provider);
-  provider.events = async function* (signal) {
-    for await (const event of events(signal)) {
-      yield event;
-      if (event.eventType === "session.step.ended" && reprice) {
-        const { conversationId, messageId } = reprice;
-        reprice = undefined;
-        yield { conversationId, eventType: "uatu.list-prices", outcome: "handled", repriced: true, updates: [], assistantUsage: { messageId, usage } };
-      }
-    }
-  };
-  const internals = adapter as unknown as { childPrompts: Map<string, Map<string, string>>; childUsage: Map<string, Map<string, unknown>> };
-  try {
-    const session = await provider.createSession("Reprice pairing");
+    const session = await provider.createSession("Late catalog");
     await adapter.prompt(session.id, "initial", "Initial work");
     const worker = fake.launchWorker(session.id, true);
     fake.workerReport(worker.childId, "Subscription Fixture", "high", 0, "openai");
-    await adapter.history(session.id);
-    await waitUntil(() => [...internals.childUsage.keys()].some(candidate => candidate.endsWith(worker.childId)), 5_000);
-    const childKey = [...internals.childUsage.keys()].find(candidate => candidate.endsWith(worker.childId))!;
-    const pairedBefore = new Map(internals.childPrompts.get(childKey) ?? []);
-    // A reprice for a step the launcher does not count yet (as one banked only by inspection).
-    reprice = { conversationId: worker.childId, messageId: "msg_not_counted" };
-    fake.workerReport(worker.childId, "Other", "high", undefined, "openai");
-    await waitUntil(() => reprice === undefined, 5_000);
-    await adapter.history(session.id);
-    expect(internals.childPrompts.get(childKey)?.has("msg_not_counted") ?? false).toBe(false);
-    for (const [messageId, promptId] of pairedBefore) expect(internals.childPrompts.get(childKey)?.get(messageId)).toBe(promptId);
-  } finally { await adapter.dispose(); await fake.stop(); }
-});
-
-test("a child read in flight keeps its own real cost over a reprice that lands meanwhile, and takes the price only over its zero (#591)", async () => {
-  const directory = process.cwd();
-  const fake = startOpenCodeV2Fake({ directory });
-  const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory });
-  const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0, historyReadTimeoutMs: 10_000 });
-  const usage = { input: 1200, output: 100, reasoning: 20, cacheRead: 0, cacheWrite: 0, costUsd: 0.0036, costEstimated: true as const };
-  let reprice: { conversationId: string; messageId: string } | undefined;
-  const events = provider.events.bind(provider);
-  provider.events = async function* (signal) {
-    for await (const event of events(signal)) {
-      yield event;
-      if (event.eventType === "session.step.ended" && reprice) {
-        const { conversationId, messageId } = reprice;
-        reprice = undefined;
-        yield { conversationId, eventType: "uatu.list-prices", outcome: "handled", repriced: true, updates: [], assistantUsage: { messageId, usage } };
-      }
-    }
-  };
-  // The child's next read waits until the reprice has landed, then returns `cost` for the counted step.
-  let held: { childId: string; messageId: string; cost: number; release: Promise<void> } | undefined;
-  const list = provider.listMessages.bind(provider);
-  provider.listMessages = async (id, options) => {
-    const hold = held?.childId === id ? held : undefined;
-    if (!hold) return list(id, options);
-    held = undefined;
-    await hold.release;
-    const page = await list(id, options);
-    return { ...page, accounting: page.accounting.map(entry => entry.messageId === hold.messageId && entry.usage ? { ...entry, usage: { ...entry.usage, costUsd: hold.cost } } : entry) };
-  };
-  const internals = adapter as unknown as {
-    childUsage: Map<string, Map<string, import("./types").TokenUsage>>;
-    reconstructAttribution(parentId: string, childId: string): Promise<void>;
-  };
-  try {
-    const session = await provider.createSession("Reprice during a child read");
-    await adapter.prompt(session.id, "initial", "Initial work");
-    const worker = fake.launchWorker(session.id, true);
+    fake.workerReport(session.id, "Subscription Fixture", "high", 0, "openai");
+    fake.workerReport(session.id, "Subscription Fixture", "high", 0.5, "openai");
     const pump = adapter.startEventPump();
     try {
-      fake.workerReport(worker.childId, "Subscription Fixture", "high", 0, "openai");
+      // Read before any catalog: OpenCode's zeros stand, unpriced for now.
       await adapter.history(session.id);
-      const childKey = () => [...internals.childUsage.keys()].find(candidate => candidate.endsWith(worker.childId));
-      const counted = () => [...internals.childUsage.get(childKey() ?? "")?.entries() ?? []].find(([, value]) => value.costUsd === 0)?.[0];
-      await waitUntil(() => counted() !== undefined, 5_000);
-      const step = counted()!;
-      const banked = () => internals.childUsage.get(childKey()!)?.get(step);
-      const during = async (cost: number, read: () => Promise<unknown>) => {
-        let release!: () => void;
-        held = { childId: worker.childId, messageId: step, cost, release: new Promise<void>(resolve => { release = resolve; }) };
-        const reading = read();
-        reprice = { conversationId: worker.childId, messageId: step };
-        fake.workerReport(worker.childId, "Other", "high", undefined, "openai");
-        await waitUntil(() => reprice === undefined && banked()?.costEstimated === true, 5_000);
-        release();
-        await reading;
-      };
-      // An inspection read that returns a zero takes the price that landed during it.
-      await during(0, () => adapter.history(worker.childId));
-      expect(banked()).toMatchObject({ costUsd: 0.0036, costEstimated: true });
-      // An inspection read that returns OpenCode's own cost keeps it.
-      await during(0.5, () => adapter.history(worker.childId));
-      expect(banked()?.costUsd).toBe(0.5);
-      expect(banked()?.costEstimated).toBeUndefined();
-      // So does an accounting reconstruction.
-      internals.childUsage.get(childKey()!)!.set(step, { ...usage, costUsd: 0, costEstimated: undefined });
-      await during(0.5, () => internals.reconstructAttribution(session.id, worker.childId));
-      expect(banked()?.costUsd).toBe(0.5);
-      expect(banked()?.costEstimated).toBeUndefined();
+      expect(carriers(session.id).map(carrier => carrier.usage?.costUsd).sort()).toEqual([0, 0.5]);
+      release();
+      await prices.settled();
+      const task = () => adapter.projectionForTests(session.id).items().find(item => item.type === "tool" && item.childConversationId === worker.childId) as import("./types").ToolItem | undefined;
+      const workerRow = () => adapter.projectionForTests(session.id).items().find(item => item.type === "background_task" && item.childConversationId === worker.childId) as import("./types").BackgroundTaskItem | undefined;
+      await waitUntil(() => carriers(session.id).some(carrier => carrier.usage?.costEstimated) && task()?.usage?.costEstimated === true && workerRow()?.workerSession?.costEstimated === true, 5_000);
+      const [estimated, paid] = [carriers(session.id).find(carrier => carrier.usage?.costEstimated)!, carriers(session.id).find(carrier => !carrier.usage?.costEstimated)!];
+      expect(estimated.usage?.costUsd).toBeCloseTo(listed, 12);
+      // A real cost is never replaced.
+      expect(paid.usage).toMatchObject({ costUsd: 0.5 });
+      expect(paid.usage?.costEstimated).toBeUndefined();
+      // The worker's task line and session report carry the same estimate as its step.
+      expect(task()?.usage?.costUsd).toBeCloseTo(listed, 12);
+      expect(workerRow()?.workerSession?.costUsd).toBeCloseTo(listed, 12);
     } finally { await adapter.stopEventPump(); await pump; }
   } finally { await adapter.dispose(); await fake.stop(); }
 });
 
-test("a parent read whose child read returns a real cost after a reprice landed reports that cost on the launcher and worker rows (#591)", async () => {
+test("a history read in flight when the catalog arrives reads again and publishes the estimate (#591)", async () => {
+  const directory = process.cwd();
+  const fake = startOpenCodeV2Fake({ directory });
+  let releaseCatalog!: () => void;
+  const catalog = new Promise<void>(resolve => { releaseCatalog = resolve; });
+  const prices = new ListPrices(async () => {
+    await catalog;
+    return { table: priceTable({ openai: { id: "openai", models: { sub: { id: "Subscription Fixture", cost: { text: { input: { price: 2 }, output: { price: 10 } } } } } } }) };
+  });
+  const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory, listPrices: prices });
+  const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0, historyReadTimeoutMs: 10_000 });
+  // The next read of the conversation returns its page, priced without a catalog, only once released.
+  let hold: { id: string; read?: () => void; release: Promise<void> } | undefined;
+  const list = provider.listMessages.bind(provider);
+  provider.listMessages = async (id, options) => {
+    const page = await list(id, options);
+    const held = hold?.id === id ? hold : undefined;
+    if (held) { hold = undefined; held.read?.(); await held.release; }
+    return page;
+  };
+  try {
+    const session = await provider.createSession("Read in flight");
+    fake.workerReport(session.id, "Subscription Fixture", "high", 0, "openai");
+    const pump = adapter.startEventPump();
+    try {
+      let releaseRead!: () => void, read!: () => void;
+      const reading = new Promise<void>(resolve => { read = resolve; });
+      hold = { id: session.id, read, release: new Promise<void>(resolve => { releaseRead = resolve; }) };
+      const history = adapter.history(session.id);
+      await reading;
+      releaseCatalog();
+      await prices.settled();
+      // The catalog's refresh reaches the read in flight before that read returns its zeros.
+      await waitUntil(() => (adapter as unknown as { priceRefreshes: Set<string> }).priceRefreshes.has(session.id), 5_000);
+      releaseRead();
+      const snapshot = await history;
+      const carrier = snapshot.items.find(item => item.type === "assistant_message" && item.id.startsWith("usage:")) as import("./types").AssistantMessageItem;
+      expect(carrier.usage).toMatchObject({ costEstimated: true });
+    } finally { await adapter.stopEventPump(); await pump; }
+  } finally { await adapter.dispose(); await fake.stop(); }
+});
+
+test("a burst of catalog announcements rereads each open conversation once (#591)", async () => {
   const directory = process.cwd();
   const fake = startOpenCodeV2Fake({ directory });
   const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory });
   const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0, historyReadTimeoutMs: 10_000 });
-  const usage = { input: 1200, output: 100, reasoning: 20, cacheRead: 0, cacheWrite: 0, costUsd: 0.0036, costEstimated: true as const };
-  let reprice: { conversationId: string; messageId: string } | undefined;
+  let announce = false;
   const events = provider.events.bind(provider);
   provider.events = async function* (signal) {
     for await (const event of events(signal)) {
       yield event;
-      if (event.eventType === "session.step.ended" && reprice) {
-        const { conversationId, messageId } = reprice;
-        reprice = undefined;
-        yield { conversationId, eventType: "uatu.list-prices", outcome: "handled", repriced: true, updates: [], assistantUsage: { messageId, usage } };
+      if (announce && event.eventType === "session.step.ended") {
+        announce = false;
+        yield { eventType: "uatu.list-prices", outcome: "handled", pricesChanged: true, updates: [] };
+        yield { eventType: "uatu.list-prices", outcome: "handled", pricesChanged: true, updates: [] };
       }
     }
   };
-  // The child's reads report OpenCode's figure for the step and the session (`stored`); a held read waits for its release first.
-  let child: { id: string; messageId?: string; stored: number; held?: Promise<void> } | undefined;
-  const list = provider.listMessages.bind(provider);
-  provider.listMessages = async (id, options) => {
-    if (child?.id !== id) return list(id, options);
-    const held = child.held;
-    if (held) { child.held = undefined; await held; }
-    const page = await list(id, options);
-    const { messageId, stored } = child;
-    return { ...page, sessionCostUsd: stored, accounting: page.accounting.map(entry => entry.messageId === messageId && entry.usage ? { ...entry, usage: { ...entry.usage, costUsd: stored } } : entry) };
-  };
-  const internals = adapter as unknown as { childUsage: Map<string, Map<string, import("./types").TokenUsage>>; completeAttributions: Map<string, number> };
+  const refreshes: string[] = [];
+  const internals = adapter as unknown as { runTask: (label: string, task: () => Promise<unknown>) => Promise<unknown> };
+  const runTask = internals.runTask.bind(adapter);
+  internals.runTask = (label, task) => { if (label.startsWith("prices.history:")) refreshes.push(label); return runTask(label, task); };
   try {
-    const session = await provider.createSession("Reprice during a parent read");
-    const bystander = await provider.createSession("Elsewhere");
-    await adapter.prompt(session.id, "initial", "Initial work");
-    const worker = fake.launchWorker(session.id, true);
-    child = { id: worker.childId, stored: 0 };
+    const session = await provider.createSession("Open");
+    await adapter.history(session.id);
     const pump = adapter.startEventPump();
     try {
-      fake.workerReport(worker.childId, "Subscription Fixture", "high", 0, "openai");
+      announce = true;
+      fake.workerReport(session.id, "Subscription Fixture", "high", 0, "openai");
+      await waitUntil(() => !announce && refreshes.length > 0, 5_000);
       await adapter.history(session.id);
-      const childKey = () => [...internals.childUsage.keys()].find(candidate => candidate.endsWith(worker.childId));
-      const counted = () => [...internals.childUsage.get(childKey() ?? "")?.entries() ?? []].find(([, value]) => value.costUsd === 0)?.[0];
-      await waitUntil(() => counted() !== undefined, 5_000);
-      const step = counted()!;
-      child.messageId = step;
-      const rows = () => adapter.projectionForTests(session.id).items().filter(item => (item.type === "tool" || item.type === "background_task") && item.childConversationId === worker.childId);
-      await waitUntil(() => rows().length === 2, 5_000);
-      // The parent's refresh rereads the already counted child.
-      internals.completeAttributions.clear();
-      let release!: () => void;
-      child.held = new Promise<void>(resolve => { release = resolve; });
-      const reading = adapter.history(session.id);
-      await waitUntil(() => child?.held === undefined, 5_000);
-      // Carried behind a step elsewhere: a new child step would rightly make its session total unknown.
-      reprice = { conversationId: worker.childId, messageId: step };
-      fake.workerReport(bystander.id, "Other", "high", undefined, "openai");
-      // The reprice shows on both rows while the child read is held.
-      await waitUntil(() => reprice === undefined && rows().every(row => (row as { workerSession?: { costEstimated?: true } }).workerSession?.costEstimated === true), 5_000);
-      // OpenCode's store now holds its own cost for the step.
-      child.stored = 0.5;
-      release();
-      await reading;
-      expect(internals.childUsage.get(childKey()!)?.get(step)?.costUsd).toBe(0.5);
-      for (const row of rows()) {
-        const report = (row as { workerSession?: { costUsd?: number | null; costEstimated?: true } }).workerSession;
-        expect([row.type, report?.costUsd, report?.costEstimated]).toEqual([row.type, 0.5, undefined]);
-      }
+      expect(refreshes).toEqual([`prices.history:${session.id}`]);
     } finally { await adapter.stopEventPump(); await pump; }
   } finally { await adapter.dispose(); await fake.stop(); }
 });

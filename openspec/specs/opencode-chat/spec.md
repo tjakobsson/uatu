@@ -2176,7 +2176,7 @@ Chat SHALL report provider-priced conversation cost from history and live update
 - **AND** Only the `openai` provider's messages SHALL be priced — the only provider OpenCode zeroes for a subscription, and one whose recorded tokens are the billed tokens; another provider's zero, and a mode or speed model id, SHALL keep the zero.
 - **AND** A nonzero cost OpenCode reports SHALL NOT be replaced.
 - **AND** The catalog SHALL be fetched by the server lazily, cached for at most an hour and revalidated with its ETag, retried after a failed fetch at intervals starting near a minute and growing toward the hour, and not used once a day has passed without a successful validation; Chat SHALL NOT wait for it, and while it is unavailable, failed, or disabled by OpenCode's catalog settings (`OPENCODE_MODELS_URL`, `OPENCODE_MODELS_PATH`, `OPENCODE_DISABLE_MODELS_FETCH`) the zero SHALL stand.
-- **AND** Usage already read with a zero before the catalog was available SHALL be priced and republished when it arrives, without waiting for a reload.
+- **AND** Usage SHALL be priced where it is read, from the catalog that read holds; when a catalog becomes usable (first load, retry after a failure, or a revalidation that revives an expired one), Chat SHALL read each open conversation again, with its subagents' accounting, at most once per arrival, so usage read with a zero before then is priced without waiting for a reload.
 
 #### Scenario: The reader views or switches the conversation receipt itemization
 - **WHEN** the reader views or switches the conversation receipt itemization

@@ -134,9 +134,9 @@ export type NormalizedProviderEvent = {
   workerOriginUpdates?: WorkerOrigin[];
   workerResultFallbacks?: WorkerResultFallback[];
   catalogsChanged?: boolean;
-  // A price the provider computed for usage it already published, not a
-  // change in the agent's own history: no native history read is dirtied.
-  repriced?: true;
+  // A list-price catalog became usable: usage already read at zero may now
+  // be priced, so what is open is read again. No conversation of its own.
+  pricesChanged?: true;
   conversationId?: string;
   updates: NormalizedProviderUpdate[];
   outcome: NormalizedEventOutcome;
