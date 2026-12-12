@@ -8,8 +8,8 @@
 // actionable reason this module displays.
 //
 // Both entry points embed THIS module, unchanged:
-//   * the workspace switcher (src/shell/hub-nav.ts) imports its named
-//     exports as ordinary ESM bindings;
+//   * the workspace switcher (src/shell/switcher-checkouts.ts, with
+//     checkout-model.ts) imports its named exports as ordinary ESM bindings;
 //   * the Hub dashboard (src/hub/pages.ts) inlines `worktreeDialogScript`
 //     as a plain, unbundled `<script>` tag.
 // Runtime helpers stay in closed factory scopes. Canonical domain rules and
@@ -170,11 +170,11 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
     };
   }
 
-  /** F11 (2026-09-19 live test): the one fork glyph every surface draws —
-   *  a long sideways trunk with a branch curving off it — defined here so
-   *  the SPA's switcher (shell/hub-nav.ts) and the dashboard's inlined copy
-   *  of this module (hub/pages.ts, which reads it by this plain name off
-   *  `window`) cannot drift apart. */
+  /** F11 (2026-09-19 live test): the fork glyph — a long sideways trunk
+   *  with a branch curving off it — that the dashboard's fork controls draw
+   *  (hub/pages.ts reads it by this plain name off `window` from its inlined
+   *  copy of this module). The switcher's `+ New` is a text control and
+   *  does not use it. */
   const worktreeForkIcon = '<svg viewBox="0 0 32 20" width="30" height="19" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="4" cy="6" r="2.4"/><circle cx="28" cy="6" r="2.4"/><circle cx="28" cy="15" r="2.4"/><path d="M6.4 6h19.2M6.4 6.8c7 1.5 8 8.2 15 8.2h4.2"/></svg>';
 
   function worktreeEscape(value: unknown): string {
@@ -208,8 +208,8 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
   }
 
   /** The one muted provenance line a non-main checkout carries, wherever it
-   *  is shown: the switcher's Checkouts rows (hub-nav.ts), the dashboard's rows
-   *  (pages.ts) and this dialog's register list. Ownership outranks recorded
+   *  is shown: the dashboard's rows (pages.ts) and this dialog's register
+   *  list. The switcher's Checkouts rows (switcher-checkouts.ts) show none. Ownership outranks recorded
    *  history, because "from main" on a tree Uatu did not create would claim
    *  provenance Uatu does not have; `origin unknown` is therefore reserved
    *  for a Uatu-owned branch with no recorded creation history. Never
@@ -228,8 +228,8 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
    *  deleted outside Uatu included, whose `.git` and HEAD went with it
    *  (#504) — is a folder, never claimed to be a checkout. The one rule for
    *  that wording and for the guarded Remove from Uatu on the dashboard's
-   *  rows (pages.ts), and for the switcher's repository groups and row
-   *  actions (hub-nav.ts). */
+   *  rows (pages.ts), and for the switcher's repository groups
+   *  (checkout-model.ts) and row actions (switcher-checkouts.ts). */
   function workspaceIsCheckout(
     workspace: { id: string; parentId?: string; createWorktree?: boolean; repositoryId?: string; branch?: string; detached?: boolean },
     workspaces: readonly { parentId?: string }[],
@@ -241,7 +241,7 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
 
   /** What a registered workspace's row may do to its checkout, from Hub state
    *  alone. The one rule for the dashboard's rows (pages.ts) and the
-   *  switcher's row menus (hub-nav.ts); the Hub re-checks every operation.
+   *  switcher's row menus (switcher-checkouts.ts); the Hub re-checks every operation.
    *  `delete` is offered only for a present, Uatu-created linked worktree
    *  (running or not: its dialog stops it first). `forget` is the guarded
    *  Remove from Uatu dialog for a stopped Git checkout, or for any missing or
@@ -1444,7 +1444,7 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
 }
 
 // Populated once at module load, purely to give every ordinary ESM importer
-// (hub-nav.ts and this file's own test) a normal named
+// (checkout-model.ts, switcher-checkouts.ts and the tests) a normal named
 // binding. No DOM is touched by this call — only function/const definitions
 // and property assignment — so it is just as safe to run inside the Hub's
 // server process (which never invokes the DOM-touching members) as in a
@@ -1475,7 +1475,7 @@ export const openWorktreeMenu = runtime.openWorktreeMenu;
 
 // The one script the Hub dashboard (src/hub/pages.ts) inlines verbatim into
 // a plain, unbundled `<script>` tag, so a page load gets the exact same
-// dialog the workspace switcher (src/shell/hub-nav.ts) imports as a normal
+// dialog the workspace switcher (src/shell/switcher-checkouts.ts) imports as a normal
 // module — regardless of how aggressively the app.ts bundle that also
 // contains this module gets minified. See installWorktreeDialog's own doc
 // comment for why this particular shape (one function, self-invoked,
