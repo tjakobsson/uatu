@@ -15,9 +15,13 @@
 import { describeToolDetail } from "./tool-detail";
 import { subagentLabel } from "./timeline-renderer";
 import type { ConversationItem, SessionModelTotals, SessionTotals, TokenUsage } from "./types";
+import { hasPrice } from "./usage";
 
-/** Tokens and money, summed. `costUsd` is absent when nothing priced contributed: listed, not asserted as free. */
-export type ReceiptAmount = { input: number; output: number; cacheRead: number; cacheWrite: number; costUsd?: number };
+/**
+ * Tokens and money, summed. `costUsd` is absent when nothing priced contributed: listed, not asserted as free.
+ * `costEstimated` when any of it is a list-price estimate, so the sum reads as one.
+ */
+export type ReceiptAmount = { input: number; output: number; cacheRead: number; cacheWrite: number; costUsd?: number; costEstimated?: true };
 
 /** One line of the receipt itemized by agent. */
 export type ReceiptLine = ReceiptAmount & {
@@ -66,9 +70,9 @@ export type Receipt = { lines: ReceiptLine[]; types: ReceiptTypeLine[]; models: 
  * `context_report.session` schema is untouched. Absent where the agent
  * tallies the session itself and reports no per-agent figures.
  */
-export type ConversationTotals = SessionTotals & { models: ConversationModelTotals[]; receipt?: Receipt };
+export type ConversationTotals = SessionTotals & { models: ConversationModelTotals[]; receipt?: Receipt; costEstimated?: true };
 
-type Usage = { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; costUsd?: number };
+type Usage = { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; costUsd?: number; costEstimated?: true };
 
 const SUMMARY_AGENT = "compaction";
 const amount = (): ReceiptAmount => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
@@ -80,6 +84,7 @@ function add(into: ReceiptAmount, usage: Usage | undefined): void {
   into.cacheRead += usage.cacheRead ?? 0;
   into.cacheWrite += usage.cacheWrite ?? 0;
   if (usage.costUsd !== undefined) into.costUsd = (into.costUsd ?? 0) + usage.costUsd;
+  if (usage.costEstimated) into.costEstimated = true;
 }
 
 function note<T>(list: T[], value: T | undefined): void {
@@ -115,9 +120,8 @@ export function conversationTotals(items: readonly ConversationItem[]): Conversa
     const before = row.costUsd;
     add(row as ReceiptAmount, usage);
     row.costUsd = usage.costUsd === undefined ? before : before + usage.costUsd;
-    // Zero is OpenCode's "no price for this model", not free: the row stays
-    // unpriced until something positive is reported for it.
-    if ((usage.costUsd ?? 0) > 0) delete row.unpriced;
+    // The row stays unpriced until something is priced for it.
+    if (hasPrice(usage.costUsd)) delete row.unpriced;
     if (line.kind === "task") {
       const kind = line.agent ?? "subagent";
       row.kinds.set(kind, (row.kinds.get(kind) ?? new Set()).add(line.conversationId ?? line.id));
@@ -174,7 +178,7 @@ export function conversationTotals(items: readonly ConversationItem[]): Conversa
   const lines = [...mains.values(), ...tasks];
   const total = amount();
   for (const line of lines) add(total, line);
-  if (!priced || (total.costUsd ?? 0) <= 0) return undefined;
+  if (!priced || !hasPrice(total.costUsd)) return undefined;
 
   // By type: the main agents as they are, then one line per kind of subagent.
   const types: ReceiptTypeLine[] = [...mains.values()].map(line => ({ ...amountOf(line), id: line.id, label: line.label, kind: line.kind, models: [...line.models] }));
@@ -196,11 +200,11 @@ export function conversationTotals(items: readonly ConversationItem[]): Conversa
     agents: [...mainNames, ...[...modelKinds].map(([kind, agents]) => agents.size === 1 ? kind : `${agents.size} × ${kind}`)],
   }));
 
-  return { costUsd: total.costUsd ?? 0, apiDurationMs: 0, durationMs: 0, linesAdded: 0, linesRemoved: 0, models, receipt: { lines, types, models, total } };
+  return { costUsd: total.costUsd ?? 0, ...(total.costEstimated ? { costEstimated: true as const } : {}), apiDurationMs: 0, durationMs: 0, linesAdded: 0, linesRemoved: 0, models, receipt: { lines, types, models, total } };
 }
 
 function amountOf(line: ReceiptAmount): ReceiptAmount {
-  return { input: line.input, output: line.output, cacheRead: line.cacheRead, cacheWrite: line.cacheWrite, ...(line.costUsd === undefined ? {} : { costUsd: line.costUsd }) };
+  return { input: line.input, output: line.output, cacheRead: line.cacheRead, cacheWrite: line.cacheWrite, ...(line.costUsd === undefined ? {} : { costUsd: line.costUsd }), ...(line.costEstimated ? { costEstimated: true as const } : {}) };
 }
 
 /**

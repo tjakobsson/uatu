@@ -452,6 +452,9 @@ describe("chat domain validation", () => {
     // present on the subagent mirror as well as the message's own record.
     expect(parseConversationItem({ ...items[1], usage: { ...usage, costUsd: 0.0123 } })).toBeDefined();
     expect(parseConversationItem({ ...items[3], model: "anthropic/claude-sonnet", usage: { input: 5, costUsd: 0 } })).toBeDefined();
+    // A list-price estimate says so (#591); the marker is a boolean.
+    expect(parseConversationItem({ ...items[1], usage: { input: 5, costUsd: 0.01, costEstimated: true } })).toBeDefined();
+    expect(() => parseConversationItem({ ...items[1], usage: { input: 5, costUsd: 0.01, costEstimated: "yes" } })).toThrow(/costEstimated/);
     expect(() => parseConversationItem({ ...items[1], usage: { costUsd: -0.01 } })).toThrow(/non-negative/);
     expect(() => parseConversationItem({ ...items[1], usage: { costUsd: "0.01" } })).toThrow(/non-negative/);
     expect(() => parseConversationItem({ ...items[1], usage: { input: "12000" } })).toThrow(/non-negative/);

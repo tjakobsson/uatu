@@ -94,6 +94,50 @@ region rather than displacing the message field or primary actions.
    uatu hub or direct server. A service manager may have a different
    `PATH`, `HOME`, or provider environment from an interactive shell.
 
+**Cost on a subscription (OpenCode 2.x).** Signed in with a ChatGPT plan,
+OpenCode reports a cost of zero for the models the plan covers. Chat then
+computes what each such step would cost at pay-per-token list prices and shows
+that figure as an estimate, `≈ $0.0036`, labeled a list-price estimate for
+assistive technology and on hover: on the composer's usage chip, in the
+conversation receipt and its totals, on subagent task rows and on background
+worker rows. Any total that includes an estimate reads as one too. It is not
+money spent: the plan covers the usage. The wire marks such a figure with
+`costEstimated` (workspace API revision 40).
+
+- **Prices.** They come from the model catalog OpenCode itself reads,
+  `https://models.opencode.ai/experimental/v2.0/api.json`. The workspace server
+  fetches it the first time a zero needs pricing, never waits for it, and
+  refreshes it at most hourly, revalidating with its ETag. A failed fetch is
+  retried after a minute, then at doubling intervals up to the hour. If
+  refreshes keep failing, it stops using a copy that no fetch has validated for
+  a day. Tests
+  use a fake catalog and make no request.
+- **Arithmetic.** OpenCode's own, as of the 2.4.4 client Uatu pins: per step,
+  with the step's context (input plus cache read and write) choosing a
+  long-context tier, reasoning priced as output, and the first listed
+  cache-write rate.
+- **What stays unpriced.** Only OpenAI's own models (provider `openai`) are
+  priced: they are the only ones OpenCode zeroes for a subscription, and on
+  their protocols the tokens a step records are the tokens OpenCode bills.
+  Another provider's zero stays unpriced, and so does another provider's price
+  for the same model id. Modes and speeds such as
+  `gpt-6.1-sol-fast` stay unpriced: OpenCode 2.3 and 2.4 derive their prices
+  differently. A model the catalog does not list keeps OpenCode's zero, which
+  reads as **no price reported**, and so does all such usage while the catalog
+  cannot be had.
+- **When the catalog arrives.** Usage already read with a zero, live or from
+  history, is priced and republished as its catalog arrives, so the receipt
+  and worker rows update without a reload. Chat remembers up to 1,024 such
+  messages per workspace; older ones keep their zero until read again.
+- **Never replaced.** A nonzero cost OpenCode reports always stands.
+- **Settings.** Chat follows OpenCode's catalog settings in the server's
+  environment: `OPENCODE_MODELS_URL` names another source,
+  `OPENCODE_MODELS_PATH` reads a local file instead of the network, and
+  `OPENCODE_DISABLE_MODELS_FETCH=1` turns the fetch off, so these costs stay
+  unpriced. Chat reads only the v2 catalog format: a file or mirror that serves
+  only the older v1 format, which OpenCode itself converts, leaves these costs
+  unpriced. OpenCode 1.x usage is not priced this way.
+
 ### Claude Code
 
 1. Install the `claude` CLI by following the
@@ -295,8 +339,10 @@ Wide desktop rows align on one line with separate 28px Stop targets; touch keeps
 44px targets and normally two lines. Very narrow phones use a third metadata
 line rather than hiding the agent/model. Finished workers use dense rows.
 An explicit dash means **not reported**, with an accessible label and tooltip;
-shell tasks have no reasoning/session cost. Reported zero is `$0.00`, sub-cent
-costs retain four decimal places, and smaller nonzero costs show `<$0.0001`.
+shell tasks have no reasoning/session cost. A reported zero is also a dash,
+labeled **no price reported**, once a step has ended (before that, OpenCode's
+zero total says nothing about the model, so the cost reads as not reported), sub-cent costs retain four decimal places, and
+smaller nonzero costs show `<$0.0001`.
 Effort comes only from the child's own execution metadata: OpenCode 2.x reports
 `model.variant` on step-start/history assistant records. It is the agent's
 execution report, not an independent downstream provider echo. Current OpenCode
@@ -307,11 +353,20 @@ Cost comes only from an authoritative cumulative session aggregate: OpenCode 2.x
 `session.usage.updated.cost` snapshots. They replace rather than add to each other.
 The native total includes compaction usage and retains spend hidden by revert;
 visible assistant-message sums cannot establish that total and are never a fallback.
+Steps OpenCode reported as costing 0 and Chat priced at list prices (see
+[Cost on a subscription](#opencode)) are not in that total, so their figures are
+added to it. A visible step's figure follows the current read in both the
+worker row and the receipt, so they agree: a new catalog rate reprices it, and
+once the catalog has expired both show the dash. Only a step a revert hides
+keeps its figure, as OpenCode's own total keeps reverted spend. OpenCode's
+reported cost never falls; an estimate can. List-priced compaction usage, and list-priced steps outside the
+child-history read, are not added.
 Current Claude and OpenCode 1.x integrations do not provide this authoritative
 aggregate, so their worker session cost is not reported even when task/message
 prices are available. Missing aggregate data remains unknown, not a partial sum.
-OpenCode can itself report zero for unpriced models: this is a reported zero,
-not a promise of free billing. Reused-child occurrences repeat one session snapshot
+OpenCode reports zero for a model it has no price for, so the worker row treats
+an unpriced zero as unpriced, as the conversation receipt does, rather than
+asserting a free `$0.00`. Reused-child occurrences repeat one session snapshot
 without adding it to task/parent receipts or including descendant costs. Recovery
 uses existing child-history accounting; inspection reuses its own bounded read.
 Parent refreshes normally revalidate cached child history at most every 30 seconds,

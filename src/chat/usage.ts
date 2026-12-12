@@ -25,12 +25,29 @@ export function totalTokens(usage: TokenUsage): number {
 }
 
 /**
+ * Whether a reported cost is a price. Absent is unreported, and zero is what
+ * OpenCode reports for a model it has no price for — unpriced, not free — so
+ * no readout asserts "$0.00". The one rule every cost readout applies.
+ */
+export function hasPrice(costUsd: number | null | undefined): costUsd is number {
+  return (costUsd ?? 0) > 0;
+}
+
+/**
  * Dollars as the readouts show them: cents for anything a reader would
  * budget, four places below ten cents so a cheap turn does not round to
  * nothing.
  */
 export function formatUsd(value: number): string {
   return value.toLocaleString(undefined, { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: value > 0 && value < 0.1 ? 4 : 2 });
+}
+
+/** Said of a figure that is, or includes, a list-price estimate. */
+export const ESTIMATE_LABEL = "List-price estimate";
+
+/** A cost as the readouts show it: `≈` marks a figure that is, or includes, a list-price estimate. */
+export function formatCost(value: number, estimated?: boolean): string {
+  return (estimated ? "≈ " : "") + formatUsd(value);
 }
 
 /**
@@ -57,7 +74,7 @@ export function contextTokens(usage: TokenUsage): number {
  */
 export function sameUsage(left: TokenUsage | undefined, right: TokenUsage | undefined): boolean {
   if (left === undefined || right === undefined) return left === right;
-  return TOKEN_USAGE_COMPONENTS.every(key => left[key] === right[key]) && left.costUsd === right.costUsd;
+  return TOKEN_USAGE_COMPONENTS.every(key => left[key] === right[key]) && left.costUsd === right.costUsd && left.costEstimated === right.costEstimated;
 }
 
 /**
@@ -75,6 +92,14 @@ export function mergeAssistantMessage(current: AssistantMessageItem, incoming: A
     createdAt: usageOnly ? current.createdAt : incoming.createdAt,
     markdown: incoming.markdown || current.markdown,
     model: incoming.model ?? current.model,
-    ...(current.usage || incoming.usage ? { usage: { ...current.usage, ...incoming.usage } } : {}),
+    ...(current.usage || incoming.usage ? { usage: mergedUsage(current.usage, incoming.usage) } : {}),
   };
+}
+
+// A restated cost brings its own provenance: an estimate label does not
+// outlive the figure it described. A sparse update without a cost keeps both.
+export function mergedUsage(current: TokenUsage | undefined, incoming: TokenUsage | undefined): TokenUsage {
+  if (incoming?.costUsd === undefined) return { ...current, ...incoming };
+  const { costEstimated: _previous, ...kept } = current ?? {};
+  return { ...kept, ...incoming };
 }

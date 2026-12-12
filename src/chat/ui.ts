@@ -40,7 +40,7 @@ import { renderChatMarkdown } from "./markdown";
 import { chatMediaKind, openChatMedia } from "./media-viewer";
 import { decorateChatVisuals } from "./visual-ui";
 import { SHELL_WORKER_STOP_WARNING, SilentRunFollower, TaskInspectionPanel, formatTaskElapsed, taskForChild, taskById, taskInspection, type OpenTaskInspection } from "./task-inspection";
-import { composerRoutineState, formatUsd, latestPlanReport, latestRateLimit, planChip, rateLimitBadgeLabel, usagePill, usagePillLabel, planHasRows, planName, planReadoutRows, sessionTotalsTitle, standingClearedSentence, standingSentence, usageAsOf, usageStale, type RateLimitStanding } from "./composer-status";
+import { composerRoutineState, latestPlanReport, latestRateLimit, planChip, rateLimitBadgeLabel, usagePill, usagePillLabel, planHasRows, planName, planReadoutRows, sessionTotalsTitle, standingClearedSentence, standingSentence, usageAsOf, usageStale, type RateLimitStanding } from "./composer-status";
 import { buildPlanRowNodes, currentUsageReport, initUsagePaneControls, noteUsageReport, onUsageChange, onUsageRead, readStatusText, readUsageNow, refreshUsageIfStale, revealUsagePane, usageReadState, usageReadable } from "./usage-pane";
 import { isLiveConversationStatus } from "./types";
 import type { BackgroundTaskItem } from "./types";
@@ -48,7 +48,7 @@ import { contextReadout } from "./context-readout";
 import { HoldToQueue, HOLD_ARM_MS, HOLD_COUNTDOWN_MS, HOLD_TOTAL_MS } from "./hold-to-queue";
 import { QueueDiscovery } from "./queue-discovery";
 import { buildReceiptRows, buildReceiptTotal, parseReceiptView, receiptHeading, subagentTranscriptTitle, type ReceiptView } from "./receipt-view";
-import { formatTokens, totalTokens } from "./usage";
+import { ESTIMATE_LABEL, formatCost, formatTokens, totalTokens } from "./usage";
 import { resolveSessionTotals, type ConversationTotals } from "./conversation-totals";
 import {
   applyChatEvent,
@@ -2477,10 +2477,11 @@ export function initChat(api = new ChatApiClient()): void {
     const title = sessionTotalsTitle(session, items);
     if (planSessionTitle) planSessionTitle.textContent = title;
     planSession.setAttribute("aria-label", title);
-    const parts = [formatUsd(session.costUsd)];
+    const parts = [formatCost(session.costUsd, session.costEstimated)];
     if (session.apiDurationMs > 0) parts.push(`${formatApiTime(session.apiDurationMs)} of API time`);
     if (session.linesAdded > 0 || session.linesRemoved > 0) parts.push(`+${session.linesAdded} −${session.linesRemoved} lines`);
     planSessionCost.textContent = parts.join(" · ");
+    planSessionCost.title = session.costEstimated ? ESTIMATE_LABEL : "";
     const view = receiptView(session);
     if (planSessionViews) {
       planSessionViews.hidden = !session.receipt;
@@ -2594,7 +2595,8 @@ export function initChat(api = new ChatApiClient()): void {
     // desktop the chip's words, touch the indicator's ("Plan usage: Fable
     // 83%"); either adds a standing with its reset where its words omit it.
     const standingName = standing && chip.kind !== "rate-limit" ? ` · ${rateLimitBadgeLabel(standing)}` : "";
-    const desktopLabel = chip.kind === "rate-limit" ? chip.text : `${chip.kind === "plan" ? "Plan usage" : "Conversation cost"}: ${chip.text}${standingName}`;
+    const estimateName = chip.kind === "cost" && totals?.costEstimated ? ` · ${ESTIMATE_LABEL.toLowerCase()}` : "";
+    const desktopLabel = chip.kind === "rate-limit" ? chip.text : `${chip.kind === "plan" ? "Plan usage" : "Conversation cost"}: ${chip.text}${estimateName}${standingName}`;
     const pill = usagePill(summary, standing, chip.level);
     planUsageSummary.dataset.labelDesktop = desktopLabel;
     planUsageSummary.dataset.labelTouch = pill ? usagePillLabel(pill, summary, standing) : desktopLabel;
@@ -2617,7 +2619,7 @@ export function initChat(api = new ChatApiClient()): void {
     // Folded totals are a fresh object per fold, so they are keyed by what
     // they say: a restated carrier that moved the cost repaints, one that
     // did not is a no-op.
-    const totalsKey = totals ? JSON.stringify([totals.costUsd, totals.models, totals.receipt?.lines]) : undefined;
+    const totalsKey = totals ? JSON.stringify([totals.costUsd, totals.costEstimated, totals.models, totals.receipt?.lines]) : undefined;
     if (report === paintedPlanReport && totalsKey === paintedTotalsKey && sameStanding) return;
     paintedPlanReport = report;
     paintedTotalsKey = totalsKey;
@@ -2635,7 +2637,7 @@ export function initChat(api = new ChatApiClient()): void {
       ? `${name ?? "Plan usage"} · open for every window and its reset`
       : standing
         ? "Open for what the login reported and when it resets"
-        : "This login reports no plan limits · open for this conversation's cost and per-model usage";
+        : "This login reports no plan limits · open for this conversation's cost and per-model usage" + (totals?.costEstimated ? " · " + ESTIMATE_LABEL.toLowerCase() : "");
     planUsageSummary.title = planSummaryBaseTitle;
     paintPlanRows();
     paintPlanSession(totals, projection?.items ?? []);

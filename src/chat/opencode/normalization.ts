@@ -1,6 +1,6 @@
 import { boundedSet } from "../../shared/bounded-map";
 import { attachmentIdFromFileUri, attachmentIdFromText } from "../attachment-store";
-import { CHAT_ATTACHMENT_MIME_TYPES, CHAT_ATTACHMENTS_PER_MESSAGE, LOGIN_FAILED_NOTICE_CODE, type ConversationConfiguration, type ConversationItem, type MessageAttachment, type StructuredQuestion, type TokenUsage } from "../types";
+import { CHAT_ATTACHMENT_MIME_TYPES, CHAT_ATTACHMENTS_PER_MESSAGE, LOGIN_FAILED_NOTICE_CODE, type AssistantMessageItem, type ConversationConfiguration, type ConversationItem, type MessageAttachment, type StructuredQuestion, type TokenUsage } from "../types";
 import type { NormalizedEventOutcome, NormalizedProviderEvent, NormalizedProviderUpdate, NormalizedSessionLifecycle } from "../provider";
 import { CHAT_TEXT_SEAL, CHAT_TURN_CONTINUES, type ChatStatusLiveness } from "../turn-liveness";
 import { nativeVisualMessageIdentity } from "../visual-identity";
@@ -70,7 +70,7 @@ export function remember<T>(map: Map<string, T>, key: string, value: T): void {
  */
 export function tokensToUsage(value: unknown, cost?: unknown): TokenUsage | undefined {
   const usage: TokenUsage = {};
-  const put = (key: keyof TokenUsage, raw: unknown) => {
+  const put = (key: Exclude<keyof TokenUsage, "costEstimated">, raw: unknown) => {
     if (typeof raw === "number" && Number.isFinite(raw) && raw >= 0) usage[key] = raw;
   };
   if (value && typeof value === "object" && !Array.isArray(value)) {
@@ -609,7 +609,12 @@ export function configurationFromRecord(value: RecordValue): ConversationConfigu
  * timestamp rather than resorting the timeline as the figure is restated.
  */
 export function usageUpsert(itemId: string, createdAt: number, usage: TokenUsage, model?: { providerId: string; modelId: string }, agent?: string): NormalizedProviderUpdate {
-  return { kind: "upsert", item: { id: itemId, type: "assistant_message", createdAt, markdown: "", usage, ...(model ? { model } : {}), ...(agent ? { agent } : {}) } };
+  return { kind: "upsert", item: usageCarrier(itemId, createdAt, usage, model, agent) };
+}
+
+/** A message's usage carrier, the timeline item every OpenCode stack mints for it. */
+export function usageCarrier(itemId: string, createdAt: number, usage: TokenUsage, model?: { providerId: string; modelId: string }, agent?: string): AssistantMessageItem {
+  return { id: itemId, type: "assistant_message", createdAt, markdown: "", usage, ...(model ? { model } : {}), ...(agent ? { agent } : {}) };
 }
 
 // V2 user messages echo `files: [{uri, mime, name}]` with the `file:` uri we
@@ -722,7 +727,7 @@ export function normalizeAssistant(message: RecordValue, messageId: string, crea
   if (usage && mintUsageCarrier) {
     const model = messageModelSelection(message);
     const agent = messageAgent(message);
-    items.push({ id: `usage:${messageId}`, type: "assistant_message", createdAt, markdown: "", usage, ...(model ? { model } : {}), ...(agent ? { agent } : {}) });
+    items.push(usageCarrier(`usage:${messageId}`, createdAt, usage, model, agent));
   }
   const error = errorMessage(message.error);
   if (error) items.push({ id: `notice:${messageId}:error`, type: "notice", createdAt, level: "error", message: error });

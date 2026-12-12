@@ -36,12 +36,12 @@ export const PACKAGE_VERSION: string = packageJsonVersion;
 // and the web assets bundled with the same product build. This is only part
 // of the stale-web-client handshake; external clients use the independent
 // public API revisions below.
-export const BUNDLED_WEB_REVISION = 5;
+export const BUNDLED_WEB_REVISION = 6;
 
 // Public wire-contract compatibility identities. Breaking changes increment
 // only the affected domain; product and bundled-web changes do not.
 export const HUB_API_REVISION = 15;
-export const WORKSPACE_API_REVISION = 39;
+export const WORKSPACE_API_REVISION = 40;
 
 function runGit(args: string[]): string | null {
   try {
