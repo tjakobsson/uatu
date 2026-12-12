@@ -389,6 +389,33 @@ test.describe("touch tab navigation", () => {
     await expect(menu).toBeFocused();
   });
 
+  // The menu is placed from its button's measured bottom edge, so a notched
+  // phone's top safe-area inset, which pushes the button down, never leaves
+  // the menu over the button.
+  test("the sidebar menu opens below its button under a top safe-area inset", async ({ page }) => {
+    await page.route("**/*", async route => {
+      if (!["stylesheet", "script", "document"].includes(route.request().resourceType())) return route.fallback();
+      const response = await route.fetch();
+      if (!/css|javascript|html/.test(response.headers()["content-type"] ?? "")) return route.fulfill({ response });
+      const body = (await response.text()).replace(/env\(\s*safe-area-inset-(top|right|bottom|left)\s*(,[^()]*(\([^()]*\))?[^()]*)?\)/g, (_match, edge: string) => edge === "top" ? "47px" : edge === "bottom" ? "34px" : "0px");
+      await route.fulfill({ response, body });
+    });
+    await page.reload();
+    await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "touch");
+    await page.locator("#touch-tab-files").click();
+    const menu = page.locator("#sidebar-menu-toggle");
+    await expect(menu).toBeVisible();
+    const button = (await menu.boundingBox())!;
+    // The inset reached the page: the header sits below it.
+    expect(button.y).toBeGreaterThanOrEqual(47);
+
+    await menu.tap();
+    const row = page.locator("#sidebar-mode-row");
+    await expect(row).toBeVisible();
+    const open = (await row.boundingBox())!;
+    expect(open.y).toBeGreaterThanOrEqual(button.y + button.height);
+  });
+
   // A coarse-pointer device in desktop mode (an iPad) keeps the header
   // gestures: drag resizes the boundary above, double-tap toggles collapse.
   test("in desktop mode a pane header drags and double-taps", async ({ page }) => {

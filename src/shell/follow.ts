@@ -55,13 +55,14 @@ const sidebarModeRowElement = document.querySelector<HTMLElement>("#sidebar-mode
 
 function setSidebarMenuOpen(open: boolean): void {
   if (!sidebarMenuToggleElement || !sidebarModeRowElement) return;
+  // Shown first: a closed touch menu is display:none and has no offsetParent.
+  sidebarModeRowElement.toggleAttribute("data-open", open);
   if (open) {
     // Anchored under the button, inside the sidebar (the Files surface).
     const sidebar = sidebarModeRowElement.offsetParent?.getBoundingClientRect();
     const button = sidebarMenuToggleElement.getBoundingClientRect();
     if (sidebar) sidebarModeRowElement.style.setProperty("--sidebar-menu-top", `${Math.round(button.bottom - sidebar.top + 4)}px`);
   }
-  sidebarModeRowElement.toggleAttribute("data-open", open);
   sidebarMenuToggleElement.setAttribute("aria-expanded", String(open));
 }
 
