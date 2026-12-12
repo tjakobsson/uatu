@@ -874,14 +874,17 @@ test.describe("touch", () => {
     await openSwitcher(page, { tap: true });
     const sheet = page.getByRole("dialog", { name: "Switch" });
     await expect(sheet).toBeVisible();
-    // Open a row's More actions menu: Escape closes the menu first while
-    // keeping both the switcher open and the Terminal tab active.
+    // Open a row's More actions menu: Escape closes the menu first (even if
+    // focus drifted onto the switcher panel) while keeping both the switcher
+    // open and the Terminal tab active.
     const more = sheet.getByRole("button", { name: /^More actions for / }).first();
     await more.tap();
     const menu = page.locator('#hub-menu [role="menu"]');
     await expect(menu).toBeVisible();
+    await sheet.evaluate(el => (el as HTMLElement).focus());
     await page.keyboard.press("Escape");
     await expect(menu).toHaveCount(0);
+    await expect(more).toHaveAttribute("aria-expanded", "false");
     await expect(sheet).toBeVisible();
     await expect(page.locator("html")).toHaveAttribute("data-active-tab", "terminal");
 

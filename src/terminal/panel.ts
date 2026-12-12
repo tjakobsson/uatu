@@ -5,7 +5,7 @@
 // through its named methods so persistence and refit happen consistently.
 
 import { appUrl } from "../shared/app-url";
-import { workspaceSwitcherOpen } from "../shell/switcher";
+import { switcherOpen as isWorkspaceSwitcherOpen } from "../shell/switcher";
 import { MEDIA_LAYOUT_EVENT, mediaDockHeight } from "../media/layout";
 import { mountTerminalPanel, persistTerminalToken, type TerminalPanelHandle } from "./client";
 import { initTerminalKeybar, selectionSheetKeyRoute } from "./keybar";
@@ -1905,7 +1905,7 @@ export function setupTerminalPanel(
       if (event.key === "Escape") {
         // Yield to the workspace switcher (and any popup/menu inside it) or an
         // earlier capture handler that already consumed Escape.
-        if (event.defaultPrevented || workspaceSwitcherOpen()) return;
+        if (event.defaultPrevented || isWorkspaceSwitcherOpen()) return;
         const activeEntry = activePaneId ? panes.get(activePaneId) : undefined;
         const action = resolveTerminalEscapeAction({
           switcherOpen: isSwitcherOpen(),

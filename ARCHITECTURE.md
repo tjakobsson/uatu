@@ -23,8 +23,8 @@ Authenticated GET/PUT `/api/hub/settings/chat-preferences` select identity only
 from the verified session, use no-store responses and a closed versioned body,
 and reject stale updates with current own-account state. Cookie PUTs retain
 same-origin checks. Settings refreshes on focus/visibility/reconnect and confirms
-saves only after persistence. The workspace Hub menu links to the personal
-section. Eligible workspace mutations resolve the initiating account's current
+saves only after persistence. The workspace switcher links to Settings.
+Eligible workspace mutations resolve the initiating account's current
 policy server-side; browser storage/display is not policy authority.
 
 The local backend now generates an independent 256-bit policy secret and fresh

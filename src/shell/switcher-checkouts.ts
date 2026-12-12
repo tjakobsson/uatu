@@ -24,12 +24,10 @@ import {
   type WorktreeDialogSource,
 } from "./worktree-dialog";
 
-// What a focusable menu entry stands for, independent of its node: a
-// workspace row by its stable id, a fork control by the stable id of the
-// main checkout it forks, the dashboard and sign-out links by their target.
-// Never a spoken name: display names may repeat across repositories, so two
-// fork controls can both read "Add worktree to docs", and a refresh would
-// hand focus (and the next Enter) to the wrong repository's control. A fork
+// What a focusable row or control entry stands for, independent of its node:
+// a workspace row by its stable id, a fork control by the stable id of the
+// main checkout it forks, or a link by its label/href. Never a spoken name for
+// fork controls: display names may repeat across repositories, and a fork
 // control and its main checkout's row share an id, so they key apart by kind.
 function menuFocusKey(element: Element | null): string | null {
   if (!element) return null;
@@ -174,18 +172,22 @@ export type CheckoutsView = {
   renderCheckouts(container: HTMLElement, query: string): void;
   newControl(returnFocus: () => HTMLElement): HTMLButtonElement | null;
   ownsPopup(node: Node): boolean;
+  closePopup(restoreFocus?: boolean): boolean;
 };
 
 export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
   // The menu `+ New` or a row's More actions opened, while it is on screen: a
   // popup of the switcher's, mounted inside its panel.
   let popup: HTMLElement | null = null;
+  let closeOpenPopup: ((restore?: boolean) => void) | null = null;
   const menuEntrySignatures = new WeakMap<Element, string>();
 
-  // Defer live layout shifts while a pointer is pressed on a row (between
-  // pointerdown and pointerup/pointercancel): inserting a repository heading
-  // above the row mid-press would otherwise shift the row down before release
-  // and swallow the click.
+  // Defer live layout shifts while a primary/middle pointer button is pressed
+  // on a row (between pointerdown and pointerup/pointercancel): inserting a
+  // repository heading above the row mid-press would otherwise shift the row
+  // down before release and swallow the click. Secondary (right-click) presses
+  // are ignored and `contextmenu` releases the guard so a native browser menu
+  // cannot wedge subsequent live updates.
   const boundContainers = new WeakSet<HTMLElement>();
   let pointerHeld = false;
   let lastQuery: string | null = null;
@@ -199,7 +201,9 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
       pointerHeld = false;
       window.removeEventListener("pointerup", release, true);
       window.removeEventListener("pointercancel", release, true);
+      window.removeEventListener("contextmenu", release, true);
       window.removeEventListener("blur", release);
+      document.removeEventListener("visibilitychange", release);
       const pending = deferredRender;
       deferredRender = null;
       if (pending && pending.container.isConnected) {
@@ -213,12 +217,15 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
       }
     };
     container.addEventListener("pointerdown", event => {
+      if (event.button !== 0 && event.button !== 1) return;
       const target = event.target as HTMLElement | null;
       if (!target?.closest(".switcher-row, .switcher-row-more")) return;
       pointerHeld = true;
       window.addEventListener("pointerup", release, true);
       window.addEventListener("pointercancel", release, true);
+      window.addEventListener("contextmenu", release, true);
       window.addEventListener("blur", release);
+      document.addEventListener("visibilitychange", release);
     });
   };
 
@@ -454,8 +461,9 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
           items,
           ...inSwitcherPanel(),
           restoreFocus: anchor => restoreFocusForWorkspace(workspace.id, anchor),
-          onOpen: (menu, setItems) => {
+          onOpen: (menu, setItems, close) => {
             popup = menu;
+            closeOpenPopup = close;
             rowMenu = {
               workspaceId: workspace.id,
               button: created,
@@ -695,7 +703,10 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
           ...inSwitcherPanel(),
           // Before the menu takes focus: the switcher's focus guard must
           // already know the menu is its own.
-          onOpen: menu => { popup = menu; },
+          onOpen: (menu, close) => {
+            popup = menu;
+            closeOpenPopup = close;
+          },
         },
         fork,
         opener,
@@ -705,9 +716,25 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
     return fork;
   };
 
+  const closePopup = (restoreFocus = false): boolean => {
+    if (popup === null || !popup.isConnected) {
+      popup = null;
+      closeOpenPopup = null;
+      rowMenu = null;
+      return false;
+    }
+    const dismiss = closeOpenPopup;
+    popup = null;
+    closeOpenPopup = null;
+    rowMenu = null;
+    dismiss?.(restoreFocus);
+    return true;
+  };
+
   return {
     renderCheckouts,
     newControl,
     ownsPopup: node => popup !== null && popup.isConnected && popup.contains(node),
+    closePopup,
   };
 }

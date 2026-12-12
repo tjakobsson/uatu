@@ -59,6 +59,9 @@ export type SwitcherHub = {
   // (+ New's worktree menu or a row's More actions, mounted in the panel),
   // which keeps its own keys.
   ownsPopup(node: Node): boolean;
+  // Closes any open popup (row actions or `+ New` menu), returning true when
+  // one was open.
+  closePopup?(restoreFocus?: boolean): boolean;
   startCurrent(): void;
   footerLinks(): { label: string; href: string }[];
   refresh(): void;
@@ -305,6 +308,7 @@ export function openSwitcher(options: { opener?: HTMLElement } = {}): void {
 export function closeSwitcher(options: { restoreFocus?: boolean } = {}): void {
   const panel = $<HTMLElement>("#hub-menu");
   if (!panel || !state.open) return;
+  hub?.closePopup?.(false);
   state.open = false;
   panel.hidden = true;
   fitSheetToVisualViewport(panel, false);
@@ -378,28 +382,21 @@ function positionPanel(): void {
   place(rect.bottom + 6, rect.left);
 }
 
-// Whether the workspace switcher dialog is currently open. Used by other
-// document-level Escape listeners (e.g. the terminal panel) so they yield to
-// the switcher and its popups.
-export function workspaceSwitcherOpen(): boolean {
-  return state.open;
-}
-
 function onDocumentKeydown(event: KeyboardEvent): void {
   if (!state.open) return;
   const panel = $<HTMLElement>("#hub-menu");
   if (!panel) return;
   if (event.key === "Escape") {
     // A modal dialog above (the worktree dialog) owns its own Escape.
-    // So does the worktree menu opened from + New.
+    // So does a worktree menu when focus is inside it; if a menu is still open
+    // while focus drifted onto the switcher panel itself (e.g. clicking menu
+    // padding), close that menu first instead of dismissing the switcher.
     const active = document.activeElement;
     if (active && (active.closest?.("dialog[open]") || hub?.ownsPopup(active))) return;
-    // Escape is the switcher's alone: a surface behind it (the document
-    // Outline, the terminal panel's capture listener on `document`) must not
-    // act on it too.
     event.preventDefault();
     event.stopImmediatePropagation();
     event.stopPropagation();
+    if (hub?.closePopup?.(true)) return;
     closeSwitcher();
     return;
   }

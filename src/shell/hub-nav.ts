@@ -38,69 +38,24 @@ import { HUB_WORKSPACE_PATH_META } from "../shared/hub-return";
 import type { WorkspaceActivity } from "../shared/live-protocol";
 import { AttentionNotices, renderAttentionNotices } from "./attention-notice";
 import {
-  OTHER_FOLDERS_HEADING,
-  checkoutBranchLabel,
   checkoutName,
-  checkoutRank,
-  checkoutRepositoryKey,
-  checkoutRow,
   chipBranchLabel,
-  classifyCheckoutState,
   currentSessionRunning,
-  groupCheckouts,
-  layoutCheckouts,
-  orderCheckouts,
-  repositoryName,
   repositoryTitle,
-  workspaceMenuDetail,
-  workspaceMenuDetailShown,
   workspaceMenuState,
   workspaceName,
-  type CheckoutGroup,
-  type CheckoutRow,
-  type CheckoutStateKind,
-  type CheckoutsLayout,
   type HubWorkspaceSummary,
   type WorkspaceActivityMap,
-  type WorkspaceMenuState,
 } from "./checkout-model";
 import { trackHubLocation } from "./hub-return";
 import { awaitConfirmedLive, holdManualReload, liveChannel } from "./live";
 import { setCurrentSessionRunning } from "./session-running";
 import { refreshSwitcher, registerSwitcherHub, type SwitcherHub, type SwitcherHubFacts } from "./switcher";
 import { type StartState, type SwitcherBadge } from "./switcher-model";
-import { createCheckoutsView, reconcileMenuEntries } from "./switcher-checkouts";
+import { createCheckoutsView } from "./switcher-checkouts";
 import { watchWorktreeInventory, WORKTREES_CHANGED_EVENT } from "./worktree-live";
 
-export {
-  OTHER_FOLDERS_HEADING,
-  checkoutBranchLabel,
-  checkoutName,
-  checkoutRank,
-  checkoutRepositoryKey,
-  checkoutRow,
-  chipBranchLabel,
-  classifyCheckoutState,
-  currentSessionRunning,
-  groupCheckouts,
-  layoutCheckouts,
-  orderCheckouts,
-  reconcileMenuEntries,
-  repositoryName,
-  repositoryTitle,
-  workspaceIdFromBasePath,
-  workspaceMenuDetail,
-  workspaceMenuDetailShown,
-  workspaceMenuState,
-  workspaceName,
-  type CheckoutGroup,
-  type CheckoutRow,
-  type CheckoutStateKind,
-  type CheckoutsLayout,
-  type HubWorkspaceSummary,
-  type WorkspaceActivityMap,
-  type WorkspaceMenuState,
-};
+export { workspaceIdFromBasePath, type HubWorkspaceSummary, type WorkspaceActivityMap };
 
 // Folds an activity update into the hub state list: `running` is the fact
 // the two sources share, and the chip's dot reads the list. Unknown
@@ -446,6 +401,7 @@ export function initHubNav(): void {
     renderCheckouts: checkoutsView.renderCheckouts,
     newControl: checkoutsView.newControl,
     ownsPopup: checkoutsView.ownsPopup,
+    closePopup: checkoutsView.closePopup,
     startCurrent: () => {
       const current = latest.find(entry => entry.id === currentId);
       if (current) startAndGo(current);

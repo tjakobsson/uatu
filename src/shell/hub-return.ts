@@ -12,14 +12,9 @@
 import { appBasePath } from "../shared/app-url";
 import {
   HUB_USER_SCOPE_META,
-  hubLocationDetail,
-  hubLocationLabel,
-  hubReturnHref,
   hubReturnLocation,
   hubReturnStorageKey,
 } from "../shared/hub-return";
-
-export { hubLocationDetail, hubLocationLabel, hubReturnHref, hubReturnLocation };
 
 // Set once the page knows it runs under a Hub that named its user.
 let remember: (() => void) | null = null;

@@ -1938,7 +1938,14 @@ async function refresh(force) {
         // Retry refresh is the shared rule's, as in the switcher's row menus;
         // the warning above is this row's own.
         if (allowed.refresh) {
-          const retry = el("button", null, "Retry refresh"); retry.onclick = () => refresh(true); actions.append(retry);
+          const retry = el("button", null, "Retry refresh");
+          retry.onclick = async () => {
+            if (w.parentId || w.availability === "replaced") {
+              await fetch(state.worktreeApi + "?source=" + encodeURIComponent(w.parentId || w.id)).catch(() => {});
+            }
+            await refresh(true);
+          };
+          actions.append(retry);
         }
         if (w.parentId) {
           // The same muted provenance rule the register list uses

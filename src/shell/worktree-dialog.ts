@@ -667,7 +667,7 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
   function openWorktreeFork(
     // `onOpen` hears of the menu before it takes focus, so an owner that
     // guards focus (the switcher) knows the menu is its own.
-    options: { api: string; source: WorktreeDialogSource; onChoose?: () => void; onOpen?: (menu: HTMLElement) => void; container?: HTMLElement },
+    options: { api: string; source: WorktreeDialogSource; onChoose?: () => void; onOpen?: (menu: HTMLElement, close: (restore?: boolean) => void) => void; container?: HTMLElement },
     anchor: HTMLElement,
     returnFocus: HTMLElement = anchor,
   ): HTMLElement {
@@ -686,7 +686,7 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
           openWorktreeDialog({ api: options.api, source: options.source, view: item.view, mode: item.mode }, returnFocus);
         },
       })),
-      ...(options.onOpen ? { onOpen: options.onOpen } : {}),
+      ...(options.onOpen ? { onOpen: (menu, _setItems, close) => options.onOpen!(menu, close) } : {}),
       ...(options.container ? { container: options.container } : {}),
     }, anchor);
   }
@@ -704,7 +704,7 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
     options: {
       label: string;
       items: { id?: string; label: string; danger?: boolean; choose: () => void }[];
-      onOpen?: (menu: HTMLElement, setItems: (items: { id?: string; label: string; danger?: boolean; choose: () => void }[]) => void) => void;
+      onOpen?: (menu: HTMLElement, setItems: (items: { id?: string; label: string; danger?: boolean; choose: () => void }[]) => void, close: (restore?: boolean) => void) => void;
       container?: HTMLElement;
       restoreFocus?: (anchor: HTMLElement) => void;
     },
@@ -758,7 +758,7 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
     const rect = anchor.getBoundingClientRect();
     menu.style.left = `${Math.max(8, Math.min(rect.right - 232, innerWidth - 240))}px`;
     menu.style.top = `${Math.max(8, Math.min(rect.bottom + 4, innerHeight - menu.offsetHeight - 8))}px`;
-    options.onOpen?.(menu, setItems);
+    options.onOpen?.(menu, setItems, close);
     menu.querySelector("button")!.focus();
     menu.addEventListener("keydown", event => {
       const buttons = [...menu.querySelectorAll("button")];
