@@ -286,6 +286,43 @@ test.describe("desktop", () => {
     await expect(search(page)).toBeFocused();
   });
 
+  test("a repository renamed while + New's menu is open relabels + New in place, so Escape lands on it", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    // The Hub's answers rename atlas once asked to.
+    let renamed = false;
+    await page.route(url => url.pathname === "/api/hub/state", async route => {
+      const answer = await route.fetch();
+      const state = await answer.json() as { workspaces: { id: string; displayName?: string }[] };
+      if (renamed) for (const workspace of state.workspaces) if (workspace.id === "atlas") workspace.displayName = "atlas-renamed";
+      await route.fulfill({ response: answer, json: state });
+    });
+    await openSwitcher(page);
+    const fork = page.locator("#switcher-new-slot").getByRole("button", { name: "New worktree in atlas", exact: true });
+    await fork.click();
+    const forkMenu = menu(page).getByRole("menu", { name: "Create worktree" });
+    await expect(forkMenu.getByRole("menuitem").first()).toBeFocused();
+    await expect(fork).toHaveAttribute("aria-expanded", "true");
+    await fork.evaluate(element => { (element as HTMLElement & { marked?: boolean }).marked = true; });
+
+    renamed = true;
+    const read = page.waitForResponse(response => new URL(response.url()).pathname === "/api/hub/state");
+    await page.evaluate(() => window.dispatchEvent(new Event("uatu:worktrees-changed")));
+    await read;
+    const relabelled = page.locator("#switcher-new-slot").getByRole("button", { name: "New worktree in atlas-renamed", exact: true });
+    await expect(relabelled).toBeVisible();
+    await expect(relabelled).toHaveAttribute("title", "New worktree in atlas-renamed");
+    expect(await relabelled.evaluate(element => (element as HTMLElement & { marked?: boolean }).marked === true)).toBe(true);
+    await expect(relabelled).toHaveAttribute("aria-expanded", "true");
+    await expect(forkMenu.getByRole("menuitem").first()).toBeFocused();
+
+    await page.keyboard.press("Escape");
+    await expect(forkMenu).toHaveCount(0);
+    await expect(relabelled).toBeFocused();
+    await expect(relabelled).toHaveAttribute("aria-expanded", "false");
+    await expect(menu(page)).toBeVisible();
+  });
+
   test("a modified or middle click on a stopped checkout opens it elsewhere and starts nothing here", async ({ hub, hubContext }) => {
     const page = await hubContext.newPage();
     await openAtlas(hub, page);

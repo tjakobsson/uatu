@@ -743,24 +743,29 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
 
   // `+ New` in the Checkouts heading: the worktree menu of the current
   // repository's main checkout. Other repositories' forks stay on the Hub
-  // dashboard.
+  // dashboard. Kept by the main checkout's id, and relabelled in place when
+  // the repository's name changes, so an open menu keeps a connected anchor
+  // to close onto and the button keeps saying the menu is open.
   let newControlElement: HTMLButtonElement | null = null;
   const newControl = (returnFocus: () => HTMLElement): HTMLButtonElement | null => {
     const main = mainCheckout();
     const api = host.worktreeApi();
     if (!api || !main?.createWorktree) return null;
-    const name = checkoutName(main);
-    const label = `New worktree in ${name}`;
-    if (newControlElement && newControlElement.dataset.forkFor === main.id && newControlElement.getAttribute("aria-label") === label) {
-      return newControlElement;
-    }
+    const label = `New worktree in ${checkoutName(main)}`;
+    const relabel = (button: HTMLButtonElement): HTMLButtonElement => {
+      if (button.getAttribute("aria-label") !== label) {
+        button.setAttribute("aria-label", label);
+        button.title = label;
+      }
+      return button;
+    };
+    if (newControlElement && newControlElement.dataset.forkFor === main.id) return relabel(newControlElement);
     const fork = document.createElement("button");
     fork.type = "button";
     fork.className = "hub-menu-fork switcher-new";
     fork.dataset.forkFor = main.id;
     fork.innerHTML = `<span aria-hidden="true">+</span> New`;
-    fork.setAttribute("aria-label", label);
-    fork.title = label;
+    relabel(fork);
     fork.setAttribute("aria-haspopup", "menu");
     fork.setAttribute("aria-expanded", "false");
     fork.addEventListener("click", () => {
