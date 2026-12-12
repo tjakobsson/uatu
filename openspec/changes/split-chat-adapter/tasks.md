@@ -48,7 +48,7 @@ Each numbered group lands as one commit, or as a short run of commits for the ha
 
 ## 8. Dock
 
-- [ ] 8.1 Extract `src/chat/adapter/dock.ts`, which owns all Dock state:
+- [x] 8.1 Extract `src/chat/adapter/dock.ts`, which owns all Dock state:
   - held and dormant messages;
   - pending steers;
   - steer settlements, delivered and admitting steers, inbox reads;
@@ -57,16 +57,16 @@ Each numbered group lands as one commit, or as a short run of commits for the ha
   - immediate steering: `immediateSteers` and `steerRefusals` (design D4).
 
   It also owns the steer lifecycle: admit, withdraw, inbox deltas, reconcile, held delivery and queue publishing, and the immediate-steer dispatch and settlement. It tells the coordinator's `cancel` whether an immediate steer is in flight. The coordinator passes it the admission lane, dispatch, projection access, configuration, receipts and the revert-in-flight predicate, and it reports status changes, dispatch, abort and forget to the Dock. Verify: none of these fields remain on `ChatAdapter`
-- [ ] 8.2 Check the cut against the opencode-v2-steering decisions D1, D3, D6, D7, D11, D14 and D16. In particular:
+- [x] 8.2 Check the cut against the opencode-v2-steering decisions D1, D3, D6, D7, D11, D14 and D16. In particular:
   - admission and withdrawal run in the coordinator's lane;
   - the bound counts steers plus held messages in one place;
   - settlement markers survive projection eviction within the retention bound.
 
   Also check immediate steering against `add-antigravity-chat` D9: a refusal restores the draft, a late or unknown outcome is never resent, and refusal notices reach the latest history page. Verify: `dock.test.ts` has a case for each
-- [ ] 8.3 Move the Dock, steer and held-queue tests into `dock.test.ts`, and remove `pendingSteersForTests` and `retainedSettlementsForTests`. Verify: neither name appears in `src/` or `tests/`
-- [ ] 8.4 Update ARCHITECTURE.md (:1144) so that workspace-held prompts name `src/chat/adapter/dock.ts`, and use the GLOSSARY's Dock vocabulary. Verify: no `heldQueues` in `src/chat/adapter.ts` reference remains
-- [ ] 8.5 D1 fix, in its own commit before the extraction: `forgetActivity` clears a conversation's `steerRefusals` notices. Start with a failing test. Verify: the test fails on the base and passes after the fix
-- [ ] 8.6 Typecheck + `bun run test:ci` green
+- [x] 8.3 Move the Dock, steer and held-queue tests into `dock.test.ts`, and remove `pendingSteersForTests` and `retainedSettlementsForTests`. Verify: neither name appears in `src/` or `tests/`
+- [x] 8.4 Update ARCHITECTURE.md (:1144) so that workspace-held prompts name `src/chat/adapter/dock.ts`, and use the GLOSSARY's Dock vocabulary. Verify: no `heldQueues` in `src/chat/adapter.ts` reference remains
+- [x] 8.5 D1 fix, in its own commit before the extraction: `forgetActivity` clears a conversation's `steerRefusals` notices. Start with a failing test. Verify: the test fails on the base and passes after the fix
+- [x] 8.6 Typecheck + `bun run test:ci` green
 
 ## 9. History reader
 

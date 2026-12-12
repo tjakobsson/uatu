@@ -12036,7 +12036,10 @@ describe("OpenCode 2.x provider: prompting and events", () => {
       if (outcome === "delivered") messages = [{ id: accepted.messageId, type: "user", text: "deliver once", time: { created: 2 } }];
       const conversion = await adapter.changeDelivery("ses", accepted.messageId, "convert", "queue").catch(error => error);
       const withdrawalReads = server.requests("GET", "/api/session/ses/message").length;
-      const pending = [...adapter.pendingSteersForTests("ses")];
+      // The Dock's steers as a subscriber's snapshot lists them, before any inbox read.
+      const watched = await adapter.subscribe("ses");
+      watched.events.cancel();
+      const pending = (watched.snapshot.queued ?? []).filter(entry => entry.delivery === "steer");
       const snapshot = await adapter.history("ses");
       const prompts = server.requests("POST", "/api/session/ses/prompt").length;
       // Complete the parent and cross the public admission lane with an

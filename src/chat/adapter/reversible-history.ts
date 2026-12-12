@@ -5,6 +5,7 @@
 
 import { ReversibleHistoryUnsupportedError } from "./errors";
 import { sameConversationItems, type ConversationProjection } from "./conversation-projection";
+import type { Dock } from "./dock";
 import { ReversibleHistoryTargetError, type ChatProvider } from "../provider";
 import { chatTask, chatTimeout, clearChatTimeout, type ChatTaskScheduler } from "../task-scheduler";
 import type { ConversationItem, ConversationSnapshot, MessageAttachment, RestoredDraft, ReversibleHistoryResult, ReversibleHistoryState } from "../types";
@@ -44,13 +45,8 @@ export type ReversibleHistoryContext = {
   discardBufferedUpdates(conversationId: string): void;
   attributeLaunchers(conversationId: string, items: ConversationItem[]): Promise<void>;
   rebuildChildAttribution(conversationId: string): Promise<void>;
-  /** Held-delivery hooks, until the Dock owns them. */
-  dock: {
-    scheduleDelivery(conversationId: string): void;
-    publishPausedChanges(conversationId: string): void;
-    /** Lifts a cancellation's pause once the boundary is no longer staged. */
-    wake(conversationId: string): void;
-  };
+  /** Held delivery resumes, publishes its paused state and wakes through the Dock. */
+  dock: Pick<Dock, "scheduleDelivery" | "publishPausedChanges" | "wake">;
 };
 
 export class ReversibleHistory {

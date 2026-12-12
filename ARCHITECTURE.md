@@ -1140,16 +1140,26 @@ A steer that wakes an idle/interrupted conversation marks admission as
 sending/running before releasing the admission lane; clearing the revert
 must not drain the held queue before the provider's running event arrives.
 
-**Pending messages are one dock with two owners** (`opencode-v2-steering`). Busy
-prompts are either workspace-held (`heldQueues` in `src/chat/adapter.ts`) or,
-on OpenCode 2.x, sent as steers to the native inbox with `resume: true`.
-Held messages deliver in submission order, one per completed turn, under their
-frozen model/mode/variant; skills, commands and `/reload` always take that path.
-Steers use session configuration at delivery, avoiding mid-turn retargeting.
-The adapter tracks pending user steers from inbox pending/settled/delivery
-updates and replaces them from `inbox.list` on attach/reconnect. Only native
-delivery puts a steer in the transcript. One bound covers both owners:
-20 messages / 256 KiB, with steers listed before the held queue.
+**Pending messages are one Dock with two owners** (`opencode-v2-steering`). The
+Dock is a conversation's one ordered list of pending messages: steers waiting in
+the agent's inbox first, then the queued messages Uatu holds, in submission
+order. `src/chat/adapter/dock.ts` owns both halves, the steer lifecycle, held
+delivery and immediate steering. The coordinator in `src/chat/adapter.ts` lends
+it the admission lane, dispatch, projections, configuration, receipts and
+reversible history's paused-delivery predicate, and reports status changes,
+dispatch, Stop and conversation removal to it. Removal (deleted, or out of the
+workspace) clears the conversation's admission fences, settlement marker and
+refusal notices; projection eviction clears nothing, so settlement markers
+survive it within a bounded retention. Busy prompts are either queued messages
+Uatu holds or, on OpenCode 2.x, steers sent to the native inbox with
+`resume: true`. Queued messages deliver in submission order, one per completed
+turn, under their frozen model/mode/variant; skills, commands and `/reload`
+always take that path. Steers use session configuration at delivery, avoiding
+mid-turn retargeting. The Dock tracks pending user steers from inbox
+pending/settled/delivery updates and replaces them from `inbox.list` on
+attach/reconnect. Only native delivery puts a steer in the transcript. One bound
+covers the whole Dock: 20 messages / 256 KiB, with steers listed before the
+queued messages.
 
 An agent declaring `immediate-steering` instead of `steering`
 (`add-antigravity-chat` D9) has no inbox and no Steer entries. A busy steer goes
@@ -1160,7 +1170,7 @@ than `OperationOutcomeUnknownError` is a definite refusal (`SteerRefusedError`,
 answered as a 409 `steer-refused` carrying the agent's reason) that publishes
 nothing, so the composer restores the draft. A provider that learns the
 outcome later (Antigravity, whose steer is confirmed only by its own prompt's
-answer) returns a confirmation promise: the adapter answers the client
+answer) returns a confirmation promise: the Dock answers the client
 `awaitingConfirmation` and frees the admission lane at once, and the client
 keeps the steer as an unconfirmed draft. When the confirmation settles,
 acceptance puts the row in, carrying the request id, which settles the draft;
