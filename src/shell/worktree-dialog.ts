@@ -61,6 +61,11 @@ export type WorktreeDialogSource = {
   signing?: string;
 };
 
+/** One item of openWorktreeMenu's menu: `id` keys it across setItems
+ *  (default: its label), `danger` colours it, `choose` runs once the menu has
+ *  closed. */
+export type WorktreeMenuItem = { id?: string; label: string; danger?: boolean; choose: () => void };
+
 export type WorktreeDialogOptions = {
   /** `/api/hub/state`'s `worktreeApi` — the published family's base path. */
   api: string;
@@ -276,6 +281,23 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
         : {}),
       refresh: unavailable,
     };
+  }
+
+  /** Retry refresh, as both surfaces run it (worktreeRowActions' `refresh`).
+   *  A linked worktree, or a replaced registration, is first asked of its
+   *  source's inventory (`api`, Hub state's `worktreeApi`), which re-checks
+   *  identity authoritatively, past the Hub's two-second presentation cache,
+   *  so a restored checkout clears on this retry. A failed probe is
+   *  tolerated: `refresh` (the surface's own Hub state read) runs anyway. */
+  async function retryWorktreeRefresh<T>(
+    api: string | undefined,
+    workspace: { id: string; parentId?: string; availability?: "missing" | "replaced" },
+    refresh: () => Promise<T>,
+  ): Promise<T> {
+    if (api && (workspace.parentId || workspace.availability === "replaced")) {
+      await fetch(`${api}?source=${encodeURIComponent(workspace.parentId ?? workspace.id)}`).catch(() => undefined);
+    }
+    return refresh();
   }
 
   /** Maps one inventory checkout onto the dialog's row. `sourceName` titles
@@ -703,8 +725,8 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
   function openWorktreeMenu(
     options: {
       label: string;
-      items: { id?: string; label: string; danger?: boolean; choose: () => void }[];
-      onOpen?: (menu: HTMLElement, setItems: (items: { id?: string; label: string; danger?: boolean; choose: () => void }[]) => void, close: (restore?: boolean) => void) => void;
+      items: WorktreeMenuItem[];
+      onOpen?: (menu: HTMLElement, setItems: (items: WorktreeMenuItem[]) => void, close: (restore?: boolean) => void) => void;
       container?: HTMLElement;
       restoreFocus?: (anchor: HTMLElement) => void;
     },
@@ -718,8 +740,8 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
     const controller = new AbortController();
     const restoreAnchorFocus = options.restoreFocus ?? (target => target.focus());
     const close = (restore = false) => { controller.abort(); menu.remove(); anchor.setAttribute("aria-expanded", "false"); if (restore) restoreAnchorFocus(anchor); };
-    const itemKey = (item: { id?: string; label: string }) => item.id ?? item.label;
-    const itemButton = (item: { id?: string; label: string; danger?: boolean; choose: () => void }, existing?: HTMLButtonElement): HTMLButtonElement => {
+    const itemKey = (item: WorktreeMenuItem) => item.id ?? item.label;
+    const itemButton = (item: WorktreeMenuItem, existing?: HTMLButtonElement): HTMLButtonElement => {
       let button = existing;
       if (!button) {
         button = document.createElement("button");
@@ -739,7 +761,7 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
       return button;
     };
     for (const item of options.items) menu.append(itemButton(item));
-    const setItems = (items: { id?: string; label: string; danger?: boolean; choose: () => void }[]) => {
+    const setItems = (items: WorktreeMenuItem[]) => {
       if (!menu.isConnected) return;
       const hadFocus = menu.contains(document.activeElement);
       if (items.length === 0) { close(hadFocus); return; }
@@ -1408,6 +1430,7 @@ export function installWorktreeDialog<T extends Record<string, unknown>>(
     worktreeProvenanceLabel,
     workspaceIsCheckout,
     worktreeRowActions,
+    retryWorktreeRefresh,
     worktreeRowFrom,
     worktreeRowPrimary,
     renderWorktreeView,
@@ -1439,6 +1462,7 @@ export const worktreeRowState = runtime.worktreeRowState;
 export const worktreeProvenanceLabel = runtime.worktreeProvenanceLabel;
 export const workspaceIsCheckout = runtime.workspaceIsCheckout;
 export const worktreeRowActions = runtime.worktreeRowActions;
+export const retryWorktreeRefresh = runtime.retryWorktreeRefresh;
 export const worktreeRowFrom = runtime.worktreeRowFrom;
 export const worktreeRowPrimary = runtime.worktreeRowPrimary;
 export const renderWorktreeView = runtime.renderWorktreeView;

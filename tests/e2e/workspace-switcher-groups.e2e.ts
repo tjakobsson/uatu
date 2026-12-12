@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import type { Page } from "@playwright/test";
 
-import { expect, forgetHubWorkspace, openWorkspaceSwitcher, registerHubFolder, test, type HubE2EInfo } from "./hub-fixtures";
+import { ensureStoppedWorktree, expect, forgetHubWorkspace, openWorkspaceSwitcher, registerHubFolder, test, type HubE2EInfo } from "./hub-fixtures";
 
 test.use({ hubWorktrees: true, hubWorkspaces: ["atlas"], viewport: { width: 1440, height: 1000 } });
 
@@ -19,17 +19,7 @@ const checkouts = (page: Page) => page.locator("#switcher-checkouts");
 async function openAtlas(hub: HubE2EInfo, page: Page): Promise<void> {
   await page.goto(`${hub.origin}/s/atlas/`);
   await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
-  const inventory = await page.request.get("/api/hub/worktrees?source=atlas").then(answer => answer.json()) as { inventory: { checkouts: { branch: string | null }[] } };
-  if (inventory.inventory.checkouts.some(checkout => checkout.branch === "feature/alpha")) return;
-  const created = await page.evaluate(async () => {
-    const response = await fetch("/api/hub/worktrees/create", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ sourceWorkspaceId: "atlas", mode: "new-branch", branch: "feature/alpha", base: { kind: "local", ref: "main" }, start: false }),
-    });
-    return (await response.json() as { ok?: boolean }).ok === true;
-  });
-  expect(created).toBe(true);
+  await ensureStoppedWorktree(page, "atlas", "feature/alpha");
 }
 
 // A folder registered for one test, stopped: a Git repository unless

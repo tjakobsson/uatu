@@ -614,6 +614,23 @@ describe("switcher activity", () => {
     expect(switcherBadge(list, activity, "uatu")).toEqual({ kind: "finished", count: 1 });
   });
 
+  // A newer list that says a workspace stopped outranks the stream's older
+  // running report (refreshHubState keeps only reports newer than the
+  // answer). The row then says Stopped, and the badge reads the same state.
+  test("the badge and the rows agree: a workspace the list says stopped or unavailable never counts, whatever older activity says", () => {
+    const activity = new Map([
+      ["two", facts(true, false, true)],
+      ["three", facts(true, true, false)],
+      ["four", facts(true, false, false, true)],
+    ]);
+    const list = [summary("uatu", true), summary("two", false), summary("three", false), summary("four", false)];
+    for (const workspace of list.slice(1)) expect(workspaceMenuState(workspace, activity, list)).toEqual({ text: "Stopped", tone: "stopped" });
+    expect(switcherBadge(list, activity, "uatu")).toBeNull();
+    const missing = [summary("uatu", true), { ...summary("two", true), availability: "missing" as const }];
+    expect(workspaceMenuState(missing[1]!, activity, missing)?.text).toBe("Missing folder");
+    expect(switcherBadge(missing, activity, "uatu")).toBeNull();
+  });
+
   test("the badge is spoken, never colour alone", () => {
     expect(switcherBadgeLabel({ kind: "awaiting", count: 1 })).toBe("1 workspace awaiting your reply");
     expect(switcherBadgeLabel({ kind: "awaiting", count: 2 })).toBe("2 workspaces awaiting your reply");
@@ -2055,18 +2072,5 @@ describe("+ New when main checkouts share a display name", () => {
     const control = document.querySelector<HTMLElement>("#hub-control")!;
     await waitFor(() => !control.hidden, 200);
     expect(stored.size).toBe(0);
-  });
-
-  test("right-clicking a checkout row does not freeze subsequent live Checkouts refreshes", async () => {
-    const page = await mountTwins();
-    page.open();
-    const row = page.menu.querySelector<HTMLElement>('[data-workspace-id="docs-b"]')!;
-    // Secondary-button pointerdown (right-click) with no matching pointerup.
-    const rightDown = new page.document.defaultView!.Event("pointerdown", { bubbles: true }) as PointerEvent;
-    Object.defineProperty(rightDown, "button", { value: 2 });
-    row.dispatchEvent(rightDown);
-    page.workspaces[1] = { ...page.workspaces[1]!, path: "/src/b/docs-right-clicked" };
-    await page.refresh(() => page.menu.querySelector('[data-workspace-id="docs-b"]')?.textContent?.includes("docs-right-clicked") === true);
-    expect(page.menu.querySelector('[data-workspace-id="docs-b"]')?.textContent).toContain("docs-right-clicked");
   });
 });

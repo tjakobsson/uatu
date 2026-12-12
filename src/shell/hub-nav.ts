@@ -40,6 +40,7 @@ import { AttentionNotices, renderAttentionNotices } from "./attention-notice";
 import {
   checkoutName,
   chipBranchLabel,
+  classifyCheckoutState,
   currentSessionRunning,
   repositoryTitle,
   workspaceMenuState,
@@ -101,7 +102,10 @@ export type { SwitcherBadge } from "./switcher-model";
 
 // Counts only workspaces the hub list has: the stream never reports a
 // workspace being forgotten, so activity for one the list no longer names is
-// left over from before and must not claim anything.
+// left over from before and must not claim anything. Each workspace counts
+// by the state its Checkouts row shows (classifyCheckoutState), so a
+// workspace a newer list says stopped or unavailable is no badge however its
+// older activity reads: the badge and the rows cannot disagree.
 export function switcherBadge(
   workspaces: HubWorkspaceSummary[],
   activity: WorkspaceActivityMap,
@@ -112,11 +116,10 @@ export function switcherBadge(
   let working = 0;
   for (const workspace of workspaces) {
     if (workspace.id === currentId) continue;
-    const facts = activity.get(workspace.id);
-    if (!facts?.running) continue;
-    if (facts.awaiting) awaiting += 1;
-    else if (facts.working) working += 1;
-    else if (facts.finished) finished += 1;
+    const state = classifyCheckoutState(workspace, activity);
+    if (state === "awaiting") awaiting += 1;
+    else if (state === "working") working += 1;
+    else if (state === "finished") finished += 1;
   }
   if (awaiting > 0) return { kind: "awaiting", count: awaiting };
   if (finished > 0) return { kind: "finished", count: finished };
@@ -281,17 +284,33 @@ export function parseHubState(payload: unknown): HubStateSummary | null {
   };
 }
 
-async function fetchHubState(): Promise<HubStateSummary | null> {
+// One read of the Hub's list. Without one, `transient` says whether asking
+// again may help: no answer at all, or a Hub that is busy or failing, as
+// opposed to an origin that is no Hub (a 404, or an answer that is not the
+// Hub's list).
+type HubStateRead = { state: HubStateSummary } | { state: null; transient: boolean };
+
+async function readHubState(): Promise<HubStateRead> {
+  let response: Response;
   try {
-    const response = await fetch("/api/hub/state");
-    if (!response.ok) {
-      return null;
-    }
-    return parseHubState(await response.json());
+    response = await fetch("/api/hub/state");
   } catch {
-    return null;
+    return { state: null, transient: true };
   }
+  if (!response.ok) {
+    return { state: null, transient: response.status >= 500 || response.status === 408 || response.status === 429 };
+  }
+  const state = parseHubState(await response.json().catch(() => null));
+  return state === null ? { state: null, transient: false } : { state };
 }
+
+async function fetchHubState(): Promise<HubStateSummary | null> {
+  return (await readHubState()).state;
+}
+
+// How long the page waits before asking again after a first Hub read that
+// failed transiently; the last delay repeats until the Hub answers.
+export const HUB_PROBE_RETRY_DELAYS_MS: readonly number[] = [1_000, 2_000, 4_000, 8_000, 15_000, 30_000];
 
 export function initHubNav(): void {
   const control = document.querySelector<HTMLDivElement>("#hub-control");
@@ -540,11 +559,10 @@ export function initHubNav(): void {
     reconcileStop();
   };
 
-  // One probe decides hub-ness; only a hub origin answers this at the root.
-  void fetchHubState().then(state => {
-    if (state === null) {
-      return;
-    }
+  // Everything that needs the Hub starts on its first answer: the switcher,
+  // the Back location, the live facts and the re-reads on reconnect and
+  // page-cache restore.
+  const startHubPart = (state: HubStateSummary) => {
     latest = state.workspaces;
     applyListedRunning(state.workspaces);
     worktreeApi = state.worktreeApi;
@@ -660,5 +678,24 @@ export function initHubNav(): void {
       }
       void refreshHubState();
     });
-  });
+  };
+
+  // One probe decides hub-ness; only a hub origin answers this at the root.
+  // A probe that got no answer, or a busy or failing Hub's, is asked again
+  // on a backoff, so a transient failure at load does not leave this page
+  // without the switcher until a reload.
+  let probeAttempt = 0;
+  const probe = () => {
+    void readHubState().then(read => {
+      if (read.state !== null) {
+        startHubPart(read.state);
+        return;
+      }
+      if (!read.transient) return;
+      const delays = HUB_PROBE_RETRY_DELAYS_MS;
+      setTimeout(probe, delays[Math.min(probeAttempt, delays.length - 1)]);
+      probeAttempt += 1;
+    });
+  };
+  probe();
 }

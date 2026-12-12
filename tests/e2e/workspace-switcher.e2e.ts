@@ -13,29 +13,16 @@ import path from "node:path";
 import type { Locator, Page, Route } from "@playwright/test";
 
 import { captureScreenshot } from "./evidence";
-import { expect, forgetHubWorkspace, openWorkspaceSwitcher, registerHubFolder, test, type HubE2EInfo } from "./hub-fixtures";
+import { ensureStoppedWorktree, expect, forgetHubWorkspace, openWorkspaceSwitcher, registerHubFolder, test, type HubE2EInfo } from "./hub-fixtures";
 import { centreMiss, expectTouchTarget, focusedElement } from "./touch-target-helpers";
 
 test.use({ hubWorktrees: true, hubWorkspaces: ["atlas", "beacon"] });
 
 const WORKTREES = [["atlas", "feature/alpha"], ["atlas", "fix/pane-heights"], ["beacon", "feat/search"]] as const;
 
-// The linked worktrees the list shows, made once per worker (the Hub's
-// registry outlives a test's reset), stopped.
+// The linked worktrees the list shows, made once per worker, stopped.
 async function ensureWorktrees(page: Page): Promise<void> {
-  for (const [source, branch] of WORKTREES) {
-    const inventory = await page.request.get(`/api/hub/worktrees?source=${source}`).then(answer => answer.json()) as { inventory: { checkouts: { branch: string | null }[] } };
-    if (inventory.inventory.checkouts.some(checkout => checkout.branch === branch)) continue;
-    const created = await page.evaluate(async ({ source, branch }) => {
-      const response = await fetch("/api/hub/worktrees/create", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ sourceWorkspaceId: source, mode: "new-branch", branch, base: { kind: "local", ref: "main" }, start: false }),
-      });
-      return (await response.json() as { ok?: boolean }).ok === true;
-    }, { source, branch });
-    expect(created, `worktree ${branch} in ${source}`).toBe(true);
-  }
+  for (const [source, branch] of WORKTREES) await ensureStoppedWorktree(page, source, branch);
 }
 
 // atlas's session, connected, with the worktrees listed.
@@ -321,6 +308,108 @@ test.describe("desktop", () => {
     } finally {
       await forgetHubWorkspace(page, id);
     }
+  });
+
+  test("a checkout a live refresh makes unavailable or removes while it is pressed does not open on release", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    const here = page.url();
+    const navigations: string[] = [];
+    page.on("request", request => { if (request.isNavigationRequest()) navigations.push(request.url()); });
+    // Once asked, the Hub's answers say feature/alpha's folder went missing,
+    // then that fix/pane-heights was forgotten too. atlas's name changes with
+    // each, which the status card shows at once (only the rows wait for the
+    // release), so the test sees each answer applied.
+    let change: { marker: string; missing: string; removed?: string } | null = null;
+    await page.route(url => url.pathname === "/api/hub/state", async route => {
+      const answer = await route.fetch();
+      const state = await answer.json() as { workspaces: { id: string; displayName?: string; availability?: string }[] };
+      if (change) {
+        const { marker, missing, removed } = change;
+        state.workspaces = state.workspaces.filter(workspace => workspace.id !== removed);
+        for (const workspace of state.workspaces) {
+          if (workspace.id === "atlas") workspace.displayName = marker;
+          if (workspace.id === missing) workspace.availability = "missing";
+        }
+      }
+      await route.fulfill({ response: answer, json: state });
+    });
+    await openSwitcher(page);
+    const steps = [
+      { id: "feature-alpha", change: { marker: "atlas-one", missing: "feature-alpha" }, removed: false },
+      { id: "fix-pane-heights", change: { marker: "atlas-two", missing: "feature-alpha", removed: "fix-pane-heights" }, removed: true },
+    ];
+    for (const step of steps) {
+      const row = page.locator(`#switcher-checkouts [data-workspace-id="${step.id}"]`);
+      await expect(row).toHaveAttribute("href", `/s/${step.id}/`);
+      const box = (await row.boundingBox())!;
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      change = step.change;
+      await page.evaluate(() => window.dispatchEvent(new Event("uatu:worktrees-changed")));
+      await expect(page.locator("#switcher-status")).toContainText(step.change.marker);
+      // The row waits for the release, its old link still in place.
+      await expect(row).toHaveAttribute("href", `/s/${step.id}/`);
+      await page.mouse.up();
+      if (step.removed) await expect(row).toHaveCount(0);
+      else await expect(row).toHaveAttribute("aria-disabled", "true");
+      await expect(menu(page)).toBeVisible();
+      expect(page.url()).toBe(here);
+    }
+    expect(navigations).toEqual([]);
+  });
+
+  test("a right-click on a row leaves later live refreshes to reach the rows", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    let renamed = false;
+    await page.route(url => url.pathname === "/api/hub/state", async route => {
+      const answer = await route.fetch();
+      const state = await answer.json() as { workspaces: { id: string; branch?: string }[] };
+      if (renamed) for (const workspace of state.workspaces) if (workspace.id === "feature-alpha") workspace.branch = "feature/alpha-after-right-click";
+      await route.fulfill({ response: answer, json: state });
+    });
+    await openSwitcher(page);
+    const row = page.locator('#switcher-checkouts [data-workspace-id="feature-alpha"]');
+    // A secondary press, whose release the browser's own menu may swallow.
+    await row.click({ button: "right" });
+    renamed = true;
+    await page.evaluate(() => window.dispatchEvent(new Event("uatu:worktrees-changed")));
+    await expect(row).toContainText("feature/alpha-after-right-click");
+  });
+
+  test("while the switcher is open, Ctrl+` leaves the terminal alone; once it closes the shortcut works again", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    const terminal = page.locator("#terminal-panel");
+    await expect(terminal).toBeHidden();
+    await openSwitcher(page);
+    await page.keyboard.press("Control+`");
+    await expect(menu(page)).toBeVisible();
+    await expect(terminal).toBeHidden();
+    await page.keyboard.press("Escape");
+    await expect(menu(page)).toBeHidden();
+    await page.keyboard.press("Control+`");
+    await expect(terminal).toBeVisible();
+  });
+
+  test("a failed first Hub read still brings the switcher once a later read answers", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    let reads = 0;
+    await page.route(url => url.pathname === "/api/hub/state", async route => {
+      reads += 1;
+      if (reads === 1) await route.abort("connectionrefused");
+      else await route.continue();
+    });
+    await page.goto(`${hub.origin}/s/atlas/`);
+    await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
+    await ensureWorktrees(page);
+    await expect(page.locator("#hub-toggle")).toBeVisible();
+    expect(reads).toBeGreaterThanOrEqual(2);
+    // The Hub pages' Back is recorded too, as on a first read that answers.
+    await expect.poll(() => page.evaluate(() => Object.keys(localStorage).some(key => key.startsWith("uatu.hub.return-v1:")))).toBe(true);
+    await openSwitcher(page);
+    await expect(page.locator("#switcher-status")).toContainText("atlas");
   });
 
   test("Start in the status card keeps keyboard focus through Starting… and Start failed, then hands it to the search", async ({ hub, hubContext }) => {
@@ -863,6 +952,54 @@ test.describe("touch", () => {
       };
     });
     expect(sticky).toEqual({ scrolledPast: true, atTop: true, onTop: true });
+  });
+
+  test("while the sheet is open, a hardware keyboard's Ctrl+` switches no tab; once it closes the shortcut works again", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    const html = page.locator("html");
+    await expect(html).toHaveAttribute("data-active-tab", "preview");
+    await openSwitcher(page, { tap: true });
+    await page.keyboard.press("Control+`");
+    await expect(menu(page)).toBeVisible();
+    await expect(html).toHaveAttribute("data-active-tab", "preview");
+    await page.keyboard.press("Escape");
+    await expect(menu(page)).toBeHidden();
+    await page.keyboard.press("Control+`");
+    await expect(html).toHaveAttribute("data-active-tab", "terminal");
+  });
+
+  test("a long repository name is cut in the status card; the branch and the state stay whole", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    const repository = "atlas-with-a-repository-name-far-too-long-for-any-phone";
+    await page.route(url => url.pathname === "/api/hub/state", async route => {
+      const answer = await route.fetch();
+      const state = await answer.json() as { workspaces: { id: string; displayName?: string; availability?: string }[] };
+      for (const workspace of state.workspaces) {
+        if (workspace.id !== "atlas") continue;
+        workspace.displayName = repository;
+        workspace.availability = "missing";
+      }
+      await route.fulfill({ response: answer, json: state });
+    });
+    await openSwitcher(page, { tap: true });
+    const value = page.locator("#switcher-status .switcher-status-value");
+    await expect(value).toContainText(repository);
+    await expect(value).toContainText("Missing checkout");
+    const fit = await value.evaluate(element => {
+      const box = element.getBoundingClientRect();
+      const part = (selector: string) => {
+        const node = element.querySelector<HTMLElement>(selector)!;
+        const rect = node.getBoundingClientRect();
+        return { inside: rect.left >= box.left - 0.5 && rect.right <= box.right + 0.5, whole: node.scrollWidth <= node.clientWidth, cut: node.scrollWidth > node.clientWidth };
+      };
+      const repo = part(".switcher-status-repo");
+      const branch = part("strong");
+      const state = part(".switcher-status-stopped");
+      return { repoCut: repo.cut, branchInside: branch.inside, branchWhole: branch.whole, stateInside: state.inside, stateWhole: state.whole };
+    });
+    expect(fit).toEqual({ repoCut: true, branchInside: true, branchWhole: true, stateInside: true, stateWhole: true });
   });
 
   test("Escape closes a row menu and the switcher over the touch Terminal tab without leaving Terminal", async ({ hub, hubContext }) => {

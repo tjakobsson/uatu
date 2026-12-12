@@ -1882,6 +1882,10 @@ export function setupTerminalPanel(
     "keydown",
     event => {
       if (event.altKey) return;
+      // The workspace switcher is modal: none of the panel's shortcuts
+      // (toggle, touch tab switch, split, Escape) reach the surfaces behind
+      // it; the switcher handles its own Escape.
+      if (isWorkspaceSwitcherOpen()) return;
       if (event.key === "`" || event.key === "´") {
         if (!event.ctrlKey && !event.metaKey) return;
         if (event.shiftKey) {
@@ -1903,9 +1907,8 @@ export function setupTerminalPanel(
       // the main area and the user expects Esc to escape it regardless of
       // exact focus.
       if (event.key === "Escape") {
-        // Yield to the workspace switcher (and any popup/menu inside it) or an
-        // earlier capture handler that already consumed Escape.
-        if (event.defaultPrevented || isWorkspaceSwitcherOpen()) return;
+        // Yield to an earlier capture handler that already consumed Escape.
+        if (event.defaultPrevented) return;
         const activeEntry = activePaneId ? panes.get(activePaneId) : undefined;
         const action = resolveTerminalEscapeAction({
           switcherOpen: isSwitcherOpen(),

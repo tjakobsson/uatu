@@ -349,6 +349,24 @@ export async function registerHubFolder(page: Page, folder: string): Promise<str
   return answer.body.id as string;
 }
 
+// Makes `branch` a stopped linked worktree of `source` through the Hub's
+// worktree API, unless the source's inventory already has it (the Hub's
+// registry outlives a test's reset, so one worker makes it once). The page
+// must be on the Hub's origin.
+export async function ensureStoppedWorktree(page: Page, source: string, branch: string): Promise<void> {
+  const inventory = await page.request.get(`/api/hub/worktrees?source=${encodeURIComponent(source)}`).then(answer => answer.json()) as { inventory: { checkouts: { branch: string | null }[] } };
+  if (inventory.inventory.checkouts.some(checkout => checkout.branch === branch)) return;
+  const created = await page.evaluate(async ({ source, branch }) => {
+    const response = await fetch("/api/hub/worktrees/create", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ sourceWorkspaceId: source, mode: "new-branch", branch, base: { kind: "local", ref: "main" }, start: false }),
+    });
+    return (await response.json() as { ok?: boolean }).ok === true;
+  }, { source, branch });
+  expect(created, `worktree ${branch} in ${source}`).toBe(true);
+}
+
 // Forgets a workspace registerHubFolder registered; its files stay.
 export async function forgetHubWorkspace(page: Page, id: string): Promise<void> {
   const ok = await page.evaluate(async id => (await fetch(`/api/hub/workspaces/${encodeURIComponent(id)}/forget`, { method: "POST" })).ok, id);

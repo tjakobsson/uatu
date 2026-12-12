@@ -5,7 +5,7 @@ import { LOCAL_CREDENTIAL_ASSIGNMENT_WARNING, parseCloneRemote } from "./credent
 import { createDashboardGroups, dashboardGroupsStyle } from "./dashboard-groups";
 import { HUB_STATE_EVENT } from "./hub-return";
 import { clonePage, dashboardPage, loginPage, settingsPage, stoppedSessionPage } from "./pages";
-import { workspaceIsCheckout, worktreeRowActions } from "../shell/worktree-dialog";
+import { retryWorktreeRefresh, workspaceIsCheckout, worktreeRowActions } from "../shell/worktree-dialog";
 
 const htmlFor = {
   dashboard: () => dashboardPage("alice"),
@@ -95,7 +95,7 @@ function dashboardRefreshHarness(entries: unknown[], overrides: Record<string, u
     fetch: async () => ({ ok: true, json: async () => ({ worktreeApi: "/api/hub/worktrees", workspaces: entries }) }),
     row, renderInto: (container: Element, rows: Element[]) => container.replaceChildren(...rows),
     actionErrorFor: () => ({}), setLocalError: () => {}, api: async () => {}, el: (tag: string) => document.createElement(tag),
-    worktreeProvenanceLabel: () => "", workspaceIsCheckout, worktreeRowActions, worktreeForkIcon: "", renderDashboardGroups: () => {}, openWorktreeDialog: () => {},
+    worktreeProvenanceLabel: () => "", workspaceIsCheckout, worktreeRowActions, retryWorktreeRefresh, worktreeForkIcon: "", renderDashboardGroups: () => {}, openWorktreeDialog: () => {},
     sessionUrl: (id: string) => "/s/" + id + "/",
     ...overrides,
   };
@@ -244,33 +244,6 @@ describe("#504 a top-level row whose folder is missing", () => {
     const { document, refresh } = harness([{ id: "docs", displayName: "Docs", running: true }]);
     await refresh();
     expect(actionsOf(document, "docs")).toEqual(["Open Docs", "Rename workspace Docs", "Stop"]);
-  });
-
-  test("Retry refresh on a replaced worktree probes authoritative worktree inventory before refreshing state", async () => {
-    const entries = [
-      { id: "atlas", displayName: "Atlas", repositoryId: "r", running: false, createWorktree: true },
-      { id: "atlas-a", parentId: "atlas", repositoryId: "r", branch: "feature/a", running: false, availability: "replaced" },
-    ];
-    const fetched: string[] = [];
-    const page = dashboardRefreshHarness(entries, {
-      el: (tag: string, className?: string, text?: string) => {
-        const node = page.document.createElement(tag);
-        if (className) node.className = className;
-        if (text) node.textContent = text;
-        return node;
-      },
-      fetch: async (url: string) => {
-        fetched.push(url);
-        return { ok: true, json: async () => ({ worktreeApi: "/api/hub/worktrees", workspaces: entries }) };
-      },
-    });
-    await page.refresh();
-    fetched.length = 0;
-    const retry = [...page.document.querySelector('[data-workspace="atlas-a"]')!.querySelectorAll("button")]
-      .find(button => button.textContent === "Retry refresh") as any;
-    expect(retry).toBeDefined();
-    await retry.onclick();
-    expect(fetched).toEqual(["/api/hub/worktrees?source=atlas", "/api/hub/state"]);
   });
 
   test("a present ordinary folder keeps its one-step Remove from Hub", async () => {

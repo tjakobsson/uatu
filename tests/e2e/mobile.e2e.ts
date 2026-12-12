@@ -12,6 +12,7 @@ import { expect, test } from "./fixtures";
 import { normalizeFollowOff, standardBeforeEach, waitForPreviewToSettle } from "./fixtures";
 import { expectMinimums, expectOthersUnchanged, measurePanes, startDrag, storedPaneHeights } from "./pane-stack-helpers";
 import { treeRow } from "./tree-helpers";
+import { centreMiss } from "./touch-target-helpers";
 import { tapDiagramOpen, touchPointer, touchSequence, viewerControlsGeometry } from "./media-viewer-helpers";
 import { workspacePath } from "./config";
 import { removeTerminalGates, terminalGate, waitForTerminalReady } from "./terminal-helpers";
@@ -929,6 +930,46 @@ test.describe("touch phone in landscape", () => {
     expect(overview.height).toBeLessThanOrEqual(48);
     expect(files.y).toBeLessThanOrEqual(header.y + header.height + overview.height + 8);
     expect(files.y + files.height).toBeGreaterThanOrEqual(bar.y - 2);
+  });
+});
+
+test.describe("touch small phone in landscape", () => {
+  // 568×320: the shortest landscape phone, where every header counts.
+  test.use({ viewport: { width: 568, height: 320 } });
+
+  test.beforeEach(async ({ page, request }) => {
+    await touchBeforeEach(page, request);
+  });
+
+  test("with all five panes on, the expanded Files pane keeps room for its rows, above a media dock too", async ({ page }) => {
+    await page.locator("#touch-tab-files").click();
+    for (const name of ["Search", "Git Log", "Usage"]) {
+      await page.locator("#panels-toggle").tap();
+      await page.locator(`#panels-menu label:has-text("${name}") input`).check();
+      await page.locator("#panels-toggle").tap();
+    }
+    await expect(page.locator(".sidebar-pane:not([hidden])")).toHaveCount(5);
+    const filesTitle = page.locator('[data-pane-toggle="files"]');
+    await filesTitle.tap();
+    await expect(filesTitle).toHaveAttribute("aria-expanded", "true");
+    const body = page.locator('[data-pane-id="files"] > .pane-body');
+    const row = treeRow(page, "README.md");
+    const reachable = async (bottom: number) => {
+      await row.scrollIntoViewIfNeeded();
+      await expect(row).toBeInViewport();
+      expect(await centreMiss(row)).toBeNull();
+      expect((await row.boundingBox())!.y + (await row.boundingBox())!.height).toBeLessThanOrEqual(bottom + 0.5);
+      expect((await body.boundingBox())!.height).toBeGreaterThanOrEqual(88);
+    };
+    await reachable((await page.locator("#touch-tab-bar").boundingBox())!.y);
+    // A media dock reserves its measured height above the tab bar
+    // (media/dock.ts); the Files tab ends above it, and the rows stay reachable.
+    await page.evaluate(() => {
+      const root = document.documentElement;
+      root.setAttribute("data-media-player", "");
+      root.style.setProperty("--media-bottom-inset", "104px");
+    });
+    await reachable(320 - 104);
   });
 });
 

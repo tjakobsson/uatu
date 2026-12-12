@@ -1939,12 +1939,7 @@ async function refresh(force) {
         // the warning above is this row's own.
         if (allowed.refresh) {
           const retry = el("button", null, "Retry refresh");
-          retry.onclick = async () => {
-            if (w.parentId || w.availability === "replaced") {
-              await fetch(state.worktreeApi + "?source=" + encodeURIComponent(w.parentId || w.id)).catch(() => {});
-            }
-            await refresh(true);
-          };
+          retry.onclick = () => retryWorktreeRefresh(state.worktreeApi, w, () => refresh(true));
           actions.append(retry);
         }
         if (w.parentId) {

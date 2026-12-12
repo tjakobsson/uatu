@@ -1484,6 +1484,56 @@ test.describe("the switcher's row actions", () => {
       expect(errors).toEqual([]);
       await page.close();
     });
+
+    test("the dashboard's Retry refresh on a replaced worktree asks the inventory before the Hub's list, so it clears at once", async ({ hub, hubContext }) => {
+      test.setTimeout(90_000);
+      const page = await hubContext.newPage();
+      const errors: string[] = [];
+      page.on("pageerror", error => errors.push(error.message));
+      await page.goto(`${hub.origin}/s/${parentId}/`);
+      await ready(page);
+      const branch = unique("dashboard-replaced");
+      const child = await worktree(page, parentId, branch);
+      const saved = `${child.path}.saved`;
+      try {
+        await rename(child.path, saved);
+        await mkdir(child.path, { recursive: true });
+        await git(child.path, ["init", "-q", "--initial-branch=main"]);
+        await writeFile(path.join(child.path, "OTHER.md"), "# impostor\n");
+        await git(child.path, ["add", "."]);
+        await git(child.path, ["commit", "-q", "-m", "impostor"]);
+
+        await page.goto(`${hub.origin}/`);
+        await dashboard(page);
+        const entry = page.locator(`[data-workspace="${child.workspaceId}"]`);
+        const retry = entry.getByRole("button", { name: "Retry refresh", exact: true });
+        await expect(retry).toBeVisible();
+
+        // Restored well inside the Hub's 2-second presentation cache: only the
+        // inventory's authoritative identity check clears it on this retry.
+        await rm(child.path, { recursive: true, force: true });
+        await rename(saved, child.path);
+        const reads: string[] = [];
+        page.on("request", request => {
+          const url = new URL(request.url());
+          if (url.pathname === "/api/hub/worktrees" || url.pathname === "/api/hub/state") reads.push(url.pathname + url.search);
+        });
+        await retry.click();
+        await expect(retry).toHaveCount(0);
+        // The dashboard's own poll may read the list meanwhile; the retry's
+        // list read follows its inventory read.
+        const probe = reads.indexOf(`/api/hub/worktrees?source=${parentId}`);
+        expect(probe, reads.join(", ")).toBeGreaterThanOrEqual(0);
+        expect(reads.slice(probe + 1)).toContain("/api/hub/state");
+      } finally {
+        if (existsSync(saved)) {
+          await rm(child.path, { recursive: true, force: true });
+          await rename(saved, child.path);
+        }
+      }
+      expect(errors).toEqual([]);
+      await page.close();
+    });
   });
 
   test.describe("touch", () => {

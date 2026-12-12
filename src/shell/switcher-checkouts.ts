@@ -19,9 +19,11 @@ import {
   openWorktreeDialog,
   openWorktreeFork,
   openWorktreeMenu,
+  retryWorktreeRefresh,
   workspaceIsCheckout,
   worktreeRowActions,
   type WorktreeDialogSource,
+  type WorktreeMenuItem,
 } from "./worktree-dialog";
 
 // What a focusable row or control entry stands for, independent of its node:
@@ -139,6 +141,10 @@ export function reconcileMenuEntries(
 }
 
 type RowActionId = "refresh" | "delete" | "forget";
+// A row menu's item; the template rowMenuItems builds is handed the row's
+// More actions button when chosen.
+type RowMenuItem = WorktreeMenuItem & { id: RowActionId };
+type RowMenuChoice = Omit<RowMenuItem, "choose"> & { choose: (button: HTMLButtonElement) => void };
 
 type RowNodes = {
   item: HTMLElement;
@@ -155,7 +161,7 @@ type OpenRowMenu = {
   button: HTMLButtonElement;
   menu: HTMLElement;
   signature: string;
-  setItems: (items: { id: RowActionId; label: string; danger?: boolean; choose: () => void }[]) => void;
+  setItems: (items: RowMenuItem[]) => void;
 };
 
 export type CheckoutsViewHost = {
@@ -282,15 +288,15 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
   };
 
   // What a row's More actions menu offers, by the rule the dashboard's rows
-  // use (worktreeRowActions): Retry refresh forces an authoritative identity
-  // check for linked worktrees (so a restored `replaced` checkout bypasses the
-  // 2-second presentation cache) and re-reads the Hub's list; Delete worktree
+  // use (worktreeRowActions): Retry refresh runs as the dashboard's does
+  // (retryWorktreeRefresh: an authoritative identity check, then the Hub's
+  // list); Delete worktree
   // and Remove from Uatu open the worktree dialog's own guarded confirmations.
   const rowMenuItems = (workspace: HubWorkspaceSummary) => {
     const latest = host.workspaces();
     const allowed = worktreeRowActions(workspace, latest, checkoutName(workspace));
     const api = host.worktreeApi();
-    const items: { id: RowActionId; label: string; danger?: boolean; choose: (button: HTMLButtonElement) => void }[] = [];
+    const items: RowMenuChoice[] = [];
     if (allowed.refresh) {
       // Focus stays on the row's button. A checkout the read restores may
       // offer nothing more (running, and no worktree Uatu created), and its
@@ -300,10 +306,7 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
         label: "Retry refresh",
         choose: button => {
           button.focus();
-          const recheck = api && (workspace.parentId || workspace.availability === "replaced")
-            ? fetch(`${api}?source=${encodeURIComponent(workspace.parentId ?? workspace.id)}`).then(() => {}, () => {})
-            : Promise.resolve();
-          void recheck.then(() => host.refreshHubState()).then(() => {
+          void retryWorktreeRefresh(api, workspace, () => host.refreshHubState()).then(() => {
             if (button.isConnected) return;
             const panel = switcherPanel();
             const focused = document.activeElement;
@@ -421,9 +424,21 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
     // click keeps the link's open-elsewhere behaviour, where the
     // session page offers its own Start. Read the workspace at click time so
     // the same link element survives every live refresh.
-    link.addEventListener("click", event => {
+    //
+    // A refresh that lands during a press waits for the release (the pointer
+    // guard), so the row may still carry its old href when the click comes.
+    // A checkout the Hub no longer lists, or now reports missing or replaced,
+    // is never opened, by any button.
+    const openable = (event: MouseEvent): HubWorkspaceSummary | null => {
       const current = host.workspaces().find(entry => entry.id === workspaceId);
-      if (!current || current.availability || current.running) return;
+      if (current && !current.availability) return current;
+      event.preventDefault();
+      return null;
+    };
+    link.addEventListener("auxclick", event => { openable(event); });
+    link.addEventListener("click", event => {
+      const current = openable(event);
+      if (!current || current.running) return;
       if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       event.preventDefault();
       host.startAndGo(current);

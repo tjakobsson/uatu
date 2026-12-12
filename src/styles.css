@@ -938,12 +938,28 @@ html:not([data-ui-mode="touch"]) .switcher-lists > .switcher-head {
   white-space: nowrap;
 }
 
+/* Each part is cut on its own. The repository takes only the room the
+   branch and the state leave (it starts from nothing and grows to its whole
+   name), down to a few characters; only then is the branch cut. The
+   separators and the state word ("Stopped", "Missing checkout", "Identity
+   conflict") are never cut. */
+.switcher-status-value > * {
+  flex: none;
+}
+
 .switcher-status-value strong {
+  flex: 0 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.switcher-status-repo {
+.switcher-status-value .switcher-status-repo {
+  flex: 1 1 0;
+  min-width: 3ch;
+  max-width: max-content;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--text-subtle);
 }
 
@@ -9728,14 +9744,24 @@ html[data-ui-mode="touch"] .sidebar-body {
   overflow: hidden;
 }
 
+/* The accordion's expanded pane keeps room for a few rows. When the folded
+   headers leave less than that (a short landscape phone with every pane on,
+   or a media dock's reservation), the stack scrolls instead of clipping the
+   expanded pane to nothing. */
 html[data-ui-mode="touch"] .pane-stack {
   height: 100%;
   max-height: none;
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 html[data-ui-mode="touch"] .sidebar-pane {
   max-height: none;
+}
+
+html[data-ui-mode="touch"] .sidebar-pane:not(.is-collapsed) {
+  min-height: calc(44px + 6rem);
 }
 
 html[data-ui-mode="touch"] .pane-body {
