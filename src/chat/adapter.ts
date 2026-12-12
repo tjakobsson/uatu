@@ -1165,10 +1165,13 @@ export class ChatAdapter {
    * A list-price catalog became usable: read every open conversation again
    * through the ordinary history path, which prices from it. A read already
    * in flight priced from the old catalog, so it reads again too. Each
-   * child's accounting is read again, so worker rows match the receipt. A
-   * conversation already waiting for this refresh is not queued twice.
+   * child's accounting is read again, so worker rows match the receipt; a
+   * child read in flight is retired, so its old prices are never banked as
+   * complete. A conversation already waiting for this refresh is not queued
+   * twice.
    */
   private refreshForPrices(): void {
+    for (const owner of this.nativeAccountingReads.values()) owner.controller.abort();
     this.completeAttributions.clear();
     for (const id of this.projections.keys()) {
       this.markNativeHistoryDirty(id);

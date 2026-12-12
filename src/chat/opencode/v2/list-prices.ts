@@ -183,8 +183,10 @@ export class ListPrices {
       if (result !== "unchanged") {
         this.table = result.table;
         this.etag = result.etag;
-      } else if (wasAvailable) return;
-      // A new catalog, or an expired one a 304 made usable again.
+      }
+      // Only a catalog that was not usable and now is: the first, or an expired
+      // one this load revived. A refresh of one in use reaches the next reads.
+      if (wasAvailable) return;
       for (const listener of this.listeners) listener();
     }, () => { this.failures += 1; }).finally(() => { this.loading = undefined; });
   }
@@ -194,7 +196,7 @@ export class ListPrices {
     return this.table !== undefined && this.now() - this.validatedAt < this.maxAgeMs;
   }
 
-  /** Calls `listener` whenever a load makes a catalog usable that was not, or installs a new one; returns the unsubscribe. */
+  /** Calls `listener` whenever a load makes a catalog usable that was not; returns the unsubscribe. */
   onCatalog(listener: () => void): () => void {
     this.listeners.add(listener);
     return () => { this.listeners.delete(listener); };

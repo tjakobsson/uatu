@@ -3800,6 +3800,43 @@ test("a history read in flight when the catalog arrives reads again and publishe
   } finally { await adapter.dispose(); await fake.stop(); }
 });
 
+test("a child accounting read in flight when the catalog arrives is not taken as complete, so the next parent read reads the child again (#591)", async () => {
+  const directory = process.cwd();
+  const fake = startOpenCodeV2Fake({ directory });
+  const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory });
+  const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0, historyReadTimeoutMs: 10_000 });
+  // The child's first read returns its page, as priced before the catalog, only once released.
+  let hold: { id: string; read: () => void; release: Promise<void> } | undefined;
+  const list = provider.listMessages.bind(provider);
+  provider.listMessages = async (id, options) => {
+    const page = await list(id, options);
+    const held = hold?.id === id ? hold : undefined;
+    if (held) { hold = undefined; held.read(); await held.release; }
+    return page;
+  };
+  const internals = adapter as unknown as { reconstructAttribution(parentId: string, childId: string): Promise<void>; refreshForPrices(): void; completeAttributions: Map<string, number> };
+  try {
+    const session = await provider.createSession("Child read in flight");
+    await adapter.prompt(session.id, "initial", "Initial work");
+    const worker = fake.launchWorker(session.id, true);
+    fake.workerReport(worker.childId, "Subscription Fixture", "high", 0, "openai");
+    const complete = () => [...internals.completeAttributions.keys()].some(key => key.endsWith(worker.childId));
+    // Control: an undisturbed read squares the child's accounting.
+    await internals.reconstructAttribution(session.id, worker.childId);
+    expect(complete()).toBe(true);
+    internals.completeAttributions.clear();
+    let releaseRead!: () => void, read!: () => void;
+    const reading = new Promise<void>(resolve => { read = resolve; });
+    hold = { id: worker.childId, read, release: new Promise<void>(resolve => { releaseRead = resolve; }) };
+    const reconstruction = internals.reconstructAttribution(session.id, worker.childId);
+    await reading;
+    internals.refreshForPrices();
+    releaseRead();
+    await reconstruction;
+    expect(complete()).toBe(false);
+  } finally { await adapter.dispose(); await fake.stop(); }
+});
+
 test("a burst of catalog announcements rereads each open conversation once (#591)", async () => {
   const directory = process.cwd();
   const fake = startOpenCodeV2Fake({ directory });
