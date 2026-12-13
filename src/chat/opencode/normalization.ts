@@ -39,6 +39,8 @@ export type ProviderEventMemory = {
   // The newest user message seen per session: the prompt an assistant message
   // answers when the event does not name it (the v2 record has no `parentID`).
   prompts: Map<string, string>;
+  // Native starts name the model and agent; ends carry the bill for that message.
+  steps: Map<string, { agent?: string; model?: { providerId: string; modelId: string }; startedAt: number }>;
   // Bounded text-part start times, shared by native and classic text paths.
   textStarts?: Map<string, TextStart>;
   // Classic session.compacted carries only a session id, not the summary's time.
@@ -46,7 +48,7 @@ export type ProviderEventMemory = {
 };
 
 export function createProviderEventMemory(): ProviderEventMemory {
-  return { roles: new Map(), prompts: new Map() };
+  return { roles: new Map(), prompts: new Map(), steps: new Map() };
 }
 
 const MEMORY_LIMIT = 2_048;
@@ -221,8 +223,11 @@ export function normalizeProviderMessage(value: unknown, mintUsageCarrier = true
     case "synthetic":
     case "system":
       return [{ id: `notice:${id}`, type: "notice", createdAt, level: "info", message: text(message.text) || String(message.type) }];
-    case "compaction":
-      return [{ id: `notice:${id}`, type: "notice", createdAt, level: "info", ...(message.status === "completed" ? { code: CONTEXT_COMPACTED_NOTICE_CODE } : {}), message: text(message.summary) || "Conversation compacted" }];
+    case "compaction": {
+      // Native 1.19 appends this record only on compaction.ended, without a status.
+      const completed = message.status === undefined || message.status === "completed";
+      return [{ id: `notice:${id}`, type: "notice", createdAt, level: "info", ...(completed ? { code: CONTEXT_COMPACTED_NOTICE_CODE } : {}), message: text(message.summary) || "Conversation compacted" }];
+    }
     default:
       return [];
   }
@@ -492,7 +497,7 @@ export function normalizeCanonicalEvent(type: string, data: RecordValue, context
         code: CONTEXT_COMPACTED_NOTICE_CODE,
         createdAt,
         level: "info",
-        message: text(data.summary) || "Conversation context compacted. Earlier turns are summarized.",
+        message: text(data.summary ?? data.text) || "Conversation context compacted. Earlier turns are summarized.",
       } }] };
     case "session.revert.staged":
     case "session.revert.committed":
@@ -504,8 +509,24 @@ export function normalizeCanonicalEvent(type: string, data: RecordValue, context
           ? "staged"
           : type === "session.revert.committed" ? "committed" : "cleared",
       };
-    case "session.step.ended":
-      return { conversationId, updates: normalizeDiffs(data, createdAt) };
+    case "session.step.started": {
+      const messageId = string(data.assistantMessageID, "assistant message id");
+      const model = messageModelSelection(data);
+      const effort = optionalString(record(data.model).variant);
+      const startedAt = timestamp(data.started, createdAt);
+      if (memory) remember(memory.steps, messageId, { agent: optionalString(data.agent), model, startedAt });
+      const promptId = conversationId ? memory?.prompts.get(conversationId) : undefined;
+      return {
+        conversationId,
+        updates: [],
+        ...(model ? { assistantModel: { messageId, model: model.modelId, createdAt: startedAt, ...(effort ? { effort } : {}), ...(promptId === undefined ? {} : { promptId }) } } : {}),
+      };
+    }
+    case "session.step.ended": {
+      const event = { conversationId, updates: normalizeDiffs(data, createdAt) };
+      const messageId = optionalString(data.assistantMessageID);
+      return messageId ? withStepUsage(event, data, messageId, createdAt, memory) : event;
+    }
     // 1.18 announces one request under two naming generations: v2 is native
     // and the classic name is bridged from it (`action`→`permission`,
     // `resources`→`patterns`, `save`→`always`); 2.x announces only the native
@@ -610,8 +631,20 @@ export function configurationFromRecord(value: RecordValue): ConversationConfigu
  * merge both the server and client projections apply, keeps the earlier
  * timestamp rather than resorting the timeline as the figure is restated.
  */
-export function usageUpsert(itemId: string, createdAt: number, usage: TokenUsage, model?: { providerId: string; modelId: string }, agent?: string): NormalizedProviderUpdate {
-  return { kind: "upsert", item: { id: itemId, type: "assistant_message", createdAt, markdown: "", usage, ...(model ? { model } : {}), ...(agent ? { agent } : {}) } };
+export function usageUpsert(itemId: string, createdAt: number, usage: TokenUsage, model?: { providerId: string; modelId: string }, agent?: string, completedAt?: number): NormalizedProviderUpdate {
+  return { kind: "upsert", item: { id: itemId, type: "assistant_message", createdAt, markdown: "", usage, ...completionTime(completedAt), ...(model ? { model } : {}), ...(agent ? { agent } : {}) } };
+}
+
+export function withStepUsage(event: KnownEvent, data: RecordValue, messageId: string, createdAt: number, memory?: ProviderEventMemory): KnownEvent {
+  const usage = tokensToUsage(data.tokens, data.cost);
+  if (!usage) return event;
+  const step = memory?.steps.get(messageId);
+  const promptId = event.conversationId ? memory?.prompts.get(event.conversationId) : undefined;
+  return {
+    ...event,
+    updates: [...event.updates, usageUpsert(`usage:${messageId}`, step?.startedAt ?? createdAt, usage, step?.model, step?.agent, createdAt)],
+    assistantUsage: { messageId, usage, ...(promptId === undefined ? {} : { promptId }) },
+  };
 }
 
 // V2 user messages echo `files: [{uri, mime, name}]` with the `file:` uri we
@@ -743,7 +776,7 @@ export function normalizeAssistant(message: RecordValue, messageId: string, crea
   if (usage && mintUsageCarrier) {
     const model = messageModelSelection(message);
     const agent = messageAgent(message);
-    items.push({ id: `usage:${messageId}`, type: "assistant_message", createdAt, markdown: "", usage, ...(model ? { model } : {}), ...(agent ? { agent } : {}) });
+    items.push({ id: `usage:${messageId}`, type: "assistant_message", createdAt, markdown: "", usage, ...(message.type === "assistant" ? completed : {}), ...(model ? { model } : {}), ...(agent ? { agent } : {}) });
   }
   const error = errorMessage(message.error);
   if (error) items.push({ id: `notice:${messageId}:error`, type: "notice", createdAt, level: "error", message: error });

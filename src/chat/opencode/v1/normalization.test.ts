@@ -1131,6 +1131,44 @@ describe("compaction and revert stop the transcript from lying", () => {
   const compacted = { type: "session.compacted", properties: { sessionID: "s" } };
   const updated = (info: typeof previous) => ({ type: "message.updated", properties: { info } });
 
+  test("native 1.19 history writes a compaction only at completion, without a status", () => {
+    const before = normalizeProviderMessage({ type: "assistant", id: "a", time: { created: 10 }, tokens: { input: 300 } });
+    const compaction = { type: "compaction", id: "b", reason: "manual", summary: "Earlier turns", recent: "a", time: { created: 20 } };
+    const read = (message: typeof compaction & { status?: string }) =>
+      contextReadout([...before, ...normalizeProviderMessage(message)], [], undefined, "total")?.used;
+    expect(read(compaction)).toBeUndefined();
+    expect(read({ ...compaction, status: "running" })).toBe(300);
+    expect(read({ ...compaction, status: "failed" })).toBe(300);
+  });
+
+  test("native 1.19 steps refill the meter after compaction without a classic message event", () => {
+    const projection = new ConversationProjection(new ConversationReplay("g", "s", 10_000));
+    const memory = createProviderEventMemory();
+    const emit = (type: string, timestamp: number, data: Record<string, unknown>) => {
+      const event = normalizeProviderEvent({ type: `session.next.${type}`, data: { sessionID: "s", timestamp, ...data } }, memory);
+      for (const update of event.updates) projection.apply(update);
+      return event;
+    };
+    const read = () => contextReadout(projection.items(), [], undefined, "total");
+    const tokens = { input: 20, output: 5, reasoning: 3, cache: { read: 10, write: 2 } };
+    emit("step.ended", 10, { assistantMessageID: "a", finish: "stop", tokens: { ...tokens, input: 280 }, cost: 0.1 });
+    expect(read()?.used).toBe(300);
+    emit("compaction.ended", 20, { messageID: "b", reason: "manual", text: "Earlier turns", recent: "a" });
+    expect(read()).toBeUndefined();
+    emit("prompted", 25, { messageID: "p", prompt: { text: "Continue" } });
+    const step = { assistantMessageID: "c", agent: "build", model: { providerID: "openai", id: "astra" } };
+    const started = emit("step.started", 30, step);
+    expect(started.assistantModel).toMatchObject({ messageId: "c", model: "astra", promptId: "p" });
+    expect(read()).toBeUndefined();
+    const end = { assistantMessageID: "c", finish: "stop", tokens, cost: 0.02, files: ["a.ts"] };
+    const ended = emit("step.ended", 35, end);
+    expect(ended.assistantUsage).toMatchObject({ messageId: "c", usage: { costUsd: 0.02 }, promptId: "p" });
+    expect(read()).toMatchObject({ used: 40, model: { providerId: "openai", modelId: "astra" } });
+    expect(projection.items()).toContainEqual(expect.objectContaining({ type: "file_change", path: "a.ts" }));
+    const stored = normalizeProviderMessage({ ...step, ...end, id: "c", type: "assistant", time: { created: 30, completed: 35 } });
+    expect(projection.get("usage:c")).toEqual(stored.find(item => item.id === "usage:c"));
+  });
+
   test.each(["live", "stored"])("classic %s compaction clears the paid summary until the next call", path => {
     const projection = new ConversationProjection(new ConversationReplay("g", "s", 10_000));
     const memory = createProviderEventMemory();

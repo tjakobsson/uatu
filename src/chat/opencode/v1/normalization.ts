@@ -97,6 +97,7 @@ function own(event: RecordValue, data: RecordValue, context: EventContext, memor
     case "session.next.prompt.admitted": {
       const prompt = record(data.prompt);
       const messageId = optionalString(data.messageID) ?? optionalString(data.id) ?? eventId;
+      if (conversationId && memory) remember(memory.prompts, conversationId, messageId);
       return {
         conversationId,
         updates: [{ kind: "upsert", item: {

@@ -29,8 +29,8 @@ import {
   text,
   timestamp,
   tokensToUsage,
-  usageUpsert, compactionNoticeId, TEXT_ENDED } from "../normalization";
-import type { ConversationItem, MessageAttachment, MessageDelivery, StructuredQuestion, TokenUsage } from "../../types";
+  withStepUsage, compactionNoticeId, TEXT_ENDED } from "../normalization";
+import type { ConversationItem, MessageAttachment, MessageDelivery, StructuredQuestion } from "../../types";
 import { CONTEXT_COMPACTED_NOTICE_CODE, LOGIN_FAILED_NOTICE_CODE } from "../../types";
 import type { InboxDelta, PendingInboxEntry } from "../../provider";
 import { BackgroundWorkers, nativeProof, prepareNotification, prepareTool, shellBirthIdentity, shellCommandFingerprint, type ShellBirthIdentity, type BackgroundControls, type LauncherEvidence, type NativeProof, type PreparedTool, type PreparedNotification } from "./background";
@@ -48,10 +48,9 @@ export type { NormalizedProviderEvent };
  * shell's fields sit under `data.shell`). What 2.x alone announces is handled
  * here: the `session.execution.*` turn lifecycle, the inbox (where a prompt
  * is pending until OpenCode delivers it, and only then a user message —
- * opencode-v2-steering D4), per-step usage on `session.step.ended` (the
- * per-message figure the cost receipt keys on — `session.usage.updated` is
- * the session's running total and is deliberately not a second carrier),
- * `form.*` presented as structured questions, and content restatements.
+ * opencode-v2-steering D4), `form.*` presented as structured questions,
+ * and content restatements. The shared core handles native step usage.
+ * `session.usage.updated` is the running total, never a second carrier.
  *
  * Every event carrying a `location` for another directory yields nothing:
  * one 2.x server serves every directory of one database, and the workspace
@@ -63,9 +62,6 @@ export type OpenCodeV2Memory = ProviderEventMemory & {
   // preceding `session.tool.input.started` does.
   toolNames: Map<string, string>;
   toolInputs: Map<string, unknown>;
-  // The step that produced an assistant message, for the usage carrier's
-  // model and agent and for attributing the message on its parent's row.
-  steps: Map<string, { agent?: string; model?: { providerId: string; modelId: string }; startedAt: number }>;
   // A form's field keys in order, so an answer map folds back to the ordered
   // answers the seam speaks.
   forms: Map<string, string[]>;
@@ -173,7 +169,7 @@ function prepareV2Event(value: unknown, memory?: OpenCodeV2Memory, controls?: Ba
 
 export function createOpenCodeV2Memory(options: { backgroundEntries?: number; backgroundBytes?: number; controls?: BackgroundControls; workers?: BackgroundWorkers } = {}): OpenCodeV2Memory {
   return { ...createProviderEventMemory(), workers: options.workers ?? new BackgroundWorkers({ entries: options.backgroundEntries, bytes: options.backgroundBytes,
-    ...(options.controls ? { retained: () => options.controls!.usage, onSaturation: () => options.controls!.projectionSaturated() } : {}) }), toolNames: new Map(), toolInputs: new Map(), steps: new Map(), forms: new Map(), failures: new Map(), inbox: new Map() };
+    ...(options.controls ? { retained: () => options.controls!.usage, onSaturation: () => options.controls!.projectionSaturated() } : {}) }), toolNames: new Map(), toolInputs: new Map(), forms: new Map(), failures: new Map(), inbox: new Map() };
 }
 
 // 2.x wire types recognized as deliberately carrying nothing for the
@@ -257,8 +253,8 @@ export function createOpenCodeV2Mapper(directory: string): GenerationMapper<Open
           timestamp: number(record(shell.time).completed) ?? created,
         } };
       }
-      case "session.compaction.ended":
-        return { type, data: { ...stamped, summary: data.text } };
+      case "session.step.ended":
+        return { type, data: { ...stamped, messageID: string(data.assistantMessageID, "assistant message id") } };
       default:
         return type.startsWith("session.") || type.startsWith("permission.") ? { type, data: stamped } : undefined;
     }
@@ -394,30 +390,14 @@ export function createOpenCodeV2Mapper(directory: string): GenerationMapper<Open
           { kind: "status", status: "failed", message },
         ] };
       }
-      case "session.step.started": {
-        const messageId = string(data.assistantMessageID, "assistant message id");
-        const model = record(data.model);
-        const selection = optionalString(model.providerID) && optionalString(model.id)
-          ? { providerId: model.providerID as string, modelId: model.id as string }
-          : undefined;
-        const startedAt = timestamp(data.started, createdAt);
-        if (memory) remember(memory.steps, messageId, { agent: optionalString(data.agent), model: selection, startedAt });
-        const promptId = conversationId ? memory?.prompts.get(conversationId) : undefined;
-        return {
-          conversationId,
-          updates: [],
-          ...(selection ? { assistantModel: { messageId, model: selection.modelId, createdAt: startedAt, ...(optionalString(model.variant) ? { effort: model.variant as string } : {}), ...(promptId === undefined ? {} : { promptId }) } } : {}),
-        };
-      }
-      case "session.step.ended":
       case "session.step.failed": {
         const messageId = string(data.assistantMessageID, "assistant message id");
         // A Stop reaches the wire as `session.step.failed` with an `aborted`
         // error, followed by `session.execution.interrupted`. The interrupt
         // is the turn's end; the step carries no failure to show, only the
         // tokens it spent.
-        const aborted = event.type === "session.step.failed" && record(data.error).type === "aborted";
-        if (event.type === "session.step.failed" && !aborted && memory && conversationId) {
+        const aborted = record(data.error).type === "aborted";
+        if (!aborted && memory && conversationId) {
           memory.failures.set(conversationId, errorMessage(data.error) || text(data.message) || "The turn failed");
         }
         const canonical = (aborted ? undefined : normalizeCanonicalEvent(String(event.type), {
@@ -425,16 +405,7 @@ export function createOpenCodeV2Mapper(directory: string): GenerationMapper<Open
           messageID: messageId,
           timestamp: createdAt,
         }, { ...context, createdAt })) ?? { conversationId, updates: [] };
-        const usage = tokensToUsage(data.tokens, data.cost);
-        if (!usage) return canonical;
-        const step = memory?.steps.get(messageId);
-        const promptId = conversationId ? memory?.prompts.get(conversationId) : undefined;
-        const reported: { messageId: string; usage: TokenUsage; promptId?: string } = { messageId, usage, ...(promptId === undefined ? {} : { promptId }) };
-        return {
-          ...canonical,
-          updates: [...canonical.updates, usageUpsert(`usage:${messageId}`, step?.startedAt ?? createdAt, usage, step?.model, step?.agent)],
-          assistantUsage: reported,
-        };
+        return withStepUsage(canonical, data, messageId, createdAt, memory);
       }
       case "session.tool.input.started": {
         const callId = optionalString(data.id);
@@ -771,7 +742,7 @@ export function normalizeStoredMessage(value: unknown, mintUsageCarrier = true, 
       if (usage && mintUsageCarrier) {
         const model = modelSelection(message.model);
         const agent = optionalString(message.agent);
-        items.push({ id: `usage:${id}`, type: "assistant_message", createdAt, markdown: "", usage, ...(model ? { model } : {}), ...(agent ? { agent } : {}) });
+        items.push({ id: `usage:${id}`, type: "assistant_message", createdAt, markdown: "", usage, ...completed, ...(model ? { model } : {}), ...(agent ? { agent } : {}) });
       }
       // A Stop is stored as an `aborted` error on the record; live, that
       // step is an interruption and not a failure, and a reload must not

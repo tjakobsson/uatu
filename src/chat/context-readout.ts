@@ -6,7 +6,7 @@
 // wins — a carrier that landed after a report belongs to a later call, and a
 // report that landed after the carriers is the settled truth for the turn.
 
-import { contextTokens, totalTokens } from "./usage";
+import { contextTokens, TOKEN_USAGE_COMPONENTS, totalTokens } from "./usage";
 import { CONTEXT_COMPACTED_NOTICE_CODE, type AssistantMessageItem, type ChatModel, type ContextWindowMetadata, type ConversationItem, type ModelSelection, type TokenUsage } from "./types";
 
 export type ContextReadout = {
@@ -37,10 +37,13 @@ export function contextReadout(items: readonly ConversationItem[], models: reado
     if (item.type === "context_report") return fromReport(item, items, models, displayedModel);
     if (item.type === "notice" && item.code === CONTEXT_COMPACTED_NOTICE_CODE) return undefined;
     if (item.type !== "assistant_message" || !item.usage) continue;
-    // Keep the last known occupancy through a zeroed streaming placeholder.
     if (meter === "total") {
-      const used = totalTokens(item.usage);
-      if (used > 0) return fromTotal(item, item.usage, used, models, displayedModel);
+      const usage = item.usage;
+      const used = totalTokens(usage);
+      if (used > 0) return fromTotal(item, usage, used, models, displayedModel);
+      // A settled native step can explicitly report zero tokens. A classic
+      // streaming placeholder or a price alone says nothing about occupancy.
+      if (item.completedAt !== undefined && TOKEN_USAGE_COMPONENTS.some(key => usage[key] !== undefined)) return undefined;
       continue;
     }
     if (!zeroUsage) zeroUsage = item;

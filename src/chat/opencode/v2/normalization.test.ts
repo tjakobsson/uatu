@@ -6,6 +6,7 @@ import type { ShellExited } from "@opencode/client";
 import { normalizeProviderEvent as normalizeV1 } from "../v1/normalization";
 import { createOpenCodeV2Memory, createOpenCodeV2Normalizer, formFieldToQuestion, normalizeStoredMessage, prepareStoredMessage, storedAccounting, storedExecutionLiveness, type OpenCodeV2Memory } from "./normalization";
 import { parseConversationItem } from "../../validation";
+import { contextReadout } from "../../context-readout";
 import type { NormalizedProviderEvent, NormalizedProviderUpdate } from "../../provider";
 import type { AssistantMessageItem } from "../../types";
 import { compactWorkers } from "../../compact-work";
@@ -718,6 +719,18 @@ describe("OpenCode 2.x normalization: a real turn", () => {
     const [row] = upserts(called!);
     expect(row?.type).toBe("tool");
     expect(request).toMatchObject({ sourceToolId: row!.id });
+  });
+
+  test("a finished zero-token step hides the previous reading live and in history", () => {
+    const previous = normalizeStoredMessage({ type: "assistant", id: "a", tokens: { input: 100 }, time: { created: 1, completed: 2 } });
+    const tokens = { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } };
+    const normalize = createOpenCodeV2Normalizer(WORKSPACE);
+    const live = normalize({ type: "session.step.ended", created: 4, data: { sessionID: "s", assistantMessageID: "b", finish: "stop", cost: 0, tokens } });
+    const stored = { type: "assistant", id: "b", time: { created: 3, completed: 4 }, cost: 0 };
+    for (const rows of [upserts(live), normalizeStoredMessage({ ...stored, tokens })]) {
+      expect(contextReadout([...previous, ...rows], [], undefined, "total")).toBeUndefined();
+    }
+    expect(contextReadout([...previous, ...normalizeStoredMessage(stored)], [], undefined, "total")?.used).toBe(100);
   });
 
   test("a step's end carries the message's own usage, model, agent, and prompt", () => {
