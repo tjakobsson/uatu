@@ -38,6 +38,7 @@ import { activeInteractionRequests } from "./interaction-order";
 import type { LiveEnvelope } from "../shared/live-protocol";
 import { buildRoutes } from "../server/routes";
 import { ConversationProjection } from "./adapter";
+import { ProviderUpdateCoalescer } from "./coalescer";
 import { ChatApiClient } from "./client";
 import { Composer } from "./composer";
 import { ConversationReplay, decodeReplayCursor } from "./replay";
@@ -3968,6 +3969,31 @@ test("a nested subagent's unpriced step retires its ancestors' accounting reads 
     expect(inFlight.map(controller => controller.signal.aborted)).toEqual([true, true]);
     internals.nativeAccountingReads.clear();
   } finally { await adapter.dispose(); await fake.stop(); }
+});
+
+test("a child step whose live cost is unknown keeps the estimate its accounting already counted (#591)", async () => {
+  const directory = process.cwd();
+  const fake = startOpenCodeV2Fake({ directory });
+  const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory });
+  const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0, historyReadTimeoutMs: 10_000 });
+  const internals = adapter as unknown as {
+    parentOf: (id: string) => Promise<string | null>;
+    childUsage: Map<string, Map<string, import("./types").TokenUsage>>;
+    attributeSubagent: (conversationId: string, reported: { messageId: string; usage: import("./types").TokenUsage } | undefined, assistantModel: undefined, sessionCostUsd: undefined, removedMessageId: undefined, coalescer: ProviderUpdateCoalescer, priceUnknown?: boolean) => Promise<void>;
+  };
+  const coalescer = new ProviderUpdateCoalescer({ windowMs: 0, onFlush: () => undefined });
+  const tokens = { input: 1_200, output: 100, reasoning: 20, cacheRead: 0, cacheWrite: 0 };
+  try {
+    internals.parentOf = async id => id === "ses_child" ? "ses_parent" : null;
+    const key = "ses_parent\u0000ses_child";
+    internals.childUsage.set(key, new Map([["msg_step", { ...tokens, costUsd: 0.0036, costEstimated: true }]]));
+    // The same step ends on a stream that never saw it start: tokens, no cost.
+    await internals.attributeSubagent("ses_child", { messageId: "msg_step", usage: tokens }, undefined, undefined, undefined, coalescer, true);
+    expect(internals.childUsage.get(key)?.get("msg_step")).toMatchObject({ costUsd: 0.0036, costEstimated: true });
+    // A real cost still replaces the estimate.
+    await internals.attributeSubagent("ses_child", { messageId: "msg_step", usage: { ...tokens, costUsd: 0.5 } }, undefined, undefined, undefined, coalescer);
+    expect(internals.childUsage.get(key)?.get("msg_step")).toEqual({ ...tokens, costUsd: 0.5 });
+  } finally { coalescer.flushAll(); await adapter.dispose(); await fake.stop(); }
 });
 
 test("a burst of catalog announcements rereads each open conversation once (#591)", async () => {
