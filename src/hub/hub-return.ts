@@ -12,8 +12,9 @@
 // HUB_STATE_EVENT (pages.ts's readHubState: the dashboard's refresh, Add
 // workspace's after a folder change, Settings'), so stopping or removing the
 // remembered workspace from the open page updates it at once. Whichever read
-// was asked for last wins. It follows the remembered location too: another
-// tab writing it, or this tab coming back into view, renders it again.
+// was asked for last wins; a read that fails changes nothing. It follows the
+// remembered location too: another tab writing it, or this tab coming back
+// into view, renders it again.
 
 import { Buffer } from "node:buffer";
 
@@ -124,7 +125,7 @@ export type HubReturnBarRules = ReturnType<typeof createHubReturnBarRules>;
 
 // Inlined into the page with toString(): self-contained, no imports; its
 // decisions come in as `rules` (createHubReturnBarRules, inlined the same
-// way). Resolves once the first render has its answer.
+// way). Resolves once the first read has settled.
 export function mountHubReturn(doc: Document, win: Window, key: string, stateEvent: string, rules: HubReturnBarRules): Promise<void> {
   const slots = [...doc.querySelectorAll<HTMLElement>("[data-hub-return]")];
   if (slots.length === 0) return Promise.resolve();
@@ -152,13 +153,17 @@ export function mountHubReturn(doc: Document, win: Window, key: string, stateEve
     shownAt = requestedAt;
     show(state);
   };
+  // A read that fails (no answer, an error answer, a body that is not JSON)
+  // says nothing about the workspace: the bar keeps what the last good read
+  // showed, and the failed read supersedes nothing.
   const render = async () => {
     const requestedAt = performance.now();
-    let state: unknown = null;
+    let state: unknown;
     try {
       const response = await win.fetch("/api/hub/state");
-      state = response.ok ? await response.json() : null;
-    } catch { state = null; }
+      if (!response.ok) return;
+      state = await response.json();
+    } catch { return; }
     offer(requestedAt, state);
   };
   win.addEventListener(stateEvent, event => {

@@ -25,6 +25,10 @@ The Hub dashboard, Settings and Add workspace pages SHALL offer `← Back to <la
 - **WHEN** nothing is remembered, or the remembered workspace was removed from the Hub or is missing on disk, or its slug was freed and given to another folder registered since
 - **THEN** no Back control is shown
 
+#### Scenario: A failed read of the Hub's state
+- **WHEN** a read of the Hub's state gets no answer or an error answer, as when a phone wakes before its network is up
+- **THEN** the control stays as the last good read showed it, and the failed read does not displace a good read made before it
+
 #### Scenario: A stopped workspace
 - **WHEN** the remembered workspace has been stopped
 - **THEN** the control says `Stopped` and its accessible name ends `(stopped)`

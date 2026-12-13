@@ -8,7 +8,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import type { Locator, Page } from "@playwright/test";
+import type { Locator, Page, Route } from "@playwright/test";
 
 const execFileAsync = promisify(execFile);
 
@@ -326,6 +326,48 @@ test.describe("desktop", () => {
     await expect(back(page).locator("[data-hub-return-stopped]")).toBeVisible();
     await expect(back(page)).toHaveAttribute("href", location);
     expect(await sameDocument()).toBe(true);
+  });
+
+  test("a Hub read that fails, by an error answer or no answer, keeps Back as the last good read showed it", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    const location = await openNotes(hub, page);
+    await leaveThroughFooter(page, "Hub dashboard");
+    await expect(back(page)).toHaveAccessibleName("Back to atlas · NOTES.md");
+
+    const hubState = (url: URL) => url.pathname === "/api/hub/state";
+    for (const failure of ["error answer", "no answer"] as const) {
+      const failRead = (route: Route) => failure === "error answer"
+        ? route.fulfill({ status: 503, body: "busy" })
+        : route.abort("internetdisconnected");
+      await page.route(hubState, failRead);
+      // A phone waking before its network is up: back in view, the bar reads
+      // again. Resolves once every read that started has been handled.
+      const reads = await page.evaluate(async () => {
+        const original = window.fetch;
+        const started: Promise<unknown>[] = [];
+        window.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+          const answer = original.call(window, input, init);
+          if (String(input).endsWith("/api/hub/state")) started.push(answer);
+          return answer;
+        }) as typeof fetch;
+        try {
+          Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "visible" });
+          document.dispatchEvent(new Event("visibilitychange"));
+        } finally {
+          window.fetch = original;
+        }
+        await Promise.allSettled(started);
+        await new Promise(resolve => setTimeout(resolve, 0));
+        return started.length;
+      });
+      expect(reads, `the bar read the Hub again (${failure})`).toBeGreaterThan(0);
+      await expect(back(page), failure).toBeVisible();
+      await expect(back(page)).toHaveAccessibleName("Back to atlas · NOTES.md");
+      await page.unroute(hubState, failRead);
+    }
+
+    await back(page).click();
+    await expectNotesRestored(hub, page, location);
   });
 
   test("removing the remembered workspace on the open dashboard hides Back without a reload", async ({ hub, hubContext }) => {
