@@ -877,6 +877,20 @@ test.describe("touch", () => {
     }
   });
 
+  test("leaving the page closes the sheet, so a page the back/forward cache restores is not under it", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    await openSwitcher(page, { tap: true });
+    await expect(page.locator("#switcher-backdrop")).toBeVisible();
+    // A running row is a plain link: tapping it leaves this page, which the
+    // browser may keep in its back/forward cache. Playwright's Chromium runs
+    // with that cache off, so the page's own departure event stands in.
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })));
+    await expect(menu(page)).toBeHidden();
+    await expect(page.locator("#switcher-backdrop")).toBeHidden();
+    await expect(page.locator("#switcher-button")).toHaveAttribute("aria-expanded", "false");
+  });
+
   test("the fifth button, outside the tablist, opens the sheet; every row is tall and taken at its centre", async ({ hub, hubContext }, testInfo) => {
     const page = await hubContext.newPage();
     await openAtlas(hub, page);

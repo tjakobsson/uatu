@@ -115,6 +115,7 @@ Activating the switcher SHALL open one labelled modal dialog titled `Switch`: a 
 - **WHEN** the user taps a running checkout's row
 - **THEN** the page navigates to that checkout's stable session URL; a stopped one is started first (`Starting…` on its row), and a locked credential routes to the Hub's start flow
 - **AND** a modified click or middle click keeps the link's open-elsewhere behaviour
+- **AND** leaving the page closes the switcher, so the browser's Back to a page kept in its back/forward cache does not show the sheet still open over it
 
 #### Scenario: Creating a worktree
 - **WHEN** the user activates **+ New** in the Checkouts heading
