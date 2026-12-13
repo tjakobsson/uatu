@@ -6096,7 +6096,12 @@ export class ChatAdapter {
           this.catalogSequence += 1;
           this.inventory.invalidate();
         }
-        if (normalized.pricesChanged) this.refreshForPrices();
+        if (normalized.pricesChanged) {
+          // Usage read before the catalog lands first, so it cannot undo the refresh's prices.
+          coalescer.flushAll();
+          await coalescer.settled();
+          this.refreshForPrices();
+        }
         if (normalized.outcome === "unrecognized" || normalized.outcome === "unparseable") {
           this.countDiscard(normalized.outcome, normalized.eventType);
         }

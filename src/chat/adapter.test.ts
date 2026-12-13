@@ -3896,6 +3896,44 @@ test("a child accounting read in flight when the catalog arrives is not taken as
   } finally { await adapter.dispose(); await fake.stop(); }
 });
 
+test("a zero step still in the coalescing window when the catalog arrives never undoes the refresh's estimate (#591)", async () => {
+  const directory = process.cwd();
+  const fake = startOpenCodeV2Fake({ directory });
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const prices = new ListPrices(async () => {
+    await gate;
+    return { table: priceTable({ openai: { id: "openai", models: { sub: { id: "Subscription Fixture", cost: { text: { input: { price: 2 }, output: { price: 10 } } } } } } }) };
+  });
+  const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory, listPrices: prices });
+  // A window long enough that the live zero is still buffered when the catalog's refresh lands.
+  const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 60_000, historyReadTimeoutMs: 10_000 });
+  let stepEnded = false;
+  const events = provider.events.bind(provider);
+  provider.events = async function* (signal) {
+    for await (const event of events(signal)) {
+      yield event;
+      if (event.eventType === "session.step.ended") stepEnded = true;
+    }
+  };
+  const carrier = (id: string) => adapter.projectionForTests(id).items().find(item => item.type === "assistant_message" && item.id.startsWith("usage:")) as import("./types").AssistantMessageItem | undefined;
+  try {
+    const session = await provider.createSession("Buffered zero");
+    await adapter.history(session.id);
+    const pump = adapter.startEventPump();
+    try {
+      // A live step OpenCode reports at zero, priced without a catalog and held in the window.
+      fake.workerReport(session.id, "Subscription Fixture", "high", 0, "openai");
+      await waitUntil(() => stepEnded, 5_000);
+      release();
+      await prices.settled();
+      await waitUntil(() => carrier(session.id)?.usage?.costEstimated === true, 5_000);
+    } finally { await adapter.stopEventPump(); await pump; }
+    // Stopping applies whatever the window still held; the estimate stands.
+    expect(carrier(session.id)?.usage).toMatchObject({ costEstimated: true });
+  } finally { await adapter.dispose(); await fake.stop(); }
+});
+
 test("a burst of catalog announcements rereads each open conversation once (#591)", async () => {
   const directory = process.cwd();
   const fake = startOpenCodeV2Fake({ directory });
