@@ -3934,7 +3934,7 @@ test("a zero step still in the coalescing window when the catalog arrives never 
   } finally { await adapter.dispose(); await fake.stop(); }
 });
 
-test("a nested subagent's unpriced step rereads every open ancestor with its accounting (#591)", async () => {
+test("a nested subagent's unpriced step retires its ancestors' accounting reads in flight and rereads every open ancestor (#591)", async () => {
   const directory = process.cwd();
   const fake = startOpenCodeV2Fake({ directory });
   const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory });
@@ -3945,6 +3945,7 @@ test("a nested subagent's unpriced step rereads every open ancestor with its acc
     parentOf: (id: string) => Promise<string | null>;
     rereadUnpriced: (id: string) => void;
     completeAttributions: Map<string, number>;
+    nativeAccountingReads: Map<string, { controller: AbortController }>;
   };
   const runTask = internals.runTask.bind(adapter);
   internals.runTask = (label, task) => { if (label.startsWith("prices.history:")) refreshes.push(label); return runTask(label, task); };
@@ -3956,10 +3957,16 @@ test("a nested subagent's unpriced step rereads every open ancestor with its acc
     internals.parentOf = async id => parents.get(id) ?? null;
     internals.completeAttributions.set("ses_child\u0000ses_grandchild", Date.now());
     internals.completeAttributions.set(`${session.id}\u0000ses_child`, Date.now());
+    // Accounting reads already in flight priced before the step ended; they must not bank it as complete.
+    const inFlight = [new AbortController(), new AbortController()];
+    internals.nativeAccountingReads.set("ses_child\u0000ses_grandchild", { controller: inFlight[0]! });
+    internals.nativeAccountingReads.set(`${session.id}\u0000ses_child`, { controller: inFlight[1]! });
     internals.rereadUnpriced("ses_grandchild");
     await waitUntil(() => refreshes.length > 0, 5_000);
     expect(refreshes).toEqual([`prices.history:${session.id}`]);
     expect(internals.completeAttributions.size).toBe(0);
+    expect(inFlight.map(controller => controller.signal.aborted)).toEqual([true, true]);
+    internals.nativeAccountingReads.clear();
   } finally { await adapter.dispose(); await fake.stop(); }
 });
 

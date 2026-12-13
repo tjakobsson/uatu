@@ -1187,7 +1187,8 @@ export class ChatAdapter {
   /**
    * A live step whose cost could not be priced: read the conversation again,
    * and every open ancestor with its descendants' accounting, so the receipt
-   * and the worker rows price it from history.
+   * and the worker rows price it from history. Accounting reads in flight
+   * began before the step ended, so they are retired, as for a catalog.
    */
   private rereadUnpriced(id: string): void {
     void this.runTask(`prices.unknown:${id}`, async () => {
@@ -1195,6 +1196,7 @@ export class ChatAdapter {
       for (let lower = id; ;) {
         const upper = await this.parentOf(lower).catch(() => null);
         if (!upper || chain.includes(upper)) break;
+        this.nativeAccountingReads.get(attributionKey(upper, lower))?.controller.abort();
         this.completeAttributions.delete(attributionKey(upper, lower));
         chain.push(upper);
         lower = upper;
