@@ -97,7 +97,7 @@ Activating the switcher SHALL open one labelled modal dialog titled `Switch`: a 
 - **AND** the current repository's group comes first, the others follow by name, and folders outside any repository come last under `Other folders`; within a group the rows keep their two lines and their order by who needs you, and no row repeats its repository on line 2
 - **AND** the current checkout's repository counts even without another row of its own, so a list of only `beacon`'s checkouts still has its heading
 - **AND** folders outside any repository never count as a repository, so one repository and a plain folder have no headings
-- **AND** when a Hub list refresh (such as another repository being registered or forgotten, or a same-name repository adding path detail) turns the list from flat to grouped or back while the switcher is open, every row and its clickable link stay the same element and live layout shifts wait for an in-flight pointer press to release, so a press on a row is not lost
+- **AND** when a Hub list refresh (such as another repository being registered or forgotten, or a same-name repository adding path detail) turns the list from flat to grouped or back while the switcher is open, every row and its clickable link stay the same element and live layout shifts wait for an in-flight pointer press to release, so a press on a row is not lost; on release the whole dialog catches up, so a section the refresh emptied folds and the search's `aria-expanded` follows
 - **AND** typing `beacon` in the search lists that repository's checkouts under their heading
 
 #### Scenario: Repositories that share a name

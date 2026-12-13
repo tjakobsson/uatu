@@ -424,6 +424,46 @@ test.describe("desktop", () => {
     expect(navigations).toEqual([]);
   });
 
+  test("a refresh held for a press reaches the whole dialog on release: the search's last row removed folds the section", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    // Once asked, the Hub's answers have forgotten feature/alpha, and rename
+    // atlas, which the status card shows at once, so the test sees the
+    // answer applied while the rows wait for the release.
+    let forgotten = false;
+    await page.route(url => url.pathname === "/api/hub/state", async route => {
+      const answer = await route.fetch();
+      const state = await answer.json() as { workspaces: { id: string; displayName?: string }[] };
+      if (forgotten) {
+        state.workspaces = state.workspaces.filter(workspace => workspace.id !== "feature-alpha");
+        for (const workspace of state.workspaces) if (workspace.id === "atlas") workspace.displayName = "atlas-renamed";
+      }
+      await route.fulfill({ response: answer, json: state });
+    });
+    await openSwitcher(page);
+    await search(page).fill("alpha");
+    const row = page.locator('#switcher-checkouts [data-workspace-id="feature-alpha"]');
+    await expect(checkoutRows(page)).toHaveCount(1);
+    await expect(row).toBeVisible();
+    await expect(search(page)).toHaveAttribute("aria-expanded", "true");
+
+    const box = (await row.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    forgotten = true;
+    await page.evaluate(() => window.dispatchEvent(new Event("uatu:worktrees-changed")));
+    await expect(page.locator("#switcher-status")).toContainText("atlas-renamed");
+    await expect(row).toHaveCount(1);
+    await page.mouse.up();
+
+    // The row goes, and with it the section the search emptied, heading and
+    // all; the combobox says the list is gone.
+    await expect(row).toHaveCount(0);
+    await expect(page.locator("#switcher-checkouts-section")).toBeHidden();
+    await expect(search(page)).toHaveAttribute("aria-expanded", "false");
+    await expect(menu(page)).toBeVisible();
+  });
+
   test("a right-click on a row leaves later live refreshes to reach the rows", async ({ hub, hubContext }) => {
     const page = await hubContext.newPage();
     await openAtlas(hub, page);
