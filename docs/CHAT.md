@@ -129,11 +129,11 @@ money spent: the plan covers the usage. The wire marks such a figure with
   from history, from the catalog that read holds. When a catalog becomes
   usable (the first load, a retry after a failure, or a revalidation that
   revives an expired copy), Chat reads every open conversation again, once
-  per arrival, as it does after a reconnect: its newest page, with the
-  accounting of the subagents that page launches. The receipt and those worker
-  rows update without a reload. Older pages already loaded, and subagents
-  launched before the newest page, keep the zero until they are read again; a
-  conversation that is not open is priced when it is next opened.
+  per arrival, as it does after a reconnect. That read carries every usage
+  figure and subagent launch in the conversation's history, not only its
+  newest page, and rereads those subagents' accounting, so the whole receipt,
+  its task rows and worker rows are priced without a reload. A conversation
+  that is not open is priced when it is next opened.
 - **Never replaced.** A nonzero cost OpenCode reports always stands.
 - **Settings.** Chat follows OpenCode's catalog settings in the server's
   environment: `OPENCODE_MODELS_URL` names another source,

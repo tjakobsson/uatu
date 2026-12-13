@@ -3758,6 +3758,65 @@ test("a late list-price catalog rereads what is open: zeros become estimates on 
   } finally { await adapter.dispose(); await fake.stop(); }
 });
 
+test("a late list-price catalog prices the whole held history: an older step, and a worker whose rows sit only on an older page (#591)", async () => {
+  const directory = process.cwd();
+  const fake = startOpenCodeV2Fake({ directory });
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const prices = new ListPrices(async () => {
+    await gate;
+    return { table: priceTable({ openai: { id: "openai", models: { sub: { id: "Subscription Fixture", cost: { text: { input: { price: 2 }, output: { price: 10 } } } } } } }) };
+  });
+  const provider = createOpenCodeV2Provider({ endpoint: fake.url, password: fake.password, directory, listPrices: prices });
+  // As OpenCode stores it once settled: the worker row is completed, and it stays on its own
+  // older page instead of riding on the newest one, as a running worker would.
+  let workerId: string | undefined;
+  const list = provider.listMessages.bind(provider);
+  provider.listMessages = async (id, options) => {
+    const page = await list(id, options);
+    const settled = (item: import("./types").ConversationItem) => item.type === "background_task" && item.childConversationId === workerId ? { ...item, status: "completed" as const } : item;
+    const items = page.items.map(settled).filter(item => options?.cursor !== undefined || !(item.type === "background_task" && item.childConversationId === workerId));
+    return { ...page, items, ...(page.completeItems ? { completeItems: page.completeItems.map(settled) } : {}) };
+  };
+  const reconcile = provider.reconcileBackgroundTasks!.bind(provider);
+  provider.reconcileBackgroundTasks = async (id, options) => (await reconcile(id, options)).filter(item => item.childConversationId !== workerId);
+  const adapter = new ChatAdapter({ provider, workspacePath: directory, coalesceWindowMs: 0, historyReadTimeoutMs: 10_000 });
+  const listed = (1_200 * 2 + 120 * 10) / 1e6;
+  const items = () => adapter.projectionForTests(session.id).items();
+  const carriers = () => items().filter((item): item is import("./types").AssistantMessageItem => item.type === "assistant_message" && item.id.startsWith("usage:"));
+  let session!: Awaited<ReturnType<typeof provider.createSession>>;
+  try {
+    session = await provider.createSession("Held pages");
+    await adapter.prompt(session.id, "initial", "Initial work");
+    fake.workerReport(session.id, "Subscription Fixture", "high", 0, "openai");
+    // A worker that ran and settled early, then a long conversation after it.
+    const worker = fake.launchWorker(session.id, true);
+    workerId = worker.childId;
+    fake.workerReport(worker.childId, "Subscription Fixture", "high", 0, "openai");
+    fake.settleWorker(worker.childId, "completed", "Done");
+    fake.appendHistory(session.id, 60);
+    fake.workerReport(session.id, "Subscription Fixture", "high", 0, "openai");
+    const pump = adapter.startEventPump();
+    try {
+      // The reader holds every page, all read before any catalog.
+      let page = await adapter.history(session.id);
+      const workerRow = () => items().find(item => item.type === "background_task" && item.childConversationId === worker.childId) as import("./types").BackgroundTaskItem | undefined;
+      expect(page.items.some(item => item.type === "background_task" && item.childConversationId === worker.childId)).toBe(false);
+      while (page.olderCursor) page = await adapter.history(session.id, { cursor: page.olderCursor });
+      expect(workerRow()).toBeDefined();
+      expect(carriers().map(carrier => carrier.usage?.costUsd)).toEqual([0, 0]);
+      release();
+      await prices.settled();
+      const task = () => items().find(item => item.type === "tool" && item.childConversationId === worker.childId) as import("./types").ToolItem | undefined;
+      await waitUntil(() => carriers().every(carrier => carrier.usage?.costEstimated === true) && task()?.usage?.costEstimated === true
+        && workerRow()?.workerSession?.costEstimated === true, 5_000);
+      for (const carrier of carriers()) expect(carrier.usage?.costUsd).toBeCloseTo(listed, 12);
+      expect(task()?.usage?.costUsd).toBeCloseTo(listed, 12);
+      expect(workerRow()?.workerSession?.costUsd).toBeCloseTo(listed, 12);
+    } finally { await adapter.stopEventPump(); await pump; }
+  } finally { await adapter.dispose(); await fake.stop(); }
+}, 15_000);
+
 test("a history read in flight when the catalog arrives reads again and publishes the estimate (#591)", async () => {
   const directory = process.cwd();
   const fake = startOpenCodeV2Fake({ directory });
