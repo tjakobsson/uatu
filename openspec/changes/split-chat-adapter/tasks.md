@@ -90,10 +90,10 @@ Each numbered group lands as one commit, or as a short run of commits for the ha
 
 ## 12. Integration checks and PR preparation
 
-- [ ] 12.1 Refresh `tests/unit-timings.json` with `bun run test:ci --update-timings`, then rerun `bun run test:ci`. Verify: green, with the new module tests listed
+- [x] 12.1 Refresh `tests/unit-timings.json` with `bun run test:ci --update-timings`, then rerun `bun run test:ci`. Verify: green, with the new module tests listed
 - [ ] 12.2 Run the whole Playwright suite with `bun run test:e2e` (both `e2e` and `perf` projects). Verify: green
-- [ ] 12.3 Check that `api/contract.json`, `api/openapi.yaml` and `WORKSPACE_API_REVISION` are unchanged from the base. Verify: `git diff main -- api/ src/shared/version.ts` shows no contract or revision change
-- [ ] 12.4 Run `openspec validate split-chat-adapter --strict` and `bun test tests/openspec-discipline.test.ts`. Verify: both pass
+- [x] 12.3 Check that `api/contract.json`, `api/openapi.yaml` and `WORKSPACE_API_REVISION` are unchanged from the base. Verify: `git diff main -- api/ src/shared/version.ts` shows no contract or revision change
+- [x] 12.4 Run `openspec validate split-chat-adapter --strict` and `bun test tests/openspec-discipline.test.ts`. Verify: both pass
 - [ ] 12.5 Run a cross-family review of the full branch and fix every accepted finding. Verify: re-run the gate commands above after the fixes
 - [ ] 12.6 For each D1 fix, decide whether the broken behaviour exists in the latest stable `v*` tag. Draft the PR, titled `refactor(chat): …`. If any fix touches stable behaviour, the body carries a `BEGIN_COMMIT_OVERRIDE` block listing the refactor plus one visible `fix(chat)` entry per such fix. Verify: the PR body lists the checks run, the deferred contract fixes (if any) and the override decision
 
