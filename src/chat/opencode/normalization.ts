@@ -1,6 +1,6 @@
 import { boundedSet } from "../../shared/bounded-map";
 import { attachmentIdFromFileUri, attachmentIdFromText } from "../attachment-store";
-import { CHAT_ATTACHMENT_MIME_TYPES, CHAT_ATTACHMENTS_PER_MESSAGE, LOGIN_FAILED_NOTICE_CODE, type ConversationConfiguration, type ConversationItem, type MessageAttachment, type StructuredQuestion, type TokenUsage } from "../types";
+import { CHAT_ATTACHMENT_MIME_TYPES, CHAT_ATTACHMENTS_PER_MESSAGE, CONTEXT_COMPACTED_NOTICE_CODE, LOGIN_FAILED_NOTICE_CODE, type ConversationConfiguration, type ConversationItem, type MessageAttachment, type StructuredQuestion, type TokenUsage } from "../types";
 import type { NormalizedEventOutcome, NormalizedProviderEvent, NormalizedProviderUpdate, NormalizedSessionLifecycle } from "../provider";
 import { CHAT_TEXT_SEAL, CHAT_TURN_CONTINUES, type ChatStatusLiveness } from "../turn-liveness";
 import { nativeVisualMessageIdentity } from "../visual-identity";
@@ -222,7 +222,7 @@ export function normalizeProviderMessage(value: unknown, mintUsageCarrier = true
     case "system":
       return [{ id: `notice:${id}`, type: "notice", createdAt, level: "info", message: text(message.text) || String(message.type) }];
     case "compaction":
-      return [{ id: `notice:${id}`, type: "notice", createdAt, level: "info", ...(message.status === "completed" ? { code: "context-compacted" } : {}), message: text(message.summary) || "Conversation compacted" }];
+      return [{ id: `notice:${id}`, type: "notice", createdAt, level: "info", ...(message.status === "completed" ? { code: CONTEXT_COMPACTED_NOTICE_CODE } : {}), message: text(message.summary) || "Conversation compacted" }];
     default:
       return [];
   }
@@ -489,7 +489,7 @@ export function normalizeCanonicalEvent(type: string, data: RecordValue, context
       return { conversationId, updates: [{ kind: "upsert", item: {
         id: compactionNoticeId(data, eventId),
         type: "notice",
-        code: "context-compacted",
+        code: CONTEXT_COMPACTED_NOTICE_CODE,
         createdAt,
         level: "info",
         message: text(data.summary) || "Conversation context compacted. Earlier turns are summarized.",
@@ -662,7 +662,7 @@ export function classicCompactionNotice(info: RecordValue): ConversationItem | u
   // so place the boundary immediately after its carrier, even without an end time.
   return {
     id: end > start ? `notice:compaction:${id}` : `usage:${id}:compacted`,
-    type: "notice", level: "info", code: "context-compacted",
+    type: "notice", level: "info", code: CONTEXT_COMPACTED_NOTICE_CODE,
     createdAt: Math.max(start, end), message: "Conversation context compacted.",
   };
 }

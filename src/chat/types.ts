@@ -583,7 +583,8 @@ export type NoticeItem = TimelineItemBase & {
   // A machine-readable kind for notices the surface reacts to beyond
   // showing them: `rate-limit-warning` and `rate-limit-rejected` carry the
   // plan chip's standing and are never drawn as rows; `refusal-fallback`
-  // names a model swap. Absent otherwise.
+  // names a model swap. `context-compacted` marks completed compaction and
+  // clears the context readout until newer usage or a `context_report` arrives.
   code?: string;
   // When a rate-limit notice's window resets, as a timestamp.
   resetsAt?: number;
@@ -599,6 +600,7 @@ export type NoticeItem = TimelineItemBase & {
  * the same contract `context_report` has with the context readout.
  */
 export const RATE_LIMIT_ITEM_ID = "notice:rate-limit";
+export const CONTEXT_COMPACTED_NOTICE_CODE = "context-compacted";
 
 /**
  * Notice codes for the agent's login. `login-failed`: a turn failed because

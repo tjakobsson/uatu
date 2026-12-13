@@ -1672,15 +1672,17 @@ export function initChat(api = new ChatApiClient()): void {
     // The newest report or carrier, scanned from the tail — it is almost
     // always right at the end of a long timeline (see context-readout.ts).
     const meter = agent?.capabilities.includes("context-total") ? "total" : "prompt";
+    const limitLabel = meter === "total" ? "Model capacity" : "Limit";
     const readout = contextReadout(projection?.items ?? [], models, displayedConfiguration().model, meter);
     const inlineContext = document.querySelector<HTMLElement>("#chat-inline-context");
     if (inlineContext) {
       const qualifier = readout?.window?.source === "estimate" ? "~" : "";
+      const unknownLimit = `${limitLabel.toLowerCase()} unknown`;
       inlineContext.textContent = !readout || !declares("context") ? "Context not reported"
-        : readout.limit === undefined ? `${formatTokens(readout.used)} context · limit unknown`
+        : readout.limit === undefined ? `${formatTokens(readout.used)} context · ${unknownLimit}`
         : `${qualifier}${Math.round((readout.fraction ?? 0) * 100)}% · ${formatTokens(readout.used)}/${formatTokens(readout.limit)} context`;
       inlineContext.title = !readout || !declares("context") ? "Context occupancy has not been reported"
-        : `${readout.used.toLocaleString()} tokens in context; ${readout.limit === undefined ? "limit unknown" : `${readout.limit.toLocaleString()} ${readout.window?.source ?? "reported"} limit`}${readout.window?.freshness === "cached" ? " (cached)" : ""}`;
+        : `${readout.used.toLocaleString()} tokens in context; ${readout.limit === undefined ? unknownLimit : `${readout.limit.toLocaleString()} ${readout.window?.source ?? "reported"} limit`}${readout.window?.freshness === "cached" ? " (cached)" : ""}`;
     }
     const reportingModel = readout?.model ? modelValue(readout.model) : "";
     const windowKey = JSON.stringify([meter, readout?.limit, readout?.window]);
@@ -1711,7 +1713,7 @@ export function initChat(api = new ChatApiClient()): void {
     contextUsage.dataset.windowSource = readout.window?.source ?? (limit === undefined ? "unknown" : "legacy");
     contextUsage.dataset.windowFreshness = readout.window?.freshness ?? "current";
     contextUsage.title = fraction === undefined
-      ? `${used.toLocaleString()} tokens used · Limit unavailable`
+      ? `${used.toLocaleString()} tokens used · ${limitLabel} unavailable`
       : `${used.toLocaleString()} of ${limit!.toLocaleString()} tokens in the context window${estimated ? " · Estimated limit" : readout.window?.freshness === "cached" ? " · Cached limit" : ""}`;
     contextUsageBreakdown.replaceChildren(...readout.rows.flatMap(([label, value]) => {
       const term = document.createElement("dt");
@@ -1722,9 +1724,9 @@ export function initChat(api = new ChatApiClient()): void {
     }));
     if (limit === undefined) {
       const term = document.createElement("dt");
-      term.textContent = "Limit";
+      term.textContent = limitLabel;
       const detail = document.createElement("dd");
-      detail.textContent = "Limit unavailable";
+      detail.textContent = meter === "total" ? "Unavailable" : "Limit unavailable";
       contextUsageBreakdown.append(term, detail);
     }
     if (contextExplanation) {

@@ -7,7 +7,7 @@
 // report that landed after the carriers is the settled truth for the turn.
 
 import { contextTokens, totalTokens } from "./usage";
-import type { AssistantMessageItem, ChatModel, ContextWindowMetadata, ConversationItem, ModelSelection, TokenUsage } from "./types";
+import { CONTEXT_COMPACTED_NOTICE_CODE, type AssistantMessageItem, type ChatModel, type ContextWindowMetadata, type ConversationItem, type ModelSelection, type TokenUsage } from "./types";
 
 export type ContextReadout = {
   // The item the readout was derived from; identity is what a painter
@@ -35,7 +35,7 @@ export function contextReadout(items: readonly ConversationItem[], models: reado
   for (let index = items.length - 1; index >= 0; index -= 1) {
     const item = items[index]!;
     if (item.type === "context_report") return fromReport(item, items, models, displayedModel);
-    if (item.type === "notice" && item.code === "context-compacted") return undefined;
+    if (item.type === "notice" && item.code === CONTEXT_COMPACTED_NOTICE_CODE) return undefined;
     if (item.type !== "assistant_message" || !item.usage) continue;
     // Keep the last known occupancy through a zeroed streaming placeholder.
     if (meter === "total") {

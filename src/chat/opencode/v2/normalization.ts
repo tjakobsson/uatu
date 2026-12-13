@@ -31,7 +31,7 @@ import {
   tokensToUsage,
   usageUpsert, compactionNoticeId, TEXT_ENDED } from "../normalization";
 import type { ConversationItem, MessageAttachment, MessageDelivery, StructuredQuestion, TokenUsage } from "../../types";
-import { LOGIN_FAILED_NOTICE_CODE } from "../../types";
+import { CONTEXT_COMPACTED_NOTICE_CODE, LOGIN_FAILED_NOTICE_CODE } from "../../types";
 import type { InboxDelta, PendingInboxEntry } from "../../provider";
 import { BackgroundWorkers, nativeProof, prepareNotification, prepareTool, shellBirthIdentity, shellCommandFingerprint, type ShellBirthIdentity, type BackgroundControls, type LauncherEvidence, type NativeProof, type PreparedTool, type PreparedNotification } from "./background";
 import { executionEvidence } from "../../turn-liveness";
@@ -815,7 +815,7 @@ export function normalizeStoredMessage(value: unknown, mintUsageCarrier = true, 
       return [];
     case "compaction":
       if (message.status === "failed") return [{ id: `notice:${id}`, type: "notice", createdAt, level: "warning", message: `Compaction failed: ${storedErrorMessage(message.error) ?? "unknown error"}` }];
-      return [{ id: `notice:${id}`, type: "notice", createdAt, level: "info", ...(message.status === "completed" ? { code: "context-compacted" } : {}), message: text(message.summary) || (message.status === "running" ? "Compacting conversation context…" : "Conversation context compacted. Earlier turns are summarized.") }];
+      return [{ id: `notice:${id}`, type: "notice", createdAt, level: "info", ...(message.status === "completed" ? { code: CONTEXT_COMPACTED_NOTICE_CODE } : {}), message: text(message.summary) || (message.status === "running" ? "Compacting conversation context…" : "Conversation context compacted. Earlier turns are summarized.") }];
     default:
       return [];
   }

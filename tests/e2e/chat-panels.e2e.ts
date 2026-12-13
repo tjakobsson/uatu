@@ -579,6 +579,17 @@ test.describe("chat panels and navigation", () => {
       id: "usage:m3", type: "assistant_message", createdAt: 3, markdown: "", model, usage: { input: 200_000, output: 2_000 },
     } });
     await expect(page.locator("#chat-context-usage-label")).toHaveText("51%");
+
+    // A catalog refresh can leave the input budget known but omit total capacity.
+    await control(request, { action: "models", models: [{
+      selection: model, provider: "OpenAI", name: "GPT-6.3 Astra", inputLimit: 272_000, outputLimit: 128_000,
+    }] });
+    await expect(page.locator("#chat-context-usage-label")).toHaveText("202k");
+    await expect(page.locator("#chat-inline-context")).toHaveText("202k context · model capacity unknown");
+    await expect(indicator).toHaveAttribute("title", "202,000 tokens used · Model capacity unavailable");
+    await expect(breakdown).toBeVisible();
+    await expect(breakdown.locator('dt:text-is("Model capacity") + dd')).toHaveText("Unavailable");
+    await expect(breakdown.locator('dt:text-is("Input limit") + dd')).toHaveText("272,000");
   });
 
   test("a conversation with no reported usage claims nothing", async ({ page, request }) => {
