@@ -831,6 +831,22 @@ describe("token usage", () => {
     expect(restated.assistantUsage).toEqual({ messageId: "msg", usage: { input: 25 }, promptId: "msg_prompt" });
   });
 
+  test("a native steer takes over subagent billing only when delivered", () => {
+    const memory = createProviderEventMemory();
+    const emit = (type: string, data: Record<string, unknown>) =>
+      normalizeProviderEvent({ type: `session.next.${type}`, data: { sessionID: "child", ...data } }, memory);
+    const start = (assistantMessageID: string) => emit("step.started", { assistantMessageID, model: { id: "astra", providerID: "openai" } });
+    const end = (assistantMessageID: string, input: number, cost: number) => emit("step.ended", { assistantMessageID, tokens: { input }, cost });
+    const steer = { messageID: "p2", delivery: "steer", prompt: { text: "Second task" } };
+    emit("prompted", { messageID: "p1", prompt: { text: "First task" } });
+    expect(start("m1").assistantModel?.promptId).toBe("p1");
+    emit("prompt.admitted", steer);
+    expect(end("m1", 1000, 0.5).assistantUsage).toEqual({ messageId: "m1", promptId: "p1", usage: { input: 1000, costUsd: 0.5 } });
+    emit("prompted", steer);
+    expect(start("m2").assistantModel?.promptId).toBe("p2");
+    expect(end("m2", 400, 0.2).assistantUsage).toEqual({ messageId: "m2", promptId: "p2", usage: { input: 400, costUsd: 0.2 } });
+  });
+
   test("a live assistant message that names no prompt answers the newest one its session received", () => {
     const memory = createProviderEventMemory();
     const user = (id: string, sessionID: string) => ({ id: `u:${id}`, type: "message.updated", data: { info: { id, sessionID, role: "user", time: { created: 1 } } } });
@@ -1195,6 +1211,19 @@ describe("compaction and revert stop the transcript from lying", () => {
     expect(projection.items().flatMap(item => item.type === "assistant_message" && item.usage ? [item.usage.costUsd] : [])).toEqual([0.1, 0.1]);
     add(next);
     expect(read()).toBe(40);
+  });
+
+  test.each([summary.time, { created: 20 }])("removing a classic summary restores the previous reading after reconnect: %j", time => {
+    const projection = new ConversationProjection(new ConversationReplay("g", "s", 10_000));
+    const memory = createProviderEventMemory();
+    for (const event of [updated(previous), updated({ ...summary, time }), compacted]) {
+      for (const update of normalizeProviderEvent(event, memory).updates) projection.apply(update);
+    }
+    const read = () => contextReadout(projection.items(), [], undefined, "total")?.used;
+    expect(read()).toBeUndefined();
+    const removal = { type: "message.removed", properties: { sessionID: "s", messageID: summary.id } };
+    for (const update of normalizeProviderEvent(removal, createProviderEventMemory()).updates) projection.apply(update);
+    expect(read()).toBe(300);
   });
 
   test("a finished classic summary without an end timestamp sorts after its own usage", () => {

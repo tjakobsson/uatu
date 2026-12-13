@@ -9,6 +9,7 @@ import {
   answeredPrompt,
   array,
   classicCompactionNotice,
+  classicCompactionNoticeId,
   messageAgent,
   messageModel,
   messageModelSelection,
@@ -97,7 +98,9 @@ function own(event: RecordValue, data: RecordValue, context: EventContext, memor
     case "session.next.prompt.admitted": {
       const prompt = record(data.prompt);
       const messageId = optionalString(data.messageID) ?? optionalString(data.id) ?? eventId;
-      if (conversationId && memory) remember(memory.prompts, conversationId, messageId);
+      // Admission can queue a steer behind a running step. Only delivery
+      // changes which prompt the subagent is answering.
+      if (event.type === "session.next.prompted" && conversationId && memory) remember(memory.prompts, conversationId, messageId);
       return {
         conversationId,
         updates: [{ kind: "upsert", item: {
@@ -206,11 +209,16 @@ function own(event: RecordValue, data: RecordValue, context: EventContext, memor
       const messageId = optionalString(data.messageID) ?? optionalString(data.messageId);
       if (!messageId) return { conversationId, updates: [] };
       memory?.roles.delete(messageId);
+      const noticeId = classicCompactionNoticeId(messageId);
+      if (conversationId && memory?.classicCompactions?.get(conversationId)?.id === noticeId) {
+        memory.classicCompactions.delete(conversationId);
+      }
       return {
         conversationId,
         updates: [
           { kind: "remove", itemId: `message:${messageId}` },
           { kind: "remove", itemId: `usage:${messageId}` },
+          { kind: "remove", itemId: noticeId },
         ],
         removedMessageId: messageId,
       };

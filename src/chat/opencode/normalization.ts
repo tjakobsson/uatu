@@ -684,6 +684,12 @@ export function contractImageMime(mime: string | undefined): string | null {
   return normalized !== undefined && (CHAT_ATTACHMENT_MIME_TYPES as readonly string[]).includes(normalized) ? normalized : null;
 }
 
+// A removal names only the message. Use one id regardless of when the
+// summary finished, sorting after its usage even when their timestamps tie.
+export function classicCompactionNoticeId(messageId: string): string {
+  return `usage:${messageId}:compacted`;
+}
+
 export function classicCompactionNotice(info: RecordValue): ConversationItem | undefined {
   // OpenCode 1.x MessageV2.filterCompacted checks summary + finish + no error.
   // time.completed alone is also present on aborted messages.
@@ -691,10 +697,8 @@ export function classicCompactionNotice(info: RecordValue): ConversationItem | u
   const id = string(info.id, "message id");
   const start = timestamp(record(info.time).created, 0);
   const end = finishedTime(info.time) ?? start;
-  // Keep the paid summary call. At equal timestamps the server sorts by id,
-  // so place the boundary immediately after its carrier, even without an end time.
   return {
-    id: end > start ? `notice:compaction:${id}` : `usage:${id}:compacted`,
+    id: classicCompactionNoticeId(id),
     type: "notice", level: "info", code: CONTEXT_COMPACTED_NOTICE_CODE,
     createdAt: Math.max(start, end), message: "Conversation context compacted.",
   };
