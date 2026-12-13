@@ -77,11 +77,15 @@ export function pushCommitPreview(repositoryId: string, sha: string) {
 // auto-switches (so the URL stays accurate without polluting the back stack)
 // and on initial boot (so `history.state` carries the document id for
 // subsequent popstate resolution — the initial entry has `state === null`
-// until we set it). The hash is preserved on the boot path so a deep link
-// like `/guides/setup.md#installation` still scrolls to the named heading.
-export function replaceSelection(documentId: string, relativePath: string) {
-  const url = carryNotificationTarget(buildDocumentPath(relativePath) + window.location.hash, window.location.search);
-  setSessionUrl("replace", { documentId }, url);
+// until we set it). A fragment belongs to its document: it is kept only while
+// the path stays the same, unless the caller names one (boot passes the deep
+// link's, so `/guides/setup.md#installation` still lands on that heading).
+// Follow moving to another document never carries the old one's `#section`
+// into the URL or the Hub's remembered location.
+export function replaceSelection(documentId: string, relativePath: string, hash?: string) {
+  const path = buildDocumentPath(relativePath);
+  const fragment = hash ?? (window.location.pathname === path ? window.location.hash : "");
+  setSessionUrl("replace", { documentId }, carryNotificationTarget(path + fragment, window.location.search));
 }
 
 export function scrollToFragment(rawId: string) {

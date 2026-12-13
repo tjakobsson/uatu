@@ -164,6 +164,7 @@ While a Hub-served workspace page is shown, it SHALL remember its location for t
 - **WHEN** the reader leaves workspace `uatu` while `docs/hub.md` is open
 - **THEN** the label is `uatu · docs/hub.md` and the location keeps the document's path, query and fragment
 - **AND** a commit preview is labelled `uatu · commit <short sha>`, and the workspace's root alone is labelled by the workspace name
+- **AND** a fragment stays with its own document: when Follow moves the preview to another document, the URL and the remembered location drop the previous document's fragment
 
 #### Scenario: Another Hub user on the same device
 - **WHEN** a different Hub user signs in on the same browser
