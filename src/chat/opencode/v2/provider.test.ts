@@ -13359,3 +13359,48 @@ test("an estimate recovered from history survives a live zero for the same step,
     expect(carrier("msg_running")?.usage?.costUsd).toBeCloseTo(listed, 12);
   } finally { await adapter.dispose(); await provider.dispose(); }
 }, 10_000);
+
+test("an unknown-price step's own update lands before its recovery reread, so the reread's price stands (#591)", async () => {
+  const prices = new ListPrices(async () => ({ table: priceTable({ openai: { id: "openai", models: { listed: { id: "listed", cost: { text: { input: { price: 2 }, output: { price: 10 } } } } } } }) }));
+  prices.warm();
+  await prices.settled();
+  const tokens = { input: 1_000, output: 100, reasoning: 20, cache: { read: 0, write: 0 } };
+  const listed = (1_000 * 2 + 120 * 10) / 1e6;
+  const model = { providerID: "openai", id: "listed" };
+  const stored: Record<string, unknown>[] = [];
+  let carrierShown = (): boolean => false;
+  let holdReads = false;
+  let wire!: ReadableStreamDefaultController<Uint8Array>;
+  const frame = (type: string, data: Record<string, unknown>) => wire.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ type, data, location: { directory: WORKSPACE }, created: 30 })}\n\n`));
+  const server = fakeOpenCode({
+    "GET /api/event": ({ signal }) => new Response(new ReadableStream<Uint8Array>({ start(controller) {
+      wire = controller;
+      controller.enqueue(new TextEncoder().encode('data: {"type":"server.connected","data":{}}\n\n'));
+      signal.addEventListener("abort", () => controller.close(), { once: true });
+    } }), { headers: { "content-type": "text/event-stream" } }),
+    "GET /api/session": () => ({ data: [], cursor: {} }),
+    "GET /api/session/ses_spend": () => session("ses_spend"),
+    // A reread that is still in flight when the live step's batch flushes.
+    "GET /api/session/ses_spend/message": async () => {
+      while (holdReads && !carrierShown()) await new Promise(resolve => setTimeout(resolve, 5));
+      return { data: stored, cursor: {} };
+    },
+    "GET /api/session/:id/inbox": () => ({ data: [] }), "GET /api/session/active": () => ({}),
+    "GET /api/permission/request": () => scoped([]), "GET /api/form": () => scoped([]),
+  });
+  const provider = server.provider(WORKSPACE, { listPrices: prices });
+  // The default coalescing window: the live step's update waits in it.
+  const adapter = new ChatAdapter({ provider, workspacePath: WORKSPACE, coalesceWindowMs: 50 });
+  const carrier = () => adapter.projectionForTests("ses_spend").get("usage:msg_unseen") as AssistantMessageItem | undefined;
+  carrierShown = () => carrier() !== undefined;
+  const until = async (check: () => boolean) => { for (let tries = 0; !check(); tries++) { if (tries > 500) throw new Error("timed out"); await new Promise(resolve => setTimeout(resolve, 10)); } };
+  try {
+    await adapter.history("ses_spend");
+    // A step this stream never saw start ends with OpenCode's zero; the store already holds it.
+    stored.push({ id: "msg_unseen", type: "assistant", time: { created: 20, completed: 21 }, model, agent: "build", content: [], tokens, cost: 0 });
+    holdReads = true;
+    frame("session.step.ended", { sessionID: "ses_spend", assistantMessageID: "msg_unseen", finish: "stop", tokens, cost: 0 });
+    await until(() => carrier()?.usage?.costEstimated === true);
+    expect(carrier()?.usage?.costUsd).toBeCloseTo(listed, 12);
+  } finally { await adapter.dispose(); await provider.dispose(); }
+}, 10_000);

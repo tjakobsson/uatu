@@ -6122,7 +6122,6 @@ export class ChatAdapter {
           this.catalogSequence += 1;
           this.inventory.invalidate();
         }
-        if (normalized.priceUnknown && normalized.conversationId) this.rereadUnpriced(normalized.conversationId);
         if (normalized.pricesChanged) {
           // Usage read before the catalog lands first, so it cannot undo the refresh's prices.
           coalescer.flushAll();
@@ -6244,6 +6243,12 @@ export class ChatAdapter {
         // And for the subagents a subagent launches itself: they are rows in
         // ITS timeline, so the conversation above it learns of them here.
         await this.trackLaunchers(normalized.conversationId, normalized.updates, coalescer);
+        if (normalized.priceUnknown) {
+          // This step's own cost-less update lands first, so the reread's price is the newer word.
+          coalescer.flushAll();
+          await coalescer.settled();
+          this.rereadUnpriced(normalized.conversationId);
+        }
         } finally { finishTask?.(); }
       }
     } finally {
