@@ -44,7 +44,7 @@ The Hub dashboard, Settings and Add workspace pages SHALL offer `← Back to <la
 Hub-served sessions SHALL expose the workspace switcher (workspace-switcher) for dashboard, Settings and workspace navigation. Opening it SHALL never interrupt the current page or its terminal connections; outside a hub the switcher MUST stay hidden. The hub's brand header SHALL show the logo centered with the wordmark beneath it and no tagline.
 
 #### Scenario: Hub context exposes named navigation
-- **WHEN** a hub-session-shaped base path and answering hub API at the origin root establish hub serving
+- **WHEN** the Hub proxy's page marker (`<meta name="uatu-hub">`), a hub-session-shaped base path and an answering hub API at the origin root establish hub serving
 - **THEN** the switcher SHALL name the current checkout and list every other registered workspace under Checkouts by name with its running or stopped state, with `Hub dashboard` and `Settings` in its footer
 - **AND** duplicate names SHALL be disambiguated by path or stable-id detail
 - **AND** the switcher SHALL NOT offer Sign out; it stays on the Hub's own pages

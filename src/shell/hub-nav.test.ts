@@ -76,13 +76,18 @@ describe("workspaceIdFromBasePath", () => {
 
 describe("startWorkspaceSession", () => {
   const savedFetch = globalThis.fetch;
+  const savedDocument = globalThis.document;
   const navigations: string[] = [];
   afterEach(() => {
     globalThis.fetch = savedFetch;
+    Reflect.set(globalThis, "document", savedDocument);
     installHubNavigationForTests(null);
     navigations.length = 0;
   });
+  // A Hub-served page (the Hub's marker, no workspace base path) whose Hub
+  // answers every request with `status` and `body`.
   const answer = (status: number, body: unknown) => {
+    Reflect.set(globalThis, "document", parseHTML('<html><head><meta name="uatu-hub" content="true"></head><body></body></html>').document);
     const calls: { url: string; method?: string }[] = [];
     globalThis.fetch = (async (url: string, init?: RequestInit) => {
       calls.push({ url, method: init?.method });
