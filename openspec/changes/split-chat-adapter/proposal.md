@@ -19,7 +19,7 @@
   - `background-recovery.ts`: background work, recoveries, readiness and generation state, stop/release/cancel/taskOutput, the worker outcome-veto staging, and the background-task and scheduled-wakeup readers that history reads use.
   - `worker-accounting.ts`: child usage, models, prompts and transcripts, launcher accounting, and attribution epochs and reconstruction. It also owns the session-parent tree.
   - `dock.ts`: the whole Dock. That covers held, dormant and steered messages, the steer lifecycle, publishing of queued and paused messages, tracking of turn settlements, and immediate steering with its refusal notices.
-  - `history-reader.ts`: paging, coverage, the revert boundary and the cursor. Each module contributes a staging step, and the reader commits all stages together.
+  - `history-reader.ts`: paging, coverage, the revert boundary and the cursor. Each module contributes a staging step, and the reader commits all stages together. A few steps that the current method runs before its commit keep running there, unchanged (design D9).
 - The event pump stays in the coordinator. It is rewritten to dispatch each event to the modules in one explicit order.
 - `ChatAdapter` accepts an optional projection store. Production uses the default store; tests use it for fault injection. The test hooks `projectionForTests`, `pendingSteersForTests` and `retainedSettlementsForTests` are removed, along with the private-member casts. Tests for extracted behaviour move into each module's colocated test.
 - The shared `FakeProvider` test harness moves from `adapter.test.ts` to `tests/chat/fake-provider.ts`.

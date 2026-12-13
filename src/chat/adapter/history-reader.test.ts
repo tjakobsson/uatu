@@ -211,6 +211,8 @@ describe("stage commits", () => {
     provider.sessions = [fixtureSession("session")];
     provider.listMessages = async () => ({ items: [{ id: "message:new", type: "user_message", createdAt: 2, text: "Recovered" }], accounting: [] });
     const log: string[] = [];
+    // The steps that take effect before the commit (design D9's early effects).
+    const early: string[] = [];
     let attempts = 0;
     const store = new LruProjectionStore();
     store.attach({ create: id => new ConversationProjection(new ConversationReplay("g", id, 256 * 1024)), evicted: () => {} });
@@ -222,7 +224,10 @@ describe("stage commits", () => {
       commit: () => { log.push("background.commit"); },
     });
     const accountingStage = (): AccountingHistoryStage => ({
-      inspected: () => {}, revokeContradicted: () => {}, retireRevoked: () => {}, attribute: async () => {},
+      inspected: () => { early.push("accounting.inspected"); },
+      revokeContradicted: () => { early.push("accounting.revokeContradicted"); },
+      retireRevoked: () => { early.push("accounting.retireRevoked"); },
+      attribute: async () => { early.push("accounting.attribute"); },
       reconcileRetained: () => {}, stageAllocations: () => {}, stagePublication: () => {}, refreshEquivalent: () => {},
       commit: () => { log.push("accounting.commit"); },
     });
@@ -253,12 +258,13 @@ describe("stage commits", () => {
       },
       background: { whenReady: () => undefined, generation: () => 0, stageHistory: async () => backgroundStage(), sync: () => {} },
       accounting: { openAssociationRead: () => undefined, workerSources: signal => new WorkerSourceRead(signal), stageHistory: () => accountingStage() },
-      dock: { steerCorrelations: () => new Map(), stageHistory: () => ({ correlate: item => item, reconcileInbox: async () => {}, addRefusalNotices: () => {},
+      dock: { steerCorrelations: () => new Map(), stageHistory: () => ({ correlate: item => item, reconcileInbox: async () => { early.push("dock.reconcileInbox"); }, addRefusalNotices: () => {},
         queued: () => { log.push("dock.queued"); return []; } }) },
       reversibleHistory: {
         current: () => undefined,
         revertInFlight: () => false,
         read: async () => {
+          early.push("reversible.read");
           if (options.failReversibleRead?.()) throw new Error("reversible state unavailable");
           return state;
         },
@@ -268,7 +274,7 @@ describe("stage commits", () => {
     const reader = new HistoryReader(context);
     store.open("session").apply({ kind: "upsert", item: { id: "question:old", type: "question", createdAt: 1, status: "pending", conversationId: "session",
       requestId: "old", questions: [{ prompt: "Pick", header: "Choice", options: [{ label: "A", description: "" }], multiple: false, allowFreeForm: false }] } });
-    return { reader, store, log, attempts: () => attempts };
+    return { reader, store, log, early, attempts: () => attempts };
   }
   const committed = (log: string[]) => log.filter(entry => !entry.startsWith("interactions.prepare"));
 
@@ -300,6 +306,25 @@ describe("stage commits", () => {
     expect(committed(fixture.log)).toEqual(["accounting.commit", "reversible.commit", "interactions.retired", "interactions.commit", "background.commit", "dock.queued"]);
     expect(snapshot.items.map(item => item.id)).toEqual(["message:new"]);
     expect(fixture.store.open("session").has("question:old")).toBe(false);
+  });
+
+  test("a read gone stale has already run the steps D9 names as early effects, and no stage commit follows them", async () => {
+    let hold: PromiseWithResolvers<void> | undefined = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<void>();
+    const fixture = staged({ covered: true, holdInteractions: () => { if (!hold) return; entered.resolve(); return hold.promise; } });
+    const reading = fixture.reader.history("session");
+    await entered.promise;
+    const beforeInteractions = ["accounting.inspected", "dock.reconcileInbox", "accounting.revokeContradicted", "accounting.retireRevoked", "accounting.attribute"];
+    expect(fixture.early).toEqual(beforeInteractions);
+    expect(fixture.reader.markDirty("session")).toBe(true);
+    const gate = hold; hold = undefined; gate.resolve();
+    await reading;
+    // The stale attempt also read reversible history the plain way before it
+    // failed validation. Its reread runs the steps again, apart from the inbox
+    // reconciliation the covered owner has already done.
+    expect(fixture.early).toEqual([...beforeInteractions, "reversible.read",
+      "accounting.inspected", "accounting.revokeContradicted", "accounting.retireRevoked", "accounting.attribute", "reversible.read"]);
+    expect(committed(fixture.log)).toEqual(["accounting.commit", "reversible.commit", "interactions.retired", "interactions.commit", "background.commit", "dock.queued"]);
   });
 
   test("a projection commit refused at final validation commits no stage", async () => {

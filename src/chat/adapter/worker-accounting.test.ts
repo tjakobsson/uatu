@@ -475,6 +475,23 @@ describe("subagent attribution", () => {
     await coordinator.dispose();
   });
 
+  test("a child inspection banks the child's spend at once, before and without its read's commit (design D9)", async () => {
+    const provider = new FakeProvider();
+    provider.sessions = [fixtureSession("parent"), { ...fixtureSession("child"), parentId: "parent" }];
+    provider.pages.set("first", { items: [taskRow("launch", 1, "Review")] });
+    const readMessages = provider.readMessages.bind(provider);
+    provider.readMessages = async (id, options) => id === "child" ? { items: [reply("m1", 2, 100, 0)] as never[] } : readMessages(id, options);
+    const coordinator = harness(provider);
+    const cost = async () => rowsOf((await coordinator.history("parent")).items)[0]?.workerSession?.costUsd;
+    // The child's store reports no session aggregate yet.
+    expect(await cost()).toBeNull();
+    // The child's read inspects its page and is then abandoned, as a stale
+    // read would be: its stage never commits.
+    coordinator.accounting.stageHistory("child", "parent").inspected({ accounting: [], sessionCostUsd: 0.5 });
+    expect(await cost()).toBe(0.5);
+    await coordinator.dispose();
+  });
+
   test("native session snapshots replace rather than sum, include hidden compaction/reverted costs and stay child-scoped", async () => {
     const provider = new FakeProvider();
     provider.sessions = [fixtureSession("parent"), { ...fixtureSession("child"), parentId: "parent" }];

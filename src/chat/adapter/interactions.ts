@@ -601,7 +601,8 @@ export class Interactions {
     this.permissionQueueOrder.reconcile(ids, startedAt);
     const listed = new Set(ids);
     // The same request can be held by its owner and its parent. Publish order
-    // corrections to both before either surface can offer a different head.
+    // corrections to both before either surface can offer a different head,
+    // even from a history read's stage (an early effect, design D9).
     for (const [, projection] of this.ctx.projections.entries()) {
       for (const item of projection.filter(item => item.type === "permission" && item.status === "pending" && listed.has(item.id))) {
         if (item.type !== "permission") continue;

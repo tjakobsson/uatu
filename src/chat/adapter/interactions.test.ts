@@ -179,6 +179,27 @@ describe("permission approval order (#596)", () => {
     } finally { fixture.interactions.dispose(); }
   });
 
+  test("a history read's permission listing corrects the approval order at once, before and without its commit (design D9)", async () => {
+    const provider = new FakeProvider();
+    provider.sessions = [fixtureSession("session")];
+    provider.listPermissions = async () => ["a", "b"].map(requestId => ({ requestId, conversationId: "session", action: "shell", resources: [requestId] }));
+    const fixture = harness(provider);
+    try {
+      // Observed live in the opposite order from the agent's own queue.
+      for (const [id, timestamp] of [["b", 1], ["a", 2]] as const) {
+        fixture.apply("session", { type: "permission.v2.asked", data: { id, sessionID: "session", action: "shell", resources: [id], timestamp } });
+      }
+      expect(activeInteractionRequests(fixture.projection("session").items(), "session")[0]?.id).toBe("permission:b");
+      // Stage the read, then abandon it as a stale read would: nothing commits.
+      const questionRead = fixture.interactions.questionRead("session");
+      try {
+        await fixture.interactions.stageHistory("session", { parentId: undefined, items: [], questionRead, questionTick: fixture.interactions.tick(),
+          historyRemovals: new Map(), stageHistoryRemoval: () => {} });
+      } finally { fixture.interactions.releaseQuestionRead(questionRead); }
+      expect(activeInteractionRequests(fixture.projection("session").items(), "session")[0]?.id).toBe("permission:a");
+    } finally { fixture.interactions.dispose(); }
+  });
+
   test.each([false, true])("child recovery mirrors its recovered FIFO into a retained parent (known=%s)", async known => {
     const provider = parentAndChild();
     const permission = (requestId: string) => ({ requestId, conversationId: "child", action: "shell", resources: [requestId] });

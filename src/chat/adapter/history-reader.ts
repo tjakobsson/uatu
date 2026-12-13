@@ -9,14 +9,16 @@
 // transcript defers to a read.
 //
 // Every other module takes part through a stage it prepares against the old
-// view, without visible side effects, and commits only when the read does:
-// interactions, background recovery, worker accounting, reversible history
-// and the Dock (`stageHistory` on each). A few module steps are older than
-// this rule and run where they always ran: the Dock reconciles its pending
-// steers from the agent's own list at once, and worker accounting banks what
-// the page proves about child tallies as it learns it. Neither is the
-// displayed conversation. The commit itself runs in one fixed order, after
-// final validation and with no `await` in between; see `readPage`.
+// view and commits only when the read does: interactions, background
+// recovery, worker accounting, reversible history and the Dock
+// (`stageHistory` on each). A few steps take effect as they run, where the
+// pre-split adapter ran them, so a stale or failed read leaves them behind
+// (design D9's early effects): the Dock reconciles its pending steers from
+// the agent's own list, interactions publish approval-order corrections from
+// the permission list, worker accounting banks and withdraws child tallies as
+// it learns them, and the fallback reversible-history read remembers its
+// state. The commit itself runs in one fixed order, after final validation
+// and with no `await` in between; see `readPage`.
 
 import { HistoryReadChangedError, preserveClosedTurn, sameConversationItems, snapshotTurns, turnEvidenceChanged, workerRepresentsFallback, type ConversationProjection, type ConversationProjectionStore } from "./conversation-projection";
 import type { BackgroundRecovery } from "./background-recovery";
@@ -393,7 +395,8 @@ export class HistoryReader {
     // Attaching reconciles the pending steers with the agent's own list, so a
     // steer raised by another client or while the stream was down is listed
     // (opencode-v2-steering D3). Only the first page: an older page is not
-    // an attach.
+    // an attach. It takes effect before the read commits (an early effect,
+    // design D9).
     // A missing-payload delivery only requires a newer transcript. The inbox
     // already reconciled under coverage keeps its newer ordered live deltas.
     if (!cursor && !coverage?.inboxReconciled) {
@@ -614,7 +617,7 @@ export class HistoryReader {
     const visibility = coverage && this.ctx.provider.getHistoryRevertBoundary && this.ctx.reversibleHistoryOffered() ? page.revertVisibility : undefined;
     const currentBoundary = visibility ? await this.ctx.provider.getHistoryRevertBoundary!(id, { signal: coverage!.signal, expectedBoundary: visibility.boundaryId }) : undefined;
     // Without a covered boundary the provider's state is read, and remembered
-    // at once, as a plain read always has.
+    // at once, as a plain read always has (an early effect, design D9).
     const reversibleStage = this.ctx.reversibleHistory.stageHistory(id, visibility ? visibility.state : await this.ctx.reversibleHistory.read(id));
     const reversibleHistory = reversibleStage.state;
     coverage?.assertCurrent();

@@ -347,6 +347,24 @@ describe("reversible history mutations", () => {
   });
 });
 
+describe("history read preparation", () => {
+  test("a plain read remembers the state and resumes held delivery at once, while a stage waits for its commit (design D9)", async () => {
+    const fixture = harness({ staged: true, canUndo: false, canRedo: true });
+    await fixture.history.read("session");
+    expect(fixture.history.pausesDelivery("session")).toBe(true);
+    // A stage the history read never commits leaves the remembered state alone.
+    fixture.history.stageHistory("session", completeState({ staged: false, canUndo: true, canRedo: false }));
+    expect(fixture.history.pausesDelivery("session")).toBe(true);
+    expect(fixture.dock).toEqual([]);
+    // The read the history reader falls back to without a covered boundary
+    // takes effect before that read commits, or fails.
+    fixture.setState({ staged: false, canUndo: true, canRedo: false });
+    await fixture.history.read("session");
+    expect(fixture.history.pausesDelivery("session")).toBe(false);
+    expect(fixture.dock).toEqual([["schedule", "session"]]);
+  });
+});
+
 describe("revert reconciliation", () => {
   test("external staged, cleared, and committed lifecycles reconcile provider history and state", async () => {
     const original = userMessage("original", "original", 1);

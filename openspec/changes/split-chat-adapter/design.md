@@ -195,7 +195,7 @@ Interactions and the pump query that tree through the module.
 
 ### D9. The history reader commits every module's stage together
 
-`history-reader.ts` owns paging, coverage, the revert boundary and the cursor. It reads a page of the agent's **native history** (`GLOSSARY.md`) and turns it into Uatu's displayed conversation. Each module contributes a staging step: preparation against the old view, with no visible side effects, plus a commit. The reader:
+`history-reader.ts` owns paging, coverage, the revert boundary and the cursor. It reads a page of the agent's **native history** (`GLOSSARY.md`) and turns it into Uatu's displayed conversation. Each module contributes a staging step: preparation against the old view, plus a commit. Preparation has no effect outside its stage, apart from the early effects listed below. The reader:
 
 1. validates its fences;
 2. commits the projection, using the existing `recover()`/`replace()`/`seed()` contract;
@@ -203,7 +203,16 @@ Interactions and the pump query that tree through the module.
 
 Some stages feed the projection commit rather than committing separately. Since #625, background recovery's outcome-veto stage supplies `projection.recover()` with its veto-only rows and covered launch witnesses, so that stage's output is an argument of step 2.
 
-This preserves today's all-or-nothing commit (about lines 2386–2407: allocation commits, the reversible-history commit, retired removals and question tracking) and the 2026-11-08 rule that no `await` sits between final validation and commit.
+This preserves today's all-or-nothing commit of the staged state (about lines 2386–2407: allocation commits, the reversible-history commit, retired removals and question tracking) and the 2026-11-08 rule that no `await` sits between final validation and commit.
+
+**Early effects.** The steps below take effect as they run, before the read's final validation. The pre-split adapter (`a01438f7`) ran each of them at the same point, and this change keeps them there:
+
+1. The Dock's `reconcileInbox` (latest page only) replaces the pending steers from the agent's own inbox list.
+2. Interactions' permission listing (`pendingPermissions`, inside its stage) publishes approval-order corrections to every projection that holds a listed request, which can change the approval offered first.
+3. Worker accounting's steps before `stagePublication` bank and withdraw child tallies as they learn them. `inspected` banks the inspected child's spend and, while the pump runs, queues updates to the parent's launcher rows. `revokeContradicted` and `retireRevoked` withdraw contradicted child attribution. `attribute` reconstructs and banks child tallies not yet squared against the child's store.
+4. Without a covered revert boundary, the reader calls `reversibleHistory.read()`. It remembers the provider's state at once and, if that state clears a staged revert, schedules held delivery.
+
+A read that then goes stale or fails leaves these effects behind, as the pre-split adapter did. Tests whose titles cite D9 pin this: `history-reader.test.ts` shows that a read gone stale has already run every one of these steps, and each owning module's test shows its step taking effect without a commit (for worker accounting, `inspected`). Whether to stop publishing them early is a follow-up.
 
 *Alternative rejected:* **relocating the 1,171-line method as is.** It would still reach into every module's state, which is the coupling this change removes.
 
@@ -303,3 +312,7 @@ None. Re-validation against merge `a01438f7` (upstream #625, #646, #647) raised 
 - **Outcome-veto helpers' home:** `conversation-projection.ts`, under D3's shared-helper rule. Modules keep importing only `errors.ts` and `conversation-projection.ts`.
 - **The history reader's name:** `history-reader.ts`. It reads native history but produces Uatu's displayed conversation, and `src/chat/opencode/v2/native-history.ts` already exists.
 - **`steerRefusals` growth:** `forgetActivity` never clears a conversation's refusal notices. This is fixed as a D1 fix in its own commit, starting with a failing test.
+
+## Follow-ups
+
+- Decide whether a stale or failed history read should stop publishing D9's early effects. Open PR tjakobsson/uatu#704 (`fix/claude-chat-loading`) adds a similar one: a child's whole-timeline read revokes the child's attribution before the read commits.

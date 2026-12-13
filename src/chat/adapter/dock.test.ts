@@ -2192,6 +2192,16 @@ describe("steering (opencode-v2-steering)", () => {
     await fixture.dispose();
   });
 
+  test("a history read's inbox reconciliation takes effect at once, so a read that fails afterwards leaves it (design D9)", async () => {
+    const { fixture, provider } = steering();
+    provider.pendingInbox = [{ id: "msg_listed", text: "raised while away", delivery: "steer", at: 7 }];
+    // The read fails after the reconciliation and before anything commits.
+    provider.getConversationConfiguration = async () => { throw new Error("configuration unavailable"); };
+    await expect(fixture.history("session")).rejects.toThrow("configuration unavailable");
+    expect(pendingSteers(fixture).map(entry => entry.id)).toEqual(["msg_listed"]);
+    await fixture.dispose();
+  });
+
   test("the bound counts steers and held messages together, including steers raised elsewhere", async () => {
     const { fixture, provider, inbox, steer, queue, queued } = steering();
     const pump = fixture.startEventPump();

@@ -135,7 +135,8 @@ export type AccountingHistoryCoverage = {
 /** Worker accounting's part of a history read (design D9). The read calls each
  * step at its place in its fixed order. The steps before `stagePublication`
  * bank what the page proves about child tallies as they learn it, as they
- * always have; only allocation eligibility waits for `commit`. */
+ * always have (D9's early effects); only allocation eligibility waits for
+ * `commit`. */
 export type AccountingHistoryStage = {
   /** After the page read: refresh the inspected child's accounting from the
    * page, unless its parent's cache was evicted or reverted meanwhile. */

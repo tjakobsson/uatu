@@ -175,11 +175,12 @@ export type DockReadCoverage = { signal: AbortSignal; assertCurrent(): void };
  * A history read's part of the Dock (design D9). `correlate` restores the
  * request a native user row answers, from the read's pinned correlations
  * first; `reconcileInbox` (latest page only) replaces the pending steers from
- * the agent's own list, committing at once as it always has, since that list
- * is the agent's and not the displayed conversation; `addRefusalNotices` puts
- * the steer refusals published here on the latest page, since the provider's
- * history never holds them; `queued` is the Dock as the snapshot carries it,
- * read after the read's commit. The Dock has nothing else to commit.
+ * the agent's own list, committing at once as it always has (an early effect,
+ * design D9), since that list is the agent's and not the displayed
+ * conversation; `addRefusalNotices` puts the steer refusals published here on
+ * the latest page, since the provider's history never holds them; `queued`
+ * is the Dock as the snapshot carries it, read after the read's commit. The
+ * Dock has nothing else to commit.
  */
 export type DockHistoryStage = {
   correlate(item: ConversationItem): ConversationItem;
