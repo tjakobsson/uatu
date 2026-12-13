@@ -95,12 +95,13 @@ timeline that became shorter than `end`, fails with `HistoryChangedError`
 (409), as before.
 
 The Claude index keeps its fingerprints incrementally (one number per item).
-The OpenCode providers page over messages and compute fingerprints over each
-message's identity together with the row identities it produces on each read,
-which is linear in work they already do. Adding, removing, or replacing a row
-inside an earlier message invalidates cursors past it, while content edits to
-the same rows keep cursors valid; the page returns the current content, which
-the client merges by id.
+The Antigravity provider computes fingerprints over its timeline item ids on
+each read. The OpenCode providers page over messages and compute fingerprints
+over each message's identity together with the row identities it produces on
+each read, which is linear in work they already do. Adding, removing, or
+replacing a row inside an earlier message invalidates cursors past it, while
+content edits to the same rows keep cursors valid; the page returns the
+current content, which the client merges by id.
 
 Tradeoff: a cursor no longer proves the content before it is unchanged, only
 its identities and order. That is the property paging needs: an older page
@@ -110,18 +111,21 @@ continues exactly where the newer one stopped.
 
 `ProviderHistoryPage.completeItems` is replaced by:
 
-- `facts: { launchers, pricedCarriers, item(id) }` — conversation-wide rows
-  the first page carries out of page for cost and attribution, the launcher
-  order attribution needs on every page, and an id lookup for any visible row;
+- `facts: { launchers, pricedCarriers, backgroundTasks?, item(id) }` —
+  conversation-wide rows the first page carries out of page for cost,
+  attribution, and off-page worker guard projection, the launcher order
+  attribution needs on every page, and an id lookup for any visible row;
 - `timeline` — the complete visible timeline, returned only when the read asks
   for it with `listMessages(id, { timeline: true })`.
 
-Every provider (Claude, OpenCode v1, and OpenCode v2) returns `timeline` only
-on request. The adapter asks for the timeline on the reads that must see the
-whole conversation: worker-evidence reads, covered replacement recovery, steer
-reconciliation and steer withdrawal, subagent accounting reconstruction, title
-repair, background-task reconciliation, and covered OpenCode 2.x reads while a
-revert may change which rows are visible. Ordinary page reads use `facts`.
+Every provider (Claude, OpenCode v1, OpenCode v2, and Antigravity) returns
+`timeline` only on request. The adapter asks for the timeline on the reads
+that must walk the whole conversation: worker-evidence reads, covered
+replacement recovery, subagent accounting reconstruction, title repair,
+background-task reconciliation, and covered OpenCode 2.x reads while a revert
+may change which rows are visible. Ordinary page reads, steer reconciliation,
+and steer withdrawal use `facts` (including `facts.item(id)` through
+`inHistory(page)`).
 
 Alternative considered: a separate provider method for complete reads. It
 would duplicate the page evidence that V2 attaches (worker origins, revert
@@ -171,7 +175,9 @@ With append-stable cursors the 409s are gone. The client now reads the loaded
 range once, adopts the head read's stream position as the range's cursor, and
 records per-row read positions (`RowReads`) for every item returned by the
 head and older pages. It then catches up the assembled range (`catchUpLoadedRange`
-and `ChatEventLog` in `src/chat/projection.ts`) by replaying the live events
+and `ChatEventLog` in `src/chat/projection.ts`, bounded at 1,024 events and
+1 MiB estimated bytes per conversation across at most 4 conversations) by
+replaying the live events
 the page's stream delivered after the head's position up to the current view
 position and newest read, skipping row events whose sequence is already
 covered by that row's read position so deltas never double-apply and the view

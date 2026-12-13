@@ -33,11 +33,12 @@ still running can fail outright. Synthetic transcripts reproduce both:
 - Make older-history cursors name a **history position**: the number of
   timeline entries before the page and a fingerprint of their identities.
   Appends keep cursors valid; only a rewrite of the earlier timeline yields
-  "history changed" (HTTP 409). All three providers use it.
+  "history changed" (HTTP 409). All four providers (Claude, OpenCode v1/v2,
+  and Antigravity) use it.
 - Replace `ProviderHistoryPage.completeItems` with named conversation-wide
-  facts (`facts.launchers`, `facts.pricedCarriers`, `facts.item(id)`) and a
-  `timeline` every provider returns only on request, for the reads that
-  genuinely walk the whole visible conversation.
+  facts (`facts.launchers`, `facts.pricedCarriers`, `facts.backgroundTasks`,
+  `facts.item(id)`) and a `timeline` every provider returns only on request,
+  for the reads that genuinely walk the whole visible conversation.
 - Redesign the client's loaded-range refresh: read the range once, then
   replay the events the page's stream delivered (or, with the stream lost,
   the server's replay) onto it, using per-row read positions so no event
@@ -60,7 +61,9 @@ None.
 - Product code: `src/chat/claude/` (new transcript index, provider,
   normalization, transcript reader), `src/chat/history-position.ts` (new),
   `src/chat/history-reuse.ts`, `src/chat/provider.ts`, `src/chat/adapter.ts`,
-  both OpenCode providers, `src/chat/ui.ts`, `src/server/routes.ts` (import).
+  both OpenCode providers, `src/chat/antigravity/provider.ts`,
+  `src/chat/projection.ts`, `src/chat/replay.ts`, `src/chat/ui.ts`,
+  `src/server/routes.ts` (import).
 - Wire: the workspace Chat API is internal (excluded from the public
   contract in `api/exclusions.yaml`). `olderCursor` stays opaque; cursors
   issued before the upgrade are rejected with the existing 409, which the
