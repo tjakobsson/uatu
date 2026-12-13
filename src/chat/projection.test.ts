@@ -397,4 +397,21 @@ describe("loaded-range catch-up from the stream", () => {
     expect(await waiting).toBe(true);
     expect(await log.waitFor("c1", "g1", 10, 10)).toBe(false);
   });
+
+  test("the event log evicts oldest entries beyond its byte budget without creating holes", () => {
+    const log = new ChatEventLog(1_024, 4, 4_000);
+    // Four ~1,200-byte upserts exceed the 4,000-byte budget well below the count cap.
+    for (const sequence of [1, 2, 3, 4]) {
+      log.record(event(sequence, { type: "item.upsert", item: message("m", "x".repeat(500), sequence) }).event, cursorAt(sequence));
+    }
+    expect(log.since("c1", "g1", 0)).toBeNull();
+    expect(log.since("c1", "g1", 1)!.map(entry => entry.event.sequence)).toEqual([2, 3, 4]);
+    // A single event larger than the budget clears the log and refuses pre-gap reads,
+    // while events strictly after it remain replayable.
+    log.record(event(5, { type: "item.upsert", item: message("m", "y".repeat(5_000), 5) }).event, cursorAt(5));
+    expect(log.since("c1", "g1", 4)).toBeNull();
+    log.record(event(6, { type: "item.text_delta", itemId: "m", delta: "!" }).event, cursorAt(6));
+    expect(log.since("c1", "g1", 4)).toBeNull();
+    expect(log.since("c1", "g1", 5)!.map(entry => entry.event.sequence)).toEqual([6]);
+  });
 });

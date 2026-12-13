@@ -395,30 +395,51 @@ export function catchUpLoadedRange(assembled: ConversationSnapshot, origins: Rea
   return projection;
 }
 
+/** Approximate byte budget per conversation in the client stream-event log. */
+export const CHAT_EVENT_LOG_BYTES = 1024 * 1024;
+
+function estimateBytes(value: unknown): number {
+  if (typeof value === "string") return value.length * 2;
+  if (typeof value !== "object" || value === null) return 8;
+  let total = 32;
+  if (Array.isArray(value)) {
+    for (const entry of value) total += estimateBytes(entry);
+    return total;
+  }
+  for (const [key, entry] of Object.entries(value)) total += key.length * 2 + estimateBytes(entry);
+  return total;
+}
+
 /**
  * The events this page's live stream delivered, per conversation: a bounded
  * record a loaded-range refresh replays instead of reading the range again
- * while the conversation keeps streaming. It keeps the last `perConversation`
- * events of the last `conversations` conversations it heard from, in
+ * while the conversation keeps streaming. It keeps the newest events of the
+ * last `conversations` conversations it heard from, bounded by both count
+ * (`perConversation`) and estimated bytes (`bytesPerConversation`), in
  * sequence order without duplicates; a generation change starts over.
  */
 export class ChatEventLog {
-  private readonly logs = new Map<string, { generation: string; events: ReceivedChatEvent[] }>();
+  private readonly logs = new Map<string, { generation: string; events: Array<ReceivedChatEvent & { bytes: number }>; bytes: number; lastSequence: number }>();
   private readonly waiters = new Set<() => void>();
 
-  constructor(private readonly perConversation = 1_024, private readonly conversations = 4) {}
+  constructor(private readonly perConversation = 1_024, private readonly conversations = 4, private readonly bytesPerConversation = CHAT_EVENT_LOG_BYTES) {}
 
   record(event: ChatEvent, cursor: string): void {
     if (event.type === "resync") return;
     let log = this.logs.get(event.conversationId);
-    if (!log || log.generation !== event.generation) log = { generation: event.generation, events: [] };
+    if (!log || log.generation !== event.generation) log = { generation: event.generation, events: [], bytes: 0, lastSequence: -1 };
     this.logs.delete(event.conversationId);
     this.logs.set(event.conversationId, log);
     for (const [id] of this.logs) if (this.logs.size > this.conversations) this.logs.delete(id);
-    const last = log.events.at(-1)?.event.sequence ?? -1;
-    if (event.sequence <= last) return;
-    log.events.push({ event, cursor });
-    if (log.events.length > this.perConversation) log.events.splice(0, log.events.length - this.perConversation);
+    if (event.sequence <= log.lastSequence) return;
+    log.lastSequence = event.sequence;
+    const bytes = estimateBytes(event) + cursor.length * 2;
+    log.events.push({ event, cursor, bytes });
+    log.bytes += bytes;
+    while (log.events.length > this.perConversation || (log.bytes > this.bytesPerConversation && log.events.length > 0)) {
+      const removed = log.events.shift()!;
+      log.bytes -= removed.bytes;
+    }
     for (const wake of [...this.waiters]) wake();
   }
 
@@ -429,7 +450,7 @@ export class ChatEventLog {
     if (!log || log.generation !== generation) return null;
     const first = log.events[0]?.event.sequence;
     if (first === undefined || first > sequence + 1) return null;
-    return log.events.filter(entry => entry.event.sequence > sequence);
+    return log.events.filter(entry => entry.event.sequence > sequence).map(({ event, cursor }) => ({ event, cursor }));
   }
 
   /** The newest received position, if any. */
