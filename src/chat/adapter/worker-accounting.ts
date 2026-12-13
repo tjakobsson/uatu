@@ -340,10 +340,17 @@ export class WorkerAccounting {
   openAssociationRead(id: string, signal: AbortSignal): AssociationRead | undefined {
     if (!this.ctx.provider.watchWorkerAssociations) return;
     const read = new CachedAssociationRead(id, signal, this.ctx.provider.watchWorkerAssociations.bind(this.ctx.provider));
+    const close = () => { this.nativeAssociationReads.delete(read); };
     this.nativeAssociationReads.add(read);
-    this.watchCachedAssociations(read);
-    for (const item of this.ctx.projections.get(id)?.items() ?? []) this.watchProjectionAssociations(id, item);
-    return { begin: sources => read.begin(sources), close: () => { this.nativeAssociationReads.delete(read); } };
+    try {
+      this.watchCachedAssociations(read);
+      for (const item of this.ctx.projections.get(id)?.items() ?? []) this.watchProjectionAssociations(id, item);
+    } catch (error) {
+      // No handle reaches the caller, so nothing else could close this read.
+      close();
+      throw error;
+    }
+    return { begin: sources => read.begin(sources), close };
   }
 
   /**

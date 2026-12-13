@@ -1500,3 +1500,18 @@ describe("subagent attribution", () => {
     await pump;
   });
 });
+
+describe("covered read association watch", () => {
+  // The read registers its watch before any transport can hang; a watch setup
+  // that throws must not leave the read registered with no handle to close it.
+  test("an association read whose watch setup throws does not stay registered", () => {
+    const provider = Object.assign(new FakeProvider(), {
+      watchWorkerAssociations: (): never => { throw new Error("association watch unavailable"); },
+    });
+    const coordinator = harness(provider);
+    const launcher: ToolItem = { id: "tool:launch", type: "tool", name: "task", status: "completed", createdAt: 1, input: "{}", childConversationId: "child" };
+    coordinator.projection("parent").seed([launcher]);
+    expect(() => coordinator.accounting.openAssociationRead("parent", new AbortController().signal)).toThrow("association watch unavailable");
+    expect(coordinator.accounting.associationReads()).toBe(0);
+  });
+});
