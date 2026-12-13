@@ -1173,12 +1173,28 @@ export class ChatAdapter {
   private refreshForPrices(): void {
     for (const owner of this.nativeAccountingReads.values()) owner.controller.abort();
     this.completeAttributions.clear();
-    for (const id of this.projections.keys()) {
-      this.markNativeHistoryDirty(id);
-      if (this.priceRefreshes.has(id)) continue;
-      this.priceRefreshes.add(id);
-      void this.runTask(`prices.history:${id}`, () => this.history(id).catch(() => undefined).finally(() => { this.priceRefreshes.delete(id); }));
-    }
+    for (const id of this.projections.keys()) this.rereadForPrices(id);
+  }
+
+  /** One reread of an open conversation for its prices; a read in flight reads again. */
+  private rereadForPrices(id: string): void {
+    this.markNativeHistoryDirty(id);
+    if (this.priceRefreshes.has(id)) return;
+    this.priceRefreshes.add(id);
+    void this.runTask(`prices.history:${id}`, () => this.history(id).catch(() => undefined).finally(() => { this.priceRefreshes.delete(id); }));
+  }
+
+  /**
+   * A live step whose cost could not be priced: read the conversation again,
+   * and its parent with its accounting, so the receipt and the worker row
+   * price it from history.
+   */
+  private rereadUnpriced(id: string): void {
+    void this.runTask(`prices.unknown:${id}`, async () => {
+      const parentId = await this.parentOf(id).catch(() => null);
+      if (parentId) this.completeAttributions.delete(attributionKey(parentId, id));
+      for (const target of parentId ? [id, parentId] : [id]) if (this.projections.has(target)) this.rereadForPrices(target);
+    });
   }
 
   private markNativeHistoryDirty(id: string, replacementsOnly = false): boolean {
@@ -5203,6 +5219,7 @@ export class ChatAdapter {
     sessionCostUsd: number | undefined,
     removedMessageId: string | undefined,
     coalescer: ProviderUpdateCoalescer,
+    priceUnknown = false,
   ): Promise<void> {
     if (reported === undefined && assistantModel === undefined && sessionCostUsd === undefined && removedMessageId === undefined) return;
     let parentId: string | null;
@@ -5227,7 +5244,8 @@ export class ChatAdapter {
       // are cumulative for the message. Banking them per part would count one
       // message's spend once for every part it emitted.
       const byMessage = this.childUsage.get(key) ?? new Map<string, TokenUsage>();
-      byMessage.set(reported.messageId, reported.usage);
+      // A cost left unknown live never replaces the figure already counted.
+      byMessage.set(reported.messageId, reported.usage.costUsd === undefined && priceUnknown ? mergedUsage(byMessage.get(reported.messageId), reported.usage) : reported.usage);
       this.bankChildUsage(key, byMessage);
       this.stampArrival(key, reported.messageId);
       this.removedChildAttribution.get(key)?.delete(reported.messageId);
@@ -6096,6 +6114,7 @@ export class ChatAdapter {
           this.catalogSequence += 1;
           this.inventory.invalidate();
         }
+        if (normalized.priceUnknown && normalized.conversationId) this.rereadUnpriced(normalized.conversationId);
         if (normalized.pricesChanged) {
           // Usage read before the catalog lands first, so it cannot undo the refresh's prices.
           coalescer.flushAll();
@@ -6213,7 +6232,7 @@ export class ChatAdapter {
         // The same reasoning as the mirror, for cost rather than requests: a
         // subagent's model and token spend live in its own session, which the
         // parent's client never sees.
-        await this.attributeSubagent(normalized.conversationId, normalized.assistantUsage, normalized.assistantModel, normalized.sessionCostUsd, normalized.removedMessageId, coalescer);
+        await this.attributeSubagent(normalized.conversationId, normalized.assistantUsage, normalized.assistantModel, normalized.sessionCostUsd, normalized.removedMessageId, coalescer, normalized.priceUnknown === true);
         // And for the subagents a subagent launches itself: they are rows in
         // ITS timeline, so the conversation above it learns of them here.
         await this.trackLaunchers(normalized.conversationId, normalized.updates, coalescer);

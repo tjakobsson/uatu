@@ -25,7 +25,7 @@ import type {
   WorkerResultFallback,
   WorkerAssociationWatch,
 } from "../../provider";
-import { pendingPermissionFields, number as numberField } from "../normalization";
+import { pendingPermissionFields, number as numberField, remember } from "../normalization";
 import { BackgroundControls, BackgroundWorkers, launcherChanged, nativeLauncherTaskId, nativeNotificationTaskId, retainLauncherEvidence, sameLauncherIdentity, shellBirthIdentity, shellCommandFingerprint, workerExecutionIds, type ControlRead, type LauncherEvidence, type WorkerOccurrenceEvidence, type WorkerHistoryOutcome } from "./background";
 import { createOpenCodeV2Memory, createOpenCodeV2Normalizer, formPresentation, modelSelection, normalizeStoredMessage, pendingInboxEntry, prepareStoredMessage, storedAccounting, storedExecutionLiveness, storedPromptId, supportedFormFields, type V2Evidence } from "./normalization";
 import type { ChatAccountChange, ChatAgent, ChatCommand, ChatLoginState, ChatMode, ChatModel, ConversationConfiguration, MessageDelivery, ModelSelection, RestoredDraft, ReversibleHistoryResult, ReversibleHistoryState } from "../../types";
@@ -482,6 +482,7 @@ export class OpenCodeV2Provider implements ChatProvider {
 
   private async readHistoryVisibility(sessionId: string, signal: AbortSignal, controlRead: ControlRead, cursor?: string, optionalEnrichment = false, source?: HistoryWorkerSource, prices = this.listPrices?.snapshot()) {
     const complete = await this.allMessages(sessionId, signal, source);
+    this.rememberRunningSteps(complete);
     const executionLiveness = storedExecutionLiveness(complete);
     const info = await this.lookupWorkerParent(sessionId, signal);
     const { boundaryId, boundaryIndex, visible } = storedHistoryVisibility(complete, info);
@@ -2406,6 +2407,21 @@ export class OpenCodeV2Provider implements ChatProvider {
       if (!waiter.armed) continue;
       waiter.pending.delete(type);
       if (waiter.pending.size === 0) waiter.resolve();
+    }
+  }
+
+  /**
+   * A step still running when this stream attached never shows its start
+   * here. Its stored record names its model, so its end can still be priced.
+   */
+  private rememberRunningSteps(messages: readonly StoredMessage[]): void {
+    const steps = this.eventMemory?.steps;
+    if (!steps) return;
+    for (const message of messages) {
+      const { id, type, time, model, agent } = message as { id?: unknown; type?: unknown; time?: { created?: unknown; completed?: unknown }; model?: unknown; agent?: unknown };
+      const selection = modelSelection(model);
+      if (type !== "assistant" || typeof id !== "string" || time?.completed !== undefined || !selection || steps.has(id)) continue;
+      remember(steps, id, { model: selection, startedAt: typeof time?.created === "number" ? time.created : 0, ...(typeof agent === "string" ? { agent } : {}) });
     }
   }
 

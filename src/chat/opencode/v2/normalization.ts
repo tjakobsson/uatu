@@ -36,6 +36,7 @@ import type { InboxDelta, PendingInboxEntry } from "../../provider";
 import { BackgroundWorkers, nativeProof, prepareNotification, prepareTool, shellBirthIdentity, shellCommandFingerprint, type ShellBirthIdentity, type BackgroundControls, type LauncherEvidence, type NativeProof, type PreparedTool, type PreparedNotification } from "./background";
 import { executionEvidence } from "../../turn-liveness";
 import type { ListPrices, Pricer } from "./list-prices";
+import { totalTokens } from "../../usage";
 import { nativeVisualMessageIdentity } from "../../visual-identity";
 
 export type { NormalizedProviderEvent };
@@ -429,14 +430,20 @@ export function createOpenCodeV2Mapper(directory: string): GenerationMapper<Open
           timestamp: createdAt,
         }, { ...context, createdAt })) ?? { conversationId, updates: [] };
         const step = memory?.steps.get(messageId);
-        const usage = stepUsage(data.tokens, data.cost, step?.model, memory?.prices);
+        let usage = stepUsage(data.tokens, data.cost, step?.model, memory?.prices);
         if (!usage) return canonical;
+        // A step that started before this stream attached has no model here, so
+        // its zero cannot be priced: its cost is unknown, not 0, which never
+        // replaces a price already shown, and its history is read for it.
+        const priceUnknown = usage.costUsd === 0 && !step?.model && memory?.prices !== undefined && totalTokens(usage) > 0;
+        if (priceUnknown) { const { costUsd: _zero, ...rest } = usage; usage = rest; }
         const promptId = conversationId ? memory?.prompts.get(conversationId) : undefined;
         const reported: { messageId: string; usage: TokenUsage; promptId?: string } = { messageId, usage, ...(promptId === undefined ? {} : { promptId }) };
         return {
           ...canonical,
           updates: [...canonical.updates, usageUpsert(`usage:${messageId}`, step?.startedAt ?? createdAt, usage, step?.model, step?.agent)],
           assistantUsage: reported,
+          ...(priceUnknown ? { priceUnknown: true as const } : {}),
         };
       }
       case "session.tool.input.started": {
