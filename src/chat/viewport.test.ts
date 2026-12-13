@@ -577,10 +577,98 @@ describe("chat visual viewport geometry", () => {
       f.windowEvent("resize");
       f.windowEvent("focus");
       f.windowEvent("pageshow");
+      f.windowEvent("orientationchange");
       f.documentEvent("visibilitychange");
       expect(f.frames.size).toBe(0);
       expect(f.timers.size).toBe(0);
       expect(f.requests()).toBe(seen);
+    } finally {
+      f.restore();
+    }
+  });
+
+  test("a keyboard is seen while editing even when iOS shrinks the layout viewport with it", () => {
+    const f = harness();
+    const win = globalThis.window as unknown as { innerHeight: number; innerWidth: number };
+    try {
+      win.innerWidth = 390;
+      f.controller.apply();
+      expect(f.root.hasAttribute("data-chat-keyboard")).toBe(false);
+      f.root.toggleAttribute("data-chat-editing", true);
+      f.controller.apply();
+      // Layout and visual heights fall together: innerHeight alone sees no keyboard.
+      win.innerHeight = 420;
+      f.viewport.height = 420;
+      f.controller.apply();
+      expect(f.root.hasAttribute("data-chat-keyboard")).toBe(true);
+      expect(f.root.hasAttribute("data-chat-compact")).toBe(true);
+      // Dismissed with focus kept: the band is whole again.
+      win.innerHeight = 800;
+      f.viewport.height = 800;
+      f.controller.apply();
+      expect(f.root.hasAttribute("data-chat-keyboard")).toBe(false);
+    } finally {
+      f.restore();
+    }
+  });
+
+  test("a hardware keyboard, or a rotation while editing, is not mistaken for a software keyboard", () => {
+    const f = harness();
+    const win = globalThis.window as unknown as { innerHeight: number; innerWidth: number };
+    try {
+      win.innerWidth = 390;
+      f.controller.apply();
+      f.root.toggleAttribute("data-chat-editing", true);
+      f.controller.apply();
+      expect(f.root.hasAttribute("data-chat-keyboard")).toBe(false);
+      // Rotated while focused: the portrait height no longer describes the layout.
+      win.innerWidth = 844;
+      win.innerHeight = 390;
+      f.viewport.height = 390;
+      f.controller.apply();
+      expect(f.root.hasAttribute("data-chat-keyboard")).toBe(false);
+    } finally {
+      f.restore();
+    }
+  });
+
+  test("the Chat tab undoes a page scroll left behind once no keyboard is up", () => {
+    const f = harness();
+    const win = globalThis.window as unknown as { scrollX: number; scrollY: number; scrollTo: (x: number, y: number) => void };
+    const scrolls: Array<[number, number]> = [];
+    win.scrollX = 0;
+    win.scrollY = 120;
+    win.scrollTo = (x, y) => { scrolls.push([x, y]); win.scrollX = x; win.scrollY = y; };
+    try {
+      // Editing: a caret reveal may own that scroll.
+      f.root.toggleAttribute("data-chat-editing", true);
+      f.controller.apply();
+      expect(scrolls).toEqual([]);
+      f.root.toggleAttribute("data-chat-editing", false);
+      f.root.setAttribute("data-active-tab", "preview");
+      f.controller.apply();
+      expect(scrolls).toEqual([]);
+      f.root.setAttribute("data-active-tab", "chat");
+      f.controller.apply();
+      expect(scrolls).toEqual([[0, 0]]);
+      f.controller.apply();
+      expect(scrolls).toEqual([[0, 0]]);
+    } finally {
+      f.restore();
+    }
+  });
+
+  test("a rotation re-derives geometry over the frames it takes to settle", () => {
+    const f = harness();
+    try {
+      f.controller.start();
+      const seen = f.requests();
+      f.viewport.height = 390;
+      f.windowEvent("orientationchange");
+      expect(f.style("--chat-visual-height")).toBe("390px");
+      expect(f.requests()).toBe(seen + 1);
+      expect(f.frames.size).toBe(1);
+      expect(f.timers.size).toBe(1);
     } finally {
       f.restore();
     }

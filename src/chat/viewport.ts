@@ -24,6 +24,9 @@ export class ChatViewportController {
   private lastVisualHeight: number | null = null;
   private lastCovered: number | null = null;
   private lastInputMax: number | null = null;
+  /** The layout height last measured with no chat text control focused, at that width. */
+  private settledLayout: { width: number; height: number } | null = null;
+  private orientation: ScreenOrientation | null = null;
 
   /** Every listener shares one frame: a pan must cost one write, not one per event. */
   private readonly schedule = () => {
@@ -61,6 +64,11 @@ export class ChatViewportController {
     document.addEventListener(MEDIA_LAYOUT_EVENT, this.schedule);
     window.addEventListener("pageshow", this.resync);
     window.addEventListener("focus", this.resync);
+    // A rotation settles over several frames, and iOS can leave the page
+    // scrolled or report the final band without another event.
+    window.addEventListener("orientationchange", this.resync);
+    this.orientation = typeof screen !== "undefined" ? screen.orientation ?? null : null;
+    this.orientation?.addEventListener("change", this.resync);
     if (typeof ResizeObserver === "function") {
       this.observer = new ResizeObserver(this.schedule);
       this.observer.observe(this.composer);
@@ -94,6 +102,9 @@ export class ChatViewportController {
     document.removeEventListener(MEDIA_LAYOUT_EVENT, this.schedule);
     window.removeEventListener("pageshow", this.resync);
     window.removeEventListener("focus", this.resync);
+    window.removeEventListener("orientationchange", this.resync);
+    this.orientation?.removeEventListener("change", this.resync);
+    this.orientation = null;
     this.observer?.disconnect();
     this.chromeObserver?.disconnect();
     this.chromeObserver = null;
@@ -112,8 +123,9 @@ export class ChatViewportController {
     if (viewport && Math.abs((viewport.scale ?? 1) - 1) > 0.01) return;
     const height = viewport?.height ?? window.innerHeight;
     const top = viewport?.offsetTop ?? 0;
-    const metrics = chatViewportMetrics(height, top, window.innerHeight, tabBarBottomInset(), mediaDockHeight());
     const root = document.documentElement;
+    const editing = root.hasAttribute("data-chat-editing");
+    const metrics = chatViewportMetrics(height, top, this.layoutHeight(editing, height), tabBarBottomInset(), mediaDockHeight());
     root.toggleAttribute("data-chat-keyboard", metrics.keyboardVisible);
     const touch = root.getAttribute("data-ui-mode") === "touch";
     root.toggleAttribute("data-chat-compact", touch && metrics.keyboardVisible && height <= 450);
@@ -142,6 +154,12 @@ export class ChatViewportController {
       // viewport/foreground resync must not undo its reader or focus reveal.
       // Once the exception ends, restore the normal zero-offset contract.
       if (!this.surface.hasAttribute("data-work-overflow")) this.surface.scrollTop = 0;
+      // The Chat tab never scrolls the document; its surface is fixed. iOS
+      // can leave the page scrolled after a rotation or a dismissed keyboard,
+      // and then draws the fixed chrome in one place while hit-testing it in
+      // another. With no keyboard up there is no caret reveal to preserve.
+      if (!editing && !metrics.keyboardVisible && root.getAttribute("data-active-tab") === "chat"
+        && (window.scrollX || window.scrollY)) window.scrollTo(0, 0);
       // Rewriting a value the surface already carries re-enters through our own
       // ResizeObserver, so each write has to be a real change.
       if (this.lastTop !== top) this.surface.style.setProperty("--chat-visual-top", `${top}px`);
@@ -192,6 +210,28 @@ export class ChatViewportController {
     if (pannedOnly && root.hasAttribute("data-chat-editing") && !this.correctionPending) return;
     this.correctionPending = false;
     this.requestCorrection();
+  }
+
+  /**
+   * The layout height a keyboard is measured against. iOS can shrink the
+   * layout viewport along with the visual one (a standalone app after a
+   * rotation, for one), which hides the keyboard from innerHeight alone. A
+   * keyboard is only up while a chat text control has focus, so while one
+   * does, the height last measured without one, at the same width, still
+   * counts. A width change is a rotation or a resized window: that height
+   * no longer describes this layout.
+   */
+  private layoutHeight(editing: boolean, visualHeight: number): number {
+    const width = window.innerWidth;
+    if (!editing) {
+      this.settledLayout = { width, height: Math.max(window.innerHeight, visualHeight) };
+      return window.innerHeight;
+    }
+    if (!this.settledLayout || this.settledLayout.width !== width) {
+      this.settledLayout = null;
+      return window.innerHeight;
+    }
+    return Math.max(window.innerHeight, this.settledLayout.height);
   }
 
   /** The input's cap and line floor for the visible Chat height and band. */
