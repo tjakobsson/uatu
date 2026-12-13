@@ -368,14 +368,14 @@ describe("question authority across history reads", () => {
       expect(final!.items.filter(item => item.type === "question").map(item => item.id).sort()).toEqual(["question:native", "question:new"]);
       expect(h.projection("parent").items().filter(item => item.type === "question").map(item => item.id).sort()).toEqual(["question:native", "question:new"]);
       expect([...h.interactions.trackedQuestions("parent")!].sort()).toEqual(["question:native", "question:new"]);
-      expect(h.interactions.questionReadsInFlight().size).toBe(0);
+      expect(h.interactions.questionReadsInFlight()).toBe(0);
       pending = [];
       provider.eventQueue.push({ id: "empty", type: "session.next.tool.success", data: { sessionID: "parent", callID: "empty", tool: "question" } } as never);
       await waitUntil(() => !h.projection("parent").items().some(item => item.type === "question"));
       await h.liveEventsApplied();
       expect(h.interactions.awaiting()).toBe(false);
       expect(h.interactions.trackedQuestionOwners()).toBe(0);
-      expect(h.interactions.questionReadsInFlight().size).toBe(0);
+      expect(h.interactions.questionReadsInFlight()).toBe(0);
     } finally {
       for (const release of releases) release();
       await Promise.allSettled([older, ...(younger ? [younger] : [])]);
@@ -424,14 +424,14 @@ describe("question authority across history reads", () => {
       expect(h.projection("child").items().filter(item => item.type === "question").map(item => item.id).sort()).toEqual(expected);
       expect([...(h.interactions.trackedQuestions("child") ?? [])].sort()).toEqual(expected);
       expect(h.interactions.awaiting()).toBe(expected.length > 0);
-      expect(h.interactions.questionReadsInFlight().size).toBe(0);
+      expect(h.interactions.questionReadsInFlight()).toBe(0);
       pending = [];
       provider.eventQueue.push({ id: "empty-child", type: "session.next.tool.success", data: { sessionID: "child", callID: "empty-child", tool: "question" } } as never);
       await waitUntil(() => !h.projection("child").items().some(item => item.type === "question"));
       await h.liveEventsApplied();
       expect(h.interactions.awaiting()).toBe(false);
       expect((h.interactions.trackedQuestions("child") !== undefined)).toBe(false);
-      expect(h.interactions.questionReadsInFlight().size).toBe(0);
+      expect(h.interactions.questionReadsInFlight()).toBe(0);
     } finally { release(); await older.catch(() => undefined); await h.stopEventPump(); await pump; await h.dispose(); }
   });
 
@@ -465,7 +465,7 @@ describe("question authority across history reads", () => {
       expect(h.projection("target").get("question:target-pending")).toMatchObject({ status: "pending" });
       expect(h.interactions.awaiting()).toBe(true);
       expect([...h.interactions.trackedQuestions("target")!]).toEqual(["question:target-pending"]);
-      expect(h.interactions.questionReadsInFlight().size).toBe(0);
+      expect(h.interactions.questionReadsInFlight()).toBe(0);
       provider.listQuestions = async () => [];
       provider.eventQueue.push({ id: "answer-target", type: "session.next.tool.success", data: { sessionID: "target", callID: "answer-target", tool: "question" } } as never);
       await waitUntil(() => !h.projection("target").has("question:target-pending"));
@@ -513,7 +513,7 @@ describe("question authority across history reads", () => {
       expect(h.interactions.awaiting()).toBe(true);
       expect([...(h.interactions.trackedQuestions("parent") ?? [])].sort()).toEqual(expected);
       expect(h.interactions.holdsQuestionCreatedAt("question:old-child")).toBe(false);
-      expect(h.interactions.questionReadsInFlight().size).toBe(0);
+      expect(h.interactions.questionReadsInFlight()).toBe(0);
       provider.listQuestions = async () => [];
       await h.history("child");
       provider.eventQueue.push({ id: "retire-parent", type: "session.next.tool.success", data: { sessionID: "parent", callID: "retire-parent", tool: "question" } } as never);
@@ -521,7 +521,7 @@ describe("question authority across history reads", () => {
       await h.liveEventsApplied();
       expect(h.interactions.awaiting()).toBe(false);
       expect((h.interactions.trackedQuestions("parent") !== undefined)).toBe(false);
-      expect(h.interactions.questionReadsInFlight().size).toBe(0);
+      expect(h.interactions.questionReadsInFlight()).toBe(0);
     } finally { await h.stopEventPump(); await pump; await h.dispose(); }
   });
 
@@ -558,7 +558,7 @@ describe("question authority across history reads", () => {
       expect(h.interactions.awaiting()).toBe(false);
       expect(h.interactions.holdsQuestionCreatedAt("question:obsolete-child")).toBe(false);
       expect(h.interactions.trackedQuestionOwners()).toBe(0);
-      expect(h.interactions.questionReadsInFlight().size).toBe(0);
+      expect(h.interactions.questionReadsInFlight()).toBe(0);
     } finally { await h.stopEventPump(); await pump; await h.dispose(); }
   });
 
@@ -588,7 +588,7 @@ describe("question authority across history reads", () => {
       expect(h.projection("parent").items().filter(item => item.type === "question").map(item => item.id)).toEqual(["question:new"]);
       expect([...h.interactions.trackedQuestions("parent")!]).toEqual(["question:new"]);
       expect(h.interactions.holdsQuestionCreatedAt("question:old")).toBe(false);
-      expect(h.interactions.questionReadsInFlight().size).toBe(0);
+      expect(h.interactions.questionReadsInFlight()).toBe(0);
       pending = [];
       refresh("empty-refresh");
       await waitUntil(() => !h.projection("parent").has("question:new"));
@@ -605,7 +605,7 @@ describe("question authority across history reads", () => {
       for (const session of provider.sessions) {
         await h.history(session.id);
         expect(h.interactions.trackedQuestionOwners()).toBe(0);
-        expect(h.interactions.questionReadsInFlight().size).toBe(0);
+        expect(h.interactions.questionReadsInFlight()).toBe(0);
       }
       expect([...h.store.entries()]).toHaveLength(1);
     } finally { await h.dispose(); }
@@ -630,16 +630,14 @@ describe("question authority across history reads", () => {
       await h.liveEventsApplied();
       await waitUntil(() => !h.interactions.refreshingQuestions("parent"));
       expect(h.interactions.trackedQuestionOwners()).toBe(0);
-      expect(h.interactions.questionReadsInFlight().size).toBe(2);
-      for (const read of h.interactions.questionReadsInFlight()) expect(read.sets.get("parent")?.children?.ids.size).toBe(0);
+      expect(h.interactions.childQuestionSetsSeenInFlight("parent")).toEqual([[], []]);
       releases[0]!();
       const settled = await Promise.race([first, second]);
       expect(settled.items.some(item => item.id === "question:old")).toBe(false);
-      expect(h.interactions.questionReadsInFlight().size).toBe(1);
-      for (const read of h.interactions.questionReadsInFlight()) expect(read.sets.get("parent")?.children?.ids.size).toBe(0);
+      expect(h.interactions.childQuestionSetsSeenInFlight("parent")).toEqual([[]]);
       releases[1]!();
       for (const snapshot of await Promise.all([first, second])) expect(snapshot.items.some(item => item.id === "question:old")).toBe(false);
-      expect(h.interactions.questionReadsInFlight().size).toBe(0);
+      expect(h.interactions.questionReadsInFlight()).toBe(0);
       expect(h.interactions.trackedQuestionOwners()).toBe(0);
       expect(h.interactions.awaiting()).toBe(false);
     } finally {

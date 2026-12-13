@@ -121,9 +121,18 @@ export class Interactions {
     return this.publishedQuestions.size;
   }
 
-  /** The question reads in flight, with the newer sets each has seen. */
-  questionReadsInFlight(): ReadonlySet<QuestionSetRead> {
-    return this.questionReads;
+  /** Read-only: how many question reads are in flight. */
+  questionReadsInFlight(): number {
+    return this.questionReads.size;
+  }
+
+  /** Read-only: for each question read in flight, a copy of the question ids in
+   * the newer child-inclusive set it has seen for `owner`; undefined when none. */
+  childQuestionSetsSeenInFlight(owner: string): Array<string[] | undefined> {
+    return [...this.questionReads].map(read => {
+      const ids = read.sets.get(owner)?.children?.ids;
+      return ids && [...ids];
+    });
   }
 
   /** A question refresh for `conversationId` is running. */
