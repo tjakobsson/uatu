@@ -77,6 +77,10 @@ type HarnessOptions = {
   classify?: <T>(work: Promise<T>) => Promise<T>;
   /** Runs before each session lookup, as a fixture holding that lookup would. */
   beforeSession?: (id: string) => Promise<void>;
+  /** The module's task scheduler; omitted, as in production, tasks and timers run natively. */
+  taskScheduler?: ChatTaskScheduler;
+  /** The module's scheduling-record limit; omitted, the production cap. */
+  recoveryRecordLimit?: number;
 };
 
 // The module against a fake coordinator: real projections whose status changes
@@ -152,8 +156,9 @@ function harness(provider: FakeProvider, options: HarnessOptions = {}) {
   const background: BackgroundRecovery = new BackgroundRecovery({
     provider,
     projections: store,
-    taskScheduler: undefined,
+    taskScheduler: options.taskScheduler,
     historyReadTimeoutMs: 15_000,
+    ...(options.recoveryRecordLimit === undefined ? {} : { recoveryRecordLimit: options.recoveryRecordLimit }),
     automaticBackgroundTimeoutMs: 15_000,
     interactions,
     receipt: (key, operation) => receipts.run(key, operation),
@@ -288,18 +293,6 @@ function schedulingRecords(h: { background: BackgroundRecovery }) {
     get: (id: string) => h.background.recoveryRecord(id),
     has: (id: string) => h.background.recoveryRecord(id) !== undefined,
     get size() { return h.background.recoveryRecords(); },
-  };
-}
-
-/** Writes the module's private scheduling state. Only the four cases that
- * inject state no public path produces use it: a pre-spent inconclusive
- * budget, a full 2,048-record parked cohort (twice) and a retired cooldown
- * floor. Every read goes through the read-only queries above. */
-function injectSchedulingState(h: { background: BackgroundRecovery }) {
-  return h.background as unknown as {
-    recoveries: Map<string, { inconclusiveReads: number; progress: Map<string, unknown> }>;
-    floorUntil: number;
-    sourceStartedAt: number;
   };
 }
 
@@ -572,12 +565,19 @@ describe("background recovery cycles", () => {
     const worker: BackgroundTaskItem = { id: "task:new", taskId: "new", type: "background_task", createdAt: 2,
       description: "Verified discovery", status: "running", stateUncertain: false,
       activity: { kind: "working", executionId: "new", generation: 1, observedAt: 2 } };
-    Object.assign(provider, { reconcileBackgroundTasks: async () => { if (++reads === 1) await first; else await second; return [worker]; } });
-    const h = harness(provider, { coalesceWindowMs: 0 });
+    // Two inconclusive reads omit everything and spend two of the cycle's
+    // three reads; the rejected read and its identical retry follow.
+    Object.assign(provider, { reconcileBackgroundTasks: async () => {
+      if (++reads <= 2) return [];
+      if (reads === 3) await first; else await second;
+      return [worker];
+    } });
+    const settle = settlingScheduler();
+    const h = harness(provider, { coalesceWindowMs: 0, taskScheduler: settle.scheduler });
     const projection = h.projection("parent");
     projection.seed([{ ...worker, id: "task:unknown", taskId: "unknown", stateUncertain: true, activity: undefined }]);
     const recover = projection.recover.bind(projection);
-    let reject = true;
+    let reject = false;
     const intercept = spyOn(projection, "recover").mockImplementation((updates, admit, invalidate) => {
       if (!reject) return recover(updates, admit, invalidate);
       reject = false; let calls = 0;
@@ -587,10 +587,18 @@ describe("background recovery cycles", () => {
     try {
       provider.eventQueue.push({ type: "server.connected", data: {} });
       await waitUntil(() => reads === 1);
+      await settle.recoveriesSettled();
       const recovery = h.background.recoveryRecord("parent")!;
-      injectSchedulingState(h).recoveries.get("parent")!.inconclusiveReads = 2;
-      releaseFirst();
+      expect(recovery.inconclusiveReads).toBe(1);
+      expect(settle.retryNow("background.retry:parent")).toBe(true);
       await waitUntil(() => reads === 2);
+      await settle.recoveriesSettled();
+      expect(recovery.inconclusiveReads).toBe(2);
+      reject = true;
+      expect(settle.retryNow("background.retry:parent")).toBe(true);
+      await waitUntil(() => reads === 3);
+      releaseFirst();
+      await waitUntil(() => reads === 4);
       expect(projection.has(worker.id)).toBe(false);
       expect(recovery.progressed(worker.id)).toBe(false);
       expect(recovery.sourceProgress?.has(`row:${worker.id}`) ?? false).toBe(false);
@@ -800,7 +808,7 @@ describe("background recovery cycles", () => {
     expect(provider.interrupts).toEqual([]);
     await h.dispose(); await secondPump;
   });
-  async function exhaustedRecoveryFixture(terminal = false, beforeRead?: (read: number) => Promise<void>) {
+  async function exhaustedRecoveryFixture(terminal = false, beforeRead?: (read: number) => Promise<void>, options: HarnessOptions = {}) {
     const provider = new FakeProvider();
     provider.sessions = [fixtureSession("session")];
     const unknown = { id: "task:unknown", type: "background_task" as const, taskId: "unknown", description: "Unknown", createdAt: 1, status: "running" as const, stateUncertain: true };
@@ -817,7 +825,7 @@ describe("background recovery cycles", () => {
       classifications.add(tracked);
       return tracked;
     };
-    const h = harness(provider, { coalesceWindowMs: 0, classify: trackClassification });
+    const h = harness(provider, { ...options, coalesceWindowMs: 0, classify: trackClassification });
     h.projection("session").apply({ kind: "upsert", item: known });
     const pump = h.startPump();
     provider.eventQueue.push({ type: "server.connected", data: {} });
@@ -945,6 +953,21 @@ describe("background recovery cycles", () => {
     } finally { now.mockRestore(); await f.h.dispose(); await f.pump; jest.useRealTimers(); }
   });
 
+  /**
+   * Parks more exhausted cycles behind the fixture's session, through the same
+   * three inconclusive reads, so the session stays the oldest parked record.
+   * Returns how many reads parking spent.
+   */
+  async function parkMore(f: Awaited<ReturnType<typeof exhaustedRecoveryFixture>>, ids: readonly string[]): Promise<number> {
+    const before = f.reads();
+    f.provider.sessions.push(...ids.map(id => fixtureSession(id)));
+    for (const id of ids) await f.event("session.tool.success", [], id);
+    await f.advance(1_000);
+    await f.advance(2_000);
+    for (const id of ids) expect(f.h.background.recoveryRecord(id)?.exhaustedAt).toEqual(expect.any(Number));
+    return f.reads() - before;
+  }
+
   for (const evidence of ["worker", "refresh", "reconnect"] as const) test(`${evidence} evidence remains immediately usable during the exhausted recovery cooldown`, async () => {
     const f = await exhaustedRecoveryFixture();
     try {
@@ -971,30 +994,36 @@ describe("background recovery cycles", () => {
   });
 
   test("capacity rotation preserves an evicted live target's cooldown, including its exact boundary and fresh-evidence exits", async () => {
-    const f = await exhaustedRecoveryFixture();
-    const records = schedulingRecords(f.h), injected = injectSchedulingState(f.h).recoveries;
-    const parked = injected.get("session")!;
+    const limit = 4;
+    const f = await exhaustedRecoveryFixture(false, undefined, { recoveryRecordLimit: limit });
+    const records = schedulingRecords(f.h);
     const exhaustedAt = records.get("session")!.exhaustedAt!;
-    const now = spyOn(Date, "now").mockReturnValue(exhaustedAt + 1);
+    // The cohort parks at the session's own exhaustion time, so every retired
+    // record leaves the same cooldown boundary.
+    const now = spyOn(Date, "now").mockReturnValue(exhaustedAt);
+    let parkingReads = 0;
+    const reads = () => f.reads() - parkingReads;
     const event = async (id: string, updates: NormalizedProviderEvent["updates"] = []) => {
       await f.event("session.tool.success", updates, id);
     };
     try {
-      for (let index = 1; index < 2_048; index++) injected.set(`parked-${index}`, { ...parked, progress: new Map() });
+      parkingReads = await parkMore(f, Array.from({ length: limit - 1 }, (_, index) => `parked-${index + 1}`));
+      expect(records.size).toBe(limit);
+      now.mockReturnValue(exhaustedAt + 1);
       f.provider.sessions.push(fixtureSession("fresh"), fixtureSession("another"), fixtureSession("new-worker"));
-      await event("fresh"); expect(f.reads()).toBe(4);
+      await event("fresh"); expect(reads()).toBe(4);
       expect(records.has("session")).toBe(false);
       expect(f.h.projection("session").get(f.unknown.id)).toMatchObject({ stateUncertain: true });
-      await f.event(); await event("another"); expect(f.reads()).toBe(4);
-      expect(records.size).toBe(2_048);
-      now.mockReturnValue(exhaustedAt + 29_999); await f.event(); expect(f.reads()).toBe(4);
+      await f.event(); await event("another"); expect(reads()).toBe(4);
+      expect(records.size).toBe(limit);
+      now.mockReturnValue(exhaustedAt + 29_999); await f.event(); expect(reads()).toBe(4);
       // Explicit reads and genuinely new native invocation evidence remain
       // usable even while incidental untracked cycles are conservatively held.
-      await f.h.read("session"); expect(f.reads()).toBe(5);
+      await f.h.read("session"); expect(reads()).toBe(5);
       await event("new-worker", [{ kind: "upsert", item: { ...f.known, id: "task:new", taskId: "new", toolUseId: "new-native-call", createdAt: 2 } }]);
-      expect(f.reads()).toBe(6);
-      now.mockReturnValue(exhaustedAt + 30_000); await f.event(); expect(f.reads()).toBe(7);
-      expect(records.size).toBe(2_048);
+      expect(reads()).toBe(6);
+      now.mockReturnValue(exhaustedAt + 30_000); await f.event(); expect(reads()).toBe(7);
+      expect(records.size).toBe(limit);
       expect(f.provider.prompts).toEqual([]); expect(f.provider.interrupts).toEqual([]);
     } finally { now.mockRestore(); await f.h.dispose(); await f.pump; jest.useRealTimers(); }
   });
@@ -1163,12 +1192,14 @@ describe("background recovery cycles", () => {
   });
 
   for (const cleanup of ["reconnect", "dispose"] as const) test(`${cleanup} retires scalar cooldown fallback and source fingerprint ownership`, async () => {
-    const f = await exhaustedRecoveryFixture();
-    const state = injectSchedulingState(f.h);
+    const f = await exhaustedRecoveryFixture(false, undefined, { maxProjections: 1 });
     try {
-      // These scalars summarize lost scheduling metadata only, never workers.
-      state.floorUntil = Date.now() + 30_000;
-      state.sourceStartedAt = 1;
+      // Evicting the session's projection retires its parked cycle into these
+      // scalars, which summarize lost scheduling metadata only, never workers.
+      const exhaustedAt = f.h.background.recoveryRecord("session")!.exhaustedAt!;
+      f.h.projection("other");
+      expect(f.h.background.recoveryRecords()).toBe(0);
+      expect(f.h.background.retiredCooldown()).toEqual({ floorUntil: exhaustedAt + 30_000, sourceStartedAt: 1 });
       if (cleanup === "reconnect") { await f.emit({ type: "server.connected", data: {} }); expect(f.reads()).toBe(4); }
       else await f.h.dispose();
       expect(f.h.background.retiredCooldown()).toEqual({ floorUntil: 0, sourceStartedAt: -Infinity });
@@ -1256,20 +1287,20 @@ describe("background recovery cycles", () => {
   });
 
   test("a full parked scheduling cohort admits new recovery by evicting only disposable parked metadata", async () => {
-    const f = await exhaustedRecoveryFixture();
-    const records = schedulingRecords(f.h), injected = injectSchedulingState(f.h).recoveries;
+    const limit = 4;
+    const f = await exhaustedRecoveryFixture(false, undefined, { recoveryRecordLimit: limit });
+    const records = schedulingRecords(f.h);
     try {
-      // Populate only scheduling state, not worker/control evidence. The real
-      // exhausted session is the oldest parked record; a native event below
-      // exercises normal scheduler admission at the retained-count boundary.
-      const parked = injected.get("session")!;
-      for (let index = 1; index < 2_048; index++) injected.set(`parked-${index}`, { ...parked, progress: new Map() });
+      // The real exhausted session is the oldest parked record; a native event
+      // below exercises normal scheduler admission at the retained-count boundary.
+      const parkingReads = await parkMore(f, Array.from({ length: limit - 1 }, (_, index) => `parked-${index + 1}`));
+      expect(records.size).toBe(limit);
       f.provider.sessions.push(fixtureSession("fresh"));
       await f.event("session.tool.success", [], "fresh");
-      expect(records.size).toBe(2_048);
+      expect(records.size).toBe(limit);
       expect(records.has("session")).toBe(false);
       expect(records.has("fresh")).toBe(true);
-      expect(f.reads()).toBe(4);
+      expect(f.reads() - parkingReads).toBe(4);
       expect(f.h.projection("session").get(f.unknown.id)).toMatchObject({ status: "running", stateUncertain: true });
       expect(f.provider.prompts).toEqual([]); expect(f.provider.interrupts).toEqual([]);
     } finally { await f.h.dispose(); await f.pump; jest.useRealTimers(); }

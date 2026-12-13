@@ -202,6 +202,8 @@ export type BackgroundRecoveryContext = {
   taskScheduler: ChatTaskScheduler | undefined;
   /** Bounds a recovery read's handoff once native evidence transfers its lease. */
   historyReadTimeoutMs: number;
+  /** How many recovery scheduling records are kept; defaults to the inventory metadata cap. */
+  recoveryRecordLimit?: number;
   /** How long an accepted steer waits to background the blocking work. */
   automaticBackgroundTimeoutMs: number;
   interactions: Pick<Interactions, "tick" | "readPending" | "applyRecovered">;
@@ -914,7 +916,7 @@ export class BackgroundRecovery {
       return;
     }
     if (!workerProgress && chatNow(this.ctx.taskScheduler) < this.floorUntil) return;
-    if (this.recoveries.size >= RECOVERY_RECORD_LIMIT) {
+    if (this.recoveries.size >= (this.ctx.recoveryRecordLimit ?? RECOVERY_RECORD_LIMIT)) {
       // Only inactive parked records are disposable here. Active/queued/error
       // recovery keeps its place; overflow waits for another native trigger or
       // an explicit snapshot, which remains independent of this scheduler.
