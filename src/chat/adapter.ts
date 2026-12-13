@@ -1186,14 +1186,20 @@ export class ChatAdapter {
 
   /**
    * A live step whose cost could not be priced: read the conversation again,
-   * and its parent with its accounting, so the receipt and the worker row
-   * price it from history.
+   * and every open ancestor with its descendants' accounting, so the receipt
+   * and the worker rows price it from history.
    */
   private rereadUnpriced(id: string): void {
     void this.runTask(`prices.unknown:${id}`, async () => {
-      const parentId = await this.parentOf(id).catch(() => null);
-      if (parentId) this.completeAttributions.delete(attributionKey(parentId, id));
-      for (const target of parentId ? [id, parentId] : [id]) if (this.projections.has(target)) this.rereadForPrices(target);
+      const chain = [id];
+      for (let lower = id; ;) {
+        const upper = await this.parentOf(lower).catch(() => null);
+        if (!upper || chain.includes(upper)) break;
+        this.completeAttributions.delete(attributionKey(upper, lower));
+        chain.push(upper);
+        lower = upper;
+      }
+      for (const target of chain) if (this.projections.has(target)) this.rereadForPrices(target);
     });
   }
 
