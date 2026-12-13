@@ -15,7 +15,7 @@ The phone layout around it has the same problem at a smaller scale: the pane sta
 - **Back from the Hub's pages:** a session page remembers where it is (per device and Hub user), and the Hub dashboard, Settings and Add workspace offer `← Back to <workspace> · <what was open>`, pinned to the top of the viewport.
 - **Notifications:** enrollment moves to the Hub's Settings page. A workspace page, the Hub dashboard and Add workspace show no Notifications button and only keep an existing enrollment's push worker registered.
 - **Phone layout:** the touch pane stack is an accordion (one pane expanded, a pane's title toggles it, remembered per device); Follow moves into a sidebar header menu on touch; the Files pane has one header row and one slim toolbar row, its filter folded behind a search button on touch; Recent rows are one line; the build badge sits under the connection status; a short screen collapses the brand to one row and slims the tab bar; the preview drops its card at phone width; diffs get a compact line-number column on touch and phone widths.
-- **Desktop layout:** every expanded pane keeps its chrome plus a few rows when the stack is short; a desktop window narrowed to phone width over a preview offers touch layout.
+- **Desktop layout:** every expanded pane keeps its chrome plus a few rows when the stack is short; a desktop window narrowed to phone width over a preview offers touch layout for as long as it stays narrow.
 - **Accessibility:** the page has one hidden `<h1>`; the tab bar is a `<nav>` landmark holding the tablist; the Files tree's Git colours and row decorations and diffs' changed line numbers reach 4.5:1.
 
 ## Capabilities

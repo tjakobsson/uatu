@@ -259,7 +259,9 @@ The narrow desktop layout remains a scrolling stack with a safe-area-aware
 sticky preview header. A desktop-layout window resized to phone width while a preview
 is open keeps the preview's top in view and offers touch layout with one small,
 non-blocking bar (`src/shell/narrow-layout-offer.ts`); a stored desktop choice
-suppresses it. Native macOS hosting retains its existing titlebar and
+suppresses it. Taking the offer switches to touch for the page without storing a
+choice (`setUiMode(mode, { persist: false })`), so widening the window, or a
+reload, returns to desktop. Native macOS hosting retains its existing titlebar and
 frost stacking contract. During pinch zoom, the desktop controller retains the
 last normal-scale layout and lets the browser pan it. Switching to touch clears
 the desktop measurements and hands sizing back to the touch chat/terminal

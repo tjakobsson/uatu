@@ -134,6 +134,7 @@ On coarse-pointer devices, in windows 900px wide or less, and in touch mode, the
 - **THEN** the preview's top stays at the viewport's top instead of below the stacked sidebar, and a small non-blocking bar asks `Narrow window: switch to touch layout?` with Switch and Not now
 - **AND** the page leaves room for the bar, so the preview ends above it rather than behind it
 - **AND** Switch renders touch mode; Not now, or a stored desktop choice, leaves the layout alone for the page
+- **AND** Switch stores no layout choice: touch mode lasts while the window stays at phone width, widening it returns to desktop mode, and a reload renders the device's own mode; only the mode toggle stores a choice
 
 ## ADDED Requirements
 

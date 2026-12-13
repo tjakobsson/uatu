@@ -25,7 +25,7 @@
   - the phone preview: `tests/e2e/mobile.e2e.ts` "touch preview chrome › at phone width the preview drops its card and pins an opaque header";
   - the `<h1>` and `<nav>`: `tests/e2e/mobile.e2e.ts` "one visually hidden h1 names the app on every tab, and the tab bar is a navigation landmark" and `src/chat/shell.test.ts` "exposes exactly four ordered touch tabs with selection semantics";
   - the short screen: `tests/e2e/mobile.e2e.ts` "touch phone in landscape › the tab bar is a 40px row of icons whose tabs reach 4px above it" and "touch phone in landscape › the Files tab's brand is one slim row without the build badge";
-  - the layout offer: `src/shell/narrow-layout-offer.test.ts` and `tests/e2e/ipad.e2e.ts` "narrow fine-pointer window › narrowing over a preview keeps the preview in view and offers touch layout; Switch takes it" and "narrow fine-pointer window › Not now holds for the page, and a stored desktop choice is never offered touch layout";
+  - the layout offer: `src/shell/narrow-layout-offer.test.ts` and `tests/e2e/ipad.e2e.ts` "narrow fine-pointer window › narrowing over a preview keeps the preview in view and offers touch layout; Switch takes it", "narrow fine-pointer window › Switch lasts while the window is narrow: nothing is stored, widening returns to desktop, and so does a reload" and "narrow fine-pointer window › Not now holds for the page, and a stored desktop choice is never offered touch layout";
   - the contrast: `tests/e2e/diff-view.e2e.ts` "Git-status tree rows, a selected one included, and changed line numbers reach 4.5:1 in both themes" (modified, added and untracked rows; added and deleted line numbers; light and dark).
 
 ## 4. Tests and docs

@@ -5,7 +5,10 @@
 // below any fixed chrome, with room left so it ends above the bar) and offers
 // touch layout with one small, non-blocking bar: "Switch to touch layout?"
 // with Switch and Not now. An explicit desktop choice (the layout
-// toggle) is respected: no offer then. Not now holds for the page.
+// toggle) is respected: no offer then. Not now holds for the page. Switch
+// lasts while the window is narrow: it stores no choice, so widening the
+// window returns to desktop, and so does a reload. A choice made with the
+// layout toggle is stored as always.
 
 import { appState } from "./state";
 import { presentationLocalStorage } from "./presentation-storage";
@@ -26,6 +29,8 @@ export function shouldOfferTouchLayout(input: {
 }
 
 let dismissed = false;
+// Touch mode taken from the offer, not chosen with the layout toggle.
+let switchedForNarrow = false;
 let bar: HTMLElement | null = null;
 
 const previewShown = () => appState.previewMode.kind !== "empty" && !document.querySelector(".preview")?.classList.contains("empty");
@@ -60,7 +65,8 @@ function showOffer(): void {
     <button type="button" class="layout-offer-dismiss" data-layout-offer-dismiss>Not now</button>`;
   bar.querySelector("[data-layout-offer-switch]")!.addEventListener("click", () => {
     hideOffer();
-    setUiMode("touch");
+    switchedForNarrow = true;
+    setUiMode("touch", { persist: false });
   });
   bar.querySelector("[data-layout-offer-dismiss]")!.addEventListener("click", () => {
     dismissed = true;
@@ -85,6 +91,14 @@ export function initNarrowLayoutOffer(): void {
   if (typeof matchMedia !== "function") return;
   const narrow = matchMedia(NARROW_QUERY);
   const sync = (entered: boolean) => {
+    // Wider than phone width again: the offer's touch layout ends, unless a
+    // layout choice has been stored since.
+    if (switchedForNarrow && !narrow.matches) {
+      switchedForNarrow = false;
+      if (uiMode() === "touch" && readUiModeOverride(presentationLocalStorage()) === null) {
+        setUiMode("desktop", { persist: false });
+      }
+    }
     const offer = shouldOfferTouchLayout({
       mode: uiMode(),
       override: readUiModeOverride(presentationLocalStorage()),
@@ -100,5 +114,8 @@ export function initNarrowLayoutOffer(): void {
     showOffer();
   };
   narrow.addEventListener("change", event => sync(event.matches));
-  onUiModeChange(() => sync(false));
+  onUiModeChange(mode => {
+    if (mode === "desktop") switchedForNarrow = false;
+    sync(false);
+  });
 }
