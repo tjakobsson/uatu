@@ -201,7 +201,8 @@ metadata.
 During undo, redo or revert the composer takes resyncs instead of recovery.
 Its refresh after the rewrite reads past the rewrite's own resync, but a
 resync at or behind the view's applied position that arrives during that read
-is a finished visual's, so the composer reads once more.
+is a finished visual's, so the composer reads once more. It reads at most once
+more, and a failed extra read leaves the first read's result standing.
 
 ## Risks / Trade-offs
 

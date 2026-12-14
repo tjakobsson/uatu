@@ -132,7 +132,10 @@ export class Composer {
   historyResync(id: string, resync?: { generation: string; sequence: number }): boolean {
     if (!this.histories.has(id)) return false;
     const view = this.conversation.read();
-    const behind = !resync || view?.conversationId !== id || view.generation === resync.generation && resync.sequence <= view.sequence;
+    // Without a position to compare (no event, or no view of this
+    // conversation), assume behind: one extra read is the safe cost.
+    const behind = !resync || view?.conversationId !== id
+      || (view.generation === resync.generation && resync.sequence <= view.sequence);
     this.historyResyncs.set(id, this.historyResyncs.get(id) || behind);
     return true;
   }
@@ -709,7 +712,9 @@ export class Composer {
       this.historyResyncs.delete(id);
       let refreshed = await this.conversation.refresh(id);
       if (this.historyResyncs.get(id) && !this.disposed && this.conversation.selected() === id) {
-        refreshed = await this.conversation.refresh(id);
+        // The rewrite is installed once the first read succeeds; a failed
+        // extra read must not report the undo as unrefreshed.
+        refreshed = (await this.conversation.refresh(id)) || refreshed;
       }
       this.historyResyncs.delete(id);
       if (this.disposed) return;
