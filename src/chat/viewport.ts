@@ -252,7 +252,10 @@ export class ChatViewportController {
    * can keep the keyboard's height as settled, so that edit's keyboard goes
    * unseen until the next blur or resize; and at such an unseen width a
    * keyboard dismissed with focus kept (iPad) leaves a page offset until
-   * focus leaves, since no settled height says no keyboard is up.
+   * focus leaves, since no settled height says no keyboard is up; and while
+   * a keyboard that shrinks both viewports animates closed after a blur, it
+   * is not seen as a keyboard (the chip and tab bar may show for that
+   * animation, and the page scroll may be reset before it ends).
    */
   private layoutHeight(touch: boolean, editing: boolean): { height: number; settled: boolean } {
     if (!touch) {
