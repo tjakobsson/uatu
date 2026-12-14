@@ -246,8 +246,13 @@ export class ChatViewportController {
    *
    * Known limits: an orientation first reached with the input focused has no
    * settled height, so a keyboard that shrinks both viewports there goes
-   * unseen until focus leaves; and a touch-mode window made shorter while
-   * editing (iPad Stage Manager, hardware keyboard) reads as a keyboard.
+   * unseen until focus leaves; a touch-mode window made shorter while
+   * editing (iPad Stage Manager, hardware keyboard) reads as a keyboard; a
+   * field refocused before a closing keyboard has restored the full height
+   * can keep the keyboard's height as settled, so that edit's keyboard goes
+   * unseen until the next blur or resize; and at such an unseen width a
+   * keyboard dismissed with focus kept (iPad) leaves a page offset until
+   * focus leaves, since no settled height says no keyboard is up.
    */
   private layoutHeight(touch: boolean, editing: boolean): { height: number; settled: boolean } {
     if (!touch) {
