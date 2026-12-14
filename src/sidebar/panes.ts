@@ -73,8 +73,8 @@ function touchAccordion(): boolean {
 // is hidden (its × in touch mode, or a desktop layout that hid it), the first
 // pane still shown, so hiding a pane never leaves only folded headers.
 function touchExpandedShown(): PaneId | null {
-  if (touchExpandedPane === null || appState.panes[touchExpandedPane].visible) return touchExpandedPane;
-  return ALL_PANE_DEFS.find(pane => appState.panes[pane.id].visible)?.id ?? null;
+  if (touchExpandedPane === null || paneShown(touchExpandedPane)) return touchExpandedPane;
+  return ALL_PANE_DEFS.find(pane => paneShown(pane.id))?.id ?? null;
 }
 
 // Whether a pane is folded to its header in the current mode.
