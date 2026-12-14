@@ -3299,6 +3299,68 @@ describe("chat reversible-history composer", () => {
     } finally { window.dispatchEvent(new Event("pagehide")); }
   });
 
+  test("undo hands a resync from its failed extra re-read to recovery", async () => {
+    const { document, window } = parseHTML(html);
+    installDomGlobals(document, window);
+    document.documentElement.setAttribute("data-ui-mode", "desktop");
+    document.documentElement.setAttribute("data-chat-panel", "open");
+    stubConversationSelect(document);
+    const cursorAt = (sequence: number) => btoa(JSON.stringify({ v: 1, g: "g", s: sequence }));
+    const answer = (markdown: string) => ({ id: "answer:image", type: "assistant_message" as const, createdAt: 1, markdown });
+    const undo = deferred<ReversibleHistoryResult>();
+    const refreshHead = deferred<ConversationSnapshot>();
+    const extraHead = deferred<ConversationSnapshot>();
+    let phase: "initial" | "refreshing" | "extra" | "final" = "initial";
+    let heads = 0, undos = 0;
+    const live: boolean[] = [];
+    let handlers: Parameters<ChatApiClient["stream"]>[2];
+    const api = questionApi(document, { capabilities: ["reversible-history"] });
+    api.commands = async () => [{ name: "undo", description: "Undo", argumentHint: "", kind: "local-operation" }];
+    api.undo = async () => { undos++; return undo.promise; };
+    api.snapshot = async () => {
+      heads++;
+      if (phase === "initial") return { ...snapshot("one"), cursor: cursorAt(0), items: [answer("Before undo")] };
+      if (phase === "refreshing") return refreshHead.promise;
+      if (phase === "extra") return extraHead.promise;
+      return { ...snapshot("one"), cursor: cursorAt(1), items: [answer("Image final")] };
+    };
+    api.stream = (_id, _cursor, next) => {
+      const index = live.push(true) - 1;
+      handlers = next;
+      return { close() { live[index] = false; } };
+    };
+    try {
+      const { initChat } = await import(`./ui.ts?undo-refresh-extra-read-resync=${Date.now()}`);
+      initChat(api);
+      await waitUntil(() => live.length === 1 && document.querySelector('[data-chat-item-id="answer:image"]') !== null);
+      const input = document.querySelector<HTMLTextAreaElement>("#chat-input")!;
+      submit(document.querySelector<HTMLFormElement>("#chat-composer")!, input, "/undo");
+      await waitUntil(() => undos === 1);
+      phase = "refreshing";
+      const before = heads;
+      undo.resolve({ outcome: "changed", state: { staged: true, canUndo: true, canRedo: true, revertedMessages: [] }, restoredDraft: { text: "Undo draft" } });
+      await waitUntil(() => heads === before + 1, () => `heads ${heads}`);
+      // A visual finishes during the first read, so undo reads once more.
+      handlers!.event({ type: "conversation.status", generation: "g", sequence: 1, conversationId: "one", status: "idle" }, cursorAt(1));
+      handlers!.resync({ type: "resync", generation: "g", sequence: 1, conversationId: "one", reason: "conversation-rewritten" });
+      phase = "extra";
+      refreshHead.resolve({ ...snapshot("one"), cursor: cursorAt(0), items: [answer("Image pending")] });
+      await waitUntil(() => heads === before + 2, () => `heads ${heads}`);
+      // Another resync behind the view closes the stream the first read
+      // installed while the extra read runs, and that read fails. Undo has no
+      // read left, so recovery must answer the resync.
+      handlers!.resync({ type: "resync", generation: "g", sequence: 1, conversationId: "one", reason: "conversation-rewritten" });
+      phase = "final";
+      extraHead.reject(new Error("extra read failed"));
+      await waitUntil(() => document.querySelector('[data-chat-item-id="answer:image"]')?.textContent?.includes("Image final") === true,
+        () => `answer ${document.querySelector('[data-chat-item-id="answer:image"]')?.textContent}; heads ${heads}`);
+      expect(document.querySelector("#chat-composer-error")?.textContent ?? "").not.toContain("could not be refreshed");
+      expect(input.value).toBe("Undo draft");
+      expect(heads).toBe(before + 3);
+      expect(live).toEqual([false, false, true]);
+    } finally { window.dispatchEvent(new Event("pagehide")); }
+  });
+
   for (const range of ["complete", "partial", "removed-boundary", "tool-boundary"] as const) test(`bulk resync retains the loaded history range from fresh capped pages and the reading anchor: ${range}`, async () => {
     const { document, window } = parseHTML(html);
     installDomGlobals(document, window);

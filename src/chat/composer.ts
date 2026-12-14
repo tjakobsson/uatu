@@ -21,6 +21,9 @@ const TOO_LATE = "Too late — already delivered";
 export function steersWhileBusy(declares: (capability: ChatCapability) => boolean): boolean {
   return declares("steering") || declares("immediate-steering");
 }
+/** Where a resync swallowed by a history operation sits against the view's
+ * applied position: at or behind it (a finished visual's), or ahead of it. */
+type HistoryResync = "behind" | "ahead";
 const messageOf = (error: unknown) => error instanceof Error ? error.message : "Chat failed";
 
 /** Projection stays with its existing owner. These operations run synchronously;
@@ -41,6 +44,9 @@ export interface ComposerConversation {
   consumeConfiguration(id: string, stage: unknown): void;
   imageSupport(): { supported: true } | { supported: false; modelName: string };
   refresh(id: string, pending?: { id: string; action: PendingQueueAction }): Promise<boolean>;
+  /** Starts the selected conversation's resync recovery, as a resync arriving
+   * now would: a history operation hands over one its reads left unanswered. */
+  recover(id: string): void;
 }
 
 /** Storage adapter owns persistence and the visible textarea, never capture or
@@ -95,12 +101,13 @@ export class Composer {
   private readonly answers = new Map<string, { question: string; text: string; failed?: boolean }>();
   private readonly generating = new Set<string>();
   private readonly histories = new Set<string>();
-  // Resyncs swallowed during a history operation, by conversation: true when
-  // the resync is at or behind the view's applied position. That one shares
-  // an applied event's sequence (a finished visual's), so a read that was
-  // already running cannot cover it by catch-up; one ahead of the view is the
-  // rewrite's own, which the read after the rewrite answers past.
-  private readonly historyResyncs = new Map<string, boolean>();
+  // Resyncs swallowed during a history operation, by conversation. One
+  // "behind" the view shares an applied event's sequence (a finished
+  // visual's), so a read that was already running cannot cover it by
+  // catch-up; one "ahead" is the rewrite's own, which a read after the
+  // rewrite answers past once it installs. A mark the operation's last read
+  // leaves unanswered goes to recovery when the operation ends.
+  private readonly historyResyncs = new Map<string, HistoryResync>();
   private readonly historyRefresh = new Set<string>();
   private readonly historyRetries = new Map<string, { operation: HistoryOperation; messageId?: string; requestId: string; result?: ReversibleHistoryResult }>();
   // A held /reload refreshes its owning agent's catalogs only when its own
@@ -136,7 +143,7 @@ export class Composer {
     // conversation), assume behind: one extra read is the safe cost.
     const behind = !resync || view?.conversationId !== id
       || (view.generation === resync.generation && resync.sequence <= view.sequence);
-    this.historyResyncs.set(id, this.historyResyncs.get(id) || behind);
+    this.historyResyncs.set(id, behind || this.historyResyncs.get(id) === "behind" ? "behind" : "ahead");
     return true;
   }
   acceptedDrafts(id: string) { return [...(this.unknown.get(id) ?? [])]; }
@@ -698,6 +705,11 @@ export class Composer {
     } finally {
       this.histories.delete(id);
       this.busy = false;
+      // A resync left unanswered closed the stream or left a visual pending.
+      // A shown reconnect error leaves reconnecting to the user's retry.
+      if (this.historyResyncs.delete(id) && !this.disposed && !this.historyRefresh.has(id) && this.conversation.selected() === id) {
+        this.conversation.recover(id);
+      }
       this.changed();
     }
   }
@@ -710,13 +722,17 @@ export class Composer {
       // arrives during it is a finished visual's, which its catch-up cannot
       // apply, so read once more.
       this.historyResyncs.delete(id);
-      let refreshed = await this.conversation.refresh(id);
-      if (this.historyResyncs.get(id) && !this.disposed && this.conversation.selected() === id) {
+      let installed = await this.conversation.refresh(id);
+      let refreshed = installed;
+      if (this.historyResyncs.get(id) === "behind" && !this.disposed && this.conversation.selected() === id) {
+        this.historyResyncs.delete(id);
         // The rewrite is installed once the first read succeeds; a failed
         // extra read must not report the undo as unrefreshed.
-        refreshed = (await this.conversation.refresh(id)) || refreshed;
+        installed = await this.conversation.refresh(id);
+        refreshed = installed || refreshed;
       }
-      this.historyResyncs.delete(id);
+      // Any other resync during the last read stays marked for recovery.
+      if (installed && this.historyResyncs.get(id) === "ahead") this.historyResyncs.delete(id);
       if (this.disposed) return;
       if (this.conversation.selected() === id && !refreshed) {
         this.historyRefresh.add(id);

@@ -202,7 +202,12 @@ During undo, redo or revert the composer takes resyncs instead of recovery.
 Its refresh after the rewrite reads past the rewrite's own resync, but a
 resync at or behind the view's applied position that arrives during that read
 is a finished visual's, so the composer reads once more. It reads at most once
-more, and a failed extra read leaves the first read's result standing.
+more, and a failed extra read leaves the first read's result standing. Only
+that refresh answers a resync arriving during it, and only the rewrite's own
+once the read installs. Any other resync during an operation's last read goes
+to recovery when the operation ends, as if it had arrived then, unless the
+conversation is no longer selected or a reconnect error already asks for a
+retry.
 
 ## Risks / Trade-offs
 
