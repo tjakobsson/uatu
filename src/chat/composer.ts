@@ -95,7 +95,12 @@ export class Composer {
   private readonly answers = new Map<string, { question: string; text: string; failed?: boolean }>();
   private readonly generating = new Set<string>();
   private readonly histories = new Set<string>();
-  private readonly historyResyncs = new Set<string>();
+  // Resyncs swallowed during a history operation, by conversation: true when
+  // the resync is at or behind the view's applied position. That one shares
+  // an applied event's sequence (a finished visual's), so a read that was
+  // already running cannot cover it by catch-up; one ahead of the view is the
+  // rewrite's own, which the read after the rewrite answers past.
+  private readonly historyResyncs = new Map<string, boolean>();
   private readonly historyRefresh = new Set<string>();
   private readonly historyRetries = new Map<string, { operation: HistoryOperation; messageId?: string; requestId: string; result?: ReversibleHistoryResult }>();
   // A held /reload refreshes its owning agent's catalogs only when its own
@@ -124,7 +129,13 @@ export class Composer {
   sideGenerating(id: string): boolean { return this.generating.has(id); }
   historyBusy(id: string): boolean { return this.histories.has(id); }
   needsHistoryRefresh(id: string): boolean { return this.historyRefresh.has(id); }
-  historyResync(id: string): boolean { if (!this.histories.has(id)) return false; this.historyResyncs.add(id); return true; }
+  historyResync(id: string, resync?: { generation: string; sequence: number }): boolean {
+    if (!this.histories.has(id)) return false;
+    const view = this.conversation.read();
+    const behind = !resync || view?.conversationId !== id || view.generation === resync.generation && resync.sequence <= view.sequence;
+    this.historyResyncs.set(id, this.historyResyncs.get(id) || behind);
+    return true;
+  }
   acceptedDrafts(id: string) { return [...(this.unknown.get(id) ?? [])]; }
   acceptSnapshot(snapshot: ConversationSnapshot, acceptedDrafts: ChatProjection["acceptedDrafts"]): ChatProjection {
     let current = this.protect(projectionFromSnapshot(snapshot, acceptedDrafts));
@@ -692,7 +703,14 @@ export class Composer {
     this.retries.delete(id);
     this.generations.set(id, (this.generations.get(id) ?? 0) + 1);
     if (this.conversation.selected() === id) {
-      const refreshed = await this.conversation.refresh(id);
+      // This read covers any resync before it. One behind the view that
+      // arrives during it is a finished visual's, which its catch-up cannot
+      // apply, so read once more.
+      this.historyResyncs.delete(id);
+      let refreshed = await this.conversation.refresh(id);
+      if (this.historyResyncs.get(id) && !this.disposed && this.conversation.selected() === id) {
+        refreshed = await this.conversation.refresh(id);
+      }
       this.historyResyncs.delete(id);
       if (this.disposed) return;
       if (this.conversation.selected() === id && !refreshed) {

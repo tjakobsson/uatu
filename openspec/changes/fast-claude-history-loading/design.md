@@ -198,8 +198,10 @@ recovery, and recovery reads again without waiting out its backoff. The log
 cannot replay a resync, and a visual's resync shares its terminal event's
 sequence, so sequence coverage alone would install the head's pending visual
 metadata.
-Other refreshes, such as the one after undo, redo or revert, are not fenced
-by resyncs: that refresh is the only read the rewrite gets.
+During undo, redo or revert the composer takes resyncs instead of recovery.
+Its refresh after the rewrite reads past the rewrite's own resync, but a
+resync at or behind the view's applied position that arrives during that read
+is a finished visual's, so the composer reads once more.
 
 ## Risks / Trade-offs
 

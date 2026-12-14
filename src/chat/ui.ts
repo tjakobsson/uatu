@@ -3089,9 +3089,9 @@ export function initChat(api = new ChatApiClient()): void {
           scheduleRender(true, true, event.type === "item.text_delta" || (event.type === "item.upsert" && event.item.type === "assistant_message" && event.item.completedAt === undefined && isLiveConversationStatus(projection.status)));
         }
       },
-      resync: () => {
+      resync: event => {
         if (token !== selectionGeneration) return;
-        if (!composer.historyResync(conversationId)) recoverSelectedConversation(conversationId, true);
+        if (!composer.historyResync(conversationId, event)) recoverSelectedConversation(conversationId, true);
       },
       error: error => { if (token === selectionGeneration) interruptions.report("conversation", error); },
       // Transport is healthy again. Cursor replay and `resync` still own

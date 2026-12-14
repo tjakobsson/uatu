@@ -3195,6 +3195,58 @@ describe("chat reversible-history composer", () => {
     } finally { window.dispatchEvent(new Event("pagehide")); }
   });
 
+  test("undo's refresh re-reads when a visual finishes during its read", async () => {
+    const { document, window } = parseHTML(html);
+    installDomGlobals(document, window);
+    document.documentElement.setAttribute("data-ui-mode", "desktop");
+    document.documentElement.setAttribute("data-chat-panel", "open");
+    stubConversationSelect(document);
+    const cursorAt = (sequence: number) => btoa(JSON.stringify({ v: 1, g: "g", s: sequence }));
+    const answer = (markdown: string) => ({ id: "answer:image", type: "assistant_message" as const, createdAt: 1, markdown });
+    const undo = deferred<ReversibleHistoryResult>();
+    const refreshHead = deferred<ConversationSnapshot>();
+    let phase: "initial" | "refreshing" | "final" = "initial";
+    let heads = 0, undos = 0, streams = 0;
+    let handlers: Parameters<ChatApiClient["stream"]>[2];
+    const api = questionApi(document, { capabilities: ["reversible-history"] });
+    api.commands = async () => [{ name: "undo", description: "Undo", argumentHint: "", kind: "local-operation" }];
+    api.undo = async () => { undos++; return undo.promise; };
+    api.snapshot = async () => {
+      heads++;
+      if (phase === "initial") return { ...snapshot("one"), cursor: cursorAt(0), items: [answer("Before undo")] };
+      if (phase === "refreshing") return refreshHead.promise;
+      return { ...snapshot("one"), cursor: cursorAt(1), items: [answer("Image final")] };
+    };
+    api.stream = (_id, _cursor, next) => { handlers = next; streams++; return { close() {} }; };
+    try {
+      const { initChat } = await import(`./ui.ts?undo-refresh-visual-resync=${Date.now()}`);
+      initChat(api);
+      await waitUntil(() => streams === 1 && document.querySelector('[data-chat-item-id="answer:image"]') !== null);
+      const input = document.querySelector<HTMLTextAreaElement>("#chat-input")!;
+      submit(document.querySelector<HTMLFormElement>("#chat-composer")!, input, "/undo");
+      await waitUntil(() => undos === 1);
+      phase = "refreshing";
+      const before = heads;
+      undo.resolve({ outcome: "changed", state: { staged: true, canUndo: true, canRedo: true, revertedMessages: [] }, restoredDraft: { text: "Undo draft" } });
+      await waitUntil(() => heads === before + 1, () => `heads ${heads}`);
+      // A visual finishes while the refresh reads the head: its terminal
+      // event and a same-sequence resync arrive, and the head answers from
+      // before the visual was finalized. Catch-up replays the terminal event
+      // over that pending metadata, so only another read shows the final one.
+      handlers!.event({ type: "conversation.status", generation: "g", sequence: 1, conversationId: "one", status: "idle" }, cursorAt(1));
+      handlers!.resync({ type: "resync", generation: "g", sequence: 1, conversationId: "one", reason: "conversation-rewritten" });
+      phase = "final";
+      refreshHead.resolve({ ...snapshot("one"), cursor: cursorAt(0), items: [answer("Image pending")] });
+      await waitUntil(() => input.value === "Undo draft"
+        || document.querySelector("#chat-composer-error")?.textContent?.includes("could not be refreshed") === true,
+        () => `input ${input.value}; error ${document.querySelector("#chat-composer-error")?.textContent}`);
+      expect(document.querySelector("#chat-composer-error")?.textContent ?? "").not.toContain("could not be refreshed");
+      expect(input.value).toBe("Undo draft");
+      expect(heads).toBe(before + 2);
+      expect(document.querySelector('[data-chat-item-id="answer:image"]')?.textContent).toContain("Image final");
+    } finally { window.dispatchEvent(new Event("pagehide")); }
+  });
+
   for (const range of ["complete", "partial", "removed-boundary", "tool-boundary"] as const) test(`bulk resync retains the loaded history range from fresh capped pages and the reading anchor: ${range}`, async () => {
     const { document, window } = parseHTML(html);
     installDomGlobals(document, window);
