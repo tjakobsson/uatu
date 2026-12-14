@@ -22,7 +22,7 @@
 // uatu never merges. The review dialog's "Add line comments" (from any
 // review button) opens Files changed with a composer on the first file's
 // first non-blank changed line. The tabs row holds the one review button
-// (diff-review.ts; Review, or Finish (n)) on touch and desktop alike and, on
+// (diff-review.ts; Review, or ✎ n Finish review) on touch and desktop alike and, on
 // Files changed, Jump to file. On a phone the preview header is a title row
 // (#n, the title in up to two lines, Open on GitHub and text size; a viewed
 // PR has the switcher's Viewing strip above it instead) over the tabs row;

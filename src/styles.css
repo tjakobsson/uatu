@@ -15675,3 +15675,9 @@ html[data-ui-mode="desktop"][data-preview-kind="pull-request"] .preview-toolbar 
 html[data-ui-mode="desktop"][data-preview-kind="pull-request"] #preview-title { line-height: 1.35; }
 
 html[data-preview-kind="pull-request"] #preview-path { word-break: normal; overflow-wrap: anywhere; }
+
+/* The tabs row's Finish review: the narrowest phones keep "Finish" (the
+   button is named "Finish review (n)" either way). */
+@media (max-width: 374px) {
+  #pr-view-review .pr-header-review-word { display: none; }
+}

@@ -1269,10 +1269,11 @@ export function renderReviewBar(bar: HTMLElement, detail: PullRequestDetail, rep
   if (detail.pendingReview && count > 0) {
     const comments = plural(count, "pending comment", "pending comments");
     bar.className = `${base} is-active${paused ? " is-paused" : ""}`;
-    // In the tabs row it is one short button: the count and Finish (named in
-    // full). The desktop bars say what is pending and hold Discard review.
+    // In the tabs row it is one short button: the count and Finish review
+    // (named in full; the narrowest phones drop "review"). The desktop bars
+    // say what is pending and hold Discard review.
     bar.innerHTML = header
-      ? `<button type="button" class="gh-button gh-button-primary" data-review-finish aria-label="${reviewActionLabel(count)}" title="${escapeHtmlAttribute(paused ?? `${reviewActionLabel(count)}: publish your pending comments as a comment, approval or change request`)}"${paused ? ` disabled aria-describedby="${reasonId}"` : ""}><span class="pr-header-review-count" aria-hidden="true">✎ ${count}</span> Finish</button>${reason}`
+      ? `<button type="button" class="gh-button gh-button-primary" data-review-finish aria-label="${reviewActionLabel(count)}" title="${escapeHtmlAttribute(paused ?? `${reviewActionLabel(count)}: publish your pending comments as a comment, approval or change request`)}"${paused ? ` disabled aria-describedby="${reasonId}"` : ""}><span class="pr-header-review-count" aria-hidden="true">✎ ${count}</span> Finish<span class="pr-header-review-word"> review</span></button>${reason}`
       : `<span class="gh-pill gh-pill-solid-attention">Review in progress</span>
       <span class="pr-review-bar-text"><strong>${comments}</strong> on #${pr.number} · visible only to you until submitted</span>
       <span class="pr-review-bar-actions">

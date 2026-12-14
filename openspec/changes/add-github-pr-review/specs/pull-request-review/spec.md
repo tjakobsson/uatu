@@ -65,7 +65,7 @@ The viewer's pending reviews on pull requests other than the one shown SHALL sta
 
 #### Scenario: The review button on a phone
 - **WHEN** the reviewer opens a pull request on a 390×844 touch device
-- **THEN** the one review button is in the pull request's tabs row, pinned with it, on Conversation and on Files changed: `Review`, or with 2 pending comments a `✎ 2` badge and Finish, named `Finish review (2)`; no separate review band takes the diff's rows, and the pull request tabs are at least 44px tall
+- **THEN** the one review button is in the pull request's tabs row, pinned with it, on Conversation and on Files changed: `Review`, or with 2 pending comments a `✎ 2` badge and `Finish review` (just `Finish` on a phone narrower than 375px), named `Finish review (2)` everywhere, the same words as the Pull request pane; no separate review band takes the diff's rows, and the pull request tabs are at least 44px tall
 - **AND** Discard review is in the review dialog, beside its pending comments
 
 #### Scenario: The review button on a desktop
@@ -79,7 +79,7 @@ The viewer's pending reviews on pull requests other than the one shown SHALL sta
 
 #### Scenario: A phone in landscape
 - **WHEN** the reviewer opens Files changed on an 844×390 touch device
-- **THEN** the pull request's header is one slim pinned row: the number and title (up to two lines), the tabs, the review button (`Review`, or the pending count and Finish), Open on GitHub, Jump to file and the text size buttons
+- **THEN** the pull request's header is one slim pinned row: the number and title (up to two lines), the tabs, the review button (`Review`, or the pending count and Finish review), Open on GitHub, Jump to file and the text size buttons
 - **AND** the tab bar is a slim row of icons (40px, each tab's tap box still 44px, its label still its name), and at least 10 lines of the first file's diff show without scrolling
 - **AND** while the files scroll only that header row, the current file's header (40px, its buttons keeping 44px tap boxes) and the tab bar stay pinned: at most 100px over the diff
 

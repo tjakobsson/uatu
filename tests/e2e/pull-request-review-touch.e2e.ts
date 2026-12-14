@@ -226,6 +226,10 @@ for (const [orientation, device] of [["portrait", PORTRAIT], ["landscape", LANDS
       await page.goto("/");
       await addPendingComment(page, 642, "docs/pr-review.md", 1);
       await openPullRequest(page, "pr=642&tab=files");
+      // The same words as the pane and the desktop: Finish review.
+      await expect(reviewButton(page)).toHaveAccessibleName("Finish review (1)");
+      expect(await reviewButton(page).evaluate(element => (element as HTMLElement).innerText.replace(/\s+/g, " ").trim())).toBe("✎ 1 Finish review");
+      expect((await reviewButton(page).boundingBox())!.height).toBeLessThan(50);
       await page.evaluate(() => window.scrollTo(0, 900));
       await tapCentre(page, reviewButton(page));
       const dialog = reviewDialog(page);
@@ -345,5 +349,7 @@ test.describe("narrow phone", () => {
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
     }
     await expect(reviewButton(page)).toHaveAccessibleName("Finish review (1)");
+    // The narrowest phones keep the short word.
+    expect(await reviewButton(page).evaluate(element => (element as HTMLElement).innerText.replace(/\s+/g, " ").trim())).toBe("✎ 1 Finish");
   });
 });
