@@ -682,6 +682,26 @@ describe("removing registrations whose files were deleted outside Uatu (#504)", 
     expect(await stateOf(childId)).toMatchObject({ availability: "missing" });
   });
 
+  // The state list's branch is HEAD's fact alone. A worktree whose HEAD
+  // cannot be read (or whose folder is gone) reports no branch, so the
+  // switcher says `Branch unknown` rather than the registered name.
+  test("a worktree with an unreadable HEAD reports no branch, never its registered name", async () => {
+    const { children } = await onboardFamily("headless");
+    const [unreadableId, goneId] = children as [string, string];
+    const unreadable = registry.byId(unreadableId)!;
+    expect(await stateOf(unreadableId)).toMatchObject({ branch: unreadable.displayName });
+    // The worktree's `.git` file points at a gitdir that is not there.
+    await writeFile(path.join(unreadable.path, ".git"), "gitdir: /nonexistent/uatu-headless\n");
+    const state = await stateOf(unreadableId);
+    expect(state.branch).toBeUndefined();
+    expect(state.detached).toBeUndefined();
+    expect(state.displayName).toBe(unreadable.displayName);
+    await rm(registry.byId(goneId)!.path, { recursive: true, force: true });
+    const gone = await stateOf(goneId);
+    expect(gone).toMatchObject({ availability: "missing" });
+    expect(gone.branch).toBeUndefined();
+  });
+
   test("a plain folder deleted outside Uatu is reported missing, and a present one is not", async () => {
     const folder = path.join(path.dirname(registry.byId(atlasId)!.path), "plain-docs");
     await mkdir(folder, { recursive: true });

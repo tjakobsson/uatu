@@ -153,6 +153,11 @@
      custom properties cascade through the shadow boundary, so setting
      this here is enough to make the diff body track our shared mono face. */
   --diffs-font-family: var(--mono-font-family);
+  /* Line numbers of added and removed lines: Pierre's defaults sit near 3:1
+     on their tinted rows (2.9:1 green in light, 3.3:1 red in dark); these
+     reach 4.5:1. */
+  --diffs-fg-number-addition-override: light-dark(#1a7f37, #5ecc71);
+  --diffs-fg-number-deletion-override: light-dark(#cf222e, #ff8182);
 
   /* Embedded terminal palette. The light-on-dark scheme stays consistent
      across uatu's overall light theme — terminals look wrong when bright. */
@@ -366,6 +371,25 @@ body.is-resizing-sidebar {
 
 .app-shell.is-sidebar-collapsed .sidebar-rail {
   display: flex;
+}
+
+/* The rail's switcher: its attention badge sits on the glyph's corner. */
+.rail-switcher {
+  position: relative;
+}
+
+.rail-switcher[hidden] {
+  display: none;
+}
+
+.rail-switcher[data-stopped] .switcher-glyph {
+  opacity: 0.55;
+}
+
+.rail-switcher .hub-activity-badge:not([hidden]) {
+  position: absolute;
+  top: -3px;
+  right: -4px;
 }
 
 /* Titlebar-inset contract with UatuCode Desktop (desktop-titlebar-inset
@@ -615,10 +639,9 @@ html.uatu-desktop-host
   position: relative;
 }
 
-/* Hub workspace switcher — visible only when the session is served through
-   a uatu hub (see shell/hub-nav.ts). A full-width row under the brand
-   header, same shape as the Terminal row; the dropdown reuses the
-   panels-menu surface. */
+/* The workspace switcher (shell/switcher.ts). Desktop: the sidebar header's
+   chip. Touch: the tab bar's switcher button (below). Both open one dialog:
+   a panel under the chip on desktop, a full-height sheet on touch. */
 .sidebar-hub-row {
   position: relative;
   /* Top padding mirrors the mode row's gap so the switcher breathes from
@@ -631,92 +654,61 @@ html.uatu-desktop-host
   display: none;
 }
 
+.switcher-chip {
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
 .hub-toggle-button {
   appearance: none;
   width: 100%;
+  min-height: 2.1rem;
   display: flex;
   align-items: center;
   gap: 0.45rem;
   padding: 0.4rem 0.6rem;
   background: transparent;
-  border: 1px solid var(--border-soft);
-  border-radius: 6px;
+  border: 0;
   color: var(--text-strong);
   cursor: pointer;
   font: inherit;
-  font-size: 0.82rem;
+  font-size: 0.85rem;
   font-weight: 600;
   text-align: left;
 }
 
 .hub-toggle-button:hover {
   background: var(--surface-muted);
-  border-color: var(--border-medium);
 }
 
-.hub-toggle-button svg {
+.hub-toggle-button[data-stopped] .hub-toggle-label,
+.hub-toggle-button[data-stopped] .switcher-chip-glyph {
+  opacity: 0.6;
+}
+
+.hub-toggle-button .switcher-chevron {
   color: var(--text-subtle);
   flex-shrink: 0;
 }
 
-/* The current checkout's branch, beside a main checkout's name on the chip. */
-.hub-toggle-branch {
-  margin-inline-start: 0.35rem;
+/* The branch glyph, with the session's liveness as a small dot on it. */
+.switcher-chip-glyph {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
   color: var(--text-subtle);
-  font-weight: 400;
 }
 
-/* A repository's non-interactive header inside the menu: it names the
-   repository and owns its one fork control; the checkout rows below it are
-   the things you can switch to. A band, like the Hub dashboard's own group
-   heading, so the eye lands on the repository boundary before the rows.
-   --surface-track rather than --surface-muted: the muted/subtle/raised tiers
-   all collapse onto #161b22 in dark, where a band painted with any of them
-   would be invisible against the menu it sits in. */
-.hub-menu-group {
-  display: flex;
-  align-items: center;
-  gap: 0.45rem;
-  padding: 0.15rem 0.4rem;
-  border-radius: 0.3rem;
-  background: var(--surface-track);
-  color: var(--text-strong);
-  font-size: 0.74rem;
-  font-weight: 700;
-  letter-spacing: 0.02em;
-}
-
-/* The repository's name takes the row and gives way to the fork control,
-   which the flex rule below pins to the trailing edge. */
-.hub-menu-group .hub-menu-label {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* At the header's trailing edge — the same edge a row's status text ends on
-   — while keeping a 44px tap target. */
-.hub-menu-fork {
-  flex: 0 0 auto;
-  margin-inline-start: auto;
-  min-width: 44px;
-  min-height: 44px;
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  padding: 0;
-  background: transparent;
-  border: 0;
-  border-radius: 0.3rem;
-  color: inherit;
-  cursor: pointer;
-}
-
-.hub-menu-fork:hover {
-  background: var(--surface-subtle);
-  color: var(--text-strong);
+.switcher-chip-glyph .indicator-dot {
+  position: absolute;
+  right: -2px;
+  bottom: -1px;
+  width: 7px;
+  height: 7px;
+  border: 1.5px solid var(--surface);
+  box-sizing: content-box;
 }
 
 .hub-toggle-label {
@@ -727,105 +719,25 @@ html.uatu-desktop-host
   white-space: nowrap;
 }
 
-/* A repository or two is enough to make this menu taller than the phone it
-   is open on, and in touch mode it sits inside a fullscreen `overflow:
-   hidden` Files pane pinned above the tab bar — so its last rows, Sign out
-   among them, were simply cut off and unreachable. It scrolls instead,
-   bounded by what is visible below its own top edge. The pixel bound is
-   measured at open time (shell/hub-nav.ts sets --hub-menu-max-height,
-   because the top depends on the header above it); the fallback keeps a
-   sane bound before that runs and if it never does. */
-.hub-menu {
-  left: 0.75rem;
-  right: 0.75rem;
-  min-width: 0;
-  max-height: var(--hub-menu-max-height, calc(100dvh - 12rem));
-  overflow-y: auto;
-  /* A flick that reaches the end of the menu must not start scrolling the
-     page (or the fullscreen Files pane) behind it. */
-  overscroll-behavior: contain;
-  -webkit-overflow-scrolling: touch;
-}
-
-/* The connection chip's live-dot treatment, available to the hub switcher's
-   standalone dots (the base .indicator-dot rules only color the dot inside
+/* The live dot (the base .indicator-dot rules only color the dot inside
    .connection-state). */
 .hub-toggle-button .indicator-dot.is-live,
-.hub-menu .indicator-dot.is-live {
+.switcher .indicator-dot.is-live {
   background: var(--success);
   animation: uatu-pulse 1.8s ease-in-out infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .hub-toggle-button .indicator-dot.is-live,
-  .hub-menu .indicator-dot.is-live {
+  .switcher .indicator-dot.is-live {
     animation: none;
   }
 }
 
-.hub-menu-item {
-  display: flex;
-  align-items: center;
-  gap: 0.45rem;
-  padding: 0.35rem 0.4rem;
-  color: var(--text-strong);
-  font-size: 0.78rem;
-  border-radius: 0.3rem;
-  text-decoration: none;
-}
-
-.hub-menu-item:hover {
-  background: var(--surface-subtle);
-  text-decoration: none;
-}
-
-.hub-menu-item[aria-current="true"] {
-  font-weight: 700;
-}
-
-.hub-menu-item .hub-menu-label {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.hub-menu-provenance, .hub-menu-branch {
-  display: block;
-  color: var(--text-subtle);
-  font-size: 0.7rem;
-  font-weight: 400;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.hub-menu-item .hub-menu-state {
-  color: var(--text-subtle);
-  font-size: 0.7rem;
-  flex-shrink: 0;
-}
-
-/* Other workspaces' live activity (hub-nav's activity consumer). In the
-   menu, the state column names it; on the collapsed chip, a badge summarizes
-   it — a warm count pill when an interaction awaits the user, a pink
-   count pill when work finished unviewed, a quiet accent dot while agents
-   merely work — so the three read as three levels. The chip button's
-   aria-label carries the same words. */
-.hub-menu-item .hub-menu-state.is-awaiting {
-  color: var(--attention);
-  font-weight: 600;
-}
-
-.hub-menu-item .hub-menu-state.is-working {
-  color: var(--accent);
-}
-
-.hub-menu-item .hub-menu-state.is-finished {
-  color: var(--finished);
-  font-weight: 400;
-}
-
+/* Other workspaces' activity: a warm count pill when an interaction awaits
+   the user, a pink count pill when work finished unviewed, a quiet accent
+   dot while agents merely work — three levels. The controls' names carry
+   the same words. */
 .hub-activity-badge {
   display: inline-grid;
   place-items: center;
@@ -854,8 +766,7 @@ html.uatu-desktop-host
 }
 
 /* The finished pill shares the awaiting pill's box, so the chip does not
-   change height as one badge gives way to the other; only the tone differs,
-   and it never pulses — nothing is waiting on the user. */
+   change height as one badge gives way to the other. */
 .hub-activity-badge.is-finished {
   min-width: 1.15rem;
   height: 1.15rem;
@@ -883,17 +794,723 @@ html.uatu-desktop-host
   }
 }
 
-.hub-menu-divider {
-  margin: 0.3rem 0.15rem;
+/* --- The dialog -------------------------------------------------------------- */
+
+.switcher-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1400;
+  background: transparent;
+}
+
+html[data-ui-mode="touch"] .switcher-backdrop {
+  background: rgba(1, 4, 9, 0.55);
+}
+
+.switcher-backdrop[hidden],
+.switcher[hidden] {
+  display: none;
+}
+
+.switcher {
+  position: fixed;
+  z-index: 1500;
+  top: var(--switcher-top, 6rem);
+  left: var(--switcher-left, 0.75rem);
+  width: min(29rem, calc(100vw - 1rem));
+  max-height: calc(100dvh - var(--switcher-top, 6rem) - 0.75rem);
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  border: 1px solid var(--border-medium);
+  border-radius: 0.75rem;
+  background: var(--surface-raised);
+  color: var(--text-strong);
+  box-shadow: 0 16px 48px light-dark(rgba(15, 23, 42, 0.22), rgba(0, 0, 0, 0.6));
+  font-size: 0.9rem;
+  outline: none;
+}
+
+.switcher-grab {
+  display: none;
+}
+
+.switcher-lists {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1 1 auto;
+}
+
+.switcher-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.4rem 0.4rem 0.2rem 1rem;
+  flex: 0 0 auto;
+}
+
+/* Desktop: the panel hangs from the chip, which already says what it is. */
+html:not([data-ui-mode="touch"]) .switcher-lists > .switcher-head {
+  display: none;
+}
+
+.switcher-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  font-size: 1.15rem;
+  font-weight: 700;
+}
+
+.switcher-icon-button {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 44px;
+  height: 44px;
+  padding: 0;
   border: 0;
+  border-radius: 0.5rem;
+  background: transparent;
+  color: var(--text-subtle);
+  cursor: pointer;
+}
+
+.switcher-icon-button:hover {
+  background: var(--surface-subtle);
+  color: var(--text-strong);
+}
+
+/* One grid: the status card, the search, the lists (the only part that
+   scrolls) and the footer, pinned at the bottom. A phone in landscape puts
+   the lists in a second column. */
+.switcher-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  grid-template-areas: "status" "search" "lists" "footer";
+  min-height: 0;
+  flex: 1 1 auto;
+  padding: 0.75rem 0.75rem 0;
+}
+
+.switcher-status { grid-area: status; }
+.switcher-search { grid-area: search; }
+.switcher-scroll { grid-area: lists; }
+.switcher-footer { grid-area: footer; }
+
+.switcher-status {
+  margin-bottom: 0.65rem;
+  border: 1px solid var(--border-soft);
+  border-radius: 0.6rem;
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.switcher[data-searching] .switcher-status {
+  display: none;
+}
+
+.switcher-status-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+  min-height: 44px;
+  padding: 0.2rem 0.9rem;
+}
+
+.switcher-status-key {
+  flex: 0 0 4.6rem;
+  color: var(--text-subtle);
+  font-size: 0.85rem;
+}
+
+.switcher-status-value {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.35rem;
+  font-size: 1rem;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+/* Each part is cut on its own. The repository takes only the room the
+   branch and the state leave (it starts from nothing and grows to its whole
+   name), down to a few characters; only then is the branch cut. The
+   separators and the state word ("Stopped", "Missing checkout", "Identity
+   conflict") are never cut. */
+.switcher-status-value > * {
+  flex: none;
+}
+
+.switcher-status-value strong {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.switcher-status-value .switcher-status-repo {
+  flex: 1 1 0;
+  min-width: 3ch;
+  max-width: max-content;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-subtle);
+}
+
+.switcher-status-stopped {
+  color: var(--text-subtle);
+}
+
+.switcher-start {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  min-height: 2rem;
+  padding: 0.3rem 0.8rem;
+  border: 1px solid var(--border-medium);
+  border-radius: 0.45rem;
+  background: var(--surface-raised);
+  color: var(--text-strong);
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.switcher-start:hover:not([aria-disabled="true"]) {
+  background: var(--surface-subtle);
+}
+
+html[data-ui-mode="touch"] .switcher-start {
+  min-height: 44px;
+}
+
+.switcher-search {
+  position: relative;
+  margin-bottom: 0.4rem;
+}
+
+.switcher-search svg {
+  position: absolute;
+  left: 0.85rem;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--text-subtle);
+  pointer-events: none;
+}
+
+.switcher-search input {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 44px;
+  padding: 0.5rem 0.75rem 0.5rem 2.5rem;
+  border: 1px solid var(--border-medium);
+  border-radius: 0.6rem;
+  background: var(--surface);
+  color: var(--text-strong);
+  font: inherit;
+  font-size: 0.95rem;
+}
+
+.switcher-search input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 0;
+}
+
+.switcher-scroll {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  /* The rows' sr-only text needs a containing block inside the scroller. */
+  position: relative;
+  padding-bottom: 0.5rem;
+}
+
+/* The containing block of the row actions layer below. */
+.switcher-section {
+  position: relative;
+}
+
+.switcher-section[hidden] {
+  display: none;
+}
+
+.switcher-section-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 44px;
+  margin-top: 0.35rem;
+}
+
+.switcher-section-head h3 {
+  flex: 1 1 auto;
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 700;
+}
+
+.switcher-section-action {
+  position: relative;
+  display: inline-flex;
+}
+
+/* + New: an accent text button, 44px tall. */
+.switcher-new {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  min-height: 44px;
+  padding: 0 0.25rem;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: 0.95rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.switcher-list {
+  border: 1px solid var(--border-soft);
+  border-radius: 0.6rem;
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.switcher-list:empty {
+  display: none;
+}
+
+/* Checkouts of more than one repository: a group per repository, its name a
+   small muted heading that sticks to the top of the scrolling lists while
+   its rows pass under it (and leaves with its last row). The list itself is
+   no card then, and must not clip: the cards are the groups' rows. */
+.switcher-list.is-grouped {
+  border: 0;
+  border-radius: 0;
+  background: none;
+  overflow: visible;
+}
+
+.switcher-repo-group + .switcher-repo-group {
+  margin-top: 0.35rem;
+}
+
+/* The name truncates; a path tail that tells two same-named repositories
+   apart keeps its own space and is cut only when it alone is too wide. */
+.switcher-repo-heading {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  padding: 0.3rem 0.15rem 0.25rem;
+  background: var(--surface-raised);
+  color: var(--text-subtle);
+  font-size: 0.8rem;
+  font-weight: 600;
+  line-height: 1.3;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.switcher-repo-heading > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.switcher-repo-detail {
+  flex: 0 0 auto;
+  max-width: 100%;
+  font-weight: 400;
+  /* Keeps the space before the separator. */
+  white-space: pre;
+}
+
+.switcher-repo-rows {
+  border: 1px solid var(--border-soft);
+  border-radius: 0.6rem;
+  background: var(--surface);
+  overflow: hidden;
+}
+
+/* A row's item: the row. When the checkout allows any action, its More
+   actions button is laid over the row's right end from the row actions
+   layer, and the row leaves room for it. */
+.switcher-row-item {
+  display: flex;
+  align-items: center;
   border-top: 1px solid var(--border-soft);
 }
 
-/* The divide between two repositories: the same rule as the menu's other
-   dividers, with more air around it, so consecutive groups never run
-   together. */
-.hub-menu-divider.is-group {
-  margin-block: 0.65rem 0.45rem;
+.switcher-row-item:first-child {
+  border-top: 0;
+}
+
+.switcher-row-item:hover {
+  background: var(--surface-subtle);
+}
+
+.switcher-row-item:has(> .switcher-row.is-active) {
+  background: var(--accent-soft);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+/* A row: at most two lines, the first what it is (15px), the second muted
+   and shorter (13px), at least 54px tall. Tapping it goes to the checkout. */
+.switcher-row {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  align-items: center;
+  gap: 0.7rem;
+  min-height: 54px;
+  box-sizing: border-box;
+  padding: 0.4rem 0.9rem;
+  color: var(--text-strong);
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.switcher-row:hover {
+  text-decoration: none;
+}
+
+.switcher-row-item[data-has-actions] > .switcher-row {
+  padding-right: calc(0.9rem + 32px + 0.45rem);
+}
+
+html[data-ui-mode="touch"] .switcher-row-item[data-has-actions] > .switcher-row {
+  padding-right: calc(0.9rem + 44px + 0.2rem);
+}
+
+/* The rows' More actions buttons, outside the listbox (which holds only
+   options and groups): a zero-size layer at the section's top right, each
+   button placed at its row's centre (switcher-checkouts.ts sets `top`).
+   Positioned without a z-index, so a sticky repository heading (z-index 1)
+   covers the buttons of the rows passing under it. The list's border is
+   1px. */
+.switcher-row-actions {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 0;
+  height: 0;
+}
+
+.switcher-row-more {
+  position: absolute;
+  right: calc(1px + 0.45rem);
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 0.45rem;
+  background: transparent;
+  color: var(--text-subtle);
+  cursor: pointer;
+}
+
+.switcher-row-more:hover,
+.switcher-row-more[aria-expanded="true"] {
+  background: var(--surface-raised);
+  color: var(--text-strong);
+}
+
+.switcher-row-more:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 0;
+}
+
+html[data-ui-mode="touch"] .switcher-row-more {
+  right: calc(1px + 0.2rem);
+  width: 44px;
+  height: 44px;
+}
+
+.switcher-row[aria-disabled="true"] {
+  cursor: default;
+  opacity: 0.7;
+}
+
+.switcher-row .indicator-dot {
+  flex: 0 0 auto;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--text-subtle);
+}
+
+.switcher-row .indicator-dot.is-hollow {
+  background: transparent;
+  border: 1.5px solid var(--text-subtle);
+  box-sizing: border-box;
+}
+
+/* Busy: a spinner in place of the status dot. */
+.switcher-row .indicator-dot.switcher-spinner {
+  width: 11px;
+  height: 11px;
+  background: transparent;
+  border: 2px solid color-mix(in srgb, var(--accent) 30%, transparent);
+  border-top-color: var(--accent);
+  box-sizing: border-box;
+  animation: switcher-spin 0.9s linear infinite;
+}
+
+@keyframes switcher-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .switcher-row .indicator-dot.switcher-spinner {
+    animation: none;
+  }
+}
+
+.switcher-row-text {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: 0.1rem;
+}
+
+.switcher-row-line1 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.95rem;
+  line-height: 1.3;
+}
+
+.switcher-row-line1 strong {
+  font-weight: 700;
+}
+
+/* Line 2's facts (branch, path) shrink and are cut each on its own; the
+   separators and the state word keep their width, so a long branch never
+   hides whether the checkout awaits you. */
+.switcher-row-line2 {
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  color: var(--text-subtle);
+  font-size: 0.82rem;
+  line-height: 1.3;
+}
+
+.switcher-row-line2 > * {
+  flex: 0 0 auto;
+}
+
+.switcher-row-line2 > .switcher-fact {
+  flex: 0 1 auto;
+  min-width: 1.5em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.switcher-sep {
+  margin: 0 0.3rem;
+}
+
+/* Colour on line 2 marks the one fact to act on. */
+.switcher-part.is-awaiting {
+  color: var(--attention);
+  font-weight: 600;
+}
+
+.switcher-part.is-working {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.switcher-part.is-finished {
+  color: var(--finished);
+}
+
+.switcher-footer {
+  display: flex;
+  gap: 1.25rem;
+  padding: 0.25rem 0.25rem 0.5rem;
+  border-top: 1px solid var(--border-soft);
+}
+
+.switcher-footer[hidden] {
+  display: none;
+}
+
+.switcher-footer-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--text-subtle);
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.switcher-footer-link:hover {
+  color: var(--text-strong);
+  text-decoration: none;
+}
+
+/* Touch: a full-height sheet over every tab. */
+/* --switcher-visual-top/-bottom: the visible viewport's edges while the
+   sheet is open (shell/switcher.ts), so the software keyboard never covers
+   it. A keyboard over the bottom edge also covers its safe area. */
+html[data-ui-mode="touch"] .switcher {
+  top: calc(var(--switcher-visual-top, 0px) + env(safe-area-inset-top) + 0.75rem);
+  left: 0;
+  right: 0;
+  bottom: var(--switcher-visual-bottom, 0px);
+  width: auto;
+  max-height: none;
+  border-radius: 1rem 1rem 0 0;
+  border-bottom: 0;
+  font-size: 1rem;
+  padding-bottom: max(0px, calc(env(safe-area-inset-bottom) - var(--switcher-visual-bottom, 0px)));
+}
+
+html[data-ui-mode="touch"] .switcher-grab {
+  display: block;
+  width: 2.5rem;
+  height: 4px;
+  margin: 0.5rem auto 0;
+  border-radius: 999px;
+  background: var(--border-medium);
+  flex: 0 0 auto;
+}
+
+html[data-ui-mode="touch"] .switcher-search input {
+  font-size: 16px;
+}
+
+/* A visible region too short for everything (shell/switcher.ts: a phone in
+   landscape with the keyboard up): the status card and footer fold away, so
+   the list ends above the keyboard with its rows still reachable. */
+html[data-ui-mode="touch"] .switcher[data-short] :is(.switcher-status, .switcher-footer) {
+  display: none;
+}
+
+/* A phone in landscape: two columns, the status card, search and footer on
+   the left and the lists on the right. */
+@media (max-height: 500px) {
+  html[data-ui-mode="touch"] .switcher {
+    top: calc(var(--switcher-visual-top, 0px) + env(safe-area-inset-top));
+    border-radius: 0;
+    padding-left: env(safe-area-inset-left);
+    padding-right: env(safe-area-inset-right);
+  }
+  html[data-ui-mode="touch"] .switcher-grab {
+    display: none;
+  }
+  html[data-ui-mode="touch"] .switcher-body {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+    grid-template-rows: auto auto minmax(0, 1fr) auto;
+    grid-template-areas: "status lists" "search lists" ". lists" "footer lists";
+    column-gap: 1.25rem;
+    padding-top: 0;
+  }
+  html[data-ui-mode="touch"] .switcher-scroll {
+    padding-bottom: 0.75rem;
+  }
+  html[data-ui-mode="touch"] .switcher-scroll > .switcher-section:first-of-type .switcher-section-head {
+    margin-top: 0;
+  }
+  html[data-ui-mode="touch"] .switcher-footer {
+    border-top: 0;
+  }
+}
+
+/* --- The touch tab bar's switcher button ------------------------------------- */
+
+.touch-switcher {
+  display: none;
+}
+
+/* The four tabs and the switcher: the button is about one and a half cells. */
+html[data-ui-mode="touch"][data-switcher] .touch-tab-list {
+  flex: 4 1 0;
+}
+
+html[data-ui-mode="touch"] .touch-switcher:not([hidden]) {
+  position: relative;
+  display: flex;
+  flex: 1.5 1 0;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.15rem;
+  min-width: 0;
+  padding: 0 0.4rem;
+  border: 0;
+  border-left: 1px solid var(--border-soft);
+  background: none;
+  color: var(--text-strong);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.touch-switcher-top {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  color: var(--text-subtle);
+}
+
+.touch-switcher-name {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.7rem;
+  font-weight: 700;
+}
+
+.touch-switcher .hub-activity-badge:not([hidden]) {
+  position: absolute;
+  top: 0.35rem;
+  right: 0.35rem;
+  margin: 0;
+}
+
+.touch-switcher[data-stopped] :is(.touch-switcher-top, .touch-switcher-name) {
+  opacity: 0.55;
+}
+
+/* A short touch screen: the slim bar; glyph, name and count on one line,
+   the tap box still 44px tall. */
+@media (max-height: 500px) {
+  html[data-ui-mode="touch"] .touch-switcher:not([hidden]) {
+    flex-direction: row;
+    gap: 0.45rem;
+  }
+  html[data-ui-mode="touch"] .touch-switcher::before {
+    content: "";
+    position: absolute;
+    inset: -5px 0 0;
+  }
+  html[data-ui-mode="touch"] .touch-switcher-name {
+    font-size: 0.8rem;
+  }
+  html[data-ui-mode="touch"] .touch-switcher .hub-activity-badge:not([hidden]) {
+    position: static;
+  }
 }
 
 /* Terminal touch keybar — hidden everywhere except coarse-pointer devices
@@ -2040,17 +2657,7 @@ html:not([data-ui-mode="touch"]) .app-shell:has(.terminal-panel[data-dock="right
   display: none;
 }
 
-.sidebar-notifications-row {
-  padding: 0.85rem 0.75rem 0;
-  flex-shrink: 0;
-}
-
-.sidebar-notifications-row[hidden] {
-  display: none;
-}
-
-.terminal-toggle-button,
-.sidebar-notifications-button {
+.terminal-toggle-button {
   appearance: none;
   width: 100%;
   display: flex;
@@ -2067,8 +2674,7 @@ html:not([data-ui-mode="touch"]) .app-shell:has(.terminal-panel[data-dock="right
   text-align: left;
 }
 
-.terminal-toggle-button:hover,
-.sidebar-notifications-button:hover {
+.terminal-toggle-button:hover {
   background: var(--surface-muted);
   border-color: var(--border-medium);
 }
@@ -2922,7 +3528,7 @@ html:not([data-ui-mode="touch"]) .app-shell:has(.terminal-panel[data-dock="right
 .sidebar-pane {
   display: flex;
   flex-direction: column;
-  min-height: 72px;
+  min-height: 0;
   flex: 1 1 0;
   border: 0;
   border-top: 1px solid var(--border-soft);
@@ -2973,8 +3579,8 @@ html:not([data-ui-mode="touch"]) .app-shell:has(.terminal-panel[data-dock="right
   flex-shrink: 0;
 }
 
-/* Files-pane header carries the file count and the All/Changed filter chip
-   together so reviewers can read the count and the filter state as one unit. */
+/* Header metadata (the Files count, the search summary) sits at the right
+   of the title, before the pane actions. */
 .pane-meta {
   display: inline-flex;
   align-items: center;
@@ -2989,41 +3595,46 @@ html:not([data-ui-mode="touch"]) .app-shell:has(.terminal-panel[data-dock="right
   white-space: nowrap;
 }
 
-[data-pane-id="files"] > .pane-header {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-}
-[data-pane-id="files"] > .pane-header h2 { grid-column: 1; grid-row: 1; }
-[data-pane-id="files"] > .pane-header .pane-actions { grid-column: 2; grid-row: 1; }
-[data-pane-id="files"] > .pane-header .pane-meta {
-  grid-column: 1 / -1;
-  justify-content: space-between;
-  margin-left: 0;
-  min-width: 0;
-}
+/* Files: one slim toolbar row under the header — filter modes, then the
+   filename filter. It wraps to two rows only on a very narrow sidebar. */
 [data-pane-id="files"] > .pane-body { display: flex; flex-direction: column; overflow: hidden; }
-.files-query-control { display: flex; flex: 0 0 auto; gap: 0.25rem; padding: 0.4rem 0.6rem; }
+.files-toolbar {
+  display: flex; flex: 0 0 auto; flex-wrap: wrap; align-items: center; gap: 0.35rem;
+  padding: 0.3rem 0.75rem;
+  border-bottom: 1px solid var(--border-soft);
+}
+.files-toolbar .files-pane-filter { flex: 0 0 auto; }
+.files-query-control { position: relative; display: flex; flex: 1 1 7rem; min-width: 7rem; }
 .files-query-control input {
   width: 100%; min-width: 0; border: 1px solid var(--border-soft); border-radius: 0.3rem;
-  padding: 0.35rem 0.5rem; background: var(--surface-raised); color: var(--text-strong); font: inherit; font-size: 0.75rem;
+  padding: 0.2rem 1.5rem 0.2rem 0.45rem; background: var(--surface-raised); color: var(--text-strong); font: inherit; font-size: 0.72rem;
 }
+.files-query-control input::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; }
+/* The clear button sits inside the field and shows only once there is text. */
 .files-query-control button {
-  border: 0; background: transparent; color: var(--text-subtle); cursor: pointer; min-width: 28px;
+  position: absolute; top: 0; right: 0; bottom: 0; min-width: 1.5rem;
+  border: 0; background: transparent; color: var(--text-subtle); cursor: pointer;
 }
-.recent-files { overflow: auto; flex: 1 1 0; min-height: 0; position: relative; overflow-anchor: none; }
+.files-query-control input:placeholder-shown + button { display: none; }
+/* One line per file: name, then its folder muted and truncated. recent-view.ts
+   reads --recent-row-height for its windowing. */
+.recent-files { --recent-row-height: 32px; overflow: auto; flex: 1 1 0; min-height: 0; position: relative; overflow-anchor: none; }
+html[data-ui-mode="touch"] .recent-files { --recent-row-height: 44px; }
 .recent-files > div { position: relative; }
-.recent-file { position: absolute; left: 0; right: 0; height: 56px; }
+.recent-file { position: absolute; left: 0; right: 0; height: var(--recent-row-height); }
 .recent-file-open {
   display: flex; align-items: center; gap: 0.5rem; width: 100%; height: 100%; border: 0;
-  padding: 0.35rem 0.75rem; text-align: left; background: transparent; color: var(--text-strong); cursor: pointer; font: inherit;
+  padding: 0 0.75rem; text-align: left; background: transparent; color: var(--text-strong); cursor: pointer; font: inherit;
 }
 .recent-file-open:hover { background: var(--surface-muted); }
 .recent-file-open.is-selected { background: color-mix(in srgb, var(--accent) 14%, transparent); }
 .recent-file-open:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .recent-file-icon { flex: 0 0 18px; color: var(--accent); }
 .recent-file-icon.is-binary { color: var(--text-subtle); }
-.recent-file-labels { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.recent-file-labels { display: flex; align-items: baseline; gap: 0.4rem; min-width: 0; flex: 1; }
 .recent-file-name, .recent-file-path { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.recent-file-name { flex: 0 1 auto; min-width: 3rem; }
+.recent-file-path { flex: 1 1 0; min-width: 0; }
 .recent-file-name { font-size: 0.8rem; }
 .recent-file-path, .recent-file time { font-size: 0.68rem; color: var(--text-subtle); }
 .recent-file time { flex-shrink: 0; }
@@ -3044,7 +3655,22 @@ html:not([data-ui-mode="touch"]) .app-shell:has(.terminal-panel[data-dock="right
 }
 .files-options-content label { display: flex; align-items: center; gap: 0.5rem; min-height: 32px; cursor: pointer; }
 .files-options-content input { accent-color: var(--accent); }
-html[data-ui-mode="touch"] #files-pane-filter button { min-height: 36px; }
+html[data-ui-mode="touch"] #files-pane-filter button { min-height: 30px; padding: 0 0.6rem; font-size: 0.82rem; }
+/* Touch: a slim toolbar row (about 40px). The filter folds behind a search
+   button until opened or holding a query. 16px text: iOS zooms the page on
+   focus for any text control under 16px. */
+.files-query-toggle { display: none; }
+html[data-ui-mode="touch"] .files-toolbar { padding: 0.15rem 0.5rem 0.15rem 0.75rem; }
+html[data-ui-mode="touch"] .files-query-control input { min-height: 32px; padding-top: 0; padding-bottom: 0; font-size: 16px; }
+html[data-ui-mode="touch"] .files-query-control button { min-width: 36px; }
+html[data-ui-mode="touch"] .files-query-control:not(.is-open):has(input:placeholder-shown) {
+  flex: 0 0 auto; min-width: 0; margin-left: auto;
+}
+html[data-ui-mode="touch"] .files-query-control:not(.is-open):has(input:placeholder-shown) > :not(.files-query-toggle) { display: none; }
+html[data-ui-mode="touch"] .files-query-control:not(.is-open):has(input:placeholder-shown) > .files-query-toggle {
+  position: static; display: grid; place-items: center; width: 36px; height: 32px;
+  border: 1px solid var(--border-soft); border-radius: 0.3rem; background: var(--surface-raised); color: var(--text-subtle);
+}
 .recent-files[hidden] { display: none; }
 
 /* Segmented chip: same visual primitive as the view-control, sized down to sit
@@ -3135,7 +3761,9 @@ html[data-ui-mode="touch"] #files-pane-filter button { min-height: 36px; }
   flex: 1 1 auto;
 }
 
-.sidebar-pane.is-collapsed .pane-body,
+/* [data-pane-id] out-ranks the Files pane's own `display: flex` body rule
+   below, which used to leave a folded Files pane showing its toolbar. */
+.sidebar-pane.is-collapsed[data-pane-id] > .pane-body,
 .sidebar-pane.is-collapsed .pane-resizer {
   display: none;
 }
@@ -3207,16 +3835,14 @@ html[data-ui-mode="touch"] #files-pane-filter button { min-height: 36px; }
   font-size: 0.8rem;
 }
 
-.sidebar-footer {
-  padding: 0.75rem 0;
-  border-top: 1px solid var(--border-soft);
-  flex-shrink: 0;
-}
-
 .build-badge {
-  display: inline-block;
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-family: var(--mono-font-family);
-  font-size: 0.7rem;
+  font-size: 0.65rem;
   color: var(--text-subtle);
   letter-spacing: 0.02em;
 }
@@ -4752,14 +5378,22 @@ html[data-ui-mode="touch"] #files-pane-filter button { min-height: 36px; }
     max-height: none;
   }
 
-  /* Desktop-mode stacking only: in touch mode the Files tab renders the
-     stack inside a fixed-height surface where the desktop flex allocation
-     (inline flex-basis from stored pane heights) must keep working — an
-     !important auto basis here would let content-sized panes squeeze the
-     tree. */
-  html:not([data-ui-mode="touch"]) .sidebar-pane {
+  /* Desktop-mode stacking: undragged panes size to content (with 45vh on Files)
+     so rotating from landscape to portrait never traps them at a stale fitted
+     height, while explicitly dragged/fitted panes keep their inline flex basis. */
+  html:not([data-ui-mode="touch"]) .sidebar-pane:not([data-pane-fitted="true"]) {
     flex-basis: auto !important;
     max-height: none;
+  }
+
+  html:not([data-ui-mode="touch"]) .sidebar-pane[data-pane-fitted="true"] {
+    max-height: none;
+  }
+
+  html:not([data-ui-mode="touch"]) .sidebar-pane[data-pane-fitted="true"] > .pane-body {
+    height: auto;
+    max-height: none;
+    flex: 1 1 0;
   }
 
   .pane-body {
@@ -8934,6 +9568,12 @@ html[data-ui-mode="touch"] .plan-meter {
   display: none;
 }
 
+/* Scrolling to a control (focus, scrollIntoView, the browser's own find)
+   keeps it clear of the fixed tab bar. */
+html[data-ui-mode="touch"] {
+  scroll-padding-bottom: calc(var(--tab-bar-total) + 0.5rem);
+}
+
 html[data-ui-mode="touch"] .touch-tab-bar {
   display: flex;
   position: fixed;
@@ -8945,6 +9585,25 @@ html[data-ui-mode="touch"] .touch-tab-bar {
   padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
   background: var(--surface-raised);
   border-top: 1px solid var(--border-soft);
+}
+
+/* A short touch screen (a phone in landscape): a slim bar of icons. Each
+   tab's tap box still reaches 44px, upwards over the bar's 1px edge and 4px
+   beyond it; the labels stay the tabs' names. */
+@media (max-height: 500px) {
+  html[data-ui-mode="touch"] { --tab-bar-height: 40px; }
+  html[data-ui-mode="touch"] .touch-tab-label {
+    position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap;
+  }
+  html[data-ui-mode="touch"] .touch-tab::before { content: ""; position: absolute; inset: -5px 0 0; }
+  html[data-ui-mode="touch"] .touch-tab-badge { top: 0.35rem; }
+}
+
+/* The tablist inside the <nav> landmark lays the tabs out. */
+.touch-tab-list {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .touch-tab {
@@ -9020,6 +9679,19 @@ html[data-ui-mode="touch"] .mode-glyph-desktop {
 
 html[data-ui-mode="desktop"] .mode-glyph-touch {
   display: block;
+}
+
+/* A narrow fine-pointer window (the sidebar stacked above the preview) can
+   switch to touch mode too; once in touch mode the toggle stays in the
+   Files tab whatever the pointer, so the way back is never gone. */
+html[data-ui-mode="touch"] #ui-mode-toggle {
+  display: inline-flex;
+}
+
+@media (max-width: 900px) {
+  html[data-ui-mode] #ui-mode-toggle {
+    display: inline-flex;
+  }
 }
 
 @media (pointer: coarse) {
@@ -9101,14 +9773,24 @@ html[data-ui-mode="touch"] .sidebar-body {
   overflow: hidden;
 }
 
+/* The accordion's expanded pane keeps room for a few rows. When the folded
+   headers leave less than that (a short landscape phone with every pane on,
+   or a media dock's reservation), the stack scrolls instead of clipping the
+   expanded pane to nothing. */
 html[data-ui-mode="touch"] .pane-stack {
   height: 100%;
   max-height: none;
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 html[data-ui-mode="touch"] .sidebar-pane {
   max-height: none;
+}
+
+html[data-ui-mode="touch"] .sidebar-pane:not(.is-collapsed) {
+  min-height: calc(44px + 6rem);
 }
 
 html[data-ui-mode="touch"] .pane-body {
@@ -9138,6 +9820,122 @@ html[data-ui-mode="touch"] .pane-resizer {
     -webkit-user-select: none;
     user-select: none;
   }
+}
+
+/* Touch mode's pane stack is an accordion (sidebar/panes.ts): one pane is
+   expanded and takes the rest of the Files tab, every header is one slim
+   row (44px for the finger, no more), and the title is a button whose
+   ::before covers the row, so a tap anywhere on it except the actions and
+   the header's own links toggles the pane. Desktop keeps its headers, the
+   − / + button and the resizers. */
+/* Each header is exactly its 44px tap row, its hairline included: the panes
+   lose their own top border here, so a folded pane is 44px, not 46. */
+html[data-ui-mode="touch"] .pane-header {
+  position: relative;
+  box-sizing: border-box;
+  height: 44px;
+  min-height: 44px;
+  padding: 0 0.1rem 0 0.6rem;
+  gap: 0.3rem;
+  touch-action: manipulation;
+}
+html[data-ui-mode="touch"] .sidebar-pane { border-top: 0; }
+html[data-ui-mode="touch"] .pane-stack { border-top: 1px solid var(--border-soft); }
+html[data-ui-mode="touch"] .pane-header h2 { flex: 0 0 auto; max-width: 60%; font-size: 0.78rem; }
+html[data-ui-mode="touch"] [data-pane-collapse] { display: none; }
+html[data-ui-mode="touch"] .pane-action { width: 40px; height: 44px; font-size: 1rem; }
+html[data-ui-mode="touch"] .files-options-trigger { min-width: 40px; min-height: 44px; }
+html[data-ui-mode="touch"] .pane-header :is(.pane-actions, .pane-meta a, .pane-meta button) { position: relative; z-index: 1; }
+html[data-ui-mode="touch"] .pane-meta { flex-shrink: 1; min-width: 0; overflow: hidden; font-size: 0.76rem; }
+.pane-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.pane-toggle::before { content: ""; position: absolute; inset: 0; }
+/* The disclosure chevron, before the title: right when folded, down when open. */
+.pane-toggle::after {
+  content: "";
+  order: -1;
+  flex: 0 0 auto;
+  width: 0.4rem;
+  height: 0.4rem;
+  margin: 0 0.1rem 0.15rem 0.1rem;
+  border-right: 1.6px solid var(--text-subtle);
+  border-bottom: 1.6px solid var(--text-subtle);
+  transform: rotate(45deg);
+}
+.pane-toggle[aria-expanded="false"]::after { margin-bottom: 0; transform: rotate(-45deg); }
+.pane-toggle:focus-visible { outline: none; }
+.pane-toggle:focus-visible::before { outline: 2px solid var(--accent); outline-offset: -2px; }
+html[data-ui-mode="touch"] .sidebar-pane:not(.is-collapsed) > .pane-header { background: var(--surface-track); }
+/* Touch mode: Follow leaves its full-width row for the header's sidebar
+   menu (shell/follow.ts); a dot on the menu button says Follow is on. */
+.sidebar-menu-toggle { display: none; position: relative; }
+html[data-ui-mode="touch"] .sidebar-menu-toggle { display: inline-flex; }
+.sidebar-menu-toggle[aria-expanded="true"] { background: var(--surface-muted); color: var(--text-strong); }
+.sidebar-menu-indicator {
+  display: none;
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--surface);
+}
+.sidebar-menu-toggle[data-follow-on] .sidebar-menu-indicator { display: block; }
+html[data-ui-mode="touch"] .sidebar-mode-row {
+  position: absolute;
+  top: var(--sidebar-menu-top, 4rem);
+  right: calc(env(safe-area-inset-right) + 0.75rem);
+  z-index: 40;
+  width: min(16rem, calc(100% - 1.5rem));
+  box-sizing: border-box;
+  padding: 0.35rem;
+  border: 1px solid var(--border-medium);
+  border-radius: 0.6rem;
+  background: var(--surface-raised);
+  box-shadow: 0 8px 24px light-dark(rgba(15, 23, 42, 0.16), rgba(0, 0, 0, 0.5));
+}
+html[data-ui-mode="touch"] .sidebar-mode-row:not([data-open]) { display: none; }
+html[data-ui-mode="touch"] .follow-switch { min-height: 44px; }
+/* Under the brand: the pane stack. The workspace switcher is the tab bar's
+   button on touch. */
+html[data-ui-mode="touch"] .sidebar-hub-row { display: none; }
+html[data-ui-mode="touch"] .sidebar-body { margin-top: 0.5rem; }
+
+/* A short touch screen (a phone in landscape, about 390px tall): the brand
+   collapses to one slim row (a small logo, the name, the status; the build
+   badge goes), so the expanded pane keeps most of the Files tab. */
+@media (max-height: 500px) {
+  html[data-ui-mode="touch"][data-active-tab="files"] .sidebar {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    align-items: center;
+    column-gap: 0.75rem;
+    padding-top: calc(env(safe-area-inset-top) + 0.25rem);
+  }
+  html[data-ui-mode="touch"] .sidebar-header { grid-column: 1 / -1; grid-row: 1; min-height: 44px; }
+  html[data-ui-mode="touch"] :is(.sidebar-body, .sidebar-terminal-row) { grid-column: 1 / -1; }
+  html[data-ui-mode="touch"] .sidebar-body { grid-row: 2; align-self: stretch; margin-top: 0.25rem; }
+  html[data-ui-mode="touch"] .brand { gap: 0.45rem; }
+  html[data-ui-mode="touch"] .brand-logo { width: 28px; height: 28px; }
+  html[data-ui-mode="touch"] .brand-text { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 0 0.6rem; }
+  html[data-ui-mode="touch"] .brand-wordmark { font-size: 1.05rem; }
+  html[data-ui-mode="touch"] .build-badge { display: none; }
+  html[data-ui-mode="touch"] .connection-error { flex-basis: 100%; }
 }
 
 /* Preview surface: the main-stack as-is, hidden while another tab is
@@ -11944,3 +12742,69 @@ html[data-media-player][data-ui-mode="desktop"][data-notification-chat] .chat-su
     padding-bottom: var(--media-dock-height);
   }
 }
+
+/* Diffs where horizontal space is scarce (touch mode, phone widths): a
+   compact line-number column, as wide as its digits, in a smaller font with
+   less padding, and a slimmer change bar. diff-view.ts reads these inside
+   Pierre's shadow root; --diffs-min-number-column-width is Pierre's own. */
+html[data-ui-mode="touch"] diffs-container {
+  /* Slimmer "N unmodified lines" rows and gaps around them. */
+  --diffs-gap-block: 4px;
+  --uatu-diff-separator-height: 24px;
+  --uatu-diff-number-size: 0.7rem;
+  --uatu-diff-number-pad-start: 0.7ch;
+  --uatu-diff-number-pad-end: 0.5ch;
+  --uatu-diff-line-pad: 0.6ch;
+  --uatu-diff-bar-width: 2px;
+  --diffs-min-number-column-width: 1ch;
+}
+@media (max-width: 640px) {
+  diffs-container {
+    --uatu-diff-number-size: 0.7rem;
+    --uatu-diff-number-pad-start: 0.7ch;
+    --uatu-diff-number-pad-end: 0.5ch;
+    --uatu-diff-line-pad: 0.6ch;
+    --uatu-diff-bar-width: 2px;
+    --diffs-min-number-column-width: 1ch;
+  }
+}
+
+/* Phone-width previews (every kind: documents, source, diffs).
+   Horizontal space is the scarce resource: no card around the content, and
+   an opaque sticky header that content never shows through. */
+@media (max-width: 640px) {
+  .preview-shell { padding: 0 0.75rem 1rem; }
+  .preview-header { padding: 0.7rem 0.75rem 0.6rem; margin: 0 -0.75rem; border-bottom: 1px solid var(--border-soft); }
+  .preview-header::before {
+    bottom: 0;
+    background: light-dark(#fbfcfd, #0d1117);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+  .preview { margin-top: 0.75rem; padding: 0; border: 0; border-radius: 0; background: none; }
+}
+
+/* A desktop-layout window narrowed to phone width with a preview open
+   (shell/narrow-layout-offer.ts): one small bar at the bottom, offering
+   touch layout; nothing behind it is blocked. */
+.layout-offer {
+  position: fixed; left: 50%; bottom: max(0.75rem, env(safe-area-inset-bottom)); z-index: 40; transform: translateX(-50%);
+  display: flex; align-items: center; gap: 0.5rem; max-width: calc(100vw - 1.5rem); box-sizing: border-box;
+  padding: 0.4rem 0.45rem 0.4rem 0.8rem; border: 1px solid var(--border-medium); border-radius: 0.7rem;
+  background: var(--surface); color: var(--text-strong); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25); font-size: 0.85rem;
+}
+.layout-offer-text { min-width: 0; }
+.layout-offer button {
+  flex: 0 0 auto; min-height: 36px; padding: 0.25rem 0.7rem; border: 1px solid var(--border-medium); border-radius: 0.5rem;
+  background: var(--surface-subtle); color: inherit; font: inherit; cursor: pointer;
+}
+.layout-offer .layout-offer-switch { border-color: var(--accent); background: var(--accent); color: #fff; }
+/* While the bar is offered, --layout-offer-reserve is the viewport height it
+   covers (from its top down): the preview fills the rest of a screen, so its
+   top can scroll to the viewport's top, and the page leaves room below it so
+   nothing ends behind the bar. */
+html[data-layout-offer] .preview-shell { min-height: calc(100dvh - var(--titlebar-inset, 0px) - var(--layout-offer-reserve, 0px)); box-sizing: border-box; }
+html[data-layout-offer][data-ui-mode="desktop"] .app-shell { padding-bottom: calc(var(--device-safe-bottom, 0px) + var(--layout-offer-reserve, 0px)); }
+.layout-offer button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
