@@ -119,12 +119,18 @@ full order.
 Line comments are written in **Files changed**, or in a file view's Diff.
 Files changed shows GitHub's own diff of the pull request, so a comment there
 always lands on the line GitHub shows. Rendered and Source show the file's
-threads read-only:
+threads without a composer:
 
 - The bar above the file counts its threads and offers **Show in Diff**.
-- Source marks each line that holds a thread.
+- Source marks each line that holds a thread; a click on the line, or Enter
+  on it, opens the thread in Diff.
 - Rendered Markdown and AsciiDoc mark the block that holds the line with a
   💬 marker beside it, which opens the thread in Diff.
+
+On a touch device the bar folds to one row so the file starts high: the
+view chooser, the threads' count (💬 n, which opens them in Diff) and
+**File details** (⋯), which shows the revision and Head / Base, the size,
+the threads' summary and the layout chooser.
 
 A document's own Diff (your checkout, not the pull request) takes comments only
 when it is provably GitHub's diff of that file. Otherwise it says why, and

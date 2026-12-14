@@ -101,6 +101,25 @@ test.describe("desktop", () => {
       .toBe("thread-639-docs");
   });
 
+  test("Source's marked line is a button, like Rendered's marker: Enter or a click opens its thread in Diff", async ({ page }) => {
+    await openFile(page, "pr=639&path=docs/terminal.md");
+    await chooseMode(page, "source");
+    const line = page.getByRole("button", { name: "1 review thread on line 3: Show in Diff" });
+    await expect(line).toHaveAttribute("data-ln", "3");
+    // Unmarked lines stay plain text.
+    await expect(page.locator('#preview .uatu-cl[data-ln="2"]')).not.toHaveAttribute("tabindex", /.*/);
+    await line.focus();
+    await page.keyboard.press("Enter");
+    await expect(page.locator("#view-diff")).toHaveAttribute("aria-checked", "true");
+    await expect.poll(() => page.evaluate(() => document.activeElement?.closest("[data-thread-id]")?.getAttribute("data-thread-id") ?? null))
+      .toBe("thread-639-docs");
+
+    await chooseMode(page, "source");
+    await page.locator('#preview .uatu-cl.has-pr-thread[data-ln="3"]').click();
+    await expect(page.locator("#view-diff")).toHaveAttribute("aria-checked", "true");
+    await expect(page.locator('#preview [data-thread-id="thread-639-docs"]')).toBeVisible();
+  });
+
   test("Diff is Files changed for this one file, with its thread and the composer", async ({ page }) => {
     await openFile(page, "pr=639&path=docs/terminal.md");
     await chooseMode(page, "diff");
@@ -286,6 +305,47 @@ test.describe("touch", () => {
       return out;
     });
     expect(misses).toEqual([]);
+  });
+
+  test("the bar folds to one row, so the document starts high; File details unfolds the revision, the threads and the layout", async ({ page, request }) => {
+    await request.post("/__e2e/reset", { data: { git: true, github: true } });
+    await page.goto("/");
+    await page.evaluate(() => { try { window.localStorage.clear(); } catch { /* best-effort */ } });
+    await page.goto("/?pr=639&path=docs/terminal.md");
+    await expect(page.locator("#preview h1", { hasText: "Terminal" })).toBeVisible();
+    const top = () => page.locator("#preview").evaluate(element => element.getBoundingClientRect().top);
+    // Folded: the chooser, the threads' count and File details on one row;
+    // the document starts within 220px of the top of an 844px phone.
+    expect(await top()).toBeLessThanOrEqual(220);
+    const more = page.getByRole("button", { name: "File details" });
+    const count = page.locator("[data-pr-file-show-threads]");
+    await expect(more).toHaveAttribute("aria-expanded", "false");
+    const shown = (control: typeof count) => control.evaluate(element => (element as HTMLElement).innerText.trim());
+    await expect.poll(() => shown(count)).toBe("💬 1");
+    await expect(count).toHaveAccessibleName("Show in Diff (1 thread on this file)");
+    for (const hidden of [facts(page).locator(".pr-file-facts-text"), page.locator('[data-pr-file-rev="base"]'), page.locator(".uatu-layout-toolbar")]) {
+      await expect(hidden).toBeHidden();
+    }
+    const rowTop = await page.locator("#view-rendered").evaluate(element => element.getBoundingClientRect().top);
+    for (const control of [count, more]) {
+      await expectTouchTarget(control, await control.getAttribute("aria-label") ?? "");
+      expect(Math.abs(await control.evaluate(element => element.getBoundingClientRect().top) - rowTop)).toBeLessThan(8);
+    }
+
+    await more.click();
+    await expect(more).toHaveAttribute("aria-expanded", "true");
+    await expect(facts(page).locator(".pr-file-facts-text")).toBeVisible();
+    await expect(page.locator(".pr-file-threads")).toContainText("1 thread on this file");
+    await expect.poll(() => shown(count)).toBe("Show in Diff");
+    for (const control of [page.locator('[data-pr-file-rev="base"]'), page.locator(".uatu-layout-toolbar [data-layout-value='split-h']")]) {
+      await expectTouchTarget(control, await control.innerText());
+    }
+    // Unfolded stays unfolded on the next file.
+    await page.locator('#pr-file-nav [data-pr-file-direction="next"]').click();
+    await expect.poll(() => param(page, "path")).toBe("src/terminal/links.test.ts");
+    await expect(more).toHaveAttribute("aria-expanded", "true");
+    await more.click();
+    await expect(facts(page).locator(".pr-file-facts-text")).toBeHidden();
   });
 });
 

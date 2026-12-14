@@ -456,7 +456,7 @@ The pull request view SHALL have a file view (`?pr=<n>&path=<path>[&rev=base]`) 
 #### Scenario: Threads beside Rendered and Source
 - **WHEN** the file has review threads and is shown in Rendered or Source
 - **THEN** a bar above it says `1 thread on this file`, with the first thread's author, line and an excerpt, and **Show in Diff**, which switches to Diff and focuses that thread
-- **AND** Source marks each line holding a current thread (read-only; a current thread's line is a head line, so the mark is exact)
+- **AND** Source marks each line holding a current thread (a current thread's line is a head line, so the mark is exact); a marked line is a button named `1 review thread on line 3: Show in Diff` that a click (one that selects no text), Enter or Space activates, opening its thread in Diff like Rendered's marker
 - **AND** neither Rendered nor Source offers a composer
 
 #### Scenario: Thread markers beside rendered blocks
@@ -512,7 +512,9 @@ The pull request view SHALL have a file view (`?pr=<n>&path=<path>[&rev=base]`) 
 
 #### Scenario: Touch
 - **WHEN** the file view is shown on a touch device
-- **THEN** it is the Preview tab, with the Viewing strip unchanged above it; the title row reads `#639 docs/terminal.md`; the pinned row holds `‹ Files`, ‹ n/m › and Review; the chooser, Head / Base and the threads bar sit under it; every control is at least 44px
+- **THEN** it is the Preview tab, with the Viewing strip unchanged above it; the title row reads `#639 docs/terminal.md`; the pinned row holds `‹ Files`, ‹ n/m › and Review; every control is at least 44px
+- **AND** under it one row holds the chooser (and Wrap), the threads' count (`💬 1`, named `Show in Diff (1 thread on this file)`, opening them in Diff) and **File details**, so on a 390×844 phone the document starts within 220px of the top
+- **AND** File details unfolds the facts line, Head / Base, the threads bar and the layout chooser, and stays unfolded from file to file until folded again; a notice that asks for something (new commits, with Reload) shows folded too
 - **AND** Rendered is the reading mode and Diff the commenting mode, with no new gestures
 
 #### Scenario: Follow leaves it alone

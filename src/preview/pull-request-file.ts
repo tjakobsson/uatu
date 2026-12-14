@@ -10,8 +10,9 @@
 // this one file (src/preview/diff-review.ts, `only`): its threads, the
 // composer and the pending review. Comments are written in Diff only:
 // Rendered and Source show a bar with the file's threads and "Show in Diff",
-// and Source marks the lines that hold a thread (read-only; a current
-// thread's line is a head line, so the marks are exact).
+// Rendered marks the blocks and Source the lines that hold a thread (a
+// current thread's line is a head line, so the marks are exact); each mark
+// opens its thread in Diff, from a click or the keyboard.
 //
 // pull-request-view.ts owns the navigation (the tab row's file crumb,
 // history, ‹ n of m ›, Jump to file) and asks this module to show a target;
@@ -462,9 +463,11 @@ function ensureChrome(_current: State): HTMLElement {
   if (!bar) {
     bar = document.createElement("div");
     bar.className = "pr-file-bar";
-    bar.innerHTML = `<div class="pr-file-row"><div class="pr-file-facts" data-pr-file-facts></div><div class="pr-file-modes" data-pr-file-modes><span class="pr-file-rev-slot" data-pr-file-rev-slot></span></div></div><div data-pr-file-threads></div>`;
+    bar.innerHTML = `<div class="pr-file-row"><div class="pr-file-facts" data-pr-file-facts></div><div class="pr-file-modes" data-pr-file-modes><span class="pr-file-rev-slot" data-pr-file-rev-slot></span></div></div><div class="pr-file-threads-slot" data-pr-file-threads></div>
+      <button type="button" class="pr-file-more" data-pr-file-more aria-expanded="false" aria-label="File details" title="File details: revision, size, threads and layout"><span aria-hidden="true">⋯</span></button>`;
     bar.addEventListener("click", onBarClick);
   }
+  syncDetailsShown(bar);
   const modes = bar.querySelector<HTMLElement>("[data-pr-file-modes]")!;
   if (viewControl.parentElement !== modes) modes.prepend(viewControl, wrapControl);
   // Above the layout toolbar (which sits right above #preview).
@@ -481,9 +484,26 @@ function removeChrome(): void {
   bar.remove();
 }
 
+// Touch folds the bar to one row: the view chooser, the threads' count (it
+// opens them in Diff) and File details, which shows the rest (the revision
+// and its Head / Base, size, the threads' summary, the layout chooser).
+// Desktop has the room and shows it all. Kept for the page, file to file.
+let detailsShown = false;
+
+function syncDetailsShown(bar: HTMLElement): void {
+  bar.classList.toggle("is-expanded", detailsShown);
+  bar.querySelector("[data-pr-file-more]")?.setAttribute("aria-expanded", String(detailsShown));
+}
+
 function onBarClick(event: Event): void {
   const target = event.target as HTMLElement;
   if (!state) return;
+  const more = target.closest<HTMLElement>("[data-pr-file-more]");
+  if (more) {
+    detailsShown = !detailsShown;
+    syncDetailsShown(more.closest<HTMLElement>(".pr-file-bar")!);
+    return;
+  }
   const rev = target.closest<HTMLButtonElement>("[data-pr-file-rev]");
   if (rev && rev.getAttribute("aria-checked") !== "true") {
     state.context.open({ path: state.target.path, rev: rev.dataset.prFileRev as PullRequestRevision });
@@ -545,10 +565,16 @@ function renderBar(current: State): void {
       threads.length > 0 ? `<strong>${threads.length} ${threads.length === 1 ? "thread" : "threads"}</strong>${unresolved < threads.length ? ` (${unresolved} unresolved)` : ""}` : "",
       pending > 0 ? `<strong>${pending} pending</strong> ${pending === 1 ? "comment" : "comments"} of yours` : "",
     ].filter(Boolean).join(" · ");
+    // Folded on touch, the bar is only its button, showing the count.
+    const count = threads.length + pending;
+    const named = [
+      threads.length > 0 ? `${threads.length} ${threads.length === 1 ? "thread" : "threads"}` : "",
+      pending > 0 ? `${pending} pending` : "",
+    ].filter(Boolean).join(", ");
     threadBar = `<div class="pr-file-threads" role="note" aria-label="Review threads on this file">
         <span class="pr-file-threads-icon" aria-hidden="true">💬</span>
         <span class="pr-file-threads-text">${counts} on this file${excerpt ? `<span class="pr-file-threads-excerpt"> · ${excerpt}</span>` : ""}</span>
-        <button type="button" class="gh-link-button pr-file-threads-show" data-pr-file-show-threads>Show in Diff</button>
+        <button type="button" class="gh-link-button pr-file-threads-show" data-pr-file-show-threads aria-label="Show in Diff (${named} on this file)"><span class="pr-file-threads-chip" aria-hidden="true">💬 ${count}</span><span class="pr-file-threads-show-label">Show in Diff</span></button>
       </div>`;
   }
   const factsHtml = `<span class="pr-file-facts-text">${facts.join(" · ")}</span>
@@ -582,22 +608,53 @@ function markThreads(current: State): void {
   markThreadBlocks(threads);
 }
 
+// A marked line is a button, like Rendered's marker: a click (one that
+// selects nothing), Enter or Space opens its first unresolved thread in Diff.
 function markThreadLines(threads: readonly ReviewThread[]): void {
-  const byLine = new Map<number, { count: number; resolved: boolean }>();
+  const byLine = new Map<number, { count: number; resolved: boolean; first: ReviewThread }>();
   for (const thread of threads) {
-    const entry = byLine.get(thread.line!) ?? { count: 0, resolved: true };
+    const entry = byLine.get(thread.line!) ?? { count: 0, resolved: true, first: thread };
     entry.count += 1;
     entry.resolved &&= thread.isResolved;
+    if (entry.first.isResolved && !thread.isResolved) entry.first = thread;
     byLine.set(thread.line!, entry);
   }
   for (const line of previewElement.querySelectorAll<HTMLElement>("pre.uatu-source-pre .uatu-cl")) {
     const mark = byLine.get(Number(line.dataset.ln));
     line.classList.toggle("has-pr-thread", Boolean(mark));
     line.classList.toggle("is-resolved", Boolean(mark?.resolved));
-    if (mark) line.title = `${mark.count} review ${mark.count === 1 ? "thread" : "threads"} on this line: Show in Diff to read or reply`;
-    else line.removeAttribute("title");
+    if (mark) {
+      const what = `${mark.count} review ${mark.count === 1 ? "thread" : "threads"}${mark.resolved ? " (resolved)" : ""} on line ${line.dataset.ln}`;
+      line.title = `${what}: Show in Diff to read or reply`;
+      line.dataset.prLineThread = mark.first.id;
+      line.tabIndex = 0;
+      line.setAttribute("role", "button");
+      line.setAttribute("aria-label", `${what}: Show in Diff`);
+    } else if (line.dataset.prLineThread !== undefined) {
+      for (const name of ["title", "data-pr-line-thread", "tabindex", "role", "aria-label"]) line.removeAttribute(name);
+    }
   }
 }
+
+function sourceLineThread(event: Event): string | null {
+  if (!state || !pullRequestFileShowing()) return null;
+  const line = (event.target as Element | null)?.closest<HTMLElement>("pre.uatu-source-pre .uatu-cl[data-pr-line-thread]");
+  return line && previewElement.contains(line) ? line.dataset.prLineThread! : null;
+}
+
+previewElement.addEventListener("click", event => {
+  const thread = sourceLineThread(event);
+  // A drag that selected text is a selection, not a press.
+  if (thread && (window.getSelection()?.isCollapsed ?? true)) showPullRequestFileThread(thread);
+});
+
+previewElement.addEventListener("keydown", event => {
+  if (event.key !== "Enter" && event.key !== " ") return;
+  const thread = sourceLineThread(event);
+  if (!thread || event.target !== (event.target as Element).closest(".uatu-cl")) return;
+  event.preventDefault();
+  showPullRequestFileThread(thread);
+});
 
 // Rendered Markdown and AsciiDoc: each block carries the source line it
 // starts on (`data-source-line`, from the file route). A thread's line
