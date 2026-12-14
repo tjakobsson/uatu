@@ -14,7 +14,7 @@ import { createClaudeEventMemory, markTasksBackgrounded, normalizeClaudeMessage,
 import { CHAT_TEXT_SEAL, CHAT_TURN, type ChatTurnIdentity } from "../turn-liveness";
 import { CHAT_TEXT_BLOCKS, CHAT_VISUAL_MESSAGE } from "../visual-identity";
 import { SIGTERM_GRACE_MS } from "../../session-contract/spawn";
-import { ClaudeProvider, SDK_CLOSE_BUDGET_MS, SHUTDOWN_FLUSH_MARGIN_MS, SHUTDOWN_GRACE_MS, normalizePlanUtilization, normalizeSessionTotals, taskOutputKey, wakeupPromptMatches, WAKEUP_PAUSED_MESSAGE, WAKEUP_PAUSED_ONCE_MESSAGE, type ClaudeProviderOptions, type ClaudeQueryHandle, type ClaudeQueryInput, type ClaudeUserEnvelope } from "./provider";
+import { ClaudeProvider, presentationHookCommand, SDK_CLOSE_BUDGET_MS, SHUTDOWN_FLUSH_MARGIN_MS, SHUTDOWN_GRACE_MS, normalizePlanUtilization, normalizeSessionTotals, taskOutputKey, wakeupPromptMatches, WAKEUP_PAUSED_MESSAGE, WAKEUP_PAUSED_ONCE_MESSAGE, type ClaudeProviderOptions, type ClaudeQueryHandle, type ClaudeQueryInput, type ClaudeUserEnvelope } from "./provider";
 import type { QuestionRequest } from "../types";
 import { BackgroundTaskUnavailableError, ReleaseUnavailableError, ScheduledWakeupUnavailableError } from "../provider";
 import { claudeProjectDir } from "./transcript";
@@ -1029,6 +1029,32 @@ describe("catalog hydration probe", () => {
     expect(carriers().at(-1)!.model?.modelId).toBe("opus[1m]");
     stop();
     await provider.dispose();
+  });
+});
+
+describe("presentationHookCommand", () => {
+  const json = JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: CHAT_PRESENTATION_GUIDANCE } });
+  const decode = (args: string[]) => {
+    expect(args.slice(0, 3)).toEqual(["-NoProfile", "-NonInteractive", "-EncodedCommand"]);
+    const script = Buffer.from(args[3]!, "base64").toString("utf16le");
+    const match = /^\[Console\]::Out\.Write\('([\s\S]*)'\)$/.exec(script);
+    expect(match).not.toBeNull();
+    return match![1]!.replaceAll("''", "'");
+  };
+
+  test("uses exec-form printf outside Windows", () => {
+    expect(presentationHookCommand("linux", json)).toEqual({ command: "printf", args: ["%s", json] });
+  });
+
+  test("carries the guidance through PowerShell on Windows", () => {
+    const hook = presentationHookCommand("win32", json);
+    expect(hook.command).toBe("powershell.exe");
+    expect(JSON.parse(decode(hook.args))).toEqual({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: CHAT_PRESENTATION_GUIDANCE } });
+  });
+
+  test("round-trips apostrophes on Windows", () => {
+    const payload = JSON.stringify({ text: "don't ''stop'' \u00e9" });
+    expect(decode(presentationHookCommand("win32", payload).args)).toBe(payload);
   });
 });
 

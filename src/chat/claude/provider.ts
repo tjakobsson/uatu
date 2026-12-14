@@ -99,15 +99,28 @@ export type ClaudeCanUseToolOptions = {
  * CLI runs startup, resume, and fork SessionStart hooks before it registers
  * the SDK's in-process callbacks, so a callback reaches only compaction; a
  * settings hook is in force before any hook. No matcher: every source. Exec
- * form: `printf` writes the JSON verbatim and no shell parses it.
+ * form: no shell parses the JSON. `printf` writes it verbatim; Windows ships
+ * no `printf`, so PowerShell gets it as a single-quoted string inside an
+ * -EncodedCommand (base64 UTF-16LE), which needs no argument quoting.
  */
+export function presentationHookCommand(platform: NodeJS.Platform, json: string): { command: string; args: string[] } {
+  if (platform !== "win32") return { command: "printf", args: ["%s", json] };
+  const script = `[Console]::Out.Write('${json.replaceAll("'", "''")}')`;
+  return {
+    command: "powershell.exe",
+    args: ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")],
+  };
+}
+
 const PRESENTATION_SETTINGS = {
   hooks: {
     SessionStart: [{
       hooks: [{
         type: "command" as const,
-        command: "printf",
-        args: ["%s", JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: CHAT_PRESENTATION_GUIDANCE } })],
+        ...presentationHookCommand(
+          process.platform,
+          JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: CHAT_PRESENTATION_GUIDANCE } }),
+        ),
       }],
     }],
   },
