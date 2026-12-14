@@ -168,7 +168,8 @@ describe("setReloadNotice", () => {
       expect(status.hidden).toBe(false);
       expect(status.textContent).toBe("This file couldn't be reloaded. Retrying…");
       setReloadNotice("gave-up");
-      expect(status.textContent).toBe("This file couldn't be reloaded.");
+      // The visible Retry button is announced too (#700).
+      expect(status.textContent).toBe("This file couldn't be reloaded. Retry is available.");
       setReloadNotice("hidden");
       expect(status.hidden).toBe(false);
       expect(status.textContent).toBe("");

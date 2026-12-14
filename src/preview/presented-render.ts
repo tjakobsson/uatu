@@ -76,6 +76,13 @@ const RELOAD_NOTICE_MESSAGES: Record<Exclude<ReloadNoticeState, "hidden">, strin
   retrying: "This file couldn't be reloaded. Retrying…",
   "gave-up": "This file couldn't be reloaded.",
 };
+// What the status region announces: the message, plus the Retry button the
+// notice now shows beside it, which a screen reader would not otherwise hear
+// about (#700).
+const RELOAD_STATUS_MESSAGES: Record<Exclude<ReloadNoticeState, "hidden">, string> = {
+  retrying: RELOAD_NOTICE_MESSAGES.retrying,
+  "gave-up": `${RELOAD_NOTICE_MESSAGES["gave-up"]} Retry is available.`,
+};
 
 export function setReloadNotice(state: ReloadNoticeState): void {
   const notice = document.querySelector<HTMLElement>("#preview-reload-notice");
@@ -92,7 +99,7 @@ export function setReloadNotice(state: ReloadNoticeState): void {
   // Screen readers hear the notice through a status region that is always
   // exposed: one revealed and filled in the same step can go unannounced.
   const status = document.querySelector<HTMLElement>("#preview-reload-status");
-  if (status) status.textContent = state === "hidden" ? "" : RELOAD_NOTICE_MESSAGES[state];
+  if (status) status.textContent = state === "hidden" ? "" : RELOAD_STATUS_MESSAGES[state];
   if (retry) retry.hidden = state !== "gave-up";
 }
 
