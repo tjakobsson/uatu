@@ -2163,7 +2163,13 @@ export function initChat(api = new ChatApiClient()): void {
     },
     imageSupport: () => attachmentModelSupport(),
     refresh: (id, entry) => refreshSelectedConversation(id, entry),
-    recover: id => recoverSelectedConversation(id, true),
+    historyEnded: (id, unanswered) => {
+      if (unanswered) recoverSelectedConversation(id, true);
+      else {
+        const waiting = activeRecovery(id, selectionGeneration);
+        if (waiting) endRecoveryWait(waiting);
+      }
+    },
   }, api, {
     read: id => activeConversationId() === id ? input.value : presentation.drafts[id] ?? "",
     write: (id, text) => {
@@ -2968,12 +2974,26 @@ export function initChat(api = new ChatApiClient()): void {
     ].filter(Boolean).join(" ");
   };
 
-  // Ends a backoff wait now; a no-op while an attempt is reading.
+  // Ends a recovery's wait now; a no-op while an attempt is reading.
   const endRecoveryWait = (recovery: ConversationRefreshRecovery) => {
     if (recovery.timer !== null) clearTimeout(recovery.timer);
     recovery.timer = null;
     recovery.wake?.();
   };
+
+  // Waits until endRecoveryWait, or until `delayMs` runs out when given;
+  // resolves true only when it ran out.
+  const waitForRecovery = (recovery: ConversationRefreshRecovery, delayMs: number | null) => new Promise<boolean>(resolve => {
+    recovery.wake = () => {
+      recovery.wake = null;
+      resolve(false);
+    };
+    if (delayMs !== null) recovery.timer = setTimeout(() => {
+      recovery.timer = null;
+      recovery.wake = null;
+      resolve(true);
+    }, delayMs);
+  });
 
   const stopConversationRefreshRecovery = () => {
     const recovery = conversationRefreshRecovery;
@@ -3014,20 +3034,20 @@ export function initChat(api = new ChatApiClient()): void {
     void (async () => {
       while (conversationRefreshRecovery === recovery && selectionGeneration === token && activeConversationId() === id) {
         recovery.stale = false;
+        // A history operation's refresh owns the read lane: a read here would
+        // abort it. The operation's end (historyEnded) wakes this wait. Only a
+        // read started during the operation can install meanwhile, after any
+        // resync the stale mark recorded (the operation keeps its own marks),
+        // so that install may end this recovery.
+        if (composer.historyBusy(id)) {
+          await waitForRecovery(recovery, null);
+          continue;
+        }
         if (await refreshSelectedConversation(id, undefined, 3, () => !recovery.stale)) return;
         if (conversationRefreshRecovery !== recovery || selectionGeneration !== token || activeConversationId() !== id) return;
         if (recovery.stale) continue;
-        await new Promise<void>(resolve => {
-          recovery.wake = () => {
-            recovery.wake = null;
-            resolve();
-          };
-          recovery.timer = setTimeout(() => {
-            recovery.timer = null;
-            recovery.wake?.();
-          }, recovery.delayMs);
-        });
-        recovery.delayMs = Math.min(recovery.delayMs * 2, REFRESH_RETRY_MAX_MS);
+        // Back off further only when the wait ran out, not when woken early.
+        if (await waitForRecovery(recovery, recovery.delayMs)) recovery.delayMs = Math.min(recovery.delayMs * 2, REFRESH_RETRY_MAX_MS);
       }
     })().finally(() => {
       if (conversationRefreshRecovery === recovery) stopConversationRefreshRecovery();

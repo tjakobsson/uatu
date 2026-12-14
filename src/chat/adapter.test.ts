@@ -16580,7 +16580,7 @@ describe("immediate steering (add-antigravity-chat D9)", () => {
       selected: () => "session", read: () => browser, write: value => { browser = value; }, epoch: () => 0, cancelling: () => false,
       declares: capability => capability !== "steering", commands: () => [], commandsAvailable: () => true, reloadCommands: async () => true,
       agentId: () => "fake", refreshCommands: () => {}, configuration: () => ({ value: {}, stage: undefined }), consumeConfiguration: () => {},
-      imageSupport: () => ({ supported: true }), refresh: async () => true, recover: () => {},
+      imageSupport: () => ({ supported: true }), refresh: async () => true, historyEnded: () => {},
     }, client, { read: id => texts.get(id) ?? "", write: (id, text) => { texts.set(id, text); } }, {
       changed: () => {}, error: message => { errors.push(message); }, note: () => {}, announce: () => {}, accepted: () => {}, heldByHold: () => {},
     }, { create: () => "blob:preview", release: () => {}, id: () => "request-1" });

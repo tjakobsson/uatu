@@ -194,11 +194,12 @@ difference, the refresh installs nothing and leaves the existing view in place
 for backoff retry. Recovery coalesces a request that arrives while it runs;
 when that request is a `resync`, recovery becomes stale: its current read
 installs nothing, another refresh that installs meanwhile does not end
-recovery, and recovery reads again without waiting out its backoff (a read
-already waiting for catch-up events notices only when that wait ends, after at
-most a second). The log cannot replay a resync, and a visual's resync shares
-its terminal event's sequence, so sequence coverage alone would install the
-head's pending visual metadata.
+recovery, and recovery reads again without waiting out its backoff (a stale
+read is not cancelled, so a head or page request, or a catch-up wait of at most
+a second, already in flight completes before recovery reads again). The log
+cannot replay a resync, and a visual's resync shares its terminal event's
+sequence, so sequence coverage alone would install the head's pending visual
+metadata.
 During undo, redo, revert or restore the composer takes resyncs instead of
 recovery and reads once after the rewrite. That refresh answers any resync
 before it and, once it installs, the rewrite's own resync during it. Any other
@@ -206,7 +207,8 @@ resync, such as a finished visual's (at or behind the view's applied position,
 or without a position to compare) during the refresh, goes to recovery when
 the operation ends, as if it had arrived then, unless the conversation is no
 longer selected or a reconnect error after a failed refresh already asks for a
-retry.
+retry. Recovery starts no read while a history operation is busy, so it never
+aborts that operation's refresh; it resumes when the operation ends.
 
 ## Risks / Trade-offs
 

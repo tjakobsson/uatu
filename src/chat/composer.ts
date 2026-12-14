@@ -44,9 +44,11 @@ export interface ComposerConversation {
   consumeConfiguration(id: string, stage: unknown): void;
   imageSupport(): { supported: true } | { supported: false; modelName: string };
   refresh(id: string, pending?: { id: string; action: PendingQueueAction }): Promise<boolean>;
-  /** Starts the selected conversation's resync recovery, as a resync arriving
-   * now would: a history operation hands over one its reads left unanswered. */
-  recover(id: string): void;
+  /** A history operation on the selected conversation ended. `unanswered`: it
+   * hands over a resync its reads left unanswered, which starts recovery as a
+   * resync arriving now would. Either way, a recovery waiting for the
+   * operation resumes. */
+  historyEnded(id: string, unanswered: boolean): void;
 }
 
 /** Storage adapter owns persistence and the visible textarea, never capture or
@@ -707,9 +709,8 @@ export class Composer {
       this.busy = false;
       // A resync left unanswered closed the stream or left a visual pending.
       // A shown reconnect error leaves reconnecting to the user's retry.
-      if (this.historyResyncs.delete(id) && !this.disposed && !this.historyRefresh.has(id) && this.conversation.selected() === id) {
-        this.conversation.recover(id);
-      }
+      const unanswered = this.historyResyncs.delete(id) && !this.historyRefresh.has(id);
+      if (!this.disposed && this.conversation.selected() === id) this.conversation.historyEnded(id, unanswered);
       this.changed();
     }
   }

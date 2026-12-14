@@ -44,7 +44,7 @@ function fixture(overrides: Partial<ComposerTransport> = {}) {
     cancelling: () => cancelling, declares: capability => capability !== "immediate-steering" && (capability !== "steering" || (steering.get(selected) ?? true)), commands: () => [], commandsAvailable: () => true,
     reloadCommands: async () => true, agentId: () => "agent", refreshCommands: () => {},
     configuration: () => ({ value: {}, stage: undefined }), consumeConfiguration: () => {},
-    imageSupport: () => ({ supported: true }), refresh: (id, pending) => refresh(id, pending), recover: () => {},
+    imageSupport: () => ({ supported: true }), refresh: (id, pending) => refresh(id, pending), historyEnded: () => {},
   };
   const presentation: ComposerPresentation = {
     changed: () => {}, error: (text, id) => { errors.push([text, id]); }, note: text => { notes.push(text); },
