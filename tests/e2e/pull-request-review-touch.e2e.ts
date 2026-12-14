@@ -250,6 +250,12 @@ for (const [orientation, device] of [["portrait", PORTRAIT], ["landscape", LANDS
         await control.evaluate(element => element.scrollIntoView({ block: "nearest" }));
         expect(await centreMiss(control)).toBeNull();
       }
+      // The checks above scrolled the dialog's body to each control: the
+      // evidence shows it as it opens, from the top.
+      await dialog.evaluate(element => {
+        for (const scrolled of [element, ...element.querySelectorAll<HTMLElement>("*")]) if (scrolled.scrollTop > 0) scrolled.scrollTop = 0;
+      });
+      await expect.poll(() => dialog.evaluate(element => [element, ...element.querySelectorAll<HTMLElement>("*")].every(scrolled => scrolled.scrollTop === 0))).toBe(true);
       await captureScreenshot(page, testInfo, `pr-touch-${orientation}-review-dialog`);
       await dialog.locator(".gh-choice", { has: page.locator('input[value="COMMENT"]') }).click();
       await dialog.locator("[data-review-submit]").click();
