@@ -260,6 +260,7 @@ The workspace SHALL list the resolved repository's open pull requests in the wor
 #### Scenario: Listing open pull requests
 - **WHEN** the user opens the switcher in a workspace that serves GitHub data
 - **THEN** Pull requests loads and shows each open pull request as a two-line row: `#number title`, then author, `Draft` or `Fork`, checks and review state
+- **AND** a second line that doesn't fit ends in an ellipsis inside the row, never cut at its edge; the author gives way first and the review state last
 
 #### Scenario: Filtering the list
 - **WHEN** the user types `login` into the switcher's search field

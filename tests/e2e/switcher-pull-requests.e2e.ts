@@ -305,6 +305,19 @@ test.describe("touch", () => {
       expect(await centreMiss(row)).toBeNull();
     }
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    // A pull request's line 2 stays inside its row: what doesn't fit ends in
+    // an ellipsis, and the review state keeps more than its first letters.
+    const cut = await page.evaluate(() => [...document.querySelectorAll<HTMLElement>("#hub-menu .switcher-pr-row .switcher-row-line2")].flatMap(line => {
+      const edge = line.getBoundingClientRect().right;
+      return [...line.querySelectorAll<HTMLElement>(".switcher-part")].flatMap(part => {
+        const clipped = part.getBoundingClientRect().right > edge + 0.5;
+        const unmarked = part.scrollWidth > part.clientWidth && getComputedStyle(part).textOverflow !== "ellipsis";
+        return clipped || unmarked ? [`${part.textContent} (${clipped ? "past the row's edge" : "cut without an ellipsis"})`] : [];
+      });
+    }));
+    expect(cut).toEqual([]);
+    const review = page.locator("#hub-menu .switcher-pr-row .switcher-part", { hasText: "review requested" }).first();
+    expect(await review.evaluate(element => element.clientWidth)).toBeGreaterThan(40);
     await captureScreenshot(page, testInfo, "switcher-touch-open");
   });
 

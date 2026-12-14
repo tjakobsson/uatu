@@ -1333,6 +1333,25 @@ html[data-ui-mode="touch"] .switcher-row-more {
   margin: 0 0.3rem;
 }
 
+/* A pull request's line 2 (author, Fork, checks, review) ends in an ellipsis
+   when it doesn't fit, never cut at the row's edge: the author gives way
+   first, so the review state, the fact to act on, stays longest. */
+.switcher-pr-row .switcher-row-line2 > .switcher-part {
+  flex: 0 10 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.switcher-pr-row .switcher-row-line2 > .switcher-part:first-child {
+  flex-shrink: 1000;
+  min-width: 2.5em;
+}
+
+.switcher-pr-row .switcher-row-line2 > .switcher-part:last-child:not(:first-child) {
+  flex-shrink: 0.01;
+}
+
 /* Colour on line 2 marks the one fact to act on. */
 .switcher-part.is-awaiting,
 .switcher-part.is-attention {
