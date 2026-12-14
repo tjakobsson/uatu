@@ -104,9 +104,9 @@ export class Composer {
   // Resyncs swallowed during a history operation, by conversation. One
   // "behind" the view shares an applied event's sequence (a finished
   // visual's), so a read that was already running cannot cover it by
-  // catch-up; one "ahead" is the rewrite's own, which a read after the
-  // rewrite answers past once it installs. A mark the operation's last read
-  // leaves unanswered goes to recovery when the operation ends.
+  // catch-up; one "ahead" is the rewrite's own, which the refresh after the
+  // rewrite answers past once it installs. A mark the operation leaves
+  // unanswered goes to recovery when it ends.
   private readonly historyResyncs = new Map<string, HistoryResync>();
   private readonly historyRefresh = new Set<string>();
   private readonly historyRetries = new Map<string, { operation: HistoryOperation; messageId?: string; requestId: string; result?: ReversibleHistoryResult }>();
@@ -140,7 +140,7 @@ export class Composer {
     if (!this.histories.has(id)) return false;
     const view = this.conversation.read();
     // Without a position to compare (no event, or no view of this
-    // conversation), assume behind: one extra read is the safe cost.
+    // conversation), assume behind: one recovery read is the safe cost.
     const behind = !resync || view?.conversationId !== id
       || (view.generation === resync.generation && resync.sequence <= view.sequence);
     this.historyResyncs.set(id, behind || this.historyResyncs.get(id) === "behind" ? "behind" : "ahead");
@@ -718,23 +718,15 @@ export class Composer {
     this.retries.delete(id);
     this.generations.set(id, (this.generations.get(id) ?? 0) + 1);
     if (this.conversation.selected() === id) {
-      // This read covers any resync before it. One behind the view that
-      // arrives during it is a finished visual's, which its catch-up cannot
-      // apply, so read once more.
+      // This read covers any resync before it and, once it installs, the
+      // rewrite's own (ahead) during it. One behind the view during it is a
+      // finished visual's, which its catch-up cannot apply; it stays marked
+      // for recovery.
       this.historyResyncs.delete(id);
-      let installed = await this.conversation.refresh(id);
-      let refreshed = installed;
-      if (this.historyResyncs.get(id) === "behind" && !this.disposed && this.conversation.selected() === id) {
-        this.historyResyncs.delete(id);
-        // The rewrite is installed once the first read succeeds; a failed
-        // extra read must not report the undo as unrefreshed.
-        installed = await this.conversation.refresh(id);
-        refreshed = installed || refreshed;
-      }
-      // Any other resync during the last read stays marked for recovery.
+      const installed = await this.conversation.refresh(id);
       if (installed && this.historyResyncs.get(id) === "ahead") this.historyResyncs.delete(id);
       if (this.disposed) return;
-      if (this.conversation.selected() === id && !refreshed) {
+      if (this.conversation.selected() === id && !installed) {
         this.historyRefresh.add(id);
         const instruction = this.historyRetryInstruction(operation);
         const preserved = this.historyPreservedState(operation);

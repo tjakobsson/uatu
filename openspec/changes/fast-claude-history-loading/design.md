@@ -198,16 +198,13 @@ recovery, and recovery reads again without waiting out its backoff. The log
 cannot replay a resync, and a visual's resync shares its terminal event's
 sequence, so sequence coverage alone would install the head's pending visual
 metadata.
-During undo, redo or revert the composer takes resyncs instead of recovery.
-Its refresh after the rewrite reads past the rewrite's own resync, but a
-resync at or behind the view's applied position that arrives during that read
-is a finished visual's, so the composer reads once more. It reads at most once
-more, and a failed extra read leaves the first read's result standing. Only
-that refresh answers a resync arriving during it, and only the rewrite's own
-once the read installs. Any other resync during an operation's last read goes
-to recovery when the operation ends, as if it had arrived then, unless the
-conversation is no longer selected or a reconnect error already asks for a
-retry.
+During undo, redo or revert the composer takes resyncs instead of recovery
+and reads once after the rewrite. That refresh answers any resync before it
+and, once it installs, the rewrite's own resync during it. Any other resync,
+such as a finished visual's (at or behind the view's applied position) during
+the refresh, goes to recovery when the operation ends, as if it had arrived
+then, unless the conversation is no longer selected or a reconnect error after
+a failed refresh already asks for a retry.
 
 ## Risks / Trade-offs
 
