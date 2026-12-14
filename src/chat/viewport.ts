@@ -225,6 +225,11 @@ export class ChatViewportController {
    * counts. Heights are kept per width, so a rotation while editing finds
    * the orientation's own height again. Touch only: a desktop window that
    * is made shorter while the input has focus is not a keyboard.
+   *
+   * Known limits: an orientation first reached with the input focused has no
+   * settled height, so a keyboard that shrinks both viewports there goes
+   * unseen until focus leaves; and a touch-mode window made shorter while
+   * editing (iPad Stage Manager, hardware keyboard) reads as a keyboard.
    */
   private layoutHeight(touch: boolean, editing: boolean, visualHeight: number): { height: number; settled: boolean } {
     if (!touch) {
