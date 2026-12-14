@@ -116,6 +116,16 @@ Tasks marked **(provisional: Q1)** or **(provisional: Q2)** depend on the open s
 - [x] 9.7 Phase 4, optional: Rendered block markers from Markdown source positions (an allowed `data-source-line`), AsciiDoc through Asciidoctor's `sourcemap`, and replies from a marker popover.
   - Done for Markdown and AsciiDoc, read-only: the file route renders with `sourceLines` (`src/render/markdown.ts`, `src/render/asciidoc.ts`, `renderDocumentSource`), and the file view marks the block holding a thread's line with a 💬 marker that opens the thread in Diff (`markThreadBlocks` in `pull-request-file.ts`, `blockHoldingLine` in the model). Replies from a marker popover are not built: replies stay in Diff. Verified by `markdown.test.ts`, `asciidoc.test.ts` and `preview.test.ts` (lines, author-written attributes, comments and roles dropped, sanitizing unchanged, highlighting and Mermaid keep working), `pull-request-file-model.test.ts`, and the e2e "Rendered marks the block holding the thread's line" in `pull-request-file.e2e.ts`. See design D17 "As built (phase 4)".
 
+## 10. UX round 1 (scored review of PR #659)
+
+- [x] 10.1 Phone file view: fold the bar on touch to the chooser, the threads' count and File details, so the document starts within 220px on a 390×844 phone (it started at about 347px); 44px layout chooser on touch. Verify with `pull-request-file.e2e.ts` ("the bar folds to one row").
+- [x] 10.2 Source thread lines as buttons that open their thread in Diff (click, Enter, Space), like Rendered's marker. Verify with `pull-request-file.e2e.ts`.
+- [x] 10.3 Desktop: fold Change Overview while another pull request is viewed, keeping a fold or unfold made while viewing. Verify with `pull-request-read.e2e.ts`.
+- [x] 10.4 The file view's counter is its one Jump to file; the desktop title wraps the tabs row under it instead of shrinking to a narrow column. Verify with `pull-request-file.e2e.ts`.
+- [x] 10.5 `Finish review` in the tabs row as in the pane (`Finish` below 375px); the rate limit's reset time in the pane and the banner. Verify with `pull-request-review-touch.e2e.ts`, `pull-request-read.e2e.ts` and `availability.test.ts`.
+- [x] 10.6 The PR files scope's failed state with Retry (`?pr=999`), the switcher's PR rows ending line 2 in an ellipsis on a phone, and the touch review dialog's evidence captured from its top. Verify with `pull-request-read.e2e.ts`, `switcher-pull-requests.e2e.ts` and `pull-request-review-touch.e2e.ts`.
+- Not done this round: a thumb-reachable review button at the bottom of a phone (the pinned tabs row holds it by design; moving it is a redesign), larger tab and mode labels, further disclosure in the pane's summary (Details already opens as a floating panel), and a remediation step for a checkout remote other than `origin`.
+
 ## Workflow follow-up
 
 - Archive the change after review and merge, then verify that the archived specs contain the new capabilities and the modified requirements.
