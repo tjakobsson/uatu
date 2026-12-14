@@ -32,10 +32,10 @@ async function control(request: APIRequestContext, data: Record<string, unknown>
   return response.json();
 }
 
-async function boot(page: Page, request: APIRequestContext): Promise<string> {
+async function boot(page: Page, request: APIRequestContext, documentPath = ""): Promise<string> {
   await request.post("/__e2e/reset");
   const { token } = await request.get("/__e2e/terminal-token").then(response => response.json()) as { token: string };
-  await page.goto(`/?t=${encodeURIComponent(token)}`);
+  await page.goto(`/${documentPath}?t=${encodeURIComponent(token)}`);
   await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
   if (await page.locator("html").getAttribute("data-ui-mode") === "touch") {
     await page.locator("#touch-tab-chat").click();
@@ -149,6 +149,22 @@ test.describe("agent inline visuals", () => {
       expect(size.width / size.height).toBeCloseTo(800 / 430, 1);
       await page.keyboard.press("Escape");
       await expectViewerClosed(page);
+    });
+    // #556: the page's <base> follows the Preview document. A chat image is
+    // workspace-relative, so a nested Preview document must not change it.
+    test(`${viewport.name}: workspace-relative image ignores the nested Preview document`, async ({ page, request }) => {
+      const visualRequests: string[] = [];
+      page.on("request", req => { if (req.resourceType() === "image") visualRequests.push(new URL(req.url()).pathname); });
+      const conversationId = await boot(page, request, "guides/setup.md");
+      await expect(page.locator("#preview-path")).toHaveText("guides/setup.md");
+      expect(await page.evaluate(() => document.baseURI)).toMatch(/\/guides\/$/);
+      await fs.writeFile(workspacePath("chat-root-image.svg"), SVG);
+      await startTurn(page, request, conversationId);
+      await publish(request, conversationId, `nested-preview-${viewport.name}`, "![Root diagram](chat-root-image.svg)");
+      const image = page.locator("#chat-items .chat-visual img");
+      await expect.poll(() => image.evaluate((element: HTMLImageElement) => element.naturalWidth)).toBe(600);
+      expect(new URL(await image.evaluate((element: HTMLImageElement) => element.src)).pathname).toMatch(/^\/api\/chat\/visuals\/[0-9a-f]{64}$/);
+      expect(visualRequests.filter(path => path.includes("chat-root-image"))).toEqual([]);
     });
     test(`${viewport.name}: delayed image decoding and streaming preserve an earlier reading anchor until Latest is requested`, async ({ page, request }) => {
       const errors: string[] = [];
