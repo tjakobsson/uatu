@@ -194,10 +194,11 @@ difference, the refresh installs nothing and leaves the existing view in place
 for backoff retry. Recovery coalesces a request that arrives while it runs;
 when that request is a `resync`, recovery becomes stale: its current read
 installs nothing, another refresh that installs meanwhile does not end
-recovery, and recovery reads again without waiting out its backoff. The log
-cannot replay a resync, and a visual's resync shares its terminal event's
-sequence, so sequence coverage alone would install the head's pending visual
-metadata.
+recovery, and recovery reads again without waiting out its backoff (a read
+already waiting for catch-up events notices only when that wait ends, after at
+most a second). The log cannot replay a resync, and a visual's resync shares
+its terminal event's sequence, so sequence coverage alone would install the
+head's pending visual metadata.
 During undo, redo, revert or restore the composer takes resyncs instead of
 recovery and reads once after the rewrite. That refresh answers any resync
 before it and, once it installs, the rewrite's own resync during it. Any other
