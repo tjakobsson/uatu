@@ -194,9 +194,7 @@ difference, the refresh installs nothing and leaves the existing view in place
 for backoff retry. Recovery coalesces a request that arrives while it runs;
 when that request is a `resync`, recovery becomes stale: its current read
 installs nothing, another refresh that installs meanwhile does not end
-recovery, and recovery reads again without waiting out its backoff (a stale
-read is not cancelled, so a head or page request, or a catch-up wait of at most
-a second, already in flight completes before recovery reads again). The log
+recovery, and recovery reads again after its backoff. The log
 cannot replay a resync, and a visual's resync shares its terminal event's
 sequence, so sequence coverage alone would install the head's pending visual
 metadata.

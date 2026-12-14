@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, jest, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import { parseHTML } from "linkedom";
 
 import type { ChatApiClient } from "./client";
@@ -5415,60 +5415,6 @@ describe("chat conversation recovery", () => {
       expect(live.at(-1)).toBe(true);
       expect(live.filter(Boolean)).toHaveLength(1);
     } finally { window.dispatchEvent(new Event("pagehide")); }
-  });
-
-  test("a resync that ends recovery's backoff early does not lengthen the next backoff", async () => {
-    const { document, window } = parseHTML(html);
-    installDomGlobals(document, window);
-    document.documentElement.setAttribute("data-ui-mode", "desktop");
-    document.documentElement.setAttribute("data-chat-panel", "open");
-    stubConversationSelect(document);
-    const cursorAt = (sequence: number) => btoa(JSON.stringify({ v: 1, g: "g", s: sequence }));
-    const answer = { id: "answer:one", type: "assistant_message" as const, createdAt: 1, completedAt: 1, markdown: "Answer" };
-    let failing = false, heads = 0, streams = 0;
-    let handlers: Parameters<ChatApiClient["stream"]>[2];
-    const api = questionApi(document);
-    api.snapshot = async () => {
-      heads++;
-      if (failing) throw new Error("read failed");
-      return { ...snapshot("one"), cursor: cursorAt(0), items: [answer] };
-    };
-    api.stream = (_id, _cursor, next) => { handlers = next; streams++; return { close() {} }; };
-    try {
-      const { initChat } = await import(`./ui.ts?recovery-early-wake-backoff=${Date.now()}`);
-      initChat(api);
-      await waitUntil(() => streams === 1 && document.querySelector('[data-chat-item-id="answer:one"]') !== null);
-      failing = true;
-      // Fake timers make the spacing of recovery's reads observable: each
-      // step advances the clock, then drains microtasks (flush needs a real timer).
-      jest.useFakeTimers();
-      const before = heads;
-      // Bun.sleep and flush run on the faked clock, so wait on microtasks.
-      const settled = async (reads: number) => {
-        for (let turn = 0; turn < 1_000 && heads < before + reads; turn += 1) await Promise.resolve();
-        expect(heads).toBe(before + reads);
-        for (let turn = 0; turn < 100; turn += 1) await Promise.resolve();
-      };
-      const advance = async (ms: number) => { jest.advanceTimersByTime(ms); for (let turn = 0; turn < 100; turn += 1) await Promise.resolve(); };
-      handlers!.event({ type: "item.upsert", generation: "g", sequence: 2, conversationId: "one", item: answer }, cursorAt(2));
-      await settled(1);
-      // The resync wakes the 100 ms backoff early; the retry fails too.
-      handlers!.resync({ type: "resync", generation: "g", sequence: 2, conversationId: "one", reason: "conversation-rewritten" });
-      await settled(2);
-      // The early wake left the backoff at 100 ms.
-      await advance(99);
-      expect(heads).toBe(before + 2);
-      await advance(1);
-      await settled(3);
-      // A backoff that ran out doubled the next one to 200 ms.
-      await advance(199);
-      expect(heads).toBe(before + 3);
-      await advance(1);
-      await settled(4);
-    } finally {
-      jest.useRealTimers();
-      window.dispatchEvent(new Event("pagehide"));
-    }
   });
 });
 

@@ -2981,17 +2981,16 @@ export function initChat(api = new ChatApiClient()): void {
     recovery.wake?.();
   };
 
-  // Waits until endRecoveryWait, or until `delayMs` runs out when given;
-  // resolves true only when it ran out.
-  const waitForRecovery = (recovery: ConversationRefreshRecovery, delayMs: number | null) => new Promise<boolean>(resolve => {
+  // Waits until endRecoveryWait, or until `delayMs` runs out when given.
+  const waitForRecovery = (recovery: ConversationRefreshRecovery, delayMs: number | null) => new Promise<void>(resolve => {
     recovery.wake = () => {
       recovery.wake = null;
-      resolve(false);
+      resolve();
     };
     if (delayMs !== null) recovery.timer = setTimeout(() => {
       recovery.timer = null;
       recovery.wake = null;
-      resolve(true);
+      resolve();
     }, delayMs);
   });
 
@@ -3014,11 +3013,10 @@ export function initChat(api = new ChatApiClient()): void {
     if (activeConversationId() !== id) return;
     const running = activeRecovery(id, token);
     if (running) {
-      if (resynced) {
-        // The resync closed the stream, so retry without backoff.
-        running.stale = true;
-        endRecoveryWait(running);
-      }
+      // The attempt in flight installs nothing; recovery reads again after its
+      // backoff, since an immediate retry would abort other refreshes sharing
+      // the read lane.
+      if (resynced) running.stale = true;
       return;
     }
     stopConversationRefreshRecovery();
@@ -3045,9 +3043,8 @@ export function initChat(api = new ChatApiClient()): void {
         }
         if (await refreshSelectedConversation(id, undefined, 3, () => !recovery.stale)) return;
         if (conversationRefreshRecovery !== recovery || selectionGeneration !== token || activeConversationId() !== id) return;
-        if (recovery.stale) continue;
-        // Back off further only when the wait ran out, not when woken early.
-        if (await waitForRecovery(recovery, recovery.delayMs)) recovery.delayMs = Math.min(recovery.delayMs * 2, REFRESH_RETRY_MAX_MS);
+        await waitForRecovery(recovery, recovery.delayMs);
+        recovery.delayMs = Math.min(recovery.delayMs * 2, REFRESH_RETRY_MAX_MS);
       }
     })().finally(() => {
       if (conversationRefreshRecovery === recovery) stopConversationRefreshRecovery();
