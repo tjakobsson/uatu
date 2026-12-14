@@ -33,7 +33,7 @@
 // the pane marks itself unavailable and leaves the pane stack and the panels
 // menu, so a production session without the integration shows nothing.
 
-import { githubWritesPausedReason, retryNoticeText, staleNotice } from "../github/availability";
+import { githubWritesPausedReason, rateLimitResetsAt, retryNoticeText, staleNotice } from "../github/availability";
 import { githubApi } from "../github/client";
 import { errorMessage, pullRequestStore } from "../github/pull-request-store";
 import {
@@ -502,12 +502,14 @@ function stateCard(tone: "danger" | "attention" | "neutral", title: string, body
 // stay in view; the explanation is in its tooltip and in the preview banner.
 function staleLine(shownNumber: number): string {
   const summary = pullRequestStore.state.summary!;
-  const notice = staleNotice(summary)!;
+  const notice = staleNotice(summary, Date.now(), clockTime)!;
   const retry = pullRequestStore.state.retry;
   const running = retry?.status === "running";
   const note = retryNoticeText(retry, summary.status, clockTimeWithSeconds);
+  // When sending can resume, if GitHub said.
+  const resetsAt = rateLimitResetsAt(summary);
   return `<div class="pr-pane-stale" role="status" title="${escapeHtmlAttribute(`${notice.title}. ${notice.why} Showing #${shownNumber} as it was then; sending is paused.`)}">
-      <span id="pr-pane-paused"><strong>${summary.status === "rate-limited" ? "Rate-limited" : "GitHub unreachable"}</strong> · sending paused · as of ${escapeHtml(clockTime(summary.checkedAt))}</span>
+      <span id="pr-pane-paused"><strong>${summary.status === "rate-limited" ? "Rate-limited" : "GitHub unreachable"}</strong> · sending paused${resetsAt ? ` until ${escapeHtml(clockTime(resetsAt))}` : ""} · as of ${escapeHtml(clockTime(summary.checkedAt))}</span>
       <button type="button" class="gh-link-button" data-pr-action="retry"${running ? " disabled" : ""}>${running ? "Retrying…" : "Retry"}</button>
       ${note && !running ? `<span class="pr-retry-note">${escapeHtml(note)}</span>` : ""}
     </div>`;
@@ -530,7 +532,7 @@ function statusSection(status: GithubStatus): string {
     }
     case "rate-limited":
     case "unavailable": {
-      const notice = staleNotice(summary)!;
+      const notice = staleNotice(summary, Date.now(), clockTime)!;
       return stateCard("danger", notice.title, escapeHtml(notice.why), retryActionsHtml()) + pendingElsewhereHtml([]);
     }
     default:

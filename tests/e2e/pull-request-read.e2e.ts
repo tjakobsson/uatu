@@ -192,11 +192,13 @@ test.describe("desktop", () => {
     await resetGithub(page, request, "rate-limited");
     await page.goto("/");
     const stale = pane(page).locator(".pr-pane-stale");
-    await expect(stale).toContainText(/Rate-limited · sending paused · as of \d\d:\d\d/);
+    // When sending can resume: the reset GitHub named, by its time.
+    await expect(stale).toContainText(/Rate-limited · sending paused until \d\d:\d\d( [AP]M)? · as of \d\d:\d\d/);
     await expect(pane(page).locator(".pr-pane")).toHaveClass(/is-stale/);
     await expect(pane(page).locator(".pr-pane-status")).toContainText(/Last known: blocked · as of \d\d:\d\d/);
     await openPullRequest(page, "pr=642");
     await expect(banner(page)).toContainText("GitHub rate limit reached.");
+    await expect(banner(page)).toContainText(/the limit resets at \d\d:\d\d( [AP]M)?, in \d+ min\./);
     await expect(banner(page)).toContainText(/Showing #642 as of \d\d:\d\d/);
     await expect(banner(page)).toContainText("Comments and reviews are paused; drafts are kept.");
     // The last answer stays on screen.

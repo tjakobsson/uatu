@@ -36,12 +36,20 @@ export function sendBlockedReason(summary: SummaryFacts, pr: Pick<PullRequestSum
   return null;
 }
 
+// When a rate limit GitHub reported resets, while that is still ahead.
+export function rateLimitResetsAt(summary: SummaryFacts, now = Date.now()): number | null {
+  return summary?.status === "rate-limited" && summary.retryAt && summary.retryAt > now ? summary.retryAt : null;
+}
+
 // The heading and explanation of the stale-data notice (rate-limited or
 // unreachable), shared by the pane, the preview banner and the Files scope.
-export function staleNotice(summary: SummaryFacts, now = Date.now()): { title: string; why: string } | null {
+// With a clock, the reset is named by its time too ("at 14:32, in 12 min").
+export function staleNotice(summary: SummaryFacts, now = Date.now(), clock?: (ms: number) => string): { title: string; why: string } | null {
   if (summary?.status === "rate-limited") {
     // GitHub answered and refused: not an outage.
-    return { title: "GitHub rate limit reached", why: `GitHub refused more API requests for now${summary.retryAt ? `; the limit resets in ${minutesUntil(summary.retryAt, now)} min` : ""}.` };
+    const at = clock && rateLimitResetsAt(summary, now);
+    const resets = summary.retryAt ? `; the limit resets ${at ? `at ${clock(at)}, ` : ""}in ${minutesUntil(summary.retryAt, now)} min` : "";
+    return { title: "GitHub rate limit reached", why: `GitHub refused more API requests for now${resets}.` };
   }
   if (summary?.status === "unavailable") {
     return { title: "Couldn't reach GitHub", why: summary.message ?? "GitHub did not answer." };

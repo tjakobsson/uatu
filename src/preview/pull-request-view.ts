@@ -720,7 +720,7 @@ onUiModeChange(relayout);
 function renderBanner(view: Mounted): void {
   const banner = view.root.querySelector<HTMLElement>("[data-pr-banner]")!;
   const summary = pullRequestStore.state.summary;
-  const notice = staleNotice(summary);
+  const notice = staleNotice(summary, Date.now(), clockTime);
   const notLinked = notLinkedNotice(view);
   if (!summary || !view.detail || (!notice && !notLinked)) {
     banner.hidden = true;

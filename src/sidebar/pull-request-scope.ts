@@ -250,7 +250,7 @@ export function renderPullRequestScope(): void {
 
   const pr = detail?.summary;
   const summary = pullRequestStore.state.summary;
-  const stale = staleNotice(summary);
+  const stale = staleNotice(summary, Date.now(), clockTime);
   // The pane says the same, with the same Retry.
   const failure = detail ? null : pullRequestStore.detailError(number);
   // Nothing to switch between until the pull request reads.

@@ -84,7 +84,9 @@ Nothing asks GitHub on a timer. uatu reads again when one of these happens:
 - you send something;
 - you press Refresh or Retry.
 
-A rate limit stops requests to that host until it resets. Retry asks anyway.
+A rate limit stops requests to that host until it resets. When GitHub says
+when that is, the pane and the pull request view show the time sending can
+resume (`sending paused until 14:32`). Retry asks anyway.
 While GitHub is unreachable or rate-limited, the last answer stays on screen
 with the time it was read. Sending is paused, and your drafts are kept.
 

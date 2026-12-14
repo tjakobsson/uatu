@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { githubWritesPausedReason, retryNoticeText, sendBlockedReason, staleNotice } from "./availability";
+import { githubWritesPausedReason, rateLimitResetsAt, retryNoticeText, sendBlockedReason, staleNotice } from "./availability";
 
 const NOW = 1_000_000;
 
@@ -38,6 +38,17 @@ describe("staleNotice", () => {
     expect(staleNotice({ status: "unavailable", message: "timed out" }, NOW)).toEqual({ title: "Couldn't reach GitHub", why: "timed out" });
     expect(staleNotice({ status: "ready" }, NOW)).toBeNull();
     expect(staleNotice({ status: "no-credential" }, NOW)).toBeNull();
+  });
+
+  test("names the reset by its time when given a clock, while it is still ahead", () => {
+    const clock = (ms: number) => `t${ms}`;
+    expect(staleNotice({ status: "rate-limited", retryAt: NOW + 12 * 60_000 }, NOW, clock)?.why)
+      .toBe(`GitHub refused more API requests for now; the limit resets at t${NOW + 12 * 60_000}, in 12 min.`);
+    expect(staleNotice({ status: "rate-limited", retryAt: NOW - 1 }, NOW, clock)?.why)
+      .toBe("GitHub refused more API requests for now; the limit resets in 1 min.");
+    expect(rateLimitResetsAt({ status: "rate-limited", retryAt: NOW + 1 }, NOW)).toBe(NOW + 1);
+    expect(rateLimitResetsAt({ status: "rate-limited", retryAt: NOW }, NOW)).toBeNull();
+    expect(rateLimitResetsAt({ status: "unavailable", retryAt: NOW + 1 }, NOW)).toBeNull();
   });
 });
 
