@@ -370,6 +370,54 @@ test("A same-document reload whose retries all fail keeps the render and offers 
   expect(reload.reloads()).toBe(6);
 });
 
+// Drives links-demo.md's reload through every scheduled retry on the fake
+// clock until the notice offers Retry. Call after `page.clock.install()`.
+async function exhaustLinksDemoReloads(
+  page: Page,
+  answer: () => Promise<"continue" | number>,
+): Promise<{ reloads: () => number }> {
+  const reload = await reloadRenderedLinksDemo(page, answer);
+  await expect.poll(async () => {
+    await page.clock.runFor(10_000);
+    return reload.reloads();
+  }, { timeout: 20_000 }).toBe(5);
+  await expect(page.getByRole("button", { name: "Retry loading this file" })).toBeVisible();
+  return reload;
+}
+
+test("A link to a fragment of the kept render does not scroll while its reload fails", async ({ page }) => {
+  // A load that did not present the document leaves an older render on
+  // screen; the link's fragment may not be where it was, so nothing scrolls
+  // (#698).
+  await page.clock.install();
+  await page.reload();
+  await expect(page.locator("#preview-path")).toHaveText("README.md");
+  await exhaustLinksDemoReloads(page, async () => 500);
+  await page.evaluate(() => {
+    const preview = document.querySelector("#preview")!;
+    const link = document.createElement("a");
+    link.href = "links-demo.md#kept-target";
+    link.id = "self-fragment-link";
+    link.textContent = "Jump within the kept render";
+    const target = document.createElement("p");
+    target.id = "user-content-kept-target";
+    target.textContent = "Kept target";
+    preview.prepend(link);
+    preview.append(target);
+    const win = window as unknown as { __fragmentScrolls: number };
+    win.__fragmentScrolls = 0;
+    target.scrollIntoView = () => { win.__fragmentScrolls += 1; };
+  });
+
+  await page.locator("#self-fragment-link").click();
+  // The click's own load has failed once the notice says it is retrying; a
+  // fragment scroll would have run by then.
+  await expect(page.locator("#preview-reload-notice .preview-reload-message"))
+    .toHaveText("This file couldn't be reloaded. Retrying…");
+  expect(await page.evaluate(() => (window as unknown as { __fragmentScrolls: number }).__fragmentScrolls)).toBe(0);
+  await expect(page.locator("#preview")).toContainText("External links are unaffected");
+});
+
 test("Switching to Diff while a failed reload retries takes the reload notice down", async ({ page }) => {
   // The notice belongs to the render it kept. Diff replaces that render
   // without going through a document load, so it must clear the notice too.
