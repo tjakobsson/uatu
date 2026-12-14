@@ -682,6 +682,57 @@ describe("chat visual viewport geometry", () => {
     }
   });
 
+  test("a focus hop with the keyboard up keeps the caret reveal's page scroll", () => {
+    const f = harness();
+    const win = globalThis.window as unknown as { innerHeight: number; innerWidth: number; scrollX: number; scrollY: number; scrollTo: (x: number, y: number) => void };
+    const scrolls: Array<[number, number]> = [];
+    win.innerWidth = 390;
+    win.scrollX = 0;
+    win.scrollY = 0;
+    win.scrollTo = (x, y) => { scrolls.push([x, y]); win.scrollX = x; win.scrollY = y; };
+    try {
+      f.controller.apply();
+      f.root.toggleAttribute("data-chat-editing", true);
+      win.innerHeight = 420;
+      f.viewport.height = 420;
+      win.scrollY = 120;
+      f.controller.apply();
+      // focusout's pass, then focusin's.
+      f.root.toggleAttribute("data-chat-editing", false);
+      f.controller.apply();
+      f.root.toggleAttribute("data-chat-editing", true);
+      f.controller.apply();
+      f.runTimers();
+      expect(scrolls).toEqual([]);
+      expect(f.root.hasAttribute("data-chat-keyboard")).toBe(true);
+    } finally {
+      f.restore();
+    }
+  });
+
+  test("a refocus after the full height returned, before any resize pass, refreshes the settled height", () => {
+    const f = harness();
+    const win = globalThis.window as unknown as { innerHeight: number; innerWidth: number };
+    const at = (height: number, editing: boolean) => {
+      win.innerHeight = height; f.viewport.height = height;
+      f.root.toggleAttribute("data-chat-editing", editing); f.controller.apply();
+      return f.root.hasAttribute("data-chat-keyboard");
+    };
+    try {
+      win.innerWidth = 390;
+      expect(at(800, false)).toBe(false);
+      expect(at(420, true)).toBe(true);
+      // Blurred mid-close: the keyboard's height is saved a task later.
+      at(420, false);
+      f.runTimers();
+      // Full height is back, but the first pass to see it is the refocus.
+      expect(at(800, true)).toBe(false);
+      expect(at(420, true)).toBe(true);
+    } finally {
+      f.restore();
+    }
+  });
+
   test("a lower unfocused height replaces the settled one once it holds", () => {
     const f = harness();
     const win = globalThis.window as unknown as { innerHeight: number; innerWidth: number };

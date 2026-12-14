@@ -172,9 +172,9 @@ export class ChatViewportController {
       // The Chat tab never scrolls the document; its surface is fixed. iOS
       // can leave the page scrolled after a rotation or a dismissed keyboard,
       // and then draws the fixed chrome in one place while hit-testing it in
-      // another. With no keyboard up there is no caret reveal to preserve;
-      // while editing, that is only known against a settled height.
-      if (!metrics.keyboardVisible && (!editing || layout.settled) && root.getAttribute("data-active-tab") === "chat"
+      // another. With no keyboard up there is no caret reveal to preserve,
+      // and that is only known against a settled height.
+      if (!metrics.keyboardVisible && layout.settled && root.getAttribute("data-active-tab") === "chat"
         && (window.scrollX || window.scrollY)) window.scrollTo(0, 0);
       // Rewriting a value the surface already carries re-enters through our own
       // ResizeObserver, so each write has to be a real change.
@@ -267,17 +267,27 @@ export class ChatViewportController {
       if (settled === undefined || measured >= settled) {
         this.cancelSettle();
         this.storeSettled(width, measured);
-      } else if (this.pendingSettle?.width !== width || this.pendingSettle.height !== measured) {
-        this.cancelSettle();
-        const timer = setTimeout(() => {
-          this.pendingSettle = null;
-          if (!document.documentElement.hasAttribute("data-chat-editing")) this.storeSettled(width, measured);
-        }, 0);
-        this.pendingSettle = { width, height: measured, timer };
+      } else {
+        if (this.pendingSettle?.width !== width || this.pendingSettle.height !== measured) {
+          this.cancelSettle();
+          const timer = setTimeout(() => {
+            this.pendingSettle = null;
+            if (document.documentElement.hasAttribute("data-chat-editing")) return;
+            this.storeSettled(width, measured);
+            this.schedule();
+          }, 0);
+          this.pendingSettle = { width, height: measured, timer };
+        }
+        // A keyboard may still be up (a focus hop, or one still closing):
+        // nothing yet says there is no caret reveal to preserve.
+        return { height: window.innerHeight, settled: false };
       }
       return { height: window.innerHeight, settled: true };
     }
     this.cancelSettle();
+    // A keyboard never makes the layout taller: a higher height while
+    // editing is the full one, even if it came back before a resize pass.
+    if ((this.settledHeights.get(width) ?? Infinity) < window.innerHeight) this.storeSettled(width, window.innerHeight);
     const settled = this.settledHeights.get(width);
     return settled === undefined
       ? { height: window.innerHeight, settled: false }
