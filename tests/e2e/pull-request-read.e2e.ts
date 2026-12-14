@@ -248,6 +248,37 @@ test.describe("desktop", () => {
     }
   });
 
+  test("viewing another pull request folds Change Overview and gives its room to the pull request's files; a choice made while viewing stays", async ({ page, request }) => {
+    await resetGithub(page, request);
+    const overview = page.locator('[data-pane-id="change-overview"]');
+    const files = page.locator('[data-pane-id="files"]');
+    const toggle = page.locator('[data-pane-collapse="change-overview"]');
+    await expect(overview).not.toHaveClass(/is-collapsed/);
+    const filesHeight = () => files.evaluate(element => element.getBoundingClientRect().height);
+
+    await page.goto("/?pr=639");
+    await expect(page.locator("#pr-scope-tree")).toBeVisible();
+    await expect(overview).toHaveClass(/is-collapsed/);
+    await expect(toggle).toHaveAccessibleName("Expand Change Overview");
+    await page.waitForFunction(() => document.querySelector('[data-pane-id="files"]')!.getBoundingClientRect().height > 200);
+    const folded = await filesHeight();
+
+    // Unfolded while viewing: the pull request's files give the room back;
+    // the choice is kept, across a reload too.
+    await toggle.click();
+    await expect(overview).not.toHaveClass(/is-collapsed/);
+    await expect.poll(filesHeight).toBeLessThan(folded - 30);
+    await page.reload();
+    await expect(page.locator("#pr-scope-tree")).toBeVisible();
+    await expect(overview).not.toHaveClass(/is-collapsed/);
+    // Folded again while viewing; back on the branch, the pane is as it was.
+    await toggle.click();
+    await expect(overview).toHaveClass(/is-collapsed/);
+    await page.locator("#switcher-chip-viewing").getByRole("button", { name: /^Back to / }).click();
+    await expect(page.locator("#pr-scope-tree")).toBeHidden();
+    await expect(overview).not.toHaveClass(/is-collapsed/);
+  });
+
   test("a hostile comment renders as text: no script runs, no handler survives, no javascript: link", async ({ page, request }) => {
     await resetGithub(page, request);
     await page.goto("/");

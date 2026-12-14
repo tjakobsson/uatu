@@ -11,7 +11,10 @@ Diff, comment on lines and finish a review. Merging stays on GitHub.
   **View file** on a file in Files changed opens the file view, where you can
   step through the changed files with ‹ and ›.
 - **Workspace switcher → Pull requests**: the repository's open pull requests.
-  **View here** shows one in this workspace. **Check out as a worktree…** gives it
+  **View here** shows one in this workspace: the Files pane lists its files,
+  and on a desktop Change Overview, which describes your checkout, folds to
+  make room (unfold it and it stays unfolded while you view pull requests).
+  **Check out as a worktree…** gives it
   its own checkout (see [Check out a pull request](./WORKTREES.md#check-out-a-pull-request)).
   The list shows up to 100. When GitHub has more open pull requests, it ends with
   **n more on GitHub ↗**.

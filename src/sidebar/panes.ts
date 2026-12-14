@@ -77,9 +77,37 @@ function touchExpandedShown(): PaneId | null {
   return ALL_PANE_DEFS.find(pane => paneShown(pane.id))?.id ?? null;
 }
 
+// Desktop, while the workspace views another pull request (the Files pane
+// lists its files): Change Overview describes the checkout, not that pull
+// request, so it folds and its room goes to the pull request's files. A fold
+// or unfold made while viewing is the reader's choice from then on (per
+// device); the pane's own flag, for when nothing is viewed, stays as it was.
+const VIEWING_OVERVIEW_KEY = "uatu:change-overview-while-viewing";
+let viewingPullRequest = false;
+
+function readViewingOverviewCollapsed(): boolean {
+  try {
+    return presentationLocalStorage()?.getItem(VIEWING_OVERVIEW_KEY) !== "expanded";
+  } catch {
+    return true;
+  }
+}
+
+let viewingOverviewCollapsed = readViewingOverviewCollapsed();
+
+// The Files pane's pull request scope says whether another pull request is
+// viewed. Returns whether that changed (the stack then needs a render).
+export function setViewingPullRequest(viewing: boolean): boolean {
+  if (viewing === viewingPullRequest) return false;
+  viewingPullRequest = viewing;
+  return true;
+}
+
 // Whether a pane is folded to its header in the current mode.
 export function paneCollapsed(id: PaneId): boolean {
-  return touchAccordion() ? touchExpandedShown() !== id : appState.panes[id].collapsed;
+  if (touchAccordion()) return touchExpandedShown() !== id;
+  if (id === "change-overview" && viewingPullRequest) return viewingOverviewCollapsed;
+  return appState.panes[id].collapsed;
 }
 
 // Expands or folds a pane in the current mode and persists that mode's
@@ -90,6 +118,15 @@ function setPaneExpanded(id: PaneId, expanded: boolean): void {
     touchExpandedPane = expanded ? id : shown === id ? null : shown;
     try {
       presentationLocalStorage()?.setItem(TOUCH_EXPANDED_PANE_KEY, touchExpandedPane ?? "none");
+    } catch {
+      // Ignore storage failures (private mode, quota, etc.).
+    }
+    return;
+  }
+  if (id === "change-overview" && viewingPullRequest) {
+    viewingOverviewCollapsed = !expanded;
+    try {
+      presentationLocalStorage()?.setItem(VIEWING_OVERVIEW_KEY, expanded ? "expanded" : "collapsed");
     } catch {
       // Ignore storage failures (private mode, quota, etc.).
     }

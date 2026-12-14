@@ -397,6 +397,11 @@ Choosing **View here** for a pull request SHALL make it what Files and Preview s
 - **AND** Change Overview's label reads `⎇ feat/view-pr`, its tooltip saying it describes the local branch, not #639
 - **AND** the same label, reading `Local branch`, marks Change Overview whenever its comparison isn't the shown pull request's diff: uncommitted changes, a checked-out commit other than the pull request's head, or Since last commit
 
+#### Scenario: Change Overview gives way while another pull request is viewed
+- **WHEN** the user views #639 on a desktop, having never folded or unfolded Change Overview while viewing a pull request
+- **THEN** Change Overview is folded to its header and its room goes to the Files pane's list of #639's files
+- **AND** a fold or unfold of Change Overview made while viewing is kept for later viewing on that device, across reloads, without changing how Change Overview is shown when nothing is viewed
+
 #### Scenario: The Files options act on the workspace tree only
 - **WHEN** a viewed pull request's files are shown in the Files pane
 - **THEN** the Files options (ignored files, file types) and the tree's filters are hidden, so nothing changes the workspace tree out of sight, and they are back with the workspace tree

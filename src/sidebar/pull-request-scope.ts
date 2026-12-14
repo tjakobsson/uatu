@@ -44,7 +44,7 @@ import { activeColorScheme, onColorSchemeChange } from "../shell/theme";
 import { activatePullRequestPreview } from "../shell/url";
 import { changeOverviewDifference, pullRequestFileDecoration, pullRequestFileRows, type PullRequestFileRow } from "./pull-request-scope-model";
 import { onSidebarRepositories, renderSidebar, setFilesScopeCount, type FilesScopeCount } from "./shell";
-import { setPaneTitle } from "./panes";
+import { setPaneTitle, setViewingPullRequest } from "./panes";
 import { ancestorPaths, applyTreeTheme } from "./tree-view";
 
 const filesPane = document.querySelector<HTMLElement>('[data-pane-id="files"]')!;
@@ -238,7 +238,9 @@ export function renderPullRequestScope(): void {
   renderChangeOverviewNote();
   const detail = scoped ? pullRequestStore.detail(number) : null;
   const count: FilesScopeCount = scoped ? { count: detail ? detail.files.length : null } : null;
-  if (count?.count !== shownCount?.count || (count === null) !== (shownCount === null)) {
+  // Change Overview folds while another pull request is viewed (desktop).
+  const viewingChanged = setViewingPullRequest(scoped);
+  if (viewingChanged || count?.count !== shownCount?.count || (count === null) !== (shownCount === null)) {
     shownCount = count;
     // The Files count and the pane heights follow the scope.
     renderSidebar();
