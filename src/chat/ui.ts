@@ -1,5 +1,5 @@
 import { boundedSet } from "../shared/bounded-map";
-import { Composer, steersWhileBusy, type PendingQueueAction } from "./composer";
+import { Composer, steersWhileBusy, type HistoryResync, type PendingQueueAction } from "./composer";
 import { escapeHtml } from "../shared/html";
 import { createLoadingSignal } from "../preview/loading-signal";
 import { appState } from "../shell/state";
@@ -356,6 +356,9 @@ export function initChat(api = new ChatApiClient()): void {
     // A resync was coalesced into the running attempt, whose read cannot show
     // it; that attempt must not install. Cleared when the next attempt starts.
     stale: boolean;
+    // Parked until a history operation on the conversation ends, which wakes
+    // only this wait, never a backoff.
+    waitingForHistory: boolean;
   };
   let conversationRefreshRecovery: ConversationRefreshRecovery | null = null;
   const inventoryTracker = new ConversationInventoryTracker();
@@ -2164,11 +2167,13 @@ export function initChat(api = new ChatApiClient()): void {
     imageSupport: () => attachmentModelSupport(),
     refresh: (id, entry) => refreshSelectedConversation(id, entry),
     historyEnded: (id, unanswered) => {
+      // A handed-over resync marks a running recovery stale or starts one. A
+      // recovery parked for the operation reads at once; one in its backoff
+      // keeps it, since an early read would abort other refreshes sharing the
+      // read lane.
       if (unanswered) recoverSelectedConversation(id, true);
-      else {
-        const waiting = activeRecovery(id, selectionGeneration);
-        if (waiting) endRecoveryWait(waiting);
-      }
+      const waiting = activeRecovery(id, selectionGeneration);
+      if (waiting?.waitingForHistory) endRecoveryWait(waiting);
     },
   }, api, {
     read: id => activeConversationId() === id ? input.value : presentation.drafts[id] ?? "",
@@ -3027,6 +3032,7 @@ export function initChat(api = new ChatApiClient()): void {
       timer: null,
       wake: null,
       stale: false,
+      waitingForHistory: false,
     };
     conversationRefreshRecovery = recovery;
     void (async () => {
@@ -3038,7 +3044,9 @@ export function initChat(api = new ChatApiClient()): void {
         // resync the stale mark recorded (the operation keeps its own marks),
         // so that install may end this recovery.
         if (composer.historyBusy(id)) {
+          recovery.waitingForHistory = true;
           await waitForRecovery(recovery, null);
+          recovery.waitingForHistory = false;
           continue;
         }
         if (await refreshSelectedConversation(id, undefined, 3, () => !recovery.stale)) return;
@@ -3049,6 +3057,20 @@ export function initChat(api = new ChatApiClient()): void {
     })().finally(() => {
       if (conversationRefreshRecovery === recovery) stopConversationRefreshRecovery();
     });
+  };
+
+  // Places a resync against the newest position the page received for its
+  // conversation and generation: the applied view, or a received event the
+  // view could not apply yet (an open sequence gap). A finished visual's
+  // resync shares its terminal event's sequence, so it is "behind" even while
+  // a gap holds the view back. With no position to compare (no event, or no
+  // view of this conversation), assume behind: one recovery read is the safe
+  // cost.
+  const historyResyncPlace = (id: string, resync?: { generation: string; sequence: number }): HistoryResync => {
+    if (!resync || projection?.conversationId !== id) return "behind";
+    const applied = projection.generation === resync.generation ? projection.sequence : -1;
+    const received = Math.max(applied, streamEvents.latest(id, resync.generation) ?? -1);
+    return resync.sequence <= received ? "behind" : "ahead";
   };
 
   const installConversationSnapshot = (snapshot: ConversationSnapshot, acceptedDrafts: ChatProjection["acceptedDrafts"], token: number) => {
@@ -3109,7 +3131,7 @@ export function initChat(api = new ChatApiClient()): void {
       },
       resync: event => {
         if (token !== selectionGeneration) return;
-        if (!composer.historyResync(conversationId, event)) recoverSelectedConversation(conversationId, true);
+        if (!composer.historyResync(conversationId, historyResyncPlace(conversationId, event))) recoverSelectedConversation(conversationId, true);
       },
       error: error => { if (token === selectionGeneration) interruptions.report("conversation", error); },
       // Transport is healthy again. Cursor replay and `resync` still own

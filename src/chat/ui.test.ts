@@ -3257,6 +3257,77 @@ describe("chat reversible-history composer", () => {
     } finally { window.dispatchEvent(new Event("pagehide")); }
   });
 
+  test("undo hands recovery a visual's resync that a sequence gap left past the applied view", async () => {
+    const { document, window } = parseHTML(html);
+    installDomGlobals(document, window);
+    document.documentElement.setAttribute("data-ui-mode", "desktop");
+    document.documentElement.setAttribute("data-chat-panel", "open");
+    stubConversationSelect(document);
+    const cursorAt = (sequence: number) => btoa(JSON.stringify({ v: 1, g: "g", s: sequence }));
+    const older = { id: "answer:older", type: "assistant_message" as const, createdAt: 1, completedAt: 1, markdown: "Older answer" };
+    const answer = (markdown: string) => ({ id: "answer:image", type: "assistant_message" as const, createdAt: 2, markdown });
+    const head = (sequence: number, markdown: string): ConversationSnapshot => ({ ...snapshot("one"), cursor: cursorAt(sequence),
+      items: [answer(markdown)], olderCursor: "older", historyStart: { id: "answer:image", createdAt: 2 } });
+    const page = (sequence: number): ConversationSnapshot => ({ ...snapshot("one"), cursor: cursorAt(sequence), items: [older],
+      historyStart: { id: older.id, createdAt: older.createdAt } });
+    const undo = deferred<ReversibleHistoryResult>();
+    const refreshHead = deferred<ConversationSnapshot>();
+    const refreshPage = deferred<ConversationSnapshot>();
+    let phase: "initial" | "refreshing" | "final" = "initial";
+    const calls: Array<string | undefined> = [];
+    let undos = 0;
+    const live: boolean[] = [];
+    let handlers: Parameters<ChatApiClient["stream"]>[2];
+    const api = questionApi(document, { capabilities: ["reversible-history"] });
+    api.commands = async () => [{ name: "undo", description: "Undo", argumentHint: "", kind: "local-operation" }];
+    api.undo = async () => { undos++; return undo.promise; };
+    api.snapshot = async (_id, cursor) => {
+      calls.push(cursor);
+      if (phase === "initial") return cursor ? page(0) : head(0, "Image pending");
+      if (phase === "refreshing") return cursor ? refreshPage.promise : refreshHead.promise;
+      return cursor ? page(3) : head(3, "Image final");
+    };
+    api.stream = (_id, _cursor, next) => {
+      const index = live.push(true) - 1;
+      handlers = next;
+      return { close() { live[index] = false; } };
+    };
+    try {
+      const { initChat } = await import(`./ui.ts?undo-gap-visual-resync=${Date.now()}`);
+      initChat(api);
+      await waitUntil(() => live.length === 1);
+      document.querySelector<HTMLButtonElement>("#chat-load-older")!.click();
+      await waitUntil(() => document.querySelector('[data-chat-item-id="answer:older"]') !== null);
+      const input = document.querySelector<HTMLTextAreaElement>("#chat-input")!;
+      submit(document.querySelector<HTMLFormElement>("#chat-composer")!, input, "/undo");
+      await waitUntil(() => undos === 1);
+      phase = "refreshing";
+      const before = calls.length;
+      undo.resolve({ outcome: "changed", state: { staged: true, canUndo: true, canRedo: true, revertedMessages: [] }, restoredDraft: { text: "Undo draft" } });
+      await waitUntil(() => calls.length === before + 1, () => `snapshot calls ${JSON.stringify(calls)}`);
+      // Event 1 was missed: event 2 is a gap, so the applied view stays at 0
+      // while recovery waits for the undo.
+      handlers!.event({ type: "item.upsert", generation: "g", sequence: 2, conversationId: "one", item: answer("Image pending") }, cursorAt(2));
+      refreshHead.resolve(head(1, "Image pending"));
+      await waitUntil(() => calls.length === before + 2, () => `snapshot calls ${JSON.stringify(calls)}`);
+      // The visual finishes during the older-page read: its terminal event
+      // and a same-sequence resync arrive, past the applied view but not past
+      // what the page received. The page answers at that terminal position,
+      // so catch-up installs the head's pending metadata.
+      handlers!.event({ type: "conversation.status", generation: "g", sequence: 3, conversationId: "one", status: "idle" }, cursorAt(3));
+      handlers!.resync({ type: "resync", generation: "g", sequence: 3, conversationId: "one", reason: "conversation-rewritten" });
+      phase = "final";
+      refreshPage.resolve(page(3));
+      await waitUntil(() => document.querySelector('[data-chat-item-id="answer:image"]')?.textContent?.includes("Image final") === true,
+        () => `answer ${document.querySelector('[data-chat-item-id="answer:image"]')?.textContent}; snapshot calls ${JSON.stringify(calls)}`);
+      expect(document.querySelector("#chat-composer-error")?.textContent ?? "").not.toContain("could not be refreshed");
+      expect(input.value).toBe("Undo draft");
+      await flush();
+      expect(live.at(-1)).toBe(true);
+      expect(live.filter(Boolean)).toHaveLength(1);
+    } finally { window.dispatchEvent(new Event("pagehide")); }
+  });
+
   for (const range of ["complete", "partial", "removed-boundary", "tool-boundary"] as const) test(`bulk resync retains the loaded history range from fresh capped pages and the reading anchor: ${range}`, async () => {
     const { document, window } = parseHTML(html);
     installDomGlobals(document, window);
@@ -5344,6 +5415,59 @@ describe("chat conversation recovery", () => {
     } finally { window.dispatchEvent(new Event("pagehide")); }
   });
 
+  test("a recovery waiting for an undo reads once the undo ends", async () => {
+    const { document, window } = parseHTML(html);
+    installDomGlobals(document, window);
+    document.documentElement.setAttribute("data-ui-mode", "desktop");
+    document.documentElement.setAttribute("data-chat-panel", "open");
+    stubConversationSelect(document);
+    const cursorAt = (sequence: number) => btoa(JSON.stringify({ v: 1, g: "g", s: sequence }));
+    const answer = (markdown: string) => ({ id: "answer:one", type: "assistant_message" as const, createdAt: 1, completedAt: 1, markdown });
+    const head = (sequence: number, markdown: string): ConversationSnapshot => ({ ...snapshot("one"), cursor: cursorAt(sequence), items: [answer(markdown)] });
+    const undo = deferred<ReversibleHistoryResult>();
+    let phase: "initial" | "final" = "initial";
+    let heads = 0, undos = 0;
+    const live: boolean[] = [];
+    let handlers: Parameters<ChatApiClient["stream"]>[2];
+    const api = questionApi(document, { capabilities: ["reversible-history"] });
+    api.commands = async () => [{ name: "undo", description: "Undo", argumentHint: "", kind: "local-operation" }];
+    api.undo = async () => { undos++; return undo.promise; };
+    api.snapshot = async () => {
+      heads++;
+      return phase === "initial" ? head(0, "Before") : head(2, "Recovered");
+    };
+    api.stream = (_id, _cursor, next) => {
+      const index = live.push(true) - 1;
+      handlers = next;
+      return { close() { live[index] = false; } };
+    };
+    try {
+      const { initChat } = await import(`./ui.ts?recovery-waits-for-history=${Date.now()}`);
+      initChat(api);
+      await waitUntil(() => live.length === 1 && document.querySelector('[data-chat-item-id="answer:one"]') !== null);
+      const input = document.querySelector<HTMLTextAreaElement>("#chat-input")!;
+      submit(document.querySelector<HTMLFormElement>("#chat-composer")!, input, "/undo");
+      await waitUntil(() => undos === 1);
+      phase = "final";
+      const before = heads;
+      // Event 1 was missed: event 2 is a gap. The undo is running, so
+      // recovery waits for it instead of reading.
+      handlers!.event({ type: "item.upsert", generation: "g", sequence: 2, conversationId: "one", item: answer("Recovered") }, cursorAt(2));
+      await flush();
+      expect(heads).toBe(before);
+      // Nothing to undo: the operation reads nothing, and its end must wake
+      // the waiting recovery.
+      undo.resolve({ outcome: "nothing-to-undo", state: { staged: false, canUndo: false, canRedo: false, revertedMessages: [] } });
+      await waitUntil(() => heads === before + 1, () => `heads ${heads}`);
+      await waitUntil(() => document.querySelector('[data-chat-item-id="answer:one"]')?.textContent?.includes("Recovered") === true,
+        () => `answer ${document.querySelector('[data-chat-item-id="answer:one"]')?.textContent}`);
+      await flush();
+      expect(heads).toBe(before + 1);
+      expect(live.at(-1)).toBe(true);
+      expect(live.filter(Boolean)).toHaveLength(1);
+    } finally { window.dispatchEvent(new Event("pagehide")); }
+  });
+
   test("a stale recovery waits while undo's refresh reads instead of aborting it", async () => {
     const { document, window } = parseHTML(html);
     installDomGlobals(document, window);
@@ -5398,8 +5522,11 @@ describe("chat conversation recovery", () => {
       before = heads;
       undo.resolve({ outcome: "changed", state: { staged: true, canUndo: true, canRedo: true, revertedMessages: [] }, restoredDraft: { text: "Undo draft" } });
       // Undo's refresh aborts recovery's read; recovery must not take the
-      // lane back while the undo is still refreshing.
+      // lane back while the undo is still refreshing, even once its backoff
+      // runs out. Recovery scheduled its 100 ms backoff before undo's read
+      // started, so a 100 ms timer started now fires after it.
       await waitUntil(() => heads >= before + 1, () => `heads ${heads}`);
+      await new Promise(resolve => setTimeout(resolve, 100));
       await flush();
       expect(heads).toBe(before + 1);
       phase = "final";

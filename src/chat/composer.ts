@@ -21,9 +21,10 @@ const TOO_LATE = "Too late — already delivered";
 export function steersWhileBusy(declares: (capability: ChatCapability) => boolean): boolean {
   return declares("steering") || declares("immediate-steering");
 }
-/** Where a resync swallowed by a history operation sits against the view's
- * applied position: at or behind it (a finished visual's), or ahead of it. */
-type HistoryResync = "behind" | "ahead";
+/** Where a resync swallowed by a history operation sits against the newest
+ * position the page received for its conversation: at or behind it (a
+ * finished visual's), or ahead of it. The stream owner classifies it. */
+export type HistoryResync = "behind" | "ahead";
 const messageOf = (error: unknown) => error instanceof Error ? error.message : "Chat failed";
 
 /** Projection stays with its existing owner. These operations run synchronously;
@@ -104,11 +105,11 @@ export class Composer {
   private readonly generating = new Set<string>();
   private readonly histories = new Set<string>();
   // Resyncs swallowed during a history operation, by conversation. One
-  // "behind" the view shares an applied event's sequence (a finished
-  // visual's), so a read that was already running cannot cover it by
-  // catch-up; one "ahead" is the rewrite's own, which the refresh after the
-  // rewrite answers past once it installs. A mark the operation leaves
-  // unanswered goes to recovery when it ends.
+  // "behind" shares a received event's sequence (a finished visual's), so a
+  // read that was already running cannot cover it by catch-up; one "ahead"
+  // is the rewrite's own, which the refresh after the rewrite answers past
+  // once it installs. A mark the operation leaves unanswered goes to
+  // recovery when it ends.
   private readonly historyResyncs = new Map<string, HistoryResync>();
   private readonly historyRefresh = new Set<string>();
   private readonly historyRetries = new Map<string, { operation: HistoryOperation; messageId?: string; requestId: string; result?: ReversibleHistoryResult }>();
@@ -138,14 +139,9 @@ export class Composer {
   sideGenerating(id: string): boolean { return this.generating.has(id); }
   historyBusy(id: string): boolean { return this.histories.has(id); }
   needsHistoryRefresh(id: string): boolean { return this.historyRefresh.has(id); }
-  historyResync(id: string, resync?: { generation: string; sequence: number }): boolean {
+  historyResync(id: string, resync: HistoryResync): boolean {
     if (!this.histories.has(id)) return false;
-    const view = this.conversation.read();
-    // Without a position to compare (no event, or no view of this
-    // conversation), assume behind: one recovery read is the safe cost.
-    const behind = !resync || view?.conversationId !== id
-      || (view.generation === resync.generation && resync.sequence <= view.sequence);
-    this.historyResyncs.set(id, behind || this.historyResyncs.get(id) === "behind" ? "behind" : "ahead");
+    this.historyResyncs.set(id, resync === "behind" || this.historyResyncs.get(id) === "behind" ? "behind" : "ahead");
     return true;
   }
   acceptedDrafts(id: string) { return [...(this.unknown.get(id) ?? [])]; }
@@ -720,8 +716,8 @@ export class Composer {
     this.generations.set(id, (this.generations.get(id) ?? 0) + 1);
     if (this.conversation.selected() === id) {
       // This read covers any resync before it and, once it installs, the
-      // rewrite's own (ahead) during it. One behind the view during it is a
-      // finished visual's, which its catch-up cannot apply; it stays marked
+      // rewrite's own (ahead) during it. One behind during it is a finished
+      // visual's, which its catch-up cannot apply; it stays marked
       // for recovery.
       this.historyResyncs.delete(id);
       const installed = await this.conversation.refresh(id);

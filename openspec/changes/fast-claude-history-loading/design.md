@@ -200,13 +200,17 @@ sequence, so sequence coverage alone would install the head's pending visual
 metadata.
 During undo, redo, revert or restore the composer takes resyncs instead of
 recovery and reads once after the rewrite. That refresh answers any resync
-before it and, once it installs, the rewrite's own resync during it. Any other
-resync, such as a finished visual's (at or behind the view's applied position,
-or without a position to compare) during the refresh, goes to recovery when
-the operation ends, as if it had arrived then, unless the conversation is no
-longer selected or a reconnect error after a failed refresh already asks for a
-retry. Recovery starts no read while a history operation is busy, so it never
-aborts that operation's refresh; it resumes when the operation ends.
+before it and, once it installs, the rewrite's own resync during it. Each
+resync is placed against the newest position the page received for that
+conversation and generation (the applied view, or a received event an open
+sequence gap holds back), not the applied view alone. Any other resync, such
+as a finished visual's (at or behind that position, or without a position to
+compare) during the refresh, goes to recovery when the operation ends, as if
+it had arrived then, unless the conversation is no longer selected or a
+reconnect error after a failed refresh already asks for a retry. Recovery
+starts no read while a history operation is busy, so it never aborts that
+operation's refresh; the operation's end wakes only a recovery waiting for it,
+never one in its backoff.
 
 ## Risks / Trade-offs
 
