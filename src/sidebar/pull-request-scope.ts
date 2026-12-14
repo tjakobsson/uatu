@@ -43,7 +43,7 @@ import { revealPreviewSurface } from "../shell/tab-bar";
 import { activeColorScheme, onColorSchemeChange } from "../shell/theme";
 import { activatePullRequestPreview } from "../shell/url";
 import { changeOverviewDifference, pullRequestFileDecoration, pullRequestFileRows, type PullRequestFileRow } from "./pull-request-scope-model";
-import { onSidebarRepositories, renderSidebar, setFilesScopeCount } from "./shell";
+import { onSidebarRepositories, renderSidebar, setFilesScopeCount, type FilesScopeCount } from "./shell";
 import { setPaneTitle } from "./panes";
 import { ancestorPaths, applyTreeTheme } from "./tree-view";
 
@@ -58,7 +58,8 @@ const overviewNote = document.querySelector<HTMLElement>("#change-overview-scope
 let tree: FileTree | null = null;
 let rows = new Map<string, PullRequestFileRow>();
 let pathsKey = "";
-let shownCount: number | null = null;
+// The Files count while scoped: the PR's file count, or none while unknown.
+let shownCount: FilesScopeCount = null;
 // Changed files only, or every file at the head (page-local).
 let scopeMode: "changed" | "all" = "changed";
 // The head's tree per pull request, read once per head.
@@ -93,6 +94,8 @@ export function initPullRequestScope(): void {
   messageElement.addEventListener("click", event => {
     const button = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-pr-scope-fetch]");
     if (button) void fetchHead(button);
+    // The pane's Retry: GitHub again, and the pull requests on screen.
+    if ((event.target as HTMLElement).closest("[data-pr-scope-retry]")) void pullRequestStore.retry();
   });
   // The file view says which file is open: its row is the selected one.
   document.addEventListener("uatu:pull-request-file-open", event => {
@@ -234,8 +237,8 @@ export function renderPullRequestScope(): void {
   setPaneTitle("files", scoped ? `PR #${number} files` : "Files");
   renderChangeOverviewNote();
   const detail = scoped ? pullRequestStore.detail(number) : null;
-  const count = detail ? detail.files.length : null;
-  if (count !== shownCount) {
+  const count: FilesScopeCount = scoped ? { count: detail ? detail.files.length : null } : null;
+  if (count?.count !== shownCount?.count || (count === null) !== (shownCount === null)) {
     shownCount = count;
     // The Files count and the pane heights follow the scope.
     renderSidebar();
@@ -246,17 +249,28 @@ export function renderPullRequestScope(): void {
   const pr = detail?.summary;
   const summary = pullRequestStore.state.summary;
   const stale = staleNotice(summary);
+  // The pane says the same, with the same Retry.
+  const failure = detail ? null : pullRequestStore.detailError(number);
+  // Nothing to switch between until the pull request reads.
+  if (failure) switchElement.hidden = true;
   barElement.innerHTML = `
     <span class="pr-scope-label" title="Files changed in pull request #${number}">PR #${number}</span>
-    <span class="pr-scope-title"${pr ? ` title="${escapeHtmlAttribute(pr.title)}"` : ""}>${pr ? escapeHtml(pr.title) : "Reading GitHub…"}</span>
+    <span class="pr-scope-title"${pr ? ` title="${escapeHtmlAttribute(pr.title)}"` : ""}>${pr ? escapeHtml(pr.title) : failure ? "Couldn't read GitHub" : "Reading GitHub…"}</span>
     ${detail?.mock ? `<span class="gh-mock-label" title="Mocked GitHub data: served by the in-memory fake (src/github/fake.ts). Nothing reaches GitHub.">Mocked</span>` : ""}
     ${stale ? `<span class="pr-scope-status" role="status" title="${escapeHtmlAttribute(stale.why)}"><strong>${escapeHtml(stale.title)}.</strong> Showing #${number} as of ${escapeHtml(clockTime(summary!.checkedAt))}; sending is paused.</span>` : ""}`;
   if (!detail) {
     treeElement.hidden = true;
     messageElement.hidden = false;
-    messageElement.textContent = `Reading pull request #${number}…`;
+    const html = failure
+      ? `<p class="pr-scope-failed" role="status"><strong>Couldn't read pull request #${number}.</strong> ${escapeHtml(failure)}</p><button type="button" class="gh-button" data-pr-scope-retry${pullRequestStore.state.retry?.status === "running" ? " disabled" : ""}>${pullRequestStore.state.retry?.status === "running" ? "Retrying…" : "Retry"}</button>`
+      : `Reading pull request #${number}…`;
+    if (messageElement.dataset.html !== html) {
+      messageElement.dataset.html = html;
+      messageElement.innerHTML = html;
+    }
     return;
   }
+  delete messageElement.dataset.html;
   rows = new Map(pullRequestFileRows(detail).map(row => [row.path, row]));
   syncSwitch(detail.files.length);
   let paths = [...rows.keys()];

@@ -106,6 +106,9 @@ export function retryAfterSummary(retry: RetryState | null, previous: GithubSumm
 export class PullRequestStore {
   state: PullRequestStoreState = { repositoryId: null, branch: null, enabled: null, summary: null, loading: false, error: null, retry: null };
   private readonly details = new Map<number, PullRequestDetail>();
+  // Why a pull request's detail couldn't be read, until a read succeeds (the
+  // pane and the Files pane's scope say the same).
+  private readonly detailFailures = new Map<number, string>();
   // The viewer's pending comment counts from the last open-PR list, for the
   // pull requests whose detail this page hasn't read.
   private readonly listedPending = new Map<number, number>();
@@ -138,6 +141,10 @@ export class PullRequestStore {
 
   detail(number: number): PullRequestDetail | null {
     return this.details.get(number) ?? null;
+  }
+
+  detailError(number: number): string | null {
+    return this.detailFailures.get(number) ?? null;
   }
 
   // The checked-out branch's pull request number, when it has one.
@@ -324,7 +331,18 @@ export class PullRequestStore {
   // passes its own, which may arrive before repository snapshots do.
   async loadDetail(number: number, repositoryId = this.state.repositoryId): Promise<PullRequestDetail> {
     if (!repositoryId) throw new GithubRequestError(404, "No repository is loaded yet.");
-    const detail = await githubApi.pullRequest({ repository: repositoryId, number });
+    // Asking again: the next answer replaces the last failure.
+    this.detailFailures.delete(number);
+    let detail: PullRequestDetail;
+    try {
+      detail = await githubApi.pullRequest({ repository: repositoryId, number });
+    } catch (error) {
+      if (!this.details.has(number)) {
+        this.detailFailures.set(number, errorMessage(error));
+        this.emit();
+      }
+      throw error;
+    }
     this.details.set(number, detail);
     this.emit();
     return detail;

@@ -936,7 +936,7 @@ function renderUnavailable(view: Mounted, error: unknown): void {
     const panel = view.root.querySelector<HTMLElement>(`[data-pr-panel="${tab}"]`)!;
     panel.innerHTML = noCredential ? connectGithubHtml("card", githubWorkspaceName()) : `<div class="gh-state-card gh-state-card-danger">
       <p class="gh-state-card-eyebrow">Pull request #${view.number}</p>
-      <h3>Couldn't load this pull request</h3>
+      <h3>Couldn't read this pull request</h3>
       <p>${escapeHtml(errorMessage(error))}</p>
       <p><button type="button" class="gh-button" data-pr-retry>Retry</button></p>
     </div>`;

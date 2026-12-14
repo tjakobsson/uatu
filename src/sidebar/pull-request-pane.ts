@@ -97,9 +97,9 @@ let retryWas: string | null = null;
 // The summary PR's detail is read once per summary change, for the review
 // counters, the Files pane badges and the dialogs.
 let detailKey = "";
-// The viewed pull request whose detail was last requested, and why it failed.
+// The viewed pull request whose detail was last requested (a failure is the
+// store's detailError).
 let scopedRequested: number | null = null;
-let scopedError: string | null = null;
 
 export function initPullRequestPane(): void {
   pullRequestStore.subscribe(renderPullRequestPane);
@@ -137,10 +137,7 @@ export function initPullRequestPane(): void {
     // Refresh keeps focus on the button through the re-render.
     if (refreshButton.getAttribute("aria-disabled") === "true") return;
     const scoped = pullRequestStore.scopedNumber();
-    if (scoped !== null) {
-      scopedRequested = null;
-      scopedError = null;
-    }
+    if (scoped !== null) scopedRequested = null;
     // Acknowledged once GitHub has answered: "Updated just now" in the
     // header for a few seconds (and said to screen readers).
     void pullRequestStore.refresh(true).then(() => acknowledgeRefresh());
@@ -180,7 +177,6 @@ export function initPullRequestPane(): void {
     const number = pullRequestStore.currentNumber();
     if (action === "retry") {
       scopedRequested = null;
-      scopedError = null;
       void pullRequestStore.retry();
     }
     if (action === "open-any") openSwitcher({ opener: element.closest("button") ?? browseButton, section: "pull-requests" });
@@ -438,6 +434,7 @@ function renderPaneContent(): void {
     return;
   }
   if (scoped !== null) {
+    const scopedError = pullRequestStore.detailError(scoped);
     const body = pr ? summaryHtml(pr) : (scopedError ? stateCard("danger", `Couldn't read pull request #${scoped}`, escapeHtml(scopedError), retryActionsHtml())
       : `<p class="pane-empty">Reading pull request #${scoped}…</p>`);
     paneBody.innerHTML = `${stale ? staleLine(scoped) : ""}${body}${scenarioControl()}`;
@@ -689,11 +686,7 @@ function syncScopedDetail(): void {
   pullRequestStore.watch("pane", scoped);
   if (scoped === scopedRequested) return;
   scopedRequested = scoped;
-  scopedError = null;
   if (scoped === null) return;
-  pullRequestStore.loadDetail(scoped).catch(error => {
-    if (pullRequestStore.scopedNumber() !== scoped) return;
-    scopedError = errorMessage(error);
-    renderPullRequestPane();
-  });
+  // A failure is kept by the store, which re-renders the pane.
+  pullRequestStore.loadDetail(scoped).catch(() => undefined);
 }

@@ -226,9 +226,21 @@ test.describe("desktop", () => {
     await page.goto("/?pr=999");
     await expect(page.locator("#preview-title")).toHaveText("Pull request #999");
     await expect(page.locator("#preview-path")).toHaveText(/^#999 · (octo-org\/uatu · )?unavailable$/);
-    await expect(page.locator("#preview")).toContainText("Couldn't load this pull request");
+    await expect(page.locator("#preview")).toContainText("Couldn't read this pull request");
     await expect(page.locator("#preview")).toContainText("Pull request #999 does not exist in octo-org/uatu.");
     await expect(page.locator("#preview").getByRole("button", { name: "Retry" })).toBeVisible();
+    // The pane and the Files pane's scope say the same, each with Retry; the
+    // scope keeps no count from the workspace tree and no Changed | All files.
+    await expect(pane(page)).toContainText("Couldn't read pull request #999");
+    const scope = page.locator("#pr-scope-message");
+    await expect(scope).toContainText("Couldn't read pull request #999");
+    await expect(scope).toContainText("Pull request #999 does not exist in octo-org/uatu.");
+    await expect(page.locator("#pr-scope-bar")).toContainText("Couldn't read GitHub");
+    await expect(page.locator("#document-count")).toHaveText("");
+    await expect(page.locator("#pr-scope-switch")).toBeHidden();
+    await scope.getByRole("button", { name: "Retry" }).click();
+    await expect(scope).toContainText("Couldn't read pull request #999");
+    await expect(scope.getByRole("button", { name: "Retry" })).toBeEnabled();
     await captureScreenshot(page, testInfo, "pr-read-unresolvable");
     for (const bad of ["0", "abc", "-4"]) {
       await page.goto(`/?pr=${bad}`);

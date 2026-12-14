@@ -370,6 +370,7 @@ The pull request view SHALL have a same-origin URL naming the pull request numbe
 #### Scenario: Pull request cannot be loaded
 - **WHEN** the URL names an unknown repository, a pull request that does not exist, or a repository whose GitHub status is not ready
 - **THEN** the view explains why the pull request is unavailable and the sidebar remains usable
+- **AND** the Pull request pane and the Files pane's pull request scope say the same (`Couldn't read pull request #999` and GitHub's reason), each with Retry; the scope shows no file count and no Changed / All files switch until the pull request reads
 
 #### Scenario: A viewed pull request without a credential
 - **WHEN** GitHub isn't connected and the user opens `?pr=639`
