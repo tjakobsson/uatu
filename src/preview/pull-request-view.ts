@@ -209,7 +209,6 @@ function addPendingLines(view: Mounted): void {
 // file count.
 jumpButton?.addEventListener("click", () => {
   if (mounted?.tab === "files") mounted.files?.openJump(jumpButton);
-  else if (mounted?.tab === "file") openFileJump(mounted, jumpButton);
 });
 function openFileJump(view: Mounted, opener: HTMLElement): void {
   if (!view.detail) return;
@@ -218,7 +217,8 @@ function openFileJump(view: Mounted, opener: HTMLElement): void {
 function syncJumpButton(view: Mounted): void {
   if (!jumpButton || mounted !== view) return;
   const count = view.detail?.files.length ?? 0;
-  jumpButton.hidden = !((view.tab === "files" || view.tab === "file") && view.detail && count > 0);
+  // The file view's counter is its Jump to file: one control, not two.
+  jumpButton.hidden = !(view.tab === "files" && view.detail && count > 0);
   const name = `Jump to file (${count} ${count === 1 ? "file" : "files"})`;
   jumpButton.setAttribute("aria-label", name);
   jumpButton.title = name;
@@ -569,7 +569,7 @@ function syncFileNav(view: Mounted): void {
   const focused = fileNav.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.prFileDirection ?? "count" : null;
   fileNav.hidden = false;
   fileNav.innerHTML = `<button type="button" class="pr-file-step" data-pr-file-direction="previous"${previous ? ` data-pr-file-step="${escapeHtmlAttribute(previous.path)}" aria-label="Previous file: ${escapeHtmlAttribute(previous.path)}" title="Previous file: ${escapeHtmlAttribute(previous.path)}"` : ` disabled aria-label="Previous file (this is the first)"`}>‹</button>
-    <button type="button" class="pr-file-count" data-pr-file-count aria-label="${index >= 0 ? `File ${index + 1} of ${files.length} changed files` : `Not a changed file; ${files.length} files changed`}: jump to file" title="Jump to file"><span class="pr-file-count-long">${count}</span><span class="pr-file-count-short" aria-hidden="true">${index >= 0 ? `${index + 1}/${files.length}` : `–/${files.length}`}</span></button>
+    <button type="button" class="pr-file-count" data-pr-file-count aria-label="${index >= 0 ? `File ${index + 1} of ${files.length} changed files` : `Not a changed file; ${files.length} files changed`}: jump to file" title="Jump to file"><span class="pr-file-count-long">${count}</span><span class="pr-file-count-short" aria-hidden="true">${index >= 0 ? `${index + 1}/${files.length}` : `–/${files.length}`}</span><span class="pr-file-count-caret" aria-hidden="true">▾</span></button>
     <button type="button" class="pr-file-step" data-pr-file-direction="next"${next ? ` data-pr-file-step="${escapeHtmlAttribute(next.path)}" aria-label="Next file: ${escapeHtmlAttribute(next.path)}" title="Next file: ${escapeHtmlAttribute(next.path)}"` : ` disabled aria-label="Next file (this is the last)"`}>›</button>`;
   if (focused) {
     const again = focused === "count" ? fileNav.querySelector<HTMLButtonElement>("[data-pr-file-count]") : fileNav.querySelector<HTMLButtonElement>(`[data-pr-file-direction="${focused}"]`);

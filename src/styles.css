@@ -15399,7 +15399,12 @@ html[data-preview-kind="pull-request"] #pr-file-nav:not([hidden]) {
 
 .pr-file-nav .pr-file-step { font-size: 1.05rem; line-height: 1; padding-inline: 0.45rem; }
 
-.pr-file-nav .pr-file-count { border-color: transparent; background: none; color: var(--text-subtle); }
+/* The counter is the file view's Jump to file: a picker, with its caret. */
+.pr-file-nav .pr-file-count { gap: 0.3rem; color: var(--text-strong); }
+
+.pr-file-count-caret { color: var(--text-subtle); font-size: 0.7rem; }
+
+html[data-ui-mode="touch"] .pr-file-count-caret { display: none; }
 
 .pr-file-nav button:hover:not(:disabled) { border-color: var(--accent); }
 
@@ -15638,3 +15643,16 @@ html[data-ui-mode="touch"] .uatu-layout-toolbar-segment { min-height: 44px; min-
 .pr-scope-failed { margin: 0 0 0.2rem; }
 
 html[data-ui-mode="touch"] .pr-scope .tree-empty .gh-button { min-height: 44px; }
+
+/* Desktop: the title keeps a readable width. When the tabs row and the
+   title can't share a line, the tabs row takes the next one, so the title
+   never wraps into a narrow column; the repository breaks between words. */
+html[data-ui-mode="desktop"][data-preview-kind="pull-request"] .preview-header { flex-wrap: wrap; row-gap: 0.55rem; }
+
+html[data-ui-mode="desktop"][data-preview-kind="pull-request"] .preview-heading { flex: 1 1 18rem; }
+
+html[data-ui-mode="desktop"][data-preview-kind="pull-request"] .preview-toolbar { flex-wrap: wrap; max-width: 100%; }
+
+html[data-ui-mode="desktop"][data-preview-kind="pull-request"] #preview-title { line-height: 1.35; }
+
+html[data-preview-kind="pull-request"] #preview-path { word-break: normal; overflow-wrap: anywhere; }
