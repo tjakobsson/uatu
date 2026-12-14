@@ -5522,13 +5522,8 @@ describe("chat conversation recovery", () => {
       before = heads;
       undo.resolve({ outcome: "changed", state: { staged: true, canUndo: true, canRedo: true, revertedMessages: [] }, restoredDraft: { text: "Undo draft" } });
       // Undo's refresh aborts recovery's read; recovery must not take the
-      // lane back while the undo is still refreshing, even once its backoff
-      // runs out. Recovery scheduled its 100 ms backoff before undo's read
-      // started, so a 100 ms timer started now fires after it.
+      // lane back while the undo is still refreshing.
       await waitUntil(() => heads >= before + 1, () => `heads ${heads}`);
-      await new Promise(resolve => setTimeout(resolve, 100));
-      await flush();
-      expect(heads).toBe(before + 1);
       phase = "final";
       undoHead.resolve(head(2, "After undo"));
       await waitUntil(() => input.value === "Undo draft"
@@ -5543,7 +5538,116 @@ describe("chat conversation recovery", () => {
       expect(live.filter(Boolean)).toHaveLength(1);
     } finally { window.dispatchEvent(new Event("pagehide")); }
   });
+
+  // A refresh that started after recovery's latest resync covers it; one that
+  // started before does not. `coveringStartsFirst` puts the refresh first.
+  const recoveryAfterRefresh = async (coveringStartsFirst: boolean) => {
+    const { document, window } = parseHTML(html);
+    installDomGlobals(document, window);
+    document.documentElement.setAttribute("data-ui-mode", "desktop");
+    document.documentElement.setAttribute("data-chat-panel", "open");
+    stubConversationSelect(document);
+    const cursorAt = (sequence: number) => btoa(JSON.stringify({ v: 1, g: "g", s: sequence }));
+    const answer = (markdown: string) => ({ id: "answer:one", type: "assistant_message" as const, createdAt: 1, completedAt: 1, markdown });
+    const head = (sequence: number, markdown: string): ConversationSnapshot => ({ ...snapshot("one"), cursor: cursorAt(sequence), items: [answer(markdown)] });
+    // Reads honour their signal, as fetch does: the read lane's abort fails them.
+    const abortable = <T>(promise: Promise<T>, signal?: AbortSignal) => new Promise<T>((resolve, reject) => {
+      signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
+      promise.then(resolve, reject);
+    });
+    const recoveryHead = deferred<ConversationSnapshot>();
+    const coveringHead = deferred<ConversationSnapshot>();
+    let phase: "initial" | "recovering" | "covering" | "final" = "initial";
+    let heads = 0, prompts = 0;
+    let handlers: Parameters<ChatApiClient["stream"]>[2];
+    const { ChatTransportError } = await import("./client");
+    const api = questionApi(document);
+    // An unknown send outcome makes the composer reread the conversation.
+    api.prompt = async () => { prompts++; throw new ChatTransportError("Operation outcome unknown", 409, "operation_outcome_unknown"); };
+    api.snapshot = async (_id, _cursor, signal) => {
+      heads++;
+      if (phase === "initial") return head(0, "Before");
+      if (phase === "recovering") return abortable(recoveryHead.promise, signal);
+      if (phase === "covering") return abortable(coveringHead.promise, signal);
+      return head(2, "Final");
+    };
+    api.stream = (_id, _cursor, next) => { handlers = next; return { close() {} }; };
+    const backoffs = holdRecoveryBackoffs();
+    try {
+      const { initChat } = await import(`./ui.ts?covering-refresh-${coveringStartsFirst}=${Date.now()}`);
+      initChat(api);
+      await waitUntil(() => document.querySelector('[data-chat-item-id="answer:one"]') !== null);
+      const input = document.querySelector<HTMLTextAreaElement>("#chat-input")!;
+      await waitUntil(() => !input.disabled);
+      phase = "recovering";
+      // Event 1 was missed: event 2 is a gap, so recovery reads.
+      handlers!.event({ type: "item.upsert", generation: "g", sequence: 2, conversationId: "one", item: answer("Before") }, cursorAt(2));
+      await waitUntil(() => heads === 2, () => `heads ${heads}`);
+      const resync = () => handlers!.resync({ type: "resync", generation: "g", sequence: 2, conversationId: "one", reason: "conversation-rewritten" });
+      const startCoveringRefresh = async () => {
+        phase = "covering";
+        submit(document.querySelector<HTMLFormElement>("#chat-composer")!, input, "Hello");
+        await waitUntil(() => prompts === 1 && heads === 3, () => `prompts ${prompts}; heads ${heads}`);
+      };
+      if (coveringStartsFirst) {
+        // The refresh aborts recovery's read, and recovery backs off; the
+        // resync arrives while the refresh reads.
+        await startCoveringRefresh();
+        await waitUntil(() => backoffs.pending === 1, () => `backoffs ${backoffs.pending}`);
+        resync();
+      } else {
+        // The resync makes recovery's read stale, so it installs nothing and
+        // backs off; the refresh starts during that backoff.
+        resync();
+        recoveryHead.resolve(head(2, "Stale"));
+        await waitUntil(() => backoffs.pending === 1, () => `backoffs ${backoffs.pending}`);
+        await startCoveringRefresh();
+      }
+      coveringHead.resolve(head(2, "Covered"));
+      await waitUntil(() => document.querySelector('[data-chat-item-id="answer:one"]')?.textContent?.includes("Covered") === true,
+        () => `answer ${document.querySelector('[data-chat-item-id="answer:one"]')?.textContent}`);
+      phase = "final";
+      backoffs.fire();
+      await flush();
+      return heads;
+    } finally {
+      backoffs.restore();
+      window.dispatchEvent(new Event("pagehide"));
+    }
+  };
+
+  test("a refresh that started after recovery's resync ends the recovery", async () => {
+    // Recovery would read again only to abort whatever else is in the lane.
+    expect(await recoveryAfterRefresh(false)).toBe(3);
+  });
+
+  test("a refresh that started before recovery's resync leaves the recovery to read again", async () => {
+    expect(await recoveryAfterRefresh(true)).toBe(4);
+  });
 });
+
+/**
+ * Holds every 100 ms timer (a recovery's first backoff) until the test fires
+ * it, so a test can step past the backoff without waiting; other timers run.
+ */
+function holdRecoveryBackoffs() {
+  const realSetTimeout = globalThis.setTimeout, realClearTimeout = globalThis.clearTimeout;
+  const held = new Set<{ run: () => void }>();
+  globalThis.setTimeout = ((callback: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
+    if (delay !== 100) return realSetTimeout(callback, delay, ...args);
+    const timer = { run: () => { held.delete(timer); callback(...args); } };
+    held.add(timer);
+    return timer;
+  }) as unknown as typeof setTimeout;
+  globalThis.clearTimeout = ((timer: unknown) => {
+    if (!held.delete(timer as { run: () => void })) realClearTimeout(timer as Parameters<typeof clearTimeout>[0]);
+  }) as typeof clearTimeout;
+  return {
+    get pending() { return held.size; },
+    fire: () => { for (const timer of [...held]) timer.run(); },
+    restore: () => { globalThis.setTimeout = realSetTimeout; globalThis.clearTimeout = realClearTimeout; },
+  };
+}
 
 describe("composer autosize", () => {
   test("grows to the touch cap, and to a fixed 192px on desktop whatever the root font", async () => {

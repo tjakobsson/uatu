@@ -353,14 +353,15 @@ export function initChat(api = new ChatApiClient()): void {
     delayMs: number;
     timer: ReturnType<typeof setTimeout> | null;
     wake: (() => void) | null;
-    // A resync was coalesced into the running attempt, whose read cannot show
-    // it; that attempt must not install. Cleared when the next attempt starts.
-    stale: boolean;
     // Parked until a history operation on the conversation ends, which wakes
     // only this wait, never a backoff.
     waitingForHistory: boolean;
   };
   let conversationRefreshRecovery: ConversationRefreshRecovery | null = null;
+  // Resyncs handed to recovery on this page. A read that started before the
+  // latest cannot show it: it installs nothing for recovery and does not end
+  // recovery when another caller's read installs.
+  let recoveryResyncs = 0;
   const inventoryTracker = new ConversationInventoryTracker();
   const syncInventoryAwareness = (announceIncrease = false) => {
     renderConversationInventoryAwareness(document, inventoryTracker.unseenCount);
@@ -2167,7 +2168,7 @@ export function initChat(api = new ChatApiClient()): void {
     imageSupport: () => attachmentModelSupport(),
     refresh: (id, entry) => refreshSelectedConversation(id, entry),
     historyEnded: (id, unanswered) => {
-      // A handed-over resync marks a running recovery stale or starts one. A
+      // A handed-over resync joins a running recovery or starts one. A
       // recovery parked for the operation reads at once; one in its backoff
       // keeps it, since an early read would abort other refreshes sharing the
       // read lane.
@@ -3008,22 +3009,19 @@ export function initChat(api = new ChatApiClient()): void {
   const activeRecovery = (id: string, token: number) =>
     conversationRefreshRecovery?.conversationId === id && conversationRefreshRecovery.token === token ? conversationRefreshRecovery : null;
 
-  // `resynced`: the request comes from a resync. Coalesced into a running
-  // attempt, it makes that attempt stale: the event log cannot replay a
-  // resync, and a visual's resync shares its terminal event's sequence, so
-  // catch-up would install the head's pending metadata. A gap needs no mark;
-  // its events are in the log for catch-up.
+  // `resynced`: the request comes from a resync, which counts in
+  // recoveryResyncs: the event log cannot replay a resync, and a visual's
+  // resync shares its terminal event's sequence, so catch-up would install
+  // the head's pending metadata. A gap is not counted; its events are in the
+  // log for catch-up.
   const recoverSelectedConversation = (id: string, resynced = false) => {
     const token = selectionGeneration;
     if (activeConversationId() !== id) return;
-    const running = activeRecovery(id, token);
-    if (running) {
-      // The attempt in flight installs nothing; recovery reads again after its
-      // backoff, since an immediate retry would abort other refreshes sharing
-      // the read lane.
-      if (resynced) running.stale = true;
-      return;
-    }
+    if (resynced) recoveryResyncs++;
+    // A running recovery takes the request. After a resync its attempt in
+    // flight installs nothing, and it reads again after its backoff, since an
+    // immediate retry would abort other refreshes sharing the read lane.
+    if (activeRecovery(id, token)) return;
     stopConversationRefreshRecovery();
     const recovery: ConversationRefreshRecovery = {
       conversationId: id,
@@ -3031,25 +3029,24 @@ export function initChat(api = new ChatApiClient()): void {
       delayMs: REFRESH_RETRY_INITIAL_MS,
       timer: null,
       wake: null,
-      stale: false,
       waitingForHistory: false,
     };
     conversationRefreshRecovery = recovery;
     void (async () => {
       while (conversationRefreshRecovery === recovery && selectionGeneration === token && activeConversationId() === id) {
-        recovery.stale = false;
         // A history operation's refresh owns the read lane: a read here would
         // abort it. The operation's end (historyEnded) wakes this wait. Only a
-        // read started during the operation can install meanwhile, after any
-        // resync the stale mark recorded (the operation keeps its own marks),
-        // so that install may end this recovery.
+        // read started during the operation can install meanwhile, and the
+        // operation keeps the resyncs that arrive during it, so that install
+        // ends this recovery.
         if (composer.historyBusy(id)) {
           recovery.waitingForHistory = true;
           await waitForRecovery(recovery, null);
           recovery.waitingForHistory = false;
           continue;
         }
-        if (await refreshSelectedConversation(id, undefined, 3, () => !recovery.stale)) return;
+        const resyncs = recoveryResyncs;
+        if (await refreshSelectedConversation(id, undefined, 3, () => recoveryResyncs === resyncs)) return;
         if (conversationRefreshRecovery !== recovery || selectionGeneration !== token || activeConversationId() !== id) return;
         await waitForRecovery(recovery, recovery.delayMs);
         recovery.delayMs = Math.min(recovery.delayMs * 2, REFRESH_RETRY_MAX_MS);
@@ -3266,7 +3263,7 @@ export function initChat(api = new ChatApiClient()): void {
   }
 
   // `stillWanted`: whether the caller still wants this read's result
-  // (recovery stops wanting it once a coalesced resync makes it stale).
+  // (recovery stops wanting it once a resync arrives during the read).
   async function refreshSelectedConversation(id: string, pendingEntry?: { id: string; action: PendingQueueAction }, attempts = 3,
     stillWanted: () => boolean = () => true): Promise<boolean> {
     const token = selectionGeneration;
@@ -3274,6 +3271,7 @@ export function initChat(api = new ChatApiClient()): void {
     if (!current || current.conversationId !== id || activeConversationId() !== id) return false;
     const epoch = projectionEpoch;
     const historyBusy = composer.historyBusy(id);
+    const resyncs = recoveryResyncs;
     try {
       const result = await runConversationRead<boolean | "superseded">("Updating conversation...", () => { void refreshSelectedConversation(id, pendingEntry); }, async signal => {
         const read = await readLoadedConversationRange(current, signal, () => projection, () => token === selectionGeneration
@@ -3283,8 +3281,8 @@ export function initChat(api = new ChatApiClient()): void {
         const snapshot = composer.checkedSnapshot(id, read.snapshot, pendingEntry);
         const previousStream = stream;
         installConversationSnapshot(snapshot, projection!.acceptedDrafts, token);
-        // A stale recovery still owes a re-read past its coalesced resync.
-        if (activeRecovery(id, token)?.stale === false) stopConversationRefreshRecovery();
+        // A resync since this read started still owes recovery a re-read.
+        if (recoveryResyncs === resyncs && activeRecovery(id, token)) stopConversationRefreshRecovery();
         previousStream?.close();
         return true;
       });

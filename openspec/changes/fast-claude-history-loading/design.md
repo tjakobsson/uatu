@@ -192,12 +192,11 @@ warming over 256 KiB), the client retries once now that the adapter is warm
 rather than subscribing from an expired cursor; if neither can cover the
 difference, the refresh installs nothing and leaves the existing view in place
 for backoff retry. Recovery coalesces a request that arrives while it runs;
-when that request is a `resync`, recovery becomes stale: its current read
-installs nothing, another refresh that installs meanwhile does not end
-recovery, and recovery reads again after its backoff. The log
-cannot replay a resync, and a visual's resync shares its terminal event's
-sequence, so sequence coverage alone would install the head's pending visual
-metadata.
+when that request is a `resync`, its current read installs nothing and
+recovery reads again after its backoff. Another refresh that installs ends
+recovery only if it started after the latest resync. The log cannot replay a
+resync, and a visual's resync shares its terminal event's sequence, so
+sequence coverage alone would install the head's pending visual metadata.
 During undo, redo, revert or restore the composer takes resyncs instead of
 recovery and reads once after the rewrite. That refresh answers any resync
 before it and, once it installs, the rewrite's own resync during it. Each
