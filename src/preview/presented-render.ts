@@ -23,21 +23,39 @@ export type PresentedRender = {
   note(key: PresentedRenderKey): void;
   // Whether the container still shows the render noted for `key`.
   shows(key: PresentedRenderKey): boolean;
+  // Whether the container still shows a render that puts what `key` asks
+  // for on screen (see rendersCover).
+  covers(key: PresentedRenderKey): boolean;
 };
+
+// Whether a render shown for `shown` has the document `wanted` asks for on
+// screen, so a failed reload of `wanted` may keep it (#468, #697):
+// - the same document, view and layout;
+// - a split, which shows Rendered and Source together, for either view in
+//   either orientation or in the single layout;
+// - the single pane a split fell back to, for that view in a split.
+export function rendersCover(shown: PresentedRenderKey, wanted: PresentedRenderKey): boolean {
+  if (shown.documentId !== wanted.documentId) return false;
+  if (shown.layout !== "single") return wanted.view === "rendered" || wanted.view === "source";
+  return shown.view === wanted.view;
+}
 
 export function createPresentedRender(container: HTMLElement): PresentedRender {
   let presented: { key: PresentedRenderKey; nodes: ChildNode[] } | null = null;
+  const onScreen = () => presented !== null && presented.nodes.some(node => node.parentNode === container);
   return {
     note(key) {
       presented = { key: { ...key }, nodes: Array.from(container.childNodes) };
     },
     shows(key) {
-      if (!presented) return false;
-      const { key: shown, nodes } = presented;
+      if (!presented || !onScreen()) return false;
+      const shown = presented.key;
       return shown.documentId === key.documentId
         && shown.view === key.view
-        && shown.layout === key.layout
-        && nodes.some(node => node.parentNode === container);
+        && shown.layout === key.layout;
+    },
+    covers(key) {
+      return presented !== null && onScreen() && rendersCover(presented.key, key);
     },
   };
 }

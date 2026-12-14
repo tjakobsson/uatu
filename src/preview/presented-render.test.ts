@@ -62,6 +62,46 @@ describe("createPresentedRender", () => {
     expect(presented.shows(readme)).toBe(true);
   });
 
+  test("a split covers both views in either orientation and in the single layout", () => {
+    // A layout or view switch during a reload outage asks for a key the kept
+    // split does not match exactly, but the document is still on screen (#697).
+    const container = preview();
+    const presented = createPresentedRender(container);
+    mountRender(container);
+    const split: PresentedRenderKey = { ...readme, layout: "split-h" };
+    presented.note(split);
+    expect(presented.covers(split)).toBe(true);
+    expect(presented.covers({ ...split, layout: "split-v" })).toBe(true);
+    expect(presented.covers({ ...split, view: "source" })).toBe(true);
+    expect(presented.covers({ ...readme, layout: "single" })).toBe(true);
+    expect(presented.covers({ ...readme, view: "source", layout: "single" })).toBe(true);
+    expect(presented.covers({ ...split, view: "diff" })).toBe(false);
+    expect(presented.covers({ ...split, documentId: "/docs/guide.md" })).toBe(false);
+  });
+
+  test("a single pane covers its own view in the single layout and in a split it fell back from", () => {
+    const container = preview();
+    const presented = createPresentedRender(container);
+    mountRender(container);
+    presented.note(readme);
+    expect(presented.covers(readme)).toBe(true);
+    expect(presented.covers({ ...readme, layout: "split-h" })).toBe(true);
+    expect(presented.covers({ ...readme, layout: "split-v" })).toBe(true);
+    // The other view is not on screen.
+    expect(presented.covers({ ...readme, view: "source" })).toBe(false);
+    expect(presented.covers({ ...readme, view: "source", layout: "split-h" })).toBe(false);
+  });
+
+  test("a replaced render covers nothing", () => {
+    const container = preview();
+    const presented = createPresentedRender(container);
+    mountRender(container);
+    presented.note({ ...readme, layout: "split-h" });
+    container.innerHTML = "<p>File unavailable.</p>";
+    expect(presented.covers({ ...readme, layout: "split-h" })).toBe(false);
+    expect(presented.covers(readme)).toBe(false);
+  });
+
   test("an empty render body is never presented", () => {
     const container = preview();
     const presented = createPresentedRender(container);

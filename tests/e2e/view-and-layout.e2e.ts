@@ -584,6 +584,64 @@ test("A split's fallback pane retries when only the second view fails to reload"
   expect(sourceReloads).toBeGreaterThanOrEqual(2);
 });
 
+// Waits until the page has handled the failed answer to the load a layout or
+// view switch started.
+async function switchDuringOutage(page: Page, failures: () => number, change: () => Promise<void>): Promise<void> {
+  const before = failures();
+  const failed = page.waitForResponse(response =>
+    response.url().includes("links-demo.md") && response.url().includes("/api/document?") && response.status() === 500);
+  await change();
+  await failed;
+  expect(failures()).toBeGreaterThan(before);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+}
+
+test("Layout and view switches while a split reload fails keep the split on screen", async ({ page }) => {
+  // The kept split shows both views, so switching orientation, switching
+  // Rendered and Source inside it, or choosing Single still has the document
+  // on screen. Only a reload with nothing of the document showing blanks it
+  // (#697, #468).
+  let failing = false;
+  let failures = 0;
+  await routeLinksDemoViews(page, async () => {
+    if (!failing) return "continue";
+    failures += 1;
+    return 500;
+  });
+  await openTreeFile(page, "links-demo.md");
+  await page.locator(".uatu-layout-toolbar [data-layout-value='split-h']").click();
+  const split = page.locator("#preview.is-split");
+  await expect(split.locator(".preview-pane-rendered")).toContainText("External links are unaffected");
+  await expect(split.locator(".preview-pane-source")).toContainText("External links are unaffected");
+
+  failing = true;
+  await editLinksDemo();
+  const notice = page.locator("#preview-reload-notice");
+  await expect(notice).toBeVisible();
+
+  const expectSplitKept = async () => {
+    await expect(notice).toBeVisible();
+    await expect(page.locator("#preview")).not.toContainText("couldn't be loaded");
+    await expect(split.locator(".preview-pane-rendered")).toContainText("External links are unaffected");
+    await expect(split.locator(".preview-pane-source")).toContainText("External links are unaffected");
+  };
+  await switchDuringOutage(page, () => failures, () => page.locator(".uatu-layout-toolbar [data-layout-value='split-v']").click());
+  await expectSplitKept();
+  await switchDuringOutage(page, () => failures, () => page.locator("#view-source").click());
+  await expectSplitKept();
+  await switchDuringOutage(page, () => failures, () => page.locator(".uatu-layout-toolbar [data-layout-value='single']").click());
+  await expectSplitKept();
+  await expect(page.locator(".uatu-layout-toolbar [data-layout-value='single']")).toHaveAttribute("aria-checked", "true");
+
+  // Once the server answers, the scheduled retry lands in the layout and
+  // view chosen during the outage.
+  failing = false;
+  await expect(page.locator("#preview")).toContainText("Reload landed marker.");
+  await expect(page.locator("#preview")).not.toHaveClass(/is-split/);
+  await expect(page.locator("#preview pre.uatu-source-pre")).toBeVisible();
+  await expect(notice).toBeHidden();
+});
+
 test("A re-selection that recovers from a failed load does not pulse Updated", async ({ page }) => {
   // Selecting the file on screen again makes a new request; if it fails and
   // its retry lands, the file itself never changed, so nothing says Updated.
