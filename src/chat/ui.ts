@@ -2967,13 +2967,21 @@ export function initChat(api = new ChatApiClient()): void {
     ].filter(Boolean).join(" ");
   };
 
+  // Ends a backoff wait now; a no-op while an attempt is reading.
+  const endRecoveryWait = (recovery: ConversationRefreshRecovery) => {
+    if (recovery.timer !== null) clearTimeout(recovery.timer);
+    recovery.timer = null;
+    recovery.wake?.();
+  };
+
   const stopConversationRefreshRecovery = () => {
     const recovery = conversationRefreshRecovery;
     conversationRefreshRecovery = null;
-    if (!recovery) return;
-    if (recovery.timer !== null) clearTimeout(recovery.timer);
-    recovery.wake?.();
+    if (recovery) endRecoveryWait(recovery);
   };
+
+  const activeRecovery = (id: string, token: number) =>
+    conversationRefreshRecovery?.conversationId === id && conversationRefreshRecovery.token === token ? conversationRefreshRecovery : null;
 
   // `resynced`: the request comes from a resync. Coalesced into a running
   // attempt, it makes that attempt stale: the event log cannot replay a
@@ -2983,14 +2991,12 @@ export function initChat(api = new ChatApiClient()): void {
   const recoverSelectedConversation = (id: string, resynced = false) => {
     const token = selectionGeneration;
     if (activeConversationId() !== id) return;
-    if (conversationRefreshRecovery?.conversationId === id && conversationRefreshRecovery.token === token) {
+    const running = activeRecovery(id, token);
+    if (running) {
       if (resynced) {
-        // The resync closed the stream; a backoff wait retries now.
-        const recovery = conversationRefreshRecovery;
-        recovery.stale = true;
-        if (recovery.timer !== null) clearTimeout(recovery.timer);
-        recovery.timer = null;
-        recovery.wake?.();
+        // The resync closed the stream, so retry without backoff.
+        running.stale = true;
+        endRecoveryWait(running);
       }
       return;
     }
@@ -3009,6 +3015,7 @@ export function initChat(api = new ChatApiClient()): void {
         recovery.stale = false;
         if (await refreshSelectedConversation(id, undefined, 3, () => !recovery.stale)) return;
         if (conversationRefreshRecovery !== recovery || selectionGeneration !== token || activeConversationId() !== id) return;
+        if (recovery.stale) continue;
         await new Promise<void>(resolve => {
           recovery.wake = () => {
             recovery.wake = null;
@@ -3218,9 +3225,10 @@ export function initChat(api = new ChatApiClient()): void {
     return null;
   }
 
-  // `owns`: the caller's own ownership of this read (recovery's staleness).
+  // `stillWanted`: whether the caller still wants this read's result
+  // (recovery stops wanting it once a coalesced resync makes it stale).
   async function refreshSelectedConversation(id: string, pendingEntry?: { id: string; action: PendingQueueAction }, attempts = 3,
-    owns: () => boolean = () => true): Promise<boolean> {
+    stillWanted: () => boolean = () => true): Promise<boolean> {
     const token = selectionGeneration;
     const current = projection;
     if (!current || current.conversationId !== id || activeConversationId() !== id) return false;
@@ -3229,16 +3237,14 @@ export function initChat(api = new ChatApiClient()): void {
     try {
       const result = await runConversationRead<boolean | "superseded">("Updating conversation...", () => { void refreshSelectedConversation(id, pendingEntry); }, async signal => {
         const read = await readLoadedConversationRange(current, signal, () => projection, () => token === selectionGeneration
-          && projectionEpoch === epoch && activeConversationId() === id && composer.historyBusy(id) === historyBusy && owns());
+          && projectionEpoch === epoch && activeConversationId() === id && composer.historyBusy(id) === historyBusy && stillWanted());
         if (read === "superseded") return read;
         if (!read?.isCurrent()) return false;
         const snapshot = composer.checkedSnapshot(id, read.snapshot, pendingEntry);
         const previousStream = stream;
         installConversationSnapshot(snapshot, projection!.acceptedDrafts, token);
         // A stale recovery still owes a re-read past its coalesced resync.
-        if (conversationRefreshRecovery?.conversationId === id && conversationRefreshRecovery.token === token && !conversationRefreshRecovery.stale) {
-          stopConversationRefreshRecovery();
-        }
+        if (activeRecovery(id, token)?.stale === false) stopConversationRefreshRecovery();
         previousStream?.close();
         return true;
       });
@@ -3247,7 +3253,7 @@ export function initChat(api = new ChatApiClient()): void {
       // again from the newer projection rather than reporting a failure.
       const ownsRetry = attempts > 1 && token === selectionGeneration && projectionEpoch === epoch && activeConversationId() === id
         && projection?.conversationId === id && projection.generation === current.generation;
-      return ownsRetry ? await refreshSelectedConversation(id, pendingEntry, attempts - 1, owns) : false;
+      return ownsRetry ? await refreshSelectedConversation(id, pendingEntry, attempts - 1, stillWanted) : false;
     } catch (error) {
       return false;
     }

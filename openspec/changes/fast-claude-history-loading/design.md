@@ -193,8 +193,8 @@ rather than subscribing from an expired cursor; if neither can cover the
 difference, the refresh installs nothing and leaves the existing view in place
 for backoff retry. Recovery coalesces a request that arrives while it runs;
 when that request is a `resync`, recovery becomes stale: its current read
-installs nothing, a backoff wait ends at once, and another refresh that
-installs meanwhile does not end recovery, so it reads again. The log cannot replay a
+installs nothing, another refresh that installs meanwhile does not end
+recovery, and recovery reads again without waiting out its backoff. The log cannot replay a
 resync, and a visual's resync shares its terminal event's sequence, so
 sequence coverage alone would install the head's pending visual metadata.
 Other refreshes, such as the one after undo, redo or revert, are not fenced
