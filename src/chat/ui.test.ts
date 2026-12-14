@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, jest, test } from "bun:test";
 import { parseHTML } from "linkedom";
 
 import type { ChatApiClient } from "./client";
@@ -5434,31 +5434,39 @@ describe("chat conversation recovery", () => {
       return { ...snapshot("one"), cursor: cursorAt(0), items: [answer] };
     };
     api.stream = (_id, _cursor, next) => { handlers = next; streams++; return { close() {} }; };
-    // Record recovery's backoff timers only: the read signal also sets a
-    // 200 ms timer.
-    const realSetTimeout = globalThis.setTimeout;
-    const backoffs: number[] = [];
     try {
       const { initChat } = await import(`./ui.ts?recovery-early-wake-backoff=${Date.now()}`);
       initChat(api);
       await waitUntil(() => streams === 1 && document.querySelector('[data-chat-item-id="answer:one"]') !== null);
       failing = true;
-      globalThis.setTimeout = ((handler: () => void, delay?: number, ...rest: unknown[]) => {
-        if (new Error().stack?.includes("waitForRecovery")) backoffs.push(delay!);
-        return realSetTimeout(handler, delay, ...rest);
-      }) as typeof setTimeout;
+      // Fake timers make the spacing of recovery's reads observable: each
+      // step advances the clock, then drains microtasks (flush needs a real timer).
+      jest.useFakeTimers();
       const before = heads;
+      // Bun.sleep and flush run on the faked clock, so wait on microtasks.
+      const settled = async (reads: number) => {
+        for (let turn = 0; turn < 1_000 && heads < before + reads; turn += 1) await Promise.resolve();
+        expect(heads).toBe(before + reads);
+        for (let turn = 0; turn < 100; turn += 1) await Promise.resolve();
+      };
+      const advance = async (ms: number) => { jest.advanceTimersByTime(ms); for (let turn = 0; turn < 100; turn += 1) await Promise.resolve(); };
       handlers!.event({ type: "item.upsert", generation: "g", sequence: 2, conversationId: "one", item: answer }, cursorAt(2));
-      await waitUntil(() => heads === before + 1 && backoffs.length === 1, () => `heads ${heads}; backoffs ${backoffs}`);
-      // The resync wakes the backoff early; the retry fails too.
+      await settled(1);
+      // The resync wakes the 100 ms backoff early; the retry fails too.
       handlers!.resync({ type: "resync", generation: "g", sequence: 2, conversationId: "one", reason: "conversation-rewritten" });
-      await waitUntil(() => heads === before + 2 && backoffs.length === 2, () => `heads ${heads}; backoffs ${backoffs}`);
-      expect(backoffs).toEqual([100, 100]);
-      // A backoff that runs out does lengthen the next one.
-      await waitUntil(() => heads === before + 3 && backoffs.length === 3, () => `heads ${heads}; backoffs ${backoffs}`);
-      expect(backoffs).toEqual([100, 100, 200]);
+      await settled(2);
+      // The early wake left the backoff at 100 ms.
+      await advance(99);
+      expect(heads).toBe(before + 2);
+      await advance(1);
+      await settled(3);
+      // A backoff that ran out doubled the next one to 200 ms.
+      await advance(199);
+      expect(heads).toBe(before + 3);
+      await advance(1);
+      await settled(4);
     } finally {
-      globalThis.setTimeout = realSetTimeout;
+      jest.useRealTimers();
       window.dispatchEvent(new Event("pagehide"));
     }
   });
