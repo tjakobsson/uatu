@@ -28,6 +28,8 @@ export class ChatViewportController {
   private lastInputMax: number | null = null;
   /** The layout height last measured with no chat text control focused, per width. */
   private readonly settledHeights = new Map<number, number>();
+  /** A lower unfocused height waiting for a later task before it counts. */
+  private pendingSettle: { width: number; height: number; timer: ReturnType<typeof setTimeout> } | null = null;
   private orientation: ScreenOrientation | null = null;
 
   /** Every listener shares one frame: a pan must cost one write, not one per event. */
@@ -47,6 +49,13 @@ export class ChatViewportController {
       this.resyncFrame = requestAnimationFrame(() => { this.resyncFrame = null; this.apply(); });
     }
     this.resyncTimer = setTimeout(() => { this.resyncTimer = null; this.apply(); }, RESYNC_SETTLE_MS);
+  };
+
+  // Only the Chat tab owns a zero document scroll; Preview scrolls the
+  // document itself and must not pay for an apply on every scroll.
+  private readonly documentScrolled = () => {
+    const root = document.documentElement;
+    if (root.getAttribute("data-ui-mode") === "touch" && root.getAttribute("data-active-tab") === "chat") this.schedule();
   };
 
   constructor(
@@ -69,6 +78,7 @@ export class ChatViewportController {
     // A rotation settles over several frames, and iOS can leave the page
     // scrolled or report the final band without another event.
     window.addEventListener("orientationchange", this.resync);
+    window.addEventListener("scroll", this.documentScrolled, { passive: true });
     this.orientation = typeof screen !== "undefined" ? screen.orientation ?? null : null;
     this.orientation?.addEventListener("change", this.resync);
     if (typeof ResizeObserver === "function") {
@@ -105,6 +115,8 @@ export class ChatViewportController {
     window.removeEventListener("pageshow", this.resync);
     window.removeEventListener("focus", this.resync);
     window.removeEventListener("orientationchange", this.resync);
+    window.removeEventListener("scroll", this.documentScrolled);
+    this.cancelSettle();
     this.orientation?.removeEventListener("change", this.resync);
     this.orientation = null;
     this.observer?.disconnect();
@@ -128,7 +140,7 @@ export class ChatViewportController {
     const root = document.documentElement;
     const editing = root.hasAttribute("data-chat-editing");
     const touch = root.getAttribute("data-ui-mode") === "touch";
-    const layout = this.layoutHeight(touch, editing, height);
+    const layout = this.layoutHeight(touch, editing);
     const metrics = chatViewportMetrics(height, top, layout.height, tabBarBottomInset(), mediaDockHeight());
     root.toggleAttribute("data-chat-keyboard", metrics.keyboardVisible);
     root.toggleAttribute("data-chat-compact", touch && metrics.keyboardVisible && height <= 450);
@@ -226,28 +238,57 @@ export class ChatViewportController {
    * the orientation's own height again. Touch only: a desktop window that
    * is made shorter while the input has focus is not a keyboard.
    *
+   * An unfocused height above the settled one counts at once. A lower one
+   * counts only from a later task, if no text control has taken focus by
+   * then: focus moving between Chat fields passes through one unfocused
+   * apply (focusout's microtask runs before focusin) with the keyboard's
+   * height, which must not replace the full one.
+   *
    * Known limits: an orientation first reached with the input focused has no
    * settled height, so a keyboard that shrinks both viewports there goes
    * unseen until focus leaves; and a touch-mode window made shorter while
    * editing (iPad Stage Manager, hardware keyboard) reads as a keyboard.
    */
-  private layoutHeight(touch: boolean, editing: boolean, visualHeight: number): { height: number; settled: boolean } {
+  private layoutHeight(touch: boolean, editing: boolean): { height: number; settled: boolean } {
     if (!touch) {
       this.settledHeights.clear();
+      this.cancelSettle();
       return { height: window.innerHeight, settled: false };
     }
     const width = window.innerWidth;
     if (!editing) {
-      this.settledHeights.delete(width);
-      this.settledHeights.set(width, Math.max(window.innerHeight, visualHeight));
-      // A device has two orientations; a few more widths cover split views.
-      if (this.settledHeights.size > MAX_SETTLED_WIDTHS) this.settledHeights.delete(this.settledHeights.keys().next().value!);
+      const measured = window.innerHeight;
+      const settled = this.settledHeights.get(width);
+      if (settled === undefined || measured >= settled) {
+        this.cancelSettle();
+        this.storeSettled(width, measured);
+      } else if (this.pendingSettle?.width !== width || this.pendingSettle.height !== measured) {
+        this.cancelSettle();
+        const timer = setTimeout(() => {
+          this.pendingSettle = null;
+          if (!document.documentElement.hasAttribute("data-chat-editing")) this.storeSettled(width, measured);
+        }, 0);
+        this.pendingSettle = { width, height: measured, timer };
+      }
       return { height: window.innerHeight, settled: true };
     }
+    this.cancelSettle();
     const settled = this.settledHeights.get(width);
     return settled === undefined
       ? { height: window.innerHeight, settled: false }
       : { height: Math.max(window.innerHeight, settled), settled: true };
+  }
+
+  private storeSettled(width: number, height: number): void {
+    this.settledHeights.delete(width);
+    this.settledHeights.set(width, height);
+    // A device has two orientations; a few more widths cover split views.
+    if (this.settledHeights.size > MAX_SETTLED_WIDTHS) this.settledHeights.delete(this.settledHeights.keys().next().value!);
+  }
+
+  private cancelSettle(): void {
+    if (this.pendingSettle) clearTimeout(this.pendingSettle.timer);
+    this.pendingSettle = null;
   }
 
   /** The input's cap and line floor for the visible Chat height and band. */

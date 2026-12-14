@@ -578,6 +578,7 @@ describe("chat visual viewport geometry", () => {
       f.windowEvent("focus");
       f.windowEvent("pageshow");
       f.windowEvent("orientationchange");
+      f.windowEvent("scroll");
       f.documentEvent("visibilitychange");
       expect(f.frames.size).toBe(0);
       expect(f.timers.size).toBe(0);
@@ -646,6 +647,76 @@ describe("chat visual viewport geometry", () => {
       expect(at(844, 390, 390)).toBe(false);
       // Back in portrait, the keyboard shrinks layout and band together.
       expect(at(390, 420, 420)).toBe(true);
+    } finally {
+      f.restore();
+    }
+  });
+
+  test("focus moving between Chat fields keeps the settled height", () => {
+    const f = harness();
+    const win = globalThis.window as unknown as { innerHeight: number; innerWidth: number };
+    const shrink = (height: number) => { win.innerHeight = height; f.viewport.height = height; };
+    const editing = (on: boolean) => { f.root.toggleAttribute("data-chat-editing", on); f.controller.apply(); return f.root.hasAttribute("data-chat-keyboard"); };
+    try {
+      win.innerWidth = 390;
+      f.controller.apply();
+      expect(editing(true)).toBe(false);
+      shrink(420);
+      expect(editing(true)).toBe(true);
+      // The focusout pass of a hop between fields runs before focusin, in
+      // the same task: the keyboard's height is not kept.
+      editing(false);
+      expect(editing(true)).toBe(true);
+      f.runTimers();
+      expect(editing(true)).toBe(true);
+      // A real blur: the keyboard closes and the full height comes back.
+      editing(false);
+      shrink(800);
+      f.controller.apply();
+      f.runTimers();
+      expect(f.root.hasAttribute("data-chat-keyboard")).toBe(false);
+      shrink(420);
+      expect(editing(true)).toBe(true);
+    } finally {
+      f.restore();
+    }
+  });
+
+  test("a lower unfocused height replaces the settled one once it holds", () => {
+    const f = harness();
+    const win = globalThis.window as unknown as { innerHeight: number; innerWidth: number };
+    try {
+      win.innerWidth = 390;
+      f.controller.apply();
+      // A shorter window with nothing focused.
+      win.innerHeight = 600;
+      f.viewport.height = 600;
+      f.controller.apply();
+      f.runTimers();
+      f.runFrames();
+      expect(f.root.hasAttribute("data-chat-keyboard")).toBe(false);
+      f.root.toggleAttribute("data-chat-editing", true);
+      f.controller.apply();
+      expect(f.root.hasAttribute("data-chat-keyboard")).toBe(false);
+    } finally {
+      f.restore();
+    }
+  });
+
+  test("a document scroll re-applies on the touch Chat tab only", () => {
+    const f = harness();
+    try {
+      f.controller.start();
+      f.runFrames();
+      const seen = f.requests();
+      f.root.setAttribute("data-active-tab", "preview");
+      f.windowEvent("scroll");
+      expect(f.frames.size).toBe(0);
+      f.root.setAttribute("data-active-tab", "chat");
+      f.windowEvent("scroll");
+      expect(f.frames.size).toBe(1);
+      f.runFrames();
+      expect(f.requests()).toBe(seen + 1);
     } finally {
       f.restore();
     }
