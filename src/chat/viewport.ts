@@ -5,6 +5,8 @@ import { EMERGENCY_READING } from "./work-budget";
 
 /** A restored page reports its final metrics a moment after the transition. */
 const RESYNC_SETTLE_MS = 250;
+/** Settled layout heights kept, one per width seen. */
+const MAX_SETTLED_WIDTHS = 4;
 
 export class ChatViewportController {
   private frame: number | null = null;
@@ -24,8 +26,8 @@ export class ChatViewportController {
   private lastVisualHeight: number | null = null;
   private lastCovered: number | null = null;
   private lastInputMax: number | null = null;
-  /** The layout height last measured with no chat text control focused, at that width. */
-  private settledLayout: { width: number; height: number } | null = null;
+  /** The layout height last measured with no chat text control focused, per width. */
+  private readonly settledHeights = new Map<number, number>();
   private orientation: ScreenOrientation | null = null;
 
   /** Every listener shares one frame: a pan must cost one write, not one per event. */
@@ -125,9 +127,10 @@ export class ChatViewportController {
     const top = viewport?.offsetTop ?? 0;
     const root = document.documentElement;
     const editing = root.hasAttribute("data-chat-editing");
-    const metrics = chatViewportMetrics(height, top, this.layoutHeight(editing, height), tabBarBottomInset(), mediaDockHeight());
-    root.toggleAttribute("data-chat-keyboard", metrics.keyboardVisible);
     const touch = root.getAttribute("data-ui-mode") === "touch";
+    const layout = this.layoutHeight(touch, editing, height);
+    const metrics = chatViewportMetrics(height, top, layout.height, tabBarBottomInset(), mediaDockHeight());
+    root.toggleAttribute("data-chat-keyboard", metrics.keyboardVisible);
     root.toggleAttribute("data-chat-compact", touch && metrics.keyboardVisible && height <= 450);
     root.toggleAttribute("data-chat-short", touch && height <= 450);
     root.toggleAttribute("data-chat-wide-short", touch && height <= 390 && window.innerWidth >= 600);
@@ -157,8 +160,9 @@ export class ChatViewportController {
       // The Chat tab never scrolls the document; its surface is fixed. iOS
       // can leave the page scrolled after a rotation or a dismissed keyboard,
       // and then draws the fixed chrome in one place while hit-testing it in
-      // another. With no keyboard up there is no caret reveal to preserve.
-      if (!editing && !metrics.keyboardVisible && root.getAttribute("data-active-tab") === "chat"
+      // another. With no keyboard up there is no caret reveal to preserve;
+      // while editing, that is only known against a settled height.
+      if (!metrics.keyboardVisible && (!editing || layout.settled) && root.getAttribute("data-active-tab") === "chat"
         && (window.scrollX || window.scrollY)) window.scrollTo(0, 0);
       // Rewriting a value the surface already carries re-enters through our own
       // ResizeObserver, so each write has to be a real change.
@@ -217,21 +221,28 @@ export class ChatViewportController {
    * layout viewport along with the visual one (a standalone app after a
    * rotation, for one), which hides the keyboard from innerHeight alone. A
    * keyboard is only up while a chat text control has focus, so while one
-   * does, the height last measured without one, at the same width, still
-   * counts. A width change is a rotation or a resized window: that height
-   * no longer describes this layout.
+   * does, the height last measured without one at the same width still
+   * counts. Heights are kept per width, so a rotation while editing finds
+   * the orientation's own height again. Touch only: a desktop window that
+   * is made shorter while the input has focus is not a keyboard.
    */
-  private layoutHeight(editing: boolean, visualHeight: number): number {
+  private layoutHeight(touch: boolean, editing: boolean, visualHeight: number): { height: number; settled: boolean } {
+    if (!touch) {
+      this.settledHeights.clear();
+      return { height: window.innerHeight, settled: false };
+    }
     const width = window.innerWidth;
     if (!editing) {
-      this.settledLayout = { width, height: Math.max(window.innerHeight, visualHeight) };
-      return window.innerHeight;
+      this.settledHeights.delete(width);
+      this.settledHeights.set(width, Math.max(window.innerHeight, visualHeight));
+      // A device has two orientations; a few more widths cover split views.
+      if (this.settledHeights.size > MAX_SETTLED_WIDTHS) this.settledHeights.delete(this.settledHeights.keys().next().value!);
+      return { height: window.innerHeight, settled: true };
     }
-    if (!this.settledLayout || this.settledLayout.width !== width) {
-      this.settledLayout = null;
-      return window.innerHeight;
-    }
-    return Math.max(window.innerHeight, this.settledLayout.height);
+    const settled = this.settledHeights.get(width);
+    return settled === undefined
+      ? { height: window.innerHeight, settled: false }
+      : { height: Math.max(window.innerHeight, settled), settled: true };
   }
 
   /** The input's cap and line floor for the visible Chat height and band. */

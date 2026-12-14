@@ -632,6 +632,69 @@ describe("chat visual viewport geometry", () => {
     }
   });
 
+  test("a rotation while editing finds the orientation's own height again", () => {
+    const f = harness();
+    const win = globalThis.window as unknown as { innerHeight: number; innerWidth: number };
+    const at = (width: number, layout: number, visual: number) => {
+      win.innerWidth = width; win.innerHeight = layout; f.viewport.height = visual; f.controller.apply();
+      return f.root.hasAttribute("data-chat-keyboard");
+    };
+    try {
+      expect(at(390, 800, 800)).toBe(false);
+      f.root.toggleAttribute("data-chat-editing", true);
+      // Landscape was never seen unfocused: no settled height to measure against.
+      expect(at(844, 390, 390)).toBe(false);
+      // Back in portrait, the keyboard shrinks layout and band together.
+      expect(at(390, 420, 420)).toBe(true);
+    } finally {
+      f.restore();
+    }
+  });
+
+  test("a desktop window made shorter while editing is not a keyboard", () => {
+    const f = harness('<html data-ui-mode="desktop" data-chat-panel="open"><body><section></section><form></form></body></html>');
+    const win = globalThis.window as unknown as { innerHeight: number; innerWidth: number };
+    try {
+      win.innerWidth = 1200;
+      f.controller.apply();
+      f.root.toggleAttribute("data-chat-editing", true);
+      win.innerHeight = 500;
+      f.viewport.height = 500;
+      f.controller.apply();
+      expect(f.root.hasAttribute("data-chat-keyboard")).toBe(false);
+    } finally {
+      f.restore();
+    }
+  });
+
+  test("a page scroll left behind is undone while the input keeps focus once no keyboard is up", () => {
+    const f = harness();
+    const win = globalThis.window as unknown as { innerHeight: number; innerWidth: number; scrollX: number; scrollY: number; scrollTo: (x: number, y: number) => void };
+    const scrolls: Array<[number, number]> = [];
+    win.innerWidth = 390;
+    win.scrollX = 0;
+    win.scrollY = 0;
+    win.scrollTo = (x, y) => { scrolls.push([x, y]); win.scrollX = x; win.scrollY = y; };
+    try {
+      f.controller.apply();
+      f.root.toggleAttribute("data-chat-editing", true);
+      // Keyboard up and the caret revealed by a page scroll: left alone.
+      win.innerHeight = 420;
+      f.viewport.height = 420;
+      win.scrollY = 120;
+      f.controller.apply();
+      expect(f.root.hasAttribute("data-chat-keyboard")).toBe(true);
+      expect(scrolls).toEqual([]);
+      // Keyboard gone, focus kept, the scroll stays behind.
+      win.innerHeight = 800;
+      f.viewport.height = 800;
+      f.controller.apply();
+      expect(scrolls).toEqual([[0, 0]]);
+    } finally {
+      f.restore();
+    }
+  });
+
   test("the Chat tab undoes a page scroll left behind once no keyboard is up", () => {
     const f = harness();
     const win = globalThis.window as unknown as { scrollX: number; scrollY: number; scrollTo: (x: number, y: number) => void };
