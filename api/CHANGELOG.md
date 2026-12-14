@@ -31,6 +31,19 @@ Compatibility: breaking (Hub schema); additive (accepted requests)
 
 Hub clients that generate request and result types from OpenAPI must regenerate against Hub revision 16. Strict validators for revision 15 reject the new mode, the `pullRequest` request field and the `pullRequestHead` result field. Existing `new-branch`, `existing-local` and `remote-tracking` requests are unchanged. To check out a pull request from a fork, send `{ mode: "pull-request", pullRequest: { number, remote } }` and expect branch `pr/<number>`. A same-repository pull request can still use `fetch` and then `remote-tracking` on its head branch, which keeps it pushable. Older Hubs refuse the new mode as `invalid-input`.
 
+## Hub 15 / Workspace 39 - Unreleased (OpenCode context meter)
+
+Compatibility: additive
+
+### Changes
+
+- OpenCode declares `context-total`. Its meter divides the latest call's input, cache reads and writes, output and reasoning by total model capacity. The internal model catalog reports `inputLimit` and `outputLimit` separately from `contextLimit`.
+- A `notice` with code `context-compacted` marks a completed compaction. Earlier usage no longer describes the current context.
+
+### Migration
+
+Bundled-web revision 6 refreshes cached clients whose model validators reject the new fields. Clients displaying a total meter should wait for fresh usage after a completed compaction and omit the percentage when capacity is unknown.
+
 ## Hub 15 / Workspace 39 - Unreleased (refused immediate steers)
 
 Compatibility: additive
