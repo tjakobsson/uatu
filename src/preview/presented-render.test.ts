@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { parseHTML } from "linkedom";
 
-import { createPresentedRender, fileChanged, reloadNoticeShown, setReloadNotice, type PresentedRenderKey } from "./presented-render";
+import { createPresentedRender, fileChanged, reloadNoticeOffersRetry, reloadNoticeShown, setReloadNotice, type PresentedRenderKey } from "./presented-render";
 
 function preview(): HTMLElement {
   const { document } = parseHTML("<!doctype html><html><body><article id='preview'></article></body></html>");
@@ -185,6 +185,18 @@ describe("setReloadNotice", () => {
       expect(reloadNoticeShown()).toBe(true);
       setReloadNotice("hidden");
       expect(reloadNoticeShown()).toBe(false);
+    });
+  });
+
+  test("reloadNoticeOffersRetry is true only once the schedule gave up", () => {
+    withNotice(() => {
+      expect(reloadNoticeOffersRetry()).toBe(false);
+      setReloadNotice("retrying");
+      expect(reloadNoticeOffersRetry()).toBe(false);
+      setReloadNotice("gave-up");
+      expect(reloadNoticeOffersRetry()).toBe(true);
+      setReloadNotice("hidden");
+      expect(reloadNoticeOffersRetry()).toBe(false);
     });
   });
 

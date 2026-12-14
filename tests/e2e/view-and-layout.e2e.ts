@@ -385,6 +385,44 @@ async function exhaustLinksDemoReloads(
   return reload;
 }
 
+test("A given-up reload retries once when the live stream reconnects", async ({ page }) => {
+  // The session was unreachable long enough for the schedule to give up. When
+  // the page's live stream comes back, the preview tries the file once more
+  // on its own instead of waiting for a press of Retry (#699).
+  await page.clock.install();
+  await page.reload();
+  await expect(page.locator("#preview-path")).toHaveText("README.md");
+  let recovered = false;
+  const reload = await exhaustLinksDemoReloads(page, async () => recovered ? "continue" : 500);
+  // The visible notice stays short; the status region also names Retry (#700).
+  await expect(page.locator("#preview-reload-notice .preview-reload-message")).toHaveText("This file couldn't be reloaded.");
+  await expect(page.locator("#preview-reload-status")).toHaveText("This file couldn't be reloaded. Retry is available.");
+
+  const label = page.locator("#connection-state .connection-label");
+  await page.route("**/api/hub/live*", route => route.abort());
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect.poll(async () => {
+    await page.clock.runFor(1_000);
+    return label.textContent();
+  }, { timeout: 15_000 }).toBe("Reconnecting");
+  expect(reload.reloads()).toBe(5);
+
+  recovered = true;
+  await page.unroute("**/api/hub/live*");
+  await page.evaluate(() => {
+    const event = new Event("pageshow");
+    Object.defineProperty(event, "persisted", { value: true });
+    window.dispatchEvent(event);
+  });
+  await expect.poll(async () => {
+    await page.clock.runFor(1_000);
+    return label.textContent();
+  }, { timeout: 15_000 }).toBe("Connected");
+  await expect(page.locator("#preview")).toContainText("Reload landed marker.");
+  await expect(page.locator("#preview-reload-notice")).toBeHidden();
+  expect(reload.reloads()).toBe(6);
+});
+
 test("A link to a fragment of the kept render does not scroll while its reload fails", async ({ page }) => {
   // A load that did not present the document leaves an older render on
   // screen; the link's fragment may not be where it was, so nothing scrolls

@@ -59,7 +59,7 @@ import {
   type DocumentLoadFailure,
   type DocumentLoadTrigger,
 } from "./load-retry";
-import { createPresentedRender, fileChanged, reloadNoticeShown, setReloadNotice, type FileStamp, type PresentedRenderKey } from "./presented-render";
+import { createPresentedRender, fileChanged, reloadNoticeOffersRetry, reloadNoticeShown, setReloadNotice, type FileStamp, type PresentedRenderKey } from "./presented-render";
 
 export type RenderedDocumentAuthor = { name: string; email?: string };
 
@@ -124,19 +124,23 @@ function notePresentedRender(documentId: string, layout: ViewLayout): void {
   setReloadNotice("hidden");
 }
 
-// The reload notice's Retry button, shown once the schedule is used up:
-// one new request for the render still on screen, like selecting the file
-// again (a transient failure of it starts the schedule over). The notice says
-// "Retrying…" while that request is in flight, which takes the button away so
-// a second press cannot start a load that discards this one's answer.
+// One new request for the render a given-up reload kept, like selecting the
+// file again (a transient failure of it starts the schedule over). The notice
+// says "Retrying…" while that request is in flight, which takes the Retry
+// button away so a second press cannot start a load that discards this one's
+// answer. Does nothing unless the notice offers Retry.
+export function retryGivenUpReload(): void {
+  const documentId = appState.selectedId;
+  if (documentId && reloadNoticeOffersRetry()
+    && presentedRender.covers({ documentId, view: appState.viewMode, layout: appState.viewLayout })) {
+    setReloadNotice("retrying");
+    void loadDocument(documentId);
+  }
+}
+
+// The reload notice's Retry button, shown once the schedule is used up.
 document.querySelector<HTMLButtonElement>("#preview-reload-notice .preview-reload-retry")
-  ?.addEventListener("click", () => {
-    const documentId = appState.selectedId;
-    if (documentId && presentedRender.covers({ documentId, view: appState.viewMode, layout: appState.viewLayout })) {
-      setReloadNotice("retrying");
-      void loadDocument(documentId);
-    }
-  });
+  ?.addEventListener("click", retryGivenUpReload);
 
 // `DocumentDiffPayload` is imported from `./document-diff-view` (above) so
 // the client type stays in lockstep with the renderer's view of the

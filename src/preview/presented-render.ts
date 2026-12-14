@@ -110,6 +110,12 @@ export function reloadNoticeShown(): boolean {
   return notice !== null && !notice.hidden;
 }
 
+// Whether the notice offers Retry, i.e. the retry schedule gave up.
+export function reloadNoticeOffersRetry(): boolean {
+  const retry = document.querySelector<HTMLElement>("#preview-reload-notice .preview-reload-retry");
+  return reloadNoticeShown() && retry !== null && !retry.hidden;
+}
+
 // What the index says about a file, to tell whether a load that lands after
 // a failed reload brings an on-disk change (and so pulses Updated).
 export type FileStamp = { epoch: string | null; revision: number | undefined; mtimeMs: number };
