@@ -680,6 +680,30 @@ test("Layout and view switches while a split reload fails keep the split on scre
   await expect(notice).toBeHidden();
 });
 
+test("Returning to the kept split's layout during an outage restores the toolbars", async ({ page }) => {
+  // Stacked then Side by side again leaves the kept render exactly the one
+  // asked for; the toolbars must still show the choice and the view chooser.
+  let failing = false;
+  let failures = 0;
+  await routeLinksDemoViews(page, async () => {
+    if (!failing) return "continue";
+    failures += 1;
+    return 500;
+  });
+  await openTreeFile(page, "links-demo.md");
+  await page.locator(".uatu-layout-toolbar [data-layout-value='split-h']").click();
+  await expect(page.locator("#preview.is-split .preview-pane-source")).toContainText("External links are unaffected");
+  failing = true;
+  await editLinksDemo();
+  await expect(page.locator("#preview-reload-notice")).toBeVisible();
+
+  await switchDuringOutage(page, () => failures, () => page.locator(".uatu-layout-toolbar [data-layout-value='split-v']").click());
+  await switchDuringOutage(page, () => failures, () => page.locator(".uatu-layout-toolbar [data-layout-value='split-h']").click());
+  await expect(page.locator(".uatu-layout-toolbar [data-layout-value='split-h']")).toHaveAttribute("aria-checked", "true");
+  await expect(page.locator("#view-control")).toBeVisible();
+  await expect(page.locator("#view-diff")).toBeVisible();
+});
+
 test("A re-selection that recovers from a failed load does not pulse Updated", async ({ page }) => {
   // Selecting the file on screen again makes a new request; if it fails and
   // its retry lands, the file itself never changed, so nothing says Updated.

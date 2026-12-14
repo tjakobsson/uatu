@@ -652,15 +652,14 @@ async function executeLoadDocument(documentId: string, trigger: DocumentLoadTrig
     // Retry once the schedule is used up. The guard above already proved this
     // load still owns the selection, view, layout and revision.
     if (presentedRender.covers(renderKey)) {
-      // Kept for another layout or view than the one asked for (the pane a
-      // split fell back to, or a split kept through a layout or view switch):
-      // it stands in for the reader's choice, so the layout toolbar shows that
-      // choice, and the view chooser (hidden by a layout switch that found
-      // nothing cached) is back.
-      if (!presentedRender.shows(renderKey)) {
-        mountLayoutToolbar(true);
-        syncViewToggle({ kind: doc.kind });
-      }
+      // The kept render stands in for the reader's choice, which may differ
+      // from it (the pane a split fell back to, or a split kept through a
+      // layout or view switch). A switch during the outage may also have
+      // cleared the toolbars (a layout switch that found nothing cached hides
+      // the view chooser), even when the kept render is exactly the one asked
+      // for. So the toolbars are re-synced every time.
+      mountLayoutToolbar(true);
+      syncViewToggle({ kind: doc.kind });
       setReloadNotice(retrying ? "retrying" : "gave-up");
       return false;
     }
