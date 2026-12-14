@@ -8,8 +8,9 @@
 // a row), each row's `More actions` menu (Delete worktree, Remove from Uatu,
 // Retry refresh, as the Hub's state allows), `+ New` for the current
 // repository, and the footer's Hub links.
-// Everywhere else — the desktop wrapper, the e2e harness — the probe fails
-// or the base path is "/", and nothing registers.
+// Everywhere else — a source run, the e2e harness — the page carries no
+// Hub marker (`<meta name="uatu-hub">`, which the Hub's proxy adds) or the
+// base path is "/", and nothing registers.
 //
 // The facts are live: the brokered stream's `activity` topic
 // (shell/live-channel.ts) says, for every workspace the user may access,
@@ -25,15 +26,14 @@
 // workspace reads finished, it tells the hub, which clears the mark for
 // this user on every device.
 //
-// The hub API URLs here are deliberately origin-rooted, NOT appUrl()-based:
-// they belong to the hub (outside the session's base path), which is why
-// this file is allowlisted in shared/app-url-discipline.test.ts. The viewed
-// acknowledgement is the exception: it is a session-path route the hub
-// answers itself (`/s/<ws>/api/activity-viewed`), so it goes through
+// The hub's URLs here are origin-rooted, NOT appUrl()-based: they belong to
+// the hub (outside the session's base path), so they go through hubUrl().
+// The viewed acknowledgement is the exception: it is a session-path route
+// the hub answers itself (`/s/<ws>/api/activity-viewed`), so it goes through
 // appUrl() like any other session URL.
 
 import { CHAT_SURFACE_ACTIVE_EVENT, chatSurfaceInView } from "../chat/surface-visibility";
-import { appBasePath, appUrl, hubWorkspaceUrl, workspaceIdFromBasePath } from "../shared/app-url";
+import { appBasePath, appUrl, hubUrl, hubWorkspaceUrl, isHubPage, workspaceIdFromBasePath } from "../shared/app-url";
 import { HUB_WORKSPACE_PATH_META } from "../shared/hub-return";
 import type { WorkspaceActivity } from "../shared/live-protocol";
 import { AttentionNotices, renderAttentionNotices } from "./attention-notice";
@@ -131,7 +131,7 @@ export async function startWorkspaceSession(workspaceId: string): Promise<Worksp
   };
   let response: Response;
   try {
-    response = await fetch(`/api/hub/sessions/${encodeURIComponent(workspaceId)}/start`, { method: "POST" });
+    response = await fetch(hubUrl(`/api/hub/sessions/${encodeURIComponent(workspaceId)}/start`), { method: "POST" });
   } catch {
     return refuse({ ok: false, unlock: false, message: "start failed" });
   }
@@ -141,7 +141,7 @@ export async function startWorkspaceSession(workspaceId: string): Promise<Worksp
   const body = (await response.json().catch(() => ({}))) as { error?: unknown };
   const message = typeof body.error === "string" && body.error !== "" ? body.error : `start failed (${response.status})`;
   if (startFailureNeedsHubUnlock(message)) {
-    hubNavigation("/");
+    hubNavigation(hubUrl("/"));
     return refuse({ ok: false, unlock: true });
   }
   return refuse({ ok: false, unlock: false, message });
@@ -212,7 +212,7 @@ type HubStateProbe = { state: HubStateSummary } | { state: null; transient: bool
 async function probeHubState(): Promise<HubStateProbe> {
   let response: Response;
   try {
-    response = await fetch("/api/hub/state");
+    response = await fetch(hubUrl("/api/hub/state"));
   } catch {
     return { state: null, transient: true };
   }
@@ -238,7 +238,7 @@ export function initHubNav(): void {
   }
 
   const currentId = workspaceIdFromBasePath(appBasePath());
-  if (currentId === null) {
+  if (currentId === null || !isHubPage()) {
     return;
   }
 
@@ -371,8 +371,8 @@ export function initHubNav(): void {
       return worktreeApi && main?.createWorktree ? { api: worktreeApi, sourceId: main.id } : null;
     },
     footerLinks: () => [
-      { label: "Hub dashboard", href: "/" },
-      { label: "Settings", href: "/settings" },
+      { label: "Hub dashboard", href: hubUrl("/") },
+      { label: "Settings", href: hubUrl("/settings") },
     ],
     refresh: () => { void refreshHubState(); },
   };

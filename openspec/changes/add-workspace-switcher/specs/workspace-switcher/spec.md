@@ -97,7 +97,7 @@ Activating the switcher SHALL open one labelled modal dialog titled `Switch`: a 
 - **AND** the current repository's group comes first, the others follow by name, and folders outside any repository come last under `Other folders`; within a group the rows keep their two lines and their order by who needs you, and no row repeats its repository on line 2
 - **AND** the current checkout's repository counts even without another row of its own, so a list of only `beacon`'s checkouts still has its heading
 - **AND** folders outside any repository never count as a repository, so one repository and a plain folder have no headings
-- **AND** when a Hub list refresh (such as another repository being registered or forgotten, or a same-name repository adding path detail) turns the list from flat to grouped or back while the switcher is open, every row and its clickable link stay the same element and live layout shifts wait for an in-flight pointer press to release, so a press on a row is not lost
+- **AND** when a Hub list refresh (such as another repository being registered or forgotten, or a same-name repository adding path detail) turns the list from flat to grouped or back while the switcher is open, every row and its clickable link stay the same element and live layout shifts wait for an in-flight pointer press to release, so a press on a row is not lost; on release the whole dialog catches up, so a section the refresh emptied folds and the search's `aria-expanded` follows
 - **AND** typing `beacon` in the search lists that repository's checkouts under their heading
 
 #### Scenario: Repositories that share a name
@@ -115,6 +115,7 @@ Activating the switcher SHALL open one labelled modal dialog titled `Switch`: a 
 - **WHEN** the user taps a running checkout's row
 - **THEN** the page navigates to that checkout's stable session URL; a stopped one is started first (`Starting…` on its row), and a locked credential routes to the Hub's start flow
 - **AND** a modified click or middle click keeps the link's open-elsewhere behaviour
+- **AND** leaving the page closes the switcher, so the browser's Back to a page kept in its back/forward cache does not show the sheet still open over it
 
 #### Scenario: Creating a worktree
 - **WHEN** the user activates **+ New** in the Checkouts heading
@@ -164,6 +165,7 @@ While a Hub-served workspace page is shown, it SHALL remember its location for t
 - **WHEN** the reader leaves workspace `uatu` while `docs/hub.md` is open
 - **THEN** the label is `uatu · docs/hub.md` and the location keeps the document's path, query and fragment
 - **AND** a commit preview is labelled `uatu · commit <short sha>`, and the workspace's root alone is labelled by the workspace name
+- **AND** a fragment stays with its own document: when Follow moves the preview to another document, the URL and the remembered location drop the previous document's fragment
 
 #### Scenario: Another Hub user on the same device
 - **WHEN** a different Hub user signs in on the same browser

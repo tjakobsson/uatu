@@ -48,7 +48,7 @@ export function setPaneState(next: PaneState): void {
 // and a pane's title toggles it. Which pane is expanded is its own per-device
 // preference, kept apart from the desktop layout's collapsed flags and
 // heights so switching an iPad between modes leaves the desktop stack as it
-// was. `null`: every pane folded.
+// was. `null`: every pane folded, by the reader's own tap.
 const TOUCH_EXPANDED_PANE_KEY = "uatu:touch-expanded-pane";
 const DEFAULT_TOUCH_EXPANDED_PANE: PaneId = "files";
 
@@ -69,16 +69,25 @@ function touchAccordion(): boolean {
   return uiMode() === "touch";
 }
 
+// The accordion's expanded pane as shown: the stored one, or, while that one
+// is hidden (its × in touch mode, or a desktop layout that hid it), the first
+// pane still shown, so hiding a pane never leaves only folded headers.
+function touchExpandedShown(): PaneId | null {
+  if (touchExpandedPane === null || appState.panes[touchExpandedPane].visible) return touchExpandedPane;
+  return ALL_PANE_DEFS.find(pane => appState.panes[pane.id].visible)?.id ?? null;
+}
+
 // Whether a pane is folded to its header in the current mode.
 export function paneCollapsed(id: PaneId): boolean {
-  return touchAccordion() ? touchExpandedPane !== id : appState.panes[id].collapsed;
+  return touchAccordion() ? touchExpandedShown() !== id : appState.panes[id].collapsed;
 }
 
 // Expands or folds a pane in the current mode and persists that mode's
 // preference. In touch mode, expanding one pane folds the others.
 function setPaneExpanded(id: PaneId, expanded: boolean): void {
   if (touchAccordion()) {
-    touchExpandedPane = expanded ? id : touchExpandedPane === id ? null : touchExpandedPane;
+    const shown = touchExpandedShown();
+    touchExpandedPane = expanded ? id : shown === id ? null : shown;
     try {
       presentationLocalStorage()?.setItem(TOUCH_EXPANDED_PANE_KEY, touchExpandedPane ?? "none");
     } catch {

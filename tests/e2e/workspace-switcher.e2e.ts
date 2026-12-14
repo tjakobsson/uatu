@@ -424,6 +424,46 @@ test.describe("desktop", () => {
     expect(navigations).toEqual([]);
   });
 
+  test("a refresh held for a press reaches the whole dialog on release: the search's last row removed folds the section", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    // Once asked, the Hub's answers have forgotten feature/alpha, and rename
+    // atlas, which the status card shows at once, so the test sees the
+    // answer applied while the rows wait for the release.
+    let forgotten = false;
+    await page.route(url => url.pathname === "/api/hub/state", async route => {
+      const answer = await route.fetch();
+      const state = await answer.json() as { workspaces: { id: string; displayName?: string }[] };
+      if (forgotten) {
+        state.workspaces = state.workspaces.filter(workspace => workspace.id !== "feature-alpha");
+        for (const workspace of state.workspaces) if (workspace.id === "atlas") workspace.displayName = "atlas-renamed";
+      }
+      await route.fulfill({ response: answer, json: state });
+    });
+    await openSwitcher(page);
+    await search(page).fill("alpha");
+    const row = page.locator('#switcher-checkouts [data-workspace-id="feature-alpha"]');
+    await expect(checkoutRows(page)).toHaveCount(1);
+    await expect(row).toBeVisible();
+    await expect(search(page)).toHaveAttribute("aria-expanded", "true");
+
+    const box = (await row.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    forgotten = true;
+    await page.evaluate(() => window.dispatchEvent(new Event("uatu:worktrees-changed")));
+    await expect(page.locator("#switcher-status")).toContainText("atlas-renamed");
+    await expect(row).toHaveCount(1);
+    await page.mouse.up();
+
+    // The row goes, and with it the section the search emptied, heading and
+    // all; the combobox says the list is gone.
+    await expect(row).toHaveCount(0);
+    await expect(page.locator("#switcher-checkouts-section")).toBeHidden();
+    await expect(search(page)).toHaveAttribute("aria-expanded", "false");
+    await expect(menu(page)).toBeVisible();
+  });
+
   test("a right-click on a row leaves later live refreshes to reach the rows", async ({ hub, hubContext }) => {
     const page = await hubContext.newPage();
     await openAtlas(hub, page);
@@ -835,6 +875,20 @@ test.describe("touch", () => {
       await forgetHubWorkspace(page, id);
       await rm(folder, { recursive: true, force: true });
     }
+  });
+
+  test("leaving the page closes the sheet, so a page the back/forward cache restores is not under it", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    await openSwitcher(page, { tap: true });
+    await expect(page.locator("#switcher-backdrop")).toBeVisible();
+    // A running row is a plain link: tapping it leaves this page, which the
+    // browser may keep in its back/forward cache. Playwright's Chromium runs
+    // with that cache off, so the page's own departure event stands in.
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })));
+    await expect(menu(page)).toBeHidden();
+    await expect(page.locator("#switcher-backdrop")).toBeHidden();
+    await expect(page.locator("#switcher-button")).toHaveAttribute("aria-expanded", "false");
   });
 
   test("the fifth button, outside the tablist, opens the sheet; every row is tall and taken at its centre", async ({ hub, hubContext }, testInfo) => {

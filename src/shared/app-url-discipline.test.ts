@@ -20,9 +20,6 @@ const REPO_ROOT = path.resolve(SRC_ROOT, "..");
 const ALLOWED_FILES = new Set([
   "src/shared/app-url.ts",
   "src/shared/base-path.ts",
-  // Hub-level URLs are origin-rooted on purpose: the hub's API lives
-  // OUTSIDE the session's base path, so appUrl() must not touch them.
-  "src/shell/hub-nav.ts",
   // Inlined verbatim into the Hub dashboard as a plain script (no imports),
   // so its links to a workspace's Hub page spell `/s/<id>/` itself.
   "src/shell/worktree-dialog.ts",

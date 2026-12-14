@@ -25,6 +25,10 @@ The Hub dashboard, Settings and Add workspace pages SHALL offer `← Back to <la
 - **WHEN** nothing is remembered, or the remembered workspace was removed from the Hub or is missing on disk, or its slug was freed and given to another folder registered since
 - **THEN** no Back control is shown
 
+#### Scenario: A failed read of the Hub's state
+- **WHEN** a read of the Hub's state gets no answer or an error answer, as when a phone wakes before its network is up
+- **THEN** the control stays as the last good read showed it, and the failed read does not displace a good read made before it
+
 #### Scenario: A stopped workspace
 - **WHEN** the remembered workspace has been stopped
 - **THEN** the control says `Stopped` and its accessible name ends `(stopped)`
@@ -40,7 +44,7 @@ The Hub dashboard, Settings and Add workspace pages SHALL offer `← Back to <la
 Hub-served sessions SHALL expose the workspace switcher (workspace-switcher) for dashboard, Settings and workspace navigation. Opening it SHALL never interrupt the current page or its terminal connections; outside a hub the switcher MUST stay hidden. The hub's brand header SHALL show the logo centered with the wordmark beneath it and no tagline.
 
 #### Scenario: Hub context exposes named navigation
-- **WHEN** a hub-session-shaped base path and answering hub API at the origin root establish hub serving
+- **WHEN** the Hub proxy's page marker (`<meta name="uatu-hub">`), a hub-session-shaped base path and an answering hub API at the origin root establish hub serving
 - **THEN** the switcher SHALL name the current checkout and list every other registered workspace under Checkouts by name with its running or stopped state, with `Hub dashboard` and `Settings` in its footer
 - **AND** duplicate names SHALL be disambiguated by path or stable-id detail
 - **AND** the switcher SHALL NOT offer Sign out; it stays on the Hub's own pages

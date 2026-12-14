@@ -20,7 +20,7 @@ import {
   type HubWorkspaceSummary,
   type WorkspaceActivityMap,
 } from "./checkout-model";
-import { closeSwitcher, focusSwitcherControl, switcherPanel } from "./switcher";
+import { closeSwitcher, focusSwitcherControl, refreshSwitcher, switcherPanel } from "./switcher";
 import { START_WORDS, matchesSearch, type StartState } from "./switcher-model";
 import {
   openWorktreeDialog,
@@ -180,7 +180,8 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
   const boundContainers = new WeakSet<HTMLElement>();
   let pointerHeld = false;
   let lastQuery: string | null = null;
-  let deferredRender: { container: HTMLElement; query: string; pullRequestFor: PullRequestForBranch | undefined } | null = null;
+  // A refresh that waited for the release, and the list it was for.
+  let deferredRender: HTMLElement | null = null;
 
   const bindPointerGuard = (container: HTMLElement) => {
     if (boundContainers.has(container)) return;
@@ -195,13 +196,14 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
       document.removeEventListener("visibilitychange", release);
       const pending = deferredRender;
       deferredRender = null;
-      if (pending && pending.container.isConnected) {
+      if (pending?.isConnected) {
         // Flush on the next task, strictly after pointerup, mouseup, and the
         // synthesized click finish hit-testing against the unshifted row.
+        // Through the switcher's whole render, not the rows alone: the
+        // section's folding, the combobox's aria-expanded, `+ New` and the
+        // active row all follow the rows the refresh brought.
         setTimeout(() => {
-          if (!pointerHeld && pending.container.isConnected) {
-            renderCheckoutsNow(pending.container, pending.query, pending.pullRequestFor);
-          }
+          if (!pointerHeld && pending.isConnected) refreshSwitcher();
         }, 0);
       }
     };
@@ -728,7 +730,7 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
   const renderCheckouts = (container: HTMLElement, query: string, pullRequestFor?: PullRequestForBranch) => {
     bindPointerGuard(container);
     if (pointerHeld && query === lastQuery) {
-      deferredRender = { container, query, pullRequestFor };
+      deferredRender = container;
       return;
     }
     deferredRender = null;

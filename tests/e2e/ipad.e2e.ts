@@ -319,7 +319,30 @@ test.describe("narrow fine-pointer window", () => {
     await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "touch");
     await expect(page.locator("#touch-tab-bar")).toBeVisible();
     await expect(offer(page)).toHaveCount(0);
-    await expect.poll(() => readStoredValue(page, "uatu:ui-mode")).toBe("touch");
+  });
+
+  test("Switch lasts while the window is narrow: nothing is stored, widening returns to desktop, and so does a reload", async ({ page }) => {
+    await resizeTo(page, 390, 844);
+    await offer(page).getByRole("button", { name: "Switch" }).click();
+    await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "touch");
+    expect(await readStoredValue(page, "uatu:ui-mode"), "accepting the offer stores no layout choice").toBeNull();
+
+    // Wider than phone width again: back to desktop, with no tab bar.
+    await resizeTo(page, 1440, 900);
+    await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "desktop");
+    await expect(page.locator("#touch-tab-bar")).toBeHidden();
+    expect(await readStoredValue(page, "uatu:ui-mode")).toBeNull();
+
+    // Narrowed again, the offer comes back; taken, then reloaded while still
+    // narrow: the page lays out the device's own (desktop) mode.
+    await resizeTo(page, 390, 844);
+    await expect(offer(page)).toBeVisible();
+    await offer(page).getByRole("button", { name: "Switch" }).click();
+    await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "touch");
+    await page.reload();
+    await expect(page.locator("#preview-path")).toHaveText("README.md");
+    await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "desktop");
+    expect(await readStoredValue(page, "uatu:ui-mode")).toBeNull();
   });
 
   test("Not now holds for the page, and a stored desktop choice is never offered touch layout", async ({ page }) => {

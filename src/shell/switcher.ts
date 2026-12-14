@@ -271,6 +271,9 @@ export function initSwitcher(): void {
     closeSwitcher({ restoreFocus: false });
   });
   window.addEventListener("resize", () => { if (state.open) positionPanel(); });
+  // Leaving the page (a running row is a plain link) closes the dialog, so a
+  // page the back/forward cache restores is not under a stale sheet.
+  window.addEventListener("pagehide", () => closeSwitcher({ restoreFocus: false }));
   refreshSwitcher();
 }
 

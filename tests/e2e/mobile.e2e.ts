@@ -300,6 +300,35 @@ test.describe("touch tab navigation", () => {
     await expect(overviewPane).toBeHidden();
   });
 
+  test("hiding the expanded pane expands the first one still shown, now and after a reload, so the Files tab is never all folded headers", async ({ page }) => {
+    const filesPane = page.locator('[data-pane-id="files"]');
+    const overviewTitle = page.locator('[data-pane-toggle="change-overview"]');
+    const expanded = page.locator("[data-pane-toggle][aria-expanded='true']");
+    await page.locator("#touch-tab-files").click();
+    await expect(page.locator('[data-pane-toggle="files"]')).toHaveAttribute("aria-expanded", "true");
+
+    // Files is the expanded pane; its × hides it. Change Overview, the first
+    // pane still shown, takes the stack.
+    await filesPane.getByRole("button", { name: "Hide Files" }).tap();
+    await expect(filesPane).toBeHidden();
+    await expect(overviewTitle).toHaveAttribute("aria-expanded", "true");
+    await expect(expanded).toHaveCount(1);
+    await expect(page.locator('[data-pane-id="change-overview"]')).not.toHaveClass(/is-collapsed/);
+
+    // The stored choice still names Files (hidden on this device, as a
+    // desktop layout can leave it): read at boot, the first shown pane expands.
+    await page.reload();
+    await page.locator("#touch-tab-files").click();
+    await expect(filesPane).toBeHidden();
+    await expect(overviewTitle).toHaveAttribute("aria-expanded", "true");
+    await expect(expanded).toHaveCount(1);
+
+    // Folding it on purpose still folds it.
+    await overviewTitle.tap();
+    await expect(overviewTitle).toHaveAttribute("aria-expanded", "false");
+    await expect(expanded).toHaveCount(0);
+  });
+
   test("a pane revealed in touch mode is the expanded one: Search by ⇧⌘F from another tab, a pane turned on in the panels menu", async ({ page }) => {
     const expanded = page.locator("[data-pane-toggle][aria-expanded='true']");
     const searchTitle = page.locator('[data-pane-toggle="search"]');
