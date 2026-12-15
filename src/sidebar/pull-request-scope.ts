@@ -324,6 +324,7 @@ export function renderPullRequestScope(): void {
     });
     applyTreeTheme(treeElement, activeColorScheme());
     tree.render({ fileTreeContainer: treeElement });
+    reserveMarksColumn();
     watchRowLabels();
   } else if (nextKey !== pathsKey) {
     tree.resetPaths(paths, { initialExpandedPaths: expanded });
@@ -349,6 +350,19 @@ function labelRows(): void {
     const label = pullRequestFileRowLabel(row.path.split("/").at(-1) ?? row.path, row);
     if (element.getAttribute("aria-label") !== label) element.setAttribute("aria-label", label);
   }
+}
+
+// A row's marks (threads, pending comments, line counts) keep their width:
+// a long file name ends in an ellipsis before them, rather than the marks
+// being cut from their start. The library's styles live in its shadow root,
+// in cascade layers; this unlayered rule wins.
+function reserveMarksColumn(): void {
+  const root = treeElement.shadowRoot;
+  if (!root || root.querySelector("style[data-uatu-style='pr-scope-marks']")) return;
+  const style = document.createElement("style");
+  style.dataset.uatuStyle = "pr-scope-marks";
+  style.textContent = `[data-item-section="decoration"] { flex: 0 0 auto; max-width: 65%; margin-left: auto; padding-left: 0.4rem; }`;
+  root.append(style);
 }
 
 let rowLabelObserver: MutationObserver | null = null;
