@@ -406,10 +406,12 @@ describe("loaded-range catch-up from the stream", () => {
     }
     expect(log.since("c1", "g1", 0)).toBeNull();
     expect(log.since("c1", "g1", 1)!.map(entry => entry.event.sequence)).toEqual([2, 3, 4]);
-    // A single event larger than the budget clears the log and refuses pre-gap reads,
-    // while events strictly after it remain replayable.
+    // A single event larger than the budget evicts every older event but is
+    // itself kept: the log still knows the newest position and replays it.
     log.record(event(5, { type: "item.upsert", item: message("m", "y".repeat(5_000), 5) }).event, cursorAt(5));
-    expect(log.since("c1", "g1", 4)).toBeNull();
+    expect(log.latest("c1", "g1")).toBe(5);
+    expect(log.since("c1", "g1", 3)).toBeNull();
+    expect(log.since("c1", "g1", 4)!.map(entry => entry.event.sequence)).toEqual([5]);
     log.record(event(6, { type: "item.text_delta", itemId: "m", delta: "!" }).event, cursorAt(6));
     expect(log.since("c1", "g1", 4)).toBeNull();
     expect(log.since("c1", "g1", 5)!.map(entry => entry.event.sequence)).toEqual([6]);

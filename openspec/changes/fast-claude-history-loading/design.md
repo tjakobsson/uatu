@@ -176,7 +176,8 @@ range once, adopts the head read's stream position as the range's cursor, and
 records per-row read positions (`RowReads`) for every item returned by the
 head and older pages. It then catches up the assembled range (`catchUpLoadedRange`
 and `ChatEventLog` in `src/chat/projection.ts`, bounded at 1,024 events and
-1 MiB estimated bytes per conversation across at most 4 conversations) by
+1 MiB estimated bytes per conversation across at most 4 conversations, always
+keeping the newest event) by
 replaying the live events
 the page's stream delivered after the head's position up to the current view
 position and newest read, skipping row events whose sequence is already

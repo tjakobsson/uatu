@@ -415,8 +415,9 @@ function estimateBytes(value: unknown): number {
  * record a loaded-range refresh replays instead of reading the range again
  * while the conversation keeps streaming. It keeps the newest events of the
  * last `conversations` conversations it heard from, bounded by both count
- * (`perConversation`) and estimated bytes (`bytesPerConversation`), in
- * sequence order without duplicates; a generation change starts over.
+ * (`perConversation`) and estimated bytes (`bytesPerConversation`, though
+ * the newest event is always kept), in sequence order without duplicates; a
+ * generation change starts over.
  */
 export class ChatEventLog {
   private readonly logs = new Map<string, { generation: string; events: Array<ReceivedChatEvent & { bytes: number }>; bytes: number; lastSequence: number }>();
@@ -436,7 +437,9 @@ export class ChatEventLog {
     const bytes = estimateBytes(event) + cursor.length * 2;
     log.events.push({ event, cursor, bytes });
     log.bytes += bytes;
-    while (log.events.length > this.perConversation || (log.bytes > this.bytesPerConversation && log.events.length > 0)) {
+    // The newest event always stays, even one over the byte budget alone: the
+    // log must keep knowing the newest position it received.
+    while (log.events.length > this.perConversation || (log.bytes > this.bytesPerConversation && log.events.length > 1)) {
       const removed = log.events.shift()!;
       log.bytes -= removed.bytes;
     }
