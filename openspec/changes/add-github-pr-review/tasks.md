@@ -138,6 +138,22 @@ Tasks marked **(provisional: Q1)** or **(provisional: Q2)** depend on the open s
 - [x] 11.8 Screenshots: Rendered's marker keeps clear of its block's text; the touch title keeps the file's name whole under its directory; the Viewing strip keeps `#n` whole; the pull request header is opaque, so nothing scrolled under it shows through as a blurred strip. Verify with `pull-request-file.e2e.ts`.
 - Not done this round: Diff line numbers on touch stay 20px tall rows (every row is already a full-width tap target, and the file header's 44px Comment opens a composer with a line picker; a 44px target per line needs taller lines); a guided file-by-file review flow; moving review controls near the bottom tab bar.
 
+## 12. UX round 3 (scored review of PR #659)
+
+- [x] 12.1 Back from a viewed pull request returns to the page viewing began from (path, query and history state), with Forward intact; a reload or direct URL falls back to the branch's pull request. Verify with `switcher-pull-requests.e2e.ts` ("View here") and `pull-request-read.e2e.ts`.
+- [x] 12.2 After a no-credential outage on a file view (`?pr=639&path=docs/terminal.md`), GitHub answering again reopens that file, so the view, the URL and the tree agree. Verify with `pull-request-read.e2e.ts` ("sending pauses").
+- [x] 12.3 Desktop file view: one header arrangement in Rendered, Source and Diff, from file to file and with a review pending (title on its own line, the chooser last); Diff's facts name the base it compares against; the crumb names the directory. Verify with `pull-request-file.e2e.ts` ("one header arrangement", "Rendered shows the file").
+- [x] 12.4 Phone Diff: the counts line goes in the file view, the pinned header keeps the file's name whole, and the first code line starts at about 265px (was 315px). The how-to line shows once on desktop and touch; its × folds it for good on the device. Verify with `pull-request-file.e2e.ts` ("Diff on a phone", "the how-to says the keys once") and `diff-review.test.ts`.
+- [x] 12.5 The paused mark is a drawn pause sign (not a glyph a font may show as a square) on the tabs row's Review and the Pull request pane's Review, with the reason as their description. Verify with `pull-request-read.e2e.ts` ("sending pauses").
+- [x] 12.6 Segmented controls: the chosen segment stands out (heavier text, an accent ring). Verify by the regenerated screenshots.
+- [x] 12.7 The reviewer's pending comments are marked in Source and Rendered (dashed ✎), opening the comment in Diff. Verify with `pull-request-file.e2e.ts` ("a pending comment of yours is marked too").
+- [x] 12.8 A pull request GitHub says doesn't exist (404) shows `No such pull request` in the preview and `No pull request #n` in the pane and the scope bar, with no Retry anywhere; a failure that may pass keeps Retry. Verify with `pull-request-read.e2e.ts` ("an unresolvable URL").
+- [x] 12.9 Diff's hover `+` keeps clear of the line number. Verify with `pull-request-file.e2e.ts` (the hover `+` gap).
+- [x] 12.10 The pane's blocker line puts the count first (`Blocked (+1 more): …`), so truncation can't hide it. Verify with `readiness.test.ts` and `pull-request-read.e2e.ts`.
+- [x] 12.11 The phone review sheet lists every pending comment whole: the sheet is the one scroller. Verify with `pull-request-review-touch.e2e.ts` ("every pending comment whole").
+- [x] 12.12 On Base the threads bar names the threads as the PR head's, without a line; the phone's Base badge is a 44px button back to the head. Verify with `pull-request-file.e2e.ts` ("Base shows the file", "a Base badge stays").
+- Not done this round: 44px Copy and Outline on a phone (five 44px icons leave no room for the file's name in a 390px title row; tried, it wrapped the name and pushed the document past 220px); Diff line numbers 44px tall (needs taller lines); review controls within thumb reach (a redesign); the layout chooser on a phone (it is the app-wide control that ordinary documents show too, and hiding it in the file view alone would strand a stored split); one `Mocked` label per screen (shown only with the demo fake); the font-family mix and Mermaid label size; the composer's refocus hiding the touch tab bar.
+
 ## Workflow follow-up
 
 - Archive the change after review and merge, then verify that the archived specs contain the new capabilities and the modified requirements.

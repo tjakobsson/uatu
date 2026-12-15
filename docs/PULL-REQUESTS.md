@@ -9,11 +9,15 @@ Diff, comment on lines and finish a review. Merging stays on GitHub.
   blocking a merge, **Review** or **Finish review (n)**, and a link to GitHub.
 - **Pull request view** (`?pr=<n>`): **Conversation** and **Files changed**.
   **View file** on a file in Files changed opens the file view, where you can
-  step through the changed files with ‹ and ›.
+  step through the changed files with ‹ and ›. A number GitHub has no pull
+  request for says **No such pull request**, without Retry; a failure that
+  may pass keeps Retry.
 - **Workspace switcher → Pull requests**: the repository's open pull requests.
   **View here** shows one in this workspace: the Files pane lists its files,
   and on a desktop Change Overview, which describes your checkout, folds to
   make room (unfold it and it stays unfolded while you view pull requests).
+  The Viewing strip's **← Back** returns to the page you were on when you
+  chose View here.
   **Check out as a worktree…** gives it
   its own checkout (see [Check out a pull request](./WORKTREES.md#check-out-a-pull-request)).
   The list shows up to 100. When GitHub has more open pull requests, it ends with
@@ -132,13 +136,21 @@ threads without a composer:
   or below the line counts too, so the target is 44px tall.
 - Rendered Markdown and AsciiDoc mark the block that holds the line with a
   💬 marker beside it, which opens the thread in Diff.
+- Your pending comments are marked the same way, with a dashed ✎ mark.
+- On Base the bar says the threads are on the PR head and marks no lines:
+  the base may not have them.
+
+The first time Files changed or a file's Diff shows, a line under its
+toolbar says how to comment (click a line number, or the keys). Its ×
+folds it for good on that device; Files changed keeps a **?** that opens
+it again.
 
 On a touch device the file's `#n` in the title row opens Conversation in one
 tap. The bar folds to one row so the file starts high: the
 view chooser, the threads' count (💬 n, which opens them in Diff) and
 **File details** (⋯), which shows the revision and Head / Base, the size,
 the threads' summary and the layout chooser. While you read the base, a
-**Base** badge stays on the folded row. While sending to GitHub is paused
+**Base ×** badge stays on the folded row; tap it to go back to the head. While sending to GitHub is paused
 (rate-limited, unreachable), the tabs row's Review and the Pull request
 pane's carry a pause sign that says why. A desktop preview narrower than
 760px (with Chat open beside it, say) folds the bar the same way.
