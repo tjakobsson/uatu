@@ -209,6 +209,20 @@ test.describe("desktop", () => {
     await expect(banner(page)).toContainText("GitHub rate limit reached.");
   });
 
+  test("a file open when sending pauses: the tabs row's Review says so", async ({ page, request }) => {
+    await resetGithub(page, request);
+    await page.goto("/?pr=639&path=docs/terminal.md");
+    await expect(page.locator("#preview h1", { hasText: "Terminal" })).toBeVisible();
+    const review = page.locator("#pr-view-review [data-review-open]");
+    await expect(review).toHaveText("Review");
+    await chooseScenario(page, "rate-limited");
+    // The file view has no banner: the button itself carries the pause.
+    await expect(review.locator(".pr-header-paused")).toBeVisible();
+    await expect(review).toHaveAccessibleDescription(/rate limit is exhausted; sending is paused/);
+    await expect(review).toHaveAttribute("title", /rate limit is exhausted/);
+
+  });
+
   test("unavailable: the banner says GitHub couldn't be reached; once it answers, Retry clears the banner and the pane", async ({ page, request }) => {
     await resetGithub(page, request, "unavailable");
     await page.goto("/");

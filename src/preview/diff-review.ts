@@ -1265,6 +1265,10 @@ export function renderReviewBar(bar: HTMLElement, detail: PullRequestDetail, rep
   const reasonId = `pr-review-bar-reason-${options.surface}`;
   const reason = paused ? `<span class="pr-review-bar-reason" id="${reasonId}">${escapeHtml(paused)} Your comments stay pending.</span>` : "";
   const pausedAttributes = paused ? ` disabled aria-describedby="${reasonId}" title="${escapeHtmlAttribute(paused)}"` : "";
+  // The tabs row's button says sending is paused itself: the sidebar's
+  // notice may be out of sight (touch's Preview tab, a closed pane, the
+  // file view without the banner).
+  const pausedMark = paused && header ? `<span class="pr-header-paused" aria-hidden="true">⏸</span>` : "";
   bar.hidden = false;
   if (detail.pendingReview && count > 0) {
     const comments = plural(count, "pending comment", "pending comments");
@@ -1273,7 +1277,7 @@ export function renderReviewBar(bar: HTMLElement, detail: PullRequestDetail, rep
     // (named in full; the narrowest phones drop "review"). The desktop bars
     // say what is pending and hold Discard review.
     bar.innerHTML = header
-      ? `<button type="button" class="gh-button gh-button-primary" data-review-finish aria-label="${reviewActionLabel(count)}" title="${escapeHtmlAttribute(paused ?? `${reviewActionLabel(count)}: publish your pending comments as a comment, approval or change request`)}"${paused ? ` disabled aria-describedby="${reasonId}"` : ""}><span class="pr-header-review-count" aria-hidden="true">✎ ${count}</span> Finish<span class="pr-header-review-word"> review</span></button>${reason}`
+      ? `<button type="button" class="gh-button gh-button-primary" data-review-finish aria-label="${reviewActionLabel(count)}" title="${escapeHtmlAttribute(paused ?? `${reviewActionLabel(count)}: publish your pending comments as a comment, approval or change request`)}"${paused ? ` disabled aria-describedby="${reasonId}"` : ""}>${pausedMark}<span class="pr-header-review-count" aria-hidden="true">✎ ${count}</span> Finish<span class="pr-header-review-word"> review</span></button>${reason}`
       : `<span class="gh-pill gh-pill-solid-attention">Review in progress</span>
       <span class="pr-review-bar-text"><strong>${comments}</strong> on #${pr.number} · visible only to you until submitted</span>
       <span class="pr-review-bar-actions">
@@ -1281,11 +1285,11 @@ export function renderReviewBar(bar: HTMLElement, detail: PullRequestDetail, rep
       </span>
       ${reason}`;
   } else {
-    bar.className = base;
+    bar.className = `${base}${paused && header && open ? " is-paused" : ""}`;
     // Desktop's how-to is in the bar; touch's is a one-line hint in the files
     // toolbar (mountFilesChanged). The tabs-row copy is the one button.
     bar.innerHTML = !open ? `<span class="pr-review-bar-text">This pull request is ${pr.state.toLowerCase()}; reviewing is closed.</span>`
-      : header ? `<span class="pr-review-bar-actions"><button type="button" class="gh-button" data-review-open title="Approve, comment or request changes, with a summary and any line comments">${reviewActionLabel(0)}</button></span>`
+      : header ? `<span class="pr-review-bar-actions"><button type="button" class="gh-button" data-review-open title="${escapeHtmlAttribute(paused ?? "Approve, comment or request changes, with a summary and any line comments")}"${paused ? ` aria-describedby="${reasonId}"` : ""}>${pausedMark}${reviewActionLabel(0)}</button></span>${reason}`
       : `<span class="pr-review-bar-text">${REVIEW_KEYS_HINT} Comments stay pending until you finish your review.</span>`;
   }
   const target = { repository: repositoryId, number: pr.number };

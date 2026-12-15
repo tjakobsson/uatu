@@ -15199,6 +15199,12 @@ html[data-ui-mode="touch"] #pr-view-review .gh-button { min-height: 44px; }
    off the pinned row. */
 #pr-view-review .pr-review-bar-reason { display: none; }
 
+/* Paused, the button itself carries the mark (⏸), in the danger colour of
+   the pane's notice. */
+#pr-view-review .pr-header-paused { margin-right: 0.3rem; color: var(--danger); font-size: 0.9em; }
+
+#pr-view-review .gh-button-primary .pr-header-paused { color: inherit; }
+
 @media (max-width: 359px) {
   html[data-ui-mode="touch"] #pr-view-control .pr-tab-count { display: none; }
   #pr-view-review .gh-button { padding-inline: 0.45rem; }
