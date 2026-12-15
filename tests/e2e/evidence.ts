@@ -24,9 +24,13 @@ const CONTENT_TYPES: Record<string, string> = {
 
 /** Whether a reviewer asked for screenshots: UATU_E2E_SCREENSHOTS_DIR is
  *  set (capture and copy to that folder), or UATU_E2E_EVIDENCE=1 (capture
- *  and attach to the report only). Otherwise screenshot helpers do nothing. */
+ *  and attach to the report only), or UATU_CAPTURE_CHAT_SCREENSHOTS=1 (the
+ *  documentation gallery). Otherwise screenshot helpers do nothing. */
 export function evidenceRequested(): boolean {
-  return Boolean(process.env.UATU_E2E_SCREENSHOTS_DIR) || process.env.UATU_E2E_EVIDENCE === "1";
+  return Boolean(process.env.UATU_E2E_SCREENSHOTS_DIR)
+    || process.env.UATU_E2E_EVIDENCE === "1"
+    // The opt-in gallery specs capture through this helper too.
+    || process.env.UATU_CAPTURE_CHAT_SCREENSHOTS === "1";
 }
 
 /** Where a piece of evidence is written: the test's own output directory. */
