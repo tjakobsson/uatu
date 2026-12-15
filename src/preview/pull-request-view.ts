@@ -183,6 +183,19 @@ function syncStickyTop(): void {
 }
 const stickyObserver = typeof ResizeObserver === "function" ? new ResizeObserver(syncStickyTop) : null;
 if (previewHeader) stickyObserver?.observe(previewHeader);
+
+// A desktop preview narrower than this (Chat open beside it) folds the file
+// view's bar as touch does and shortens the header (styles.css,
+// data-pr-narrow), so the document isn't pushed down by rows of controls.
+const NARROW_PREVIEW_PX = 760;
+const previewShell = document.querySelector<HTMLElement>(".preview-shell");
+function syncNarrowPreview(): void {
+  if (!previewShell) return;
+  const narrow = document.documentElement.dataset.uiMode !== "touch" && previewShell.clientWidth > 0 && previewShell.clientWidth < NARROW_PREVIEW_PX;
+  if (previewShell.hasAttribute("data-pr-narrow") !== narrow) previewShell.toggleAttribute("data-pr-narrow", narrow);
+}
+if (previewShell && typeof ResizeObserver === "function") new ResizeObserver(syncNarrowPreview).observe(previewShell);
+onUiModeChange(syncNarrowPreview);
 stickyObserver?.observe(previewElement);
 window.addEventListener("resize", syncStickyTop);
 

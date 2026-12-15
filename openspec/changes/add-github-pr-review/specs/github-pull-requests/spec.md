@@ -527,6 +527,10 @@ The pull request view SHALL have a file view (`?pr=<n>&path=<path>[&rev=base]`) 
 - **AND** while the base is shown, folded, a **Base** badge stays on that row beside the chooser, so the reader never takes the old file for the proposed one; the document still starts within 220px
 - **AND** Rendered is the reading mode and Diff the commenting mode, with no new gestures
 
+#### Scenario: A narrow desktop preview
+- **WHEN** the file view is shown on a desktop whose preview is narrower than 760px, for example 664px beside an open Chat panel in a 1440×900 window
+- **THEN** the bar folds as on touch, to the chooser, the threads' count and File details (with the Base badge on the base), and the header drops its eyebrow and reads `Files` for Files changed, so the title, the tabs row with ‹ n of m › and Review, and the document's heading all fit in the top third of the window
+
 #### Scenario: Follow leaves it alone
 - **WHEN** a workspace file changes while a file view is shown
 - **THEN** Follow does not replace it: the file view is a pull request preview

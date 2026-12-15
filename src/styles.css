@@ -15619,62 +15619,65 @@ html[data-ui-mode="touch"] .pr-scope-switch .view-segment { min-height: 44px; di
 
 html[data-ui-mode="touch"] .pr-file-modes .view-segment { min-height: 44px; min-width: 44px; display: inline-flex; align-items: center; justify-content: center; }
 
-/* Touch: the file view's bar folds to one row (pull-request-file.ts
-   detailsShown): the view chooser (and Wrap), the threads' count, which
+/* Touch, and a desktop preview narrower than 760px (Chat open beside it:
+   pull-request-view.ts sets data-pr-narrow): the file view's bar folds to
+   one row (pull-request-file.ts detailsShown): the view chooser (and Wrap), the threads' count, which
    opens them in Diff, and File details (⋯). Unfolded, it shows the facts,
    Head / Base, the threads' summary and the layout chooser. A notice that
    asks for something (new commits) shows folded too. */
 .pr-file-more, .pr-file-threads-chip { display: none; }
 
-html[data-ui-mode="touch"] .pr-file-more {
-  display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 44px; height: 44px; padding: 0;
+:is(html[data-ui-mode="touch"], .preview-shell[data-pr-narrow]) .pr-file-more {
+  display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 2rem; height: 2rem; padding: 0;
   border: 1px solid var(--border-soft); border-radius: 0.5rem; background: var(--surface-muted); color: var(--text-strong);
   font: inherit; font-size: 1.2rem; line-height: 1; cursor: pointer;
 }
 
-html[data-ui-mode="touch"] .pr-file-more[aria-expanded="true"] { border-color: var(--accent); color: var(--accent); }
+:is(html[data-ui-mode="touch"], .preview-shell[data-pr-narrow]) .pr-file-more[aria-expanded="true"] { border-color: var(--accent); color: var(--accent); }
 
-html[data-ui-mode="touch"] .pr-file-more:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+:is(html[data-ui-mode="touch"], .preview-shell[data-pr-narrow]) .pr-file-more:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
-html[data-ui-mode="touch"][data-preview-kind="pull-request"] .preview-shell > .pr-file-bar:not(.is-expanded) {
+html[data-ui-mode="touch"] .pr-file-bar .pr-file-more { width: 44px; height: 44px; }
+
+html[data-preview-kind="pull-request"] :is(html[data-ui-mode="touch"] .preview-shell, .preview-shell[data-pr-narrow]) > .pr-file-bar:not(.is-expanded) {
   flex-direction: row; flex-wrap: wrap; align-items: center; gap: 0.4rem; margin-block: 0.4rem 0;
 }
 
-html[data-ui-mode="touch"] .pr-file-bar:not(.is-expanded) :is(.pr-file-row, .pr-file-modes) { display: contents; }
+:is(html[data-ui-mode="touch"], .preview-shell[data-pr-narrow]) .pr-file-bar:not(.is-expanded) :is(.pr-file-row, .pr-file-modes) { display: contents; }
 
-html[data-ui-mode="touch"] .pr-file-bar:not(.is-expanded) .pr-file-facts { order: 0; flex: 1 0 100%; }
+:is(html[data-ui-mode="touch"], .preview-shell[data-pr-narrow]) .pr-file-bar:not(.is-expanded) .pr-file-facts { order: 0; flex: 1 0 100%; }
 
-html[data-ui-mode="touch"] .pr-file-bar:not(.is-expanded) .pr-file-facts:not(:has(.is-attention)),
-html[data-ui-mode="touch"] .pr-file-bar:not(.is-expanded) .pr-file-facts > :not(.is-attention),
-html[data-ui-mode="touch"] .pr-file-bar:not(.is-expanded) .pr-file-rev-slot,
-html[data-ui-mode="touch"] .pr-file-bar:not(.is-expanded) :is(.pr-file-threads-icon, .pr-file-threads-text, .pr-file-threads-show-label),
-html[data-ui-mode="touch"] .pr-file-bar:not(.is-expanded) ~ .uatu-layout-toolbar { display: none; }
+:is(html[data-ui-mode="touch"], .preview-shell[data-pr-narrow]) .pr-file-bar:not(.is-expanded) .pr-file-facts:not(:has(.is-attention)),
+:is(html[data-ui-mode="touch"], .preview-shell[data-pr-narrow]) .pr-file-bar:not(.is-expanded) .pr-file-facts > :not(.is-attention),
+:is(html[data-ui-mode="touch"], .preview-shell[data-pr-narrow]) .pr-file-bar:not(.is-expanded) .pr-file-rev-slot,
+:is(html[data-ui-mode="touch"], .preview-shell[data-pr-narrow]) .pr-file-bar:not(.is-expanded) :is(.pr-file-threads-icon, .pr-file-threads-text, .pr-file-threads-show-label),
+:is(html[data-ui-mode="touch"], .preview-shell[data-pr-narrow]) .pr-file-bar:not(.is-expanded) ~ .uatu-layout-toolbar { display: none; }
 
-html[data-ui-mode="touch"] .pr-file-bar:not(.is-expanded) :is(#view-control, #wrap-control) { order: 1; }
+:is(html[data-ui-mode="touch"], .preview-shell[data-pr-narrow]) .pr-file-bar:not(.is-expanded) :is(#view-control, #wrap-control) { order: 1; }
 
-html[data-ui-mode="touch"] .pr-file-bar:not(.is-expanded) .pr-file-threads-slot { order: 2; margin-left: auto; }
+:is(html[data-ui-mode="touch"], .preview-shell[data-pr-narrow]) .pr-file-bar:not(.is-expanded) .pr-file-threads-slot { order: 2; margin-left: auto; }
 
-html[data-ui-mode="touch"] .pr-file-bar:not(.is-expanded) .pr-file-threads-slot:empty { display: none; }
+:is(html[data-ui-mode="touch"], .preview-shell[data-pr-narrow]) .pr-file-bar:not(.is-expanded) .pr-file-threads-slot:empty { display: none; }
 
-html[data-ui-mode="touch"] .pr-file-bar:not(.is-expanded) .pr-file-more { order: 3; margin-left: auto; }
+:is(html[data-ui-mode="touch"], .preview-shell[data-pr-narrow]) .pr-file-bar:not(.is-expanded) .pr-file-more { order: 3; margin-left: auto; }
 
-html[data-ui-mode="touch"] .pr-file-bar:not(.is-expanded) .pr-file-threads-slot:not(:empty) ~ .pr-file-more { margin-left: 0; }
+:is(html[data-ui-mode="touch"], .preview-shell[data-pr-narrow]) .pr-file-bar:not(.is-expanded) .pr-file-threads-slot:not(:empty) ~ .pr-file-more { margin-left: 0; }
 
-html[data-ui-mode="touch"] .pr-file-bar:not(.is-expanded) .pr-file-threads { padding: 0; border: 0; background: none; }
+:is(html[data-ui-mode="touch"], .preview-shell[data-pr-narrow]) .pr-file-bar:not(.is-expanded) .pr-file-threads { padding: 0; border: 0; background: none; }
 
-html[data-ui-mode="touch"] .pr-file-bar:not(.is-expanded) .pr-file-threads-show {
+:is(html[data-ui-mode="touch"], .preview-shell[data-pr-narrow]) .pr-file-bar:not(.is-expanded) .pr-file-threads-show {
   display: inline-flex; align-items: center; justify-content: center; min-width: 44px; padding: 0 0.6rem;
   border: 1px solid var(--gh-attention-border); border-radius: 999px; background: var(--gh-attention-soft); color: var(--text-strong);
   text-decoration: none;
 }
 
-html[data-ui-mode="touch"] .pr-file-bar:not(.is-expanded) .pr-file-threads-chip { display: inline; }
+:is(html[data-ui-mode="touch"], .preview-shell[data-pr-narrow]) .pr-file-bar:not(.is-expanded) .pr-file-threads-chip { display: inline; }
 
 /* Base, folded: the badge says which revision is shown (Head / Base itself
    is in File details). */
 .pr-file-rev-badge-slot { display: none; }
 
-html[data-ui-mode="touch"] .pr-file-bar:not(.is-expanded) .pr-file-rev-badge-slot:not(:empty) { display: inline-flex; order: 1; }
+:is(html[data-ui-mode="touch"], .preview-shell[data-pr-narrow]) .pr-file-bar:not(.is-expanded) .pr-file-rev-badge-slot:not(:empty) { display: inline-flex; order: 1; }
 
 .pr-file-rev-badge {
   display: inline-flex; align-items: center; min-height: 28px; padding: 0 0.6rem; box-sizing: border-box;
@@ -15682,17 +15685,17 @@ html[data-ui-mode="touch"] .pr-file-bar:not(.is-expanded) .pr-file-rev-badge-slo
   color: var(--accent); font-size: 0.8rem; font-weight: 700; white-space: nowrap;
 }
 
-html[data-ui-mode="touch"][data-preview-kind="pull-request"] .preview-shell > .pr-file-bar.is-expanded {
+html[data-preview-kind="pull-request"] :is(html[data-ui-mode="touch"] .preview-shell, .preview-shell[data-pr-narrow]) > .pr-file-bar.is-expanded {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 0.45rem;
 }
 
-html[data-ui-mode="touch"] .pr-file-bar.is-expanded > .pr-file-row { grid-column: 1; grid-row: 1; }
+:is(html[data-ui-mode="touch"], .preview-shell[data-pr-narrow]) .pr-file-bar.is-expanded > .pr-file-row { grid-column: 1; grid-row: 1; }
 
-html[data-ui-mode="touch"] .pr-file-bar.is-expanded > .pr-file-more { grid-column: 2; grid-row: 1; }
+:is(html[data-ui-mode="touch"], .preview-shell[data-pr-narrow]) .pr-file-bar.is-expanded > .pr-file-more { grid-column: 2; grid-row: 1; }
 
-html[data-ui-mode="touch"] .pr-file-bar.is-expanded > .pr-file-threads-slot { grid-column: 1 / -1; }
+:is(html[data-ui-mode="touch"], .preview-shell[data-pr-narrow]) .pr-file-bar.is-expanded > .pr-file-threads-slot { grid-column: 1 / -1; }
 
-html[data-ui-mode="touch"] .pr-file-bar.is-expanded > .pr-file-threads-slot:empty { display: none; }
+:is(html[data-ui-mode="touch"], .preview-shell[data-pr-narrow]) .pr-file-bar.is-expanded > .pr-file-threads-slot:empty { display: none; }
 
 /* The layout chooser on touch: 44px segments, like every other chooser. */
 html[data-ui-mode="touch"] .uatu-layout-toolbar-segment { min-height: 44px; min-width: 44px; justify-content: center; }
@@ -15714,6 +15717,14 @@ html[data-ui-mode="desktop"][data-preview-kind="pull-request"] .preview-toolbar 
 html[data-ui-mode="desktop"][data-preview-kind="pull-request"] #preview-title { line-height: 1.35; }
 
 html[data-preview-kind="pull-request"] #preview-path { word-break: normal; overflow-wrap: anywhere; }
+
+/* A narrow desktop preview (Chat open beside it, data-pr-narrow): the
+   eyebrow goes and Files changed reads Files, so the tabs row fits on one
+   line under the title; the file view's bar folds as on touch. */
+html[data-preview-kind="pull-request"] .preview-shell[data-pr-narrow] .preview-heading .eyebrow,
+.preview-shell[data-pr-narrow] #pr-view-control .pr-tab-long { display: none; }
+
+.preview-shell[data-pr-narrow] .pr-file-bar:not(.is-expanded) .pr-file-threads-show { min-height: 2rem; }
 
 /* The tabs row's Finish review: the narrowest phones keep "Finish" (the
    button is named "Finish review (n)" either way). */

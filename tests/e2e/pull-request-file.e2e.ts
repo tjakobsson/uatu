@@ -14,6 +14,7 @@ import type { Page } from "@playwright/test";
 
 import { workspacePath, workspaceRoot } from "./config";
 import { captureScreenshot } from "./evidence";
+import { openChatPanel } from "./chat-helpers";
 import { expect, standardBeforeEach, test } from "./fixtures";
 import { expectTouchTarget, LANDSCAPE, ownPullRequest, PORTRAIT, pushPullRequestHead, refreshPullRequest, resetGithub, resetTouchGithub } from "./pull-request-helpers";
 
@@ -208,6 +209,53 @@ test.describe("desktop", () => {
     await expect(page.locator("#view-source")).toHaveAttribute("aria-checked", "true");
     await expect(page.locator("#preview pre.uatu-source-pre")).toContainText("Links printed with OSC 8 open in a new tab.");
     await expect(page.locator("#preview pre.uatu-source-pre")).not.toContainText("mermaid");
+  });
+});
+
+// Chat open beside a 1440×900 window leaves the preview about 664px wide:
+// the file view's bar folds as on touch, the eyebrow goes and Files changed
+// reads Files, so the document isn't pushed down by rows of controls.
+test.describe("desktop, a narrow preview beside Chat", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+  test.beforeEach(async ({ page, request }) => {
+    await resetGithub(page, request);
+  });
+
+  test("the bar folds to the chooser, the threads' count and File details; title, file steps and Review stay", async ({ page }, testInfo) => {
+    await openFile(page, "pr=639&path=docs/terminal.md");
+    await chooseMode(page, "rendered");
+    const more = page.getByRole("button", { name: "File details" });
+    // Wide: everything shows, no File details.
+    await expect(more).toBeHidden();
+    await expect(page.locator(".pr-file-threads")).toContainText("1 thread on this file");
+    await openChatPanel(page);
+    await expect(page.locator(".preview-shell")).toHaveAttribute("data-pr-narrow", "");
+    await expect(more).toBeVisible();
+    await expect(more).toHaveAttribute("aria-expanded", "false");
+    for (const hidden of [facts(page).locator(".pr-file-facts-text"), page.locator('[data-pr-file-rev="base"]'), page.locator(".uatu-layout-toolbar"), page.locator(".pr-file-threads-text"), page.locator(".preview-heading .eyebrow")]) {
+      await expect(hidden).toBeHidden();
+    }
+    for (const kept of [page.locator("#preview-title"), page.locator("#pr-file-nav [data-pr-file-count]"), page.locator("#pr-view-review button"), page.locator("[data-pr-file-show-threads]")]) {
+      await expect(kept).toBeVisible();
+    }
+    expect(await page.locator("#pr-tab-files").evaluate(element => (element as HTMLElement).innerText.replace(/\s+/g, " ").trim())).toBe("Files 4");
+    // The tabs row is one line, and the document starts in the top third.
+    const tops = await page.locator("#pr-view-control, #pr-file-nav, #pr-view-review, #preview-action-bar").evaluateAll(elements => elements.map(element => Math.round(element.getBoundingClientRect().top)));
+    expect(Math.max(...tops) - Math.min(...tops)).toBeLessThan(8);
+    await expect(page.locator("#preview h1", { hasText: "Terminal" })).toBeVisible();
+    expect(await page.locator("#preview h1").evaluate(element => element.getBoundingClientRect().top)).toBeLessThan(270);
+    await captureScreenshot(page, testInfo, "pr-file-narrow-desktop");
+
+    await more.click();
+    await expect(facts(page).locator(".pr-file-facts-text")).toBeVisible();
+    await expect(page.locator('[data-pr-file-rev="base"]')).toBeVisible();
+    await expect(page.locator(".uatu-layout-toolbar")).toBeVisible();
+    await expect(page.locator(".pr-file-threads")).toContainText("1 thread on this file");
+    await more.click();
+
+    // Base shows its badge here too.
+    await page.goto("/?pr=639&path=docs/terminal.md&rev=base");
+    await expect(page.locator(".pr-file-bar .pr-file-rev-badge")).toBeVisible();
   });
 });
 

@@ -136,7 +136,8 @@ On a touch device the bar folds to one row so the file starts high: the
 view chooser, the threads' count (💬 n, which opens them in Diff) and
 **File details** (⋯), which shows the revision and Head / Base, the size,
 the threads' summary and the layout chooser. While you read the base, a
-**Base** badge stays on the folded row.
+**Base** badge stays on the folded row. A desktop preview narrower than
+760px (with Chat open beside it, say) folds the bar the same way.
 
 A document's own Diff (your checkout, not the pull request) takes comments only
 when it is provably GitHub's diff of that file. Otherwise it says why, and
