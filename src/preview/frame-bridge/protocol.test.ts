@@ -19,6 +19,7 @@ describe("frame messages", () => {
     expect(parseFrameMessage(wire({ kind: "pick", element: { ...element, lines: null }, confirm: false }))?.kind).toBe("pick");
     expect(parseFrameMessage(wire({ kind: "pick-cancel", extra: 1 }))).toEqual({ kind: "pick-cancel" });
     expect(parseFrameMessage(wire({ kind: "resources", paths: ["site/style.css", "site/app.js"], extra: 1 }))).toEqual({ kind: "resources", paths: ["site/style.css", "site/app.js"] });
+    expect(parseFrameMessage(wire({ kind: "resources", paths: ["site/b.css"], page: "site/b.html" }))).toEqual({ kind: "resources", paths: ["site/b.css"], page: "site/b.html" });
     expect(parseFrameMessage(wire({ kind: "pick", element: { ...element, path: "site/details.html" }, confirm: true }))).toEqual({ kind: "pick", element: { ...element, path: "site/details.html" }, confirm: true });
     expect(parseFrameMessage(wire({ kind: "csp-violation", violation: { directive: "img-src", blockedUrl: "https://cdn.example/a.png" } })))
       .toEqual({ kind: "csp-violation", violation: { directive: "img-src", blockedUrl: "https://cdn.example/a.png" } });
@@ -93,6 +94,8 @@ describe("frame messages", () => {
     expect(parseFrameMessage(wire({ kind: "resources", paths: Array.from({ length: BRIDGE_LIMITS.resources + 1 }, (_, index) => `f${index}.css`) }))).toBeNull();
     expect(parseFrameMessage(wire({ kind: "resources", paths: [long(BRIDGE_LIMITS.pagePath + 1)] }))).toBeNull();
     expect(parseFrameMessage(wire({ kind: "resources", paths: [""] }))).toBeNull();
+    expect(parseFrameMessage(wire({ kind: "resources", paths: [], page: "" }))).toBeNull();
+    expect(parseFrameMessage(wire({ kind: "resources", paths: [], page: long(BRIDGE_LIMITS.pagePath + 1) }))).toBeNull();
     expect(parseFrameMessage(wire({ kind: "resources", paths: "site/style.css" }))).toBeNull();
     expect(parseFrameMessage(wire({ kind: "csp-violation", violation: { directive: long(BRIDGE_LIMITS.directive + 1), blockedUrl: "u" } }))).toBeNull();
     expect(parseFrameMessage(wire({ kind: "csp-violation", violation: { directive: "img-src", blockedUrl: long(BRIDGE_LIMITS.blockedUrl + 1) } }))).toBeNull();

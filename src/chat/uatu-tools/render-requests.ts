@@ -30,6 +30,11 @@
  * - Every result names the render page's path (or null). A change is
  *   published through `publishPage`, which the session sends on the
  *   conversation's own stream as `render.page`.
+ * - The holder may end the page itself (`release`, its claim id and user),
+ *   when its tab is hidden or closed, so the page and its indicator end
+ *   then rather than at the next call's claim timeout. The next call for
+ *   that conversation fails at once with "render page lost", as a timed-out
+ *   holder's would; the one after says there is no page.
  */
 
 import { randomBytes, randomUUID } from "node:crypto";
@@ -46,6 +51,7 @@ const RENDER_PATH_MAX_BYTES = 4096;
 const RENDER_ERROR_MAX_CHARS = 2000;
 const PROMPTERS_MAX = 4096;
 const OP_NAME = /^[a-z][a-z0-9_]{0,63}$/;
+const PAGE_LOST_MESSAGE = "The render page was lost (its Uatu tab was closed or hidden); call render_open again.";
 
 /** One request as the render stream carries it. */
 export type RenderRequestEvent = {
@@ -157,7 +163,9 @@ type Entry = {
 export class RenderRequests {
   readonly prompters: ConversationPrompters;
   private readonly entries = new Map<string, Entry>();
-  private readonly pages = new Map<string, { claimId: string; path: string | null }>();
+  private readonly pages = new Map<string, { claimId: string; user: string; path: string | null }>();
+  // Conversations whose page its holder released, until the next call.
+  private readonly released = new Set<string>();
   private readonly listeners = new Set<(event: RenderRequestEvent) => void>();
   private readonly closedListeners = new Set<(requestId: string) => void>();
   private readonly timers: Timers;
@@ -200,7 +208,12 @@ export class RenderRequests {
     }
     const newPage = options.newPage === true;
     const page = this.pages.get(conversationId);
-    if (!newPage && !page) return Promise.reject(new RenderRequestError("no-page", "There is no render page; call render_open first."));
+    const released = this.released.delete(conversationId);
+    if (!newPage && !page) {
+      return Promise.reject(released
+        ? new RenderRequestError("page-lost", PAGE_LOST_MESSAGE)
+        : new RenderRequestError("no-page", "There is no render page; call render_open first."));
+    }
     const event: RenderRequestEvent = {
       type: "render.request",
       requestId: this.newRequestId(),
@@ -257,7 +270,7 @@ export class RenderRequests {
   claim(requestId: string, user: string | null, claimId?: string): RenderActionOutcome<{ claimId: string }> {
     const entry = this.entries.get(requestId);
     if (!entry) return { ok: false, status: 404, error: "unknown or settled render request" };
-    if (!this.sameUser(entry, user)) return { ok: false, status: 403, error: "render request belongs to another user" };
+    if (!this.sameUser(entry.event.user, user)) return { ok: false, status: 403, error: "render request belongs to another user" };
     if (entry.claimedBy !== null) return { ok: false, status: 409, error: "render request already claimed" };
     if (entry.event.claimId !== undefined && claimId !== entry.event.claimId) {
       return { ok: false, status: 409, error: "render request is for another tab's render page" };
@@ -271,7 +284,7 @@ export class RenderRequests {
       // The winner holds the conversation's page from now on; the page's
       // path is what its result reports.
       const previous = this.pages.get(entry.event.conversationId);
-      this.pages.set(entry.event.conversationId, { claimId: granted, path: previous?.path ?? null });
+      this.pages.set(entry.event.conversationId, { claimId: granted, user: entry.event.user, path: previous?.path ?? null });
     }
     return { ok: true, claimId: granted };
   }
@@ -283,7 +296,7 @@ export class RenderRequests {
   result(requestId: string, user: string | null, body: unknown): RenderActionOutcome<Record<never, never>> {
     const entry = this.entries.get(requestId);
     if (!entry) return { ok: false, status: 404, error: "unknown or settled render request" };
-    if (!this.sameUser(entry, user)) return { ok: false, status: 403, error: "render request belongs to another user" };
+    if (!this.sameUser(entry.event.user, user)) return { ok: false, status: 403, error: "render request belongs to another user" };
     if (entry.claimedBy === null) return { ok: false, status: 409, error: "render request is not claimed" };
     const parsed = parseResultBody(body);
     if (typeof parsed === "string") return { ok: false, status: 400, error: parsed };
@@ -305,12 +318,28 @@ export class RenderRequests {
   /**
    * A result body over RENDER_RESULT_BODY_MAX_BYTES, refused unread: the
    * claimed request fails with "too-large" rather than waiting out its
-   * timeout.
+   * timeout. Only under the winning claim id, which the performer sends
+   * outside the body: another tab's oversized body changes nothing.
    */
-  oversized(requestId: string, user: string | null): void {
+  oversized(requestId: string, user: string | null, claimId: string | null): void {
     const entry = this.entries.get(requestId);
-    if (!entry || entry.claimedBy === null || !this.sameUser(entry, user)) return;
+    if (!entry || entry.claimedBy === null || claimId !== entry.claimedBy || !this.sameUser(entry.event.user, user)) return;
     this.fail(entry, new RenderRequestError("too-large", `The render result is over ${RENDER_RESULT_BODY_MAX_BYTES} bytes.`));
+  }
+
+  /**
+   * The holder ends the conversation's render page (its tab was hidden or
+   * closed): the page is forgotten and the indicator clears.
+   */
+  release(conversationId: string, user: string | null, claimId: string): RenderActionOutcome<Record<never, never>> {
+    const page = this.pages.get(conversationId);
+    if (!page) return { ok: false, status: 404, error: "the conversation has no render page" };
+    if (!this.sameUser(page.user, user)) return { ok: false, status: 403, error: "render page belongs to another user" };
+    if (page.claimId !== claimId) return { ok: false, status: 409, error: "render page is held by another tab" };
+    this.notePage(conversationId, claimId, null);
+    this.released.add(conversationId);
+    while (this.released.size > PROMPTERS_MAX) this.released.delete(this.released.values().next().value!);
+    return { ok: true };
   }
 
   /** The session is stopping: every unsettled request fails, and no new one starts. */
@@ -321,15 +350,15 @@ export class RenderRequests {
     this.listeners.clear();
   }
 
-  private sameUser(entry: Entry, user: string | null): boolean {
-    return (user ?? this.options.localUser ?? null) === entry.event.user;
+  private sameUser(owner: string, user: string | null): boolean {
+    return (user ?? this.options.localUser ?? null) === owner;
   }
 
   private claimExpired(entry: Entry): void {
     if (!entry.newPage) {
       // The holder did not answer: the page is gone with its tab.
       this.notePage(entry.event.conversationId, entry.event.claimId!, null);
-      this.fail(entry, new RenderRequestError("page-lost", "The render page was lost (its Uatu tab was closed or hidden); call render_open again."));
+      this.fail(entry, new RenderRequestError("page-lost", PAGE_LOST_MESSAGE));
       return;
     }
     this.fail(entry, new RenderRequestError("no-tab", "No Uatu tab took the render request. Uatu must be open and visible on this workspace for the user who sent the conversation's latest message."));
@@ -341,7 +370,7 @@ export class RenderRequests {
     const page = this.pages.get(conversationId);
     if (!page || page.claimId !== claimId) return;
     if (path === null) this.pages.delete(conversationId);
-    else this.pages.set(conversationId, { claimId, path });
+    else this.pages.set(conversationId, { ...page, path });
     if (page.path === path) return;
     try { this.options.publishPage?.(conversationId, path); } catch { /* the indicator never fails a render call */ }
   }

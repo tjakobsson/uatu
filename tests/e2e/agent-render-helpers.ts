@@ -6,6 +6,7 @@
 import type { APIRequestContext, Page } from "@playwright/test";
 
 import type { UatuToolResult } from "../../src/chat/uatu-tools/registry";
+import { openChatPanel } from "./chat-helpers";
 import { expect } from "./fixtures";
 
 // A conversation id no test opens in the chat panel: render work does not
@@ -87,6 +88,34 @@ export async function brokerWorkspaceCookie(page: Page, request: APIRequestConte
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token }),
   })).ok, token)).toBe(true);
 }
+
+// Shows the chat surface: the Chat tab in touch mode, the panel on desktop.
+export async function showChat(page: Page): Promise<void> {
+  if (await page.locator("html").getAttribute("data-ui-mode") === "touch") {
+    await page.locator("#touch-tab-chat").click();
+    await expect(page.locator("#chat-surface")).toBeVisible();
+  } else await openChatPanel(page);
+}
+
+// A connected tab with the workspace cookie and the chat surface shown.
+export async function openRenderTab(page: Page, request: APIRequestContext): Promise<void> {
+  const { token } = await request.get("/__e2e/terminal-token").then(response => response.json()) as { token: string };
+  await page.goto(`/?t=${encodeURIComponent(token)}`);
+  await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
+  await brokerWorkspaceCookie(page, request);
+  await showChat(page);
+}
+
+export async function newConversation(page: Page): Promise<string> {
+  const select = page.locator("#chat-conversation-select");
+  const previous = await select.inputValue();
+  await page.getByRole("button", { name: "New conversation" }).click();
+  await expect(select).not.toHaveValue(previous);
+  return select.inputValue();
+}
+
+// The composer's "Agent is viewing <path>" indicator.
+export const renderChip = (page: Page) => page.locator("#chat-render-page");
 
 export async function renderTool(
   request: APIRequestContext,

@@ -4,36 +4,8 @@
 // view-only floating panel on desktop and a closable full-screen sheet in
 // touch mode. The indicator clears when the page is lost.
 
-import type { APIRequestContext, Page } from "@playwright/test";
-
-import { openChatPanel } from "./chat-helpers";
 import { expect, test } from "./fixtures";
-import { brokerWorkspaceCookie, RENDER_FIXTURES, renderTool, resultText } from "./agent-render-helpers";
-
-async function showChat(page: Page): Promise<void> {
-  if (await page.locator("html").getAttribute("data-ui-mode") === "touch") {
-    await page.locator("#touch-tab-chat").click();
-    await expect(page.locator("#chat-surface")).toBeVisible();
-  } else await openChatPanel(page);
-}
-
-async function openTab(page: Page, request: APIRequestContext): Promise<void> {
-  const { token } = await request.get("/__e2e/terminal-token").then(response => response.json()) as { token: string };
-  await page.goto(`/?t=${encodeURIComponent(token)}`);
-  await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
-  await brokerWorkspaceCookie(page, request);
-  await showChat(page);
-}
-
-async function newConversation(page: Page): Promise<string> {
-  const select = page.locator("#chat-conversation-select");
-  const previous = await select.inputValue();
-  await page.getByRole("button", { name: "New conversation" }).click();
-  await expect(select).not.toHaveValue(previous);
-  return select.inputValue();
-}
-
-const chip = (page: Page) => page.locator("#chat-render-page");
+import { newConversation, openRenderTab, RENDER_FIXTURES, renderChip, renderTool, resultText } from "./agent-render-helpers";
 
 for (const viewport of [{ name: "desktop", width: 1280, height: 900, touch: false }, { name: "touch", width: 390, height: 844, touch: true }]) {
   test.describe(`viewing indicator and Watch (${viewport.name})`, () => {
@@ -44,14 +16,14 @@ for (const viewport of [{ name: "desktop", width: 1280, height: 900, touch: fals
     });
 
     test(`${viewport.name}: the chip names the file and Watch shows the page without letting clicks reach it`, async ({ page, request }) => {
-      await openTab(page, request);
+      await openRenderTab(page, request);
       const conversationId = await newConversation(page);
-      await expect(chip(page)).toBeHidden();
+      await expect(renderChip(page)).toBeHidden();
 
       const opened = await renderTool(request, "render_open", { path: "site/render.html" }, conversationId);
       expect(opened.isError).toBeUndefined();
-      await expect(chip(page)).toBeVisible();
-      await expect(chip(page)).toContainText("Agent is viewing site/render.html");
+      await expect(renderChip(page)).toBeVisible();
+      await expect(renderChip(page)).toContainText("Agent is viewing site/render.html");
       const watch = page.locator("#chat-render-watch");
       await expect(watch).toBeVisible();
       await watch.click();
@@ -89,16 +61,16 @@ for (const viewport of [{ name: "desktop", width: 1280, height: 900, touch: fals
     });
 
     test(`${viewport.name}: another tab shows the chip without Watch, and the chip clears when the page is lost`, async ({ page, request }) => {
-      await openTab(page, request);
+      await openRenderTab(page, request);
       const conversationId = await newConversation(page);
       await renderTool(request, "render_open", { path: "docs/guide.md" }, conversationId);
-      await expect(chip(page)).toContainText("Agent is viewing docs/guide.md");
+      await expect(renderChip(page)).toContainText("Agent is viewing docs/guide.md");
 
       // Opened after the page: the snapshot carries it.
       const other = await page.context().newPage();
-      await openTab(other, request);
+      await openRenderTab(other, request);
       await other.locator("#chat-conversation-select").selectOption(conversationId);
-      await expect(chip(other)).toContainText("Agent is viewing docs/guide.md");
+      await expect(renderChip(other)).toContainText("Agent is viewing docs/guide.md");
       await expect(other.locator("#chat-render-watch")).toBeHidden();
       await expect(other.locator("#render-frames iframe")).toHaveCount(0);
 
@@ -108,7 +80,7 @@ for (const viewport of [{ name: "desktop", width: 1280, height: 900, touch: fals
       const lost = await renderTool(request, "render_snapshot", {}, conversationId);
       expect(lost.isError).toBe(true);
       expect(resultText(lost)).toContain("render page was lost");
-      await expect(chip(other)).toBeHidden();
+      await expect(renderChip(other)).toBeHidden();
     });
   });
 }

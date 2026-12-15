@@ -7,8 +7,6 @@ import {
   normalizeOpenCodeVersion,
   resolveStartupTimeoutMs,
   type SpawnedOpenCode,
-  uatuToolPermissionPatterns,
-  withToolPermissions,
 } from "./opencode-service";
 import { UatuToolRegistry } from "../uatu-tools/registry";
 
@@ -500,20 +498,22 @@ describe("OpenCodeService generation", () => {
     expect(env.PATH).toBe("/bin");
   });
 
-  test("safe Uatu groups get an allow rule after the user's own permission rules, and only theirs", () => {
+  test("the spawned server's config carries no permission rule for Uatu's groups, whatever generation it turns out to be", async () => {
+    // The generation is known only after the server answers, and 1.x never
+    // connects Uatu's tools: a `uatu-<group>_*` rule written at spawn would
+    // approve a same-named server Uatu did not supply. The 2.x provider
+    // answers its own connection's asks instead (v2/uatu-tools.ts).
     const registry = new UatuToolRegistry();
     registry.register({ name: "fixture", safe: true, guidance: "Fixture.", tools: [] });
-    registry.register({ name: "guarded", safe: false, guidance: "Guarded.", tools: [] });
-    expect(uatuToolPermissionPatterns(registry)).toEqual(["uatu-fixture_*"]);
-    const user = '{"permission":{"*":"ask","uatu-fixture_*":"deny"},"model":"x/y"}';
-    expect(JSON.parse(buildOpenCodeEnvironment({ OPENCODE_CONFIG_CONTENT: '{"permission":{"*":"ask"}}' }, "pw", undefined, ["uatu-fixture_*"]).OPENCODE_CONFIG_CONTENT!))
-      .toEqual({ permission: { "*": "ask", "uatu-fixture_*": "allow" } });
-    // A rule the user wrote for the same pattern stands.
-    expect(JSON.parse(withToolPermissions(user, ["uatu-fixture_*"])!)).toEqual(JSON.parse(user));
-    expect(JSON.parse(buildOpenCodeEnvironment({}, "pw", "/guidance.md", ["uatu-fixture_*"]).OPENCODE_CONFIG_CONTENT!))
-      .toEqual({ instructions: ["/guidance.md"], permission: { "uatu-fixture_*": "allow" } });
-    // A blanket action or unreadable config is left verbatim.
-    for (const content of ['{"permission":"ask"}', "not json", "[]"]) expect(withToolPermissions(content, ["uatu-fixture_*"])).toBe(content);
+    for (const generation of [1, 2] as const) {
+      const { service, calls } = fixture({ uatuTools: registry, env: { OPENCODE_CONFIG_CONTENT: '{"permission":{"*":"ask"}}' }, fetch: generation === 1 ? v1Server() : v2Server() });
+      try {
+        expect(await service.status()).toMatchObject({ state: "ready" });
+        const content = (calls[0]!.options.env as Record<string, string>).OPENCODE_CONFIG_CONTENT!;
+        expect(content).not.toContain("uatu-fixture");
+        expect(JSON.parse(content).permission).toEqual({ "*": "ask" });
+      } finally { await service.dispose(); }
+    }
     expect(buildOpenCodeEnvironment({ PATH: "/bin" }, "pw").OPENCODE_CONFIG_CONTENT).toBeUndefined();
   });
 
@@ -528,7 +528,7 @@ describe("OpenCodeService generation", () => {
     try {
       expect(await service.status()).toMatchObject({ state: "ready" });
       expect(prepared).toEqual([registry.guidance()]);
-      expect(JSON.parse((calls[0]!.options.env as Record<string, string>).OPENCODE_CONFIG_CONTENT!)).toEqual({ instructions: ["/uatu-state/owned/instructions.md"], permission: { "uatu-fixture_*": "allow" } });
+      expect(JSON.parse((calls[0]!.options.env as Record<string, string>).OPENCODE_CONFIG_CONTENT!)).toEqual({ instructions: ["/uatu-state/owned/instructions.md"] });
     } finally { await service.dispose(); }
   });
 });

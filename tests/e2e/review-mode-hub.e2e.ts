@@ -358,6 +358,42 @@ for (const size of SIZES) {
       }
     });
 
+    test("a second note save queued behind this tab's slow first save is not reported as another device's edit", async ({ browser, hub }) => {
+      const workspace = hub.workspaces[0]!;
+      const context = await signedInContext(browser, hub, size);
+      try {
+        const page = await openReviewDoc(context, workspace);
+        await turnOnReview(page);
+        await pinParagraph(page, "First paragraph here.", "Mine");
+        await expect.poll(async () => (await stored(page, workspace)).map(comment => comment.note)).toEqual(["Mine"]);
+        // The next note save is slow to reach the Hub.
+        let slowed = false;
+        await page.route("**/api/hub/review-comments**", async route => {
+          if (route.request().method() === "PUT" && !slowed) {
+            slowed = true;
+            await new Promise(resolve => setTimeout(resolve, 1_500));
+          }
+          await route.continue();
+        });
+        const field = item(page, "First paragraph here.").locator("textarea");
+        await press(page, field);
+        await field.press("End");
+        await page.keyboard.type(" one");
+        await field.blur();
+        await expect.poll(() => slowed).toBe(true);
+        // A second edit is saved while the first is still on its way.
+        await press(page, field);
+        await field.press("End");
+        await page.keyboard.type(" two");
+        await field.blur();
+        await expect.poll(async () => (await stored(page, workspace)).map(comment => comment.note)).toEqual(["Mine one two"]);
+        await expect(panel(page).getByRole("alert")).toBeHidden();
+        await expect(field).toHaveValue("Mine one two");
+      } finally {
+        await context.close();
+      }
+    });
+
     test("pinning beyond the cap is refused with a message naming the limit", async ({ browser, hub }) => {
       const workspace = hub.workspaces[0]!;
       const context = await signedInContext(browser, hub, size);

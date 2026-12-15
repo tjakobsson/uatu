@@ -208,9 +208,10 @@ describe("chat SSE proxying", () => {
     const { EMPTY_CREDENTIAL_CONTEXT_RESOLVER } = await import("./credential-context");
     const { startHubServer } = await import("./server");
     const root = await mkdtemp(join(tmpdir(), "render-user-hub-"));
-    const seen: Array<{ pathname: string; user: string | null }> = [];
+    const seen: Array<{ pathname: string; user: string | null; claimId?: string | null }> = [];
     const child = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
-      seen.push({ pathname: new URL(request.url).pathname, user: request.headers.get("x-uatu-hub-user") });
+      const url = new URL(request.url);
+      seen.push({ pathname: url.pathname, user: request.headers.get("x-uatu-hub-user"), ...(url.pathname.includes("/api/render/") ? { claimId: url.searchParams.get("claimId") } : {}) });
       return Response.json({ ok: true });
     } });
     const registry = new WorkspaceRegistry(join(root, "registry.json"));
@@ -228,12 +229,14 @@ describe("chat SSE proxying", () => {
       expect((await post("/api/render/r1/claim", {})).status).toBe(401);
       expect(seen).toEqual([]);
       expect((await post("/api/render/r1/claim", { cookie, origin })).status).toBe(200);
-      expect((await post("/api/render/r1/result", { authorization: `Bearer ${bob.id}` })).status).toBe(200);
+      expect((await post("/api/render/r1/result?claimId=c1", { authorization: `Bearer ${bob.id}` })).status).toBe(200);
+      expect((await post("/api/render/pages/opencode:a/release", { cookie, origin })).status).toBe(200);
       // Any other request: the forged copy is dropped and nothing is stamped.
       expect((await post("/api/state", { cookie, origin })).status).toBe(200);
       expect(seen).toEqual([
-        { pathname: "/s/alpha/api/render/r1/claim", user: "alice" },
-        { pathname: "/s/alpha/api/render/r1/result", user: encodeURIComponent("Bob Ø") },
+        { pathname: "/s/alpha/api/render/r1/claim", user: "alice", claimId: null },
+        { pathname: "/s/alpha/api/render/r1/result", user: encodeURIComponent("Bob Ø"), claimId: "c1" },
+        { pathname: "/s/alpha/api/render/pages/opencode:a/release", user: "alice", claimId: null },
         { pathname: "/s/alpha/api/state", user: null },
       ]);
     } finally {

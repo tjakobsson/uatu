@@ -55,6 +55,35 @@ test.describe("tool-result images in the timeline", () => {
         await expectViewerClosed(page);
       });
 
+      test(`${viewport.name}: a thumbnail still shown keeps its image after many newer screenshots`, async ({ page, request }) => {
+        const conversationId = await boot(page, request);
+        const firstId = `tool:first-${randomUUID()}`;
+        await publishTool(request, conversationId, { id: firstId, output: "Captured first", images: [{ mimeType: "image/png", data: PNG }] });
+        const first = page.locator(`#chat-items [data-chat-item-id="${firstId}"] .chat-tool-image`);
+        await expect(first).toHaveAttribute("data-attachment-view", /^blob:/);
+        const source = (await first.getAttribute("data-attachment-view"))!;
+        // More distinct screenshots than the renderer keeps URLs for (each a
+        // valid PNG with a different trailer), four to a row.
+        const png = Buffer.from(PNG, "base64");
+        const lastId = `tool:last-${randomUUID()}`;
+        for (let row = 0; row < 10; row += 1) {
+          const images = Array.from({ length: 4 }, (_, index) => ({ mimeType: "image/png", data: Buffer.concat([png, Buffer.from(`#${row}-${index}`)]).toString("base64") }));
+          await publishTool(request, conversationId, { id: row === 9 ? lastId : `tool:more-${randomUUID()}`, output: `Captured ${row}`, images });
+        }
+        await expect(page.locator(`#chat-items [data-chat-item-id="${lastId}"] .chat-tool-image`)).toHaveCount(4);
+        // The first thumbnail is still on screen, so its URL still resolves.
+        await expect(first).toHaveAttribute("data-attachment-view", source);
+        expect(await page.evaluate(async url => fetch(url).then(response => response.ok, () => false), source)).toBe(true);
+        // The rows fold into one activity group; open it to reach the thumbnail.
+        const group = page.locator(".chat-activity-group", { has: page.locator(`[data-chat-item-id="${firstId}"]`) });
+        if (await group.count() > 0 && await group.getAttribute("open") === null) await group.locator(":scope > summary").click();
+        await first.scrollIntoViewIfNeeded();
+        await first.click();
+        await expectViewerOpen(page);
+        await page.keyboard.press("Escape");
+        await expectViewerClosed(page);
+      });
+
       test(`${viewport.name}: a dropped screenshot shows the placeholder and no encoded text`, async ({ page, request }) => {
         const conversationId = await boot(page, request);
         const id = `tool:gone-${randomUUID()}`;

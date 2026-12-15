@@ -120,7 +120,10 @@ const RESOURCES_DEBOUNCE_MS = 100;
   // The workspace files this load fetched from its own token path, so the
   // host reloads the page when one of them changes on disk.
   const resources = new Set<string>();
-  const postResources = debounce(() => post({ kind: "resources", paths: [...resources] }), RESOURCES_DEBOUNCE_MS);
+  const postResources = debounce(() => {
+    const page = renderPagePath(window.location.href);
+    post({ kind: "resources", paths: [...resources], ...(page ? { page } : {}) });
+  }, RESOURCES_DEBOUNCE_MS);
   const noteResources = (entries: PerformanceEntryList) => {
     const before = resources.size;
     for (const entry of entries) {
@@ -137,6 +140,9 @@ const RESOURCES_DEBOUNCE_MS = 100;
       noteResources(performance.getEntriesByType("resource"));
     }
   }
+  // Once per load even when it fetched nothing, so the host learns which
+  // page is shown (a page reached by a link is watched for edits too).
+  postResources();
 
   const passViolation = createViolationFilter();
   document.addEventListener("securitypolicyviolation", event => {

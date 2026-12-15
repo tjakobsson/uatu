@@ -65,3 +65,19 @@ describe("ReviewStore", () => {
     expect(hub.puts).toHaveLength(0);
   });
 });
+
+describe("ReviewStore reads", () => {
+  test("an older read answering last never replaces a newer list", async () => {
+    const answers: Array<(list: ReviewCommentList) => void> = [];
+    const fetcher = () => new Promise<Response>(resolve => answers.push(list => resolve(Response.json(list))));
+    const store = new ReviewStore({ url: "/x", fetcher, changed: () => {} });
+    const first = store.refresh();
+    const second = store.refresh();
+    // The second read sees "a" removed on another device and answers first.
+    answers[1]!({ revision: 3, comments: [] });
+    await second;
+    answers[0]!({ revision: 2, comments: [item("a")] });
+    await first;
+    expect(store.comments).toEqual([]);
+  });
+});

@@ -13058,6 +13058,83 @@ describe("OpenCode 2.x provider: permissions and forms", () => {
     expect(server.requests("GET", "/api/mcp")).toHaveLength(1);
   });
 
+  // The uatu-agent-tools requirement "Uatu tools do not widen other
+  // permissions": a safe group's tool on Uatu's own connection is answered
+  // "once" with no card; a same-named tool a user's server could supply, and
+  // any other tool, asks as before.
+  function uatuToolsServer(configured: string[], pending: unknown[] = []) {
+    const encoder = new TextEncoder();
+    let push: ReadableStreamDefaultController<Uint8Array> | undefined;
+    const frame = (event: Record<string, unknown>) => push?.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
+    const server = fakeOpenCode({
+      "GET /api/event": () => new Response(new ReadableStream<Uint8Array>({ start(controller) { push = controller; controller.enqueue(encoder.encode(`data: ${JSON.stringify({ id: "evt_0", type: "server.connected", data: {} })}\n\n`)); } }), { status: 200, headers: { "content-type": "text/event-stream" } }),
+      "GET /api/mcp": () => scoped(configured.map(name => ({ name, status: { status: "connected" } }))),
+      "GET /api/permission/request": () => scoped(pending),
+      "POST /api/session/:id/permission/:request/reply": () => undefined,
+    });
+    const registry = new UatuToolRegistry();
+    registry.register({ name: "fixture", safe: true, guidance: "Echoes words.", tools: [{ name: "echo", description: "Echoes a word.", input: z.object({ word: z.string() }), handler: () => ({ content: [] }) }] });
+    // The socket the client would open, attached at once.
+    class OpenSocket extends EventTarget { constructor() { super(); queueMicrotask(() => this.dispatchEvent(new Event("open"))); } }
+    const provider = createOpenCodeV2Provider({
+      endpoint: "http://opencode.test", password: "pw", directory: WORKSPACE, fetch: server.fetch, uatuTools: registry,
+      connectClientMcp: options => { new (options.WebSocket as unknown as new () => EventTarget)(); return { close: async () => undefined }; },
+      uatuToolsWebSocket: OpenSocket as unknown as typeof WebSocket,
+      onUatuToolsDiagnostic: () => undefined,
+    }) as OpenCodeV2Provider;
+    return { server, provider, frame };
+  }
+  const askFrame = (id: string, created: number, action: string) => ({ id: `evt_${id}`, created, type: "permission.asked", location: { directory: WORKSPACE }, data: { id, sessionID: "ses_1", action, resources: ["*"], save: ["*"], metadata: {}, source: { type: "tool", messageID: "msg_a", id: `call_${id}` } } });
+  const repliedFrame = (id: string, created: number) => ({ id: `evt_r_${id}`, created, type: "permission.replied", location: { directory: WORKSPACE }, data: { sessionID: "ses_1", requestID: id, reply: "once" } });
+
+  async function streamedPermissions(provider: OpenCodeV2Provider, drive: () => void, until: (seen: Array<Record<string, unknown>>) => boolean) {
+    const controller = new AbortController();
+    const seen: Array<Record<string, unknown>> = [];
+    const pump = (async () => {
+      for await (const event of provider.events(controller.signal)) for (const update of event.updates) if (update.kind === "upsert" && update.item.type === "permission") seen.push(update.item as unknown as Record<string, unknown>);
+    })();
+    await Bun.sleep(10);
+    drive();
+    for (let i = 0; i < 400 && !until(seen); i++) await Bun.sleep(5);
+    controller.abort();
+    await pump;
+    return seen;
+  }
+
+  test("an ask for a safe Uatu tool on Uatu's own connection is answered once and shows no card; other asks keep theirs", async () => {
+    const { server, provider, frame } = uatuToolsServer(["tracker"]);
+    const seen = await streamedPermissions(provider, () => {
+      frame(askFrame("per_uatu", 1, "uatu-fixture_echo"));
+      frame(repliedFrame("per_uatu", 2));
+      frame(askFrame("per_mcp", 3, "tracker_create_issue"));
+      frame(askFrame("per_other", 4, "uatu-fixture_other"));
+    }, items => items.length >= 2);
+    expect(seen.map(item => [item.requestId, item.status])).toEqual([["per_mcp", "pending"], ["per_other", "pending"]]);
+    expect(server.requests("POST", "/api/session/ses_1/permission/per_uatu/reply").map(call => call.body)).toEqual([{ decision: "once" }]);
+    expect(server.calls.filter(call => call.method === "POST" && call.path.endsWith("/reply"))).toHaveLength(1);
+    await provider.dispose();
+  });
+
+  test("a Uatu tool name a user-configured MCP server could own keeps its card and gets no answer", async () => {
+    const { server, provider, frame } = uatuToolsServer(["uatu-fixture"]);
+    const seen = await streamedPermissions(provider, () => frame(askFrame("per_user", 1, "uatu-fixture_echo")), items => items.length >= 1);
+    expect(seen.map(item => [item.requestId, item.status, item.mcp])).toEqual([["per_user", "pending", { server: "uatu-fixture", tool: "echo" }]]);
+    expect(server.calls.filter(call => call.method === "POST" && call.path.endsWith("/reply"))).toEqual([]);
+    await provider.dispose();
+  });
+
+  test("a pending Uatu tool ask found on reconnect is answered once and not listed", async () => {
+    const pending = [
+      { id: "per_uatu", sessionID: "ses_1", action: "uatu-fixture_echo", resources: ["*"], save: ["*"], metadata: {} },
+      { id: "per_bash", sessionID: "ses_1", action: "bash", resources: ["ls"], save: ["ls *"], metadata: {} },
+    ];
+    const { server, provider } = uatuToolsServer([], pending);
+    await Bun.sleep(5); // the client's socket opens
+    expect((await provider.listPermissions()).map(entry => entry.requestId)).toEqual(["per_bash"]);
+    expect(server.requests("POST", "/api/session/ses_1/permission/per_uatu/reply").map(call => call.body)).toEqual([{ decision: "once" }]);
+    await provider.dispose();
+  });
+
   test("a permission reply is one decision on the request's own route", async () => {
     const server = fakeOpenCode({ "POST /api/session/:id/permission/:request/reply": () => undefined });
     await server.provider().replyPermission("ses_1", "per_1", "always");

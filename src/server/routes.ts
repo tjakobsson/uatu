@@ -749,8 +749,11 @@ function buildChatRoutes(deps: BuildRoutesDeps, p: (path: string) => string, ren
     },
     // The claiming tab's outcome, JSON: `{claimId, page, data, image?}` or
     // `{claimId, page, error}`; `image` is `{mimeType: "image/png", data:
-    // <base64>}`. 204 on acceptance; 413 over the size bounds (the request
-    // fails); 404 once the request has settled, so a late reply is ignored.
+    // <base64>}`. The `claimId` query parameter repeats the claim id outside
+    // the body, so a body refused unread still names its claim. 204 on
+    // acceptance; 400 when the two claim ids disagree; 413 over the size
+    // bounds (the request fails only under the winning claim id); 404 once
+    // the request has settled, so a late reply is ignored.
     [p("/api/render/:requestId/result")]: {
       POST: async (request: RouteRequest) => {
         const rejected = mutationGate(request);
@@ -758,12 +761,31 @@ function buildChatRoutes(deps: BuildRoutesDeps, p: (path: string) => string, ren
         const requestId = routeIdentity(request, "requestId");
         if (requestId instanceof Response) return requestId;
         const user = renderUser(request);
+        const queryClaimId = new URL(request.url).searchParams.get("claimId");
         const body = await parseJsonObject(request, ["claimId", "page", "data", "image", "error"], undefined, RENDER_RESULT_BODY_MAX_BYTES);
         if (body instanceof Response) {
-          if (body.status === 413) renderRequests.oversized(requestId, user);
+          if (body.status === 413) renderRequests.oversized(requestId, user, queryClaimId);
           return body;
         }
+        if (queryClaimId !== null && queryClaimId !== body.claimId) return chatError(400, "claimId query and body disagree");
         const outcome = renderRequests.result(requestId, user, body);
+        return outcome.ok ? new Response(null, { status: 204, headers: { "cache-control": "no-store" } }) : chatError(outcome.status, outcome.error);
+      },
+    },
+    // The render page's holder ends it (its tab was hidden or closed):
+    // `{claimId}` → 204, and the conversation's indicator clears. Stamped
+    // with the Hub user like a claim; 403 another user's page, 404 no page,
+    // 409 another tab's claim.
+    [p("/api/render/pages/:conversationId/release")]: {
+      POST: async (request: RouteRequest) => {
+        const rejected = mutationGate(request);
+        if (rejected) return rejected;
+        const conversationId = routeIdentity(request, "conversationId");
+        if (conversationId instanceof Response) return conversationId;
+        const body = await parseJsonObject(request, ["claimId"]);
+        if (body instanceof Response) return body;
+        if (typeof body.claimId !== "string" || !validIdentity(body.claimId)) return chatError(400, "invalid claimId");
+        const outcome = renderRequests.release(conversationId, renderUser(request), body.claimId);
         return outcome.ok ? new Response(null, { status: 204, headers: { "cache-control": "no-store" } }) : chatError(outcome.status, outcome.error);
       },
     },

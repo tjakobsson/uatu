@@ -4,7 +4,7 @@ import { activeInteractionRequests } from "./interaction-order";
 import { workerExecutionClockRuns, workerState, workerStateLabel } from "./worker-state";
 import type { BackgroundTaskItem } from "./types";
 import { escapeHtml, escapeHtmlAttribute } from "../shared/html";
-import { ATTACHMENT_VIEW_SELECTOR, attachmentViewAttributes, clearAttachmentView } from "./attachment-view";
+import { ATTACHMENT_VIEW_SELECTOR, attachmentViewAttributes, attachmentViewSelectorFor, clearAttachmentView } from "./attachment-view";
 import { loginActionMarkup, type LoginAction } from "./login-action";
 import { renderTerminalText, tailStart, terminalLinesToHtml, terminalTextToHtml } from "./ansi";
 import { appState } from "../shell/state";
@@ -1781,10 +1781,34 @@ function renderToolImages(item: ToolItem): string {
 }
 
 // One `blob:` URL per image's bytes, reused across re-renders of its row. A
-// bounded set: the oldest is revoked once more than this many are held, and
-// a row that renders it again mints a fresh one.
+// bounded set: once more than this many are held, the oldest ones nothing
+// shows any more are revoked, and a row that renders one again mints a fresh
+// one. A URL still in use (a thumbnail or viewer on the page, or markup built
+// in this task and not yet inserted) is kept and revoked on a later pass.
 const TOOL_IMAGE_URLS_HELD = 32;
 const toolImageUrls = new Map<string, string>();
+const toolImageUrlsIssued = new Set<string>();
+
+function toolImageUrlInUse(url: string): boolean {
+  if (toolImageUrlsIssued.has(url)) return true;
+  if (typeof document === "undefined") return false;
+  return document.querySelector(`[src="${CSS.escape(url)}"], ${attachmentViewSelectorFor(url)}`) !== null;
+}
+
+function evictToolImageUrls(): void {
+  for (const [key, url] of toolImageUrls) {
+    if (toolImageUrls.size <= TOOL_IMAGE_URLS_HELD) return;
+    if (toolImageUrlInUse(url)) continue;
+    toolImageUrls.delete(key);
+    URL.revokeObjectURL(url);
+  }
+}
+
+function issueToolImageUrl(url: string): string {
+  if (toolImageUrlsIssued.size === 0) queueMicrotask(() => toolImageUrlsIssued.clear());
+  toolImageUrlsIssued.add(url);
+  return url;
+}
 
 function toolImageUrl(image: ToolImage): string | null {
   const key = `${image.mimeType};${image.data}`;
@@ -1792,7 +1816,7 @@ function toolImageUrl(image: ToolImage): string | null {
   if (held) {
     toolImageUrls.delete(key);
     toolImageUrls.set(key, held);
-    return held;
+    return issueToolImageUrl(held);
   }
   let url: string;
   try {
@@ -1803,12 +1827,8 @@ function toolImageUrl(image: ToolImage): string | null {
   } catch {
     return null;
   }
-  toolImageUrls.set(key, url);
-  if (toolImageUrls.size > TOOL_IMAGE_URLS_HELD) {
-    const [oldestKey, oldest] = toolImageUrls.entries().next().value!;
-    toolImageUrls.delete(oldestKey);
-    URL.revokeObjectURL(oldest);
-  }
+  toolImageUrls.set(key, issueToolImageUrl(url));
+  evictToolImageUrls();
   return url;
 }
 

@@ -458,6 +458,89 @@ for (const size of SIZES) {
       await expect(page.locator("#preview-path")).toHaveText(PAGE);
     });
 
+    test("a stylesheet reload still minting when scripts are disabled never loads the page with scripts on", async ({ page }) => {
+      await openFile(page, PAGE);
+      await expect(frame(page).locator("#heading")).toHaveText("Script ran");
+      await recordFrameMessages(page);
+      await expect.poll(async () => (await frameMessages(page, "resources")).at(-1)?.paths).toContain("site/style.css");
+
+      // Hold the stylesheet reload's mint (scripts on) until the switch is done.
+      let release!: () => void;
+      const released = new Promise<void>(resolve => { release = resolve; });
+      let held!: () => void;
+      const heldMint = new Promise<void>(resolve => { held = resolve; });
+      let holding = true;
+      await page.route(url => url.pathname.endsWith("/api/html-view/tokens"), async route => {
+        if (holding && (route.request().postDataJSON() as { mode?: string }).mode === "w") {
+          holding = false;
+          held();
+          await released;
+        }
+        await route.continue();
+      });
+      try {
+        await fs.writeFile(workspacePath("site/style.css"), "#styled { color: rgb(200, 0, 0); }\n", "utf8");
+        await heldMint;
+        await page.locator("#html-scripts-toggle").click();
+        await expect(frameElement(page)).toHaveAttribute("src", /\/html-view\/[^/]+\/wn\//);
+        await expect(frame(page).locator("#heading")).toHaveText("Static heading");
+
+        const staleMint = page.waitForResponse(response => response.url().endsWith("/api/html-view/tokens"));
+        release();
+        await staleMint;
+        await page.waitForTimeout(1_000);
+        // The older scripts-on mint never replaces the scripts-off page.
+        await expect(frameElement(page)).toHaveAttribute("src", /\/html-view\/[^/]+\/wn\//);
+        await expect(frame(page).locator("#heading")).toHaveText("Static heading");
+        await expect(page.locator("#html-scripts-toggle")).toHaveAttribute("aria-pressed", "true");
+      } finally {
+        await page.unrouteAll({ behavior: "ignoreErrors" });
+      }
+    });
+
+    test("a stylesheet edit after following a link in the page reloads the linked page, not the opened one", async ({ page }) => {
+      await fs.writeFile(workspacePath("site/linked-a.html"), `<!doctype html><meta charset="utf-8"><title>A</title><p id="a">Page A</p><a id="go" href="linked-b.html">To B</a>\n`, "utf8");
+      await fs.writeFile(workspacePath("site/linked-b.css"), "#b { color: rgb(0, 128, 0); }\n", "utf8");
+      await fs.writeFile(workspacePath("site/linked-b.html"), `<!doctype html><meta charset="utf-8"><title>B</title><link rel="stylesheet" href="linked-b.css"><p id="b">Page B</p>\n`, "utf8");
+      await openFile(page, "site/linked-a.html");
+      await expect(frame(page).locator("#a")).toHaveText("Page A");
+      await recordFrameMessages(page);
+
+      const go = frame(page).locator("#go");
+      if (await isTouch(page)) await go.tap();
+      else await go.click();
+      const linked = frame(page).locator("#b");
+      await expect(linked).toHaveCSS("color", "rgb(0, 128, 0)");
+      await expect.poll(async () => (await frameMessages(page, "resources")).at(-1)?.paths).toContain("site/linked-b.css");
+
+      await fs.writeFile(workspacePath("site/linked-b.css"), "#b { color: rgb(200, 0, 0); }\n", "utf8");
+      // The page shown is reloaded: still B, with the edited stylesheet.
+      await expect(linked).toHaveCSS("color", "rgb(200, 0, 0)");
+      await page.waitForTimeout(500);
+      await expect(linked).toHaveText("Page B");
+      await expect(frame(page).locator("#a")).toHaveCount(0);
+      await expect(page.locator("#preview-path")).toHaveText("site/linked-a.html");
+    });
+
+    test("an edit of a page reached by a link inside the frame reloads that page", async ({ page }) => {
+      await fs.writeFile(workspacePath("site/linked-c.html"), `<!doctype html><meta charset="utf-8"><title>C</title><p id="c">Page C</p><a id="go" href="linked-d.html">To D</a>\n`, "utf8");
+      await fs.writeFile(workspacePath("site/linked-d.html"), `<!doctype html><meta charset="utf-8"><title>D</title><p id="d">Page D</p>\n`, "utf8");
+      await openFile(page, "site/linked-c.html");
+      await expect(frame(page).locator("#c")).toHaveText("Page C");
+      await recordFrameMessages(page);
+
+      const go = frame(page).locator("#go");
+      if (await isTouch(page)) await go.tap();
+      else await go.click();
+      await expect(frame(page).locator("#d")).toHaveText("Page D");
+      await expect.poll(async () => (await frameMessages(page, "resources")).at(-1)?.page).toBe("site/linked-d.html");
+
+      await fs.writeFile(workspacePath("site/linked-d.html"), `<!doctype html><meta charset="utf-8"><title>D</title><p id="d">Page D edited</p>\n`, "utf8");
+      await expect(frame(page).locator("#d")).toHaveText("Page D edited");
+      await expect(frame(page).locator("#c")).toHaveCount(0);
+      await expect(page.locator("#preview-path")).toHaveText("site/linked-c.html");
+    });
+
     test("selecting another document while an HTML reload is in flight shows the new document", async ({ page }) => {
       await openFile(page, LONG_PAGE);
       await expect(frame(page).locator("#top")).toHaveText("Top");

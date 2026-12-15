@@ -4,11 +4,13 @@
 // Every page subscribes to the workspace's `render` live topic, whichever
 // conversation it shows. The Hub delivers a request only to the tabs of the
 // user who prompted the conversation, and only visible pages hold the live
-// stream, so a hidden tab never sees one; a tab that becomes hidden drops
-// the render pages it holds, so the next call reports the page lost. A
-// request that opens a page (no claim id) is claimed by any tab, first
-// claim wins; a request for an existing page carries the claim id of the
-// tab holding it, and only that tab claims it.
+// stream, so a hidden tab never sees one. A tab that becomes hidden (or is
+// left) drops the render pages it holds and releases them, so the session
+// forgets them and the viewing indicator clears; it never claims while
+// hidden, and a claim that resolves after it was hidden is answered with an
+// error rather than performed. A request that opens a page (no claim id) is
+// claimed by any tab, first claim wins; a request for an existing page
+// carries the claim id of the tab holding it, and only that tab claims it.
 //
 // The winner keeps the conversation's render page in a hidden frame outside
 // the layout: fixed, transparent, inert, aria-hidden, never focused, at the
@@ -39,6 +41,8 @@ import type { HtmlViewMode } from "../server/html-view";
 const LOAD_TIMEOUT_MS = 15_000;
 // Request ids remembered to ignore a redelivery.
 const SEEN_MAX = 256;
+const HIDDEN_BEFORE_OPEN = "The Uatu tab was hidden before the render page opened; call render_open again.";
+const HIDDEN_PAGE_LOST = "The render page was lost (its Uatu tab was hidden); call render_open again.";
 
 type RenderKind = "html" | "markdown" | "asciidoc" | "svg";
 
@@ -80,13 +84,14 @@ function parseOpenArgs(args: Record<string, unknown>): OpenArgs | null {
   return { path, id, kind, viewport: { width: viewport.width, height: viewport.height } };
 }
 
-async function postJson(url: string, body: unknown): Promise<Response | null> {
+async function postJson(url: string, body: unknown, init: { keepalive?: boolean } = {}): Promise<Response | null> {
   try {
     return await fetch(url, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(body),
       cache: "no-store",
+      ...init,
     });
   } catch {
     return null;
@@ -260,7 +265,16 @@ export function startRenderPerformer(options: { host?: HTMLElement } = {}): Rend
     const body = "error" in outcome
       ? { claimId, page: outcome.page, error: outcome.error }
       : { claimId, page: outcome.page, data: outcome.data, ...(outcome.image ? { image: { mimeType: "image/png", data: outcome.image.slice(outcome.image.indexOf(",") + 1) } } : {}) };
-    await postJson(appUrl(`/api/render/${encodeURIComponent(notice.requestId)}/result`), body);
+    // The claim id rides outside the body too: a body the session refuses
+    // unread (over its size bound) still names the claim it answers.
+    await postJson(appUrl(`/api/render/${encodeURIComponent(notice.requestId)}/result?claimId=${encodeURIComponent(claimId)}`), body);
+  };
+
+  // Tells the session this tab no longer holds the conversation's page, so
+  // it forgets the page and the viewing indicator clears. Best effort: a
+  // lost release leaves the page to the next call's claim timeout.
+  const release = (conversationId: string, claimId: string) => {
+    void postJson(appUrl(`/api/render/pages/${encodeURIComponent(conversationId)}/release`), { claimId }, { keepalive: true });
   };
 
   const claim = async (notice: RenderRequestNotice): Promise<string | null> => {
@@ -277,13 +291,24 @@ export function startRenderPerformer(options: { host?: HTMLElement } = {}): Rend
     if (seen.has(notice.requestId)) return;
     seen.add(notice.requestId);
     if (seen.size > SEEN_MAX) seen.delete(seen.values().next().value!);
+    // A hidden tab performs nothing; a tab that shows again may still take
+    // a redelivery of a request it skipped.
+    if (document.hidden) { seen.delete(notice.requestId); return; }
     if (notice.claimId === undefined) {
       // Opening a page replaces the conversation's page wherever it is.
       if (notice.op !== "open") return;
+      const previous = pages.get(notice.conversationId)?.claimId;
       drop(notice.conversationId);
       const args = parseOpenArgs(notice.args);
       const claimId = await claim(notice);
-      if (claimId === null) return;
+      if (claimId === null) {
+        // Another tab won (its claim replaced this page in the session) or
+        // nobody did: either way this tab no longer holds the page.
+        if (previous !== undefined) release(notice.conversationId, previous);
+        return;
+      }
+      // Hidden while the claim was in flight: answer it, never perform.
+      if (document.hidden) return report(notice, claimId, { error: HIDDEN_BEFORE_OPEN, page: null });
       const outcome = args ? await open(notice.conversationId, claimId, args) : { error: "Invalid render_open arguments.", page: null };
       await report(notice, claimId, outcome);
       return;
@@ -293,18 +318,26 @@ export function startRenderPerformer(options: { host?: HTMLElement } = {}): Rend
     if (!isRenderOp(notice.op) || notice.op === "info") return;
     const claimId = await claim(notice);
     if (claimId === null) return;
+    if (document.hidden || pages.get(notice.conversationId) !== page) return report(notice, claimId, { error: HIDDEN_PAGE_LOST, page: null });
     await report(notice, claimId, await operate(page, notice.op, notice.args));
   };
 
-  // A hidden tab gives up its render pages and pending opens: it no longer
-  // holds the live stream, so a follow-up call reports the page lost
-  // (render-requests.ts) rather than reaching a page the user cannot see.
-  document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState !== "hidden") return;
+  // A hidden or departing tab gives up its render pages and pending opens,
+  // and releases each page it held, so the session forgets it and the
+  // viewing indicator clears at once; a later call says there is no page
+  // rather than reaching one the user cannot see. A pending open reports
+  // its own failure (with a null page) when its mint returns.
+  const retireAll = () => {
     for (const conversationId of new Set([...pages.keys(), ...opening.keys()])) {
-      drop(conversationId, "The Uatu tab was hidden before the render page opened; call render_open again.");
+      const held = pages.get(conversationId)?.claimId;
+      drop(conversationId, HIDDEN_BEFORE_OPEN);
+      if (held !== undefined) release(conversationId, held);
     }
+  };
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") retireAll();
   });
+  window.addEventListener("pagehide", retireAll);
 
   liveChannel().subscribe({ topic: "render" }, {
     data: data => {

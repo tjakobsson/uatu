@@ -1,11 +1,13 @@
 // Which tab carries out render work (add-html-view-and-agent-render, task
 // 7.9): with no tab the call fails in bounded time and says Uatu must be
 // open; with two tabs exactly one performs; when the performing tab closes
-// the next call reports the render page lost. (The other-user path runs
-// under a real Hub: agent-render-hub.e2e.ts.)
+// the next call reports the render page lost; a tab hidden while its claim
+// is in flight does not perform, and hiding the performing tab clears every
+// tab's viewing indicator at once. (The other-user path runs under a real
+// Hub: agent-render-hub.e2e.ts.)
 
 import { expect, standardBeforeEach, test } from "./fixtures";
-import { brokerWorkspaceCookie, RENDER_FIXTURES, renderTool, resultText } from "./agent-render-helpers";
+import { brokerWorkspaceCookie, newConversation, openRenderTab, RENDER_FIXTURES, renderChip, renderTool, resultText } from "./agent-render-helpers";
 
 test.use({ viewport: { width: 1280, height: 900 }, hasTouch: false, isMobile: false });
 
@@ -83,6 +85,57 @@ test("hiding the performing tab retires its render page; the next call says it w
   expect(lost.isError).toBe(true);
   expect(resultText(lost)).toContain("The render page was lost");
   expect(resultText(lost)).toContain("call render_open again");
+});
+
+test("a tab hidden while its claim is in flight reports the open failed instead of performing", async ({ page, request }) => {
+  await standardBeforeEach(page, request, { extras: RENDER_FIXTURES });
+  await brokerWorkspaceCookie(page, request);
+  let release!: () => void;
+  const released = new Promise<void>(resolve => { release = resolve; });
+  let held!: () => void;
+  const holding = new Promise<void>(resolve => { held = resolve; });
+  await page.route(url => /\/api\/render\/[^/]+\/claim$/.test(url.pathname), async route => {
+    held();
+    await released;
+    await route.continue();
+  });
+  try {
+    const call = renderTool(request, "render_open", { path: "site/render.html" });
+    await holding;
+    await setVisibility(page, "hidden");
+    // The claim succeeds after the tab was hidden.
+    release();
+    const result = await call;
+    expect(result.isError).toBe(true);
+    expect(resultText(result)).toContain("The Uatu tab was hidden before the render page opened");
+    expect(resultText(result)).toContain("call render_open again");
+    await expect(page.locator("#render-frames iframe")).toHaveCount(0);
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+  }
+});
+
+test("hiding the performing tab clears another tab's viewing indicator without another call", async ({ page, request }) => {
+  await request.post("/__e2e/reset", { data: { extras: RENDER_FIXTURES } });
+  await openRenderTab(page, request);
+  const conversationId = await newConversation(page);
+  expect((await renderTool(request, "render_open", { path: "site/render.html" }, conversationId)).isError).toBeUndefined();
+  await expect(page.locator("#render-frames iframe")).toHaveCount(1);
+  const other = await page.context().newPage();
+  await openRenderTab(other, request);
+  await other.locator("#chat-conversation-select").selectOption(conversationId);
+  await expect(renderChip(other)).toContainText("Agent is viewing site/render.html");
+
+  await setVisibility(page, "hidden");
+  await expect(page.locator("#render-frames iframe")).toHaveCount(0);
+  // Well inside the harness's 4 s claim timeout: the release, not a
+  // timed-out call, clears it.
+  await expect(renderChip(other)).toBeHidden({ timeout: 3_000 });
+  // The next call still says the page was lost, at once.
+  const next = await renderTool(request, "render_snapshot", {}, conversationId);
+  expect(next.isError).toBe(true);
+  expect(resultText(next)).toContain("The render page was lost");
 });
 
 test("an open still minting in one tab yields when another tab takes a newer open", async ({ page, request }) => {

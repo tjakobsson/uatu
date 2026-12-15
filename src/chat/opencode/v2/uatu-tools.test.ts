@@ -89,3 +89,66 @@ test("a call whose session the provider cannot resolve is refused without runnin
   expect(await echo.handler({ word: "no" }, { sessionID: "ses_other" })).toMatchObject({ isError: true });
   await tools.close();
 });
+
+// The pre-approval (the uatu-agent-tools requirement "Uatu tools do not widen
+// other permissions"): only a tool Uatu's own open connection supplies for a
+// safe group is approved without a card, and nothing about any other tool.
+function approvalFixture() {
+  FakeSocket.instances = [];
+  const diagnostics: UatuToolsDiagnostic[] = [];
+  const sockets: { connect(): FakeSocket }[] = [];
+  const tools = new UatuToolRegistry();
+  tools.register({ name: "fixture", safe: true, guidance: "Echoes words.", tools: [
+    { name: "echo", description: "Echoes.", input: z.object({ word: z.string() }), handler: () => ({ content: [] }) },
+    { name: "say_hi", description: "Greets.", input: z.object({}), handler: () => ({ content: [] }) },
+  ] });
+  tools.register({ name: "guarded", safe: false, guidance: "Asks first.", tools: [{ name: "wipe", description: "Wipes.", input: z.object({}), handler: () => ({ content: [] }) }] });
+  const connection = connectOpenCodeUatuTools({
+    registry: tools, url: "http://opencode.test", authorization: "Basic x", directory: "/ws",
+    resolveConversation: async () => null, onDiagnostic: diagnostic => diagnostics.push(diagnostic),
+    connect: connector(sockets), WebSocket: FakeSocket as unknown as typeof WebSocket,
+  });
+  return { connection, sockets, diagnostics };
+}
+
+const ask = (action: string, resources: string[] = ["*"]) => ({ action, resources });
+
+test("a safe group's tool on Uatu's own open connection is approved, and only that exact tool", async () => {
+  const { connection, sockets } = approvalFixture();
+  // Not yet attached: OpenCode cannot be asking about Uatu's tool.
+  expect(connection.approves(ask("uatu-fixture_echo"), [])).toBe(false);
+  const socket = sockets[0]!.connect();
+  socket.open();
+  expect(connection.approves(ask("uatu-fixture_echo"), ["tracker"])).toBe(true);
+  // A tool the connection does not supply, an unsafe group's tool, a
+  // non-wildcard resource and every other tool keep their prompt.
+  for (const other of [ask("uatu-fixture_other"), ask("uatu-fixture_"), ask("uatu-guarded_wipe"), ask("uatu-fixture_echo", ["/etc/*"]), ask("bash"), ask("tracker_create_issue"), ask("uatu-other_echo")])
+    expect(connection.approves(other, ["tracker"])).toBe(false);
+  // A dropped connection supplies nothing until it is attached again.
+  socket.close(1001);
+  expect(connection.approves(ask("uatu-fixture_echo"), [])).toBe(false);
+  const again = sockets[0]!.connect();
+  again.open();
+  expect(connection.approves(ask("uatu-fixture_echo"), [])).toBe(true);
+  await connection.close();
+  expect(connection.approves(ask("uatu-fixture_echo"), [])).toBe(false);
+});
+
+test("a user-configured MCP server that could own the name keeps the prompt, and the collision is reported once", async () => {
+  const { connection, sockets, diagnostics } = approvalFixture();
+  sockets[0]!.connect().open();
+  // Same name: OpenCode merges both servers' tools under one prefix.
+  expect(connection.approves(ask("uatu-fixture_echo"), ["uatu-fixture"])).toBe(false);
+  expect(connection.approves(ask("uatu-fixture_echo"), ["uatu-fixture"])).toBe(false);
+  // A server whose (sanitized) name is a longer prefix of the action is just
+  // as able to own it: `uatu-fixture_say` with a tool `hi`.
+  expect(connection.approves(ask("uatu-fixture_say_hi"), [])).toBe(true);
+  expect(connection.approves(ask("uatu-fixture_say_hi"), ["uatu-fixture_say"])).toBe(false);
+  expect(connection.approves(ask("uatu-fixture_say_hi"), ["uatu-fixture say"])).toBe(false);
+  // A configured server whose prefix does not match changes nothing.
+  expect(connection.approves(ask("uatu-fixture_echo"), ["uatu", "uatu-fixture-extra", "uatu-fixture_echo"])).toBe(true);
+  expect(diagnostics.filter(diagnostic => diagnostic.kind === "collision")).toEqual([
+    { server: "uatu-fixture", kind: "collision", message: expect.stringContaining("uatu-fixture") },
+  ]);
+  await connection.close();
+});

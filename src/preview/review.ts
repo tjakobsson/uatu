@@ -165,12 +165,14 @@ async function saveNote(id: string): Promise<void> {
   noteTimers.delete(id);
   const note = dirtyNotes.get(id);
   if (note === undefined || !store || conflicted.has(id)) return;
-  const base = editBases.get(id);
   // Set when the comment's note changed elsewhere since this edit began
   // (another device's edit of the same comment): the other note.
   let theirs: string | null = null;
   const result = await store.apply(comments => {
     theirs = null;
+    // Read when this write runs, not when it was queued: an earlier save of
+    // this tab that landed meanwhile has moved the base to its note.
+    const base = editBases.get(id);
     const comment = comments.find(candidate => candidate.id === id);
     if (!comment) return null;
     if (base !== undefined && comment.note !== base && comment.note !== note) {

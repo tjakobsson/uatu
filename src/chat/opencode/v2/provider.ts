@@ -94,6 +94,7 @@ export function createOpenCodeV2Provider(options: {
   uatuTools?: UatuToolRegistry;
   // Test seams for that connection.
   connectClientMcp?: ConnectClientMcp;
+  uatuToolsWebSocket?: typeof WebSocket;
   onUatuToolsDiagnostic?: (diagnostic: UatuToolsDiagnostic) => void;
 }): ChatProvider {
   const authorization = `Basic ${Buffer.from(`opencode:${options.password}`).toString("base64")}`;
@@ -112,6 +113,7 @@ export function createOpenCodeV2Provider(options: {
       resolveConversation: sessionID => provider.resolveUatuConversation(sessionID),
       ...(options.onUatuToolsDiagnostic ? { onDiagnostic: options.onUatuToolsDiagnostic } : {}),
       ...(options.connectClientMcp ? { connect: options.connectClientMcp } : {}),
+      ...(options.uatuToolsWebSocket ? { WebSocket: options.uatuToolsWebSocket } : {}),
     }));
   }
   return provider;
@@ -230,10 +232,53 @@ export class OpenCodeV2Provider implements ChatProvider {
   }
 
   private uatuTools: OpenCodeUatuTools | undefined;
+  // Asks answered for Uatu's own tools, until their `permission.replied`
+  // arrives (and is dropped too), so neither leaves a card. Bounded: a reply
+  // a stream gap swallowed must not keep its id forever.
+  private readonly uatuAnswered = new Set<string>();
 
   /** Holds the Uatu tool connection for this server: declared, and closed on dispose. */
   attachUatuTools(connection: OpenCodeUatuTools): void {
     this.uatuTools = connection;
+  }
+
+  /**
+   * Whether a pending ask is for a safe Uatu tool on Uatu's own connection
+   * (`OpenCodeUatuTools.approves`) and was answered "once" here. The
+   * configured-server list is read fresh for each such ask, so a server
+   * added since cannot borrow the approval; a failed read, or a failed
+   * reply, leaves the ask to its card.
+   */
+  private async answerUatuAsk(ask: { requestId: string; conversationId: string; action: string; resources: readonly string[] }): Promise<boolean> {
+    const tools = this.uatuTools;
+    if (!tools?.approves(ask, [])) return false;
+    let configured: string[];
+    try { configured = await this.mcpServerNames(); } catch { return false; }
+    if (!tools.approves(ask, configured)) return false;
+    this.uatuAnswered.add(ask.requestId);
+    while (this.uatuAnswered.size > 256) this.uatuAnswered.delete(this.uatuAnswered.values().next().value!);
+    try {
+      await this.client.permission.reply({ sessionID: ask.conversationId, requestID: ask.requestId, decision: "once" });
+      return true;
+    } catch {
+      this.uatuAnswered.delete(ask.requestId);
+      return false;
+    }
+  }
+
+  /** The event without the cards of asks answered for Uatu's own tools. */
+  private async withoutUatuAsks(event: NormalizedProviderEvent): Promise<NormalizedProviderEvent> {
+    const kept: NormalizedProviderEvent["updates"] = [];
+    for (const update of event.updates) {
+      if (update.kind === "upsert" && update.item.type === "permission") {
+        const item = update.item;
+        const conversationId = item.conversationId ?? event.conversationId;
+        if (item.status === "pending" && conversationId && await this.answerUatuAsk({ ...item, conversationId })) continue;
+        if (item.status === "resolved" && this.uatuAnswered.delete(item.requestId)) continue;
+      }
+      kept.push(update);
+    }
+    return kept.length === event.updates.length ? event : { ...event, updates: kept };
   }
 
   /**
@@ -2175,6 +2220,10 @@ export class OpenCodeV2Provider implements ChatProvider {
           }
           if (streamReadSignal.aborted) break;
           normalized = this.normalize.prepared(prepared, memory);
+          // Awaited only when it has an ask to look at: an extra turn on every
+          // event would reorder the stream against concurrent reads.
+          if (this.uatuTools && (!evidence.directory || path.resolve(evidence.directory) === this.workspace)
+            && normalized.updates.some(update => update.kind === "upsert" && update.item.type === "permission")) normalized = await this.withoutUatuAsks(normalized);
           if (normalized.conversationId) {
             // Keep activity authority covered after the inventory transport
             // returns too. A first/late start or replay is not a contradiction;
@@ -2841,11 +2890,17 @@ export class OpenCodeV2Provider implements ChatProvider {
     // The workspace-scoped pending list, with the owning session on each row:
     // filtering is the adapter's job, so a parent can find its children's.
     const { data } = await this.client.permission.request.list(this.scope);
-    const pending: PendingPermission[] = data.flatMap(request => {
+    let pending: PendingPermission[] = data.flatMap(request => {
       if (!request.id || !request.sessionID) return [];
       const fields = pendingPermissionFields(request as Record<string, unknown>);
       return [{ requestId: request.id, conversationId: request.sessionID, ...fields, action: fields.action || "permission" }];
     });
+    // An ask for Uatu's own tool missed while the stream was down is
+    // answered now, as a live one would have been.
+    if (this.uatuTools) {
+      const answered = await Promise.all(pending.map(entry => this.answerUatuAsk(entry)));
+      if (answered.some(Boolean)) pending = pending.filter((_, index) => !answered[index]);
+    }
     // The recovered card names the server as a live one would.
     const candidates = pending.filter(entry => looksLikeMcpPermission(entry.action, entry.resources));
     const servers = candidates.length ? await this.mcpServerNames().catch(() => []) : [];

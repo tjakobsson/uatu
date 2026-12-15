@@ -121,6 +121,8 @@ and are remembered for it in this workspace:
 When a switch is on, the header names it ("external allowed", "scripts off").
 Editing the file, or a workspace file the page loads (such as its stylesheet,
 script or images), reloads the page in place and keeps its scroll position.
+After following a link inside the page, editing the linked page or a file it
+loads reloads that linked page.
 
 **Open in new tab** opens the same sandboxed page in a browser tab, with the
 file's current switches. That tab still has an opaque origin and no access to

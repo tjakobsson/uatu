@@ -119,8 +119,10 @@ export type FrameMessage =
   // The answer to a render command.
   | { kind: "render-result"; requestId: number; result: RenderFrameResult }
   // The workspace files (root-relative paths) this page load has loaded from
-  // its own token path so far: stylesheets, scripts, images, fetches.
-  | { kind: "resources"; paths: string[] };
+  // its own token path so far: stylesheets, scripts, images, fetches. `page`
+  // is the workspace path of the page that loaded them, which a followed
+  // link may have changed from the file the host opened.
+  | { kind: "resources"; paths: string[]; page?: string };
 
 // Host → frame.
 export type HostCommand =
@@ -312,7 +314,10 @@ const FRAME_PARSERS: { [K in FrameMessage["kind"]]: (data: Record_) => Extract<F
     const { paths } = data;
     if (!Array.isArray(paths) || paths.length > BRIDGE_LIMITS.resources) return null;
     if (!paths.every(path => boundedString(path, BRIDGE_LIMITS.pagePath) && path.length > 0)) return null;
-    return { kind: "resources", paths: [...paths] as string[] };
+    const { page } = data;
+    if (page === undefined) return { kind: "resources", paths: [...paths] as string[] };
+    if (!boundedString(page, BRIDGE_LIMITS.pagePath) || page.length === 0) return null;
+    return { kind: "resources", paths: [...paths] as string[], page };
   },
 };
 

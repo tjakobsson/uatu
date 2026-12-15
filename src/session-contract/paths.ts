@@ -123,8 +123,9 @@ const CONVERSATION_SNAPSHOT = /^\/api\/chat\/conversations\/([^/]+)$/;
 const LOCAL_DISCARD = /^\/api\/chat\/conversations\/[^/]+\/queue\/[^/]+\/discard-unconfirmed$/;
 const POLICY_POST = /^\/api\/chat\/conversations\/[^/]+\/(prompts|queue\/[^/]+\/send-now)$/;
 const POLICY_PATCH = /^\/api\/chat\/conversations\/[^/]+\/queue\/[^/]+$/;
-// A tab's claim of a render request, and its result.
-const RENDER_ACTION = /^\/api\/render\/[^/]+\/(claim|result)$/;
+// A tab's claim of a render request, its result, and its release of the
+// render page it holds.
+const RENDER_ACTION = /^\/api\/render\/(?:[^/]+\/(?:claim|result)|pages\/[^/]+\/release)$/;
 
 function routePattern(route: string): string {
   return route.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/:[A-Za-z0-9_]+/g, "[^/]+");
@@ -157,7 +158,7 @@ export type SessionPathClass =
   | "conversation-snapshot"
   // Media bytes: forwarded without compression or rewriting.
   | "media"
-  // A render claim or result (POST): forwarded with the authenticated Hub
+  // A render claim, result or page release (POST): forwarded with the authenticated Hub
   // user stamped (HUB_USER_HEADER), which the session checks against the
   // request's user.
   | "render-action"

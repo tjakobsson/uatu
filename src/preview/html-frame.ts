@@ -20,7 +20,14 @@
 // A change to a workspace file the page loaded (a stylesheet, script, image
 // or fetch, as the bridge reports them per load) also reloads the page in
 // place, scroll kept, while the frame's document is still the selection and
-// shown rendered. A change to the shown file itself reloads through mount.ts.
+// shown rendered. The page reloaded is the one in the frame, which a link
+// followed inside it may have changed from the opened file. A change to the
+// shown file itself reloads through mount.ts.
+//
+// Every navigation of the frame, and every mint started for one, takes the
+// next navigation number; a mint navigates only while it is still the latest
+// and the switches still show the modes it minted in, so an older reload can
+// never bring back modes the user turned off.
 
 import { appUrl } from "../shared/app-url";
 import { onDocumentsChanged } from "../shell/document-changes";
@@ -51,8 +58,14 @@ type HtmlFrame = {
   // revision seen), and the shown file's own revision at its load.
   resources: Map<string, string>;
   ownRevision: string;
-  // Bumped by each in-place reload, so an older one's mint yields.
-  reloads: number;
+  // The workspace path (in the document's root) of the page in the frame, as
+  // its bridge reported with its resources: a link followed inside the page
+  // may have left the opened file. Null until the page reports one.
+  pagePath: string | null;
+  // Bumped by every navigation and every attempt to start one (a mint), so
+  // only the latest attempt may navigate: an older mint, possibly in modes
+  // the switches no longer show, yields.
+  navigations: number;
 };
 
 function requireElement<T extends Element>(selector: string): T {
@@ -151,12 +164,34 @@ function frameIsCurrent(frame: HtmlFrame): boolean {
     && appState.selectedId === frame.documentId && appState.viewMode === "rendered";
 }
 
-// Reloads the page on screen on a fresh token, scroll kept (onReady).
+// Mints a page URL for `documentId` in the frame's modes, as an attempt to
+// navigate the frame. Null when the attempt is no longer wanted: a later
+// navigation or attempt started, the switches changed, or the frame ended;
+// otherwise `frameUrl` is null when none could be minted.
+async function mintForFrame(frame: HtmlFrame, documentId: string): Promise<{ frameUrl: string | null } | null> {
+  const attempt = ++frame.navigations;
+  const prefs = frame.prefs;
+  const frameUrl = await mintFrameUrl(documentId, prefs);
+  if (attempt !== frame.navigations || frame.prefs !== prefs || current !== frame) return null;
+  return { frameUrl };
+}
+
+// The document of the page in the frame: the one a followed link reached,
+// found by its path in the opened file's root, or else the opened file.
+function pageDocumentId(frame: HtmlFrame): string {
+  if (frame.pagePath === null) return frame.documentId;
+  const rootId = findDocumentById(frame.documentId)?.rootId;
+  const root = appState.roots.find(candidate => candidate.id === rootId);
+  return root?.docs.find(candidate => candidate.relativePath === frame.pagePath)?.id ?? frame.documentId;
+}
+
+// Reloads the page on screen on a fresh token, scroll kept (onReady). The
+// page is the one in the frame, which a followed link may have changed; the
+// opened file must still be the selection.
 async function reloadInPlace(frame: HtmlFrame): Promise<void> {
-  const reload = ++frame.reloads;
-  const frameUrl = await mintFrameUrl(frame.documentId, frame.prefs);
-  if (!frameUrl || reload !== frame.reloads || !frameIsCurrent(frame)) return;
-  navigate(frame, frameUrl);
+  const minted = await mintForFrame(frame, pageDocumentId(frame));
+  if (!minted?.frameUrl || !frameIsCurrent(frame)) return;
+  navigate(frame, minted.frameUrl);
 }
 
 onDocumentsChanged(() => {
@@ -176,6 +211,8 @@ onDocumentsChanged(() => {
 });
 
 function navigate(frame: HtmlFrame, frameUrl: string): void {
+  frame.navigations += 1;
+  frame.pagePath = null;
   frame.blockedHosts.clear();
   // With srcdoc present the frame ignores src; set src first so removing
   // srcdoc loads the new page once.
@@ -191,6 +228,8 @@ const STOPPED_PAGE = `<!doctype html><meta charset="utf-8"><body style="font:14p
   + `<p>The page could not be reloaded with the new settings. Select the file again to retry.</p>`;
 
 function stopPage(frame: HtmlFrame): void {
+  frame.navigations += 1;
+  frame.pagePath = null;
   frame.blockedHosts.clear();
   frame.iframe.srcdoc = STOPPED_PAGE;
   syncControls();
@@ -209,7 +248,10 @@ export function presentHtmlFrame(payload: HtmlFramePayload, frameUrl: string): {
   if (current && current.documentId === payload.id && current.iframe.parentElement === previewElement) {
     current.iframe.title = payload.title;
     current.prefs = readHtmlViewPrefs(presentationLocalStorage(), payload.id);
-    navigate(current, frameUrl);
+    // A URL minted before a switch flipped is in the old modes: open the
+    // page in the modes the switches show instead.
+    if (frameUrlMode(frameUrl) === htmlViewMode(current.prefs)) navigate(current, frameUrl);
+    else void reloadOpenedFile(current);
     return { iframe: current.iframe, reused: true };
   }
   endFrame();
@@ -228,7 +270,8 @@ export function presentHtmlFrame(payload: HtmlFramePayload, frameUrl: string): {
     blockedHosts: new Set(),
     resources: new Map(),
     ownRevision: ownRevisionOf(payload.id),
-    reloads: 0,
+    pagePath: null,
+    navigations: 0,
     bridge: connectFrameBridge(iframe, {
       onReady: () => {
         if (current !== frame) return;
@@ -252,10 +295,15 @@ export function presentHtmlFrame(payload: HtmlFramePayload, frameUrl: string): {
       },
       // Each report lists everything the current load fetched so far, so it
       // replaces the list (a page reached by a link has its own).
-      onResources: paths => {
+      onResources: (paths, page) => {
         if (current !== frame) return;
-        const rootId = findDocumentById(frame.documentId)?.rootId;
-        frame.resources = new Map(paths.map(path => [path, frame.resources.get(path) ?? revisionOf(rootId, path)]));
+        frame.pagePath = page;
+        const opened = findDocumentById(frame.documentId);
+        const rootId = opened?.rootId;
+        // A page reached by a link inside the frame is watched like its
+        // assets; the opened file's own edits reload through mount.ts.
+        const watched = page !== null && page !== opened?.relativePath ? [...paths, page] : paths;
+        frame.resources = new Map(watched.map(path => [path, frame.resources.get(path) ?? revisionOf(rootId, path)]));
       },
       onCspViolation: violation => {
         if (current !== frame) return;
@@ -308,11 +356,21 @@ async function changePrefs(change: Partial<HtmlViewPrefs>): Promise<void> {
   writeHtmlViewPrefs(presentationLocalStorage(), frame.documentId, prefs);
   frame.prefs = prefs;
   syncControls();
-  const frameUrl = await mintFrameUrl(frame.documentId, prefs);
-  // Discard if the frame ended or another flip overtook this one.
-  if (current !== frame || frame.prefs !== prefs) return;
-  if (frameUrl) navigate(frame, frameUrl);
+  await reloadOpenedFile(frame);
+}
+
+// Opens the frame's file again in the modes the switches show, or stops the
+// page when that cannot be opened. Yields to any later navigation.
+async function reloadOpenedFile(frame: HtmlFrame): Promise<void> {
+  const minted = await mintForFrame(frame, frame.documentId);
+  if (!minted) return;
+  if (minted.frameUrl) navigate(frame, minted.frameUrl);
   else stopPage(frame);
+}
+
+// The view mode a page URL was minted in, or null when it is not one.
+function frameUrlMode(frameUrl: string): string | null {
+  return /\/html-view\/[^/?#]+\/(w|x|wn|xn)\//.exec(frameUrl)?.[1] ?? null;
 }
 
 externalToggle.addEventListener("click", () => {

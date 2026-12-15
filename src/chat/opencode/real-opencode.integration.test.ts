@@ -168,17 +168,16 @@ for (const generation of generations()) {
 
     /**
      * Uatu's tool groups over 2.x client MCP (D6): a tool call reaches the
-     * handler attributed to the calling conversation, and the inline-config
-     * permission rule decides whether OpenCode asks first. Measured on 2.5.1:
-     * a client MCP tool runs unasked by default; under a user's blanket
-     * `{"permission": {"*": "ask"}}` it asks; with Uatu's appended
-     * `uatu-<group>_*: allow` rule it runs unasked again. Config rules do
-     * suppress the prompt, so no auto-answer exists. The user's blanket ask
-     * is set here so the test proves the rule, not the default. Runs a real
-     * turn, so it costs a model call; a model that declines to call the tool
-     * fails it.
+     * handler attributed to the calling conversation, and the provider answers
+     * OpenCode's ask for a safe group's tool on its own connection, so no card
+     * shows. Measured on 2.5.1: a client MCP tool runs unasked by default, and
+     * under a user's blanket `{"permission": {"*": "ask"}}` it asks under
+     * `uatu-<group>_<tool>`. The user's blanket ask is set here so the test
+     * proves the provider's answer, not the default; no rule for Uatu's tools
+     * is in the config. Runs a real turn, so it costs a model call; a model
+     * that declines to call the tool fails it.
      */
-    test.skipIf(generation.expected === 1)("2.x: a Uatu tool call reaches its handler with the conversation, and the safe group's permission rule suppresses the prompt", async () => {
+    test.skipIf(generation.expected === 1)("2.x: a Uatu tool call reaches its handler with the conversation, and the provider answers the safe group's ask without a card", async () => {
       const calls: string[] = [];
       const registry = new UatuToolRegistry();
       registry.register({ name: "fixture", safe: true, guidance: "Echoes words for tests.", tools: [{

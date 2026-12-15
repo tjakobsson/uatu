@@ -172,6 +172,60 @@ describe("render requests", () => {
     expect((await rejection(pending)).code).toBe("too-large");
   });
 
+  test("an oversized body settles the request only under the winning claim id", async () => {
+    const { requests } = fixture();
+    const pending = requests.request("opencode:a", "screenshot", {}, { newPage: true });
+    requests.claim("req-1", "alice");
+    // Another tab of the same user, or a body with no claim id: refused,
+    // and the real performer's call keeps waiting.
+    requests.oversized("req-1", "alice", "claim-other");
+    requests.oversized("req-1", "alice", null);
+    requests.oversized("req-1", "bob", "claim-1");
+    expect(requests.inFlight()).toBe(1);
+    requests.oversized("req-1", "alice", "claim-1");
+    expect((await rejection(pending)).code).toBe("too-large");
+  });
+
+  test("the page holder releases its render page: the indicator clears; anyone else's release changes nothing", async () => {
+    const { requests, pages } = fixture();
+    const open = requests.request("opencode:a", "open", {}, { newPage: true });
+    requests.claim("req-1", "alice");
+    requests.result("req-1", "alice", { claimId: "claim-1", page: "a.html", data: null });
+    await open;
+    expect(requests.release("opencode:a", "alice", "claim-other")).toMatchObject({ ok: false, status: 409 });
+    expect(requests.release("opencode:a", "bob", "claim-1")).toMatchObject({ ok: false, status: 403 });
+    expect(requests.release("opencode:b", "alice", "claim-1")).toMatchObject({ ok: false, status: 404 });
+    expect(requests.pageOf("opencode:a")).toBe("a.html");
+    expect(requests.release("opencode:a", "alice", "claim-1")).toEqual({ ok: true });
+    expect(pages).toEqual([["opencode:a", "a.html"], ["opencode:a", null]]);
+    expect(requests.pageOf("opencode:a")).toBeNull();
+    // A late second release finds no page.
+    expect(requests.release("opencode:a", "alice", "claim-1")).toMatchObject({ ok: false, status: 404 });
+    // The next call says the page was lost, at once; the one after, that
+    // there is no page.
+    const lost = await rejection(requests.request("opencode:a", "snapshot", {}));
+    expect(lost.code).toBe("page-lost");
+    expect(lost.message).toContain("call render_open again");
+    expect((await rejection(requests.request("opencode:a", "snapshot", {}))).code).toBe("no-page");
+  });
+
+  test("a new render page after a release is not reported lost", async () => {
+    const { requests } = fixture();
+    const open = requests.request("opencode:a", "open", {}, { newPage: true });
+    requests.claim("req-1", "alice");
+    requests.result("req-1", "alice", { claimId: "claim-1", page: "a.html", data: null });
+    await open;
+    requests.release("opencode:a", "alice", "claim-1");
+    const reopen = requests.request("opencode:a", "open", {}, { newPage: true });
+    requests.claim("req-2", "alice");
+    requests.result("req-2", "alice", { claimId: "claim-2", page: "b.html", data: null });
+    await reopen;
+    const snapshot = requests.request("opencode:a", "snapshot", {});
+    expect(requests.claim("req-3", "alice", "claim-2")).toEqual({ ok: true, claimId: "claim-2" });
+    requests.result("req-3", "alice", { claimId: "claim-2", page: "b.html", data: { ok: 1 } });
+    expect((await snapshot).data).toEqual({ ok: 1 });
+  });
+
   test("a malformed result is refused and the request keeps waiting", async () => {
     const { requests } = fixture();
     const pending = requests.request("opencode:a", "screenshot", {}, { newPage: true });

@@ -120,6 +120,9 @@ const TABLE: [method: string, suffix: string, expected: SessionPathClass][] = [
   ["GET", "/api/render/req-1/claim", "forward"],
   ["POST", "/api/render/req-1/other", "forward"],
   ["POST", "/api/render/a/b/claim", "forward"],
+  ["POST", "/api/render/pages/opencode:a/release", "render-action"],
+  ["GET", "/api/render/pages/opencode:a/release", "forward"],
+  ["POST", "/api/render/pages/a/b/release", "forward"],
   ["GET", "/api/render/events", "refused-stream"],
   ["POST", "/api/render/events", "refused-stream"],
   // Internal routes the Hub calls directly: refused to browsers, on any

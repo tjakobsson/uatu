@@ -50,7 +50,11 @@ export class ReviewStore {
     return this.current !== null && !this.failed;
   }
 
+  // Takes `list` unless it is older than the copy held: two reads (or a read
+  // and a write) can answer out of order, and the older answer must not put
+  // back a comment another device removed meanwhile.
   private adopt(list: ReviewCommentList): void {
+    if (this.current && list.revision < this.current.revision) return;
     this.current = list;
     this.failed = false;
     this.options.changed();

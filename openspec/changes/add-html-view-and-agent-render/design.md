@@ -221,11 +221,18 @@ page has an opaque origin wherever it is opened. Uatu never adds
   guidance in the existing `SessionStart` hook.
 - **OpenCode 2.x.** Per OpenCode server, call `connectClientMcp({name:
   "uatu-<group>", headers: <existing basic auth>})`. Handlers resolve
-  `opencode:<sessionID>` and refuse unknown sessions. Add a permission rule
-  allowing `uatu-<group>_*` to the inline config. If client-MCP tools ignore
-  config rules (verified by a real-process test), the provider auto-answers
-  only permissions whose MCP server is a safe `uatu-*` group, using
-  `mcp-tools.ts`. Guidance joins the presentation instructions file.
+  `opencode:<sessionID>` and refuse unknown sessions. No permission rule is
+  written: OpenCode's ask for an MCP tool carries only `<server>_<tool>`, so
+  a rule matching it would also approve a same-named server Uatu did not
+  supply (any server on 1.x, a user's own `uatu-*` server on 2.x). Instead
+  the provider answers "once", with no card, an ask that Uatu's own
+  connection claims: the exact `<server>_<tool>` of a safe group's tool,
+  only `*` resources, while that group's socket is open, and when no
+  configured MCP server (`mcp.list`, read fresh, which never lists client
+  connections) could own the same action. A configured server named like a
+  Uatu group keeps its asks and is reported once; Uatu still connects,
+  because configured servers load lazily and a connect-time check would miss
+  the collision. Guidance joins the presentation instructions file.
 - **Capability.** A new `ChatCapability` value, `uatu-tools`, is declared by
   providers that wire the registry.
 - **`add-chat-as-unit`.** It registers `uatu-chat` as a group. Its Hub
@@ -233,7 +240,7 @@ page has an opaque origin wherever it is opened. Uatu never adds
   and conversation identity.
 
 *Alternative considered:* a single `uatu` server with prefixed tool names.
-Rejected because per-group servers keep `allowedTools` and permission rules
+Rejected because per-group servers keep `allowedTools` and approvals
 per group, and leave the planned `uatu-chat` name unchanged.
 
 ### D7. How the browser carries out render work
@@ -263,7 +270,10 @@ per group, and leave the planned `uatu-chat` name unchanged.
   never focused, at the viewport size. It loads the token route: HTML
   directly; Markdown and AsciiDoc through `/__uatu/render?path=…`, which
   wraps the Rendered payload with preview CSS; SVG through a wrapper page
-  holding an `<img>`.
+  holding an `<img>`. A tab that is hidden or closes drops its page and
+  releases it (`POST /api/render/pages/:conversationId/release`, best
+  effort), which clears the viewing indicator; the next call reports the page
+  lost. A hidden tab claims nothing.
 - **Result.** The bridge performs the operation and the tab posts the result
   to `…/render/:requestId/result`. Images go up as PNG bytes, capped in size.
 - **Later requests** for that conversation carry the claimed tab's claim id,
@@ -339,10 +349,16 @@ per group, and leave the planned `uatu-chat` name unchanged.
 - [The render page's claim id is broadcast to all of the prompting user's
   tabs] → The holder rule is enforced per user on the server and per frame
   in the client; nothing crosses to another user.
-- [Uatu's OpenCode allow rule is set at spawn, before the server's
-  generation is known, so a 1.x install also receives it] → It matches only
-  `uatu-<group>` names; a user's own MCP server with that name would be
-  pre-approved.
+- [Another client holding the OpenCode server password could attach its own
+  client MCP named `uatu-<group>`, which OpenCode does not report] → Its
+  asks would be answered like Uatu's. It needs the server's password, which
+  only Uatu holds.
+- [An unreadable `review-comments.json` leaves the review store unavailable;
+  forgetting a workspace then stops at its review cleanup, and the Hub's
+  startup recovery of that forget fails until the file is repaired] → The
+  same holds for the worker-dismissals store on main; the review store keeps
+  parity with it rather than diverging. A fix for both belongs in a separate
+  change.
 - [Overlap with `add-chat-as-unit`] → The registry is factored to its design
   (names, identity, permissions). Coordinate before either change lands.
 

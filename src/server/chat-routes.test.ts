@@ -417,9 +417,59 @@ describe("render request routes", () => {
     expect(claimId.ok).toBe(true);
     const result = table["/api/render/:requestId/result"] as Post;
     const huge = JSON.stringify({ claimId: "x", page: "a.html", data: "a".repeat(4 * 1024 * 1024) });
-    const response = await result.POST(request(`/api/render/${requestId}/result`, { method: "POST", headers: { origin: "http://127.0.0.1:4711", "content-type": "application/json", [HUB_USER_HEADER]: "alice" }, body: huge }, { requestId }));
+    const post = (query: string) => result.POST(request(`/api/render/${requestId}/result${query}`, { method: "POST", headers: { origin: "http://127.0.0.1:4711", "content-type": "application/json", [HUB_USER_HEADER]: "alice" }, body: huge }, { requestId }));
+    // Without the winning claim id (the query names it; the body is never
+    // read) the body is refused and the call keeps waiting.
+    expect((await post("")).status).toBe(413);
+    expect((await post("?claimId=someone-else")).status).toBe(413);
+    expect(render.inFlight()).toBe(1);
+    const response = await post(`?claimId=${encodeURIComponent((claimId as { claimId: string }).claimId)}`);
     expect(response.status).toBe(413);
     await expect(call).rejects.toMatchObject({ code: "too-large" });
+  });
+
+  test("a result's claim id in the query must agree with its body", async () => {
+    const render = new RenderRequests();
+    render.prompters.record("opencode:local", "alice");
+    const table = routes(new FakeChatService(), "/", undefined, undefined, undefined, undefined, render);
+    let requestId = "";
+    render.subscribe(event => { requestId = event.requestId; });
+    const call = render.request("opencode:local", "open", {}, { newPage: true });
+    const granted = render.claim(requestId, "alice") as { claimId: string };
+    const result = table["/api/render/:requestId/result"] as Post;
+    const post = (query: string) => result.POST(request(`/api/render/${requestId}/result${query}`, { method: "POST", headers: { origin: "http://127.0.0.1:4711", "content-type": "application/json", [HUB_USER_HEADER]: "alice" }, body: JSON.stringify({ claimId: granted.claimId, page: "a.html", data: null }) }, { requestId }));
+    expect((await post("?claimId=other")).status).toBe(400);
+    expect(render.inFlight()).toBe(1);
+    expect((await post(`?claimId=${encodeURIComponent(granted.claimId)}`)).status).toBe(204);
+    expect((await call).page).toBe("a.html");
+  });
+
+  test("the page holder releases its render page; the indicator clears", async () => {
+    const published: Array<[string, string | null]> = [];
+    const render = new RenderRequests({ publishPage: (id, page) => published.push([id, page]) });
+    render.prompters.record("opencode:local", "Ada Ø");
+    const table = routes(new FakeChatService(), "/s/project/", undefined, undefined, undefined, undefined, render);
+    let requestId = "";
+    render.subscribe(event => { requestId = event.requestId; });
+    const call = render.request("opencode:local", "open", {}, { newPage: true });
+    const { claimId } = render.claim(requestId, "Ada Ø") as { claimId: string };
+    render.result(requestId, "Ada Ø", { claimId, page: "a.html", data: null });
+    await call;
+    const release = table["/s/project/api/render/pages/:conversationId/release"] as Post;
+    const post = (user: string | null, body: unknown, origin = "http://127.0.0.1:4711") => release.POST(request("/s/project/api/render/pages/opencode%3Alocal/release", {
+      method: "POST", headers: { origin, "content-type": "application/json", ...(user === null ? {} : { [HUB_USER_HEADER]: encodeURIComponent(user) }) }, body: JSON.stringify(body),
+    }, { conversationId: "opencode%3Alocal" }));
+    expect((await release.POST(new Request("http://127.0.0.1:4711/s/project/api/render/pages/opencode%3Alocal/release", { method: "POST" }))).status).toBe(401);
+    expect((await post("Ada Ø", { claimId }, "https://foreign.example")).status).toBe(403);
+    expect((await post("bob", { claimId })).status).toBe(403);
+    expect((await post("Ada Ø", {})).status).toBe(400);
+    expect((await post("Ada Ø", { claimId, extra: 1 })).status).toBe(400);
+    expect((await post("Ada Ø", { claimId: "another-tab" })).status).toBe(409);
+    expect(render.pageOf("opencode:local")).toBe("a.html");
+    expect((await post("Ada Ø", { claimId })).status).toBe(204);
+    expect(render.pageOf("opencode:local")).toBeNull();
+    expect(published).toEqual([["opencode:local", "a.html"], ["opencode:local", null]]);
+    expect((await post("Ada Ø", { claimId })).status).toBe(404);
   });
 });
 

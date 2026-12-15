@@ -51,8 +51,9 @@ export type FrameBridgeHandlers = {
   onPick?: (element: BridgeElement, confirm: boolean) => void;
   // The picker was cancelled inside the page (Escape).
   onPickCancel?: () => void;
-  // The workspace files this page load has loaded so far (cumulative).
-  onResources?: (paths: string[]) => void;
+  // The workspace files this page load has loaded so far (cumulative), and
+  // the workspace path of the page that loaded them, when it reports one.
+  onResources?: (paths: string[], page: string | null) => void;
 };
 
 export type FrameBridgeConnection = {
@@ -126,7 +127,7 @@ export function connectFrameBridge(
         settleRender(message.requestId, message.result);
         break;
       case "resources":
-        handlers.onResources?.(message.paths);
+        handlers.onResources?.(message.paths, message.page ?? null);
         break;
     }
   };

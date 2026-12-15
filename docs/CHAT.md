@@ -1100,7 +1100,9 @@ see them. The `uatu-render` tools render an HTML, SVG, Markdown or AsciiDoc
 file, take screenshots, read the page as text and click or type in it. They
 run without a permission prompt, and each call appears in the timeline as an
 ordinary tool call, with screenshots as thumbnails that open in the media
-viewer.
+viewer. Only Uatu's own `uatu-render` tools skip the prompt: if you configure an
+OpenCode MCP server that is also named `uatu-render`, its tools and Uatu's ask
+for permission like any other tool, and Uatu logs a warning naming the server.
 
 <!-- render-tools: checked against the uatu-render group by src/chat/uatu-tools/render-tools.test.ts -->
 | Tool | Parameters | What it does |
