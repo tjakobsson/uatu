@@ -15737,6 +15737,17 @@ html[data-ui-mode="touch"] .pr-fetch-actions .gh-button { min-height: 44px; disp
 
 .pr-file-diff-view { max-width: none; }
 
+/* The file view's Diff on a desktop: the code starts high. The document
+   card's top padding is a row of the code's, Unified / Split sits in the
+   file's header, and the review bar is one slim row. */
+html[data-ui-mode="desktop"] #preview:has(> .pr-file-diff-view) { margin-top: 0.75rem; padding-top: 1rem; }
+
+.pr-file-actions > .view-control { align-self: center; margin-right: 0.35rem; }
+
+html[data-ui-mode="desktop"] .pr-file-diff-view > .pr-review-bar.is-active { margin-bottom: 0.6rem; padding: 0.2rem 0.3rem 0.2rem 0.6rem; }
+
+html[data-ui-mode="desktop"] .pr-file-diff-view > .pr-review-bar.is-active .gh-button { padding-block: 0.15rem; }
+
 /* Files changed: View file beside Comment, labelled on touch. */
 html[data-ui-mode="touch"] .pr-file-action[data-file-view] { display: inline-flex; gap: 0.3rem; width: auto; padding: 0 0.55rem; color: var(--text-strong); }
 

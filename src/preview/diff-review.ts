@@ -259,6 +259,9 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
     <div class="pr-files" data-pr-files></div>`;
   const bar = host.querySelector<HTMLElement>("[data-pr-review-bar]")!;
   const filesElement = host.querySelector<HTMLElement>("[data-pr-files]")!;
+  // Unified / Split. In the file view's Diff on a desktop it sits in the one
+  // file's header instead of a row of its own (placeLayoutControl).
+  const layoutControl = host.querySelector<HTMLElement>(".pr-files-toolbar .view-control")!;
   const effectiveStyle = (): DiffStyle => (narrow ? "unified" : diffStyle);
 
   // The bar is pinned under the preview's sticky header, at
@@ -422,8 +425,7 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
     }
     // Below SPLIT_MIN_WIDTH Split isn't offered at all (two code columns
     // don't fit), so there is no layout to choose.
-    const layout = host.querySelector<HTMLElement>(".pr-files-toolbar .view-control");
-    if (layout) layout.hidden = narrow;
+    layoutControl.hidden = narrow;
     syncToolbar();
     const marks = reviewMarksByPath(detail);
     for (const file of detail.files) {
@@ -471,8 +473,21 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
       if (next === diffStyle || button.disabled) return;
       diffStyle = next;
       renderSummary();
+      // In a file's header the control moves with the re-rendered header;
+      // focus goes with it.
+      const hadFocus = layoutControl.contains(document.activeElement);
       rendered = renderFiles();
+      if (hadFocus) button.focus({ preventScroll: true });
     });
+  }
+
+  // The file view's Diff on a desktop has one file: Unified / Split joins
+  // its header's buttons, so the code starts a row higher. Elsewhere it is
+  // in the toolbar.
+  function placeLayoutControl(section: HTMLElement | null) {
+    if (section && fileView && !touchMode()) section.querySelector(".pr-file-actions")!.prepend(layoutControl);
+    else if (layoutControl.parentElement !== toolbar) toolbar.append(layoutControl);
+    syncToolbar();
   }
 
   function annotationsFor(file: PullRequestFile): DiffReviewAnnotation<AnnotationData>[] {
@@ -1012,6 +1027,7 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
     replyBoxes.clear();
     editBoxes.clear();
     filesElement.innerHTML = "";
+    placeLayoutControl(null);
     const marks = reviewMarksByPath(detail);
     const style = effectiveStyle();
     for (const [index, file] of orderedFiles().entries()) {
@@ -1041,6 +1057,7 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
         </div>
         <div class="pr-file-body" id="${bodyId}"><div class="uatu-diff-host pr-file-diff"></div></div>`;
       filesElement.append(section);
+      if (index === 0) placeLayoutControl(section);
       section.querySelector("[data-file-toggle]")!.addEventListener("click", () => setFileOpen(section, section.classList.contains("is-collapsed")));
       section.querySelector("[data-file-comment]")?.addEventListener("click", event => commentOnFile(file.path, event.currentTarget as HTMLElement));
       section.querySelector("[data-file-view]")?.addEventListener("click", () => options.onViewFile?.(file.path));

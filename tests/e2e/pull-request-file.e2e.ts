@@ -197,6 +197,30 @@ test.describe("desktop", () => {
     expect(overlap).toBe(false);
   });
 
+  test("Diff starts high: Unified / Split in the file's header, a slim review bar, and the first code line within 330px", async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/");
+    await addPendingComment(page, 639, "docs/terminal.md", 5);
+    await openFile(page, "pr=639&path=docs/terminal.md");
+    await chooseMode(page, "diff");
+    const header = page.locator('#preview .pr-file[data-file-path="docs/terminal.md"] .pr-file-header');
+    const layout = header.getByRole("radiogroup", { name: "Diff layout" });
+    await expect(layout).toBeVisible();
+    // No row of its own: the files toolbar is gone.
+    await expect(page.locator("#preview [data-pr-files-toolbar]")).toBeHidden();
+    await expect(page.locator("#preview [data-pr-review-bar]")).toContainText("1 pending comment on #639");
+    const first = () => page.evaluate(() => document.querySelector("#preview diffs-container")!.shadowRoot!.querySelector<HTMLElement>("[data-line]")!.getBoundingClientRect().top);
+    await expect.poll(first).toBeLessThanOrEqual(330);
+    await captureScreenshot(page, testInfo, "pr-file-desktop-diff-top");
+    // Split from the header keeps focus on it while the diff re-renders.
+    await layout.getByRole("radio", { name: "Split" }).click();
+    await expect(layout.getByRole("radio", { name: "Split" })).toHaveAttribute("aria-checked", "true");
+    await expect(layout.getByRole("radio", { name: "Split" })).toBeFocused();
+    // Files changed keeps it in its toolbar.
+    await page.locator("#pr-tab-files").click();
+    await expect(page.locator("#pr-panel-files [data-pr-files-toolbar]").getByRole("radiogroup", { name: "Diff layout" })).toBeVisible();
+  });
+
   test("› steps to the next file in tree order, keeping the mode and focus; Back returns", async ({ page }) => {
     await openFile(page, "pr=639&path=docs/terminal.md");
     await chooseMode(page, "source");
