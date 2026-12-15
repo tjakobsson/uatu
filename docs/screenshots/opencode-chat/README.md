@@ -68,7 +68,7 @@ The refresh also runs the desktop held-unknown-admission case, but its collapsed
 queue frame is not selected for the gallery:
 
 ```sh
-bun run test:e2e tests/e2e/chat-discard-unconfirmed.e2e.ts \
+UATU_E2E_EVIDENCE=1 bun run test:e2e tests/e2e/chat-discard-unconfirmed.e2e.ts \
   --project=e2e --workers=1 \
   --grep 'local discard (desktop|touch) chromium.*confirms local-only removal|local discard desktop chromium.*held unknown admission'
 ```
@@ -92,6 +92,6 @@ The selection flags filter the named gallery frames; the supplementary `desktop-
 The two additional picker/configuration frames come from normal regression evidence:
 
 ```sh
-bunx playwright test tests/e2e/chat-mobile-picker-clipping.e2e.ts \
+UATU_E2E_EVIDENCE=1 bunx playwright test tests/e2e/chat-mobile-picker-clipping.e2e.ts \
   tests/e2e/chat-configuration-truth.e2e.ts --project=e2e
 ```
