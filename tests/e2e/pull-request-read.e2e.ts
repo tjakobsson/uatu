@@ -15,6 +15,7 @@ import type { Page } from "@playwright/test";
 import { captureScreenshot } from "./evidence";
 import { expect, test } from "./fixtures";
 import {
+  addPendingComment,
   centreMiss,
   chooseScenario,
   expectTouchTarget,
@@ -28,6 +29,7 @@ import {
   repositoryId,
   resetGithub,
   resetTouchGithub,
+  reviewDialog,
   showTab,
 } from "./pull-request-helpers";
 
@@ -207,6 +209,34 @@ test.describe("desktop", () => {
     await banner(page).getByRole("button", { name: "Retry" }).click();
     await retried;
     await expect(banner(page)).toContainText("GitHub rate limit reached.");
+  });
+
+  test("paused, both Finish review buttons stay focusable: aria-disabled, the reason as their description, and Enter or a click opens nothing", async ({ page, request }) => {
+    await resetGithub(page, request);
+    await addPendingComment(page, 639, "docs/terminal.md", 5);
+    await page.goto("/?pr=639&path=docs/terminal.md");
+    await expect(page.locator("#preview h1", { hasText: "Terminal" })).toBeVisible();
+    await chooseScenario(page, "rate-limited");
+    const header = page.locator("#pr-view-review [data-review-finish]");
+    const paneFinish = pane(page).locator('.pr-pane-actions [data-pr-action="review"]');
+    for (const [finish, reason] of [[header, /rate limit is exhausted; sending is paused/], [paneFinish, /Rate-limited · sending paused/]] as const) {
+      await expect(finish).toHaveAttribute("aria-disabled", "true");
+      await expect(finish).not.toHaveAttribute("disabled", /.*/);
+      await expect(finish).toHaveAccessibleName("Finish review (1)");
+      await expect(finish).toHaveAccessibleDescription(reason);
+      await finish.focus();
+      await expect(finish).toBeFocused();
+      await page.keyboard.press("Enter");
+      // A real click (Playwright waits for an aria-disabled control to be
+      // enabled; force clicks it as it is).
+      await finish.click({ force: true });
+      await expect(reviewDialog(page)).toHaveCount(0);
+    }
+    // Sending again: Finish review opens the review dialog.
+    await chooseScenario(page, "ready");
+    await expect(header).not.toHaveAttribute("aria-disabled", /.*/);
+    await header.click();
+    await expect(reviewDialog(page)).toBeVisible();
   });
 
   test("a file open when sending pauses: the tabs row's Review says so; without a credential the sidebar keeps naming the viewed pull request", async ({ page, request }, testInfo) => {

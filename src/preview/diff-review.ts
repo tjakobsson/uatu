@@ -1333,7 +1333,7 @@ export function renderReviewBar(bar: HTMLElement, detail: PullRequestDetail, rep
   const target = { repository: repositoryId, number: pr.number };
   // Never scrolling: the bar may be pinned (the tabs row on touch), and a
   // plain focus() scrolls to where it would sit unpinned.
-  const focusFinish = () => (bar.querySelector<HTMLElement>("[data-review-finish]:not(:disabled)") ?? bar.querySelector<HTMLElement>("[data-review-open]"))?.focus({ preventScroll: true });
+  const focusFinish = () => (bar.querySelector<HTMLElement>("[data-review-finish]") ?? bar.querySelector<HTMLElement>("[data-review-open]"))?.focus({ preventScroll: true });
   bar.querySelector("[data-review-discard]")?.addEventListener("click", async () => {
     if (!(await confirmDiscardReview(count, pr.number))) return;
     await githubApi.discardReview(target).then(next => {
@@ -1348,7 +1348,10 @@ export function renderReviewBar(bar: HTMLElement, detail: PullRequestDetail, rep
   // comments stay pending), else the fallback.
   const afterReview = () => bar.querySelector<HTMLElement>("[data-review-finish], [data-review-open]") ?? options.fallbackFocus?.() ?? null;
   for (const button of bar.querySelectorAll("[data-review-finish], [data-review-open]")) {
-    button.addEventListener("click", () => openSubmitReviewDialog({ repositoryId, number: pr.number }, { fallbackFocus: afterReview }));
+    button.addEventListener("click", () => {
+      if (button.getAttribute("aria-disabled") === "true") return;
+      openSubmitReviewDialog({ repositoryId, number: pr.number }, { fallbackFocus: afterReview });
+    });
   }
   // A re-render keeps the bar's focused button focused.
   if (focused) {

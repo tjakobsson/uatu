@@ -192,8 +192,9 @@ export function initPullRequestPane(): void {
       ?? paneBody.querySelector<HTMLElement>(`[data-pr-action="review"]:not(:disabled)`)
       ?? paneBody.querySelector<HTMLElement>(".pr-pane-title");
     // Review / Finish review (n) opens the review dialog (whose Add line
-    // comments opens Files changed).
-    if (action === "review") openSubmitReviewDialog({ repositoryId, number }, { fallbackFocus });
+    // comments opens Files changed). Paused, Finish review stays focusable,
+    // its reason its description, and does nothing.
+    if (action === "review" && element.closest("[data-pr-action]")?.getAttribute("aria-disabled") !== "true") openSubmitReviewDialog({ repositoryId, number }, { fallbackFocus });
   };
   paneBody.addEventListener("click", onClick);
   // The floating details close on Escape (focus back on the toggle) and on
@@ -424,7 +425,7 @@ function renderPaneContent(): void {
   const pendingLabel = `Finish review (${pending} pending ${pending === 1 ? "comment" : "comments"})`;
   const paused = githubWritesPausedReason(summary);
   const repository = repositoryBesideNumber();
-  setMeta(pr ? `<a href="${escapeHtmlAttribute(previewHref(pr.number))}" data-pr-open="${pr.number}" class="pr-pane-number">${repository ? `<span class="pr-pane-repo" title="${escapeHtmlAttribute(repository)}">${escapeHtml(repository)}</span> ` : ""}#${pr.number}</a><span class="pane-collapsed-summary">· ${escapeHtml(collapsedSummary(pr))}</span>${pending && pr.state === "OPEN" ? `<button type="button" class="gh-pill gh-pill-attention gh-pill-xs gh-pill-button" data-pr-action="review" title="${escapeHtmlAttribute(paused ? `${pendingLabel}: ${paused}` : pendingLabel)}" aria-label="${escapeHtmlAttribute(pendingLabel)}"${paused ? ` disabled aria-describedby="pr-pane-paused"` : ""}><span aria-hidden="true">✎ ${pending}</span></button>` : ""}` : "");
+  setMeta(pr ? `<a href="${escapeHtmlAttribute(previewHref(pr.number))}" data-pr-open="${pr.number}" class="pr-pane-number">${repository ? `<span class="pr-pane-repo" title="${escapeHtmlAttribute(repository)}">${escapeHtml(repository)}</span> ` : ""}#${pr.number}</a><span class="pane-collapsed-summary">· ${escapeHtml(collapsedSummary(pr))}</span>${pending && pr.state === "OPEN" ? `<button type="button" class="gh-pill gh-pill-attention gh-pill-xs gh-pill-button" data-pr-action="review" title="${escapeHtmlAttribute(paused ? `${pendingLabel}: ${paused}` : pendingLabel)}" aria-label="${escapeHtmlAttribute(pendingLabel)}"${paused ? ` aria-disabled="true" aria-describedby="pr-pane-paused"` : ""}><span aria-hidden="true">✎ ${pending}</span></button>` : ""}` : "");
   const stale = summary.status === "rate-limited" || summary.status === "unavailable";
   // No credential: nothing can be read. The preview, when it shows a pull
   // request, holds the full guidance; the pane says it in one line then.
@@ -617,7 +618,7 @@ function summaryHtml(pr: PullRequestSummary): string {
       <p class="pr-pane-status ${toneClass}" title="${escapeHtmlAttribute([readiness.headline, ...readiness.reasons.slice(1)].join(" "))}"><span class="pr-pane-status-checks">${checksSummaryHtml(pr.checks)}</span> · <span>${escapeHtml(readiness.headline)}</span></p>
       ${open && readiness.pendingNote ? `<p class="pr-pane-pending"><span class="pr-pane-pending-full">${escapeHtml(readiness.pendingNote)}</span><span class="pr-pane-pending-short" aria-hidden="true">Finish your review before merging.</span></p>` : ""}
       <div class="pr-pane-actions">
-        <button type="button" class="gh-button${pending > 0 ? " gh-button-primary" : ""}" data-pr-action="review"${open && !finishPaused ? "" : " disabled"}${open && paused ? ` aria-describedby="pr-pane-paused"` : ""} title="${escapeHtmlAttribute(reviewTitle)}">${open && paused ? pausedMarkHtml() : ""}${reviewActionLabel(pending)}</button>
+        <button type="button" class="gh-button${pending > 0 ? " gh-button-primary" : ""}" data-pr-action="review"${!open ? " disabled" : finishPaused ? ` aria-disabled="true"` : ""}${open && paused ? ` aria-describedby="pr-pane-paused"` : ""} title="${escapeHtmlAttribute(reviewTitle)}">${open && paused ? pausedMarkHtml() : ""}${reviewActionLabel(pending)}</button>
         ${open ? mergeLinkHtml(pr.url, readiness.tone === "ready" && !readiness.stale, "pr-pane-merge") : externalLink(pr.url, "View on GitHub")}
         <button type="button" class="pr-pane-disclosure" data-pr-details-toggle aria-expanded="${open_}" aria-controls="pr-pane-details"${open_ && !float ? "" : " data-pane-essential-end"}>
           <span class="pr-pane-disclosure-label">Details</span>

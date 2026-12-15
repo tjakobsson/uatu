@@ -13717,6 +13717,8 @@ html[data-ui-mode="touch"] #pr-view-control .view-segment { min-height: 44px; di
 
 .gh-pill-button:hover { border-color: var(--gh-attention-fg); }
 
+.gh-pill-button[aria-disabled="true"] { opacity: 0.55; cursor: not-allowed; }
+
 .gh-pill-fork { border-color: var(--gh-merged); color: var(--gh-merged); }
 
 .gh-pill-xs { padding: 0 0.35rem; font-size: 0.66rem; }
