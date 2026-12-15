@@ -769,7 +769,7 @@ export class GhGithubService implements GithubService {
 
   private async requireContext(repositoryId: string): Promise<Context> {
     const context = await this.context(repositoryId);
-    if (!context) throw new GithubError(404, "This repository isn't on GitHub.");
+    if (!context) throw new GithubError(404, "This repository isn't on GitHub.", "not-github");
     return context;
   }
 

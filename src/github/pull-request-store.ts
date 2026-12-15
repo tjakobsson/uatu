@@ -103,6 +103,13 @@ export function retryAfterSummary(retry: RetryState | null, previous: GithubSumm
   return previous === next ? retry : null;
 }
 
+// GitHub answered that the pull request doesn't exist (or isn't visible), so
+// asking again won't help; a repository that isn't on GitHub at all says so
+// on its own.
+export function pullRequestMissing(error: unknown): boolean {
+  return error instanceof GithubRequestError && error.status === 404 && error.state !== "not-github";
+}
+
 export class PullRequestStore {
   state: PullRequestStoreState = { repositoryId: null, branch: null, enabled: null, summary: null, loading: false, error: null, retry: null };
   private readonly details = new Map<number, PullRequestDetail>();
@@ -356,7 +363,7 @@ export class PullRequestStore {
       detail = await githubApi.pullRequest({ repository: repositoryId, number });
     } catch (error) {
       if (!this.details.has(number)) {
-        this.detailFailures.set(number, { message: errorMessage(error), missing: error instanceof GithubRequestError && error.status === 404 });
+        this.detailFailures.set(number, { message: errorMessage(error), missing: pullRequestMissing(error) });
         this.emit();
       }
       throw error;

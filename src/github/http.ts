@@ -293,7 +293,7 @@ async function respond(run: () => Promise<unknown>): Promise<Response> {
   } catch (error) {
     if (error instanceof BadRequest) return Response.json({ error: error.message }, { status: 400, headers: NO_STORE });
     if (error instanceof FileRefused) return Response.json({ error: error.message, state: error.state, ...(error.revision ? { revision: error.revision } : {}) }, { status: error.httpStatus, headers: NO_STORE });
-    if (error instanceof GithubError) return Response.json({ error: error.message }, { status: error.httpStatus, headers: NO_STORE });
+    if (error instanceof GithubError) return Response.json({ error: error.message, ...(error.state ? { state: error.state } : {}) }, { status: error.httpStatus, headers: NO_STORE });
     return Response.json({ error: "GitHub request failed." }, { status: 500, headers: NO_STORE });
   }
 }

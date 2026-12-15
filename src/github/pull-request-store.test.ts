@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 
 import type { GithubSummary, PullRequestDetail, PullRequestSummary } from "../shared/github-contract";
-import { PullRequestStore, pullRequestPreviewParams, pullRequestRepository, retryAfterSummary, scopedPullRequestNumber } from "./pull-request-store";
+import { GithubRequestError } from "./client";
+import { PullRequestStore, pullRequestMissing, pullRequestPreviewParams, pullRequestRepository, retryAfterSummary, scopedPullRequestNumber } from "./pull-request-store";
 
 function withBranchPullRequest(store: PullRequestStore, number: number | null): void {
   const summary = {
@@ -332,5 +333,17 @@ describe("PullRequestStore repository choice", () => {
     } finally {
       githubApi.summary = original;
     }
+  });
+});
+
+describe("pullRequestMissing", () => {
+  test("GitHub's 404 for the pull request is missing: nothing to retry", () => {
+    expect(pullRequestMissing(new GithubRequestError(404, "There's no pull request #9999 in octo-org/uatu."))).toBe(true);
+  });
+
+  test("a repository that isn't on GitHub, a transient failure, or no answer is not", () => {
+    expect(pullRequestMissing(new GithubRequestError(404, "This repository isn't on GitHub.", "not-github"))).toBe(false);
+    expect(pullRequestMissing(new GithubRequestError(502, "GitHub didn't answer."))).toBe(false);
+    expect(pullRequestMissing(new Error("offline"))).toBe(false);
   });
 });
