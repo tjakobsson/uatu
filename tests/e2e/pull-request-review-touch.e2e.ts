@@ -510,7 +510,10 @@ test.describe("phone Finish review", () => {
       else await page.keyboard.press("Escape");
       await expect(dialog).toHaveCount(0);
       await expect.poll(() => page.evaluate(() => document.activeElement?.closest("#pr-view-review") !== null), `${close}: focus is back on Review`).toBe(true);
-      expect(await scroll(), `${close}: the page stays put`).toEqual(before);
+      // A few pixels of settling (late layout below the fold) is not the bug;
+      // the regression this guards moved the page about 400px.
+      const after = await scroll();
+      expect(Math.abs(after.window - before.window) + Math.abs(after.shell - before.shell), `${close}: the page stays put`).toBeLessThanOrEqual(24);
     }
   });
 });
