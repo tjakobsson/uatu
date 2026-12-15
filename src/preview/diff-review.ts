@@ -1038,7 +1038,7 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
             <span class="pr-file-path">${filePathHtml(file.path)}</span>
             <span class="pr-file-facts-row">
               <span class="pr-file-badges" data-file-badges>${reviewMarkBadges(marks.get(file.path))}</span>
-              <span class="pr-file-counts"><span class="gh-del">−${file.deletions}</span> <span class="gh-add">+${file.additions}</span></span>
+              <span class="pr-file-counts"><span class="gh-add">+${file.additions}</span> <span class="gh-del">−${file.deletions}</span></span>
               ${file.status === "added" ? `<span class="gh-pill">New</span>` : ""}
             </span>
           </button>
