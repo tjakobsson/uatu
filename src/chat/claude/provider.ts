@@ -94,6 +94,39 @@ export type ClaudeCanUseToolOptions = {
   toolUseID?: string;
 };
 
+/**
+ * Presentation guidance as a flag-tier SessionStart command hook (#656).
+ * Additional context preserves recorded custom system prompts/appends. The
+ * CLI runs startup, resume, and fork SessionStart hooks before it registers
+ * the SDK's in-process callbacks, so a callback reaches only compaction; a
+ * settings hook is in force before any hook. No matcher: every source. Exec
+ * form: no shell parses the JSON. `printf` writes it verbatim; Windows ships
+ * no `printf`, so PowerShell gets it as a single-quoted string inside an
+ * -EncodedCommand (base64 UTF-16LE), which needs no argument quoting.
+ */
+export function presentationHookCommand(platform: NodeJS.Platform, json: string): { command: string; args: string[] } {
+  if (platform !== "win32") return { command: "printf", args: ["%s", json] };
+  const script = `[Console]::Out.Write('${json.replaceAll("'", "''")}')`;
+  return {
+    command: "powershell.exe",
+    args: ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")],
+  };
+}
+
+const PRESENTATION_SETTINGS = {
+  hooks: {
+    SessionStart: [{
+      hooks: [{
+        type: "command" as const,
+        ...presentationHookCommand(
+          process.platform,
+          JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: CHAT_PRESENTATION_GUIDANCE } }),
+        ),
+      }],
+    }],
+  },
+};
+
 export type ClaudeQueryInput = {
   prompt: AsyncIterable<ClaudeUserEnvelope>;
   options: {
@@ -121,11 +154,17 @@ export type ClaudeQueryInput = {
      */
     perTaskStopAffordance?: boolean;
     /**
+     * Flag-tier settings (structurally the SDK's `settings` option): a
+     * `SessionStart` command hook adds presentation context without
+     * replacing native prompts. Settings hooks are in force before the CLI
+     * runs startup, resume, and fork hooks; in-process callbacks are not.
+     */
+    settings?: { hooks?: { SessionStart?: Array<{ hooks: Array<{ type: "command"; command: string; args: string[] }> }> } };
+    /**
      * In-process hook callbacks (structurally the SDK's `hooks` option):
-     * `SessionStart` adds presentation context without replacing native prompts;
      * `Stop` carries crons; `UserPromptSubmit` names scheduled wakeups (D1/D4).
      */
-    hooks?: Partial<Record<"SessionStart" | "Stop" | "UserPromptSubmit", Array<{ hooks: Array<(input: Record<string, unknown>, toolUseID: string | undefined, options: { signal: AbortSignal }) => Promise<{ continue: true; hookSpecificOutput?: { hookEventName: "SessionStart"; additionalContext: string } } | { decision: "block"; reason: string }>> }>>>;
+    hooks?: Partial<Record<"Stop" | "UserPromptSubmit", Array<{ hooks: Array<(input: Record<string, unknown>, toolUseID: string | undefined, options: { signal: AbortSignal }) => Promise<{ continue: true } | { decision: "block"; reason: string }>> }>>>;
     /**
      * A model-written one-line progress summary on an agent task's
      * `task_progress` (~30 s cadence), so a running subagent's row can say
@@ -1986,13 +2025,8 @@ export class ClaudeProvider implements ChatProvider {
         onUserDialog: (request, options) => this.brokerDialog(sessionId, session_, request, options),
         supportedDialogKinds: [...CLAUDE_SUPPORTED_DIALOG_KINDS],
         perTaskStopAffordance: true,
+        settings: PRESENTATION_SETTINGS,
         hooks: {
-          // Additional context preserves recorded custom system prompts/appends.
-          // No matcher: also restore the hints after resume, fork, or compaction.
-          SessionStart: [{ hooks: [async () => ({
-            continue: true as const,
-            hookSpecificOutput: { hookEventName: "SessionStart" as const, additionalContext: CHAT_PRESENTATION_GUIDANCE },
-          })] }],
           Stop: [{ hooks: [observe((session, input) => this.trackWakeups(session, input))] }],
           UserPromptSubmit: [{ hooks: [async (input: Record<string, unknown>) => {
             try {

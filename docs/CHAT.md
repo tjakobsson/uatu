@@ -1235,6 +1235,10 @@ Uatu supplies brief presentation guidance to its managed agent sessions
 through native instruction mechanisms. This does not rewrite your prompts,
 edit repository instructions or global configuration, or change tool
 permissions. Agents still choose when a visual is useful.
+Claude Code receives it from a session-scoped SessionStart command hook
+(exec form, no shell: `printf`, or PowerShell on Windows) passed as flag-tier settings, so it arrives on
+startup, resume, fork and compaction alike. Hooks from your own Claude Code
+settings still run alongside it.
 OpenCode hints are best-effort: an unmergeable inline configuration or unwritable
 guidance state logs a sanitized warning and leaves native startup/configuration
 validation to OpenCode. Startup also performs bounded cleanup of guidance owned
