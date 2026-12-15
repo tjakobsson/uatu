@@ -344,8 +344,12 @@ test.describe("touch", () => {
       await expect(hidden).toBeHidden();
     }
     const rowTop = await page.locator("#view-rendered").evaluate(element => element.getBoundingClientRect().top);
-    // The title keeps the file's name whole on one line, under its
-    // directory.
+    // The top strip keeps "Viewing #639" whole (the branch in Back is what
+    // shortens), and the title keeps the file's name whole on one line (the
+    // directory is what shortens).
+    const strip = page.locator("#viewing-strip-preview .viewing-label");
+    await expect(strip).toHaveText("Viewing #639");
+    expect(await strip.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
     const name = page.locator("#preview-title .pr-title-name");
     await expect(name).toHaveText("terminal.md");
     expect(await name.evaluate(element => element.getClientRects().length === 1 && element.getBoundingClientRect().height < 30)).toBe(true);
