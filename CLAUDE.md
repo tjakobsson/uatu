@@ -109,14 +109,17 @@ src/
 │                   bottom Files/Preview/Chat/Terminal tabs), switcher (the
 │                   workspace switcher: the tab bar's fifth button, the
 │                   desktop chip, one dialog saying where you work and what
-│                   you view, its Pull requests and the view-or-check-out
+│                   you view, its Pull requests (in a Hub, under each
+│                   repository's group, another repository's read through
+│                   its running checkout) and the view-or-check-out
 │                   choice; switcher-model holds its own pure rules;
 │                   pull-request-checkout creates a pull request's worktree
 │                   through the Hub's worktree family) + hub-nav (the
 │                   Hub's part: workspace list, live activity, and session
 │                   reconciliation) + checkout-model (pure Hub checkout
 │                   classification, naming, ordering, grouping, row rules,
-│                   the badge's count and activity folding)
+│                   the badge's count and activity folding, which
+│                   checkout answers for a repository's pull requests)
 │                   + switcher-checkouts (the Checkouts DOM view: a listbox
 │                   of rows and repository groups only, each row's More
 │                   actions button in a layer beside it, its menu, and

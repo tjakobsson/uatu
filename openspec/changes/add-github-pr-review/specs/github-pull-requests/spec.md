@@ -263,11 +263,11 @@ Uatu MUST NOT merge pull requests. For a shown pull request it SHALL say, read-o
 - **THEN** the next refresh shows it as Merged, and no local branch, remote-tracking ref or worktree is touched
 
 ### Requirement: Open pull requests can be listed
-The workspace SHALL list the resolved repository's open pull requests in the workspace switcher's Pull requests section, newest update first, bounded to the first 100 with a link to GitHub for the rest. Each row SHALL show number, title, author, the draft or fork flag, the checks rollup and the review state, and the list SHALL be filterable by text and by state. There is no separate pull request picker.
+The workspace SHALL list the resolved repository's open pull requests in the workspace switcher, newest update first, bounded to the first 100 with a link to GitHub for the rest. Outside a Hub the list is the switcher's Pull requests section. Each row SHALL show number, title, author, the draft or fork flag, the checks rollup and the review state, and the lists SHALL be filterable by text and by state. There is no separate pull request picker.
 
 #### Scenario: Listing open pull requests
-- **WHEN** the user opens the switcher in a workspace that serves GitHub data
-- **THEN** Pull requests loads and shows each open pull request as a two-line row: `#number title`, then author, `Draft` or `Fork`, checks and review state
+- **WHEN** the user opens the switcher in a workspace that serves GitHub data, and expands its repository's `Pull requests` in a Hub
+- **THEN** the list shows each open pull request as a two-line row: `#number title`, then author, `Draft` or `Fork`, checks and review state
 - **AND** a second line that doesn't fit stays inside the row, never cut at its edge and never in fragments: Fork or Draft goes whole first, then the checks, then the author ends in the line's one ellipsis; the review state (`✎ 10 pending`) stays whole
 
 #### Scenario: Filtering the list
@@ -275,8 +275,8 @@ The workspace SHALL list the resolved repository's open pull requests in the wor
 - **THEN** only pull requests whose number, title, author, or head branch matches remain
 
 #### Scenario: Filtering by menu
-- **WHEN** the user chooses `Review requested` in the `Open ▾` menu with Enter or a tap
-- **THEN** the list keeps the pull requests that request the viewer's review, the heading's control reads `Review requested ▾`, and focus returns to it
+- **WHEN** the user chooses `Review requested` in the `Open ▾` menu with Enter or a tap (in a Hub, the `PRs Open ▾` menu in Checkouts' heading, named `Pull request filter`)
+- **THEN** the lists keep the pull requests that request the viewer's review, the heading's control reads `Review requested ▾`, and focus returns to it
 
 #### Scenario: More than 100 open pull requests
 - **WHEN** the repository has 140 open pull requests
@@ -284,12 +284,12 @@ The workspace SHALL list the resolved repository's open pull requests in the wor
 
 #### Scenario: Opening the list from the Pull request pane
 - **WHEN** the user activates the Pull request pane's search control, or `Browse pull requests…` in its no-pull-request state
-- **THEN** the switcher opens with its Pull requests section in view (on a desktop, focus in its search field)
+- **THEN** the switcher opens with this repository's pull requests in view (in a Hub, its group's list expanded; on a desktop, focus in its search field)
 - **AND** the worktree menu has no `From a pull request…` item: the Pull requests list replaces it
 
 #### Scenario: Arrow keys from the search field
 - **WHEN** the search field is empty, no row is active, and the user presses ArrowUp (or ArrowDown)
-- **THEN** the last row (or the first) of the switcher's lists becomes active, and further presses move one row, wrapping at both ends
+- **THEN** the last row (or the first) of the switcher's lists becomes active, and further presses move one row, wrapping at both ends; in a Hub each repository's `Pull requests` expander is a row of its own (an option that says whether it is expanded), and Enter on it expands or collapses it in place
 
 #### Scenario: Finding a merged or closed pull request by number
 - **WHEN** the user types `#642` or pastes the pull request's URL, and #642 is merged
@@ -313,7 +313,34 @@ The workspace SHALL list the resolved repository's open pull requests in the wor
 
 #### Scenario: Listing without a credential
 - **WHEN** the user opens the switcher while GitHub isn't connected for the workspace
-- **THEN** Pull requests is one line of guidance with `Open Hub Settings → Credentials` (outside a Hub, the `gh auth login` step), and no filter or pull request rows
+- **THEN** Pull requests is one line of guidance with `Open Hub Settings → Credentials` (outside a Hub, the `gh auth login` step; in a Hub's group, `GitHub isn't connected` with a `Connect in Settings ↗` row), and no pull request rows
+
+### Requirement: Each repository's pull requests are listed under its Checkouts group
+In a Hub, when the workspace serves GitHub data, the switcher SHALL list every checked-out repository's open pull requests under that repository's group in Checkouts, each list collapsed until expanded and read when first expanded, from a running checkout of that repository with that checkout's credential.
+
+#### Scenario: Every repository's pull requests start collapsed
+- **WHEN** the user opens the switcher in a Hub whose checkouts span the repositories `atlas` and `beacon`
+- **THEN** each repository's group ends with a `Pull requests` expander, collapsed: atlas's (the current one, whose list the session reads as the dialog opens) says `6 open`, beacon's no count until it is read
+- **AND** each time the switcher opens they are collapsed again; an expanded group shows the first three and `Show all n`
+
+#### Scenario: Another repository's pull requests come from its own checkout
+- **WHEN** the user expands beacon's `Pull requests` from atlas
+- **THEN** the list is read then, not before, through the Hub from a running checkout of beacon (its main checkout while it runs, else the first running one), with that checkout's own GitHub credential, and the expander says `4 open`
+- **AND** the Hub itself makes no GitHub call
+
+#### Scenario: A repository with no running checkout
+- **WHEN** no checkout of beacon runs and the user expands its `Pull requests`
+- **THEN** the group says `No checkout of beacon is running.` and offers `Start beacon to list its pull requests`, which starts beacon's main checkout without leaving the page; once the Hub says it runs, the list is read and shown
+- **AND** a failure to read the list (no credential, rate limit, GitHub unreachable, not on GitHub) is said inside that group, with Retry or Connect in Settings where they help
+
+#### Scenario: Viewing or checking out another repository's pull request
+- **WHEN** the user chooses beacon's #208 from atlas
+- **THEN** the choice offers `View in beacon` and `Check out as a worktree in beacon…`: View goes to beacon's running checkout on `?pr=208`, and Check out creates the worktree from beacon's main checkout with the remote beacon's list names
+- **AND** a pull request already checked out in beacon offers Go to its worktree first
+
+#### Scenario: Searching across the repositories' lists
+- **WHEN** the user types in the switcher's search
+- **THEN** every list already read shows its matching pull requests, expanded or not, and no list is read for a search; a repository whose name matches keeps its expander, so its list can be expanded and read from there
 
 ### Requirement: The pull request view renders the description and conversation
 The pull request view SHALL render the description and the conversation in time order: comments, submitted reviews with their bodies, and review threads with their file path, resolved and outdated flags, and replies. All GitHub-authored Markdown SHALL be rendered with the same sanitizer used for documents. Large conversations SHALL be bounded with a link to GitHub.

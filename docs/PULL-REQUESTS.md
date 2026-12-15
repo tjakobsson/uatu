@@ -22,6 +22,13 @@ Diff, comment on lines and finish a review. Merging stays on GitHub.
   its own checkout (see [Check out a pull request](./WORKTREES.md#check-out-a-pull-request)).
   The list shows up to 100. When GitHub has more open pull requests, it ends with
   **n more on GitHub ↗**.
+  In a Hub, each repository you have checked out lists its pull requests under
+  its group in Checkouts, collapsed until you expand it. Another repository's
+  list is read from a running checkout of it, with that checkout's GitHub
+  credential; when none runs, the group offers to start one. Its pull requests
+  offer **View in <repository>** (that checkout, on the pull request) and
+  **Check out as a worktree in <repository>…**. Search filters the lists
+  already shown; it doesn't read a repository's list for you.
 
 ## Connect GitHub
 

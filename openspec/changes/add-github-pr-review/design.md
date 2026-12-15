@@ -321,6 +321,19 @@ Both stay, tested by the project owner through the UX loops; they were non-goals
 - **Resolve / Unresolve:** `resolveReviewThread` / `unresolveReviewThread` on a review thread in Files changed. It applies at once, outside the pending review. A resolved thread folds unless it holds the viewer's pending reply or unsent text, and offers `Undo` for a few seconds. On touch, where no tooltip says it applies now, the button carries a small `Applies now` under its verb and sits on the `Reply…` row, so a thread card spends no row on it.
 - **Editing a pending comment or reply:** `updatePullRequestReviewComment` on the viewer's pending review only, in Files changed and in Finish review. Submitted comments stay read-only (a non-goal).
 
+### D19. Pull requests under each repository group
+
+In a Hub, the switcher lists pull requests under each repository's Checkouts group, so a user can find any checked-out repository's pull requests from any workspace. Outside a Hub there is one repository and the Pull requests section stays.
+
+- **Source:** the current repository's list stays the in-session store. Another repository's list is read from a running checkout of it, through the Hub's proxy at `/s/<id>/api/github/pull-requests` (`hubWorkspaceAppUrl`), with that checkout's own GitHub credential. The checkout is the main one while it runs, else the first running one in the group's order (`repositoryPullRequests` in `checkout-model.ts`). Without a `repository` parameter the session answers for its default repository, waiting at most 10 s for a just-started session's first repository look. The Hub makes no GitHub call, as D12 requires.
+- **Nothing running:** the group says so and offers to start the main checkout (else the first available one) without leaving the page; once the Hub reports it running, the list is read.
+- **Collapsed and lazy:** every list starts collapsed on each opening and is read on its first expansion in that opening; expansion lasts while the switcher stays open. The current repository's count shows at once, since the session reads it anyway. The pull request pane's search entry point opens the switcher with the current group expanded.
+- **One filter:** the state filter applies to every group, so it moved into Checkouts' heading (`PRs Open ▾`, named `Pull request filter`), with the multi-repository session's repository control.
+- **Search** filters only lists already read, expanded or not, and never reads a list: typing would otherwise start a GitHub call per repository per keystroke. A repository whose name matches keeps its expander.
+- **Choosing** another repository's pull request offers `View in <repo>` (its running checkout at `?pr=<n>`) and `Check out as a worktree in <repo>…`, the existing pull request checkout from that repository's main checkout, with the remote and facts its list returned.
+- **Markup:** the expander is an option with `aria-expanded` in the Checkouts listbox, its rows and actions options in a `group`, and notes `role="none"`, so the listbox keeps one keyboard model and stays valid ARIA.
+- Groups appear only when the current session serves GitHub data, since its availability is the only one known before any list is read.
+
 ### D10. Inline UI on `@pierre/diffs`
 
 `diff-view.ts` gains optional `review` options. When present, it passes `lineAnnotations` and `renderAnnotation` (threads and pending comments, rendered by `diff-review.ts`), and turns on `enableGutterUtility`/`onGutterUtilityClick` plus `enableLineSelection`/`onLineSelectionEnd` to open the composer, which is itself an annotation at the range's end line. Annotation updates use `setLineAnnotations()`, so posting a comment does not re-render or lose scroll.
@@ -410,7 +423,7 @@ The first two are open by the project owner's decision, pending a separate UX re
   - (c) **Workspace "review mode":** a mode that reorganizes the workspace around the PR: file list from the PR, diff-first preview, conversation and review controls together. It fits a review workflow best and is the largest change.
 
   Whichever wins, the server contract (D5), anchoring (D8) and review model (D9) are unchanged. The choice decides the client modules in D1, the URL shape behind the spec's "addressable by URL" requirement, and any `sidebar-shell`/`document-routing` deltas.
-- **Q2. Where "open any PR" lives.** Settled by the change `add-workspace-switcher`: the pull request list lives in the workspace switcher's Pull requests section, and the separate picker is retired. The options were:
+- **Q2. Where "open any PR" lives.** Settled by the change `add-workspace-switcher`: the pull request list lives in the workspace switcher's Pull requests section, and the separate picker is retired. In a Hub, each checked-out repository's list later moved under its Checkouts group (D19). The options were:
   - (a) the worktree menu (picker and Hub dashboard dialog), which reopens the approved worktree UX;
   - (b) the PR surface from Q1, as a list of open PRs;
   - (c) the Hub or Navigator, as a repository-level PR list beside workspaces.

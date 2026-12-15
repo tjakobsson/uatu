@@ -201,6 +201,15 @@ Tasks marked **(provisional: Q1)** or **(provisional: Q2)** depend on the open s
 
 - [x] 17.1 The fake (`UATU_GITHUB_FAKE=1`) answers per repository: the seeded repository the checkout's base remote names (`src/github/fake-repositories.ts`: `octo-org/atlas` and `octo-org/handbook`, five pull requests each — review required, approved, changes requested, draft, failing checks, a fork, merged or closed), with the pull request its branch names (a `refs/pull/<n>/head` upstream or the head branch and owner), else none. Any other checkout, or none, answers as `octo-org/uatu` with #642 as before; its seed is unchanged. The scenario and Reset data cover every repository of the session. Verify with `fake.test.ts` ("FakeGithubService repositories").
 
+## 18. Pull requests under each repository (switcher)
+
+- [x] 18.1 In a Hub, each repository's Checkouts group ends with a collapsed `Pull requests` expander (count once known); the list loads on first expansion and stays expanded while the switcher is open; the old bottom section is hidden there (D19). Verify with `switcher-pull-requests.e2e.ts`.
+- [x] 18.2 Another repository's list comes through the Hub from a running checkout of it (`workspacePullRequests`, `hubWorkspaceAppUrl`); the session answers for its default repository without a `repository` parameter, waiting at most 10 s on a fresh start. Verify with `http.test.ts`, `app-url.test.ts`, `checkout-model.test.ts` ("repositoryPullRequests") and `switcher-pull-requests.e2e.ts` ("expanding another repository lists its own pull requests").
+- [x] 18.3 No running checkout: a note and Start, which starts the repository's checkout in place and then reads the list; read failures show inside the group with Retry or Connect in Settings. Verify with `switcher-pull-requests.e2e.ts` ("a repository with no running checkout says so").
+- [x] 18.4 `View in <repo>` lands on that checkout at `?pr=<n>`; `Check out as a worktree in <repo>…` uses that repository's main checkout and remote. Verify with `switcher-pull-requests.e2e.ts` (desktop and phone).
+- [x] 18.5 The filter moved into Checkouts' heading; search filters lists already read and reads none; the pane's search entry point expands the current group; phone rows and expanders are 44px. Verify with `switcher-pull-requests.e2e.ts`.
+- Not done: a plain-folder current workspace (no GitHub session) shows no groups, even when other checkouts serve GitHub; the multi-repository session's repository control moved to the heading but is not exercised in a Hub test; Check out from another repository is checked as a choice only, not run end to end through the Hub (the same path as the current repository's, covered by `pull-request-worktree.e2e.ts`).
+
 ## Workflow follow-up
 
 - Archive the change after review and merge, then verify that the archived specs contain the new capabilities and the modified requirements.
