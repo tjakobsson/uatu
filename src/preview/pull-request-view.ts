@@ -126,6 +126,10 @@ type Mounted = {
   // The file the file view shows (or last showed: its crumb tab returns
   // there).
   fileTarget: FileTarget | null;
+  // The file view gave way to an unavailable card (GitHub disconnected or
+  // down): once the pull request reads again, the view returns to the file
+  // the URL and the Files pane still name, unless the reader left it.
+  resumeFile?: boolean;
 };
 type Anchor = { file?: string; thread?: string };
 const anchorKey = (anchor: Anchor) => `${anchor.file ?? ""}\n${anchor.thread ?? ""}`;
@@ -490,6 +494,7 @@ function showTab(tab: PullRequestTab, options: { fromUrl?: boolean; anchor?: Anc
     pushPullRequestPreview(mounted.repositoryId, mounted.number, tab, tab === "files" ? options.anchor : undefined);
   }
   if (options.anchor) mounted.revealedAnchor = anchorKey(options.anchor);
+  mounted.resumeFile = false;
   if (mounted.tab === "file") leaveFile(mounted);
   mounted.tab = tab;
   syncTabs(mounted);
@@ -658,6 +663,10 @@ function present(view: Mounted, detail: PullRequestDetail): void {
   syncFileNav(view);
   revealAnchor(view, null);
   addPendingLines(view);
+  if (view.resumeFile && view.fileTarget) {
+    view.resumeFile = false;
+    openFile(view.fileTarget, { fromUrl: true });
+  }
 }
 
 // "#642 · owner/repo". A viewed pull request (not the checked-out branch's)
@@ -955,6 +964,7 @@ function renderUnavailable(view: Mounted, error: unknown): void {
   if (view.tab === "file") {
     leaveFile(view);
     view.tab = "conversation";
+    view.resumeFile = true;
     if (fileNav) fileNav.hidden = true;
   }
   // What was shown (and its composers) goes: it can't be refreshed or sent.

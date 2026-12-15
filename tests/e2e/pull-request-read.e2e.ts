@@ -229,6 +229,14 @@ test.describe("desktop", () => {
     await expect(page.locator("#switcher-chip-viewing")).toContainText("Viewing #639");
     await expect(page.locator("#pr-scope-bar")).toContainText("PR #639");
     await expect(page.locator('[data-pane-id="files"] > .pane-header h2')).toContainText("PR #639 files");
+
+    // GitHub answers again: the file the URL and the Files pane name is
+    // back in the preview, not Conversation.
+    await chooseScenario(page, "ready");
+    await expect(page.locator("#preview h1", { hasText: "Terminal" })).toBeVisible();
+    expect(param(page, "path")).toBe("docs/terminal.md");
+    await expect(page.locator("#pr-tab-file")).toHaveAttribute("aria-selected", "true");
+    await expect(page.locator("#pr-scope-tree")).toBeVisible();
   });
 
   test("unavailable: the banner says GitHub couldn't be reached; once it answers, Retry clears the banner and the pane", async ({ page, request }) => {

@@ -496,6 +496,10 @@ The pull request view SHALL have a file view (`?pr=<n>&path=<path>[&rev=base]`) 
 - **WHEN** the reviewer reloads `?pr=639&path=docs/terminal.md`, or goes Back and Forward between files, or from a file to Files changed
 - **THEN** the same file, revision and tab are shown again, and Conversation and Files changed keep their drafts while a file is open
 
+#### Scenario: GitHub answers again
+- **WHEN** the file view shows `?pr=639&path=docs/terminal.md`, GitHub stops answering or the credential goes (the view gives way to a card), and GitHub then answers again
+- **THEN** the file view returns to `docs/terminal.md`, so the preview, the URL and the Files pane's selected row agree; a reader who chose Conversation or Files changed meanwhile stays there
+
 #### Scenario: Every file at the head
 - **WHEN** the reviewer chooses All files in the Files pane's pull request scope
 - **THEN** the scope lists every path at #639's head (`git ls-tree`), with only the changed files' folders open and the changed files keeping their marks; the list stops at 50,000 paths
