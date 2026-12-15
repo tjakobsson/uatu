@@ -469,7 +469,9 @@ function ensureChrome(_current: State): HTMLElement {
   }
   syncDetailsShown(bar);
   const modes = bar.querySelector<HTMLElement>("[data-pr-file-modes]")!;
-  if (viewControl.parentElement !== modes) modes.prepend(viewControl, wrapControl);
+  // The chooser last: on a desktop it keeps its place whether Wrap and
+  // Head / Base are offered (touch's folded row orders it first).
+  if (viewControl.parentElement !== modes) modes.append(wrapControl, viewControl);
   // Above the layout toolbar (which sits right above #preview).
   const layout = previewShell.querySelector<HTMLElement>(":scope > .uatu-layout-toolbar");
   const before = layout ?? previewElement;

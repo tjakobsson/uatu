@@ -16,7 +16,7 @@ import { workspacePath, workspaceRoot } from "./config";
 import { captureScreenshot } from "./evidence";
 import { openChatPanel } from "./chat-helpers";
 import { expect, standardBeforeEach, test } from "./fixtures";
-import { expectTouchTarget, LANDSCAPE, ownPullRequest, PORTRAIT, pushPullRequestHead, refreshPullRequest, resetGithub, resetTouchGithub } from "./pull-request-helpers";
+import { addPendingComment, expectTouchTarget, LANDSCAPE, ownPullRequest, PORTRAIT, pushPullRequestHead, refreshPullRequest, resetGithub, resetTouchGithub } from "./pull-request-helpers";
 
 const HEAD = "c0ffee1";
 
@@ -182,6 +182,45 @@ test.describe("desktop", () => {
     await page.goBack();
     await expect.poll(() => param(page, "path")).toBe("src/terminal/links.test.ts");
     await expect(page.locator("#pr-file-nav [data-pr-file-count]")).toContainText("3 of 4");
+  });
+
+  test("one header arrangement in every mode, file and review state: the title on its line, the tabs and ‹ n of m › and the chooser in place", async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await openFile(page, "pr=639&path=docs/terminal.md");
+    // Where the header's parts are: the title's top and height (one line),
+    // the tabs' start, the file steps' end, the chooser's right edge and row.
+    const layout = () => page.evaluate(() => {
+      const box = (selector: string) => document.querySelector<HTMLElement>(selector)!.getBoundingClientRect();
+      const title = box("#preview-title");
+      const lineHeight = parseFloat(getComputedStyle(document.querySelector("#preview-title")!).lineHeight);
+      return {
+        titleTop: Math.round(title.top), titleOneLine: title.height < lineHeight * 1.5,
+        tabsLeft: Math.round(box("#pr-view-control").left), tabsTop: Math.round(box("#pr-view-control").top),
+        stepsRight: Math.round(box("#pr-file-nav").right), next: Math.round(box('#pr-file-nav [data-pr-file-direction="next"]').left),
+        chooserRight: Math.round(box("#view-control").right), chooserTop: Math.round(box("#view-control").top),
+      };
+    });
+    const seen: Awaited<ReturnType<typeof layout>>[] = [];
+    for (const mode of ["rendered", "source", "diff"] as const) {
+      await chooseMode(page, mode);
+      seen.push(await layout());
+    }
+    // A pending comment turns Review into Finish review.
+    await addPendingComment(page, 639, "docs/terminal.md", 5);
+    await page.reload();
+    await expect(page.locator("#pr-view-review")).toContainText("Finish review");
+    await expect(page.locator("#view-diff")).toHaveAttribute("aria-checked", "true");
+    seen.push(await layout());
+    await captureScreenshot(page, testInfo, "pr-file-header-desktop-diff-pending");
+    await chooseMode(page, "rendered");
+    seen.push(await layout());
+    // The next file: its crumb is wider; › stays under the pointer.
+    await page.locator('#pr-file-nav [data-pr-file-direction="next"]').click();
+    await expect.poll(() => param(page, "path")).toBe("src/terminal/links.test.ts");
+    seen.push(await layout());
+    expect(seen[0]!.titleOneLine).toBe(true);
+    expect(seen[0]!.tabsTop).toBeGreaterThan(seen[0]!.titleTop);
+    for (const each of seen) expect(each).toEqual(seen[0]);
   });
 
   test("Base shows the file at the PR's base commit and adds rev=base", async ({ page }) => {

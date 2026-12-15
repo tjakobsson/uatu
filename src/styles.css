@@ -15684,13 +15684,15 @@ html[data-preview-kind="pull-request"] :is(html[data-ui-mode="touch"] .preview-s
 :is(html[data-ui-mode="touch"], .preview-shell[data-pr-narrow]) .pr-file-bar:not(.is-expanded) :is(.pr-file-threads-icon, .pr-file-threads-text, .pr-file-threads-show-label),
 :is(html[data-ui-mode="touch"], .preview-shell[data-pr-narrow]) .pr-file-bar:not(.is-expanded) ~ .uatu-layout-toolbar { display: none; }
 
-:is(html[data-ui-mode="touch"], .preview-shell[data-pr-narrow]) .pr-file-bar:not(.is-expanded) :is(#view-control, #wrap-control) { order: 1; }
+:is(html[data-ui-mode="touch"], .preview-shell[data-pr-narrow]) .pr-file-bar:not(.is-expanded) #view-control { order: 1; }
 
-:is(html[data-ui-mode="touch"], .preview-shell[data-pr-narrow]) .pr-file-bar:not(.is-expanded) .pr-file-threads-slot { order: 2; margin-left: auto; }
+:is(html[data-ui-mode="touch"], .preview-shell[data-pr-narrow]) .pr-file-bar:not(.is-expanded) #wrap-control { order: 2; }
+
+:is(html[data-ui-mode="touch"], .preview-shell[data-pr-narrow]) .pr-file-bar:not(.is-expanded) .pr-file-threads-slot { order: 4; margin-left: auto; }
 
 :is(html[data-ui-mode="touch"], .preview-shell[data-pr-narrow]) .pr-file-bar:not(.is-expanded) .pr-file-threads-slot:empty { display: none; }
 
-:is(html[data-ui-mode="touch"], .preview-shell[data-pr-narrow]) .pr-file-bar:not(.is-expanded) .pr-file-more { order: 3; margin-left: auto; }
+:is(html[data-ui-mode="touch"], .preview-shell[data-pr-narrow]) .pr-file-bar:not(.is-expanded) .pr-file-more { order: 5; margin-left: auto; }
 
 :is(html[data-ui-mode="touch"], .preview-shell[data-pr-narrow]) .pr-file-bar:not(.is-expanded) .pr-file-threads-slot:not(:empty) ~ .pr-file-more { margin-left: 0; }
 
@@ -15708,7 +15710,7 @@ html[data-preview-kind="pull-request"] :is(html[data-ui-mode="touch"] .preview-s
    is in File details). */
 .pr-file-rev-badge-slot { display: none; }
 
-:is(html[data-ui-mode="touch"], .preview-shell[data-pr-narrow]) .pr-file-bar:not(.is-expanded) .pr-file-rev-badge-slot:not(:empty) { display: inline-flex; order: 1; }
+:is(html[data-ui-mode="touch"], .preview-shell[data-pr-narrow]) .pr-file-bar:not(.is-expanded) .pr-file-rev-badge-slot:not(:empty) { display: inline-flex; order: 3; }
 
 .pr-file-rev-badge {
   display: inline-flex; align-items: center; min-height: 28px; padding: 0 0.6rem; box-sizing: border-box;
@@ -15748,6 +15750,24 @@ html[data-ui-mode="desktop"][data-preview-kind="pull-request"] .preview-toolbar 
 html[data-ui-mode="desktop"][data-preview-kind="pull-request"] #preview-title { line-height: 1.35; }
 
 html[data-preview-kind="pull-request"] #preview-path { word-break: normal; overflow-wrap: anywhere; }
+
+/* Desktop file view: one arrangement in every mode and review state. The
+   title takes its own line and the tabs row the next, the tabs at its start
+   and ‹ n of m › at its end, so neither moves when Rendered's Copy and
+   Outline come and go, Review becomes Finish review, or the file's crumb
+   changes width. In the file bar, the view chooser is the last control, so
+   Wrap and Head / Base appearing never move it either. */
+html[data-ui-mode="desktop"][data-preview-kind="pull-request"] .preview-header:has(#pr-view-control[data-file-open]) .preview-heading { flex-basis: 100%; }
+
+html[data-ui-mode="desktop"][data-preview-kind="pull-request"] .preview-header:has(#pr-view-control[data-file-open]) .preview-toolbar { flex: 1 1 100%; }
+
+/* The type chip ("markdown") comes and goes with the mode; the meta line
+   keeps its height either way. */
+html[data-ui-mode="desktop"][data-preview-kind="pull-request"] .preview-header:has(#pr-view-control[data-file-open]) .preview-meta { min-height: 1.2rem; }
+
+html[data-ui-mode="desktop"][data-preview-kind="pull-request"] .preview-shell:not([data-pr-narrow]) #pr-view-control[data-file-open] ~ #pr-file-nav:not([hidden]) { order: 1; margin-left: 0; }
+
+html[data-ui-mode="desktop"][data-preview-kind="pull-request"] .preview-shell:not([data-pr-narrow]) #pr-view-control[data-file-open] ~ #pr-view-review:not([hidden]) { margin-left: auto; }
 
 /* A narrow desktop preview (Chat open beside it, data-pr-narrow): the
    eyebrow goes and Files changed reads Files, so the tabs row fits on one
