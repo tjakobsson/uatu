@@ -535,6 +535,28 @@ test.describe("head not fetched", () => {
   });
 });
 
+for (const [size, device] of [["desktop", { viewport: { width: 1440, height: 900 } }], ["phone", PORTRAIT]] as const) {
+  test.describe(`no credential, ${size}`, () => {
+    test.use(device);
+
+    test("a file read without a credential shows the pull request view's connect card, and no view chooser with nothing to switch", async ({ page, request }) => {
+      if (size === "phone") await resetTouchGithub(page, request);
+      else await resetGithub(page, request);
+      // The pull request's detail is read; its file's read is refused for
+      // want of a credential, the way the no-credential scenario answers.
+      await page.route(/\/api\/github\/pull-request\/file\?/, route => route.fulfill({ status: 401, contentType: "application/json", body: JSON.stringify({ error: "GitHub isn't connected for this workspace." }) }));
+      await page.goto("/?pr=639&path=docs/terminal.md");
+      const card = page.locator("#preview .gh-connect").filter({ visible: true });
+      await expect(card).toHaveCount(1);
+      await expect(card).toContainText("Connect GitHub to review pull requests here");
+      // Outside a Hub its action is the gh sign-in (inside one, Settings → Credentials).
+      await expect(card).toContainText("gh auth login");
+      await expect(page.locator("#preview")).not.toContainText("Couldn't read this file");
+      await expect(page.locator("#view-control")).toBeHidden();
+    });
+  });
+}
+
 // The branch's own pull request on the real service over the transport fake
 // (#42, tests/e2e/pull-request-helpers.ts): the facts line compares the PR
 // head's file with the checkout, and a head that moves on GitHub says so.

@@ -28,6 +28,7 @@
 // stays on screen either way.
 
 import { githubApi, GithubRequestError } from "../github/client";
+import { connectGithubHtml, githubWorkspaceName } from "../github/connect";
 import { pullRequestStore } from "../github/pull-request-store";
 import { shortOid } from "../github/present";
 import type { PendingComment, PullRequestDetail, PullRequestFileFacts, PullRequestFileRevision, PullRequestRevision, ReviewThread } from "../shared/github-contract";
@@ -381,8 +382,10 @@ function showMessage(current: State, text: string): void {
   current.shownNode = previewElement.firstElementChild;
 }
 
-// Not fetched: the consent card. Binary, too large, missing, or GitHub
-// unreachable: what happened and where else to read it.
+// Not fetched: the consent card. No credential: the connect card the pull
+// request view shows, with its one action. Binary, too large, missing, or
+// GitHub unreachable: what happened and where else to read it. Without a
+// credential no view can be read, so the view chooser goes too.
 function showRefusal(current: State, error: unknown): void {
   mountLayoutToolbar(false);
   refreshOutline(null);
@@ -394,7 +397,10 @@ function showRefusal(current: State, error: unknown): void {
   const github = current.detail ? `${current.detail.summary.url}/files` : null;
   const githubLink = github ? `<a class="gh-button" href="${escapeHtmlAttribute(github)}" target="_blank" rel="noopener noreferrer">Open on GitHub ↗</a>` : "";
   const diff = changedFile(current) ? `<button type="button" class="gh-button" data-pr-file-show-diff>Review the diff instead</button>` : "";
-  if (state === "not-fetched") {
+  if (status === 401) {
+    hideViewToggle();
+    previewElement.innerHTML = connectGithubHtml("card", githubWorkspaceName(appState.repositories));
+  } else if (state === "not-fetched") {
     previewElement.innerHTML = `<div class="gh-state-card pr-fetch-card" role="region" aria-labelledby="pr-fetch-title">
         <p class="gh-state-card-eyebrow">Pull request #${number}${current.detail?.mock ? ` · <span class="gh-mock-label">Mocked</span>` : ""}</p>
         <h3 id="pr-fetch-title">Get #${number}'s files</h3>

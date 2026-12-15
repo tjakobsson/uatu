@@ -65,7 +65,7 @@ import {
 import { mergeReadinessView } from "../github/readiness";
 import type { PullRequestDetail, ReviewThread, TimelineItem } from "../shared/github-contract";
 import { appUrl } from "../shared/app-url";
-import { connectGithubHtml } from "../github/connect";
+import { connectGithubHtml, githubWorkspaceName } from "../github/connect";
 import { escapeHtml, escapeHtmlAttribute } from "../shared/html";
 import { appState } from "../shell/state";
 import { pushPullRequestPreview, replacePullRequestPreview } from "../shell/history";
@@ -988,7 +988,7 @@ function renderUnavailable(view: Mounted, error: unknown): void {
   for (const tab of ["conversation", "files"] as const) {
     const panel = view.root.querySelector<HTMLElement>(`[data-pr-panel="${tab}"]`)!;
     // GitHub said there is no such pull request: nothing to retry.
-    panel.innerHTML = noCredential ? connectGithubHtml("card", githubWorkspaceName()) : `<div class="gh-state-card gh-state-card-danger">
+    panel.innerHTML = noCredential ? connectGithubHtml("card", githubWorkspaceName(appState.repositories)) : `<div class="gh-state-card gh-state-card-danger">
       <p class="gh-state-card-eyebrow">Pull request #${view.number}</p>
       <h3>${missing ? "No such pull request" : "Couldn't read this pull request"}</h3>
       <p>${escapeHtml(errorMessage(error))}</p>
@@ -999,9 +999,4 @@ function renderUnavailable(view: Mounted, error: unknown): void {
     browse?.addEventListener("click", () => openSwitcher({ opener: browse, section: "pull-requests" }));
   }
   syncTabs(view);
-}
-
-// The workspace a GitHub credential is assigned to, for the connect guidance.
-export function githubWorkspaceName(): string {
-  return appState.repositories.find(repository => repository.metadata.status === "git")?.label ?? "this workspace";
 }

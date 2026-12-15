@@ -59,8 +59,8 @@ import { appState } from "../shell/state";
 import { buildPullRequestPreviewPath } from "../shell/history";
 import { revealPreviewSurface } from "../shell/tab-bar";
 import { activatePullRequestPreview } from "../shell/url";
-import { connectGithubHtml } from "../github/connect";
-import { githubWorkspaceName, revealPullRequestHeading } from "../preview/pull-request-view";
+import { connectGithubHtml, githubWorkspaceName } from "../github/connect";
+import { revealPullRequestHeading } from "../preview/pull-request-view";
 import { confirmResetMockData, openSubmitReviewDialog, reviewActionLabel } from "../preview/review-dialogs";
 import { reviewMarksByPath } from "../preview/diff-review";
 import { OPEN_PULL_REQUEST_EVENT, openSwitcher, SHOW_BRANCH_EVENT, type OpenPullRequestDetail, type ShowBranchDetail } from "../shell/switcher";
@@ -431,7 +431,7 @@ function renderPaneContent(): void {
   // request, holds the full guidance; the pane says it in one line then.
   if (summary.status === "no-credential") {
     const variant = appState.previewMode.kind === "pull-request" ? "line" : "compact";
-    paneBody.innerHTML = `${connectGithubHtml(variant, githubWorkspaceName())}${pendingElsewhereHtml([])}${scenarioControl()}`;
+    paneBody.innerHTML = `${connectGithubHtml(variant, githubWorkspaceName(appState.repositories))}${pendingElsewhereHtml([])}${scenarioControl()}`;
     resetScrollOnChange(`no-credential\n${scoped}\n${variant}`);
     return;
   }

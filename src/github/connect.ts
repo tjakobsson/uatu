@@ -9,6 +9,12 @@ import { hubUrl, isHubPage } from "../shared/app-url";
 import { escapeHtml } from "../shared/html";
 import { externalLink } from "./present";
 
+// The workspace a GitHub credential is assigned to: its first Git
+// repository's label.
+export function githubWorkspaceName(repositories: readonly { label: string; metadata: { status: string } }[]): string {
+  return repositories.find(repository => repository.metadata.status === "git")?.label ?? "this workspace";
+}
+
 export function connectGithubHtml(variant: "card" | "compact" | "line", workspace: string): string {
   if (variant === "line") {
     const action = isHubPage()
