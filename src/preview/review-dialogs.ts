@@ -507,8 +507,16 @@ export function openSubmitReviewDialog(target: Target, options: DialogOptions = 
     editText = null;
   };
 
-  const render = (detail: PullRequestDetail, focus: "summary" | "editing" | "list" | "unsent" = "summary") => {
+  // What the dialog last showed, for a re-render when sending pauses or
+  // resumes while it is open.
+  let shown: { detail: PullRequestDetail; pause: string } | null = null;
+  const pauseState = () => {
+    const facts = pullRequestStore.state.summary;
+    return githubWritesPausedReason(facts) === null ? "open" : facts?.readOnly ? "read-only" : facts?.status ?? "";
+  };
+  const render = (detail: PullRequestDetail, focus: "summary" | "editing" | "list" | "unsent" | "kept" = "summary") => {
     const pr = detail.summary;
+    shown = { detail, pause: pauseState() };
     const comments = detail.pendingReview?.comments ?? [];
     // While GitHub can't take writes the dialog opens read-only: it says why
     // and until when, Submit waits with that reason, and nothing here can
@@ -788,6 +796,7 @@ export function openSubmitReviewDialog(target: Target, options: DialogOptions = 
     // summary (Cancel on touch, where the keyboard would cover the facts).
     // After the unsent comments were added or left, the dialog stays where
     // it was (its head is pinned) instead of jumping to the focused control.
+    if (focus === "kept") return;
     if (focus === "unsent") {
       const scroll = dialog.scrollTop;
       const next = body.querySelector<HTMLElement>("[data-unsent-add]") ?? (touchMode() ? body.querySelector<HTMLElement>("[data-dialog-cancel]") : textarea);
@@ -800,6 +809,29 @@ export function openSubmitReviewDialog(target: Target, options: DialogOptions = 
     // focus starts on Cancel there.
     else focusAtTop(dialog, touchMode() ? body.querySelector<HTMLButtonElement>("[data-dialog-cancel]") : textarea);
   };
+
+  // Sending paused or resumed while the dialog is open (a rate limit reset,
+  // GitHub answering again): it is shown again with the controls that
+  // follow, focus and the scroll kept where they were.
+  const unsubscribe = pullRequestStore.subscribe(() => {
+    if (!dialog.open || !shown || shown.pause === pauseState()) return;
+    if (body.querySelector("[data-review-submit]")?.textContent === "Submitting…") return;
+    const active = document.activeElement instanceof HTMLElement && body.contains(document.activeElement) ? document.activeElement : null;
+    const where = active ? focusPlace(active) : null;
+    const selection = active instanceof HTMLTextAreaElement ? [active.selectionStart, active.selectionEnd] as const : null;
+    const scroll = dialog.scrollTop;
+    render(shown.detail, "kept");
+    const next = where ? body.querySelector<HTMLElement>(where) : null;
+    if (next && !(next as HTMLButtonElement).disabled) {
+      next.focus({ preventScroll: true });
+      if (selection && next instanceof HTMLTextAreaElement) next.setSelectionRange(selection[0], selection[1]);
+    } else if (active) {
+      focusAtTop(dialog, touchMode() ? body.querySelector<HTMLButtonElement>("[data-dialog-cancel]") : body.querySelector<HTMLElement>("#gh-review-summary"));
+      return;
+    }
+    dialog.scrollTop = scroll;
+  });
+  dialog.addEventListener("close", unsubscribe, { once: true });
 
   // Paused, GitHub may not answer the read either: the pull request this
   // page already holds is enough to show what is pending.
@@ -819,6 +851,17 @@ export function openSubmitReviewDialog(target: Target, options: DialogOptions = 
     body.innerHTML = failureHtml(`Review · #${target.number}`, error);
     body.querySelector("[data-dialog-cancel]")!.addEventListener("click", close);
   });
+}
+
+// A selector that finds a control of the review dialog again after it is
+// rendered anew: its id, else its data attribute inside its pending row.
+function focusPlace(element: HTMLElement): string | null {
+  if (element.id) return `#${CSS.escape(element.id)}`;
+  if (element instanceof HTMLInputElement && element.name) return `input[name="${CSS.escape(element.name)}"][value="${CSS.escape(element.value)}"]`;
+  const name = element.getAttributeNames().find(attribute => attribute.startsWith("data-"));
+  if (!name) return null;
+  const row = element.closest<HTMLElement>("[data-pending-id]");
+  return `${row ? `[data-pending-id="${CSS.escape(row.dataset.pendingId!)}"] ` : ""}[${name}]`;
 }
 
 function showError(element: HTMLElement, error: unknown) {

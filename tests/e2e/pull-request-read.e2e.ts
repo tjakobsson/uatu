@@ -260,6 +260,38 @@ test.describe("desktop", () => {
     await expect(dialog.locator("[data-review-submit]")).toBeEnabled();
   });
 
+  test("a Finish review left open while sending is paused follows when it resumes: the notice goes and the pending comments can be changed again, focus kept", async ({ page, request }) => {
+    await resetGithub(page, request);
+    await addPendingComment(page, 639, "docs/terminal.md", 5);
+    await page.goto("/?pr=639&path=docs/terminal.md");
+    await expect(page.locator("#preview h1", { hasText: "Terminal" })).toBeVisible();
+    await chooseScenario(page, "rate-limited");
+    const header = page.locator("#pr-view-review [data-review-finish]");
+    await header.click();
+    const dialog = reviewDialog(page);
+    await expect(dialog.locator("[data-review-paused]")).toBeVisible();
+    await expect(dialog.locator("[data-pending-edit]")).toBeDisabled();
+    const summary = dialog.locator("#gh-review-summary");
+    await summary.fill("Typed while paused");
+    await expect(summary).toBeFocused();
+    // GitHub takes writes again; the page learns it when it reads the
+    // summary again on return (past the store's 15 s focus throttle).
+    await page.evaluate(async () => {
+      await fetch("/api/github/dev/scenario", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ scenario: "ready" }) });
+      const now = Date.now;
+      Date.now = () => now() + 60_000;
+      window.dispatchEvent(new Event("focus"));
+    });
+    await expect(dialog.locator("[data-review-paused]")).toHaveCount(0);
+    await expect(dialog.locator("[data-pending-edit]")).toBeEnabled();
+    await expect(dialog.locator("[data-pending-discard]")).toBeEnabled();
+    await expect(dialog.locator("[data-review-discard]")).toBeEnabled();
+    await expect(summary).toHaveValue("Typed while paused");
+    await expect(summary).toBeFocused();
+    await dialog.locator(".gh-choice", { has: page.locator('input[value="COMMENT"]') }).click();
+    await expect(dialog.locator("[data-review-submit]")).toBeEnabled();
+  });
+
   test("a file open when sending pauses: the tabs row's Review says so; without a credential the sidebar keeps naming the viewed pull request", async ({ page, request }, testInfo) => {
     await resetGithub(page, request);
     await page.goto("/?pr=639&path=docs/terminal.md");
