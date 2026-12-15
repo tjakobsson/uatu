@@ -564,11 +564,14 @@ function syncTabs(view: Mounted): void {
     const label = fileTab.querySelector<HTMLElement>("[data-pr-tab-file-name]");
     const path = view.fileTarget?.path ?? "";
     // The directory too on a desktop, cut from its start first (touch's
-    // title row already names it).
-    if (label && label.dataset.path !== path) {
+    // title row already names it). On the base revision a Base badge
+    // follows the name (touch has its Base × in the file bar).
+    const onBase = view.fileTarget?.rev === "base";
+    const key = `${path}\n${onBase ? "base" : "head"}`;
+    if (label && label.dataset.path !== key) {
       const slash = path.lastIndexOf("/") + 1;
-      label.dataset.path = path;
-      label.innerHTML = `${slash > 0 ? `<span class="pr-tab-file-dir" dir="rtl"><bdi dir="ltr">${escapeHtml(path.slice(0, slash))}</bdi></span>` : ""}<span class="pr-tab-file-base">${escapeHtml(path.slice(slash))}</span>`;
+      label.dataset.path = key;
+      label.innerHTML = `${slash > 0 ? `<span class="pr-tab-file-dir" dir="rtl"><bdi dir="ltr">${escapeHtml(path.slice(0, slash))}</bdi></span>` : ""}<span class="pr-tab-file-base">${escapeHtml(path.slice(slash))}</span>${onBase ? `<span class="pr-tab-file-rev" aria-hidden="true">Base</span>` : ""}`;
     }
     fileTab.title = path;
     fileTab.setAttribute("aria-label", path ? `File ${path}${view.fileTarget?.rev === "base" ? " at the base" : ""}` : "File");

@@ -5524,6 +5524,9 @@ html[data-ui-mode="touch"] .files-query-control:not(.is-open):has(input:placehol
   background: transparent;
   color: var(--text-subtle);
   border-radius: 0.3rem;
+  /* The UI font, as the buttons beside it (a button's own default is the
+     platform's, Arial on Linux). */
+  font-family: inherit;
   font-size: 0.74rem;
   font-weight: 500;
   cursor: pointer;
@@ -6128,6 +6131,9 @@ html[data-ui-mode="touch"]:not([data-active-tab="preview"]) .uatu-outline {
   background: transparent;
   color: var(--text-subtle);
   border-radius: 0.3rem;
+  /* The UI font, as the buttons beside it (a button's own default is the
+     platform's, Arial on Linux). */
+  font-family: inherit;
   font-size: 0.74rem;
   font-weight: 500;
   cursor: pointer;
@@ -15671,6 +15677,18 @@ html[data-ui-mode="touch"][data-preview-kind="pull-request"] #preview-type { dis
 .pr-file-rev-slot:empty { display: none; }
 
 .pr-file-rev-slot { display: contents; }
+
+/* Reading the base is marked as plainly as on a phone: the chosen Base
+   segment and the crumb's Base badge take the attention colour. */
+.pr-file-rev .view-segment.is-active[data-pr-file-rev="base"] {
+  background: var(--gh-attention-soft); color: var(--gh-attention-fg);
+  box-shadow: inset 0 0 0 1px var(--gh-attention-border);
+}
+
+.pr-tab-file-rev {
+  flex: 0 0 auto; margin-left: 0.35rem; padding: 0 0.4rem; border: 1px solid var(--gh-attention-border); border-radius: 999px;
+  background: var(--gh-attention-soft); color: var(--gh-attention-fg); font-size: 0.9em; font-weight: 700; line-height: 1.35;
+}
 
 html[data-ui-mode="touch"] .pr-file-threads-excerpt { display: none; }
 

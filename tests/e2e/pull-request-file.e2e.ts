@@ -397,12 +397,21 @@ test.describe("desktop", () => {
     await expect(page.locator("#preview [data-pr-files-summary]")).toBeHidden();
   });
 
-  test("Base shows the file at the PR's base commit and adds rev=base", async ({ page }) => {
+  test("Base shows the file at the PR's base commit and adds rev=base, marked in the crumb and the chosen segment", async ({ page }, testInfo) => {
     await openFile(page, "pr=639&path=docs/terminal.md");
     await chooseMode(page, "rendered");
     await expect(page.locator("#preview svg").first()).toBeVisible();
+    const crumbBadge = page.locator("#pr-tab-file .pr-tab-file-rev");
+    await expect(crumbBadge).toHaveCount(0);
     await page.locator('[data-pr-file-rev="base"]').click();
     await expect.poll(() => param(page, "rev")).toBe("base");
+    // The crumb says Base too (its name says "at the base"), and the chosen
+    // segment takes the attention colour, not the accent Head has.
+    await expect(crumbBadge).toHaveText("Base");
+    await expect(page.locator("#pr-tab-file")).toHaveAccessibleName("File docs/terminal.md at the base");
+    const tint = await page.locator('[data-pr-file-rev="base"]').evaluate(button => getComputedStyle(button).color);
+    expect(tint).not.toBe(await page.locator("#view-rendered").evaluate(button => getComputedStyle(button).color));
+    await captureScreenshot(page, testInfo, "pr-file-desktop-base");
     await expect(facts(page)).toContainText("at 7dd6e40 (main, the base)");
     await expect(page.locator('[data-pr-file-rev="base"]')).toHaveAttribute("aria-checked", "true");
     // The base predates the diagram.
@@ -418,6 +427,16 @@ test.describe("desktop", () => {
     await page.locator('[data-pr-file-rev="head"]').click();
     await expect(threads).toContainText("1 thread on this file");
     await expect(threads).toContainText("on line");
+    await expect(crumbBadge).toHaveCount(0);
+  });
+
+  test("the header's tabs and segmented controls use the UI font, as the buttons beside them do", async ({ page }) => {
+    await openFile(page, "pr=639&path=docs/terminal.md");
+    const fonts = await page.evaluate(() => ["#pr-tab-conversation", "#pr-tab-file", "#view-rendered", "#wrap-toggle", "#pr-view-github", ".pr-file-count"]
+      .map(selector => getComputedStyle(document.querySelector(selector)!).fontFamily));
+    expect(fonts[0]).toMatch(/^Inter\b/);
+    expect(new Set(fonts.slice(0, 4)).size).toBe(1);
+    expect(fonts[5]).toBe(fonts[0]);
   });
 
   test("All files opens a file the pull request leaves unchanged, without Diff", async ({ page }) => {
