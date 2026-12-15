@@ -16,7 +16,7 @@ import { workspacePath, workspaceRoot } from "./config";
 import { captureScreenshot } from "./evidence";
 import { openChatPanel } from "./chat-helpers";
 import { expect, standardBeforeEach, test } from "./fixtures";
-import { addPendingComment, expectTouchTarget, LANDSCAPE, ownPullRequest, PORTRAIT, pushPullRequestHead, refreshPullRequest, resetGithub, resetTouchGithub } from "./pull-request-helpers";
+import { addPendingComment, expectTouchTarget, LANDSCAPE, ownPullRequest, pageWidth, PORTRAIT, pushPullRequestHead, refreshPullRequest, resetGithub, resetTouchGithub, reviewButton, submitReview } from "./pull-request-helpers";
 
 const HEAD = "c0ffee1";
 
@@ -221,11 +221,15 @@ test.describe("desktop", () => {
     await expect(page.locator("#pr-file-nav [data-pr-file-count]")).toContainText("3 of 4");
   });
 
-  test("one header arrangement in every mode, file and review state: the title on its line, the tabs and ‹ n of m › and the chooser in place", async ({ page }, testInfo) => {
+  test("one header arrangement in Conversation, Files changed and every file mode: the tabs, ‹ n of m ›, the review button and ↗ stay put", async ({ page }, testInfo) => {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await openFile(page, "pr=639&path=docs/terminal.md");
+    // A pending comment: the review button reads ✎ 1 Finish review
+    // throughout.
+    await page.goto("/");
+    await addPendingComment(page, 639, "docs/terminal.md", 5);
     // Where the header's parts are: the title's top and height (one line),
-    // the tabs' start, the file steps' end, the chooser's right edge and row.
+    // the tabs' start and row, the review button's and ↗'s start; in the
+    // file view the file steps' end and the chooser's right edge.
     const layout = () => page.evaluate(() => {
       const box = (selector: string) => document.querySelector<HTMLElement>(selector)!.getBoundingClientRect();
       const title = box("#preview-title");
@@ -233,31 +237,112 @@ test.describe("desktop", () => {
       return {
         titleTop: Math.round(title.top), titleOneLine: title.height < lineHeight * 1.5,
         tabsLeft: Math.round(box("#pr-view-control").left), tabsTop: Math.round(box("#pr-view-control").top),
+        reviewLeft: Math.round(box("#pr-view-review").left), reviewTop: Math.round(box("#pr-view-review").top),
+        githubLeft: Math.round(box("#pr-view-github").left),
+      };
+    });
+    const fileLayout = () => page.evaluate(() => {
+      const box = (selector: string) => document.querySelector<HTMLElement>(selector)!.getBoundingClientRect();
+      return {
         stepsRight: Math.round(box("#pr-file-nav").right), next: Math.round(box('#pr-file-nav [data-pr-file-direction="next"]').left),
         chooserRight: Math.round(box("#view-control").right), chooserTop: Math.round(box("#view-control").top),
       };
     });
     const seen: Awaited<ReturnType<typeof layout>>[] = [];
+    const files: Awaited<ReturnType<typeof fileLayout>>[] = [];
+    await page.goto("/?pr=639");
+    await expect(page.locator("#pr-panel-conversation .pr-timeline")).toBeVisible();
+    await expect(page.locator("#pr-view-review")).toContainText("Finish");
+    seen.push(await layout());
+    await captureScreenshot(page, testInfo, "pr-header-desktop-conversation");
+    await page.locator("#pr-tab-files").click();
+    await expect(page.locator("#pr-panel-files diffs-container").first()).toBeVisible();
+    seen.push(await layout());
+    await page.goto("/?pr=639&path=docs/terminal.md");
+    await expect(page.locator("#pr-tab-file")).toHaveAttribute("aria-selected", "true");
     for (const mode of ["rendered", "source", "diff"] as const) {
       await chooseMode(page, mode);
       seen.push(await layout());
+      files.push(await fileLayout());
     }
-    // A pending comment turns Review into Finish review.
-    await addPendingComment(page, 639, "docs/terminal.md", 5);
-    await page.reload();
-    await expect(page.locator("#pr-view-review")).toContainText("Finish review");
-    await expect(page.locator("#view-diff")).toHaveAttribute("aria-checked", "true");
-    seen.push(await layout());
     await captureScreenshot(page, testInfo, "pr-file-header-desktop-diff-pending");
     await chooseMode(page, "rendered");
+    // Rendered's Copy and Outline are there, and move nothing.
+    await expect(page.locator("#copy-source-action")).toBeVisible();
     seen.push(await layout());
+    files.push(await fileLayout());
+    await captureScreenshot(page, testInfo, "pr-file-header-desktop-rendered");
     // The next file: its crumb is wider; › stays under the pointer.
     await page.locator('#pr-file-nav [data-pr-file-direction="next"]').click();
     await expect.poll(() => param(page, "path")).toBe("src/terminal/links.test.ts");
     seen.push(await layout());
+    files.push(await fileLayout());
     expect(seen[0]!.titleOneLine).toBe(true);
     expect(seen[0]!.tabsTop).toBeGreaterThan(seen[0]!.titleTop);
+    expect(Math.abs(seen[0]!.reviewTop - seen[0]!.tabsTop)).toBeLessThan(8);
     for (const each of seen) expect(each).toEqual(seen[0]);
+    for (const each of files) expect(each).toEqual(files[0]);
+
+    // Chat open beside a narrow preview: one controls row still, ↗ on it.
+    await openChatPanel(page);
+    await expect(page.locator(".preview-shell")).toHaveAttribute("data-pr-narrow", "");
+    const tops = await page.locator("#pr-view-control, #pr-file-nav, #pr-view-review, #pr-view-github").evaluateAll(elements => elements.map(element => Math.round(element.getBoundingClientRect().top)));
+    expect(Math.max(...tops) - Math.min(...tops)).toBeLessThan(8);
+    const right = await page.locator("#pr-view-github").evaluate(element => element.getBoundingClientRect().right);
+    expect(right).toBeLessThanOrEqual(await page.locator(".preview-shell").evaluate(element => element.getBoundingClientRect().right));
+  });
+
+  test("the PR files tree keeps a row's marks whole: a long name ends in an ellipsis before them", async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/");
+    for (let line = 1; line <= 10; line += 1) await addPendingComment(page, 639, "docs/terminal-links.adoc", line);
+    await openFile(page, "pr=639&path=docs/terminal.md");
+    const rows = () => page.locator("#pr-scope-tree").evaluate(tree => [...tree.shadowRoot!.querySelectorAll<HTMLElement>('[data-type="item"][data-item-path]')].flatMap(row => {
+      const content = row.querySelector<HTMLElement>('[data-item-section="content"]');
+      const marks = row.querySelector<HTMLElement>('[data-item-section="decoration"]');
+      if (!content || !marks || !marks.textContent!.trim()) return [];
+      const name = content.getBoundingClientRect();
+      const box = marks.getBoundingClientRect();
+      return [{ path: row.dataset.itemPath!, marks: marks.textContent!.trim(), whole: [...marks.querySelectorAll<HTMLElement>("*")].every(element => {
+        // Cut at either edge (the library ends the marks at the row's end,
+        // so they would be cut from their start).
+        const part = element.getBoundingClientRect();
+        return part.width === 0 || (part.left >= box.left - 0.5 && part.right <= box.right + 0.5);
+      }), clear: name.right <= box.left + 0.5 }];
+    }));
+    await expect.poll(async () => (await rows()).find(row => row.path === "docs/terminal-links.adoc")?.marks ?? "").toContain("✎10");
+    for (const row of await rows()) {
+      expect(row.whole, `${row.path}: "${row.marks}" whole`).toBe(true);
+      expect(row.clear, `${row.path}: the name ends before "${row.marks}"`).toBe(true);
+    }
+    await captureScreenshot(page, testInfo, "pr-scope-tree-marks");
+  });
+
+  test("File details holds the layout chooser: hidden until ⋯ opens it, a stored split stays changeable, and Diff keeps ⋯'s place", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await openFile(page, "pr=639&path=docs/terminal.md");
+    await chooseMode(page, "rendered");
+    const more = page.getByRole("button", { name: "File details" });
+    const layoutBar = page.locator(".uatu-layout-toolbar");
+    await expect(more).toBeVisible();
+    await expect(more).toHaveAttribute("aria-expanded", "false");
+    await expect(layoutBar).toBeHidden();
+    const chooserRight = () => page.locator("#view-control").evaluate(element => Math.round(element.getBoundingClientRect().right));
+    const rendered = await chooserRight();
+    await more.click();
+    await expect(layoutBar).toBeVisible();
+    await layoutBar.locator("[data-layout-value='split-h']").click();
+    await expect(page.locator("#preview")).toHaveClass(/is-split-h/);
+    // Stored: a reload keeps the split, and ⋯ still leads back to Single.
+    await page.reload();
+    await expect(page.locator("#preview")).toHaveClass(/is-split-h/);
+    await more.click();
+    await layoutBar.locator("[data-layout-value='single']").click();
+    await expect(page.locator("#preview")).not.toHaveClass(/is-split/);
+    // Diff has no layout to choose: ⋯ keeps its place, out of reach.
+    await chooseMode(page, "diff");
+    await expect(more).toBeHidden();
+    expect(await chooserRight()).toBe(rendered);
   });
 
   test("the how-to says the keys once: × folds it on this device, Files changed keeps a ? to open it, and the file view's Diff then shows neither", async ({ page }, testInfo) => {
@@ -350,9 +435,12 @@ test.describe("desktop, a narrow preview beside Chat", () => {
     await openFile(page, "pr=639&path=docs/terminal.md");
     await chooseMode(page, "rendered");
     const more = page.getByRole("button", { name: "File details" });
-    // Wide: everything shows, no File details.
-    await expect(more).toBeHidden();
+    // Wide: everything shows but the layout chooser, which File details
+    // holds.
+    await expect(more).toHaveAttribute("aria-expanded", "false");
     await expect(page.locator(".pr-file-threads")).toContainText("1 thread on this file");
+    await expect(facts(page).locator(".pr-file-facts-text")).toBeVisible();
+    await expect(page.locator(".uatu-layout-toolbar")).toBeHidden();
     await openChatPanel(page);
     await expect(page.locator(".preview-shell")).toHaveAttribute("data-pr-narrow", "");
     await expect(more).toBeVisible();
@@ -644,6 +732,89 @@ test.describe("touch", () => {
     await page.goBack();
     await expect.poll(() => param(page, "path")).toBe("docs/terminal.md");
     await expect(page.locator("#preview h1", { hasText: "Terminal" })).toBeVisible();
+  });
+
+  test("two-digit counts: nothing scrolls sideways, the file's name stays whole, and Finish review keeps its count", async ({ page, request }, testInfo) => {
+    await resetTouchGithub(page, request);
+    // Eleven threads (ten from a submitted review) and ten pending comments
+    // on docs/terminal.md.
+    for (let line = 1; line <= 10; line += 1) await addPendingComment(page, 639, "docs/terminal.md", line);
+    await submitReview(page, 639);
+    for (let line = 1; line <= 10; line += 1) await addPendingComment(page, 639, "docs/terminal.md", line);
+    const finish = reviewButton(page);
+    const box = (locator: typeof finish) => locator.evaluate(element => { const rect = element.getBoundingClientRect(); return { left: rect.left, right: rect.right, top: rect.top }; });
+    // The count shows whole; where the row is short of room "review" goes,
+    // never past the screen's edge.
+    const finishFits = async (neighbour: typeof finish) => {
+      await expect(finish).toHaveAccessibleName("Finish review (10)");
+      await expect(finish.locator(".pr-header-review-count")).toHaveText("✎ 10");
+      expect(await finish.locator(".pr-header-review-count").evaluate(element => {
+        const count = element.getBoundingClientRect();
+        const label = element.parentElement!.getBoundingClientRect();
+        return count.top >= label.top - 0.5 && count.bottom <= label.bottom + 0.5 && count.right <= label.right + 0.5;
+      })).toBe(true);
+      const own = await box(finish);
+      expect(own.right).toBeLessThanOrEqual(390);
+      expect(own.left).toBeGreaterThanOrEqual((await box(neighbour)).right);
+    };
+    const wholeName = (locator: typeof finish) => locator.evaluate(element => element.scrollWidth <= element.clientWidth + 1);
+
+    await page.goto("/?pr=639&path=docs/terminal.md");
+    await page.locator("#view-diff").click();
+    const header = page.locator('.pr-file-header[data-file-header="docs/terminal.md"]');
+    await expect(header).toBeVisible();
+    await expect(header.locator(".gh-count-pending")).toHaveText(/✎ 10/);
+    await expect(header.locator(".pr-file-name")).toHaveText("terminal.md");
+    expect(await wholeName(header.locator(".pr-file-name"))).toBe(true);
+    // The facts that don't fit go whole, the line counts first: none shows cut.
+    expect(await header.locator(".pr-file-facts-row > :not([hidden])").evaluateAll(elements => elements.filter(element => {
+      const box = element.getBoundingClientRect();
+      const row = element.parentElement!.getBoundingClientRect();
+      return box.width > 0 && box.top < row.bottom && (box.left < row.left - 0.5 || box.right > row.right + 0.5);
+    }).length)).toBe(0);
+    await finishFits(page.locator('#pr-file-nav [data-pr-file-direction="next"]'));
+    expect(await pageWidth(page)).toBeLessThanOrEqual(390);
+    await captureScreenshot(page, testInfo, "pr-file-touch-two-digit-diff");
+
+    // Rendered, folded: the chooser, 💬 21 and File details on one row.
+    await page.locator("#view-rendered").click();
+    await expect(page.locator("#preview h1", { hasText: "Terminal" })).toBeVisible();
+    const more = page.getByRole("button", { name: "File details" });
+    const rowTop = await page.locator("#view-rendered").evaluate(element => element.getBoundingClientRect().top);
+    expect(Math.abs((await box(more)).top - rowTop)).toBeLessThan(8);
+    expect(await page.locator("#preview").evaluate(element => element.getBoundingClientRect().top)).toBeLessThanOrEqual(220);
+    expect(await pageWidth(page)).toBeLessThanOrEqual(390);
+    // Unfolded, the threads' note stays inside its border, named by what it
+    // shows.
+    await more.click();
+    const note = page.locator(".pr-file-threads");
+    await expect(note).toHaveAccessibleName("11 threads · 10 pending on this file");
+    expect(await note.evaluate(element => {
+      const box = element.getBoundingClientRect();
+      const text = element.querySelector(".pr-file-threads-text")!.getBoundingClientRect();
+      return text.top >= box.top && text.bottom <= box.bottom;
+    })).toBe(true);
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await captureScreenshot(page, testInfo, "pr-file-touch-two-digit-details");
+    await more.click();
+
+    // Base, folded: the Base badge, and ⋯ still on the chooser's row.
+    await page.goto("/?pr=639&path=docs/terminal.md&rev=base");
+    await expect(page.locator(".pr-file-bar .pr-file-rev-badge")).toBeVisible();
+    const baseRowTop = await page.locator("#view-rendered").evaluate(element => element.getBoundingClientRect().top);
+    expect(Math.abs((await box(more)).top - baseRowTop)).toBeLessThan(8);
+    expect(await pageWidth(page)).toBeLessThanOrEqual(390);
+    await captureScreenshot(page, testInfo, "pr-file-touch-two-digit-base");
+
+    // Files changed: Finish review clear of Jump to file, every file's
+    // name whole.
+    await page.goto("/?pr=639&tab=files");
+    await expect(page.locator("#pr-panel-files diffs-container").first()).toBeVisible();
+    await finishFits(page.locator("#pr-tab-files"));
+    expect((await box(finish)).right).toBeLessThanOrEqual((await box(page.locator("#pr-view-jump"))).left);
+    for (const name of await page.locator("#pr-panel-files .pr-file-name").all()) expect(await wholeName(name)).toBe(true);
+    expect(await pageWidth(page)).toBeLessThanOrEqual(390);
+    await captureScreenshot(page, testInfo, "pr-files-touch-two-digit");
   });
 
   test("folded on Base, a Base badge stays beside the chooser; the document still starts within 220px", async ({ page, request }, testInfo) => {

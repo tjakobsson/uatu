@@ -15551,9 +15551,6 @@ html[data-ui-mode="touch"] .pr-file-count-long { display: none; }
 
 html[data-ui-mode="touch"] .pr-file-count-short { display: inline; }
 
-/* Desktop: the review button and Jump to file stay after the stepper. */
-html[data-ui-mode="desktop"][data-preview-kind="pull-request"] #pr-file-nav:not([hidden]) ~ #pr-view-review { margin-left: 0; }
-
 /* Touch: the pinned row is "‹ Files", ‹ n/m ›, Review. The file's name is
    the title row (#n · path), whose #n opens Conversation in one tap. */
 html[data-ui-mode="touch"] #pr-view-control[data-file-open] [data-pr-tab="conversation"],
@@ -15754,17 +15751,38 @@ html[data-ui-mode="touch"] .pr-file-modes .view-segment { min-height: 44px; min-
    opens them in Diff, and File details (⋯). Unfolded, it shows the facts,
    Head / Base, the threads' summary and the layout chooser. A notice that
    asks for something (new commits) shows folded too. */
-.pr-file-more, .pr-file-threads-chip { display: none; }
+.pr-file-threads-chip { display: none; }
 
-:is(html[data-ui-mode="touch"], .preview-shell[data-pr-narrow]) .pr-file-more {
+.pr-file-bar .pr-file-more {
   display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 2rem; height: 2rem; padding: 0;
   border: 1px solid var(--border-soft); border-radius: 0.5rem; background: var(--surface-muted); color: var(--text-strong);
   font: inherit; font-size: 1.2rem; line-height: 1; cursor: pointer;
 }
 
-:is(html[data-ui-mode="touch"], .preview-shell[data-pr-narrow]) .pr-file-more[aria-expanded="true"] { border-color: var(--accent); color: var(--accent); }
+.pr-file-bar .pr-file-more[aria-expanded="true"] { border-color: var(--accent); color: var(--accent); }
 
-:is(html[data-ui-mode="touch"], .preview-shell[data-pr-narrow]) .pr-file-more:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.pr-file-bar .pr-file-more:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* A wide desktop preview shows the bar whole; File details (⋯, at the end
+   of the bar's first row) holds only the layout chooser, Single / Side by
+   side / Stacked, which this view rarely needs. Its place is kept where
+   there is no layout to choose (Diff, an image), so the view chooser never
+   moves. */
+html[data-ui-mode="desktop"][data-preview-kind="pull-request"] .preview-shell:not([data-pr-narrow]) > .pr-file-bar {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0.45rem;
+}
+
+html[data-ui-mode="desktop"] .preview-shell:not([data-pr-narrow]) > .pr-file-bar > .pr-file-row { grid-column: 1; grid-row: 1; }
+
+html[data-ui-mode="desktop"] .preview-shell:not([data-pr-narrow]) > .pr-file-bar > .pr-file-more { grid-column: 2; grid-row: 1; }
+
+html[data-ui-mode="desktop"] .preview-shell:not([data-pr-narrow]) > .pr-file-bar > .pr-file-threads-slot { grid-column: 1 / -1; }
+
+html[data-ui-mode="desktop"] .preview-shell:not([data-pr-narrow]) > .pr-file-bar > .pr-file-threads-slot:empty { display: none; }
+
+html[data-ui-mode="desktop"] .preview-shell:not([data-pr-narrow]):not(:has(> .uatu-layout-toolbar)) > .pr-file-bar > .pr-file-more { visibility: hidden; }
+
+html[data-ui-mode="desktop"] .preview-shell:not([data-pr-narrow]) > .pr-file-bar:not(.is-expanded) ~ .uatu-layout-toolbar { display: none; }
 
 html[data-ui-mode="touch"] .pr-file-bar .pr-file-more { width: 44px; height: 44px; }
 
@@ -15845,36 +15863,42 @@ html[data-ui-mode="touch"] .uatu-layout-toolbar-segment { min-height: 44px; min-
 
 html[data-ui-mode="touch"] .pr-scope .tree-empty .gh-button { min-height: 44px; }
 
-/* Desktop: the title keeps a readable width. When the tabs row and the
-   title can't share a line, the tabs row takes the next one, so the title
-   never wraps into a narrow column; the repository breaks between words. */
+/* Desktop: one header arrangement for Conversation, Files changed and the
+   file view, in every mode and review state. The title takes its own line
+   (a readable width, never a narrow column; the repository breaks between
+   words) and the controls row the next: the tabs (and the file's crumb) at
+   its start; then, from its end, Open on GitHub, the review button, Jump to
+   file or ‹ n of m ›, and Rendered's Copy and Outline. So nothing moves
+   between the tabs, and what comes and goes (Copy and Outline, the crumb,
+   Jump to file) never moves the review button, ↗ or the file steps. The row
+   never wraps: short of room, the crumb shortens and the review button's
+   words give way. In the file bar, the view chooser is the last control,
+   so Wrap and Head / Base appearing never move it either. */
 html[data-ui-mode="desktop"][data-preview-kind="pull-request"] .preview-header { flex-wrap: wrap; row-gap: 0.55rem; }
 
-html[data-ui-mode="desktop"][data-preview-kind="pull-request"] .preview-heading { flex: 1 1 18rem; }
+html[data-ui-mode="desktop"][data-preview-kind="pull-request"] .preview-heading { flex: 1 1 100%; }
 
-html[data-ui-mode="desktop"][data-preview-kind="pull-request"] .preview-toolbar { flex-wrap: wrap; max-width: 100%; }
+html[data-ui-mode="desktop"][data-preview-kind="pull-request"] .preview-toolbar { flex: 1 1 100%; flex-wrap: nowrap; min-width: 0; }
 
 html[data-ui-mode="desktop"][data-preview-kind="pull-request"] #preview-title { line-height: 1.35; }
 
 html[data-preview-kind="pull-request"] #preview-path { word-break: normal; overflow-wrap: anywhere; }
 
-/* Desktop file view: one arrangement in every mode and review state. The
-   title takes its own line and the tabs row the next, the tabs at its start
-   and ‹ n of m › at its end, so neither moves when Rendered's Copy and
-   Outline come and go, Review becomes Finish review, or the file's crumb
-   changes width. In the file bar, the view chooser is the last control, so
-   Wrap and Head / Base appearing never move it either. */
-html[data-ui-mode="desktop"][data-preview-kind="pull-request"] .preview-header:has(#pr-view-control[data-file-open]) .preview-heading { flex-basis: 100%; }
+html[data-ui-mode="desktop"][data-preview-kind="pull-request"] #pr-view-control:not([hidden]) { flex: 0 1 auto; min-width: 0; margin-right: auto; }
 
-html[data-ui-mode="desktop"][data-preview-kind="pull-request"] .preview-header:has(#pr-view-control[data-file-open]) .preview-toolbar { flex: 1 1 100%; }
+html[data-ui-mode="desktop"][data-preview-kind="pull-request"] #pr-view-control .view-segment:not(#pr-tab-file) { flex: 0 0 auto; }
+
+html[data-ui-mode="desktop"][data-preview-kind="pull-request"] #preview-action-bar { order: 1; }
+
+html[data-ui-mode="desktop"][data-preview-kind="pull-request"] :is(#pr-file-nav, #pr-view-jump):not([hidden]) { order: 2; margin-left: 0; }
+
+html[data-ui-mode="desktop"][data-preview-kind="pull-request"] #pr-view-review:not([hidden]) { order: 3; margin-left: 0; }
+
+html[data-ui-mode="desktop"][data-preview-kind="pull-request"] #pr-view-github:not([hidden]) { order: 4; flex: 0 0 auto; }
 
 /* The type chip ("markdown") comes and goes with the mode; the meta line
    keeps its height either way. */
-html[data-ui-mode="desktop"][data-preview-kind="pull-request"] .preview-header:has(#pr-view-control[data-file-open]) .preview-meta { min-height: 1.2rem; }
-
-html[data-ui-mode="desktop"][data-preview-kind="pull-request"] .preview-shell:not([data-pr-narrow]) #pr-view-control[data-file-open] ~ #pr-file-nav:not([hidden]) { order: 1; margin-left: 0; }
-
-html[data-ui-mode="desktop"][data-preview-kind="pull-request"] .preview-shell:not([data-pr-narrow]) #pr-view-control[data-file-open] ~ #pr-view-review:not([hidden]) { margin-left: auto; }
+html[data-ui-mode="desktop"][data-preview-kind="pull-request"] .preview-meta { min-height: 1.2rem; }
 
 /* A narrow desktop preview (Chat open beside it, data-pr-narrow): the
    eyebrow goes and Files changed reads Files, so the tabs row fits on one

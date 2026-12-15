@@ -489,7 +489,9 @@ function removeChrome(): void {
 // Touch folds the bar to one row: the view chooser, the threads' count (it
 // opens them in Diff) and File details, which shows the rest (the revision
 // and its Head / Base, size, the threads' summary, the layout chooser).
-// Desktop has the room and shows it all. Kept for the page, file to file.
+// A wide desktop preview has the room and shows it all but the layout
+// chooser, which File details holds there too. Kept for the page, file to
+// file.
 let detailsShown = false;
 
 function syncDetailsShown(bar: HTMLElement): void {
