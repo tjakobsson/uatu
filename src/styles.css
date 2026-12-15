@@ -5532,11 +5532,14 @@ html[data-ui-mode="touch"] .files-query-control:not(.is-open):has(input:placehol
   background: light-dark(rgba(255, 255, 255, 0.6), rgba(255, 255, 255, 0.06));
 }
 
+/* The chosen segment reads at a glance: a raised chip with an accent ring
+   and heavier accent text, not only a lighter background. */
 .view-segment.is-active,
 .wrap-control .view-segment[aria-pressed="true"] {
   background: var(--surface-raised);
   color: var(--accent);
-  box-shadow: 0 1px 2px rgba(36, 41, 47, 0.08);
+  font-weight: 650;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent), 0 1px 2px rgba(36, 41, 47, 0.12);
 }
 
 /* The view chooser's active segment is non-interactive (it's already
