@@ -70,7 +70,7 @@ Each repository's GitHub summary SHALL carry one status: `ready`, `no-pull-reque
 - **THEN** the view's banner explains it once, the pane shows a one-line `Rate-limited · sending paused` tag with Retry, and the Files pane does not repeat it
 - **AND** when GitHub named the reset time and it is still ahead, both say when sending can resume: the tag reads `sending paused until 14:32` and the banner `the limit resets at 14:32, in 12 min`
 - **AND** the review bar says only why its own Discard and Finish buttons wait
-- **AND** the tabs row's Review (or Finish review) carries a ⏸ mark with the reason as its description and tooltip, so the pause is in sight where the banner and the pane aren't (the file view, a phone's Preview tab)
+- **AND** the tabs row's Review (or Finish review) and the Pull request pane's carry a drawn pause sign (two bars in a ring, not a character a font may draw as an emoji square) with the reason as their description and tooltip, so the pause is in sight where the banner and the pane's notice aren't (the file view, a phone's Preview tab)
 
 #### Scenario: Retrying from a stale notice
 - **WHEN** the user activates Retry on a stale notice

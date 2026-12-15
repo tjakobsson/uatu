@@ -151,3 +151,11 @@ export function omittedNoteHtml(notes: readonly string[], href: string): string 
   if (notes.length === 0) return "";
   return `<p class="pr-omitted" role="note" data-pr-omitted>${notes.map(note => escapeHtml(note)).join(". ")}. ${externalLink(href, "Open on GitHub")}</p>`;
 }
+
+// Sending to GitHub is paused (a rate limit, GitHub unreachable): the mark a
+// review button carries, a drawn pause sign (two bars in a ring), not the
+// ⏸ character, which fonts draw as a coloured emoji square. Decoration: the
+// button's title and description say why.
+export function pausedMarkHtml(className = ""): string {
+  return `<span class="gh-paused-mark${className ? ` ${className}` : ""}" aria-hidden="true"><svg viewBox="0 0 16 16" width="14" height="14" focusable="false"><circle cx="8" cy="8" r="6.75" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M6.4 5.4v5.2M9.6 5.4v5.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></span>`;
+}

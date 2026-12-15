@@ -46,6 +46,7 @@ import {
   externalLink,
   mergeLinkHtml,
   mockNotice,
+  pausedMarkHtml,
   repositoryName,
   reviewDecisionBadge,
   reviewerBadge,
@@ -581,6 +582,7 @@ function summaryHtml(pr: PullRequestSummary): string {
   const finishPaused = pending > 0 && paused !== null;
   const reviewTitle = !open ? "This pull request is closed for review"
     : finishPaused ? `${paused} Your comments stay pending.`
+    : paused ? paused
     : pending > 0 ? "Finish your review: publish your pending comments as a comment, approval or change request"
     : "Approve, comment or request changes, with a summary and any line comments";
   // Always in view, even in a short pane: the top row (state and decision;
@@ -609,7 +611,7 @@ function summaryHtml(pr: PullRequestSummary): string {
       <p class="pr-pane-status ${toneClass}" title="${escapeHtmlAttribute([readiness.headline, ...readiness.reasons.slice(1)].join(" "))}"><span class="pr-pane-status-checks">${checksSummaryHtml(pr.checks)}</span> · <span>${escapeHtml(readiness.headline)}</span></p>
       ${open && readiness.pendingNote ? `<p class="pr-pane-pending"><span class="pr-pane-pending-full">${escapeHtml(readiness.pendingNote)}</span><span class="pr-pane-pending-short" aria-hidden="true">Finish your review before merging.</span></p>` : ""}
       <div class="pr-pane-actions">
-        <button type="button" class="gh-button${pending > 0 ? " gh-button-primary" : ""}" data-pr-action="review"${open && !finishPaused ? "" : " disabled"}${finishPaused ? ` aria-describedby="pr-pane-paused"` : ""} title="${escapeHtmlAttribute(reviewTitle)}">${reviewActionLabel(pending)}</button>
+        <button type="button" class="gh-button${pending > 0 ? " gh-button-primary" : ""}" data-pr-action="review"${open && !finishPaused ? "" : " disabled"}${open && paused ? ` aria-describedby="pr-pane-paused"` : ""} title="${escapeHtmlAttribute(reviewTitle)}">${open && paused ? pausedMarkHtml() : ""}${reviewActionLabel(pending)}</button>
         ${open ? mergeLinkHtml(pr.url, readiness.tone === "ready" && !readiness.stale, "pr-pane-merge") : externalLink(pr.url, "View on GitHub")}
         <button type="button" class="pr-pane-disclosure" data-pr-details-toggle aria-expanded="${open_}" aria-controls="pr-pane-details"${open_ && !float ? "" : " data-pane-essential-end"}>
           <span class="pr-pane-disclosure-label">Details</span>

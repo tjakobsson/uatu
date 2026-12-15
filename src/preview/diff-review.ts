@@ -47,7 +47,7 @@
 import { githubWritesPausedReason, sendBlockedReason } from "../github/availability";
 import { githubApi } from "../github/client";
 import { pullRequestStore } from "../github/pull-request-store";
-import { age, avatar, omittedNoteHtml, omittedNotes, shortOid } from "../github/present";
+import { age, avatar, omittedNoteHtml, omittedNotes, pausedMarkHtml, shortOid } from "../github/present";
 import type { DiffSide, PendingComment, PullRequestDetail, PullRequestFile, ReviewThread } from "../shared/github-contract";
 import { escapeHtml, escapeHtmlAttribute } from "../shared/html";
 import { appState } from "../shell/state";
@@ -1299,7 +1299,7 @@ export function renderReviewBar(bar: HTMLElement, detail: PullRequestDetail, rep
   // The tabs row's button says sending is paused itself: the sidebar's
   // notice may be out of sight (touch's Preview tab, a closed pane, the
   // file view without the banner).
-  const pausedMark = paused && header ? `<span class="pr-header-paused" aria-hidden="true">⏸</span>` : "";
+  const pausedMark = paused && header ? pausedMarkHtml("pr-header-paused") : "";
   bar.hidden = false;
   if (detail.pendingReview && count > 0) {
     const comments = plural(count, "pending comment", "pending comments");

@@ -209,7 +209,7 @@ test.describe("desktop", () => {
     await expect(banner(page)).toContainText("GitHub rate limit reached.");
   });
 
-  test("a file open when sending pauses: the tabs row's Review says so; without a credential the sidebar keeps naming the viewed pull request", async ({ page, request }) => {
+  test("a file open when sending pauses: the tabs row's Review says so; without a credential the sidebar keeps naming the viewed pull request", async ({ page, request }, testInfo) => {
     await resetGithub(page, request);
     await page.goto("/?pr=639&path=docs/terminal.md");
     await expect(page.locator("#preview h1", { hasText: "Terminal" })).toBeVisible();
@@ -217,9 +217,19 @@ test.describe("desktop", () => {
     await expect(review).toHaveText("Review");
     await chooseScenario(page, "rate-limited");
     // The file view has no banner: the button itself carries the pause.
-    await expect(review.locator(".pr-header-paused")).toBeVisible();
+    // A drawn pause sign, not a character a font draws as an emoji square.
+    const mark = review.locator(".pr-header-paused");
+    await expect(mark).toBeVisible();
+    await expect(mark.locator("svg")).toHaveCount(1);
+    expect(await mark.evaluate(element => (element as HTMLElement).innerText.trim())).toBe("");
     await expect(review).toHaveAccessibleDescription(/rate limit is exhausted; sending is paused/);
     await expect(review).toHaveAttribute("title", /rate limit is exhausted/);
+    // The pane's Review carries it too, and says why.
+    const paneReview = pane(page).locator('[data-pr-action="review"]');
+    await expect(paneReview.locator(".gh-paused-mark svg")).toBeVisible();
+    await expect(paneReview).toHaveAccessibleName("Review");
+    await expect(paneReview).toHaveAccessibleDescription(/Rate-limited · sending paused/);
+    await captureScreenshot(page, testInfo, "pr-read-paused-marks");
 
     // No credential: the preview still shows #639, and so does the sidebar.
     await chooseScenario(page, "no-credential");
