@@ -1,6 +1,7 @@
 import { test as base, expect } from "./fixtures";
 import { withEngineBrowsers } from "./page-diagnostics";
 import { writeFile } from "node:fs/promises";
+import { evidenceRequested } from "./evidence";
 
 const test = withEngineBrowsers(base);
 for (const engine of ["chromium", "webkit"] as const) test.describe(`hold and sparse queue ${engine}`, () => {
@@ -40,7 +41,7 @@ test("sparse pending entries grow from one to two to five beside busy workers", 
         return Math.min(node.clientHeight, node.scrollHeight) >= Math.min(node.scrollHeight, row.height * Math.min(node.querySelectorAll(".chat-queued-message").length, 2));
       })).toBe(true);
       sizes.push(await page.locator("#chat-queue").evaluate(node => node.getBoundingClientRect().height));
-      await page.screenshot({ path: info.outputPath(`sparse-${count}.png`) });
+      if (evidenceRequested()) await page.screenshot({ path: info.outputPath(`sparse-${count}.png`) });
     }
     expect(sizes[1]).toBeGreaterThan(sizes[0]! + 30);
     expect(sizes[2]).toBeGreaterThan(sizes[1]! + 30);
