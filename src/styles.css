@@ -14966,6 +14966,13 @@ html[data-ui-mode="touch"]:has(.pr-composer-box:focus-within) .pr-toast { bottom
 
 .gh-dialog-reason:empty { display: none; }
 
+/* ⌘/Ctrl+Enter with no review type chosen: the choice is asked for (focus
+   on it, an attention ring) and the footer's reason stands out, until one
+   is chosen. */
+.gh-choice-list.is-asking { border-radius: 0.55rem; outline: 2px solid var(--gh-attention-border); outline-offset: 3px; }
+
+.gh-dialog-reason.is-asking { color: var(--text-strong); font-weight: 600; }
+
 /* Pinned to the dialog's bottom edge: on a phone the dialog opens at its top
    and the buttons stay in reach. */
 .gh-dialog-footer {

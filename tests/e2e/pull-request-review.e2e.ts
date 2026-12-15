@@ -169,6 +169,8 @@ test("Request changes needs a summary, then publishes the pending comment with i
 test("Discard review asks first, then removes the pending review", async ({ page }) => {
   await addLineComment(page, "A comment to throw away.");
   const discard = page.locator("[data-review-discard]:visible").first();
+  // Named by its visible words first (WCAG 2.5.3).
+  await expect(discard).toHaveAccessibleName("Discard review (1 pending comment)");
   await discard.click();
   const confirm = page.locator(".gh-dialog").filter({ hasText: "Discard your pending review?" });
   await expect(confirm).toBeVisible();
@@ -188,6 +190,7 @@ test("Discard review in Finish review says so too, and the dialog stays open on 
   await addLineComment(page, "Another comment to throw away.");
   await reviewButton(page).click();
   const dialog = reviewDialog(page);
+  await expect(dialog.locator("[data-review-discard]")).toHaveAccessibleName("Discard review (1 pending comment)");
   await dialog.locator("[data-review-discard]").click();
   await page.locator('dialog[open][aria-label="Discard pending review"] [data-dialog-confirm]').click();
   await expect(dialog.locator(".gh-pending-list li")).toHaveCount(0);
@@ -363,16 +366,24 @@ test.describe("inline review", () => {
     await expect(page.locator("#pr-panel-conversation .pr-event", { hasText: "Posted with the keyboard." })).toBeVisible();
     await expect(composer).toHaveValue("");
 
-    // The summary: the same hint, and the same keys. Until Submit can go
-    // they do nothing, and the footer says why.
+    // The summary: the same hint, and the same keys. With no review type
+    // chosen they move to the choice, which the footer's reason describes;
+    // choosing clears the ask.
     await reviewButton(page).click();
     await expect(dialog.locator(".gh-dialog-label-row .pr-composer-hint")).toHaveText("Markdown · Ctrl+Enter to submit");
     const summary = dialog.locator("#gh-review-summary");
     await summary.fill("Submitted with the keyboard.");
     await summary.press("Control+Enter");
     await expect(dialog).toBeVisible();
-    await expect(dialog.locator("[data-submit-reason]")).toHaveText("Choose Comment, Approve or Request changes.");
-    await dialog.locator('input[value="COMMENT"]').check();
+    const choices = dialog.getByRole("radiogroup", { name: "Review type" });
+    await expect(dialog.locator('input[value="COMMENT"]')).toBeFocused();
+    await expect(choices).toHaveAccessibleDescription("Choose Comment, Approve or Request changes.");
+    await expect(choices).toHaveClass(/is-asking/);
+    await expect(dialog.locator("[data-submit-reason]")).toHaveClass(/is-asking/);
+    await page.keyboard.press("Space");
+    await expect(dialog.locator('input[value="COMMENT"]')).toBeChecked();
+    await expect(choices).not.toHaveClass(/is-asking/);
+    await expect(choices).not.toHaveAttribute("aria-describedby");
     await summary.press("Control+Enter");
     await expect(dialog).toBeHidden();
     await expect(page.locator('[data-pr-live="status"]')).toHaveText("Review submitted on #642: Comment, 1 comment published.");

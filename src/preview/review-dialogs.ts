@@ -335,6 +335,12 @@ export function reviewActionLabel(pending: number): string {
   return pending > 0 ? `Finish review (${pending})` : "Review";
 }
 
+// Discard review's name: its visible words first (WCAG 2.5.3, so voice
+// control finds it by what it shows), then what it deletes.
+export function discardReviewLabel(pending: number): string {
+  return `Discard review (${plural(pending, "pending comment", "pending comments")})`;
+}
+
 // The review dialog's final button names what it publishes.
 export function submitReviewLabel(choice: ReviewEvent | null): string {
   return choice === "APPROVE" ? "Publish approval" : choice === "REQUEST_CHANGES" ? "Request changes" : choice === "COMMENT" ? "Post comment review" : "Submit review";
@@ -406,6 +412,8 @@ const REVIEW_CHOICES: { event: ReviewEvent; label: string; description: string }
   { event: "REQUEST_CHANGES", label: "Request changes", description: "Feedback that must be addressed before merging." },
 ];
 
+const NO_CHOICE_REASON = "Choose Comment, Approve or Request changes.";
+
 // Why Submit review is disabled, first reason first; null when it can go.
 // `editing` names the pending comment whose edit is open: submitting then
 // would publish its old text and lose the edit.
@@ -426,7 +434,7 @@ export function reviewSubmitReason(input: {
   if (input.unsent) return input.unsent === 1 ? "Add your unsent comment to the review, or leave it as a draft." : `Add your ${input.unsent} unsent comments to the review, or leave them as drafts.`;
   const tooLong = bodyLengthCheck(input.summary.length).tooLong;
   if (tooLong) return `Summary: ${tooLong}`;
-  if (!input.choice) return "Choose Comment, Approve or Request changes.";
+  if (!input.choice) return NO_CHOICE_REASON;
   if (input.choice === "COMMENT" && blank && input.pendingComments === 0) return "Write a summary or add a line comment first.";
   if (input.choice === "REQUEST_CHANGES" && blank) return "Say what needs to change in the summary.";
   return null;
@@ -537,7 +545,7 @@ export function openSubmitReviewDialog(target: Target, options: DialogOptions = 
       <div class="gh-dialog-label-row"><label class="gh-dialog-label" for="gh-review-summary">Summary <span class="gh-dialog-label-need" data-summary-need></span></label><span class="pr-composer-hint">Markdown · ${escapeHtml(submitShortcutLabel())} to submit</span></div>
       <textarea id="gh-review-summary" class="gh-input" rows="3">${escapeHtml(summary)}</textarea>
       <p class="gh-field-counter" data-summary-counter aria-live="polite" hidden></p>
-      <div class="gh-choice-list" role="radiogroup" aria-label="Review type">
+      <div class="gh-choice-list" role="radiogroup" aria-label="Review type" data-review-choices>
         ${REVIEW_CHOICES.map(item => {
           const disabled = closed || own && item.event !== "COMMENT";
           return `<label class="gh-choice${disabled ? " is-disabled" : ""}${choice === item.event ? " is-selected" : ""}">
@@ -549,7 +557,7 @@ export function openSubmitReviewDialog(target: Target, options: DialogOptions = 
       <div class="gh-dialog-section-row">
         <h3 class="gh-dialog-section">Pending comments · ${comments.length}</h3>
         <span class="gh-dialog-section-actions">
-          ${comments.length > 0 ? `<button type="button" class="gh-link-button" data-review-discard aria-label="Discard your pending review (${plural(comments.length, "comment", "comments")})"${pausedAttribute}>Discard review…</button>` : ""}
+          ${comments.length > 0 ? `<button type="button" class="gh-link-button" data-review-discard aria-label="${discardReviewLabel(comments.length)}"${pausedAttribute}>Discard review…</button>` : ""}
           ${closed ? "" : `<button type="button" class="gh-button" data-review-add-lines title="Close this dialog and comment on lines in Files changed; your summary and verdict are kept">Add line comments</button>`}
         </span>
       </div>
@@ -572,7 +580,7 @@ export function openSubmitReviewDialog(target: Target, options: DialogOptions = 
       </ul>`}
       <p class="gh-dialog-error" role="alert" hidden></p>
       <div class="gh-dialog-footer">
-        <p class="gh-dialog-reason" data-submit-reason></p>
+        <p class="gh-dialog-reason" id="gh-review-submit-reason" data-submit-reason></p>
         <span class="gh-dialog-attribution">As <strong>@${escapeHtml(detail.viewer)}</strong> · publishes ${plural(comments.length, "comment", "comments")}</span>
         <span class="gh-dialog-actions">
           <button type="button" class="gh-button" data-dialog-cancel>Cancel</button>
@@ -615,17 +623,30 @@ export function openSubmitReviewDialog(target: Target, options: DialogOptions = 
     textarea.addEventListener("input", () => { summary = textarea.value; save(); sync(); });
     // ⌘/Ctrl+Enter submits, as it does in the composers; while Submit
     // waits, its reason is already in the footer.
+    // With no review type chosen it moves to the choice instead, which says
+    // why (and the footer's reason stands out) until one is chosen.
+    const choices = body.querySelector<HTMLElement>("[data-review-choices]")!;
     textarea.addEventListener("keydown", event => {
       if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey)) return;
       event.preventDefault();
       if (!submit.disabled) submit.click();
+      else if (reason.textContent === NO_CHOICE_REASON) askForChoice();
     });
+    const askForChoice = () => {
+      choices.classList.add("is-asking");
+      choices.setAttribute("aria-describedby", reason.id);
+      reason.classList.add("is-asking");
+      body.querySelector<HTMLInputElement>("input[name=gh-review-event]:not(:disabled)")?.focus();
+    };
     for (const radio of body.querySelectorAll<HTMLInputElement>("input[name=gh-review-event]")) {
       radio.addEventListener("change", () => {
         choice = radio.value as ReviewEvent;
         keptChoices.set(choiceKey, choice);
         save();
         for (const option of body.querySelectorAll(".gh-choice")) option.classList.toggle("is-selected", option.contains(radio));
+        choices.classList.remove("is-asking");
+        choices.removeAttribute("aria-describedby");
+        reason.classList.remove("is-asking");
         sync();
       });
     }

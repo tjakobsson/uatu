@@ -57,7 +57,7 @@ import { onUiModeChange } from "../shell/ui-mode";
 import type { DiffStyle } from "../shared/types";
 import { createComposer, type Composer } from "./pr-composer";
 import { draftAlreadySent, matchingComments, prDrafts } from "./pr-drafts";
-import { confirmDiscardPendingComment, confirmDiscardReview, openSubmitReviewDialog, reviewActionLabel, reviewDiscardedMessage, showToast, trackDialogFooter } from "./review-dialogs";
+import { confirmDiscardPendingComment, confirmDiscardReview, discardReviewLabel, openSubmitReviewDialog, reviewActionLabel, reviewDiscardedMessage, showToast, trackDialogFooter } from "./review-dialogs";
 import { anchorLabel, filePathHtml, filterJumpPaths, firstCommentLine, inlineComposerPrompt, lineOptionText, moveLineIndex } from "./diff-review-lines";
 import { inTreeOrder } from "../shared/tree-order";
 import { presentationLocalStorage } from "../shell/presentation-storage";
@@ -1340,7 +1340,7 @@ export function renderReviewBar(bar: HTMLElement, detail: PullRequestDetail, rep
       : `<span class="gh-pill gh-pill-solid-attention">Review in progress</span>
       <span class="pr-review-bar-text"><strong>${comments}</strong> on #${pr.number} · visible only to you until submitted</span>
       <span class="pr-review-bar-actions">
-        <button type="button" class="gh-button" data-review-discard aria-label="Discard your pending review (${plural(count, "comment", "comments")})"${pausedAttributes}>Discard review</button>
+        <button type="button" class="gh-button" data-review-discard aria-label="${discardReviewLabel(count)}"${pausedAttributes}>Discard review</button>
       </span>
       ${reason}`;
   } else {
