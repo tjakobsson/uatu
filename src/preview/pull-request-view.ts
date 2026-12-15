@@ -78,6 +78,7 @@ import { hideViewToggle } from "./view-mode";
 import { deferHiddenPreview } from "./deferred";
 import { createComposer, tabKeyIndex, type Composer } from "./pr-composer";
 import { mountFilesChanged, renderReviewBar, type FilesChangedView } from "./diff-review";
+import { openSwitcher } from "../shell/switcher";
 import { onUiModeChange } from "../shell/ui-mode";
 import { revealPreviewSurface } from "../shell/tab-bar";
 import { ADD_LINE_COMMENTS_EVENT, closePullRequestDialogsOutside, showToast } from "./review-dialogs";
@@ -970,9 +971,11 @@ function renderUnavailable(view: Mounted, error: unknown): void {
       <p class="gh-state-card-eyebrow">Pull request #${view.number}</p>
       <h3>Couldn't read this pull request</h3>
       <p>${escapeHtml(errorMessage(error))}</p>
-      <p><button type="button" class="gh-button" data-pr-retry>Retry</button></p>
+      <p class="pr-fetch-actions"><button type="button" class="gh-button" data-pr-retry>Retry</button><button type="button" class="gh-button" data-pr-browse>Browse pull requests…</button></p>
     </div>`;
     panel.querySelector("[data-pr-retry]")?.addEventListener("click", () => void load(view));
+    const browse = panel.querySelector<HTMLButtonElement>("[data-pr-browse]");
+    browse?.addEventListener("click", () => openSwitcher({ opener: browse, section: "pull-requests" }));
   }
   syncTabs(view);
 }

@@ -435,7 +435,8 @@ function renderPaneContent(): void {
   }
   if (scoped !== null) {
     const scopedError = pullRequestStore.detailError(scoped);
-    const body = pr ? summaryHtml(pr) : (scopedError ? stateCard("danger", `Couldn't read pull request #${scoped}`, escapeHtml(scopedError), retryActionsHtml())
+    // Unreadable: the preview explains; the pane keeps one line and Retry.
+    const body = pr ? summaryHtml(pr) : (scopedError ? failedLine(scoped, scopedError)
       : `<p class="pane-empty">Reading pull request #${scoped}…</p>`);
     paneBody.innerHTML = `${stale ? staleLine(scoped) : ""}${body}${scenarioControl()}`;
   } else {
@@ -470,6 +471,16 @@ function announceRetry(): void {
   liveRegion.textContent = retry.status === "done" && retry.recovered
     ? `GitHub answered. Showing data as of ${summary ? clockTime(summary.checkedAt) : "now"}.`
     : retryNoticeText(retry, summary?.status, clockTimeWithSeconds) ?? "";
+}
+
+// A viewed pull request that can't be read: one line (the preview says why,
+// at length) with the sidebar's one Retry.
+function failedLine(number: number, why: string): string {
+  const running = pullRequestStore.state.retry?.status === "running";
+  return `<div class="pr-pane-stale pr-pane-failed" role="status" title="${escapeHtmlAttribute(why)}" data-pane-essential-end>
+      <span><strong>Couldn't read #${number}</strong> · the preview says why</span>
+      <button type="button" class="gh-link-button" data-pr-action="retry"${running ? " disabled" : ""}>${running ? "Retrying…" : "Retry"}</button>
+    </div>`;
 }
 
 function retryActionsHtml(): string {

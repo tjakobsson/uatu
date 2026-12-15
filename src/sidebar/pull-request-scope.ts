@@ -94,8 +94,6 @@ export function initPullRequestScope(): void {
   messageElement.addEventListener("click", event => {
     const button = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-pr-scope-fetch]");
     if (button) void fetchHead(button);
-    // The pane's Retry: GitHub again, and the pull requests on screen.
-    if ((event.target as HTMLElement).closest("[data-pr-scope-retry]")) void pullRequestStore.retry();
   });
   // The file view says which file is open: its row is the selected one.
   document.addEventListener("uatu:pull-request-file-open", event => {
@@ -257,15 +255,15 @@ export function renderPullRequestScope(): void {
   if (failure) switchElement.hidden = true;
   barElement.innerHTML = `
     <span class="pr-scope-label" title="Files changed in pull request #${number}">PR #${number}</span>
-    <span class="pr-scope-title"${pr ? ` title="${escapeHtmlAttribute(pr.title)}"` : ""}>${pr ? escapeHtml(pr.title) : failure ? "Couldn't read GitHub" : "Reading GitHub…"}</span>
+    <span class="pr-scope-title"${pr ? ` title="${escapeHtmlAttribute(pr.title)}"` : ""}>${pr ? escapeHtml(pr.title) : failure ? `Couldn't read #${number}` : "Reading GitHub…"}</span>
     ${detail?.mock ? `<span class="gh-mock-label" title="Mocked GitHub data: served by the in-memory fake (src/github/fake.ts). Nothing reaches GitHub.">Mocked</span>` : ""}
     ${stale ? `<span class="pr-scope-status" role="status" title="${escapeHtmlAttribute(stale.why)}"><strong>${escapeHtml(stale.title)}.</strong> Showing #${number} as of ${escapeHtml(clockTime(summary!.checkedAt))}; sending is paused.</span>` : ""}`;
   if (!detail) {
     treeElement.hidden = true;
     messageElement.hidden = false;
-    const html = failure
-      ? `<p class="pr-scope-failed" role="status"><strong>Couldn't read pull request #${number}.</strong> ${escapeHtml(failure)}</p><button type="button" class="gh-button" data-pr-scope-retry${pullRequestStore.state.retry?.status === "running" ? " disabled" : ""}>${pullRequestStore.state.retry?.status === "running" ? "Retrying…" : "Retry"}</button>`
-      : `Reading pull request #${number}…`;
+    // Unreadable: the bar says so; the preview explains and the Pull
+    // request pane holds Retry, so the scope adds no third message.
+    const html = failure ? `<p class="pr-scope-failed">No files to list.</p>` : `Reading pull request #${number}…`;
     if (messageElement.dataset.html !== html) {
       messageElement.dataset.html = html;
       messageElement.innerHTML = html;

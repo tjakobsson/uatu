@@ -245,7 +245,7 @@ test.describe("desktop", () => {
     await expect(pane(page).locator(".pr-pane-status")).toContainText("Blocked: main requires 2 approving reviews.");
   });
 
-  test("an unresolvable URL: a pull request that doesn't exist says so with Retry, and a malformed number opens the default document", async ({ page, request }, testInfo) => {
+  test("an unresolvable URL: the preview says a pull request doesn't exist, with Retry and Browse; the sidebar keeps it to one line; a malformed number opens the default document", async ({ page, request }, testInfo) => {
     await resetGithub(page, request);
     await page.goto("/?pr=999");
     await expect(page.locator("#preview-title")).toHaveText("Pull request #999");
@@ -253,18 +253,22 @@ test.describe("desktop", () => {
     await expect(page.locator("#preview")).toContainText("Couldn't read this pull request");
     await expect(page.locator("#preview")).toContainText("Pull request #999 does not exist in octo-org/uatu.");
     await expect(page.locator("#preview").getByRole("button", { name: "Retry" })).toBeVisible();
-    // The pane and the Files pane's scope say the same, each with Retry; the
-    // scope keeps no count from the workspace tree and no Changed | All files.
-    await expect(pane(page)).toContainText("Couldn't read pull request #999");
-    const scope = page.locator("#pr-scope-message");
-    await expect(scope).toContainText("Couldn't read pull request #999");
-    await expect(scope).toContainText("Pull request #999 does not exist in octo-org/uatu.");
-    await expect(page.locator("#pr-scope-bar")).toContainText("Couldn't read GitHub");
+    await expect(page.locator("#preview").getByRole("button", { name: "Browse pull requests…" })).toBeVisible();
+    // The preview explains; the sidebar keeps it short, with one Retry (the
+    // pane's). The scope keeps no count from the workspace tree and no
+    // Changed | All files.
+    const failed = pane(page).locator(".pr-pane-failed");
+    await expect(failed).toContainText("Couldn't read #999 · the preview says why");
+    await expect(pane(page)).not.toContainText("does not exist");
+    await expect(page.locator("#pr-scope-bar")).toContainText("Couldn't read #999");
+    await expect(page.locator("#pr-scope-message")).not.toContainText("does not exist");
+    const sidebar = page.locator(".sidebar");
+    await expect(sidebar.getByRole("button", { name: "Retry" })).toHaveCount(1);
     await expect(page.locator("#document-count")).toHaveText("");
     await expect(page.locator("#pr-scope-switch")).toBeHidden();
-    await scope.getByRole("button", { name: "Retry" }).click();
-    await expect(scope).toContainText("Couldn't read pull request #999");
-    await expect(scope.getByRole("button", { name: "Retry" })).toBeEnabled();
+    await failed.getByRole("button", { name: "Retry" }).click();
+    await expect(failed).toContainText("Couldn't read #999");
+    await expect(failed.getByRole("button", { name: "Retry" })).toBeEnabled();
     await captureScreenshot(page, testInfo, "pr-read-unresolvable");
     for (const bad of ["0", "abc", "-4"]) {
       await page.goto(`/?pr=${bad}`);
