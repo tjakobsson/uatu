@@ -130,8 +130,8 @@ test.describe("desktop", () => {
     await chooseMode(page, "source");
     const line = page.locator('#preview .uatu-cl[data-ln="5"]');
     await expect(line).toHaveClass(/has-pr-pending/);
-    await expect(line).toHaveAttribute("aria-label", "1 pending comment of yours on line 5: Show in Diff");
-    await expect(page.locator('#preview .uatu-cl[data-ln="3"]')).toHaveAttribute("aria-label", "1 review thread on line 3: Show in Diff");
+    await expect(line).toHaveAccessibleDescription("1 pending comment of yours on line 5: Enter shows it in Diff");
+    await expect(page.locator('#preview .uatu-cl[data-ln="3"]')).toHaveAccessibleDescription("1 review thread on line 3: Enter shows it in Diff");
     await captureScreenshot(page, testInfo, "pr-file-source-pending");
     await chooseMode(page, "rendered");
     // Line 5 is in the paragraph that starts on line 3: one marker for both.
@@ -144,11 +144,15 @@ test.describe("desktop", () => {
     await expect(page.locator("#preview").getByText("Name the carry rule here")).toBeInViewport();
   });
 
-  test("Source's marked line is a button, like Rendered's marker: Enter or a click opens its thread in Diff", async ({ page }) => {
+  test("Source's marked line stays readable text that takes focus, like Rendered's marker: Enter or a click opens its thread in Diff", async ({ page }) => {
     await openFile(page, "pr=639&path=docs/terminal.md");
     await chooseMode(page, "source");
-    const line = page.getByRole("button", { name: "1 review thread on line 3: Show in Diff" });
-    await expect(line).toHaveAttribute("data-ln", "3");
+    const line = page.locator('#preview .uatu-cl[data-ln="3"]');
+    // Its code is what a screen reader reads; the mark is its description.
+    await expect(line).not.toHaveAttribute("role", /.*/);
+    await expect(line).not.toHaveAttribute("aria-label", /.*/);
+    await expect(line).toHaveAccessibleDescription("1 review thread on line 3: Enter shows it in Diff");
+    await expect(line).toHaveAttribute("tabindex", "0");
     // Unmarked lines stay plain text.
     await expect(page.locator('#preview .uatu-cl[data-ln="2"]')).not.toHaveAttribute("tabindex", /.*/);
     await line.focus();
@@ -755,7 +759,7 @@ test.describe("touch", () => {
     await page.evaluate(() => { try { window.localStorage.clear(); } catch { /* best-effort */ } });
     await page.goto("/?pr=639&path=docs/terminal.md");
     await page.locator("#view-source").click();
-    const line = page.getByRole("button", { name: "1 review thread on line 3: Show in Diff" });
+    const line = page.locator('#preview .uatu-cl.has-pr-thread[data-ln="3"]');
     await expect(line).toBeVisible();
     const neighbour = page.locator('#preview .uatu-cl[data-ln="2"]');
     await expect(neighbour).toBeVisible();

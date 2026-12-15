@@ -646,9 +646,11 @@ function markWords(threads: number, resolved: boolean, pending: number, where: s
   ].filter(Boolean).join(" and ") + ` on ${where}`;
 }
 
-// A marked line is a button, like Rendered's marker: a click (one that
-// selects nothing), Enter or Space opens its first unresolved thread in Diff
-// (else its pending comment).
+// A marked line acts like Rendered's marker: a click (one that selects
+// nothing), Enter or Space opens its first unresolved thread in Diff (else
+// its pending comment). It stays text, not a button (a button's name would
+// replace the line's code for a screen reader): it takes focus, and what it
+// holds is its description, from a hidden note beside the code.
 function markThreadLines(threads: readonly ReviewThread[], pending: readonly PendingComment[]): void {
   const byLine = new Map<number, { count: number; resolved: boolean; first: ReviewThread | null; pending: PendingComment[] }>();
   const entryFor = (line: number) => {
@@ -663,6 +665,10 @@ function markThreadLines(threads: readonly ReviewThread[], pending: readonly Pen
     if (!entry.first || (entry.first.isResolved && !thread.isResolved)) entry.first = thread;
   }
   for (const comment of pending) entryFor(comment.line).pending.push(comment);
+  previewElement.querySelector(":scope > .pr-source-marks")?.remove();
+  const notes = document.createElement("div");
+  notes.className = "pr-source-marks";
+  notes.hidden = true;
   for (const line of previewElement.querySelectorAll<HTMLElement>("pre.uatu-source-pre .uatu-cl")) {
     const mark = byLine.get(Number(line.dataset.ln));
     const onlyPending = Boolean(mark && mark.count === 0);
@@ -676,12 +682,16 @@ function markThreadLines(threads: readonly ReviewThread[], pending: readonly Pen
       if (mark.first) delete line.dataset.prLinePending;
       else line.dataset.prLinePending = mark.pending[0]!.id;
       line.tabIndex = 0;
-      line.setAttribute("role", "button");
-      line.setAttribute("aria-label", `${what}: Show in Diff`);
+      const note = document.createElement("span");
+      note.id = `pr-source-mark-${notes.childElementCount}`;
+      note.textContent = `${what}: Enter shows it in Diff`;
+      notes.append(note);
+      line.setAttribute("aria-describedby", note.id);
     } else if (line.dataset.prLineThread !== undefined) {
-      for (const name of ["title", "data-pr-line-thread", "data-pr-line-pending", "tabindex", "role", "aria-label"]) line.removeAttribute(name);
+      for (const name of ["title", "data-pr-line-thread", "data-pr-line-pending", "tabindex", "aria-describedby"]) line.removeAttribute(name);
     }
   }
+  if (notes.childElementCount > 0) previewElement.append(notes);
 }
 
 function sourceLineMark(event: Event): { threadId?: string; pendingId?: string } | null {
