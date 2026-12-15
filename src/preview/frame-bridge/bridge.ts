@@ -1,0 +1,122 @@
+// The frame bridge: bundled into `bridge.js` (server/html-view-bridge.ts) and
+// injected first into every HTML page the token route serves, with the
+// response's CSP nonce so it also runs where page scripts are disabled.
+//
+// It talks to the hosting Uatu page only through `postMessage`. The frame's
+// origin is opaque, so messages go to `parent` with target origin "*", and
+// commands are accepted only from `parent` and only when they validate
+// (protocol.ts). The page's own scripts share this realm and can forge frame
+// messages; the host validates them, and the worst outcome is a wrong quote
+// the user reviews (design D4).
+//
+// Extension points: COMMANDS takes one handler per command kind (the render
+// operations of design D7 live in render-ops.ts), and the setup section
+// their listeners.
+
+import { envelope, parseHostCommand, type FrameMessage, type HostCommand } from "./protocol";
+import { startPicker, type Picker } from "./picker";
+import { createRenderOps } from "./render-ops";
+import { describeElement, elementPath, readSelection } from "./selection";
+import { createViolationFilter, summarizeViolation } from "./violations";
+
+const SELECTION_DEBOUNCE_MS = 200;
+const SCROLL_DEBOUNCE_MS = 150;
+
+(() => {
+  const host = window.parent;
+  // Opened in its own tab: nobody to talk to.
+  if (!host || host === window) return;
+
+  const post = (message: FrameMessage) => host.postMessage(envelope(message), "*");
+
+  const debounce = (fn: () => void, ms: number) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    return () => {
+      clearTimeout(timer);
+      timer = setTimeout(fn, ms);
+    };
+  };
+
+  // Scroll restore. A restore before `load` is applied again at `load`,
+  // when images and fonts have settled the page height.
+  let pendingRestore: number | null = null;
+  const applyRestore = (y: number) => window.scrollTo(0, y);
+  window.addEventListener("load", () => {
+    if (pendingRestore !== null) applyRestore(pendingRestore);
+    pendingRestore = null;
+  });
+
+  // The element picker. A click (`confirm`) ends picking here at once, so a
+  // second click cannot reach the page before the host's "off" arrives; a
+  // touch tap keeps it on until the host confirms or cancels.
+  let picker: Picker | null = null;
+  const stopPicker = () => {
+    picker?.stop();
+    picker = null;
+  };
+
+  // Render operations for an agent's render page; refs live for this load.
+  const renderOps = createRenderOps(window);
+
+  const COMMANDS: { [K in HostCommand["kind"]]: (command: Extract<HostCommand, { kind: K }>) => void } = {
+    "get-selection": command => post({ kind: "selection", requestId: command.requestId, selection: readSelection(document.getSelection()) }),
+    "restore-scroll": command => {
+      applyRestore(command.y);
+      if (document.readyState !== "complete") pendingRestore = command.y;
+    },
+    picker: command => {
+      if (!command.on) {
+        stopPicker();
+        return;
+      }
+      if (picker) return;
+      picker = startPicker({
+        window,
+        root: null,
+        label: element => elementPath(element),
+        onPick: (element, confirm) => {
+          post({ kind: "pick", element: describeElement(element), confirm });
+          if (confirm) stopPicker();
+        },
+        onCancel: () => {
+          stopPicker();
+          post({ kind: "pick-cancel" });
+        },
+      });
+    },
+    render: command => {
+      void renderOps.run(command).then(result => post({ kind: "render-result", requestId: command.requestId, result }));
+    },
+  };
+
+  window.addEventListener("message", event => {
+    if (event.source !== host) return;
+    const command = parseHostCommand(event.data);
+    if (!command) return;
+    (COMMANDS[command.kind] as (command: HostCommand) => void)(command);
+  });
+
+  document.addEventListener("selectionchange", debounce(() => {
+    post({ kind: "selection", requestId: null, selection: readSelection(document.getSelection()) });
+  }, SELECTION_DEBOUNCE_MS));
+
+  let lastScrollY = -1;
+  window.addEventListener("scroll", debounce(() => {
+    const y = Math.max(0, Math.round(window.scrollY));
+    if (y === lastScrollY) return;
+    lastScrollY = y;
+    post({ kind: "scroll", y });
+  }, SCROLL_DEBOUNCE_MS), { passive: true });
+
+  const passViolation = createViolationFilter();
+  document.addEventListener("securitypolicyviolation", event => {
+    const violation = summarizeViolation(event);
+    if (passViolation(violation)) post({ kind: "csp-violation", violation });
+  });
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", () => post({ kind: "ready" }), { once: true });
+  } else {
+    post({ kind: "ready" });
+  }
+})();

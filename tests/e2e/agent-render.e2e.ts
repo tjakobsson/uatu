@@ -1,0 +1,216 @@
+// Agent render tools (add-html-view-and-agent-render, tasks 7.5–7.7): an
+// agent's `uatu-render` calls, scripted through the harness, are carried
+// out by the user's open tab in a hidden render frame. The user's own view
+// (preview, scroll, selection, focus) stays as it was, whichever
+// conversation the tab shows.
+
+import type { Page } from "@playwright/test";
+
+import { openChatPanel } from "./chat-helpers";
+import { expect, standardBeforeEach, test } from "./fixtures";
+import { openTreeFile } from "./tree-helpers";
+import { brokerWorkspaceCookie, pngSize, refFor, RENDER_FIXTURES, renderTool, resultImage, resultText } from "./agent-render-helpers";
+
+const LONG_MD = `# Long document\n\n${Array.from({ length: 80 }, (_, index) => `Paragraph ${index + 1} of the long document, with enough words to wrap.`).join("\n\n")}\n`;
+
+// A page styled by a stylesheet beside it: cross-origin to the sandboxed
+// (opaque-origin) frame, so its rules cannot be read there.
+const STYLED_PAGE = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Styled fixture</title><link rel="stylesheet" href="styled.css"></head>
+<body><h1>Styled</h1></body></html>
+`;
+const STYLED_CSS = "html, body { margin: 0; height: 100%; background: rgb(0, 128, 255); }\n";
+
+const FIXTURES = { ...RENDER_FIXTURES, "docs/long.md": LONG_MD, "site/styled.html": STYLED_PAGE, "site/styled.css": STYLED_CSS };
+
+// What the user sees and holds: the preview's file and scroll, the
+// selection, and the focused element.
+// The preview scrolls in its shell on desktop and with the page in touch mode.
+const PREVIEW_SCROLLER = `(() => {
+  const shell = document.querySelector(".preview-shell");
+  return shell && shell.scrollHeight > shell.clientHeight + 10 ? shell : document.scrollingElement;
+})()`;
+
+async function userView(page: Page) {
+  return page.evaluate(scroller => ({
+    path: document.querySelector("#preview-path")?.textContent?.trim() ?? "",
+    scroll: Math.round((eval(scroller) as Element).scrollTop),
+    selection: document.getSelection()?.toString() ?? "",
+    focus: document.activeElement === document.body ? "body" : `${document.activeElement?.tagName}.${(document.activeElement as HTMLElement | null)?.className ?? ""}`,
+  }), PREVIEW_SCROLLER);
+}
+
+async function holdUserView(page: Page) {
+  await openTreeFile(page, "docs/long.md");
+  await expect(page.locator("#preview-path")).toHaveText("docs/long.md");
+  await page.evaluate(scroller => { (eval(scroller) as Element).scrollTop = 400; }, PREVIEW_SCROLLER);
+  await page.locator("#preview p").nth(12).evaluate(paragraph => {
+    const range = document.createRange();
+    range.selectNodeContents(paragraph);
+    document.getSelection()!.removeAllRanges();
+    document.getSelection()!.addRange(range);
+  });
+  await page.locator(".preview-shell").evaluate(shell => (shell as HTMLElement).focus({ preventScroll: true }));
+  const before = await userView(page);
+  expect(before.scroll).toBe(400);
+  expect(before.selection).toContain("Paragraph 13");
+  return before;
+}
+
+for (const viewport of [{ name: "desktop", width: 1280, height: 900, touch: false }, { name: "touch", width: 390, height: 844, touch: true }]) {
+  test.describe(`agent render (${viewport.name})`, () => {
+    test.use({ viewport: { width: viewport.width, height: viewport.height }, hasTouch: viewport.touch, isMobile: viewport.touch });
+
+    test.beforeEach(async ({ page, request }) => {
+      await standardBeforeEach(page, request, { extras: FIXTURES });
+      await brokerWorkspaceCookie(page, request);
+    });
+
+    test(`${viewport.name}: a scripted render_open and render_screenshot return a PNG and leave the user's view unchanged`, async ({ page, request }) => {
+      if (viewport.touch) await page.locator("#touch-tab-files").click();
+      const before = await holdUserView(page);
+
+      const opened = await renderTool(request, "render_open", { path: "site/render.html" });
+      expect(opened.isError).toBeUndefined();
+      expect(resultText(opened)).toContain('title "Render fixture"');
+      expect(resultText(opened)).toContain("viewport 1280×800 (desktop)");
+      expect(resultText(opened)).toContain("external resources blocked, page scripts enabled");
+
+      const shot = await renderTool(request, "render_screenshot");
+      expect(shot.isError).toBeUndefined();
+      expect(resultText(shot)).toContain("DOM-based capture");
+      expect(pngSize(resultImage(shot)!)).toEqual({ width: 1280, height: 800 });
+
+      // One hidden, inert frame outside the layout, never focused.
+      const frame = page.locator("#render-frames iframe.uatu-render-frame");
+      await expect(frame).toHaveCount(1);
+      await expect(frame).toHaveAttribute("aria-hidden", "true");
+      await expect(frame).toHaveAttribute("sandbox", "allow-scripts");
+      expect(await frame.evaluate((element: HTMLIFrameElement) => ({ inert: element.inert, opacity: getComputedStyle(element).opacity, position: getComputedStyle(element).position, pointer: getComputedStyle(element).pointerEvents, width: element.getBoundingClientRect().width }))).toEqual({ inert: true, opacity: "0", position: "fixed", pointer: "none", width: 1280 });
+      expect(await userView(page)).toEqual(before);
+    });
+  });
+}
+
+test.describe("agent render operations", () => {
+  test.use({ viewport: { width: 1280, height: 900 }, hasTouch: false, isMobile: false });
+
+  test.beforeEach(async ({ page, request }) => {
+    await standardBeforeEach(page, request, { extras: FIXTURES });
+    await brokerWorkspaceCookie(page, request);
+  });
+
+  test("works while the tab shows another conversation", async ({ page, request }) => {
+    await openChatPanel(page);
+    const select = page.locator("#chat-conversation-select");
+    const previous = await select.inputValue();
+    await page.getByRole("button", { name: "New conversation" }).click();
+    await expect(select).not.toHaveValue(previous);
+    const shown = await select.inputValue();
+    const opened = await renderTool(request, "render_open", { path: "site/render.html", viewport: "phone" }, "opencode:render-other");
+    expect(resultText(opened)).toContain("viewport 390×844 (phone)");
+    await expect(select).toHaveValue(shown);
+  });
+
+  test("snapshot refs drive click, fill and press; links stay contained; refs expire on navigation", async ({ request }) => {
+    await renderTool(request, "render_open", { path: "site/render.html" });
+    const snapshot = resultText(await renderTool(request, "render_snapshot"));
+    expect(snapshot).toContain('heading 1 "Pricing (script ran)"');
+    expect(snapshot).toMatch(/button "Buy" \[ref=[a-z0-9]+\] \(lines 11-11\)/);
+    expect(snapshot).toMatch(/textbox "Name" empty/);
+
+    const clicked = await renderTool(request, "render_click", { ref: refFor(snapshot, /button "Buy"/) });
+    expect(resultText(clicked)).toMatch(/^Clicked button "Buy"\. The page changed: \d+ DOM change/);
+    expect(resultText(await renderTool(request, "render_snapshot"))).toContain('button "Bought"');
+
+    // One element: the card, at its own size.
+    const card = await renderTool(request, "render_screenshot", { ref: refFor(snapshot, /article "Pro plan"/) });
+    expect(card.isError).toBeUndefined();
+    expect(pngSize(resultImage(card)!)).toEqual({ width: 336, height: 216 });
+
+    await renderTool(request, "render_fill", { ref: refFor(snapshot, /textbox "Name"/), text: "Ada" });
+    const pressed = await renderTool(request, "render_press", { key: "Enter" });
+    expect(resultText(pressed)).toContain("Pressed Enter on textbox");
+    const afterPress = resultText(await renderTool(request, "render_snapshot"));
+    expect(afterPress).toContain('"Hello, Ada"');
+    expect(afterPress).toContain('textbox "Name" value="Ada"');
+
+    const away = await renderTool(request, "render_click", { ref: refFor(snapshot, /link "Away"/) });
+    expect(resultText(away)).toContain("leads outside the workspace (https://example.invalid/away) and was not followed");
+
+    const followed = await renderTool(request, "render_click", { ref: refFor(snapshot, /link "Other page"/) });
+    expect(resultText(followed)).toContain("(render page: site/other.html)");
+    expect(resultText(await renderTool(request, "render_snapshot"))).toContain('heading 1 "Another page"');
+
+    const stale = await renderTool(request, "render_click", { ref: refFor(snapshot, /button "Buy"/) });
+    expect(stale.isError).toBe(true);
+    expect(resultText(stale)).toContain("take a fresh render_snapshot");
+  });
+
+  test("a full-page capture over the size bound is scaled down and says so", async ({ request }) => {
+    await renderTool(request, "render_open", { path: "site/tall.html" });
+    const shot = await renderTool(request, "render_screenshot", { mode: "full" });
+    const size = pngSize(resultImage(shot)!);
+    expect(Math.max(size.width, size.height)).toBeLessThanOrEqual(1568);
+    expect(size.height).toBeGreaterThan(1500);
+    expect(resultText(shot)).toMatch(/scaled down from 1280×60\d\d CSS px/);
+  });
+
+  test("a page's own stylesheet is captured without logging unreadable-stylesheet errors", async ({ page, request }) => {
+    const errors: string[] = [];
+    page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+    await renderTool(request, "render_open", { path: "site/styled.html" });
+    const shot = await renderTool(request, "render_screenshot");
+    expect(shot.isError).toBeUndefined();
+    // The stylesheet's background is in the picture.
+    const pixel = await page.evaluate(async base64 => {
+      const image = new Image();
+      image.src = `data:image/png;base64,${base64}`;
+      await image.decode();
+      const canvas = document.createElement("canvas");
+      canvas.width = image.width;
+      canvas.height = image.height;
+      const context = canvas.getContext("2d")!;
+      context.drawImage(image, 0, 0);
+      return Array.from(context.getImageData(image.width - 10, image.height - 10, 1, 1).data);
+    }, resultImage(shot)!);
+    expect(pixel).toEqual([0, 128, 255, 255]);
+    expect(errors.filter(text => /cssRules|remote css|remote stylesheet|CSS rules/i.test(text))).toEqual([]);
+  });
+
+  test("Markdown renders as the preview shows it and SVG as an inert image", async ({ request }) => {
+    const markdown = await renderTool(request, "render_open", { path: "docs/guide.md" });
+    expect(resultText(markdown)).toContain('title "Render guide"');
+    const outline = resultText(await renderTool(request, "render_snapshot"));
+    expect(outline).toMatch(/heading 2 "Second section" \[ref=[a-z0-9]+\] \(lines 5-5\)/);
+    expect(outline).toContain('listitem "two"');
+
+    const svg = await renderTool(request, "render_open", { path: "diagrams/flow.svg" });
+    expect(resultText(svg)).toContain("shown as an image; its scripts do not run");
+    expect(resultText(await renderTool(request, "render_snapshot"))).toContain('img "flow.svg"');
+    expect(pngSize(resultImage(await renderTool(request, "render_screenshot"))!)).toEqual({ width: 1280, height: 800 });
+  });
+
+  test("the user's per-file switches apply and no argument loosens them", async ({ page, request }) => {
+    await openTreeFile(page, "site/render.html");
+    await page.locator("#html-scripts-toggle").click();
+    await expect(page.locator("#html-scripts-toggle")).toHaveAttribute("aria-pressed", "true");
+    const opened = await renderTool(request, "render_open", { path: "site/render.html" });
+    expect(resultText(opened)).toContain("external resources blocked, page scripts disabled");
+    expect(resultText(await renderTool(request, "render_snapshot"))).toContain('heading 1 "Pricing"');
+    const loosened = await renderTool(request, "render_open", { path: "site/render.html", scripts: true });
+    expect(loosened.isError).toBe(true);
+  });
+
+  test("paths outside the policy are refused before any tab renders", async ({ page, request }) => {
+    for (const path of ["../outside.html", "site/missing.html", "/etc/hosts.html", "README.txt"]) {
+      const refused = await renderTool(request, "render_open", { path });
+      expect(refused.isError, path).toBe(true);
+      expect(resultText(refused)).toContain("cannot be rendered");
+    }
+    await expect(page.locator("#render-frames iframe")).toHaveCount(0);
+    const early = await renderTool(request, "render_click", { ref: "abcde1" }, "opencode:never-opened");
+    expect(early.isError).toBe(true);
+    expect(resultText(early)).toContain("call render_open first");
+  });
+});

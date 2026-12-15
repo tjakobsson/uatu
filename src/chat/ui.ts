@@ -21,6 +21,8 @@ import { revealCaret, revealsAfterRefit } from "./caret";
 import { notificationAwaiting, notificationConversation } from "./notification-navigation";
 import { setActiveTab } from "../shell/tab-bar";
 import { expandChatPanel, isChatPanelOpen } from "./surface";
+import { createChatDraftSink, registerChatDraftSink } from "./draft-insert";
+import { personalTopic } from "../shell/personal-live";
 import { CHAT_SURFACE_ACTIVE_EVENT, chatSurfaceInView } from "./surface-visibility";
 import { newRequestId } from "./ids";
 import { activeInteractionRequests } from "./interaction-order";
@@ -69,6 +71,7 @@ import { ConversationInventoryTracker, SerializedInventoryReconciler, conversati
 import { dateTime, nextLocalMidnight } from "./dates";
 import { watchPinnedDayLabels } from "./pinned-day";
 import { setSessionUrl } from "../shell/hub-return";
+import { showRenderPage } from "./render-indicator";
 
 const PRESENTATION_KEY = "uatu:chat-presentation";
 const TOO_LATE = "Too late — already delivered";
@@ -1093,7 +1096,7 @@ export function initChat(api = new ChatApiClient()): void {
   // measured, bounded and keyboard-scrollable feedback band. An extra dock
   // sibling would consume unallocated space between Workers and Pending.
   document.querySelector("#chat-composer-notices")?.append(dismissalNotice);
-  const personalDismissals = hubDismissals ? new WorkerDismissalClient({ channel: liveChannel(), changed: () => syncCompactWork() }) : null;
+  const personalDismissals = hubDismissals ? new WorkerDismissalClient({ channel: personalTopic(liveChannel()), changed: () => syncCompactWork() }) : null;
   registerLiveTeardown(() => { personalDismissals?.dispose(); checkingPresentation.dispose(); resetWorkerView(); });
   const compactWorkerState = new CompactDisclosure();
   const compactPendingState = new CompactDisclosure();
@@ -2013,6 +2016,7 @@ export function initChat(api = new ChatApiClient()): void {
   }
 
   const scheduleRender = (newContent = false, captureCurrent = true, incremental = false) => {
+    showRenderPage(projection?.conversationId ?? null, projection?.renderPage ?? null);
     renderDirty = true;
     pendingNewContent ||= newContent;
     if (!chatSurfaceActive()) { syncChatAttention(); return; }
@@ -2121,6 +2125,14 @@ export function initChat(api = new ChatApiClient()): void {
   // ------------------------------------------------------------------
   const activeConversationId = (): string | null =>
     projection?.conversationId ?? presentation.selectedId ?? null;
+  const draftStore = {
+    read: (id: string) => activeConversationId() === id ? input.value : presentation.drafts[id] ?? "",
+    write: (id: string, text: string) => {
+      presentation.drafts[id] = text;
+      if (activeConversationId() === id && input.value !== text) { input.value = text; slashQueryActive = false; autosize(input); }
+      save();
+    },
+  };
   const composer = new Composer({
     selected: activeConversationId, read: () => projection,
     write: next => { projection = next; }, epoch: () => projectionEpoch,
@@ -2151,14 +2163,7 @@ export function initChat(api = new ChatApiClient()): void {
     },
     imageSupport: () => attachmentModelSupport(),
     refresh: (id, entry) => refreshSelectedConversation(id, entry),
-  }, api, {
-    read: id => activeConversationId() === id ? input.value : presentation.drafts[id] ?? "",
-    write: (id, text) => {
-      presentation.drafts[id] = text;
-      if (activeConversationId() === id && input.value !== text) { input.value = text; slashQueryActive = false; autosize(input); }
-      save();
-    },
-  }, {
+  }, api, draftStore, {
     changed: (change, id) => {
       if (change === "draft") closeCommandMenu();
       if (change === "attachments" || change === "submit" || (change === "edit" || change === "history" || change === "restored") && activeConversationId() === id) renderAttachments();
@@ -3523,7 +3528,9 @@ export function initChat(api = new ChatApiClient()): void {
   // unavailable agent is explained rather than hidden; choosing it does not
   // create a conversation (spec: an unavailable agent is explained at
   // creation).
-  const chooseAgentForCreation = (): Promise<string | undefined | null> => {
+  // `anchor` places the menu at a rectangle outside the chat (the preview's
+  // "Add to chat"); without one it sits under the New button.
+  const chooseAgentForCreation = (anchorRect?: DOMRect): Promise<string | undefined | null> => {
     if (agentStatuses.length <= 1) return Promise.resolve(agentStatuses[0]?.agent.id);
     return new Promise(resolve => {
       document.querySelector("#chat-agent-menu")?.remove();
@@ -3579,20 +3586,28 @@ export function initChat(api = new ChatApiClient()): void {
       }
       // Fixed positioning against the button: the header row is not a
       // positioning context, and the menu must not disturb its layout.
-      const anchor = newButton.getBoundingClientRect();
+      const anchor = anchorRect ?? newButton.getBoundingClientRect();
       menu.style.position = "fixed";
       menu.style.top = `${Math.round(anchor.bottom + 4)}px`;
-      menu.style.right = `${Math.round(Math.max(8, window.innerWidth - anchor.right))}px`;
-      newButton.insertAdjacentElement("afterend", menu);
+      if (anchorRect) {
+        // Outside the chat, which may be collapsed or behind another tab,
+        // and above the preview's marking layers (the review panel).
+        menu.dataset.anchor = "preview";
+        menu.style.left = `${Math.round(Math.max(8, Math.min(anchor.left, window.innerWidth - 240)))}px`;
+        document.body.append(menu);
+      } else {
+        menu.style.right = `${Math.round(Math.max(8, window.innerWidth - anchor.right))}px`;
+        newButton.insertAdjacentElement("afterend", menu);
+      }
       menu.querySelector<HTMLButtonElement>(".chat-agent-menu__item.is-default")?.focus();
       document.addEventListener("pointerdown", onOutside, true);
       document.addEventListener("keydown", onKey, true);
     });
   };
 
-  newButton.addEventListener("click", async () => {
-    const chosenAgent = await chooseAgentForCreation();
-    if (chosenAgent === null) return;
+  // Creates a conversation with the chosen agent (undefined: the only one)
+  // and selects it; its id, or null when creation failed.
+  const createConversationWith = async (chosenAgent: string | undefined, focusComposer: boolean): Promise<string | null> => {
     supersedeStartupSelection();
     newButton.disabled = true;
     announce("Creating conversation...");
@@ -3610,17 +3625,45 @@ export function initChat(api = new ChatApiClient()): void {
       selectedConversationDeleted = false;
       patchChooser(snapshot.conversation.id);
       if (await selectConversation(snapshot.conversation.id, undefined, outgoingSelectionId)) {
-        input.focus();
+        if (focusComposer) input.focus();
         announce(newConversationAnnouncement(projection?.configuration ?? snapshot.configuration));
       }
+      return snapshot.conversation.id;
     } catch (error) {
       announce(messageOf(error), true);
       // The agent has no usable login: reread its status so its login
       // notice, with how to log in, replaces the failed creation.
       if (error instanceof ChatTransportError && error.code === AGENT_LOGIN_REQUIRED_CODE) rereadStatuses();
+      return null;
     }
     finally { newButton.disabled = false; }
+  };
+
+  newButton.addEventListener("click", async () => {
+    const chosenAgent = await chooseAgentForCreation();
+    if (chosenAgent === null) return;
+    await createConversationWith(chosenAgent, true);
   });
+
+  // The preview's quotes (draft-insert.ts): appended to the selected
+  // conversation's draft, or, with none selected, to a new conversation's
+  // after the agent menu. The caret goes to the end without taking focus, so
+  // the preview stays where the user is working.
+  registerChatDraftSink(createChatDraftSink({
+    ready: () => bootstrap(),
+    selected: () => activeConversationId(),
+    read: draftStore.read,
+    write: draftStore.write,
+    create: async options => {
+      const chosenAgent = await chooseAgentForCreation(options.anchor);
+      return chosenAgent === null ? null : createConversationWith(chosenAgent, false);
+    },
+    placeCaret: id => {
+      if (activeConversationId() !== id) return;
+      input.setSelectionRange(input.value.length, input.value.length);
+      syncControls();
+    },
+  }));
 
   renameButton?.addEventListener("click", () => {
     if (!projection || !renameForm || !renameInput || !declares("conversation-rename")) return;
@@ -5490,11 +5533,20 @@ export function initChat(api = new ChatApiClient()): void {
   };
   // An agent idle at page load has not declared anything yet, and a
   // workspace with no conversations never selects one to make it. The
-  // inventory read has started every agent by the time it answers, so each
-  // usable one is asked then; one that does not report usage says so once.
-  const seedUsageFromInventory = () => {
+  // inventory read has started every agent by the time it answers, so the
+  // statuses are read again then and each agent that declares usage is
+  // asked. Only one that still has not declared is asked blind (it answers
+  // 409 once if it does not report usage); one that declared no usage is
+  // never asked, so a page opening the chat logs no failed request.
+  const seedUsageFromInventory = async () => {
+    const undeclared = (status: AgentChatStatus) => status.availability.state !== "unavailable"
+      && !(status.availability.state === "ready" && status.availability.agent);
+    if (agentStatuses.some(undeclared)) {
+      try { setAgentStatuses(await api.status()); } catch { /* asked blind below */ }
+    }
     for (const status of agentStatuses) {
-      if (status.availability.state !== "unavailable") void seedUsage(status.agent.id);
+      if (status.availability.state === "unavailable") continue;
+      if (undeclared(status) || status.availability.state === "ready" && status.availability.agent?.capabilities.includes("usage")) void seedUsage(status.agent.id);
     }
   };
 
@@ -5735,7 +5787,14 @@ export function initChat(api = new ChatApiClient()): void {
     state.hidden = false;
   };
 
-  const bootstrap = async () => {
+  // One run at a time; callers that need its result (the preview's quotes,
+  // which may arrive before the chat was ever shown) await the run in flight.
+  let bootstrapRun: Promise<void> | null = null;
+  const bootstrap = (): Promise<void> => {
+    if (bootstrapped) return Promise.resolve();
+    return bootstrapRun ??= runBootstrap().finally(() => { bootstrapRun = null; });
+  };
+  const runBootstrap = async () => {
     if (bootstrapped || bootstrapping) return;
     bootstrapping = true;
     const initialRead = readSignal.start("Loading conversations...");
@@ -5770,7 +5829,7 @@ export function initChat(api = new ChatApiClient()): void {
       // as soon as the inventory answers.
       const contextReady = applyAgentContext(preferred.agent.id);
       const nextConversations = await api.conversations();
-      seedUsageFromInventory();
+      void seedUsageFromInventory();
       conversations = dedupeConversationInventory([...conversations, ...nextConversations]);
       // Bootstrap is the silent page-local baseline. The stream starts only
       // after this point, so its mandatory initial frame reconciles rather

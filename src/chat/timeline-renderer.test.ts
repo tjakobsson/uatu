@@ -3477,3 +3477,34 @@ describe("a wildcard permission shows the call it would allow", () => {
     expect(permissionCallArguments("   ")).toBeUndefined();
   });
 });
+
+describe("tool-result images", () => {
+  const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+  test("an image shows as a thumbnail that opens in the viewer from a blob: URL, with the row open and no base64 as text", () => {
+    const renderer = new TimelineRenderer();
+    const target = dom.document.createElement("div") as unknown as HTMLElement;
+    const tool: ToolItem = { id: "tool:shot", type: "tool", createdAt: 1, name: "uatu-render_render_screenshot", status: "completed", output: "Captured", images: [{ mimeType: "image/png", data: PNG }] };
+    renderer.render(target, projectionWith([tool]), new Set());
+    const row = target.querySelector("[data-chat-item-id='tool:shot']")!;
+    expect(row.hasAttribute("open")).toBe(true);
+    const view = row.querySelector(".chat-tool-image")!;
+    const source = view.getAttribute("data-attachment-view")!;
+    expect(source.startsWith("blob:")).toBe(true);
+    expect(view.getAttribute("data-attachment-view-type")).toBe("image/png");
+    expect(view.querySelector("img")?.getAttribute("src")).toBe(source);
+    expect(target.innerHTML).not.toContain(PNG);
+    expect(row.textContent).not.toContain("Screenshot not retained");
+    // A re-render keeps the same URL rather than minting another.
+    renderer.render(target, projectionWith([{ ...tool, output: "Captured again" }]), new Set());
+    expect(target.querySelector(".chat-tool-image")!.getAttribute("data-attachment-view")).toBe(source);
+  });
+
+  test("an image the history did not retain shows the placeholder", () => {
+    const renderer = new TimelineRenderer();
+    const target = dom.document.createElement("div") as unknown as HTMLElement;
+    renderer.render(target, projectionWith([{ id: "tool:gone", type: "tool", createdAt: 1, name: "uatu-render_render_screenshot", status: "completed", output: "Captured", imagesOmitted: true }]), new Set());
+    expect(target.querySelector(".chat-tool-image-missing")?.textContent).toBe("Screenshot not retained");
+    expect(target.querySelector(".chat-tool-image")).toBeNull();
+  });
+});

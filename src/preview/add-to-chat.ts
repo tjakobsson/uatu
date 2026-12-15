@@ -1,0 +1,139 @@
+// "Add to chat" for a text selection in the rendered preview: a small button
+// beside the selection that adds one quote for it to the chat draft. The
+// preview stays in front; marking.ts confirms and offers to open the chat.
+//
+// Markdown and AsciiDoc selections are read from this page's DOM; an HTML
+// page's selection arrives from its frame bridge with its rectangle in the
+// frame's viewport, translated here to this page's.
+
+import { tabBarBottomInset } from "../shell/tab-bar";
+import type { BridgeSelection } from "./frame-bridge/host";
+import { readSelection } from "./frame-bridge/selection";
+import { subscribeHtmlFrame } from "./html-frame";
+import { addQuote, frameRectToPage, markingActionLabel, markingTarget, onMarkingChange } from "./marking";
+
+const SELECTION_DEBOUNCE_MS = 150;
+const GAP = 8;
+const EDGE = 8;
+
+let button: HTMLButtonElement | null = null;
+let pending: BridgeSelection | null = null;
+let suppressed = false;
+
+function place(anchor: DOMRect): void {
+  if (!button) return;
+  button.hidden = false;
+  const width = button.offsetWidth;
+  const height = button.offsetHeight;
+  const bottomLimit = window.innerHeight - tabBarBottomInset() - EDGE;
+  let top = anchor.bottom + GAP;
+  if (top + height > bottomLimit) top = anchor.top - GAP - height;
+  top = Math.max(EDGE, Math.min(top, bottomLimit - height));
+  const left = Math.max(EDGE, Math.min(anchor.left + anchor.width / 2 - width / 2, window.innerWidth - width - EDGE));
+  button.style.top = `${Math.round(top)}px`;
+  button.style.left = `${Math.round(left)}px`;
+}
+
+function hide(): void {
+  pending = null;
+  if (button) button.hidden = true;
+}
+
+function show(selection: BridgeSelection | null, anchor: DOMRect | null): void {
+  if (suppressed || !selection || !anchor || selection.text.trim() === "") {
+    hide();
+    return;
+  }
+  pending = selection;
+  if (button) button.textContent = markingActionLabel();
+  place(anchor);
+}
+
+function rectOf(selection: BridgeSelection): DOMRect | null {
+  return selection.rect ? new DOMRect(selection.rect.x, selection.rect.y, selection.rect.width, selection.rect.height) : null;
+}
+
+// `selection` cut to `root`. A triple-click on the rendered document's last
+// block selects up to the start of whatever follows the preview, which would
+// otherwise make the selection look like it is outside the document.
+function selectionWithin(selection: Selection | null, root: HTMLElement): Selection | null {
+  if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return selection;
+  const range = selection.getRangeAt(0);
+  if (root.contains(range.startContainer) && root.contains(range.endContainer)) return selection;
+  if (!range.intersectsNode(root)) return selection;
+  const clipped = range.cloneRange();
+  if (!root.contains(clipped.startContainer)) clipped.setStart(root, 0);
+  if (!root.contains(clipped.endContainer)) clipped.setEnd(root, root.childNodes.length);
+  return {
+    isCollapsed: clipped.collapsed,
+    rangeCount: 1,
+    getRangeAt: () => clipped,
+    toString: () => clipped.toString(),
+  } as unknown as Selection;
+}
+
+// Re-reads this page's selection (Markdown, AsciiDoc).
+function syncDomSelection(): void {
+  const target = markingTarget();
+  if (target?.kind !== "dom") {
+    if (target === null) hide();
+    return;
+  }
+  const selection = readSelection(selectionWithin(document.getSelection(), target.root), target.root);
+  show(selection, selection ? rectOf(selection) : null);
+}
+
+// While the element picker is on, selections offer nothing.
+export function suppressAddToChat(on: boolean): void {
+  suppressed = on;
+  if (on) hide();
+}
+
+export function initAddToChat(): void {
+  button = document.createElement("button");
+  button.type = "button";
+  button.id = "preview-add-to-chat";
+  button.className = "preview-add-to-chat";
+  button.textContent = "Add to chat";
+  button.hidden = true;
+  // Keep the selection (and focus) where it is.
+  button.addEventListener("pointerdown", event => event.preventDefault());
+  button.addEventListener("mousedown", event => event.preventDefault());
+  button.addEventListener("click", () => {
+    const selection = pending;
+    if (!selection || !button) return;
+    const anchor = button.getBoundingClientRect();
+    hide();
+    // Consumed: this page's selection is cleared so it does not offer itself
+    // again (writing the draft moves the composer's caret, a selection change).
+    if (markingTarget()?.kind === "dom") document.getSelection()?.removeAllRanges();
+    void addQuote(selection, anchor);
+  });
+  document.body.append(button);
+
+  let timer: number | undefined;
+  document.addEventListener("selectionchange", () => {
+    window.clearTimeout(timer);
+    timer = window.setTimeout(syncDomSelection, SELECTION_DEBOUNCE_MS);
+  });
+  // Scrolling moves the selection: follow it in this page; an HTML page's
+  // next report would come only with a new selection, so hide.
+  document.addEventListener("scroll", () => {
+    if (!pending) return;
+    if (markingTarget()?.kind === "dom") syncDomSelection();
+    else hide();
+  }, { capture: true, passive: true });
+  window.addEventListener("resize", hide);
+
+  subscribeHtmlFrame({
+    onSelection: selection => {
+      const target = markingTarget();
+      if (target?.kind !== "frame") return;
+      show(selection, selection?.rect ? frameRectToPage(target.iframe, selection.rect) : null);
+    },
+    onScroll: hide,
+    onPageLoad: hide,
+  });
+  // A render or another document ends what was selected.
+  onMarkingChange(hide);
+}

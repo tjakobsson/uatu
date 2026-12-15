@@ -1018,6 +1018,137 @@ itself: cancelling while a permission card is open, plan updates, quota
 errors and image prompts. A quota error appears as "Antigravity could not
 answer" with `agy`'s message.
 
+## Marking The Preview For Chat
+
+You can point the agent at parts of a rendered Markdown, AsciiDoc or HTML
+preview instead of describing where they are.
+
+- **Selected text.** Select text in the rendered preview and choose **Add to
+  chat** beside it.
+- **Picked elements.** Turn on the element picker in the preview action bar,
+  hover an element to see its element path, and click it. In touch mode, tap
+  an element and confirm with **Add to chat**. Escape cancels. The page's own
+  click handlers do not run while you pick.
+
+Each mark adds a quote to the selected conversation's draft, after any text
+already there, with the caret placed below it for your note. The quote names
+the file, the source lines when Uatu knows them, the element path for a picked
+element, and the text:
+
+<!-- quote-example: formatQuote output, checked by src/preview/review-model.test.ts -->
+```text
+In `docs/page.html` lines 42–57 (`main > section.pricing > h2`):
+> Choose your plan
+```
+
+A quote without known lines names only the file. Text longer than 1,200
+characters keeps its start and end around `…`. The preview stays in front; a
+confirmation offers **Open chat** (desktop) or **Show Chat** (touch). With no
+conversation selected, the agent menu for a new conversation opens first with
+your last-used agent preselected; dismissing it adds nothing.
+
+### Review mode
+
+On a Hub workspace, **Review mode** in the preview action bar collects several
+comments before anything goes to chat. While it is on, **Add comment**
+(beside a selection, or in the picker) pins a comment with its quote instead of
+writing to the draft. The review panel, under the toggle on desktop and a sheet
+above the tabs in touch mode, lists the comments with an editable note each,
+the shown document's first. **Remove** deletes one.
+
+**Send to chat** adds one message to the draft, every quote followed by its
+note, in document order, and then clears the review:
+
+<!-- review-example: reviewMessage output, checked by src/preview/review-model.test.ts -->
+```text
+In `docs/guide.md` line 3 (`h2`):
+> Install
+
+Rename to "Getting started".
+
+In `docs/guide.md` lines 12–14 (`p`):
+> Run the installer and follow the prompts.
+
+Mention the macOS permission prompt.
+```
+
+Comments are kept on the Hub for your account and that workspace, so they
+survive reloads and appear on your other devices; other Hub users never see
+them. Your other open pages update when you add, edit or remove one. When two
+devices change the list at once, Uatu applies your change again to the latest
+list instead of overwriting the other device's. A workspace keeps at most 200
+comments of at most 4,096 bytes each, quote included; Uatu refuses a comment
+beyond that and says which limit was reached. Unsent comments expire 30 days
+after their last edit.
+
+A comment is marked **Possibly outdated** when the shown document no longer
+contains its quoted text at its lines; it keeps the original quote. For HTML,
+Uatu compares against the file's source text at those lines, without markup,
+because it cannot read the sandboxed page. A comment whose file was deleted
+stays listed as **File missing** until you remove or send it. Outside a Hub,
+review mode is not offered.
+
+## Agents Viewing Rendered Pages
+
+Claude Code and OpenCode 2.x agents can look at workspace pages the way you
+see them. The `uatu-render` tools render an HTML, SVG, Markdown or AsciiDoc
+file, take screenshots, read the page as text and click or type in it. They
+run without a permission prompt, and each call appears in the timeline as an
+ordinary tool call, with screenshots as thumbnails that open in the media
+viewer.
+
+<!-- render-tools: checked against the uatu-render group by src/chat/uatu-tools/render-tools.test.ts -->
+| Tool | Parameters | What it does |
+| --- | --- | --- |
+| `render_open` | `path`, `viewport` | Renders a workspace file and reports its title, viewport, page size and your settings for the file. `viewport` is `desktop` (1280×800, the default), `phone` (390×844) or `{width, height}` from 240 to 2560 pixels. |
+| `render_screenshot` | `mode`, `ref` | Returns a PNG of the visible viewport (the default), the `full` page, or one `element` by its reference. |
+| `render_snapshot` | none | Lists the page's headings, landmarks, text, links, buttons and form fields, each with a reference and its source lines when known. |
+| `render_click` | `ref` | Clicks an element. |
+| `render_fill` | `ref`, `text` | Replaces the value of a field, select or editable element. |
+| `render_press` | `key` | Presses a key, such as `Enter` or `Shift+Tab`, in the field last filled. |
+| `render_scroll` | `dy`, `ref` | Scrolls by `dy` pixels or to an element. |
+
+Each conversation has one render page. `render_open` replaces it, and the
+other tools act on it. References from `render_snapshot` stop working when
+the page reloads, navigates or is opened again; the agent then takes a new
+snapshot.
+
+**Your open tab does the work.** Uatu renders the page in a hidden frame of
+your open, visible tab of the workspace. It does not change your preview,
+scroll position, selection or focus, and it works whichever conversation the
+tab shows. Only tabs of the Hub user who sent the conversation's latest
+message take the work; other users' tabs never see it. When several of your
+tabs are open, the first to answer keeps the page. If no suitable tab
+answers within 15 seconds, the tool tells the agent that Uatu must be open on
+the workspace. If you close or hide the tab holding the page, the next call
+says the render page was lost and the agent opens it again.
+
+**The page follows your settings.** HTML renders in the same sandbox as the
+preview, with your **Allow external resources** and **Disable scripts**
+choices for that file on the rendering device, and the result names them. No
+tool argument can loosen them. Markdown and AsciiDoc render as the preview
+shows them, with external images but no scripts; Mermaid diagrams are not
+drawn. SVG shows as an image, so its scripts do not run.
+
+**Clicks stay inside the workspace.** Page handlers run as they would for
+you. A link to another workspace page loads it in the render page; a link to
+any other site is not followed, and the result says so. Forms do not submit
+and popups do not open.
+
+**See what the agent sees.** While a conversation has a render page, its
+composer shows **Agent is viewing** with the file's path, in every tab showing
+that conversation. The tab holding the page also offers **Watch**: a floating
+panel on desktop, or a full-screen sheet in touch mode, showing the live page
+scaled to fit. Watch is view-only: your clicks there do not reach the page.
+The indicator disappears when the page is lost.
+
+**Screenshots are DOM-based captures.** Uatu redraws the page from its DOM
+and styles, so canvas contents, video frames, some CSS filters and fonts the
+page cannot read back may differ from what your browser shows. The result
+says so. Images are scaled down to at most 1568 pixels on the long edge and
+2 MB, never refused, and the result says when it scaled one. A call fails
+after 30 seconds, and a workspace runs at most four render calls at a time.
+
 ## Images And SVG In Replies
 
 Agents can show PNG, JPEG, and SVG directly in their replies using ordinary

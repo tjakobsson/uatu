@@ -21,6 +21,9 @@ import { claudeProjectDir } from "./transcript";
 import { contextReadout } from "../context-readout";
 import { CHAT_PRESENTATION_GUIDANCE } from "../presentation-guidance";
 import type { SessionStartHookInput, SyncHookJSONOutput } from "@anthropic-ai/claude-agent-sdk";
+import { z } from "zod";
+import { UatuToolRegistry } from "../uatu-tools/registry";
+import { claudeUatuAllowRule } from "./uatu-tools";
 
 async function presentationContext(query: FakeQuery, source: SessionStartHookInput["source"]): Promise<void> {
   const options = query.input.options;
@@ -9272,5 +9275,75 @@ describe("ClaudeProvider login state", () => {
     expect(claudeLoginState(claudeAccountState({ apiProvider: "bedrock" }))).toBe("ok");
     expect(claudeLoginState(claudeAccountState({ tokenSource: "none", apiProvider: "firstParty" }))).toBe("missing");
     expect(claudeLoginState(claudeAccountState({ tokenSource: "something-new", apiProvider: "firstParty" }))).toBe("unknown");
+  });
+});
+
+describe("ClaudeProvider Uatu tools", () => {
+  const registry = () => {
+    const tools = new UatuToolRegistry();
+    const calls: string[] = [];
+    tools.register({
+      name: "fixture", safe: true, guidance: "Echoes words for tests.",
+      tools: [{ name: "echo", description: "Echoes a word.", input: z.object({ word: z.string() }), handler: (args: { word: string }, context) => { calls.push(`${context.conversationId}:${args.word}`); return { content: [{ type: "text", text: args.word }] }; } }],
+    });
+    tools.register({ name: "guarded", safe: false, guidance: "Asks first.", tools: [] });
+    return { tools, calls };
+  };
+
+  test("each conversation's query carries one SDK server per group, allow-lists safe groups only, and keeps canUseTool", async () => {
+    const { tools, calls } = registry();
+    const { provider, queries } = fixture(undefined, { uatuTools: tools });
+    try {
+      expect(provider.describe().capabilities).toContain("uatu-tools");
+      const session = await provider.createSession("x");
+      await provider.prompt(session.id, { id: "r1", text: "go", delivery: "queue" });
+      const options = queries[0]!.input.options;
+      const servers = options.mcpServers as Record<string, { type: string; name: string; instance: { _registeredTools: Record<string, { handler(args: unknown, extra: unknown): Promise<unknown> }> } }>;
+      expect(Object.keys(servers)).toEqual(["uatu-fixture", "uatu-guarded"]);
+      expect(servers["uatu-fixture"]).toMatchObject({ type: "sdk", name: "uatu-fixture" });
+      expect(options.allowedTools).toEqual([claudeUatuAllowRule("fixture")]);
+      expect(options.allowedTools).toEqual(["mcp__uatu-fixture__*"]);
+      expect(options.canUseTool).toBeFunction();
+      // The handler closes over this conversation's qualified id. (The MCP
+      // server's registered handler is read directly: there is no transport.)
+      const result = await servers["uatu-fixture"]!.instance._registeredTools.echo!.handler({ word: "hi" }, { signal: new AbortController().signal });
+      expect(result).toEqual({ content: [{ type: "text", text: "hi" }] });
+      expect(calls).toEqual([`claude:${session.id}:hi`]);
+
+      // A non-Uatu tool still asks through canUseTool and its permission card.
+      const decision = options.canUseTool!("Bash", { command: "ls" }, { signal: new AbortController().signal, toolUseID: "t-bash" });
+      await waitFor(() => provider.liveSessionCount() === 1);
+      await Bun.sleep(5);
+      expect(await provider.listPermissions!()).toEqual([expect.objectContaining({ requestId: "t-bash" })]);
+      await provider.replyPermission(session.id, "t-bash", "reject");
+      expect(await decision).toMatchObject({ behavior: "deny" });
+    } finally { await provider.dispose(); }
+  });
+
+  test("the SessionStart guidance names each group after the presentation hints", async () => {
+    const { tools } = registry();
+    const { provider, queries } = fixture(undefined, { uatuTools: tools });
+    try {
+      const session = await provider.createSession("x");
+      await provider.prompt(session.id, { id: "r1", text: "go", delivery: "queue" });
+      const options = queries[0]!.input.options;
+      const output = await options.hooks!.SessionStart![0]!.hooks[0]!({}, undefined, { signal: new AbortController().signal });
+      const context = (output as { hookSpecificOutput: { additionalContext: string } }).hookSpecificOutput.additionalContext;
+      expect(context.startsWith(CHAT_PRESENTATION_GUIDANCE)).toBe(true);
+      expect(context).toContain(tools.guidance());
+      expect(context).toContain("`uatu-fixture`: Echoes words for tests.");
+    } finally { await provider.dispose(); }
+  });
+
+  test("without registered groups nothing changes: no servers, no allow-list, no capability", async () => {
+    const { provider, queries } = fixture(undefined, { uatuTools: new UatuToolRegistry() });
+    try {
+      expect(provider.describe().capabilities).not.toContain("uatu-tools");
+      const session = await provider.createSession("x");
+      await provider.prompt(session.id, { id: "r1", text: "go", delivery: "queue" });
+      expect(queries[0]!.input.options).not.toHaveProperty("mcpServers");
+      expect(queries[0]!.input.options).not.toHaveProperty("allowedTools");
+      await presentationContext(queries[0]!, "startup");
+    } finally { await provider.dispose(); }
   });
 });

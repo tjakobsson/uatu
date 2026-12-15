@@ -36,6 +36,8 @@ export type ChatProjection = {
   // spoken since the submission left — the stream publishes commits in
   // server order, so whatever it said is at least as new as the response.
   configurationRevision: number;
+  // The page the agent is viewing through the render tools, or null.
+  renderPage?: string | null;
 };
 
 export type ProjectionResult = { projection: ChatProjection; outcome: "applied" | "duplicate" | "gap" | "resync" };
@@ -58,6 +60,7 @@ export function projectionFromSnapshot(snapshot: ConversationSnapshot, acceptedD
     queued,
     queueRevision: 0,
     configurationRevision: 0,
+    renderPage: snapshot.renderPage ?? null,
   };
 }
 
@@ -219,6 +222,7 @@ export function applyChatEvent(current: ChatProjection, event: ChatEvent, cursor
   let queueRevision = current.queueRevision;
   let configurationRevision = current.configurationRevision;
   let removedIds = current.removedIds;
+  let renderPage = current.renderPage;
   if (event.type === "item.upsert") {
     if (removedIds?.includes(event.item.id)) removedIds = removedIds.filter(id => id !== event.item.id);
     const index = items.findIndex(item => item.id === event.item.id);
@@ -242,6 +246,8 @@ export function applyChatEvent(current: ChatProjection, event: ChatEvent, cursor
   } else if (event.type === "conversation.queue") {
     queued = event.queued;
     queueRevision += 1;
+  } else if (event.type === "render.page") {
+    renderPage = event.path;
   }
   return {
     projection: {
@@ -255,6 +261,7 @@ export function applyChatEvent(current: ChatProjection, event: ChatEvent, cursor
       queued,
       queueRevision,
       configurationRevision,
+      renderPage,
       ...(removedIds ? { removedIds } : {}),
       acceptedDrafts: reconcileDrafts(current.acceptedDrafts, items, queued),
     },

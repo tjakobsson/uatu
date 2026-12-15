@@ -53,16 +53,16 @@ const WRAP_SUPPORTING_VIEWS: ReadonlySet<ViewMode> = new Set<ViewMode>(["source"
 // Minimal payload shape consumed by the chooser. The chooser only reads
 // `kind`; importing the full `RenderedDocument` type from mount.ts would
 // create a circular type dep, so we use the structural subset here.
-type ViewChooserPayload = { kind: "markdown" | "asciidoc" | "text" } | null;
+type ViewChooserPayload = { kind: "markdown" | "asciidoc" | "html" | "text" } | null;
 
-// Per-document set of allowed ViewModes used by the view chooser. Markdown
-// and AsciiDoc support all three (Rendered, Source, Diff); plain text /
+// Per-document set of allowed ViewModes used by the view chooser. Markdown,
+// AsciiDoc and HTML support all three (Rendered, Source, Diff); plain text /
 // source files have no distinct rendered representation, so the chooser
 // only offers Source and Diff. Non-document previews return an empty set
 // and the chooser is hidden entirely.
 function availableViewModes(payload: ViewChooserPayload): Set<ViewMode> {
   if (!payload) return new Set();
-  if (payload.kind === "markdown" || payload.kind === "asciidoc") {
+  if (payload.kind === "markdown" || payload.kind === "asciidoc" || payload.kind === "html") {
     return new Set<ViewMode>(["rendered", "source", "diff"]);
   }
   if (payload.kind === "text") {
@@ -73,11 +73,11 @@ function availableViewModes(payload: ViewChooserPayload): Set<ViewMode> {
 
 // First viewMode the chooser should fall back to when the persisted preference
 // is not in the set available for the active document's kind. Mirrors the
-// existing "first available segment" rule (Rendered for markdown/asciidoc,
-// Source for text). Returns null when no segments are available.
+// existing "first available segment" rule (Rendered for markdown/asciidoc/
+// html, Source for text). Returns null when no segments are available.
 export function firstAvailableViewMode(payload: ViewChooserPayload): ViewMode | null {
   if (!payload) return null;
-  if (payload.kind === "markdown" || payload.kind === "asciidoc") return "rendered";
+  if (payload.kind === "markdown" || payload.kind === "asciidoc" || payload.kind === "html") return "rendered";
   if (payload.kind === "text") return "source";
   return null;
 }

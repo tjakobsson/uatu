@@ -4,6 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import { boundedSet } from "../../shared/bounded-map";
 import { CHAT_PRESENTATION_GUIDANCE } from "../presentation-guidance";
+import type { UatuToolRegistry } from "../uatu-tools/registry";
+import { claudeUatuToolOptions } from "./uatu-tools";
 import { HistoryReuse, historyPageCursor, historyPageEnd, historyVersion } from "../history-reuse";
 import { PendingInteractions, type InteractionRegistration, type PendingInteraction, type Synchronous } from "../pending-interactions";
 import { PushQueue } from "../push-queue";
@@ -106,6 +108,10 @@ export type ClaudeQueryInput = {
     effort?: string;
     /** Stream assistant text as it arrives (D10). */
     includePartialMessages?: boolean;
+    /** Uatu's tool groups as in-process SDK servers, one per group (structurally the SDK's `mcpServers`). */
+    mcpServers?: Record<string, unknown>;
+    /** Pre-approved tools: only `mcp__uatu-<group>__*` rules for safe Uatu groups. */
+    allowedTools?: string[];
     canUseTool?: (toolName: string, input: Record<string, unknown>, options: ClaudeCanUseToolOptions) => Promise<ClaudePermissionResult>;
     /** MCP elicitations (structurally the SDK's OnElicitation). */
     onElicitation?: (request: ClaudeElicitationRequest, options: { signal: AbortSignal; requestId: string }) => Promise<ClaudeElicitationResult | null>;
@@ -184,6 +190,8 @@ export type ClaudeProviderOptions = {
    */
   offerBypassPermissions?: boolean;
   queryFactory?: (input: ClaudeQueryInput) => ClaudeQueryHandle;
+  /** Uatu's own tool groups, offered to every conversation (D6). */
+  uatuTools?: UatuToolRegistry;
   /**
    * Hydrate the model catalog from a short-lived promptless probe session
    * on the first picker read (on by default; tests stage catalogs
@@ -618,6 +626,7 @@ export class ClaudeProvider implements ChatProvider {
   private readonly executable: string;
   private readonly configDir: string;
   private readonly queryFactory: (input: ClaudeQueryInput) => ClaudeQueryHandle;
+  private readonly uatuTools: UatuToolRegistry | undefined;
   private readonly offerBypassPermissions: boolean;
   private readonly now: () => number;
   // Slash commands as the last session's init message reported them; empty
@@ -795,6 +804,7 @@ export class ClaudeProvider implements ChatProvider {
     this.executable = options.executable;
     this.configDir = options.configDir ?? claudeConfigDir();
     this.queryFactory = options.queryFactory ?? defaultQueryFactory;
+    this.uatuTools = options.uatuTools;
     this.offerBypassPermissions = options.offerBypassPermissions === true;
     this.catalogProbe = options.catalogProbe !== false;
     this.windowReadTimeoutMs = options.windowReadTimeoutMs ?? WINDOW_READ_TIMEOUT_MS;
@@ -915,7 +925,8 @@ export class ClaudeProvider implements ChatProvider {
       // `send-now` without `steering`: a dormant or idle queue's message can
       // be dispatched ahead of the rest, but the SDK has no inbox to deliver
       // into a running turn (opencode-v2-steering D2).
-      capabilities: ["context", "permissions", "questions", "models", "modes", "variants", "commands", "attachments", "reversible-history", "subagents", "custom-model-id", "background-tasks", "scheduled-wakeups", "conversation-rename", "usage", "send-now"],
+      capabilities: ["context", "permissions", "questions", "models", "modes", "variants", "commands", "attachments", "reversible-history", "subagents", "custom-model-id", "background-tasks", "scheduled-wakeups", "conversation-rename", "usage", "send-now",
+        ...(this.uatuTools?.groups().length ? ["uatu-tools" as const] : [])],
       permissionScopeNote: CLAUDE_PERMISSION_SCOPE_NOTE,
     };
   }
@@ -1949,6 +1960,10 @@ export class ClaudeProvider implements ChatProvider {
       try { if (owner) { await owner.revivedReady; handler(owner, input); } } catch { /* observation is best-effort */ }
       return { continue: true as const };
     };
+    // Uatu's tool groups: one SDK server per group, bound to this
+    // conversation; safe groups pre-approved by name only (D6).
+    const uatu = this.uatuTools ? claudeUatuToolOptions(this.uatuTools, sessionId) : null;
+    const guidance = [CHAT_PRESENTATION_GUIDANCE, this.uatuTools?.guidance()].filter(Boolean).join("\n\n");
     const query = this.startQuery(claims, () => this.queryFactory({
       prompt: queue,
       options: {
@@ -1971,6 +1986,7 @@ export class ClaudeProvider implements ChatProvider {
         // Effort is applied when the session starts; a variant staged while
         // the session is live takes effect on the next session start.
         ...((variant ?? configuration.variant) ? { effort: (variant ?? configuration.variant)! } : {}),
+        ...(uatu ? { mcpServers: uatu.mcpServers, ...(uatu.allowedTools.length ? { allowedTools: uatu.allowedTools } : {}) } : {}),
         canUseTool: (toolName, input, options) => this.brokerToolUse(sessionId, session_, toolName, input, options),
         // Dialogs and elicitations are pending interactions like a tool
         // approval: a card in the owning conversation, answered through the
@@ -1984,7 +2000,7 @@ export class ClaudeProvider implements ChatProvider {
           // No matcher: also restore the hints after resume, fork, or compaction.
           SessionStart: [{ hooks: [async () => ({
             continue: true as const,
-            hookSpecificOutput: { hookEventName: "SessionStart" as const, additionalContext: CHAT_PRESENTATION_GUIDANCE },
+            hookSpecificOutput: { hookEventName: "SessionStart" as const, additionalContext: guidance },
           })] }],
           Stop: [{ hooks: [observe((session, input) => this.trackWakeups(session, input))] }],
           UserPromptSubmit: [{ hooks: [async (input: Record<string, unknown>) => {

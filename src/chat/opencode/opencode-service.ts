@@ -6,6 +6,7 @@ import { discoverExecutableCandidates } from "../executable";
 import { describeProbe } from "../diagnostics";
 import { BoundedTextCapture, ManagedProcess, type KillGroup, type SpawnedProcess } from "../managed-process";
 import { preparePresentationGuidanceFile, removePresentationGuidanceFile, withPresentationInstructions } from "../presentation-guidance";
+import { uatuServerName, type UatuToolRegistry } from "../uatu-tools/registry";
 
 const HOSTNAME = "127.0.0.1";
 // Generous by design. Too long only means Chat appears a moment late behind the
@@ -71,7 +72,10 @@ export type OpenCodeServiceOptions = {
   termGraceMs?: number;
   stderrLimitBytes?: number;
   bindAttempts?: number;
-  presentationGuidanceFile?: { prepare(env: NodeJS.ProcessEnv): Promise<string>; remove(file: string): Promise<void> };
+  presentationGuidanceFile?: { prepare(env: NodeJS.ProcessEnv, additional?: string): Promise<string>; remove(file: string): Promise<void> };
+  // Uatu's tool groups: their guidance joins the presentation instructions,
+  // and safe groups get a permission rule in the inline config (D6).
+  uatuTools?: UatuToolRegistry;
 };
 
 export class OpenCodeService {
@@ -102,6 +106,7 @@ export class OpenCodeService {
   private closed = false;
   private guidanceFile: string | null = null;
   private readonly guidanceFiles: NonNullable<OpenCodeServiceOptions["presentationGuidanceFile"]>;
+  private readonly uatuTools: UatuToolRegistry | undefined;
 
   constructor(options: OpenCodeServiceOptions) {
     this.workspacePath = options.workspacePath;
@@ -126,6 +131,7 @@ export class OpenCodeService {
     this.stderrLimitBytes = options.stderrLimitBytes ?? STDERR_LIMIT_BYTES;
     this.bindAttempts = options.bindAttempts ?? BIND_ATTEMPTS;
     this.guidanceFiles = options.presentationGuidanceFile ?? { prepare: preparePresentationGuidanceFile, remove: removePresentationGuidanceFile };
+    this.uatuTools = options.uatuTools;
   }
 
   /**
@@ -172,7 +178,7 @@ export class OpenCodeService {
     let guidanceForStart: string | undefined;
     try {
       withPresentationInstructions(this.env.OPENCODE_CONFIG_CONTENT, "validation-only");
-      this.guidanceFile ??= await this.guidanceFiles.prepare(this.env);
+      this.guidanceFile ??= await this.guidanceFiles.prepare(this.env, this.uatuTools?.guidance() || undefined);
       guidanceForStart = this.guidanceFile;
     } catch (error) {
       const reason = error instanceof Error && error.message.startsWith("Uatu cannot add chat guidance:")
@@ -209,7 +215,7 @@ export class OpenCodeService {
           String(port),
         ], {
           cwd: this.workspacePath,
-          env: buildOpenCodeEnvironment(this.env, password, guidanceForStart),
+          env: buildOpenCodeEnvironment(this.env, password, guidanceForStart, uatuToolPermissionPatterns(this.uatuTools)),
           stdin: "ignore",
           stdout: "pipe",
           stderr: "pipe",
@@ -476,7 +482,7 @@ export function resolveStartupTimeoutMs(env: NodeJS.ProcessEnv): number | undefi
   return parsed;
 }
 
-export function buildOpenCodeEnvironment(source: NodeJS.ProcessEnv, password: string, guidanceFile?: string): Record<string, string> {
+export function buildOpenCodeEnvironment(source: NodeJS.ProcessEnv, password: string, guidanceFile?: string, allowedToolPatterns: readonly string[] = []): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [name, value] of Object.entries(source)) if (value !== undefined) env[name] = value;
   // 1.x reads `OPENCODE_SERVER_PASSWORD`; 2.x reads `OPENCODE_PASSWORD` first
@@ -487,8 +493,37 @@ export function buildOpenCodeEnvironment(source: NodeJS.ProcessEnv, password: st
   env.OPENCODE_SERVER_PASSWORD = password;
   // Both generations support runtime inline config. They combine instruction
   // entries across config documents, retaining native agent/project guidance.
-  if (guidanceFile) env.OPENCODE_CONFIG_CONTENT = withPresentationInstructions(source.OPENCODE_CONFIG_CONTENT, guidanceFile);
+  let content = source.OPENCODE_CONFIG_CONTENT;
+  if (guidanceFile) content = withPresentationInstructions(content, guidanceFile);
+  content = withToolPermissions(content, allowedToolPatterns);
+  if (content !== undefined) env.OPENCODE_CONFIG_CONTENT = content;
   return env;
+}
+
+/** The permission patterns that pre-approve safe Uatu groups: `uatu-<group>_*`, nothing else. */
+export function uatuToolPermissionPatterns(registry: UatuToolRegistry | undefined): string[] {
+  return (registry?.groups() ?? []).filter(group => group.safe).map(group => `${uatuServerName(group)}_*`);
+}
+
+/**
+ * Adds `allow` rules for the given tool patterns to the inline config's
+ * `permission` object, after the user's own rules and never replacing one.
+ * Inline config that is not a JSON object, or whose `permission` is not an
+ * object (a single action for every tool), is left verbatim: Uatu neither
+ * widens nor narrows a blanket rule; its tools then ask like any other.
+ */
+export function withToolPermissions(content: string | undefined, patterns: readonly string[]): string | undefined {
+  if (patterns.length === 0) return content;
+  let config: unknown;
+  try { config = content === undefined ? {} : Bun.JSONC.parse(content); }
+  catch { return content; }
+  if (!config || typeof config !== "object" || Array.isArray(config)) return content;
+  const record = config as Record<string, unknown>;
+  const permission = record.permission;
+  if (permission !== undefined && (!permission || typeof permission !== "object" || Array.isArray(permission))) return content;
+  const rules = { ...(permission as Record<string, unknown> | undefined) };
+  for (const pattern of patterns) if (!(pattern in rules)) rules[pattern] = "allow";
+  return JSON.stringify({ ...record, permission: rules });
 }
 
 // The readiness resources of each generation. 1.x: `{ healthy, version }`.

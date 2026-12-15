@@ -18,7 +18,7 @@ import type { AcceptedDraft, ChatProjection } from "./projection";
 import { formatUsd } from "./usage";
 import { wakeupRowLabel } from "./scheduled-wakeups";
 import { dateTime, dayLabel, fullDate, knownTime, localDayKey, localDaysBetween, nextLocalMidnight, weekdayClock } from "./dates";
-import { LOGIN_FAILED_NOTICE_CODE, isLiveConversationStatus, isRateLimitStanding, type ActivityStatus, type ConversationItem, type ConversationStatus, type MessageAttachment, type PermissionOutcome, type QueuedMessage, type QuestionRequest, type RevertedUserMessage, type StructuredQuestion, type TokenUsage, type ToolItem } from "./types";
+import { LOGIN_FAILED_NOTICE_CODE, isLiveConversationStatus, isRateLimitStanding, type ActivityStatus, type ConversationItem, type ConversationStatus, type MessageAttachment, type PermissionOutcome, type QueuedMessage, type QuestionRequest, type RevertedUserMessage, type StructuredQuestion, type TokenUsage, type ToolImage, type ToolItem } from "./types";
 
 type RenderedEntry = { node: HTMLElement; item: ConversationItem; active: boolean; variant: string; shellVariant?: string };
 const deferredBodies = new WeakMap<HTMLElement, () => void>();
@@ -1740,7 +1740,10 @@ function renderActivityOutput(output: string | undefined, status: ActivityStatus
 
 function renderTool(item: ToolItem, open: boolean, readerClosed: boolean, todo: TodoSummary | undefined, allowSubagents: boolean, deferClosed = false, worker?: BackgroundTaskItem): string {
   const detail = describeToolDetail(item);
-  const body = deferClosed && !open && !(autoOpen(item.status, item.output) && !readerClosed) ? "" : toolBody(detail, item, allowSubagents, worker);
+  // A row with a screenshot (or its placeholder) opens itself so the
+  // thumbnail is in view, unless the reader closed it.
+  const auto = autoOpen(item.status, item.output) || hasToolImages(item);
+  const body = deferClosed && !open && !(auto && !readerClosed) ? "" : `${toolBody(detail, item, allowSubagents, worker)}${renderToolImages(item)}`;
   // A todo update stays collapsed, but its summary reports what moved and to
   // which task — every todowrite call carries the whole list, so showing the
   // list each time reprints it verbatim on every tool call.
@@ -1751,7 +1754,62 @@ function renderTool(item: ToolItem, open: boolean, readerClosed: boolean, todo: 
   const subject = detail.kind === "todo" ? todo?.task : `${toolSubject(detail) ?? ""}${subagentCost}` || undefined;
   const outcome = worker ? workerActivityStatus(worker) : item.status;
   const state = worker ? workerStateLabel(worker.status, worker.stateUncertain, worker.activity) : undefined;
-  return activityShell(escapeHtmlAttribute(item.id), outcome, label, subject, body, open, autoOpen(item.status, item.output) && !readerClosed, readerClosed, timestampAttribute(item.createdAt), state ?? activityStatusText(item.status, item.elapsedMs));
+  return activityShell(escapeHtmlAttribute(item.id), outcome, label, subject, body, open, auto && !readerClosed, readerClosed, timestampAttribute(item.createdAt), state ?? activityStatusText(item.status, item.elapsedMs));
+}
+
+function hasToolImages(item: ToolItem): boolean {
+  return !!item.images?.length || item.imagesOmitted === true;
+}
+
+/**
+ * A tool row's images as thumbnails that open in the shared media viewer,
+ * through the same attachment-view contract as message attachments (the
+ * viewer only accepts `blob:` or same-origin sources, so the bytes become a
+ * `blob:` URL), and a "Screenshot not retained" placeholder where the
+ * agent's history dropped an image. Base64 never appears as text.
+ */
+function renderToolImages(item: ToolItem): string {
+  if (!hasToolImages(item)) return "";
+  const thumbnails = (item.images ?? []).map((image, index) => {
+    const source = toolImageUrl(image);
+    if (!source) return "";
+    const name = `${item.name} image ${index + 1}`;
+    return `<button type="button" class="chat-attachment-view chat-tool-image" role="listitem" ${attachmentViewAttributes({ source, name, type: image.mimeType })} aria-label="${escapeHtmlAttribute(`View ${name} full size`)}"><img class="chat-tool-image-thumb" src="${escapeHtmlAttribute(source)}" alt="${escapeHtmlAttribute(name)}"></button>`;
+  }).join("");
+  const missing = item.imagesOmitted ? `<span class="chat-tool-image-missing" role="listitem">Screenshot not retained</span>` : "";
+  return `<div class="chat-tool-images" role="list" aria-label="Tool images">${thumbnails}${missing}</div>`;
+}
+
+// One `blob:` URL per image's bytes, reused across re-renders of its row. A
+// bounded set: the oldest is revoked once more than this many are held, and
+// a row that renders it again mints a fresh one.
+const TOOL_IMAGE_URLS_HELD = 32;
+const toolImageUrls = new Map<string, string>();
+
+function toolImageUrl(image: ToolImage): string | null {
+  const key = `${image.mimeType};${image.data}`;
+  const held = toolImageUrls.get(key);
+  if (held) {
+    toolImageUrls.delete(key);
+    toolImageUrls.set(key, held);
+    return held;
+  }
+  let url: string;
+  try {
+    const binary = atob(image.data);
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+    url = URL.createObjectURL(new Blob([bytes], { type: image.mimeType }));
+  } catch {
+    return null;
+  }
+  toolImageUrls.set(key, url);
+  if (toolImageUrls.size > TOOL_IMAGE_URLS_HELD) {
+    const [oldestKey, oldest] = toolImageUrls.entries().next().value!;
+    toolImageUrls.delete(oldestKey);
+    URL.revokeObjectURL(oldest);
+  }
+  return url;
 }
 
 // One rendering for every diff the chat shows — a tool's edit, a patch, and a

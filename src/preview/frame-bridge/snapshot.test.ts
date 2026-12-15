@@ -1,0 +1,73 @@
+import { describe, expect, test } from "bun:test";
+import { parseHTML } from "linkedom";
+
+import { buildSnapshot, createRefTable, SNAPSHOT_MAX_LINES, STALE_REF_MESSAGE } from "./snapshot";
+
+const PAGE = `<!doctype html><html><body data-uatu-lines="1-30">
+<header data-uatu-lines="2-4"><h1 data-uatu-lines="3-3">Pricing</h1><nav aria-label="Site"><a href="index.html">Home</a></nav></header>
+<main>
+  <article class="card" aria-label="Pro plan" data-uatu-lines="8-12"><p>Pro plan for <b>teams</b></p><button data-uatu-lines="11-11">Buy</button></article>
+  <label>Name <input id="name" type="text" value="Ada"></label>
+  <label for="pw">Password</label><input id="pw" type="password" value="secret">
+  <input type="checkbox" aria-label="Agree" checked>
+  <select aria-label="Plan"><option value="a">Alpha</option><option value="b" selected>Beta</option></select>
+  <ul><li>one</li><li>two</li></ul>
+  <img src="logo.png" alt="Logo"><img src="spacer.png" alt="">
+  <div>Loose <span>words</span></div>
+  <p hidden>Hidden text</p><div aria-hidden="true"><button>Ghost</button></div>
+  <script>var x = 1;</script>
+</main></body></html>`;
+
+describe("render snapshot", () => {
+  const { document } = parseHTML(PAGE);
+  const refs = createRefTable("test");
+  const { outline, truncated } = buildSnapshot(document.body, refs);
+  const lines = outline.split("\n");
+
+  test("lists headings, landmarks, text, links, buttons, fields and images with refs and source lines", () => {
+    expect(truncated).toBe(false);
+    expect(lines[0]).toBe("- banner [ref=teste1] (lines 2-4)");
+    expect(outline).toContain('  - heading 1 "Pricing" [ref=teste2] (lines 3-3)');
+    expect(outline).toContain('  - navigation "Site" [ref=');
+    expect(outline).toContain('    - link "Home" → index.html [ref=');
+    expect(outline).toMatch(/- main \[ref=test\w+\] \(lines 1-30\)/);
+    expect(outline).toMatch(/  - article "Pro plan" \[ref=\w+\] \(lines 8-12\)/);
+    expect(outline).toMatch(/    - text "Pro plan for teams" \[ref=\w+\] \(lines 8-12\)/);
+    expect(outline).toMatch(/    - button "Buy" \[ref=\w+\] \(lines 11-11\)/);
+    expect(outline).toContain('textbox "Name" value="Ada"');
+    expect(outline).toContain('textbox "Password" value=(hidden)');
+    expect(outline).toContain('checkbox "Agree" checked');
+    expect(outline).toContain('combobox "Plan" selected="Beta"');
+    expect(outline).toContain('    - listitem "two"');
+    expect(outline).toContain('img "Logo"');
+    expect(outline).toContain('text "Loose"');
+    expect(outline).toContain('text "words"');
+  });
+
+  test("skips hidden, aria-hidden, decorative and script content", () => {
+    expect(outline).not.toContain("Hidden text");
+    expect(outline).not.toContain("Ghost");
+    expect(outline).not.toContain("var x");
+    expect(outline).not.toContain("spacer");
+  });
+
+  test("refs name their element within a load and nothing after it", () => {
+    const button = document.querySelector("button")!;
+    const ref = /button "Buy" \[ref=(\w+)\]/.exec(outline)![1]!;
+    expect(refs.lookup(ref)).toBe(button);
+    expect(buildSnapshot(document.body, refs).outline).toContain(`button "Buy" [ref=${ref}]`);
+    // A new load draws a new table (and prefix): the old ref names nothing.
+    expect(createRefTable("next").lookup(ref)).toBeNull();
+    button.remove();
+    expect(refs.lookup(ref)).toBeNull();
+    expect(STALE_REF_MESSAGE(ref)).toContain("take a fresh render_snapshot");
+  });
+
+  test("the outline is bounded and says it was cut", () => {
+    const { document: long } = parseHTML(`<html><body>${Array.from({ length: SNAPSHOT_MAX_LINES + 50 }, (_, index) => `<p>Line ${index}</p>`).join("")}</body></html>`);
+    const snapshot = buildSnapshot(long.body, createRefTable("long"));
+    expect(snapshot.truncated).toBe(true);
+    expect(snapshot.outline.split("\n")).toHaveLength(SNAPSHOT_MAX_LINES + 1);
+    expect(snapshot.outline.split("\n").at(-1)).toContain("outline truncated");
+  });
+});

@@ -294,10 +294,10 @@ describe("OpenCode-native tool payloads", () => {
       { type: "tool_use", id: "toolu_shot", name: "Screenshot", input: {} },
     ] } }, memory, "live");
     const settled = normalizeClaudeMessage({ type: "user", uuid: "u1", timestamp: "2026-09-22T12:00:01.000Z", message: { role: "user", content: [
-      { type: "tool_result", tool_use_id: "toolu_shot", content: [{ type: "image", source: { type: "base64", media_type: "image/png", data: "iVBOR" } }] },
+      { type: "tool_result", tool_use_id: "toolu_shot", content: [{ type: "resource", uri: "file:///shot" }] },
     ] } }, memory, "live");
     const item = settled.updates.flatMap(update => update.kind === "upsert" && update.item.type === "tool" ? [update.item as ToolItem] : [])[0]!;
-    expect(item.output).toContain("\"type\": \"image\"");
+    expect(item.output).toContain("\"type\": \"resource\"");
   });
 
   test("a skill load is one fact: which skill", () => {

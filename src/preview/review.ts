@@ -1,0 +1,409 @@
+// Review mode (design D5): a toggle in the preview action bar. While it is
+// on, "Add to chat" and the element picker pin a review comment (its quote
+// and an editable note) instead of writing to the chat draft, and the review
+// panel lists the pending comments — a popover under the toggle on desktop,
+// a sheet above the tab bar in touch mode. "Send to chat" puts them all into
+// one draft message, in document order, and then clears them.
+//
+// Comments live on the Hub per user and workspace (review-store.ts), so
+// review mode exists only on a Hub-served workspace page. Every page of the
+// user re-reads them on the Hub's `personal` invalidation. Whether a comment
+// is possibly outdated (its quote no longer appears at its lines) or its file
+// is missing is decided here, against what this page currently shows.
+
+import { addToChatDraft } from "../chat/draft-insert";
+import { appBasePath, appUrl, hubUrl, isHubPage, workspaceIdFromBasePath } from "../shared/app-url";
+import type { ReviewComment } from "../shared/review-comments";
+import { onDocumentsChanged } from "../shell/document-changes";
+import { liveChannel, registerRecoveryWork } from "../shell/live";
+import { personalTopic } from "../shell/personal-live";
+import { appState } from "../shell/state";
+import { findDocumentById, findDocumentByRelativePath } from "../shell/storage";
+import { tabBarBottomInset } from "../shell/tab-bar";
+import { uiMode } from "../shell/ui-mode";
+import { contextualAppUrl } from "../shell/watch-context";
+import { markingTarget, onMarkingChange, setQuoteInterceptor, showConfirmation, shownPath } from "./marking";
+import { quotedText, type QuoteSource } from "./quote";
+import { htmlSourceTextAt, quoteAppearsIn, refusalMessage, renderedTextAt, reviewGroups, reviewMessage } from "./review-model";
+import { ReviewStore } from "./review-store";
+
+const NOTE_SAVE_DELAY_MS = 600;
+const EDGE = 8;
+
+let store: ReviewStore | null = null;
+let on = false;
+let toggle: HTMLButtonElement;
+let count: HTMLElement;
+let panel: HTMLElement;
+let list: HTMLElement;
+let sendButton: HTMLButtonElement;
+let alertLine: HTMLElement;
+const items = new Map<string, HTMLElement>();
+// Notes typed but not yet saved, by comment id; kept until the Hub has them.
+const dirtyNotes = new Map<string, string>();
+const noteTimers = new Map<string, number>();
+let outdated = new Set<string>();
+// The shown HTML file's source, by document id and revision.
+let htmlSource: { key: string; text: string } | null = null;
+
+function newCommentId(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function linesLabel(lines: ReviewComment["lines"]): string {
+  if (!lines) return "";
+  return lines.start === lines.end ? `line ${lines.start}` : `lines ${lines.start}–${lines.end}`;
+}
+
+function showMessage(message: string | null): void {
+  alertLine.textContent = message ?? "";
+  alertLine.hidden = message === null;
+}
+
+function isMissing(path: string): boolean {
+  return appState.roots.length > 0 && appState.discovery.status === "ready" && findDocumentByRelativePath(path) === null;
+}
+
+// --- Outdated flags ------------------------------------------------------
+
+type TextAt = (lines: ReviewComment["lines"]) => string;
+
+function renderedTextLookup(root: HTMLElement): TextAt {
+  const elements = Array.from(root.querySelectorAll<HTMLElement>("[data-uatu-lines]")).flatMap(element => {
+    const match = /^(\d+)-(\d+)$/.exec(element.getAttribute("data-uatu-lines") ?? "");
+    if (!match) return [];
+    const outer = element.parentElement?.closest("[data-uatu-lines]");
+    return [{ lines: { start: Number(match[1]), end: Number(match[2]) }, text: element.textContent ?? "", nested: Boolean(outer && root.contains(outer)) }];
+  });
+  return lines => (lines ? renderedTextAt(elements, lines) : root.textContent ?? "");
+}
+
+async function htmlSourceLookup(documentId: string, key: string): Promise<TextAt | null> {
+  if (htmlSource?.key !== key) {
+    const response = await fetch(contextualAppUrl(appUrl(`/api/document?id=${encodeURIComponent(documentId)}&view=source`)));
+    if (!response.ok) return null;
+    const payload = (await response.json()) as { html?: string };
+    const scratch = document.createElement("div");
+    scratch.innerHTML = payload.html ?? "";
+    htmlSource = { key, text: scratch.textContent ?? "" };
+  }
+  const text = htmlSource.text;
+  return lines => htmlSourceTextAt(text, lines ?? { start: 1, end: Number.MAX_SAFE_INTEGER });
+}
+
+let flagRun = 0;
+
+// Recomputes the outdated flags of the shown document's comments. Comments
+// of other documents keep what was last decided for them.
+async function refreshOutdated(): Promise<void> {
+  if (!store) return;
+  const run = ++flagRun;
+  const path = shownPath();
+  const shown = store.comments.filter(comment => comment.path === path);
+  if (shown.length === 0) return;
+  const target = markingTarget();
+  const documentId = appState.selectedId;
+  const doc = documentId ? findDocumentById(documentId) : null;
+  let textAt: TextAt | null = null;
+  if (target?.kind === "dom") textAt = renderedTextLookup(target.root);
+  else if (doc && doc.kind === "html" && doc.relativePath === path) {
+    textAt = await htmlSourceLookup(doc.id, `${doc.id}\0${doc.revision ?? doc.mtimeMs}`).catch(() => null);
+  }
+  if (!textAt || run !== flagRun) return;
+  const next = new Set([...outdated].filter(id => !shown.some(comment => comment.id === id)));
+  for (const comment of shown) if (!quoteAppearsIn(comment.quote, textAt(comment.lines))) next.add(comment.id);
+  outdated = next;
+  render();
+}
+
+let flagTimer: number | undefined;
+function scheduleOutdated(): void {
+  window.clearTimeout(flagTimer);
+  flagTimer = window.setTimeout(() => void refreshOutdated(), 50);
+}
+
+// --- Store edits ---------------------------------------------------------
+
+async function pin(source: QuoteSource): Promise<boolean> {
+  if (!store) return false;
+  const comment: ReviewComment = {
+    id: newCommentId(),
+    path: source.path,
+    ...(source.lines ? { lines: { start: source.lines.start, end: source.lines.end } } : {}),
+    ...(source.elementPath ? { elementPath: source.elementPath } : {}),
+    quote: quotedText(source.text, source.truncated === true),
+    note: "",
+    updatedAt: Date.now(),
+  };
+  const result = await store.apply(comments => [...comments, comment]);
+  if (!result.ok) {
+    showMessage(refusalMessage(result.code));
+    return false;
+  }
+  showMessage(null);
+  items.get(comment.id)?.querySelector<HTMLTextAreaElement>("textarea")?.focus({ preventScroll: false });
+  return true;
+}
+
+async function saveNote(id: string): Promise<void> {
+  window.clearTimeout(noteTimers.get(id));
+  noteTimers.delete(id);
+  const note = dirtyNotes.get(id);
+  if (note === undefined || !store) return;
+  const result = await store.apply(comments => comments.some(comment => comment.id === id)
+    ? comments.map(comment => (comment.id === id ? { ...comment, note } : comment))
+    : null);
+  if (!result.ok) {
+    showMessage(refusalMessage(result.code));
+    return;
+  }
+  if (dirtyNotes.get(id) === note) dirtyNotes.delete(id);
+  if (!result.applied) {
+    dirtyNotes.delete(id);
+    showMessage("That comment was removed on another device, so its note was not saved.");
+    render();
+  }
+}
+
+async function remove(id: string): Promise<void> {
+  if (!store) return;
+  window.clearTimeout(noteTimers.get(id));
+  noteTimers.delete(id);
+  dirtyNotes.delete(id);
+  const result = await store.apply(comments => comments.filter(comment => comment.id !== id));
+  showMessage(result.ok ? null : refusalMessage(result.code));
+}
+
+async function send(): Promise<void> {
+  if (!store || store.comments.length === 0) return;
+  const comments = store.comments.map(comment => (dirtyNotes.has(comment.id) ? { ...comment, note: dirtyNotes.get(comment.id)! } : comment));
+  const added = await addToChatDraft(reviewMessage(comments, shownPath()), { anchor: sendButton.getBoundingClientRect() });
+  if (!added) return;
+  const sent = new Set(comments.map(comment => comment.id));
+  for (const id of sent) {
+    window.clearTimeout(noteTimers.get(id));
+    noteTimers.delete(id);
+    dirtyNotes.delete(id);
+  }
+  const result = await store.apply(current => current.filter(comment => !sent.has(comment.id)));
+  if (!result.ok) {
+    showMessage(`The review was added to chat, but its comments could not be cleared. ${refusalMessage(result.code)}`);
+    return;
+  }
+  showMessage(null);
+  showConfirmation();
+}
+
+// --- View ----------------------------------------------------------------
+
+function itemElement(id: string): HTMLElement {
+  const existing = items.get(id);
+  if (existing) return existing;
+  const item = document.createElement("li");
+  item.className = "preview-review-item";
+  item.dataset.commentId = id;
+  const head = document.createElement("div");
+  head.className = "preview-review-item__head";
+  const where = document.createElement("span");
+  where.className = "preview-review-item__where";
+  const outdatedFlag = document.createElement("span");
+  outdatedFlag.className = "preview-review-flag";
+  outdatedFlag.dataset.flag = "outdated";
+  outdatedFlag.textContent = "Possibly outdated";
+  outdatedFlag.title = "The quoted text no longer appears at these lines";
+  const missingFlag = document.createElement("span");
+  missingFlag.className = "preview-review-flag";
+  missingFlag.dataset.flag = "missing";
+  missingFlag.textContent = "File missing";
+  const removeButton = document.createElement("button");
+  removeButton.type = "button";
+  removeButton.className = "preview-review-item__remove";
+  removeButton.textContent = "Remove";
+  removeButton.addEventListener("click", () => void remove(id));
+  head.append(where, outdatedFlag, missingFlag, removeButton);
+  const quote = document.createElement("blockquote");
+  quote.className = "preview-review-item__quote";
+  const note = document.createElement("textarea");
+  note.className = "preview-review-item__note";
+  note.rows = 2;
+  note.placeholder = "Your comment";
+  note.addEventListener("input", () => {
+    dirtyNotes.set(id, note.value);
+    window.clearTimeout(noteTimers.get(id));
+    noteTimers.set(id, window.setTimeout(() => void saveNote(id), NOTE_SAVE_DELAY_MS));
+  });
+  note.addEventListener("blur", () => {
+    if (dirtyNotes.has(id)) void saveNote(id);
+  });
+  item.append(head, quote, note);
+  items.set(id, item);
+  return item;
+}
+
+function updateItem(item: HTMLElement, comment: ReviewComment): void {
+  const where = [linesLabel(comment.lines), comment.elementPath ?? ""].filter(Boolean).join(" · ");
+  item.querySelector(".preview-review-item__where")!.textContent = where || "No line range";
+  item.querySelector(".preview-review-item__quote")!.textContent = comment.quote;
+  const isOutdated = outdated.has(comment.id);
+  const missing = isMissing(comment.path);
+  item.querySelector<HTMLElement>('[data-flag="outdated"]')!.hidden = !isOutdated || missing;
+  item.querySelector<HTMLElement>('[data-flag="missing"]')!.hidden = !missing;
+  item.toggleAttribute("data-outdated", isOutdated && !missing);
+  item.toggleAttribute("data-missing", missing);
+  const note = item.querySelector("textarea")!;
+  note.setAttribute("aria-label", `Comment on ${comment.path}${comment.lines ? ` ${linesLabel(comment.lines)}` : ""}`);
+  const value = dirtyNotes.get(comment.id) ?? comment.note;
+  if (note.value !== value && document.activeElement !== note) note.value = value;
+}
+
+function syncToggle(): void {
+  const available = store?.available === true;
+  const total = store?.comments.length ?? 0;
+  toggle.hidden = !available || (!on && total === 0 && markingTarget() === null);
+  toggle.setAttribute("aria-pressed", String(on));
+  count.textContent = total > 0 ? String(total) : "";
+  count.hidden = total === 0;
+  toggle.setAttribute("aria-label", total > 0 ? `Review mode (${total} pending ${total === 1 ? "comment" : "comments"})` : "Review mode");
+  if (!available && on) setOn(false);
+}
+
+function place(): void {
+  if (uiMode() === "touch") {
+    panel.dataset.presentation = "sheet";
+    panel.style.top = "";
+    panel.style.right = "";
+    panel.style.bottom = `${tabBarBottomInset()}px`;
+    return;
+  }
+  panel.dataset.presentation = "popover";
+  const anchor = toggle.hidden ? null : toggle.getBoundingClientRect();
+  panel.style.bottom = "";
+  panel.style.top = `${Math.round(anchor ? anchor.bottom + 6 : 64)}px`;
+  panel.style.right = `${Math.round(anchor ? Math.max(EDGE, window.innerWidth - anchor.right) : EDGE)}px`;
+}
+
+function render(): void {
+  syncToggle();
+  if (!store) return;
+  const comments = store.comments;
+  const groups = reviewGroups(comments, shownPath());
+  const seen = new Set(comments.map(comment => comment.id));
+  for (const [id, item] of items) if (!seen.has(id)) { item.remove(); items.delete(id); }
+  for (const comment of comments) updateItem(itemElement(comment.id), comment);
+  // Moving a focused note would blur it, so the list is rebuilt around the
+  // kept items only when its grouping or order changed.
+  const shownOrder = Array.from(list.querySelectorAll(".preview-review-group__path code, .preview-review-item"))
+    .map(node => (node instanceof HTMLElement && node.dataset.commentId) || node.textContent).join("\n");
+  const nextOrder = groups.map(group => [group.path, ...group.comments.map(comment => comment.id)].join("\n")).join("\n");
+  if (shownOrder !== nextOrder) {
+    list.replaceChildren(...groups.map(group => {
+      const section = document.createElement("section");
+      section.className = "preview-review-group";
+      const heading = document.createElement("h3");
+      heading.className = "preview-review-group__path";
+      const code = document.createElement("code");
+      code.textContent = group.path;
+      heading.append(code);
+      const ol = document.createElement("ol");
+      ol.append(...group.comments.map(comment => items.get(comment.id)!));
+      section.append(heading, ol);
+      return section;
+    }));
+  }
+  list.dataset.empty = String(comments.length === 0);
+  sendButton.disabled = comments.length === 0;
+  panel.hidden = !on;
+  if (on) place();
+}
+
+function setOn(next: boolean): void {
+  if (on === next) return;
+  on = next;
+  setQuoteInterceptor(on ? source => pin(source) : null);
+  if (!on) {
+    for (const id of [...dirtyNotes.keys()]) void saveNote(id);
+    showMessage(null);
+  }
+  render();
+  if (on) scheduleOutdated();
+}
+
+function buildPanel(): void {
+  panel = document.createElement("section");
+  panel.id = "preview-review-panel";
+  panel.className = "preview-review-panel";
+  panel.setAttribute("role", "region");
+  panel.setAttribute("aria-label", "Review comments");
+  panel.hidden = true;
+
+  const header = document.createElement("header");
+  header.className = "preview-review-panel__header";
+  const title = document.createElement("h2");
+  title.textContent = "Review";
+  sendButton = document.createElement("button");
+  sendButton.type = "button";
+  sendButton.className = "preview-review-panel__send";
+  sendButton.textContent = "Send to chat";
+  sendButton.addEventListener("click", () => void send());
+  const close = document.createElement("button");
+  close.type = "button";
+  close.className = "preview-review-panel__close";
+  close.setAttribute("aria-label", "Close review");
+  close.textContent = "×";
+  close.addEventListener("click", () => setOn(false));
+  header.append(title, sendButton, close);
+
+  const hint = document.createElement("p");
+  hint.className = "preview-review-panel__hint";
+  hint.textContent = "Select text or pick an element in the preview to add a comment.";
+  alertLine = document.createElement("p");
+  alertLine.className = "preview-review-panel__alert";
+  alertLine.setAttribute("role", "alert");
+  alertLine.hidden = true;
+  list = document.createElement("div");
+  list.className = "preview-review-panel__list";
+
+  panel.append(header, hint, alertLine, list);
+  panel.addEventListener("keydown", event => {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    setOn(false);
+    toggle.focus({ preventScroll: true });
+  });
+  document.body.append(panel);
+}
+
+// The Hub workspace this page belongs to, or null outside a Hub.
+function hubWorkspaceId(): string | null {
+  return isHubPage() ? workspaceIdFromBasePath(appBasePath()) : null;
+}
+
+export function initReviewMode(): void {
+  const found = document.querySelector<HTMLButtonElement>("#preview-review-toggle");
+  const foundCount = found?.querySelector<HTMLElement>(".preview-review-count");
+  if (!found || !foundCount) throw new Error("uatu UI failed to initialize (preview/review: #preview-review-toggle)");
+  toggle = found;
+  count = foundCount;
+  const workspaceId = hubWorkspaceId();
+  if (workspaceId === null) {
+    toggle.hidden = true;
+    return;
+  }
+  buildPanel();
+  store = new ReviewStore({
+    url: hubUrl(`/api/hub/review-comments?workspace=${encodeURIComponent(workspaceId)}`),
+    changed: () => { render(); scheduleOutdated(); },
+  });
+  toggle.addEventListener("click", () => setOn(!on));
+  personalTopic(liveChannel()).subscribe({ topic: "personal" }, {
+    ready: () => void store?.refresh(),
+    data: () => void store?.refresh(),
+  });
+  registerRecoveryWork(() => store?.refresh() ?? Promise.resolve());
+  onMarkingChange(() => { render(); scheduleOutdated(); });
+  onDocumentsChanged(render);
+  window.addEventListener("resize", () => { if (on) place(); });
+  void store.refresh();
+  syncToggle();
+}

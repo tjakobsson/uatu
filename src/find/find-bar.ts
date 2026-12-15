@@ -17,10 +17,12 @@ import { createPreviewEngine } from "./preview-engine";
 import { setActiveTab } from "../shell/tab-bar";
 import { expandChatPanel } from "../chat/surface";
 import { currentFloatingShellOutput, revealShellOutputMatch, shellOutputWindow } from "../chat/shell-output-window";
+import { applyViewMode } from "../preview/view-mode";
 
 const findBarElementMaybe = document.querySelector<HTMLElement>("#find-bar");
 const queryInputMaybe = document.querySelector<HTMLInputElement>("#find-query");
 const statusElementMaybe = document.querySelector<HTMLElement>("#find-status");
+const showSourceButtonMaybe = document.querySelector<HTMLButtonElement>("#find-show-source");
 const caseToggleMaybe = document.querySelector<HTMLButtonElement>("#find-case");
 const wordToggleMaybe = document.querySelector<HTMLButtonElement>("#find-word");
 const regexToggleMaybe = document.querySelector<HTMLButtonElement>("#find-regex");
@@ -39,6 +41,7 @@ if (
   !findBarElementMaybe ||
   !queryInputMaybe ||
   !statusElementMaybe ||
+  !showSourceButtonMaybe ||
   !caseToggleMaybe ||
   !wordToggleMaybe ||
   !regexToggleMaybe ||
@@ -59,6 +62,7 @@ if (
 const findBarElement: HTMLElement = findBarElementMaybe;
 const queryInput: HTMLInputElement = queryInputMaybe;
 const statusElement: HTMLElement = statusElementMaybe;
+const showSourceButton: HTMLButtonElement = showSourceButtonMaybe;
 const caseToggle: HTMLButtonElement = caseToggleMaybe;
 const wordToggle: HTMLButtonElement = wordToggleMaybe;
 const regexToggle: HTMLButtonElement = regexToggleMaybe;
@@ -145,6 +149,17 @@ let truncated = false;
 let patternError: string | null = null;
 let debounceHandle: number | null = null;
 let lastRunQuery = "";
+// Rendered HTML runs in a cross-origin sandboxed frame (preview/mount.ts),
+// whose text Find cannot read. The bar says so and offers Source instead,
+// keeping the query.
+let unavailableInFrame = false;
+// Set by Show Source: the first run against the Source content scrolls to
+// its match, as typing the query there would have.
+let revealOnNextRefresh = false;
+
+function previewShowsHtmlFrame(): boolean {
+  return previewElement.querySelector(":scope > iframe.uatu-html-frame") !== null;
+}
 
 export function isFindBarOpen(): boolean {
   return open;
@@ -159,6 +174,14 @@ export function getChatEngine(): FindEngine {
 }
 
 function render(): void {
+  showSourceButton.hidden = !unavailableInFrame;
+  if (unavailableInFrame) {
+    statusElement.textContent = "Find is unavailable in rendered HTML";
+    statusElement.dataset.state = "unavailable";
+    previousButton.disabled = true;
+    nextButton.disabled = true;
+    return;
+  }
   const status = describeStatus({
     query: queryInput.value,
     total,
@@ -191,6 +214,12 @@ function receiveOutcome(outcome: {
 function run(reveal: boolean): void {
   if (engine) mountOn(engine);
   lastRunQuery = queryInput.value;
+  unavailableInFrame = engine === previewEngine && previewShowsHtmlFrame();
+  if (unavailableInFrame) {
+    engine!.clear();
+    receiveOutcome({ total: 0, index: -1, truncated: false, error: null });
+    return;
+  }
   engine?.run(queryInput.value, options, { reveal });
 }
 
@@ -236,7 +265,9 @@ export function step(delta: number): void {
 // position; the bar only has to ask.
 function refreshAfterContentChange(): void {
   if (open) {
-    run(false);
+    const reveal = revealOnNextRefresh;
+    revealOnNextRefresh = false;
+    run(reveal);
   }
 }
 
@@ -339,6 +370,8 @@ export function closeFindBar(): void {
   currentIndex = -1;
   truncated = false;
   patternError = null;
+  unavailableInFrame = false;
+  revealOnNextRefresh = false;
   render();
   // Hand focus back to the surface at the position the reader was left at, so
   // Space and PageDown keep working instead of falling through to the body.
@@ -392,6 +425,11 @@ export function initFindBar(): void {
   previousButton.addEventListener("click", () => step(-1));
   nextButton.addEventListener("click", () => step(1));
   closeButton.addEventListener("click", closeFindBar);
+  showSourceButton.addEventListener("click", () => {
+    revealOnNextRefresh = true;
+    applyViewMode("source");
+    queryInput.focus();
+  });
   render();
 }
 

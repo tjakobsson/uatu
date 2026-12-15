@@ -9,6 +9,7 @@ import { imageChangeOutcome } from "./follow-rules";
 import { createDeferredImageFollow } from "./image-follow";
 import { checkBuildFreshness } from "./freshness";
 import { applyProjectIdentity } from "./identity";
+import { notifyDocumentsChanged } from "./document-changes";
 import { findDocumentById, findDocumentByRelativePath, syncStateGeneration } from "./storage";
 import { signalActiveDocumentUpdated } from "../preview/file-facts-strip";
 import { documentDiffCache, forgetDocumentCache, learnEmbeddedImages, loadDocument, refreshPreviewImages } from "../preview/mount";
@@ -230,6 +231,7 @@ function applyServerSnapshot(payload: StatePayload): boolean {
   // it — a deletion arrives with no `changedId`, so the change path misses it.
   // (For widened results the fingerprint just stored is the signal instead.)
   noteSearchCorpusChange();
+  notifyDocumentsChanged();
   // Title, favicon tint, and sidebar marker all derive from roots;
   // re-applying on every payload keeps them honest if roots change.
   applyProjectIdentity(payload.roots);
@@ -333,6 +335,7 @@ async function applyDocumentPatch(patch: DocumentPatch, generation: number): Pro
   for (const doc of contentUpserts) { forgetDocumentCache(doc.id); markSearchResultsStale(doc.id); }
   for (const doc of patch.removals) { forgetDocumentCache(doc.id); markSearchResultsStale(doc.id); }
   noteSearchCorpusChange();
+  notifyDocumentsChanged();
   if (mode.kind === "commit") {
     renderSidebarPatch(patch);
     if (patch.repositories) renderCommitPreview(mode);

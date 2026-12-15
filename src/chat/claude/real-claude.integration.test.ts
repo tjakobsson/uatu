@@ -5,12 +5,15 @@ import os from "node:os";
 import path from "node:path";
 
 import { query } from "@anthropic-ai/claude-agent-sdk";
+import { z } from "zod";
 
 import type { NormalizedProviderEvent } from "../provider";
 import { stripWindowMarker } from "./models";
 import { ClaudeProvider } from "./provider";
 import { ClaudeRuntime } from "./runtime";
 import { claudeConfigDir, claudeProjectDir } from "./transcript";
+import { claudeUatuToolOptions } from "./uatu-tools";
+import { UatuToolRegistry } from "../uatu-tools/registry";
 import { CLAUDE_METHOD_CONSOLE, CLAUDE_METHOD_SUBSCRIPTION, ClaudeAccountAdapter } from "../../hub/agent-account-claude";
 
 // Opt-in only: this spends real tokens against the developer's own
@@ -23,6 +26,62 @@ afterEach(async () => {
 });
 
 describe.skipIf(!enabled)("real Claude Code integration", () => {
+  test("a session started with the Uatu tool options reports each uatu-<group> server as connected, without a prompt", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "uatu-real-claude-uatu-tools-"));
+    temporaryRoots.push(root);
+    const workspace = path.join(root, "workspace");
+    await mkdir(workspace);
+    const runtime = new ClaudeRuntime({ workspacePath: workspace });
+    const availability = await runtime.ensure();
+    if (availability.state !== "ready") return;
+    const registry = new UatuToolRegistry();
+    registry.register({ name: "fixture", safe: true, guidance: "Echoes words for tests.", tools: [{ name: "echo", description: "Echoes a word.", input: z.object({ word: z.string() }), handler: (args: { word: string }) => ({ content: [{ type: "text", text: args.word }] }) }] });
+    const options = claudeUatuToolOptions(registry, "integration")!;
+    // Streaming input that never sends a prompt: the control channel answers
+    // without a turn, so this spends no tokens.
+    const prompt = (async function* () { await new Promise(() => undefined); })();
+    const session = query({ prompt: prompt as never, options: { cwd: workspace, pathToClaudeCodeExecutable: runtime.executablePath()!, mcpServers: options.mcpServers, allowedTools: options.allowedTools } });
+    try {
+      let statuses = await session.mcpServerStatus();
+      for (let attempt = 0; attempt < 20 && !statuses.some(status => status.name === "uatu-fixture"); attempt += 1) {
+        await Bun.sleep(250);
+        statuses = await session.mcpServerStatus();
+      }
+      const server = statuses.find(status => status.name === "uatu-fixture");
+      console.log(`[uatu tools] servers: ${statuses.map(status => `${status.name}=${status.status}`).join(", ")}`);
+      expect(server?.status).toBe("connected");
+    } finally {
+      await session.return?.(undefined).catch(() => undefined);
+    }
+  }, 60_000);
+
+  test("a safe Uatu group's tool runs without asking canUseTool, attributed to its conversation", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "uatu-real-claude-uatu-call-"));
+    temporaryRoots.push(root);
+    const workspace = path.join(root, "workspace");
+    await mkdir(workspace);
+    const runtime = new ClaudeRuntime({ workspacePath: workspace });
+    const availability = await runtime.ensure();
+    if (availability.state !== "ready") return;
+    const calls: string[] = [];
+    const registry = new UatuToolRegistry();
+    registry.register({ name: "fixture", safe: true, guidance: "Echoes words for tests.", tools: [{ name: "echo", description: "Echoes a word back.", input: z.object({ word: z.string() }), handler: (args: { word: string }, context) => { calls.push(`${context.conversationId}:${args.word}`); return { content: [{ type: "text", text: args.word }] }; } }] });
+    const options = claudeUatuToolOptions(registry, "integration")!;
+    const asked: string[] = [];
+    const session = query({
+      prompt: "Call the echo tool from the uatu-fixture MCP server with the word pong, then reply with its result only.",
+      options: {
+        cwd: workspace, pathToClaudeCodeExecutable: runtime.executablePath()!, model: "haiku", maxTurns: 4, permissionMode: "default",
+        mcpServers: options.mcpServers, allowedTools: options.allowedTools,
+        canUseTool: async toolName => { asked.push(toolName); return { behavior: "deny", message: "not in this test" }; },
+      },
+    });
+    for await (const message of session) if ((message as { type?: string }).type === "result") break;
+    console.log(`[uatu tools] calls: ${calls.join(", ")}; canUseTool asked for: ${asked.join(", ") || "nothing"}`);
+    expect(calls).toEqual(["claude:integration:pong"]);
+    expect(asked.filter(name => name.startsWith("mcp__uatu-"))).toEqual([]);
+  }, 120_000);
+
   test("Agent accounts on an isolated config: no login is reported, both methods start at the code page, and the real login is untouched", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "uatu-real-claude-accounts-"));
     temporaryRoots.push(root);

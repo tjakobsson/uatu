@@ -66,6 +66,12 @@ export function sessionConversationEventsPath(conversationId: string): string {
 // every change (the first one immediately), 15 s keepalives.
 export const SESSION_ACTIVITY_PATH = "/api/activity";
 export const SESSION_NOTIFICATIONS_PATH = "/api/chat/notifications/events";
+// Render requests for the user's open tabs (add-html-view-and-agent-render
+// D7): opening comment, then `event: render` (SESSION_RENDER_EVENT) with one
+// RenderRequestEvent per request still waiting for a claim on open and per
+// new request after, 15 s keepalives. The Hub's broker relays it as the
+// workspace's `render` live topic, to the request's user only.
+export const SESSION_RENDER_EVENTS_PATH = "/api/render/events";
 
 // The terminal-session inventory the dashboard summarises. Browsers reach it
 // too, through the Hub's proxy.
@@ -85,6 +91,7 @@ export const INTERNAL_SESSION_PATHS: readonly { path: string; method: "GET" | "P
   { path: sessionConversationEventsPath("sample"), method: "GET" },
   { path: SESSION_ACTIVITY_PATH, method: "GET" },
   { path: SESSION_NOTIFICATIONS_PATH, method: "GET" },
+  { path: SESSION_RENDER_EVENTS_PATH, method: "GET" },
   { path: SESSION_TERMINAL_SESSIONS_PATH, method: "GET" },
   { path: sessionWorkerEvidencePath("sample"), method: "GET" },
   { path: SESSION_ACCOUNTS_CHANGED_PATH, method: "POST" },
@@ -93,6 +100,7 @@ export const INTERNAL_SESSION_PATHS: readonly { path: string; method: "GET" | "P
 
 // SSE event names on the internal streams.
 export const SESSION_ACTIVITY_EVENT = "activity";
+export const SESSION_RENDER_EVENT = "render";
 // A conversation stream opens with this event, whose data names the cursor
 // its live events follow: `{ "cursor": "<replay cursor>" }`. A subscriber
 // that asked for no cursor (the Hub's broker opening a shared stream) learns
@@ -105,10 +113,16 @@ export const SESSION_CONVERSATION_OPEN_EVENT = "open";
 // shapes below are what the Hub matches.
 
 export const SESSION_MEDIA_PATH = "/api/media";
+// The sandboxed HTML view (`/html-view/<token>/<mode>/<root>/<path>`). Its
+// pages have an opaque origin and send no Hub cookie, so the Hub forwards it
+// without its login and CSRF checks; the session authorizes by the view token.
+export const SESSION_HTML_VIEW_PREFIX = "/html-view/";
 const CONVERSATION_SNAPSHOT = /^\/api\/chat\/conversations\/([^/]+)$/;
 const LOCAL_DISCARD = /^\/api\/chat\/conversations\/[^/]+\/queue\/[^/]+\/discard-unconfirmed$/;
 const POLICY_POST = /^\/api\/chat\/conversations\/[^/]+\/(prompts|queue\/[^/]+\/send-now)$/;
 const POLICY_PATCH = /^\/api\/chat\/conversations\/[^/]+\/queue\/[^/]+$/;
+// A tab's claim of a render request, and its result.
+const RENDER_ACTION = /^\/api\/render\/[^/]+\/(claim|result)$/;
 
 function routePattern(route: string): string {
   return route.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/:[A-Za-z0-9_]+/g, "[^/]+");
@@ -121,6 +135,7 @@ const REFUSED_STREAMS = new RegExp(`^(?:${[
   SESSION_NOTIFICATIONS_PATH,
   SESSION_INVENTORY_EVENTS_PATH,
   SESSION_CONVERSATION_EVENTS_ROUTE,
+  SESSION_RENDER_EVENTS_PATH,
 ].map(routePattern).join("|")})$`);
 
 // Internal routes with no browser-facing replacement.
@@ -140,6 +155,16 @@ export type SessionPathClass =
   | "conversation-snapshot"
   // Media bytes: forwarded without compression or rewriting.
   | "media"
+  // A render claim or result (POST): forwarded with the authenticated Hub
+  // user stamped (HUB_USER_HEADER), which the session checks against the
+  // request's user.
+  | "render-action"
+  // A GET/HEAD for the HTML view: forwarded before the Hub's login gate,
+  // with no CSRF check, and never rewritten.
+  | "html-view"
+  // Any other method on the HTML view: answered 405 by the Hub, never
+  // forwarded.
+  | "html-view-refused"
   | "forward";
 
 // What the Hub does with a request for a session path. Depends only on the
@@ -151,6 +176,8 @@ export function classifySessionPath(method: string, suffix: string): SessionPath
   if ((method === "POST" && POLICY_POST.test(suffix)) || (method === "PATCH" && POLICY_PATCH.test(suffix))) return "policy-action";
   if (method === "GET" && CONVERSATION_SNAPSHOT.test(suffix)) return "conversation-snapshot";
   if (suffix === SESSION_MEDIA_PATH) return "media";
+  if (method === "POST" && RENDER_ACTION.test(suffix)) return "render-action";
+  if (suffix.startsWith(SESSION_HTML_VIEW_PREFIX)) return method === "GET" || method === "HEAD" ? "html-view" : "html-view-refused";
   return "forward";
 }
 

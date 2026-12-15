@@ -1,0 +1,160 @@
+// Marking the rendered preview for the chat (design D5): what can be marked
+// right now, turning a marked element or selection into one quote in the
+// chat composer, and the confirmation that offers to open the chat.
+//
+// Rendered Markdown and AsciiDoc are marked in this page's DOM (the
+// rendered pane is the root); rendered HTML through the frame bridge. The
+// "Add to chat" selection action (add-to-chat.ts) and the element picker
+// (element-picker.ts) build on this.
+
+import { expandChatPanel } from "../chat/surface";
+import { addToChatDraft } from "../chat/draft-insert";
+import { getSelectedDestination } from "../shell/selection";
+import { appState } from "../shell/state";
+import { setActiveTab, tabBarBottomInset } from "../shell/tab-bar";
+import { uiMode } from "../shell/ui-mode";
+import type { BridgeElement, BridgeRect, FrameBridgeConnection } from "./frame-bridge/host";
+import { currentHtmlFrameBridge, currentHtmlFrameElement } from "./html-frame";
+import { formatQuote, type QuoteSource } from "./quote";
+
+export type MarkableKind = "markdown" | "asciidoc" | "html";
+type RenderedDocument = { id: string; kind: string; view: string };
+
+export type MarkingTarget =
+  | { kind: "dom"; root: HTMLElement }
+  | { kind: "frame"; iframe: HTMLIFrameElement; bridge: FrameBridgeConnection };
+
+const CONFIRMATION_MS = 8_000;
+
+let markable: { id: string; kind: MarkableKind } | null = null;
+const changeListeners = new Set<() => void>();
+
+function isMarkableKind(kind: string): kind is MarkableKind {
+  return kind === "markdown" || kind === "asciidoc" || kind === "html";
+}
+
+// Called after every preview render (with the outline refresh): which
+// document, if any, is shown rendered.
+export function setMarkableDocument(doc: RenderedDocument | null): void {
+  markable = doc && doc.view === "rendered" && isMarkableKind(doc.kind) ? { id: doc.id, kind: doc.kind } : null;
+  for (const listener of changeListeners) listener();
+}
+
+// Runs `listener` whenever what can be marked may have changed: a render, or
+// the preview's content being replaced.
+export function onMarkingChange(listener: () => void): void {
+  changeListeners.add(listener);
+}
+
+function previewElement(): HTMLElement | null {
+  return document.querySelector<HTMLElement>("#preview");
+}
+
+// (A DOM without observers, such as a unit test's, has nothing to watch.)
+const ObserverClass = document.defaultView?.MutationObserver;
+if (ObserverClass) {
+  new ObserverClass(() => {
+    for (const listener of changeListeners) listener();
+  }).observe(previewElement() ?? document.createElement("div"), { childList: true });
+}
+
+// What can be marked now, or null when the preview shows nothing markable.
+export function markingTarget(): MarkingTarget | null {
+  if (!markable || appState.previewMode.kind !== "document" || appState.selectedId !== markable.id) return null;
+  if (markable.kind === "html") {
+    const bridge = currentHtmlFrameBridge();
+    const iframe = currentHtmlFrameElement();
+    return bridge && iframe ? { kind: "frame", iframe, bridge } : null;
+  }
+  const preview = previewElement();
+  if (!preview || preview.querySelector(":scope > iframe")) return null;
+  const pane = preview.querySelector<HTMLElement>(":scope > .preview-pane-rendered");
+  return { kind: "dom", root: pane ?? preview };
+}
+
+// A rectangle reported in the frame's viewport, in this page's viewport.
+export function frameRectToPage(iframe: HTMLIFrameElement, rect: BridgeRect): DOMRect {
+  const box = iframe.getBoundingClientRect();
+  return new DOMRect(box.left + iframe.clientLeft + rect.x, box.top + iframe.clientTop + rect.y, rect.width, rect.height);
+}
+
+// The workspace-relative path of the shown document.
+export function shownPath(): string {
+  return getSelectedDestination()?.relativePath ?? document.querySelector("#preview-path")?.textContent ?? "";
+}
+
+// Review mode (review.ts) takes marked quotes over: while it is on, a
+// selection or picked element pins a review comment instead of going to the
+// draft, and the marking actions say so.
+export type QuoteInterceptor = (source: QuoteSource, anchor: DOMRect) => Promise<boolean>;
+let interceptor: QuoteInterceptor | null = null;
+
+export function setQuoteInterceptor(next: QuoteInterceptor | null): void {
+  interceptor = next;
+}
+
+// The label of the selection button and the picker's confirm action.
+export function markingActionLabel(): string {
+  return interceptor ? "Add comment" : "Add to chat";
+}
+
+// Adds one quote for `element` to the chat draft and confirms it (or, in
+// review mode, pins it as a comment). `anchor` places the agent menu when a
+// new conversation has to be chosen. Resolves false when nothing was added.
+export async function addQuote(element: BridgeElement, anchor: DOMRect): Promise<boolean> {
+  const source: QuoteSource = {
+    path: shownPath(),
+    lines: element.lines,
+    elementPath: element.elementPath || null,
+    text: element.text,
+    truncated: element.truncated,
+  };
+  if (interceptor) return interceptor(source, anchor);
+  const added = await addToChatDraft(formatQuote(source), { anchor });
+  if (added) showConfirmation();
+  return added;
+}
+
+let confirmation: { root: HTMLElement; action: HTMLButtonElement; timer: number | undefined } | null = null;
+
+function confirmationElement(): NonNullable<typeof confirmation> {
+  if (confirmation) return confirmation;
+  const root = document.createElement("div");
+  root.id = "preview-quote-confirmation";
+  root.className = "preview-quote-confirmation";
+  root.setAttribute("role", "status");
+  root.hidden = true;
+  const message = document.createElement("span");
+  message.textContent = "Added to chat";
+  const action = document.createElement("button");
+  action.type = "button";
+  action.className = "preview-quote-confirmation__action";
+  action.addEventListener("click", () => {
+    hideConfirmation();
+    if (uiMode() === "touch") {
+      setActiveTab("chat");
+      return;
+    }
+    expandChatPanel();
+    document.querySelector<HTMLTextAreaElement>("#chat-input")?.focus({ preventScroll: true });
+  });
+  root.append(message, action);
+  document.body.append(root);
+  confirmation = { root, action, timer: undefined };
+  return confirmation;
+}
+
+function hideConfirmation(): void {
+  if (!confirmation) return;
+  window.clearTimeout(confirmation.timer);
+  confirmation.root.hidden = true;
+}
+
+export function showConfirmation(): void {
+  const view = confirmationElement();
+  view.action.textContent = uiMode() === "touch" ? "Show Chat" : "Open chat";
+  view.root.style.bottom = `${tabBarBottomInset() + 16}px`;
+  view.root.hidden = false;
+  window.clearTimeout(view.timer);
+  view.timer = window.setTimeout(hideConfirmation, CONFIRMATION_MS);
+}

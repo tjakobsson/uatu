@@ -1,9 +1,9 @@
 openapi: 3.1.0
 info:
   title: UatuCode public API
-  version: 15.39.0-experimental
+  version: 15.40.0-experimental
   license: { name: MIT, identifier: MIT }
-  summary: Hub revision 15 and workspace revision 39
+  summary: Hub revision 15 and workspace revision 40
   description: |
     Canonical HTTP contract for the UatuCode Hub API, the only public API.
     Under `/s/{workspaceId}/` the Hub serves personal state, worker
@@ -22,7 +22,7 @@ info:
     published snapshot is recorded in that snapshot's `contract.json`.
   x-uatu-revisions:
     hubApiRevision: 15
-    workspaceApiRevision: 39
+    workspaceApiRevision: 40
 servers:
   - url: https://{hubHost}
     variables:
@@ -150,8 +150,8 @@ paths:
                   value:
                     version: 0.5.1 (abcdef0)
                     hubApiRevision: 15
-                    workspaceApiRevision: 39
-                    workspaces: [{ id: uatu, displayName: Uatu Docs, path: /src/uatu, backend: local, running: true, credentialRestartRequired: false, credentialAssignments: { authentication: [Work GitHub], signing: [Work signing] }, workspaceApiRevision: 39, shells: [{ attached: false, label: zsh }] }]
+                    workspaceApiRevision: 40
+                    workspaces: [{ id: uatu, displayName: Uatu Docs, path: /src/uatu, backend: local, running: true, credentialRestartRequired: false, credentialAssignments: { authentication: [Work GitHub], signing: [Work signing] }, workspaceApiRevision: 40, shells: [{ attached: false, label: zsh }] }]
                     workspaceDefaults: { configured: /srv/workspaces, configuredAvailable: true, effective: /srv/workspaces }
                 worktrees:
                   summary: A main workspace and one linked worktree
@@ -465,6 +465,70 @@ paths:
               schema: { $ref: '#/components/schemas/PersonalChatPreferencesConflict' }
               example: { error: personal chat preferences changed on another device, current: { version: 1, revision: 1, autoBackgroundOnSteer: false } }
         '503': { $ref: '#/components/responses/NoStoreError' }
+  /api/hub/review-comments:
+    get:
+      operationId: hubGetReviewComments
+      tags: [Hub]
+      summary: Read the authenticated user's pending review comments for a workspace
+      description: "Keyed by the verified session's user and the workspace. An absent list is revision zero. Comments older than 30 days since their last edit are dropped on read. Responses are no-store."
+      parameters:
+        - { name: workspace, in: query, required: true, schema: { type: string }, description: A registered workspace id. }
+      responses:
+        '200':
+          description: The user's list for that workspace.
+          headers:
+            Cache-Control: { schema: { const: no-store } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReviewCommentList' }
+              example: { revision: 1, comments: [{ id: c1, path: docs/a.md, lines: { start: 2, end: 4 }, quote: the quoted text, note: needs a source, updatedAt: 1760000000000 }] }
+        '400': { $ref: '#/components/responses/NoStoreError' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/NoStoreError' }
+        '503': { $ref: '#/components/responses/NoStoreError' }
+    put:
+      operationId: hubReplaceReviewComments
+      tags: [Hub]
+      summary: Replace the authenticated user's pending review comments for a workspace
+      description: "Serialized compare-revision replacement of the whole list. The Hub stamps `updatedAt` (a client value is ignored): a comment whose content is unchanged keeps its stamp, any other is stamped now. A comment is limited to 4096 serialized bytes and a list to 200 comments. A committed write emits the `personal` live invalidation to the user's other pages of that workspace. Cookie mutations require same origin."
+      parameters:
+        - { name: workspace, in: query, required: true, schema: { type: string }, description: A registered workspace id. }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReplaceReviewCommentsRequest' }
+            example: { expectedRevision: 0, comments: [{ id: c1, path: docs/a.md, quote: the quoted text, note: needs a source }] }
+      responses:
+        '200':
+          description: The committed list and its new revision.
+          headers:
+            Cache-Control: { schema: { const: no-store } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReviewCommentList' }
+              example: { revision: 1, comments: [{ id: c1, path: docs/a.md, quote: the quoted text, note: needs a source, updatedAt: 1760000000000 }] }
+        '400': { $ref: '#/components/responses/ReviewCommentsError' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/NoStoreError' }
+        '404': { $ref: '#/components/responses/NoStoreError' }
+        '409':
+          description: A newer revision is already saved. Re-read, or merge `current`, then write again.
+          headers:
+            Cache-Control: { schema: { const: no-store } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReviewCommentsError' }
+              example: { error: review comments changed on another device, code: conflict, current: { revision: 1, comments: [] } }
+        '413':
+          description: "A comment exceeds 4096 bytes (`comment-too-large`) or the list exceeds 200 comments (`too-many-comments`). Nothing is stored; `error` names the limit."
+          headers:
+            Cache-Control: { schema: { const: no-store } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReviewCommentsError' }
+              example: { error: at most 200 review comments are kept per workspace, code: too-many-comments }
+        '503': { $ref: '#/components/responses/ReviewCommentsError' }
   /api/hub/settings/workspace-defaults:
     get:
       operationId: hubGetWorkspaceDefaults
@@ -1008,7 +1072,7 @@ paths:
           in: query
           required: true
           schema: { $ref: '#/components/schemas/WorkspaceId' }
-          description: "Workspace whose document, inventory, conversation, and worktrees topics the stream carries. Required. An absent or empty id, or one longer than 256 UTF-8 bytes, answers 400 (absent: `workspace id required`). An id that is unknown, or that the caller may not access, answers 404."
+          description: "Workspace whose document, inventory, conversation, worktrees, personal, and render topics the stream carries. Required. An absent or empty id, or one longer than 256 UTF-8 bytes, answers 400 (absent: `workspace id required`). An id that is unknown, or that the caller may not access, answers 404."
         - name: activity
           in: query
           schema: { type: string, enum: ['0', '1'], default: '0' }
@@ -1489,6 +1553,10 @@ components:
       description: Request failed; the response must not be stored because the request may contain secret input.
       headers: { Cache-Control: { schema: { type: string, const: no-store } } }
       content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    ReviewCommentsError:
+      description: Request failed; the response must not be stored. `code` says why.
+      headers: { Cache-Control: { schema: { type: string, const: no-store } } }
+      content: { application/json: { schema: { $ref: '#/components/schemas/ReviewCommentsError' } } }
     AgentAccounts:
       description: Every chat agent's login state and the logins in progress, without any secret
       headers: { Cache-Control: { schema: { type: string, const: no-store } } }
@@ -1955,6 +2023,56 @@ components:
       properties:
         error: { type: string }
         current: { $ref: '#/components/schemas/PersonalChatPreferences' }
+      additionalProperties: false
+    ReviewComment:
+      type: object
+      required: [id, path, quote, note, updatedAt]
+      properties:
+        id: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' }
+        path: { type: string, minLength: 1, maxLength: 1024, description: The watched file the comment is pinned to. }
+        lines: { type: object, required: [start, end], properties: { start: { type: integer, minimum: 1 }, end: { type: integer, minimum: 1 } }, additionalProperties: false, description: "1-based inclusive source lines; end is not before start." }
+        elementPath: { type: string, maxLength: 1024, description: A rendered-element path for an HTML view comment. }
+        quote: { type: string }
+        note: { type: string }
+        updatedAt: { type: integer, description: Unix epoch milliseconds of the last edit; the comment expires 30 days later. }
+      additionalProperties: false
+    ReviewCommentList:
+      type: object
+      required: [revision, comments]
+      properties:
+        revision: { type: integer, minimum: 0, maximum: 9007199254740991 }
+        comments: { type: array, maxItems: 200, items: { $ref: '#/components/schemas/ReviewComment' } }
+      additionalProperties: false
+    ReplaceReviewCommentsRequest:
+      type: object
+      required: [expectedRevision, comments]
+      properties:
+        expectedRevision: { type: integer, minimum: 0, maximum: 9007199254740990 }
+        comments:
+          type: array
+          description: The whole list, at most 200 comments with unique ids. A client `updatedAt` is accepted and ignored.
+          items: { $ref: '#/components/schemas/ReviewCommentInput' }
+      additionalProperties: false
+    ReviewCommentInput:
+      description: A ReviewComment as a client sends it; `updatedAt` is optional and ignored.
+      type: object
+      required: [id, path, quote, note]
+      properties:
+        id: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' }
+        path: { type: string, minLength: 1, maxLength: 1024 }
+        lines: { type: object, required: [start, end], properties: { start: { type: integer, minimum: 1 }, end: { type: integer, minimum: 1 } }, additionalProperties: false }
+        elementPath: { type: string, maxLength: 1024 }
+        quote: { type: string }
+        note: { type: string }
+        updatedAt: { type: integer }
+      additionalProperties: false
+    ReviewCommentsError:
+      type: object
+      required: [error, code]
+      properties:
+        error: { type: string }
+        code: { enum: [invalid-input, comment-too-large, too-many-comments, conflict, unavailable] }
+        current: { $ref: '#/components/schemas/ReviewCommentList' }
       additionalProperties: false
     WorkspaceDefaults:
       type: object
@@ -2446,6 +2564,8 @@ components:
             input: { type: string }
             output: { type: string }
             error: { type: string }
+            images: { type: array, minItems: 1, maxItems: 4, items: { $ref: '#/components/schemas/ToolImage' }, description: "Raster images the tool returned, kept as images rather than output text." }
+            imagesOmitted: { const: true, description: "The result held an image the row cannot carry: no bytes in the agent's history, a reference instead of bytes, too large, or beyond four." }
             childConversationId: { type: string }
             model: { type: string, description: "For a task tool: the model the subagent's own session ran, mirrored from that child session. A subagent may run a different model from its parent." }
             usage: { allOf: [{ $ref: '#/components/schemas/TokenUsage' }], description: "For a task tool: what the subagent spent on THE TASK THIS ROW REPRESENTS — the messages it produced answering that task's prompt. A subagent given several tasks is one `childConversationId` on several rows, each stating its own task; together they are what the subagent's session spent. Subagents the subagent launched are NOT included: they are listed in `descendants`. Absent until the task has reported any." }
@@ -2619,6 +2739,7 @@ components:
         variant: { type: string, minLength: 1, maxLength: 512, description: "Reasoning variant of `model`. Invalid without `model` in the same configuration record." }
       dependentRequired: { variant: [model] }
       additionalProperties: false
+    ToolImage: { type: object, required: [mimeType, data], description: "One raster image a tool returned, as base64.", properties: { mimeType: { type: string, enum: [image/png, image/jpeg, image/gif, image/webp] }, data: { type: string, minLength: 1, maxLength: 3145728, contentEncoding: base64 } }, additionalProperties: false }
     MessageAttachment: { type: object, required: [name, mimeType], description: "An image riding a user message, referenced by workspace attachment id — never by bytes. `id` is absent on a replayed attachment whose reference could not be recovered; clients render those as labeled placeholders.", properties: { id: { type: string, minLength: 1, maxLength: 512 }, name: { type: string, minLength: 1, maxLength: 200 }, mimeType: { type: string, enum: [image/png, image/jpeg, image/gif, image/webp] } }, additionalProperties: false }
     QueuedMessage:
       type: object
@@ -2674,12 +2795,13 @@ components:
         - { type: object, required: [generation, sequence, conversationId, type, configuration], properties: { generation: { type: string }, sequence: { type: integer, minimum: 0 }, conversationId: { type: string }, type: { const: conversation.configuration }, configuration: { $ref: '#/components/schemas/ConversationConfiguration' } }, additionalProperties: false }
         - { type: object, required: [generation, sequence, conversationId, type, conversation], properties: { generation: { type: string }, sequence: { type: integer, minimum: 0 }, conversationId: { type: string }, type: { const: conversation.updated }, conversation: { allOf: [{ $ref: '#/components/schemas/ConversationSummary' }], description: "Updated summary for this conversation. Its id is the event conversationId." } }, additionalProperties: false }
         - { type: object, required: [generation, sequence, conversationId, type, queued, change], description: "Restates every pending message after a change — steers first in enqueue order, then held messages in submission order — so replayed or duplicated frames converge on the same state. `change.kind` names what happened to `change.messageId`: `held` or `steered` (accepted), `switched` (delivery changed), `paused` or `resumed` (paused state changed), `removed`, `delivered`.", properties: { generation: { type: string }, sequence: { type: integer, minimum: 0 }, conversationId: { type: string }, type: { const: conversation.queue }, queued: { type: array, items: { $ref: '#/components/schemas/QueuedMessage' } }, change: { type: object, required: [kind, messageId], properties: { kind: { enum: [held, steered, removed, switched, paused, resumed, delivered] }, messageId: { type: string } }, additionalProperties: false } }, additionalProperties: false }
+        - { type: object, required: [generation, sequence, conversationId, type, path], description: "The page the conversation's agent is viewing through Uatu's render tools changed: its workspace path, or null when the page was lost or ended. Published on each change, ordered and replayable. The workspace child's conversation snapshot carries the current page as `renderPage` (absent when there is none), so a client that attaches later still shows the viewing indicator.", properties: { generation: { type: string }, sequence: { type: integer, minimum: 0 }, conversationId: { type: string }, type: { const: render.page }, path: { type: [string, 'null'], minLength: 1 } }, additionalProperties: false }
         - { $ref: '#/components/schemas/ChatResyncEvent' }
     ChatResyncEvent: { type: object, required: [generation, sequence, conversationId, type, reason], properties: { generation: { type: string }, sequence: { type: integer, minimum: 0 }, conversationId: { type: string }, type: { const: resync }, reason: { enum: [generation-changed, retention-gap, invalid-cursor, conversation-rewritten] } }, additionalProperties: false }
     DocumentMeta:
       type: object
       required: [id, name, relativePath, mtimeMs, rootId, kind, revision]
-      properties: { id: { type: string }, name: { type: string }, relativePath: { type: string }, mtimeMs: { type: number }, rootId: { type: string }, kind: { enum: [markdown, asciidoc, text, binary] }, revision: { type: integer, minimum: 0 }, gitIgnoreStatus: { enum: [ignored, not-ignored, unknown] }, ignoreVisibilityException: { type: boolean } }
+      properties: { id: { type: string }, name: { type: string }, relativePath: { type: string }, mtimeMs: { type: number }, rootId: { type: string }, kind: { enum: [markdown, asciidoc, html, text, binary] }, revision: { type: integer, minimum: 0 }, gitIgnoreStatus: { enum: [ignored, not-ignored, unknown] }, ignoreVisibilityException: { type: boolean } }
       additionalProperties: false
     FolderEntry:
       type: object
@@ -2837,6 +2959,11 @@ components:
           properties:
             topic: { type: string, const: personal }
           additionalProperties: false
+        - type: object
+          required: [topic]
+          properties:
+            topic: { type: string, const: render }
+          additionalProperties: false
     LiveSubscription:
       description: A subscription and the cursor to resume it from. Only conversation subscriptions accept the optional boolean reconnect recovery intent.
       oneOf:
@@ -2882,6 +3009,12 @@ components:
           properties:
             topic: { type: string, const: personal }
             cursor: { $ref: '#/components/schemas/LiveCursor', description: "Ignored. Personal state is fetched authoritatively after each account-private invalidation." }
+          additionalProperties: false
+        - type: object
+          required: [topic]
+          properties:
+            topic: { type: string, const: render }
+            cursor: { $ref: '#/components/schemas/LiveCursor', description: "Ignored. Render requests are not replayed." }
           additionalProperties: false
     LiveSubscriptionList:
       type: array

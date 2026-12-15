@@ -2376,3 +2376,62 @@ describe("presence", () => {
     expect(heard).toEqual(["present", "recent", "present"]);
   });
 });
+
+describe("render topic (add-html-view-and-agent-render 7.3)", () => {
+  const request = (user: string, requestId: string, conversationId = "opencode:a") =>
+    `event: render\ndata: ${JSON.stringify({ type: "render.request", requestId, conversationId, user, op: "open", args: { path: "a.html" } })}\n\n`;
+  const notices = (envelopes: LiveEnvelope[]) => envelopes.filter(envelope => envelope.event.kind === "data")
+    .map(envelope => (envelope.event as { data: Record<string, unknown> }).data);
+
+  test("one upstream per workspace delivers each request only to its own user's streams, without the user", async () => {
+    const child = fakeSource();
+    const live = broker(child.source);
+    const aliceTab = sink(), aliceOtherTab = sink(), bobTab = sink();
+    live.subscribe(aliceTab, "ws", { topic: "render" }, { user: "alice" });
+    live.subscribe(aliceOtherTab, "ws", { topic: "render" }, { user: "alice" });
+    live.subscribe(bobTab, "ws", { topic: "render" }, { user: "bob" });
+    await waitFor(() => child.opened.length === 1, "one render upstream");
+    expect(child.opened[0]!.path).toBe("/api/render/events");
+    child.opened[0]!.push(": open\n\n");
+    await waitFor(() => [aliceTab, aliceOtherTab, bobTab].every(tab => kinds(tab.envelopes).includes("ready")), "ready on every tab");
+    child.opened[0]!.push(request("alice", "r1"));
+    child.opened[0]!.push(request("bob", "r2"));
+    await waitFor(() => notices(bobTab.envelopes).length === 1 && notices(aliceOtherTab.envelopes).length === 1, "delivery");
+    expect(notices(aliceTab.envelopes)).toEqual([{ type: "render.request", requestId: "r1", conversationId: "opencode:a", op: "open", args: { path: "a.html" } }]);
+    expect(notices(aliceOtherTab.envelopes).map(notice => notice.requestId)).toEqual(["r1"]);
+    expect(notices(bobTab.envelopes).map(notice => notice.requestId)).toEqual(["r2"]);
+    expect(JSON.stringify(aliceTab.envelopes)).not.toContain("bob");
+    expect(JSON.stringify(aliceTab.envelopes)).not.toContain("\"user\"");
+    expect(aliceTab.envelopes.at(-1)).toMatchObject({ ws: "ws", topic: "render", cursor: "" });
+  });
+
+  test("a page receives requests whichever conversation it shows", async () => {
+    const child = fakeSource();
+    const live = broker(child.source);
+    // The page shows conversation B; the request is conversation A's.
+    const page = sink();
+    live.subscribe(page, "ws", { topic: "conversation", key: "opencode:b" }, { user: "alice" });
+    live.subscribe(page, "ws", { topic: "render" }, { user: "alice" });
+    await waitFor(() => child.byPath("/api/render/events").length === 1, "render upstream");
+    const upstream = child.byPath("/api/render/events")[0]!;
+    upstream.push(": open\n\n");
+    upstream.push(request("alice", "r1", "opencode:a"));
+    await waitFor(() => notices(page.envelopes).length === 1, "delivery");
+    expect(notices(page.envelopes)[0]).toMatchObject({ conversationId: "opencode:a" });
+  });
+
+  test("a malformed or unattributed request is dropped, and the topic needs the stream's user", async () => {
+    const child = fakeSource();
+    const live = broker(child.source);
+    expect(() => live.subscribe(sink(), "ws", { topic: "render" })).toThrow("the render topic needs the stream's user");
+    const tab = sink();
+    live.subscribe(tab, "ws", { topic: "render" }, { user: "alice" });
+    await waitFor(() => child.opened.length === 1, "render upstream");
+    child.opened[0]!.push(": open\n\n");
+    child.opened[0]!.push(`event: render\ndata: ${JSON.stringify({ type: "render.request", requestId: "r0", conversationId: "c", op: "open", args: {} })}\n\n`);
+    child.opened[0]!.push(`event: render\ndata: ${JSON.stringify({ type: "render.request", requestId: "r0", conversationId: "c", user: "alice", op: "BAD", args: {} })}\n\n`);
+    child.opened[0]!.push(request("alice", "r1"));
+    await waitFor(() => notices(tab.envelopes).length === 1, "the valid request");
+    expect(notices(tab.envelopes).map(notice => notice.requestId)).toEqual(["r1"]);
+  });
+});

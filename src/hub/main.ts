@@ -44,6 +44,7 @@ import {
   onboardingJournalPath,
   personalWorkspaceStatePath,
   personalChatPreferencesPath,
+  reviewCommentsPath,
   workerDismissalsPath,
   registryPath,
   resolveHubStateRoot,
@@ -53,6 +54,7 @@ import {
 } from "./state-dir";
 import { HubPreferencesStore } from "./preferences";
 import { PersonalChatPreferencesStore } from "./personal-chat-preferences";
+import { ReviewCommentStore } from "./review-comments";
 import { WorkerDismissalsStore } from "./worker-dismissals";
 import { createWorktreeRenameGuard } from "./worktree-rename-guard";
 import { WorktreeJournal, WorktreeProvenanceStore } from "./worktree-journal";
@@ -340,13 +342,14 @@ export async function runHub(options: RunHubOptions): Promise<void> {
   await personalChatPreferences.load();
   const personalState = new PersonalWorkspaceStateStore(personalWorkspaceStatePath(stateRoot));
   const workerDismissals = new WorkerDismissalsStore(workerDismissalsPath(stateRoot));
+  const reviewComments = new ReviewCommentStore(reviewCommentsPath(stateRoot));
   // What finished where, and who has seen it. Read before the live broker is
   // assembled: the broker adopts the marks at construction and resumes its
   // stamp counter above them, and this hub's broker starts watching there
   // too, before any page connects.
   const activityMarks = new ActivityMarkStore(activityMarksPath(stateRoot));
   const credentialMetadata = new CredentialMetadataStore(credentialsPath(stateRoot));
-  await Promise.all([personalState.load(), credentialMetadata.load(), activityMarks.load(), workerDismissals.load()]);
+  await Promise.all([personalState.load(), credentialMetadata.load(), activityMarks.load(), workerDismissals.load(), reviewComments.load()]);
   const credentialTokens = new CredentialTokenStore(credentialTokenStorePath(stateRoot));
   const credentialToolStore = new CredentialToolOverrideStore(credentialToolsPath(stateRoot));
   const credentialTools = new CredentialToolManager(
@@ -574,7 +577,7 @@ export async function runHub(options: RunHubOptions): Promise<void> {
   await onboarding.recover();
   await personalState.recoverPendingForgets(
     workspaceId => registry.byId(workspaceId) !== undefined,
-    async workspaceId => { await workerDismissals.forgetWorkspace(workspaceId); await credentialMetadata.removeWorkspaceAssignments(workspaceId); },
+    async workspaceId => { await workerDismissals.forgetWorkspace(workspaceId); await reviewComments.forgetWorkspace(workspaceId); await credentialMetadata.removeWorkspaceAssignments(workspaceId); },
   );
   const worktrees = new WorktreeService({
     registry,
@@ -589,7 +592,7 @@ export async function runHub(options: RunHubOptions): Promise<void> {
       await personalState.forgetWorkspace(
         workspaceId,
         () => registry.remove(workspaceId),
-        async () => { await workerDismissals.forgetWorkspace(workspaceId); await credentialMetadata.removeWorkspaceAssignments(workspaceId); },
+        async () => { await workerDismissals.forgetWorkspace(workspaceId); await reviewComments.forgetWorkspace(workspaceId); await credentialMetadata.removeWorkspaceAssignments(workspaceId); },
       );
     },
     // The same Hub-wide path fence every other folder mutation takes, so a
@@ -662,6 +665,7 @@ export async function runHub(options: RunHubOptions): Promise<void> {
     preferences,
     personalChatPreferences,
     workerDismissals,
+    reviewComments,
     onboarding,
     gitCommand: () => activePaths.get("git") ?? path.join(stateRoot, ".unavailable-git"),
     cloneCredentials,

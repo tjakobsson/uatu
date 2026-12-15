@@ -2,6 +2,46 @@
 
 Entries are ordered newest first. Every entry has Hub and workspace revisions, a compatibility classification, and migration guidance. Use `None` when no migration is required. An entry is headed `Unreleased` until the release that ships it; the release-prep step replaces that with the version tag (`v0.7.0`), so a consumer can tell which revision pair a given uatu version speaks. An additive change that lands after a pair has shipped gets its own entry under the same pair, stamped with its own release, rather than being appended to the shipped entry.
 
+## Hub 15 / Workspace 40 - Unreleased (render requests)
+
+Compatibility: breaking (workspace)
+
+### Changes
+
+- The live stream gains the `render` topic (no key, no cursor). Its data is a `RenderRequestNotice`: a render request from one of the workspace's agents for the caller's open pages to carry out. The Hub delivers a request only to streams of the Hub user who sent the conversation its latest message, whichever conversation the page shows, and does not replay it. Clients that do not subscribe see nothing new.
+- `ChatEvent` gains `render.page` (`path`: a workspace path, or `null`), published on the conversation topic whenever the page the agent is viewing through the render tools changes. The workspace child's conversation snapshot carries the current page as optional `renderPage`.
+- The workspace child serves the internal routes `POST /s/{workspaceId}/api/render/{requestId}/claim` and `/result` for the web client shipped in the same build, and the internal stream `/api/render/events` the Hub relays (refused through the Hub with 410). They are recorded in `exclusions.yaml`. The Hub stamps its authenticated user on claims and results; the child refuses another user's with 403.
+
+### Migration
+
+Regenerate strict workspace validators for revision 40: the closed `ChatEvent` union rejects `render.page`. A lenient client may ignore an unknown event type. Hub revision remains 15; the new topic is opt-in.
+
+## Hub 15 / Workspace 40 - Unreleased (review comments)
+
+Compatibility: additive
+
+### Changes
+
+- `hubGetReviewComments` and `hubReplaceReviewComments` (`/api/hub/review-comments?workspace=<id>`) keep the authenticated user's pending review comments per workspace on the Hub, so they follow the user across devices and are invisible to other users. The list is revisioned: `PUT` carries `expectedRevision` and replaces the whole list, and a stale write returns 409 with `current`. A comment is at most 4096 bytes and a list at most 200 comments; beyond either, 413 with `code` `comment-too-large` or `too-many-comments` and nothing stored. The Hub stamps `updatedAt`; a comment expires 30 days after its last edit. A committed write emits the existing `personal` live invalidation, so the user's other pages of that workspace re-read.
+
+### Migration
+
+None.
+
+## Hub 15 / Workspace 40 - Unreleased (HTML document kind)
+
+Compatibility: breaking (workspace)
+
+### Changes
+
+- `DocumentMeta.kind` gains `html`. Workspace files ending in `.html` or `.htm` are classified as HTML documents instead of `text`; `.svg` stays `binary`. The kind rides every live `document` snapshot and patch.
+- The `tool` `ConversationItem` gains optional `images` (one to four `ToolImage` objects: `mimeType` png, jpeg, gif or webp, and base64 `data` of at most 3145728 characters) or `imagesOmitted: true` when a result's image could not be carried. Clients treat the fields as optional. The chat `capabilities` list gains the value `uatu-tools`, declared by Claude Code and OpenCode 2.x when Uatu tool groups are registered.
+- The workspace child serves rendered HTML pages through a token-authorized, sandboxed route (`/s/{workspaceId}/html-view/...`) for the web client shipped in the same build. It is internal, recorded in `exclusions.yaml` as `workspace-html-view`; the Hub forwards its `GET` and `HEAD` requests without its login cookie and answers other methods 405. The Hub API is otherwise unchanged.
+
+### Migration
+
+Regenerate strict workspace validators for revision 40: the closed tool item rejects `images` and `imagesOmitted`, and revision 39's closed `kind` enum rejects `html`. Treat an unknown kind as text if a validator must be lenient. Hub revision remains 15. Bundled-web revision 7 refreshes cached web clients that do not know the new kind.
+
 ## Hub 15 / Workspace 39 - Unreleased (OpenCode context meter)
 
 Compatibility: additive

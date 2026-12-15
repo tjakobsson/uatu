@@ -1,0 +1,210 @@
+import { describe, expect, test } from "bun:test";
+
+import {
+  ConversationPrompters,
+  RENDER_IMAGE_MAX_BYTES,
+  RenderRequestError,
+  RenderRequests,
+  type RenderRequestEvent,
+  type RenderRequestsOptions,
+} from "./render-requests";
+
+const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+// Timers fired by the test, never by the clock.
+function manualTimers() {
+  const pending = new Map<number, { run: () => void; ms: number }>();
+  let next = 0;
+  return {
+    timers: {
+      setTimeout(run: () => void, ms: number) { pending.set(++next, { run, ms }); return next; },
+      clearTimeout(handle: unknown) { pending.delete(handle as number); },
+    },
+    // Fires every pending timer of the given duration.
+    fire(ms: number) {
+      for (const [handle, timer] of [...pending]) if (timer.ms === ms) { pending.delete(handle); timer.run(); }
+    },
+    count: () => pending.size,
+  };
+}
+
+function fixture(options: RenderRequestsOptions = {}) {
+  const clock = manualTimers();
+  const pages: Array<[string, string | null]> = [];
+  let ids = 0, claims = 0;
+  const requests = new RenderRequests({
+    timers: clock.timers,
+    publishPage: (conversationId, path) => pages.push([conversationId, path]),
+    requestId: () => `req-${++ids}`,
+    claimId: () => `claim-${++claims}`,
+    ...options,
+  });
+  const events: RenderRequestEvent[] = [];
+  requests.subscribe(event => events.push(event));
+  requests.prompters.record("opencode:a", "alice");
+  return { requests, clock, pages, events };
+}
+
+async function rejection(promise: Promise<unknown>): Promise<RenderRequestError> {
+  try { await promise; } catch (error) { return error as RenderRequestError; }
+  throw new Error("expected a rejection");
+}
+
+describe("render requests", () => {
+  test("a request names its prompter and the first claim wins; a later one gets 409", async () => {
+    const { requests, events, pages } = fixture();
+    const pending = requests.request("opencode:a", "open", { path: "a.html" }, { newPage: true });
+    expect(events).toEqual([{ type: "render.request", requestId: "req-1", conversationId: "opencode:a", user: "alice", op: "open", args: { path: "a.html" } }]);
+    expect(requests.claim("req-1", "alice")).toEqual({ ok: true, claimId: "claim-1" });
+    expect(requests.claim("req-1", "alice")).toEqual({ ok: false, status: 409, error: "render request already claimed" });
+    expect(requests.result("req-1", "alice", { claimId: "claim-1", page: "a.html", data: { title: "A" }, image: { mimeType: "image/png", data: PNG } })).toEqual({ ok: true });
+    expect(await pending).toEqual({ data: { title: "A" }, image: { mimeType: "image/png", data: PNG }, page: "a.html" });
+    expect(pages).toEqual([["opencode:a", "a.html"]]);
+    expect(requests.pageOf("opencode:a")).toBe("a.html");
+    expect(requests.inFlight()).toBe(0);
+  });
+
+  test("another user's claim or result is refused", async () => {
+    const { requests } = fixture();
+    const pending = requests.request("opencode:a", "open", {}, { newPage: true });
+    expect(requests.claim("req-1", "bob")).toMatchObject({ ok: false, status: 403 });
+    expect(requests.claim("req-1", null)).toMatchObject({ ok: false, status: 403 });
+    requests.claim("req-1", "alice");
+    expect(requests.result("req-1", "bob", { claimId: "claim-1", page: null, data: null })).toMatchObject({ ok: false, status: 403 });
+    requests.result("req-1", "alice", { claimId: "claim-1", page: "a.html", data: null });
+    await pending;
+  });
+
+  test("later requests carry the page holder's claim id, and only that tab may claim them", async () => {
+    const { requests, events } = fixture();
+    const open = requests.request("opencode:a", "open", {}, { newPage: true });
+    requests.claim("req-1", "alice");
+    requests.result("req-1", "alice", { claimId: "claim-1", page: "a.html", data: null });
+    await open;
+    const click = requests.request("opencode:a", "click", { ref: "e1" });
+    expect(events.at(-1)).toMatchObject({ requestId: "req-2", claimId: "claim-1", op: "click" });
+    expect(requests.claim("req-2", "alice")).toMatchObject({ ok: false, status: 409 });
+    expect(requests.claim("req-2", "alice", "claim-other")).toMatchObject({ ok: false, status: 409 });
+    expect(requests.claim("req-2", "alice", "claim-1")).toEqual({ ok: true, claimId: "claim-1" });
+    expect(requests.result("req-2", "alice", { claimId: "claim-2", page: "a.html", data: null })).toMatchObject({ ok: false, status: 409 });
+    requests.result("req-2", "alice", { claimId: "claim-1", page: "a.html", data: { changed: true } });
+    expect((await click).data).toEqual({ changed: true });
+  });
+
+  test("acting with no render page fails at once", async () => {
+    const { requests, events } = fixture();
+    expect((await rejection(requests.request("opencode:a", "click", {}))).code).toBe("no-page");
+    expect(events).toEqual([]);
+  });
+
+  test("an unclaimed new page fails with no-tab after the claim timeout, and a late claim is refused", async () => {
+    const { requests, clock } = fixture();
+    const pending = requests.request("opencode:a", "open", {}, { newPage: true });
+    clock.fire(15_000);
+    expect((await rejection(pending)).code).toBe("no-tab");
+    expect(requests.claim("req-1", "alice")).toMatchObject({ ok: false, status: 404 });
+  });
+
+  test("a claimed operation times out, and its late reply is ignored", async () => {
+    const { requests, clock, pages } = fixture();
+    const pending = requests.request("opencode:a", "open", {}, { newPage: true });
+    requests.claim("req-1", "alice");
+    clock.fire(30_000);
+    const error = await rejection(pending);
+    expect(error.code).toBe("timeout");
+    expect(requests.result("req-1", "alice", { claimId: "claim-1", page: "a.html", data: null })).toMatchObject({ ok: false, status: 404 });
+    expect(pages).toEqual([]);
+    expect(clock.count()).toBe(0);
+  });
+
+  test("a page holder that does not claim loses the page: page-lost, and the indicator clears", async () => {
+    const { requests, clock, pages } = fixture();
+    const open = requests.request("opencode:a", "open", {}, { newPage: true });
+    requests.claim("req-1", "alice");
+    requests.result("req-1", "alice", { claimId: "claim-1", page: "a.html", data: null });
+    await open;
+    const snapshot = requests.request("opencode:a", "snapshot", {});
+    clock.fire(15_000);
+    const error = await rejection(snapshot);
+    expect(error.code).toBe("page-lost");
+    expect(error.message).toContain("render_open");
+    expect(pages).toEqual([["opencode:a", "a.html"], ["opencode:a", null]]);
+    expect(requests.pageOf("opencode:a")).toBeNull();
+    expect((await rejection(requests.request("opencode:a", "snapshot", {}))).code).toBe("no-page");
+  });
+
+  test("at most four requests are in flight per session", async () => {
+    const { requests } = fixture();
+    const pending = [1, 2, 3, 4].map(() => requests.request("opencode:a", "open", {}, { newPage: true }));
+    expect((await rejection(requests.request("opencode:a", "open", {}, { newPage: true }))).code).toBe("busy");
+    requests.claim("req-1", "alice");
+    requests.result("req-1", "alice", { claimId: "claim-1", page: "a.html", data: null });
+    await pending[0];
+    const fifth = requests.request("opencode:a", "open", {}, { newPage: true });
+    expect(requests.inFlight()).toBe(4);
+    requests.dispose();
+    for (const promise of [...pending.slice(1), fifth]) expect((await rejection(promise)).code).toBe("abandoned");
+  });
+
+  test("an oversized image is refused and fails the request", async () => {
+    const { requests } = fixture();
+    const pending = requests.request("opencode:a", "screenshot", {}, { newPage: true });
+    requests.claim("req-1", "alice");
+    const big = "iVBORw0KGgo" + "A".repeat(Math.ceil(RENDER_IMAGE_MAX_BYTES / 3) * 4 + 4 - 11);
+    expect(requests.result("req-1", "alice", { claimId: "claim-1", page: "a.html", data: null, image: { mimeType: "image/png", data: big } })).toMatchObject({ ok: false, status: 413 });
+    expect((await rejection(pending)).code).toBe("too-large");
+  });
+
+  test("a malformed result is refused and the request keeps waiting", async () => {
+    const { requests } = fixture();
+    const pending = requests.request("opencode:a", "screenshot", {}, { newPage: true });
+    requests.claim("req-1", "alice");
+    expect(requests.result("req-1", "alice", { claimId: "claim-1", page: "a.html", image: { mimeType: "image/jpeg", data: PNG } })).toMatchObject({ ok: false, status: 400 });
+    expect(requests.result("req-1", "alice", { claimId: "claim-1", page: "a.html", extra: 1 })).toMatchObject({ ok: false, status: 400 });
+    expect(requests.inFlight()).toBe(1);
+    requests.result("req-1", "alice", { claimId: "claim-1", page: null, error: "Element reference e9 is stale; take a new snapshot." });
+    const error = await rejection(pending);
+    expect(error.code).toBe("page-error");
+    expect(error.message).toContain("stale");
+  });
+
+  test("a subagent's request goes to its top-level conversation's prompter", () => {
+    const { requests, events } = fixture();
+    void requests.request("opencode:child", "open", {}, { newPage: true, rootConversationId: "opencode:a" }).catch(() => undefined);
+    expect(events[0]).toMatchObject({ conversationId: "opencode:child", user: "alice" });
+    requests.dispose();
+  });
+
+  test("with no prompter there is no performer", async () => {
+    const { requests } = fixture();
+    expect((await rejection(requests.request("opencode:nobody", "open", {}, { newPage: true }))).code).toBe("no-tab");
+  });
+
+  test("an aborted call settles at once and frees its slot", async () => {
+    const { requests } = fixture();
+    const controller = new AbortController();
+    const pending = requests.request("opencode:a", "open", {}, { newPage: true, signal: controller.signal });
+    controller.abort();
+    expect((await rejection(pending)).code).toBe("aborted");
+    expect(requests.inFlight()).toBe(0);
+  });
+
+  test("a new subscriber hears the requests still waiting for a claim", () => {
+    const { requests } = fixture();
+    void requests.request("opencode:a", "open", {}, { newPage: true }).catch(() => undefined);
+    void requests.request("opencode:a", "open", {}, { newPage: true }).catch(() => undefined);
+    requests.claim("req-1", "alice");
+    const late: string[] = [];
+    requests.subscribe(event => late.push(event.requestId));
+    expect(late).toEqual(["req-2"]);
+    requests.dispose();
+  });
+
+  test("prompters keep the latest user per conversation", () => {
+    const prompters = new ConversationPrompters();
+    prompters.record("c", "alice");
+    prompters.record("c", "bob");
+    expect(prompters.latest("c")).toBe("bob");
+    expect(prompters.latest("d")).toBeNull();
+  });
+});

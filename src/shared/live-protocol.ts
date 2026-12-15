@@ -89,6 +89,16 @@
 //                 authoritative inventory rather than replaying a cursor. It
 //                 carries no path, branch, identity or credential — the
 //                 authoritative fetch is where those are authorized.
+//   render        no key, no cursor; `ws` is the stream's own workspace;
+//                 data = RenderRequestNotice: a render request from one of
+//                 the workspace's agents (add-html-view-and-agent-render
+//                 D7). Delivered only to streams of the Hub user the request
+//                 belongs to (the conversation's latest prompter), whichever
+//                 conversation the page shows. Not replayed: a request
+//                 waiting for a claim when the Hub's upstream (re)opens is
+//                 sent again, but a page that attaches later does not get
+//                 one already relayed. The page claims it at
+//                 `POST <session>/api/render/<requestId>/claim`.
 //
 //   Cursors are opaque, topic-scoped strings. Conversation cursors are the
 //   child's own replay ids; document/inventory/activity cursors are
@@ -128,7 +138,7 @@ export function liveSubscriptionsPath(streamId: string): string {
   return `${LIVE_STREAM_PATH}/${encodeURIComponent(streamId)}/subscriptions`;
 }
 
-export const LIVE_TOPICS = ["document", "inventory", "conversation", "activity", "worktrees", "personal"] as const;
+export const LIVE_TOPICS = ["document", "inventory", "conversation", "activity", "worktrees", "personal", "render"] as const;
 export type LiveTopic = (typeof LIVE_TOPICS)[number];
 // Topics a client subscribes to per workspace; `activity` is stream-wide and
 // opted into with `activity=1`.
@@ -162,6 +172,42 @@ export const WORKTREE_INVALIDATION: WorktreeInventoryEvent = { type: "worktree.i
 // The topic takes no replay cursor: every attach sends a fresh invalidation,
 // so there is nothing to resume from and nothing a stale cursor could skip.
 export const WORKTREE_TOPIC_CURSOR = "";
+
+// The `render` topic's payload: one render request for one of the user's
+// tabs to claim. Without the user it was filtered on. `claimId` present: the
+// request is for that tab's existing render page, and only the tab holding
+// the id claims it. Absent: any tab may claim it, and the winner's frame
+// replaces the conversation's render page (a tab holding the old one drops
+// it).
+export type RenderRequestNotice = {
+  type: "render.request";
+  requestId: string;
+  conversationId: string;
+  op: string;
+  args: Record<string, unknown>;
+  claimId?: string;
+};
+export const RENDER_TOPIC_CURSOR = "";
+
+// The notice in a value, or null when it is not one. Rebuilt field by
+// field, so nothing else (the user above all) crosses.
+export function parseRenderRequestNotice(value: unknown): RenderRequestNotice | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  const text = (field: unknown, max: number) => typeof field === "string" && field.length > 0 && field.length <= max;
+  if (record.type !== "render.request" || !text(record.requestId, 512) || !text(record.conversationId, 1024)
+    || typeof record.op !== "string" || !/^[a-z][a-z0-9_]{0,63}$/.test(record.op)
+    || typeof record.args !== "object" || record.args === null || Array.isArray(record.args)
+    || (record.claimId !== undefined && !text(record.claimId, 512))) return null;
+  return {
+    type: "render.request",
+    requestId: record.requestId as string,
+    conversationId: record.conversationId as string,
+    op: record.op,
+    args: record.args as Record<string, unknown>,
+    ...(record.claimId === undefined ? {} : { claimId: record.claimId as string }),
+  };
+}
 
 // Endpoint-local, authenticated account/workspace routing; never broker data.
 export const PERSONAL_INVALIDATION = { category: "worker-dismissals" } as const;
@@ -212,19 +258,20 @@ function byteLength(value: string): number {
 }
 
 function isSubscribableTopic(value: unknown): value is LiveSubscribableTopic {
-  return value === "document" || value === "inventory" || value === "conversation" || value === "worktrees" || value === "personal";
+  return value === "document" || value === "inventory" || value === "conversation" || value === "worktrees" || value === "personal" || value === "render";
 }
 
 function parseSubscriptionKey(value: unknown): LiveSubscriptionKey | string {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return "subscription must be an object";
   const record = value as Record<string, unknown>;
-  if (!isSubscribableTopic(record.topic)) return "subscription topic must be document, inventory, conversation, worktrees, or personal";
+  if (!isSubscribableTopic(record.topic)) return "subscription topic must be document, inventory, conversation, worktrees, personal, or render";
   const topic = record.topic;
   if (topic === "conversation" && (typeof record.key !== "string" || record.key === "")) {
     return "conversation subscription needs a key";
   }
   if (topic === "inventory" && record.key !== undefined) return "inventory subscription takes no key";
   if (topic === "worktrees" && record.key !== undefined) return "worktrees subscription takes no key";
+  if (topic === "render" && record.key !== undefined) return "render subscription takes no key";
   if (topic === "personal" && (record.key !== undefined || Object.keys(record).some(key => !["topic", "cursor"].includes(key)))) return "personal subscription takes no selectors";
   if (record.key !== undefined) {
     if (typeof record.key !== "string") return "subscription key must be a string";
@@ -243,7 +290,7 @@ function parseSubscription(value: unknown): LiveSubscription | string {
   // The worktrees topic has no replay cursor. A presented one is dropped
   // rather than refused, so a client that retained one from an older build
   // still attaches — and still receives the fresh invalidation.
-  if (key.topic === "worktrees" || key.topic === "personal") return key;
+  if (key.topic === "worktrees" || key.topic === "personal" || key.topic === "render") return key;
   const cursor = record.cursor;
   if (cursor === undefined || cursor === null || cursor === "") {
     if (reconnect === true) return "reconnecting conversation subscription needs a cursor";
@@ -375,6 +422,14 @@ export function parseLiveEnvelope(raw: string): LiveEnvelope | null {
       || typeof event.data !== "object" || event.data === null || Array.isArray(event.data)
       || Object.keys(event.data).length !== 1 || (event.data as Record<string, unknown>).category !== "worker-dismissals") return null;
     return { ws: record.ws, topic: "personal", cursor: "", event: { kind: "data", data: PERSONAL_INVALIDATION } };
+  }
+  if (record.topic === "render") {
+    if (record.key !== undefined) return null;
+    if ((event.kind === "unavailable" || event.kind === "ready") && Object.keys(event).length === 1) {
+      return { ws: record.ws, topic: "render", cursor: record.cursor, event: { kind: event.kind } };
+    }
+    const notice = event.kind === "data" ? parseRenderRequestNotice(event.data) : null;
+    return notice ? { ws: record.ws, topic: "render", cursor: record.cursor, event: { kind: "data", data: notice } } : null;
   }
   let parsed: LiveEvent;
   switch (event.kind) {

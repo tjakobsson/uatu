@@ -1014,6 +1014,11 @@ export class FakeE2EChatService implements WorkspaceChatService {
     };
   }
 
+  /** The render tools' page for this conversation changed (D7). */
+  publishRenderPage(id: string, path: string | null): void {
+    this.replay.get(id)?.publish({ type: "render.page", path });
+  }
+
   /** Retire an item, as an agent does when a standing it reported ends. */
   removeItem(id: string, itemId: string): ChatEvent {
     this.require(id);

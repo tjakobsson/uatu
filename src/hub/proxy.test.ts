@@ -197,6 +197,50 @@ describe("chat SSE proxying", () => {
       expect(received["x-normal"]).toBe("preserved");
     } finally { await child.stop(true); }
   });
+  test("render claims and results carry the authenticated Hub user, never a caller's copy", async () => {
+    const { mkdtemp, rm } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { HubSessionStore, hubCookieName } = await import("./auth");
+    const { WorkspaceRegistry } = await import("./registry");
+    const { SessionManager } = await import("./sessions");
+    const { PersonalWorkspaceStateStore } = await import("./personal-state");
+    const { EMPTY_CREDENTIAL_CONTEXT_RESOLVER } = await import("./credential-context");
+    const { startHubServer } = await import("./server");
+    const root = await mkdtemp(join(tmpdir(), "render-user-hub-"));
+    const seen: Array<{ pathname: string; user: string | null }> = [];
+    const child = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+      seen.push({ pathname: new URL(request.url).pathname, user: request.headers.get("x-uatu-hub-user") });
+      return Response.json({ ok: true });
+    } });
+    const registry = new WorkspaceRegistry(join(root, "registry.json"));
+    await registry.load();
+    await registry.register(join(root, "alpha"));
+    const sessions = new SessionManager(registry, { local: { start: async (workspace, basePath) => testRunningSession({ workspaceId: workspace.id, basePath, port: child.port!, token: "synthetic" }) } }, EMPTY_CREDENTIAL_CONTEXT_RESOLVER);
+    const sessionStore = new HubSessionStore(join(root, "sessions.json"));
+    const alice = await sessionStore.issue("alice", "synthetic test device"), bob = await sessionStore.issue("Bob Ø", "synthetic test device");
+    const hub = startHubServer({ config: { port: 0, host: "127.0.0.1", tls: null, stateDir: root, users: [{ name: "alice", passwordHash: "unused-no-login" }, { name: "Bob Ø", passwordHash: "unused-no-login" }] }, registry, sessions, sessionStore, personalState: new PersonalWorkspaceStateStore(join(root, "personal.json")) });
+    const origin = `http://127.0.0.1:${hub.port}`;
+    const cookie = `${hubCookieName(new URL(origin))}=${alice.id}`;
+    const post = (suffix: string, headers: Record<string, string>) => fetch(`${origin}/s/alpha${suffix}`, { method: "POST", headers: { "content-type": "application/json", "x-uatu-hub-user": "mallory", ...headers }, body: "{}" });
+    try {
+      await sessions.start("alpha");
+      expect((await post("/api/render/r1/claim", {})).status).toBe(401);
+      expect(seen).toEqual([]);
+      expect((await post("/api/render/r1/claim", { cookie, origin })).status).toBe(200);
+      expect((await post("/api/render/r1/result", { authorization: `Bearer ${bob.id}` })).status).toBe(200);
+      // Any other request: the forged copy is dropped and nothing is stamped.
+      expect((await post("/api/state", { cookie, origin })).status).toBe(200);
+      expect(seen).toEqual([
+        { pathname: "/s/alpha/api/render/r1/claim", user: "alice" },
+        { pathname: "/s/alpha/api/render/r1/result", user: encodeURIComponent("Bob Ø") },
+        { pathname: "/s/alpha/api/state", user: null },
+      ]);
+    } finally {
+      await hub.cloneJobs.close(); await sessions.stopAll(); await hub.stop(true); await child.stop(true);
+      await rm(root, { recursive: true, force: true });
+    }
+  });
   test("brokers the child credential and forwards replay frames without buffering or leaking it", async () => {
     let target = "";
     const child = Bun.serve({

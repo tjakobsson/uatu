@@ -1,0 +1,150 @@
+# Spec Delta
+
+## Purpose
+
+Lets a chat agent see and operate rendered workspace pages — HTML, SVG,
+Markdown and AsciiDoc — by having the user's open Uatu tab render them and
+report back.
+
+## ADDED Requirements
+
+### Requirement: Render tools are offered as the uatu-render group
+The `uatu-render` group SHALL offer `render_open`, `render_screenshot`, `render_snapshot`, `render_click`, `render_fill`, `render_press` and `render_scroll`. Each conversation SHALL have at most one render page at a time, and `render_open` SHALL replace it.
+
+#### Scenario: Opening a page replaces the previous one
+- **WHEN** an agent calls `render_open` for `a.html` and then for `b.md`
+- **THEN** later render calls act on the rendered `b.md`
+
+#### Scenario: Acting before opening fails clearly
+- **WHEN** an agent calls `render_click` with no render page open
+- **THEN** the tool returns an error telling it to call `render_open` first
+
+### Requirement: render_open renders a workspace file at a viewport
+`render_open` SHALL take a workspace-relative path and a viewport (desktop by default, or phone, or explicit width and height within bounds). It SHALL render HTML under the html-preview sandbox, Markdown and AsciiDoc as the Rendered preview shows them, and SVG as an inert image. It SHALL report the page title and size.
+
+#### Scenario: Open an HTML page at phone size
+- **WHEN** an agent calls `render_open` with `site/index.html` and viewport `phone`
+- **THEN** the page renders at the phone viewport and the result names its title and dimensions
+
+#### Scenario: Open an SVG
+- **WHEN** an agent calls `render_open` with `diagrams/flow.svg`
+- **THEN** the SVG renders as an image and its scripts do not run
+
+#### Scenario: A path outside the workspace policy is refused
+- **WHEN** an agent calls `render_open` with a path that is missing, denied, ignored or outside the workspace
+- **THEN** the tool returns an error and nothing renders
+
+#### Scenario: Per-file switches follow the user's choice
+- **WHEN** an agent opens a page whose file has no external-resources allowance, or has scripts disabled, on the rendering device
+- **THEN** the page renders with those settings and the result names them
+- **AND** no tool argument can loosen them
+
+### Requirement: render_screenshot returns an image the agent can see
+`render_screenshot` SHALL return a PNG of the visible viewport, the full page, or one element chosen by a snapshot reference. Images SHALL be bounded in pixel size and bytes and scaled down rather than refused when larger. The result SHALL state that it is a DOM-based capture.
+
+#### Scenario: Screenshot the viewport
+- **WHEN** an agent calls `render_screenshot` after `render_open`
+- **THEN** the tool returns a PNG image of the visible viewport
+
+#### Scenario: Screenshot one element
+- **WHEN** an agent calls `render_screenshot` with a snapshot reference to a card element
+- **THEN** the image shows only that element
+
+#### Scenario: An oversized full page is scaled down
+- **WHEN** a full-page capture exceeds the size bounds
+- **THEN** the image is scaled to fit the bounds and the result says it was scaled
+
+### Requirement: render_snapshot describes the page as text with references
+`render_snapshot` SHALL return a bounded text outline of the page's visible structure — headings, landmarks, text, links, buttons and form fields — with a reference for each actionable or capturable element and its source line range when known.
+
+#### Scenario: Snapshot lists actionable elements
+- **WHEN** an agent calls `render_snapshot` on a page with a "Buy" button
+- **THEN** the outline includes the button's name and a reference the agent can pass to `render_click`
+
+#### Scenario: References expire after the page changes
+- **WHEN** an agent uses a reference from before a reload or a new `render_open`
+- **THEN** the tool returns an error asking for a fresh snapshot
+
+### Requirement: Interaction tools act on the render page
+`render_click`, `render_fill`, `render_press` and `render_scroll` SHALL act on the render page through snapshot references or page scrolling and SHALL return a short description of what changed. They MUST stay inside the sandbox: no form submission, navigation outside the token route, popups, or Uatu access.
+
+#### Scenario: Click a button
+- **WHEN** an agent calls `render_click` with the "Buy" button's reference
+- **THEN** the page's click handlers run and the result reports success
+
+#### Scenario: Fill and press
+- **WHEN** an agent fills a text field and presses Enter
+- **THEN** the field holds the text and the key event reaches the page
+
+#### Scenario: Navigation away is contained
+- **WHEN** a click follows a link to a workspace page
+- **THEN** the render page shows that page
+- **AND** a link to an external site is not followed and the result says so
+
+### Requirement: The user's open tab carries out render work
+Render work SHALL run in a visible Uatu tab of the conversation's workspace belonging to the Hub user who sent the conversation's latest prompt, whichever conversation that tab shows, in a hidden frame that leaves the user's view unchanged. The first such tab to accept performs it; with none, the tool fails within a bounded time and says why.
+
+#### Scenario: Rendering does not disturb the user
+- **WHEN** an agent renders `b.html` while the user reads `a.md`
+- **THEN** the user's preview, scroll position, selection and focus are unchanged
+
+#### Scenario: Rendering works while another conversation is shown
+- **WHEN** the user's only visible tab shows conversation B and conversation A's agent calls `render_open`
+- **THEN** that tab performs the request
+
+#### Scenario: Two tabs, one performer
+- **WHEN** two of the user's visible tabs of the workspace receive the same render request
+- **THEN** exactly one tab performs it and returns the result
+
+#### Scenario: Another user's tab never performs it
+- **WHEN** only a different Hub user has a visible tab of the workspace
+- **THEN** that tab does not perform the request and the tool returns the no-tab error
+
+#### Scenario: No suitable tab
+- **WHEN** the prompting user has no visible Uatu tab of the workspace
+- **THEN** the tool returns an error within the timeout explaining that Uatu must be open on this workspace
+
+#### Scenario: The performing tab goes away
+- **WHEN** the tab holding the render page is closed or hidden
+- **THEN** the next render call returns an error saying the render page was lost and to call `render_open` again
+
+### Requirement: Render results are bounded and attributed
+Each render call SHALL be bounded in time and result size, settle exactly once, and appear in the conversation's timeline as an ordinary tool call.
+
+#### Scenario: A slow page times out
+- **WHEN** a page does not finish rendering within the time bound
+- **THEN** the tool returns a timeout error and later replies for that request are ignored
+
+#### Scenario: Render calls are visible in chat
+- **WHEN** an agent takes a screenshot
+- **THEN** the conversation timeline shows the `render_screenshot` tool call and its outcome
+
+### Requirement: The user can see what the agent is viewing
+While a conversation has a render page, its composer SHALL show which file the agent is viewing. In the tab holding the render page, a Watch control SHALL show that page live and view-only, in a floating panel on desktop and a full-screen sheet in touch mode.
+
+#### Scenario: The indicator names the file
+- **WHEN** an agent's `render_open` for `site/index.html` succeeds
+- **THEN** that conversation's composer shows that the agent is viewing `site/index.html`
+
+#### Scenario: Watching is view-only
+- **WHEN** the user opens Watch and clicks inside the shown page
+- **THEN** the page does not receive the click and the agent's render page is unchanged
+
+#### Scenario: Watch in touch mode
+- **WHEN** the user opens Watch in touch mode
+- **THEN** the render page shows in a full-screen sheet that can be closed
+
+#### Scenario: The indicator clears when the render page ends
+- **WHEN** the render page is lost or replaced by none
+- **THEN** the indicator disappears
+
+### Requirement: Screenshots appear in the conversation timeline
+An image returned by a Uatu tool SHALL show as a thumbnail in that tool call's timeline row and open in the shared media viewer. If the agent's history does not retain the image, the row SHALL show a "Screenshot not retained" placeholder. Image data MUST NOT appear as text.
+
+#### Scenario: A screenshot shows as a thumbnail
+- **WHEN** a Claude Code agent's `render_screenshot` returns an image
+- **THEN** the tool row shows its thumbnail and clicking it opens the media viewer
+
+#### Scenario: A dropped image shows a placeholder
+- **WHEN** the agent's history returns the tool call without its image
+- **THEN** the tool row shows "Screenshot not retained" and no encoded image text

@@ -59,6 +59,7 @@
     "hast-util-sanitize": "^5.0.2",
     "hast-util-to-html": "^9.0.5",
     "highlight.js": "^11.11.1",
+    "html-to-image": "^1.11.13",
     "ignore": "^7.0.6",
     "mermaid": "^11.16.1",
     "micromark": "^4.0.2",

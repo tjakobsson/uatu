@@ -37,6 +37,11 @@
 //                 independent of whether the workspace's child is running —
 //                 a stopped parent's switcher still learns that its repository
 //                 changed.
+//   render        child /api/render/events — render requests from the
+//                 workspace's agents (add-html-view-and-agent-render D7).
+//                 One upstream per workspace, shared by every user's pages;
+//                 each request is written only to subscribers of the user it
+//                 names, without that name. No cursor, no buffer, no replay.
 //
 // Lifecycle: the first subscriber opens the upstream; the last leaving
 // starts a linger, after which the upstream is aborted — explicitly, so the
@@ -48,12 +53,14 @@
 // notification retries or fails at once instead of at the next tick.
 
 import { SESSION_REPLAY_RESYNC_HEADER } from "../session-contract/headers";
-import { SESSION_ACTIVITY_EVENT, SESSION_ACTIVITY_PATH, SESSION_CONVERSATION_OPEN_EVENT, SESSION_DOCUMENT_EVENTS_PATH, SESSION_INVENTORY_EVENTS_PATH, sessionConversationEventsPath } from "../session-contract/paths";
+import { SESSION_ACTIVITY_EVENT, SESSION_ACTIVITY_PATH, SESSION_CONVERSATION_OPEN_EVENT, SESSION_DOCUMENT_EVENTS_PATH, SESSION_INVENTORY_EVENTS_PATH, SESSION_RENDER_EVENT, SESSION_RENDER_EVENTS_PATH, sessionConversationEventsPath } from "../session-contract/paths";
 import { decodeReplayCursor, type ReplayCursor } from "../chat/replay";
 import type { ActivityMarkSink } from "./activity-marks";
 import type { MetricsRegistry } from "../debug/metrics";
 import { UpstreamSubscriptionMetrics, type UpstreamTopic } from "../debug/stream-metrics";
 import {
+  parseRenderRequestNotice,
+  RENDER_TOPIC_CURSOR,
   sanitizeWorkspaceActivity,
   WORKTREE_INVALIDATION,
   WORKTREE_TOPIC_CURSOR,
@@ -106,7 +113,9 @@ export type LiveAttachment = {
 
 // Endpoint-validated transport intent for this attachment, separate from the
 // shared upstream's lifecycle and any other subscriber's recovery state.
-export type LiveAttachmentOptions = { reconnect?: boolean };
+// `user` is the stream's authenticated Hub user, required for the `render`
+// topic, whose requests go to their own user's streams only.
+export type LiveAttachmentOptions = { reconnect?: boolean; user?: string };
 
 export type LiveBrokerOptions = {
   // Internal test seam for the trailer-only watchdog, not user configuration.
@@ -272,6 +281,8 @@ type UpstreamState = "idle" | "opening" | "live" | "failed" | "unsupported" | "c
 type BrokerTopic = Exclude<LiveTopic, "personal">;
 type Subscriber = {
   reconnect: boolean;
+  // The stream's Hub user (render topic only).
+  user: string | undefined;
   sink: LiveSink;
   workspaceId: string;
   topic: BrokerTopic;
@@ -515,16 +526,18 @@ export class LiveBroker implements PresenceSource {
   subscribe(sink: LiveSink, workspaceId: string, subscription: LiveSubscription, options: LiveAttachmentOptions = {}): LiveAttachment {
     if (subscription.topic === "personal") throw new Error("personal topics belong to the authenticated endpoint");
     if (this.disposed) throw new Error("live broker is disposed");
-    return this.attachSink(sink, workspaceId, subscription.topic, subscription.key, subscription.cursor, options.reconnect === true);
+    if (subscription.topic === "render" && options.user === undefined) throw new Error("the render topic needs the stream's user");
+    return this.attachSink(sink, workspaceId, subscription.topic, subscription.key, subscription.cursor, options.reconnect === true, options.user);
   }
 
   observeWorkerConversations(observer: LiveBrokerOptions["observeConversation"]): void {
     this.options.observeConversation = observer;
   }
 
-  private attachSink(sink: LiveSink, workspaceId: string, topic: BrokerTopic, key: string | undefined, cursor: string | undefined, reconnect = false): LiveAttachment {
+  private attachSink(sink: LiveSink, workspaceId: string, topic: BrokerTopic, key: string | undefined, cursor: string | undefined, reconnect = false, user?: string): LiveAttachment {
     const subscriber: Subscriber = {
       reconnect,
+      user,
       sink,
       workspaceId,
       topic,
@@ -854,6 +867,11 @@ export class LiveBroker implements PresenceSource {
         this.emitSignal(subscriber, { kind: "ready" }, upstream);
         return;
       }
+      case "render":
+        // Nothing to replay: requests are written as they arrive.
+        subscriber.live = true;
+        this.emitSignal(subscriber, { kind: "ready" }, upstream);
+        return;
       case "conversation":
         this.attachConversation(upstream, subscriber);
         return;
@@ -1180,6 +1198,8 @@ export class LiveBroker implements PresenceSource {
       }
       case "activity":
         return SESSION_ACTIVITY_PATH;
+      case "render":
+        return SESSION_RENDER_EVENTS_PATH;
       case "worktrees":
         // Unreachable: open() never runs for a hub-local topic.
         throw new Error("the worktrees topic has no child upstream");
@@ -1411,6 +1431,17 @@ export class LiveBroker implements PresenceSource {
         if (frame.event !== SESSION_ACTIVITY_EVENT) return false;
         const record = (typeof parseJson(frame.data) === "object" ? parseJson(frame.data) : {}) as Record<string, unknown>;
         this.recordActivity(upstream, { ...sanitizeWorkspaceActivity({ running: true, ...record }), unresolved: record.unresolved === true });
+        return false;
+      }
+      case "render": {
+        if (frame.event !== SESSION_RENDER_EVENT) return false;
+        const data = parseJson(frame.data);
+        const user = (data as { user?: unknown } | undefined)?.user;
+        const notice = parseRenderRequestNotice(data);
+        if (typeof user !== "string" || !notice) return false;
+        for (const subscriber of [...upstream.subscribers]) {
+          if (subscriber.live && subscriber.user === user) this.emitData(subscriber, notice, RENDER_TOPIC_CURSOR);
+        }
         return false;
       }
       case "worktrees":

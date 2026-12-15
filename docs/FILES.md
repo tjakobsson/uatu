@@ -96,6 +96,45 @@ Limits:
   are not seen until the folder is expanded, and a folder Git starts ignoring
   after startup is read like any other.
 
+## HTML pages
+
+`.html` and `.htm` files open as the page itself, with its own stylesheets and
+scripts, under **Rendered**. **Source** shows the file's text and **Diff** its
+changes. HTML always uses the single layout; a stored side-by-side or stacked
+layout applies again when you open Markdown.
+
+The page runs in a sandboxed frame with an opaque origin. It cannot read
+Uatu's page, cookies, local storage or API, and it can only read files from
+the watched root it belongs to, read-only and under the same hidden and
+ignored-file rules as the rest of Uatu. Inline styles and scripts, `data:` and
+`blob:` URLs work. Resources from other origins (a CDN stylesheet, a web font,
+an API call) are blocked, and the preview header says **External resources
+blocked** with a button to allow them.
+
+Two switches in the preview action bar apply to the shown file on this device
+and are remembered for it in this workspace:
+
+- **Allow external resources** lets the page load from any origin.
+- **Disable scripts** stops the page's own scripts. Uatu's small helper script
+  still runs, so selecting text and the element picker keep working.
+
+When a switch is on, the header names it ("external allowed", "scripts off").
+Editing the file reloads the page in place and keeps its scroll position.
+
+**Open in new tab** opens the same sandboxed page in a browser tab, with the
+file's current switches. That tab still has an opaque origin and no access to
+Uatu.
+
+Each frame and each new tab gets its own unguessable link token, bound to one
+watched root. A token expires after one hour without use; every request the
+page makes extends it. Restarting the workspace revokes all tokens. The preview
+recovers from an expired token on its own. An expired link in a tab shows
+"This link expired"; open the page from Uatu again for a new link.
+
+Find (⌘F) cannot search inside the sandboxed page. In rendered HTML the find
+bar says **Find is unavailable in rendered HTML** and offers **Show Source**,
+which switches to Source and keeps your query.
+
 ## Audio and video
 
 Use **All types**, **Audio**, or **Video** in Files options to combine type

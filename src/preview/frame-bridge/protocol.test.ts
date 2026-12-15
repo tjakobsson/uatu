@@ -1,0 +1,169 @@
+import { describe, expect, test } from "bun:test";
+
+import { BRIDGE_CHANNEL, BRIDGE_LIMITS, BRIDGE_VERSION, envelope, parseFrameMessage, parseHostCommand } from "./protocol";
+
+const wire = (payload: Record<string, unknown>) => ({ channel: BRIDGE_CHANNEL, v: BRIDGE_VERSION, ...payload });
+const element = { text: "Choose your plan", truncated: false, elementPath: "main > section.pricing > h2", lines: { start: 42, end: 57 } };
+const selection = { ...element, rect: { x: -4, y: 120.5, width: 300, height: 20 } };
+
+describe("frame messages", () => {
+  test("valid messages parse to copies holding only known fields", () => {
+    expect(parseFrameMessage(wire({ kind: "ready", extra: 1 }))).toEqual({ kind: "ready" });
+    expect(parseFrameMessage(wire({ kind: "selection", requestId: null, selection: { ...selection, extra: "x" } })))
+      .toEqual({ kind: "selection", requestId: null, selection });
+    expect(parseFrameMessage(wire({ kind: "selection", requestId: 7, selection: null }))).toEqual({ kind: "selection", requestId: 7, selection: null });
+    expect(parseFrameMessage(wire({ kind: "selection", requestId: null, selection: { ...selection, lines: null } }))?.kind).toBe("selection");
+    expect(parseFrameMessage(wire({ kind: "selection", requestId: null, selection: { ...selection, rect: null } }))?.kind).toBe("selection");
+    expect(parseFrameMessage(wire({ kind: "scroll", y: 120.5 }))).toEqual({ kind: "scroll", y: 120.5 });
+    expect(parseFrameMessage(wire({ kind: "pick", element: { ...element, extra: 1 }, confirm: true }))).toEqual({ kind: "pick", element, confirm: true });
+    expect(parseFrameMessage(wire({ kind: "pick", element: { ...element, lines: null }, confirm: false }))?.kind).toBe("pick");
+    expect(parseFrameMessage(wire({ kind: "pick-cancel", extra: 1 }))).toEqual({ kind: "pick-cancel" });
+    expect(parseFrameMessage(wire({ kind: "csp-violation", violation: { directive: "img-src", blockedUrl: "https://cdn.example/a.png" } })))
+      .toEqual({ kind: "csp-violation", violation: { directive: "img-src", blockedUrl: "https://cdn.example/a.png" } });
+  });
+
+  test("the envelope round-trips", () => {
+    expect(parseFrameMessage(envelope({ kind: "scroll", y: 3 }))).toEqual({ kind: "scroll", y: 3 });
+    expect(parseHostCommand(envelope({ kind: "restore-scroll", y: 3 }))).toEqual({ kind: "restore-scroll", y: 3 });
+  });
+
+  test("wrong channel, version, unknown kinds and non-objects are refused", () => {
+    for (const data of [
+      null, undefined, "ready", 42, [], [wire({ kind: "ready" })],
+      { kind: "ready" },
+      { ...wire({ kind: "ready" }), channel: "other" },
+      { ...wire({ kind: "ready" }), v: 2 },
+      wire({ kind: "pick" }),
+      wire({ kind: "toString" }),
+      wire({ kind: "__proto__" }),
+      wire({ kind: 1 }),
+      // A host command is not a frame message.
+      wire({ kind: "restore-scroll", y: 1 }),
+    ]) expect(parseFrameMessage(data)).toBeNull();
+  });
+
+  test("wrong field types are refused", () => {
+    for (const payload of [
+      { kind: "scroll", y: "10" },
+      { kind: "scroll", y: -1 },
+      { kind: "scroll", y: Number.NaN },
+      { kind: "scroll", y: Number.POSITIVE_INFINITY },
+      { kind: "scroll" },
+      { kind: "selection", selection },
+      { kind: "selection", requestId: "1", selection },
+      { kind: "selection", requestId: 1.5, selection },
+      { kind: "selection", requestId: null },
+      { kind: "selection", requestId: null, selection: "text" },
+      { kind: "selection", requestId: null, selection: { ...selection, text: 1 } },
+      { kind: "selection", requestId: null, selection: { ...selection, truncated: "no" } },
+      { kind: "selection", requestId: null, selection: { ...selection, elementPath: null } },
+      { kind: "selection", requestId: null, selection: { ...selection, lines: undefined } },
+      { kind: "selection", requestId: null, selection: { ...selection, lines: { start: 0, end: 3 } } },
+      { kind: "selection", requestId: null, selection: { ...selection, lines: { start: 5, end: 4 } } },
+      { kind: "selection", requestId: null, selection: { ...selection, lines: { start: "1", end: 2 } } },
+      { kind: "selection", requestId: null, selection: { ...selection, lines: [1, 2] } },
+      { kind: "selection", requestId: null, selection: element },
+      { kind: "selection", requestId: null, selection: { ...selection, rect: { x: 0, y: 0, width: -1, height: 1 } } },
+      { kind: "selection", requestId: null, selection: { ...selection, rect: { x: "0", y: 0, width: 1, height: 1 } } },
+      { kind: "selection", requestId: null, selection: { ...selection, rect: { x: 0, y: Number.NaN, width: 1, height: 1 } } },
+      { kind: "pick", element },
+      { kind: "pick", element: null, confirm: true },
+      { kind: "pick", element: { ...element, text: 3 }, confirm: true },
+      { kind: "pick", element, confirm: "yes" },
+      { kind: "csp-violation", violation: { directive: "img-src" } },
+      { kind: "csp-violation", violation: "img-src" },
+    ]) expect(parseFrameMessage(wire(payload)), JSON.stringify(payload)).toBeNull();
+  });
+
+  test("oversized fields are refused", () => {
+    const long = (n: number) => "x".repeat(n);
+    expect(parseFrameMessage(wire({ kind: "selection", requestId: null, selection: { ...selection, text: long(BRIDGE_LIMITS.selectionText) } }))).not.toBeNull();
+    expect(parseFrameMessage(wire({ kind: "selection", requestId: null, selection: { ...selection, text: long(BRIDGE_LIMITS.selectionText + 1) } }))).toBeNull();
+    expect(parseFrameMessage(wire({ kind: "selection", requestId: null, selection: { ...selection, elementPath: long(BRIDGE_LIMITS.elementPath + 1) } }))).toBeNull();
+    expect(parseFrameMessage(wire({ kind: "selection", requestId: null, selection: { ...selection, lines: { start: 1, end: BRIDGE_LIMITS.line + 1 } } }))).toBeNull();
+    expect(parseFrameMessage(wire({ kind: "selection", requestId: BRIDGE_LIMITS.requestId + 1, selection: null }))).toBeNull();
+    expect(parseFrameMessage(wire({ kind: "scroll", y: BRIDGE_LIMITS.scrollY + 1 }))).toBeNull();
+    expect(parseFrameMessage(wire({ kind: "selection", requestId: null, selection: { ...selection, rect: { x: BRIDGE_LIMITS.coordinate + 1, y: 0, width: 1, height: 1 } } }))).toBeNull();
+    expect(parseFrameMessage(wire({ kind: "pick", element: { ...element, text: long(BRIDGE_LIMITS.selectionText + 1) }, confirm: true }))).toBeNull();
+    expect(parseFrameMessage(wire({ kind: "csp-violation", violation: { directive: long(BRIDGE_LIMITS.directive + 1), blockedUrl: "u" } }))).toBeNull();
+    expect(parseFrameMessage(wire({ kind: "csp-violation", violation: { directive: "img-src", blockedUrl: long(BRIDGE_LIMITS.blockedUrl + 1) } }))).toBeNull();
+  });
+});
+
+describe("host commands", () => {
+  test("valid commands parse", () => {
+    expect(parseHostCommand(wire({ kind: "get-selection", requestId: 3 }))).toEqual({ kind: "get-selection", requestId: 3 });
+    expect(parseHostCommand(wire({ kind: "restore-scroll", y: 0 }))).toEqual({ kind: "restore-scroll", y: 0 });
+    expect(parseHostCommand(wire({ kind: "picker", on: true }))).toEqual({ kind: "picker", on: true });
+    expect(parseHostCommand(wire({ kind: "picker", on: false, extra: 1 }))).toEqual({ kind: "picker", on: false });
+  });
+
+  test("invalid commands are refused", () => {
+    for (const data of [
+      wire({ kind: "get-selection" }),
+      wire({ kind: "get-selection", requestId: -1 }),
+      wire({ kind: "restore-scroll", y: "5" }),
+      wire({ kind: "restore-scroll", y: BRIDGE_LIMITS.scrollY + 1 }),
+      wire({ kind: "ready" }),
+      wire({ kind: "eval", code: "alert(1)" }),
+      wire({ kind: "picker" }),
+      wire({ kind: "picker", on: "true" }),
+      wire({ kind: "pick-cancel" }),
+      { kind: "restore-scroll", y: 5 },
+    ]) expect(parseHostCommand(data)).toBeNull();
+  });
+});
+
+describe("render operations", () => {
+  test("render commands parse per operation into fresh arguments", () => {
+    expect(parseHostCommand(wire({ kind: "render", requestId: 3, op: "info", args: {} }))).toEqual({ kind: "render", requestId: 3, op: "info", args: {} });
+    expect(parseHostCommand(wire({ kind: "render", requestId: 3, op: "screenshot", args: { mode: "full" } }))).toEqual({ kind: "render", requestId: 3, op: "screenshot", args: { mode: "full" } });
+    expect(parseHostCommand(wire({ kind: "render", requestId: 3, op: "screenshot", args: { mode: "element", ref: "abcde7" } })))
+      .toEqual({ kind: "render", requestId: 3, op: "screenshot", args: { mode: "element", ref: "abcde7" } });
+    expect(parseHostCommand(wire({ kind: "render", requestId: 3, op: "fill", args: { ref: "abcde7", text: "Ada" } })))
+      .toEqual({ kind: "render", requestId: 3, op: "fill", args: { ref: "abcde7", text: "Ada" } });
+    expect(parseHostCommand(wire({ kind: "render", requestId: 3, op: "press", args: { key: "Enter" } }))?.kind).toBe("render");
+    expect(parseHostCommand(wire({ kind: "render", requestId: 3, op: "scroll", args: { dy: -200 } }))).toEqual({ kind: "render", requestId: 3, op: "scroll", args: { dy: -200 } });
+    expect(parseHostCommand(wire({ kind: "render", requestId: 3, op: "scroll", args: { ref: "abcde7" } }))).toEqual({ kind: "render", requestId: 3, op: "scroll", args: { ref: "abcde7" } });
+  });
+
+  test("invalid render commands are refused", () => {
+    for (const command of [
+      { op: "open", args: {} },
+      { op: "info", args: { extra: 1 } },
+      { op: "info", args: null },
+      { op: "screenshot", args: { mode: "element" } },
+      { op: "screenshot", args: { mode: "viewport", ref: "abcde7" } },
+      { op: "screenshot", args: { mode: "page" } },
+      { op: "click", args: { ref: "ABC" } },
+      { op: "click", args: { ref: "a".repeat(BRIDGE_LIMITS.renderRef + 1) } },
+      { op: "fill", args: { ref: "abcde7", text: "x".repeat(BRIDGE_LIMITS.renderFillText + 1) } },
+      { op: "press", args: { key: "" } },
+      { op: "scroll", args: {} },
+      { op: "scroll", args: { dy: 10, ref: "abcde7" } },
+      { op: "scroll", args: { dy: Number.POSITIVE_INFINITY } },
+    ]) {
+      expect(parseHostCommand(wire({ kind: "render", requestId: 1, ...command })), JSON.stringify(command)).toBeNull();
+    }
+    expect(parseHostCommand(wire({ kind: "render", requestId: -1, op: "info", args: {} }))).toBeNull();
+  });
+
+  test("render results carry bounded JSON data and a PNG data URL, or an error", () => {
+    const png = "data:image/png;base64,iVBORw0KGgo=";
+    expect(parseFrameMessage(wire({ kind: "render-result", requestId: 4, result: { ok: true, data: { title: "T" }, image: png } })))
+      .toEqual({ kind: "render-result", requestId: 4, result: { ok: true, data: { title: "T" }, image: png } });
+    expect(parseFrameMessage(wire({ kind: "render-result", requestId: 4, result: { ok: false, error: "stale" } })))
+      .toEqual({ kind: "render-result", requestId: 4, result: { ok: false, error: "stale" } });
+    for (const result of [
+      { ok: true, data: { x: "y".repeat(BRIDGE_LIMITS.renderData) } },
+      { ok: true, data: [] },
+      { ok: true, data: {}, image: "data:image/jpeg;base64,AAAA" },
+      { ok: true, data: {}, image: `${png}${"A".repeat(BRIDGE_LIMITS.renderImage)}` },
+      { ok: false, error: "" },
+      { ok: false, error: "e".repeat(BRIDGE_LIMITS.renderError + 1) },
+      { ok: "yes", data: {} },
+    ]) {
+      expect(parseFrameMessage(wire({ kind: "render-result", requestId: 4, result })), JSON.stringify(result).slice(0, 80)).toBeNull();
+    }
+  });
+});

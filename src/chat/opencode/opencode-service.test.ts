@@ -7,7 +7,10 @@ import {
   normalizeOpenCodeVersion,
   resolveStartupTimeoutMs,
   type SpawnedOpenCode,
+  uatuToolPermissionPatterns,
+  withToolPermissions,
 } from "./opencode-service";
+import { UatuToolRegistry } from "../uatu-tools/registry";
 
 const presentationGuidanceFile = { prepare: async () => "/uatu-state/instructions.md", remove: async () => {} };
 
@@ -495,6 +498,38 @@ describe("OpenCodeService generation", () => {
     expect(env.OPENCODE_PASSWORD).toBe("fresh");
     expect(env.OPENCODE_SERVER_PASSWORD).toBe("fresh");
     expect(env.PATH).toBe("/bin");
+  });
+
+  test("safe Uatu groups get an allow rule after the user's own permission rules, and only theirs", () => {
+    const registry = new UatuToolRegistry();
+    registry.register({ name: "fixture", safe: true, guidance: "Fixture.", tools: [] });
+    registry.register({ name: "guarded", safe: false, guidance: "Guarded.", tools: [] });
+    expect(uatuToolPermissionPatterns(registry)).toEqual(["uatu-fixture_*"]);
+    const user = '{"permission":{"*":"ask","uatu-fixture_*":"deny"},"model":"x/y"}';
+    expect(JSON.parse(buildOpenCodeEnvironment({ OPENCODE_CONFIG_CONTENT: '{"permission":{"*":"ask"}}' }, "pw", undefined, ["uatu-fixture_*"]).OPENCODE_CONFIG_CONTENT!))
+      .toEqual({ permission: { "*": "ask", "uatu-fixture_*": "allow" } });
+    // A rule the user wrote for the same pattern stands.
+    expect(JSON.parse(withToolPermissions(user, ["uatu-fixture_*"])!)).toEqual(JSON.parse(user));
+    expect(JSON.parse(buildOpenCodeEnvironment({}, "pw", "/guidance.md", ["uatu-fixture_*"]).OPENCODE_CONFIG_CONTENT!))
+      .toEqual({ instructions: ["/guidance.md"], permission: { "uatu-fixture_*": "allow" } });
+    // A blanket action or unreadable config is left verbatim.
+    for (const content of ['{"permission":"ask"}', "not json", "[]"]) expect(withToolPermissions(content, ["uatu-fixture_*"])).toBe(content);
+    expect(buildOpenCodeEnvironment({ PATH: "/bin" }, "pw").OPENCODE_CONFIG_CONTENT).toBeUndefined();
+  });
+
+  test("the Uatu groups' guidance joins the presentation instructions the service prepares", async () => {
+    const registry = new UatuToolRegistry();
+    registry.register({ name: "fixture", safe: true, guidance: "Echoes words.", tools: [] });
+    const prepared: Array<string | undefined> = [];
+    const { service, calls } = fixture({ uatuTools: registry, presentationGuidanceFile: {
+      prepare: async (_env: NodeJS.ProcessEnv, additional?: string) => { prepared.push(additional); return "/uatu-state/owned/instructions.md"; },
+      remove: async () => {},
+    } });
+    try {
+      expect(await service.status()).toMatchObject({ state: "ready" });
+      expect(prepared).toEqual([registry.guidance()]);
+      expect(JSON.parse((calls[0]!.options.env as Record<string, string>).OPENCODE_CONFIG_CONTENT!)).toEqual({ instructions: ["/uatu-state/owned/instructions.md"], permission: { "uatu-fixture_*": "allow" } });
+    } finally { await service.dispose(); }
   });
 });
 

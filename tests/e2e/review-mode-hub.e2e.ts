@@ -1,0 +1,295 @@
+// Review mode (add-html-view-and-agent-render, task 5.6), on a Hub-served
+// workspace page at desktop and touch sizes: pinning comments to selections
+// and picked elements, sending them as one draft message in document order
+// (which clears them), persistence across a reload, a second page refreshing
+// after a removal, the outdated and missing-file flags, and the cap refusal.
+// Review comments live in the Hub's store, so these specs go through a Hub.
+
+import { promises as fs } from "node:fs";
+import path from "node:path";
+
+import type { Browser, BrowserContext, Page } from "@playwright/test";
+
+import { captureScreenshot } from "./evidence";
+import { childChatControl, expect, signIn, test, type HubE2EInfo, type HubE2EWorkspace } from "./hub-fixtures";
+import { openTreeFile } from "./tree-helpers";
+
+test.use({ hubWorkspaces: ["review"] });
+
+const DOC = "review/notes.md";
+const DOC_TEXT = `# Review notes
+
+First paragraph here.
+
+Second paragraph here.
+
+Third paragraph here.
+`;
+
+const SIZES = [
+  { name: "desktop", options: { viewport: { width: 1280, height: 900 }, hasTouch: false, isMobile: false } },
+  { name: "touch", options: { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true } },
+] as const;
+
+type Size = (typeof SIZES)[number];
+
+async function signedInContext(browser: Browser, hub: HubE2EInfo, size: Size): Promise<BrowserContext> {
+  const context = await browser.newContext(size.options);
+  const page = await context.newPage();
+  await signIn(page, hub);
+  await page.close();
+  return context;
+}
+
+const isTouch = async (page: Page) => (await page.locator("html").getAttribute("data-ui-mode")) === "touch";
+
+async function press(page: Page, locator: ReturnType<Page["locator"]>): Promise<void> {
+  if (await isTouch(page)) await locator.tap();
+  else await locator.click();
+}
+
+// Opens the workspace page and the review fixture in its preview.
+async function openReviewDoc(context: BrowserContext, workspace: HubE2EWorkspace): Promise<Page> {
+  const page = await context.newPage();
+  await page.goto(workspace.sessionUrl);
+  await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
+  const touch = await isTouch(page);
+  if (touch) await page.locator("#touch-tab-files").click();
+  await openTreeFile(page, DOC);
+  if (touch && (await page.locator("html").getAttribute("data-active-tab")) !== "preview") await page.locator("#touch-tab-preview").click();
+  await expect(page.locator("#preview-path")).toHaveText(DOC);
+  await expect(page.locator("#preview h1")).toHaveText("Review notes");
+  return page;
+}
+
+const toggle = (page: Page) => page.locator("#preview-review-toggle");
+const panel = (page: Page) => page.locator("#preview-review-panel");
+const items = (page: Page) => panel(page).locator(".preview-review-item");
+const item = (page: Page, quote: string) => items(page).filter({ has: page.locator(".preview-review-item__quote", { hasText: quote }) });
+
+async function turnOnReview(page: Page): Promise<void> {
+  await expect(toggle(page)).toBeVisible();
+  await press(page, toggle(page));
+  await expect(toggle(page)).toHaveAttribute("aria-pressed", "true");
+  await expect(panel(page)).toBeVisible();
+}
+
+// Selects the paragraph holding `text`: a triple-click on desktop, a
+// programmatic selection on touch (as preview-marking.e2e.ts does).
+async function selectParagraph(page: Page, text: string): Promise<void> {
+  const paragraph = page.locator("#preview p", { hasText: text });
+  if (await isTouch(page)) {
+    await paragraph.evaluate(element => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      document.getSelection()!.removeAllRanges();
+      document.getSelection()!.addRange(range);
+    });
+  } else {
+    await paragraph.click({ clickCount: 3, position: { x: 8, y: 6 } });
+  }
+}
+
+// Pins a comment on the paragraph holding `text` through "Add comment".
+async function pinParagraph(page: Page, text: string, note: string): Promise<void> {
+  await selectParagraph(page, text);
+  const add = page.locator("#preview-add-to-chat");
+  await expect(add).toHaveText("Add comment");
+  await press(page, add);
+  await writeNote(page, text, note);
+}
+
+// Pins the heading through the element picker.
+async function pinHeading(page: Page, note: string): Promise<void> {
+  await press(page, page.locator("#preview-pick-toggle"));
+  const heading = page.locator("#preview h1");
+  if (await isTouch(page)) {
+    await heading.tap({ position: { x: 8, y: 8 } });
+    const bar = page.locator("#preview-pick-confirm");
+    await bar.getByRole("button", { name: "Add comment" }).tap();
+  } else {
+    await heading.hover({ position: { x: 8, y: 8 } });
+    await heading.click({ position: { x: 8, y: 8 } });
+  }
+  await writeNote(page, "Review notes", note);
+}
+
+async function writeNote(page: Page, quote: string, note: string): Promise<void> {
+  const field = item(page, quote).locator("textarea");
+  await expect(field).toBeVisible();
+  await press(page, field);
+  await page.keyboard.type(note);
+  await field.blur();
+}
+
+type StoredComment = { id: string; path: string; quote: string; note: string };
+
+async function stored(page: Page, workspace: HubE2EWorkspace): Promise<StoredComment[]> {
+  return page.evaluate(async id => {
+    const response = await fetch(`/api/hub/review-comments?workspace=${encodeURIComponent(id)}`, { cache: "no-store" });
+    return ((await response.json()) as { comments: StoredComment[] }).comments;
+  }, workspace.id);
+}
+
+for (const size of SIZES) {
+  test.describe(`review mode at ${size.name} size`, () => {
+    test.beforeEach(async ({ hub }) => {
+      const workspace = hub.workspaces[0]!;
+      await fs.mkdir(path.join(workspace.path, "review"), { recursive: true });
+      await fs.writeFile(path.join(workspace.path, DOC), DOC_TEXT);
+    });
+
+    test("pinned comments are sent as one draft message in document order, then cleared", async ({ browser, hub }, testInfo) => {
+      const workspace = hub.workspaces[0]!;
+      await childChatControl(workspace, { action: "seed", title: "Review", items: [] });
+      const context = await signedInContext(browser, hub, size);
+      try {
+        const page = await openReviewDoc(context, workspace);
+        await turnOnReview(page);
+        // Pinned out of document order.
+        await pinParagraph(page, "Third paragraph here.", "Note three");
+        await pinHeading(page, "Note one");
+        await pinParagraph(page, "Second paragraph here.", "Note two");
+        await expect(items(page)).toHaveCount(3);
+        // Listed in document order.
+        await expect(items(page).locator(".preview-review-item__quote")).toHaveText(["Review notes", "Second paragraph here.", "Third paragraph here."]);
+        await expect(toggle(page).locator(".preview-review-count")).toHaveText("3");
+        await expect.poll(async () => (await stored(page, workspace)).map(comment => comment.note).sort()).toEqual(["Note one", "Note three", "Note two"]);
+        await captureScreenshot(page, testInfo, `review-mode-panel-${size.name}`);
+
+        await press(page, panel(page).getByRole("button", { name: "Send to chat" }));
+        await expect(page.locator("#chat-input")).toHaveValue([
+          "In `review/notes.md` line 1 (`h1`):\n> Review notes\n\nNote one",
+          "In `review/notes.md` line 5 (`p`):\n> Second paragraph here.\n\nNote two",
+          "In `review/notes.md` line 7 (`p`):\n> Third paragraph here.\n\nNote three",
+        ].join("\n\n") + "\n\n");
+        await expect(items(page)).toHaveCount(0);
+        await expect.poll(() => stored(page, workspace)).toEqual([]);
+        await expect(page.locator("#preview-quote-confirmation")).toBeVisible();
+        if (await isTouch(page)) await expect(page.locator("html")).toHaveAttribute("data-active-tab", "preview");
+      } finally {
+        await context.close();
+      }
+    });
+
+    test("with no conversation, Send to chat offers the agents above the panel and writes without a conflict", async ({ browser, hub }, testInfo) => {
+      const workspace = hub.workspaces[0]!;
+      await childChatControl(workspace, { action: "agents", count: 2 });
+      const context = await signedInContext(browser, hub, size);
+      try {
+        const page = await openReviewDoc(context, workspace);
+        const conflicts: string[] = [];
+        page.on("response", response => {
+          if (response.status() === 409) conflicts.push(`${response.request().method()} ${response.url()}`);
+        });
+        await turnOnReview(page);
+        await pinParagraph(page, "Second paragraph here.", "Note two");
+        await expect.poll(async () => (await stored(page, workspace)).map(comment => comment.note)).toEqual(["Note two"]);
+
+        await press(page, panel(page).getByRole("button", { name: "Send to chat" }));
+        const menu = page.locator("#chat-agent-menu");
+        await expect(menu).toBeVisible();
+        await captureScreenshot(page, testInfo, `review-mode-agent-menu-${size.name}`);
+        // A real click or tap: nothing (the review panel above all) may
+        // intercept it.
+        await press(page, menu.locator(".chat-agent-menu__item", { hasText: "Claude Code" }));
+        await expect(menu).toHaveCount(0);
+        await expect(page.locator("#chat-input")).toHaveValue("In `review/notes.md` line 5 (`p`):\n> Second paragraph here.\n\nNote two\n\n");
+        await expect(items(page)).toHaveCount(0);
+        await expect.poll(() => stored(page, workspace)).toEqual([]);
+        await expect(page.locator("#preview-quote-confirmation")).toBeVisible();
+        expect(conflicts).toEqual([]);
+      } finally {
+        await context.close();
+      }
+    });
+
+    test("comments survive a reload, and a second page refreshes after a removal", async ({ browser, hub }, testInfo) => {
+      const workspace = hub.workspaces[0]!;
+      const context = await signedInContext(browser, hub, size);
+      try {
+        const page = await openReviewDoc(context, workspace);
+        await turnOnReview(page);
+        await pinParagraph(page, "First paragraph here.", "Keep");
+        await pinParagraph(page, "Second paragraph here.", "Drop");
+        await expect.poll(async () => (await stored(page, workspace)).map(comment => comment.note).sort()).toEqual(["Drop", "Keep"]);
+
+        await page.reload();
+        await expect(page.locator("#preview-path")).toHaveText(DOC);
+        await expect(toggle(page).locator(".preview-review-count")).toHaveText("2");
+        await turnOnReview(page);
+        await expect(items(page)).toHaveCount(2);
+        await expect(item(page, "First paragraph here.").locator("textarea")).toHaveValue("Keep");
+
+        const other = await openReviewDoc(context, workspace);
+        await turnOnReview(other);
+        await expect(items(other)).toHaveCount(2);
+
+        await press(page, item(page, "Second paragraph here.").getByRole("button", { name: "Remove" }));
+        await expect(items(page)).toHaveCount(1);
+        // The other page hears the Hub's invalidation and re-reads, no reload.
+        await expect(items(other)).toHaveCount(1);
+        await expect(item(other, "First paragraph here.")).toBeVisible();
+        await captureScreenshot(other, testInfo, `review-mode-second-page-${size.name}`);
+      } finally {
+        await context.close();
+      }
+    });
+
+    test("a comment is flagged as possibly outdated after an edit, and as file missing after deletion", async ({ browser, hub }, testInfo) => {
+      const workspace = hub.workspaces[0]!;
+      const context = await signedInContext(browser, hub, size);
+      try {
+        const page = await openReviewDoc(context, workspace);
+        await turnOnReview(page);
+        await pinParagraph(page, "Second paragraph here.", "Reword");
+        await pinParagraph(page, "Third paragraph here.", "Fine");
+        const second = item(page, "Second paragraph here.");
+        const third = item(page, "Third paragraph here.");
+        await expect(second.locator('[data-flag="outdated"]')).toBeHidden();
+
+        await fs.writeFile(path.join(workspace.path, DOC), DOC_TEXT.replace("Second paragraph here.", "Second paragraph rewritten."));
+        await expect(page.locator("#preview p", { hasText: "Second paragraph rewritten." })).toBeVisible();
+        await expect(second.locator('[data-flag="outdated"]')).toBeVisible();
+        await expect(third.locator('[data-flag="outdated"]')).toBeHidden();
+        // The original quote is kept.
+        await expect(second.locator(".preview-review-item__quote")).toHaveText("Second paragraph here.");
+        await captureScreenshot(page, testInfo, `review-mode-outdated-${size.name}`);
+
+        await fs.rm(path.join(workspace.path, DOC));
+        await expect(second.locator('[data-flag="missing"]')).toBeVisible();
+        await expect(third.locator('[data-flag="missing"]')).toBeVisible();
+        await expect(second.locator('[data-flag="outdated"]')).toBeHidden();
+        // Still removable.
+        await press(page, third.getByRole("button", { name: "Remove" }));
+        await expect(items(page)).toHaveCount(1);
+        await captureScreenshot(page, testInfo, `review-mode-missing-${size.name}`);
+      } finally {
+        await context.close();
+      }
+    });
+
+    test("pinning beyond the cap is refused with a message naming the limit", async ({ browser, hub }) => {
+      const workspace = hub.workspaces[0]!;
+      const context = await signedInContext(browser, hub, size);
+      try {
+        const page = await openReviewDoc(context, workspace);
+        const status = await page.evaluate(async id => {
+          const url = `/api/hub/review-comments?workspace=${encodeURIComponent(id)}`;
+          const { revision } = await (await fetch(url)).json() as { revision: number };
+          const comments = Array.from({ length: 200 }, (_, index) => ({ id: `c${index}`, path: "other.md", quote: "q", note: "" }));
+          return (await fetch(url, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ expectedRevision: revision, comments }) })).status;
+        }, workspace.id);
+        expect(status).toBe(200);
+        await expect(toggle(page).locator(".preview-review-count")).toHaveText("200");
+        await turnOnReview(page);
+        await selectParagraph(page, "First paragraph here.");
+        await press(page, page.locator("#preview-add-to-chat"));
+        await expect(panel(page).getByRole("alert")).toContainText("at most 200 review comments");
+        expect((await stored(page, workspace)).length).toBe(200);
+      } finally {
+        await context.close();
+      }
+    });
+  });
+}

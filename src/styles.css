@@ -2043,6 +2043,49 @@ h2 {
   color: light-dark(#cf222e, #f85149);
 }
 
+/* Rendered HTML: the counter becomes a sentence, wrapped rather than widening
+   the bar past a phone's width, next to the Show Source control. */
+.find-status[data-state="unavailable"] {
+  max-width: 11rem;
+  text-align: left;
+  line-height: 1.25;
+}
+
+.find-show-source[hidden] {
+  display: none;
+}
+
+/* On a phone the sentence would push the query box off the left edge: the
+   bar wraps instead, keeping its controls on screen. */
+@media (max-width: 600px) {
+  .find-bar-inner:has(> .find-show-source:not([hidden])) {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    max-width: calc(100vw - 1.5rem);
+  }
+}
+
+.find-show-source {
+  flex-shrink: 0;
+  padding: 0.2rem 0.55rem;
+  border: 1px solid var(--border-medium);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--text-strong);
+  font: inherit;
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+
+.find-show-source:hover {
+  background: var(--surface-muted);
+}
+
+.find-show-source:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
 .find-toggles,
 .find-nav {
   display: flex;
@@ -3216,6 +3259,17 @@ html:not([data-ui-mode="touch"]) .app-shell:has(.terminal-panel[data-dock="right
   border-radius: 999px;
   text-transform: lowercase;
   flex-shrink: 0;
+}
+
+/* Rendered HTML's per-file switches that are on (preview/html-frame.ts),
+   in the accent the pressed switch buttons use. */
+.html-view-modes {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.html-view-modes[hidden] {
+  display: none;
 }
 
 /* File facts strip — the one-line repo-derived summary framing Rendered,
@@ -5636,6 +5690,274 @@ html[data-ui-mode="touch"] .files-query-control:not(.is-open):has(input:placehol
   box-shadow: 0 1px 2px rgba(36, 41, 47, 0.08);
 }
 
+/* Marking the preview for chat (preview/add-to-chat.ts, element-picker.ts,
+   marking.ts): the "Add to chat" button beside a selection, the picker's
+   touch confirm bar, and the confirmation that offers to open Chat. All are
+   fixed to the viewport and appended to <body>. */
+.preview-add-to-chat {
+  position: fixed;
+  z-index: 40;
+  padding: 0.35rem 0.75rem;
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  background: var(--accent);
+  color: #ffffff;
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+  box-shadow: 0 4px 14px rgb(0 0 0 / 20%);
+  cursor: pointer;
+}
+
+.preview-pick-confirm,
+.preview-quote-confirmation {
+  position: fixed;
+  z-index: 40;
+  left: 0;
+  right: 0;
+  width: max-content;
+  margin-inline: auto;
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  max-width: calc(100vw - 2rem);
+  padding: 0.5rem 0.6rem 0.5rem 0.9rem;
+  border: 1px solid var(--border-medium);
+  border-radius: 0.7rem;
+  background: var(--surface-raised);
+  color: var(--text-primary);
+  font-size: 0.9rem;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 18%);
+}
+
+.preview-pick-confirm[hidden],
+.preview-quote-confirmation[hidden],
+.preview-add-to-chat[hidden] {
+  display: none;
+}
+
+.preview-quote-confirmation > span {
+  white-space: nowrap;
+}
+
+.preview-pick-confirm__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.preview-pick-confirm button,
+.preview-quote-confirmation__action {
+  flex: none;
+  padding: 0.35rem 0.75rem;
+  border: 1px solid var(--border-medium);
+  border-radius: 0.5rem;
+  background: var(--surface-muted);
+  color: var(--text-primary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.preview-pick-confirm__add,
+.preview-quote-confirmation__action {
+  border-color: var(--accent) !important;
+  color: var(--accent) !important;
+  font-weight: 600 !important;
+}
+
+/* Review mode (preview/review.ts): the toggle's pending count, and the
+   review panel — a popover under the toggle on desktop, a sheet above the
+   tab bar in touch mode. Fixed to the viewport and appended to <body>. */
+.preview-review-toggle {
+  position: relative;
+}
+
+.preview-review-count {
+  position: absolute;
+  top: -0.35rem;
+  right: -0.35rem;
+  min-width: 1rem;
+  height: 1rem;
+  padding: 0 0.25rem;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #ffffff;
+  font-size: 0.65rem;
+  font-weight: 600;
+  line-height: 1rem;
+  text-align: center;
+}
+
+.preview-review-count[hidden],
+.preview-review-panel[hidden],
+.preview-review-panel [hidden] {
+  display: none !important;
+}
+
+.preview-review-panel {
+  position: fixed;
+  z-index: 39;
+  display: flex;
+  flex-direction: column;
+  width: min(24rem, calc(100vw - 1rem));
+  max-height: min(70vh, 40rem);
+  border: 1px solid var(--border-medium);
+  border-radius: 0.7rem;
+  background: var(--surface-raised);
+  color: var(--text-primary);
+  font-size: 0.88rem;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 18%);
+}
+
+.preview-review-panel[data-presentation="sheet"] {
+  left: 0;
+  right: 0;
+  width: auto;
+  max-height: 45vh;
+  border-width: 1px 0 0;
+  border-radius: 0.9rem 0.9rem 0 0;
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+html[data-ui-mode="touch"]:not([data-active-tab="preview"]) .preview-review-panel {
+  display: none;
+}
+
+.preview-review-panel__header {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.55rem 0.6rem 0.4rem 0.9rem;
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.preview-review-panel__header h2 {
+  flex: 1;
+  margin: 0;
+  font-size: 0.95rem;
+}
+
+.preview-review-panel__header button,
+.preview-review-item__remove {
+  padding: 0.3rem 0.65rem;
+  border: 1px solid var(--border-medium);
+  border-radius: 0.5rem;
+  background: var(--surface-muted);
+  color: var(--text-primary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.preview-review-panel__send {
+  border-color: var(--accent) !important;
+  color: var(--accent) !important;
+  font-weight: 600;
+}
+
+.preview-review-panel__send:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.preview-review-panel__hint,
+.preview-review-panel__alert {
+  margin: 0;
+  padding: 0.45rem 0.9rem 0;
+  color: var(--text-subtle);
+  font-size: 0.8rem;
+}
+
+.preview-review-panel__alert {
+  color: var(--danger);
+}
+
+.preview-review-panel__list {
+  overflow-y: auto;
+  padding: 0.3rem 0.9rem 0.8rem;
+}
+
+.preview-review-group__path {
+  margin: 0.6rem 0 0.3rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.preview-review-group ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.preview-review-item {
+  padding: 0.5rem 0;
+  border-top: 1px solid var(--border-soft);
+}
+
+.preview-review-item__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  color: var(--text-subtle);
+  font-size: 0.78rem;
+}
+
+.preview-review-item__where {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.preview-review-flag {
+  padding: 0 0.4rem;
+  border: 1px solid var(--attention);
+  border-radius: 999px;
+  color: var(--attention);
+  font-weight: 600;
+}
+
+.preview-review-flag[data-flag="missing"] {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.preview-review-item__quote {
+  margin: 0.35rem 0;
+  padding-left: 0.6rem;
+  border-left: 3px solid var(--border-medium);
+  max-height: 6rem;
+  overflow: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.preview-review-item__note {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 2.6rem;
+  padding: 0.35rem 0.5rem;
+  border: 1px solid var(--border-medium);
+  border-radius: 0.45rem;
+  background: var(--surface);
+  color: var(--text-primary);
+  font: inherit;
+  resize: vertical;
+}
+
+@media (pointer: coarse) {
+  .preview-review-panel__header button,
+  .preview-review-item__remove {
+    min-height: 44px;
+  }
+
+  /* 16px keeps iOS from zooming into the note when it gets the focus. */
+  .preview-review-item__note {
+    font-size: 16px;
+  }
+}
+
 /* Transient feedback for the copy-source action (success / failure flash). */
 .action-icon.is-copied {
   color: var(--success-strong);
@@ -5884,6 +6206,52 @@ html[data-ui-mode="touch"]:not([data-active-tab="preview"]) .uatu-outline {
   .uatu-outline-head button {
     width: 44px;
     height: 44px;
+  }
+}
+
+/* Rendered HTML: one sandboxed frame (mount.ts mountHtmlFrame) filling the
+   preview card. A page without its own background renders on white, as a
+   browser tab would. */
+.preview:has(> .uatu-html-frame) {
+  padding: 0;
+  overflow: hidden;
+}
+
+.uatu-html-frame {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: #fff;
+}
+
+/* Where the shell scrolls (desktop wider than the stacked breakpoint), the
+   card fills the space below the sticky header, as a split does. */
+@media (min-width: 901px) {
+  html:not([data-ui-mode="touch"]) .preview-shell:has(> .preview > .uatu-html-frame) {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  html:not([data-ui-mode="touch"]) .preview-shell:has(> .preview > .uatu-html-frame) > .preview {
+    flex: 1 1 0;
+    min-height: 0;
+  }
+}
+
+/* Where the page scrolls (touch mode, the stacked layout), the shell has no
+   definite height: the frame takes the viewport less the header reservation
+   and the tab bar. */
+html[data-ui-mode="touch"] .uatu-html-frame {
+  height: calc(100dvh - var(--preview-scroll-inset) - var(--tab-bar-total, 0px));
+  min-height: 20rem;
+}
+
+@media (max-width: 900px) {
+  .uatu-html-frame {
+    height: calc(100dvh - var(--preview-scroll-inset) - var(--tab-bar-total, 0px));
+    min-height: 20rem;
   }
 }
 
@@ -8595,6 +8963,13 @@ html[data-ui-mode="desktop"]:not(.uatu-desktop-host) .chat-composer {
   background: var(--surface-raised);
   box-shadow: var(--shadow, 0 8px 24px rgb(0 0 0 / 18%));
   overflow: hidden;
+}
+
+/* Anchored to the preview ("Add to chat", review mode's "Send to chat"): it
+   opens from the preview's fixed marking layers (z-index 40) and the review
+   panel (39), so it sits one above them, or they would take its clicks. */
+.chat-agent-menu[data-anchor="preview"] {
+  z-index: 41;
 }
 
 .chat-agent-menu__item {
@@ -11923,6 +12298,33 @@ html[data-ui-mode="touch"] .chat-surface[data-chat-rail] .chat-timeline {
   cursor: default;
 }
 
+/* Images a tool returned (render screenshots): thumbnails under the row's
+   output, or the placeholder where the agent's history dropped them. */
+.chat-tool-images {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-block: 0.4rem;
+}
+
+.chat-tool-image-thumb {
+  display: block;
+  max-width: min(12rem, 100%);
+  max-height: 9rem;
+  border-radius: 0.4rem;
+  border: 1px solid var(--border-soft);
+  object-fit: contain;
+}
+
+.chat-tool-image-missing {
+  font-size: 0.8em;
+  color: var(--text-subtle);
+  border: 1px dashed var(--border-soft);
+  border-radius: 0.4rem;
+  padding: 0.3rem 0.6rem;
+}
+
 /* Agent visuals are part of the answer, not attachment thumbnails. */
 .chat-visual {
   display: block;
@@ -12821,3 +13223,142 @@ html[data-ui-mode="touch"] diffs-container {
 html[data-layout-offer] .preview-shell { min-height: calc(100dvh - var(--titlebar-inset, 0px) - var(--layout-offer-reserve, 0px)); box-sizing: border-box; }
 html[data-layout-offer][data-ui-mode="desktop"] .app-shell { padding-bottom: calc(var(--device-safe-bottom, 0px) + var(--layout-offer-reserve, 0px)); }
 .layout-offer button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* The agent's render page (render tools, add-html-view-and-agent-render D7).
+   Hidden frames sit fixed in the viewport's box, transparent and behind the
+   page, so the browser keeps rendering them without them ever showing, taking
+   clicks or focus. Watch restyles one in place over its panel's stage. */
+.render-frames {
+  position: fixed;
+  inset: 0 auto auto 0;
+  width: 0;
+  height: 0;
+  overflow: visible;
+  pointer-events: none;
+  z-index: -1;
+}
+
+.uatu-render-frame {
+  position: fixed;
+  left: 0;
+  top: 0;
+  border: 0;
+  background: #fff;
+  opacity: 0;
+  pointer-events: none;
+  transform-origin: 0 0;
+}
+
+.uatu-render-frame.is-watched {
+  opacity: 1;
+  z-index: 1001;
+}
+
+/* Watch lifts the frames layer above the page while one frame shows. */
+.render-frames:has(.is-watched) {
+  z-index: 1001;
+}
+
+.render-watch {
+  position: fixed;
+  right: 1rem;
+  bottom: 1rem;
+  z-index: 1000;
+  display: flex;
+  flex-direction: column;
+  width: min(480px, calc(100vw - 2rem));
+  border: 1px solid var(--border-soft);
+  border-radius: 0.6rem;
+  background: var(--surface-raised);
+  box-shadow: 0 0.6rem 2rem rgb(0 0 0 / 0.25);
+  overflow: hidden;
+}
+
+.render-watch.is-sheet {
+  inset: 0;
+  width: auto;
+  border: 0;
+  border-radius: 0;
+  padding-top: env(safe-area-inset-top);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+.render-watch-header {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.4rem 0.5rem 0.4rem 0.75rem;
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.render-watch-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  font-size: 0.85rem;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.render-watch-note {
+  font-size: 0.75rem;
+  opacity: 0.7;
+}
+
+.render-watch-close {
+  min-width: 2.25rem;
+  min-height: 2.25rem;
+  border: 0;
+  border-radius: 0.4rem;
+  background: transparent;
+  color: inherit;
+  font-size: 1.25rem;
+  cursor: pointer;
+}
+
+.render-watch-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 8rem;
+  background: color-mix(in srgb, var(--border-soft) 35%, transparent);
+}
+
+.chat-render-page {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0.5rem max(1rem, calc((100% - 52rem) / 2)) 0;
+  padding: 0.3rem 0.4rem 0.3rem 0.75rem;
+  border: 1px solid var(--border-soft);
+  border-radius: 999px;
+  background: var(--surface-raised);
+  font-size: 0.8rem;
+}
+
+.chat-render-page[hidden],
+.chat-render-watch[hidden] {
+  display: none;
+}
+
+.chat-render-page-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-render-watch {
+  flex: 0 0 auto;
+  min-height: 1.75rem;
+  padding: 0.1rem 0.7rem;
+  border: 1px solid var(--border-soft);
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}

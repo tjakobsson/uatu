@@ -3,6 +3,7 @@ import { defaultSchema, sanitize, type Schema } from "hast-util-sanitize";
 import { toHtml } from "hast-util-to-html";
 import hljs from "highlight.js/lib/common";
 import { compile, parse, postprocess, preprocess } from "micromark";
+import type { CompileContext } from "micromark-util-types";
 import { frontmatter, frontmatterHtml } from "micromark-extension-frontmatter";
 import { gfm, gfmHtml } from "micromark-extension-gfm";
 
@@ -17,14 +18,14 @@ import { srcsetCandidates } from "../shared/srcset";
 import { markExternalAnchors } from "./external-links";
 
 declare module "micromark-util-types" {
-  interface TokenTypeMap { markdownCodeOrigin: "markdownCodeOrigin" }
+  interface TokenTypeMap { markdownCodeOrigin: "markdownCodeOrigin"; markdownBlockOrigin: "markdownBlockOrigin" }
 }
 declare module "hast" {
   interface ElementData { markdownCodeBlock?: boolean }
 }
 
 const CODE_BLOCK_PATTERN = new RegExp(
-  `<pre((?:\\s+${MARKDOWN_CODE_ATTRIBUTE}(?:="")?)?)><code(?:\\s+class="language-([^"]+)")?>([\\s\\S]*?)<\\/code><\\/pre>`,
+  `<pre((?:\\s+[\\w-]+(?:=(?:"[^"]*"|[^\\s"'>]+))?)*)><code(?:\\s+class="language-([^"]+)")?>([\\s\\S]*?)<\\/code><\\/pre>`,
   "g",
 );
 
@@ -42,6 +43,8 @@ export const markdownSanitizeSchema: Schema = {
   ...defaultSchema,
   attributes: {
     ...defaultSchema.attributes,
+    // Source-line tracing: `start-end`, 1-based inclusive, on any element.
+    "*": [...(defaultSchema.attributes?.["*"] ?? []), ["dataUatuLines", /^\d+-\d+$/]],
     p: [...(defaultSchema.attributes?.p ?? []), "align"],
     div: [...(defaultSchema.attributes?.div ?? []), "align"],
     h1: [...(defaultSchema.attributes?.h1 ?? []), "align"],
@@ -131,6 +134,63 @@ function imageUrlAllowed(url: string): boolean {
 type HtmlNode = ReturnType<typeof fromHtml>["children"][number];
 type MarkdownEvent = ReturnType<typeof postprocess>[number];
 
+type LineTrace = {
+  lines: string;
+  open: RegExp;
+  // Set for a paragraph: its nearest enclosing list token (if it is the
+  // nearest container). A tight list's paragraphs have no `<p>`.
+  tightParagraph?: MarkdownEvent[1] | undefined;
+  buffered?: boolean;
+};
+
+const BLOCK_OPEN: Record<string, RegExp | undefined> = {
+  paragraph: /^\n?<p(?=[\s>])/,
+  atxHeading: /^\n?<h[1-6](?=[\s>])/,
+  setextHeading: /^\n?<h[1-6](?=[\s>])/,
+  blockQuote: /^\n?<blockquote(?=[\s>])/,
+  listOrdered: /^\n?<ol(?=[\s>])/,
+  listUnordered: /^\n?<ul(?=[\s>])/,
+  table: /^\n?<table(?=[\s>])/,
+  thematicBreak: /^\n?<hr(?=[\s/>])/,
+  htmlFlow: /^\n?<[a-zA-Z][^\s/>]*/,
+};
+
+function tokenLines(token: MarkdownEvent[1]): string {
+  return `${token.start.line}-${Math.max(token.start.line, token.end.line)}`;
+}
+
+// The source lines of each list item, keyed by its `listItemPrefix` token:
+// from the prefix to the line before the next item's prefix (or the list's
+// end), without trailing blank lines.
+function listItemLines(events: MarkdownEvent[], source: string): Map<MarkdownEvent[1], string> {
+  const result = new Map<MarkdownEvent[1], string>();
+  const stack: Array<{ prefixes: MarkdownEvent[1][] }> = [];
+  let lines: string[] | undefined;
+  const lastContentLine = (from: number, to: number): number => {
+    lines ??= source.split(/\r\n|\r|\n/);
+    let line = to;
+    while (line > from && !/\S/.test(lines[line - 1] ?? "")) line -= 1;
+    return line;
+  };
+  for (const [event, token] of events) {
+    if (token.type === "listOrdered" || token.type === "listUnordered") {
+      if (event === "enter") {
+        stack.push({ prefixes: [] });
+        continue;
+      }
+      const list = stack.pop()!;
+      list.prefixes.forEach((prefix, index) => {
+        const next = list.prefixes[index + 1];
+        const limit = next ? next.start.line - 1 : token.end.line;
+        result.set(prefix, `${prefix.start.line}-${lastContentLine(prefix.start.line, limit)}`);
+      });
+    } else if (event === "enter" && token.type === "listItemPrefix") {
+      stack[stack.length - 1]?.prefixes.push(token);
+    }
+  }
+  return result;
+}
+
 function compileMarkedMarkdown(source: string): { html: string; preOffsets: Set<number> } {
   const events = postprocess(
     parse({ extensions: [gfm(), frontmatter(["yaml", "toml"])] })
@@ -144,47 +204,109 @@ function compileMarkedMarkdown(source: string): { html: string; preOffsets: Set<
   // GFM footnote buffers) without ever passing a marker to the HTML parser.
   let suffix = 0;
   let sentinel = `\uD800uatu-pre-${suffix}\uD801`;
-  while (source.includes(sentinel)) {
+  let itemStart = `\uD800uatu-li-${suffix}:`;
+  while (source.includes(sentinel) || source.includes(itemStart)) {
     suffix += 1;
     sentinel = `\uD800uatu-pre-${suffix}\uD801`;
+    itemStart = `\uD800uatu-li-${suffix}:`;
   }
 
   const wrapped: MarkdownEvent[] = [];
   const wrappers = new Map<MarkdownEvent[1], MarkdownEvent[1]>();
+  const traces = new WeakMap<MarkdownEvent[1], LineTrace>();
+  const itemTraces = new WeakMap<MarkdownEvent[1], string>();
+  const itemLines = listItemLines(events, source);
+  // The nearest enclosing list or block quote of each paragraph: a paragraph
+  // directly in a tight list item has no `<p>`, so it gets no attribute.
+  const containers: Array<MarkdownEvent[1] | undefined> = [];
   for (const [event, token, context] of events) {
-    if (event === "enter" && (token.type === "codeFenced" || token.type === "codeIndented")) {
-      const wrapper = { ...token, type: "markdownCodeOrigin" as const };
-      wrappers.set(token, wrapper);
-      wrapped.push(["enter", wrapper, context]);
+    if (event === "enter" && (token.type === "listOrdered" || token.type === "listUnordered")) containers.push(token);
+    else if (event === "enter" && token.type === "blockQuote") containers.push(undefined);
+    if (event === "enter") {
+      if (token.type === "codeFenced" || token.type === "codeIndented") {
+        const wrapper = { ...token, type: "markdownCodeOrigin" as const };
+        wrappers.set(token, wrapper);
+        traces.set(wrapper, { lines: tokenLines(token), open: /<pre/ });
+        wrapped.push(["enter", wrapper, context]);
+      } else if (token.type === "listItemPrefix") {
+        const lines = itemLines.get(token);
+        if (lines) {
+          // Same type as the token it wraps, so list looseness detection
+          // (which reads `listItemPrefix`) sees an unchanged event stream.
+          const wrapper = { ...token };
+          wrappers.set(token, wrapper);
+          itemTraces.set(wrapper, lines);
+          wrapped.push(["enter", wrapper, context]);
+        }
+      } else {
+        const open = BLOCK_OPEN[token.type];
+        if (open) {
+          const wrapper = { ...token, type: "markdownBlockOrigin" as const, _container: false };
+          wrappers.set(token, wrapper);
+          traces.set(wrapper, {
+            lines: tokenLines(token),
+            open,
+            tightParagraph: token.type === "paragraph" ? containers[containers.length - 1] : undefined,
+          });
+          wrapped.push(["enter", wrapper, context]);
+        }
+      }
     }
     wrapped.push([event, token, context]);
-    if (event === "exit" && wrappers.has(token)) {
-      wrapped.push(["exit", wrappers.get(token)!, context]);
+    if (event === "exit") {
+      if (token.type === "listOrdered" || token.type === "listUnordered" || token.type === "blockQuote") containers.pop();
+      if (wrappers.has(token)) wrapped.push(["exit", wrappers.get(token)!, context]);
     }
   }
-  const markedHtml = compile({
+  // Buffers a wrapped block and, on exit, splices `data-uatu-lines` after the
+  // opening tag name of the block's own element.
+  function enterTraced(this: CompileContext, token: MarkdownEvent[1]): undefined {
+    const trace = traces.get(token);
+    if (!trace || (trace.tightParagraph && !trace.tightParagraph._loose)) return;
+    this.lineEndingIfNeeded();
+    trace.buffered = true;
+    this.buffer();
+  }
+  function exitTraced(this: CompileContext, token: MarkdownEvent[1]): undefined {
+    const trace = traces.get(token);
+    if (!trace?.buffered) return;
+    let chunk = this.resume();
+    const match = trace.open.exec(chunk);
+    if (match) {
+      const at = match.index + match[0].length;
+      chunk = `${chunk.slice(0, at)} data-uatu-lines=${trace.lines}${chunk.slice(at)}`;
+    }
+    if (token.type === "markdownCodeOrigin") {
+      const position = chunk.indexOf("<pre");
+      if (position !== -1) chunk = `${chunk.slice(0, position)}${sentinel}${chunk.slice(position)}`;
+    }
+    const lastWasTag = this.getData("lastWasTag");
+    this.raw(chunk);
+    this.setData("lastWasTag", lastWasTag);
+  }
+  // The attribute value is unquoted so that, if raw HTML opened a quoted
+  // attribute before this block, nothing here can end that quote.
+  // `<li>` is emitted by the prefix handler, and buffering it would move the
+  // previous item's `</li>` into this one. Leave a marker right after the
+  // tag instead and turn it into the attribute below.
+  function exitItem(this: CompileContext, token: MarkdownEvent[1]): undefined {
+    const lines = itemTraces.get(token);
+    if (!lines) return;
+    const lastWasTag = this.getData("lastWasTag");
+    this.raw(`${itemStart}${lines}\uD801`);
+    this.setData("lastWasTag", lastWasTag);
+  }
+  const compiledHtml = compile({
     allowDangerousHtml: true,
     htmlExtensions: [gfmHtml(), frontmatterHtml(["yaml", "toml"]), {
-      enter: {
-        markdownCodeOrigin() {
-          this.lineEndingIfNeeded();
-          this.buffer();
-        },
-      },
-      exit: {
-        markdownCodeOrigin() {
-          let chunk = this.resume();
-          const position = chunk.indexOf("<pre");
-          if (position !== -1) {
-            chunk = `${chunk.slice(0, position)}${sentinel}${chunk.slice(position)}`;
-          }
-          const lastWasTag = this.getData("lastWasTag");
-          this.raw(chunk);
-          this.setData("lastWasTag", lastWasTag);
-        },
-      },
+      enter: { markdownCodeOrigin: enterTraced, markdownBlockOrigin: enterTraced },
+      exit: { markdownCodeOrigin: exitTraced, markdownBlockOrigin: exitTraced, listItemPrefix: exitItem },
     }],
   })(wrapped);
+  const markedHtml = compiledHtml.replaceAll(
+    new RegExp(`<li>${itemStart.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")}(\\d+-\\d+)\uD801`, "g"),
+    '<li data-uatu-lines=$1>',
+  );
 
   const preOffsets = new Set<number>();
   if (!markedHtml.includes(sentinel)) return { html: markedHtml, preOffsets };

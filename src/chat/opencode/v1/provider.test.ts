@@ -218,6 +218,8 @@ describe("OpenCode v2 identity policy", () => {
     // deprecated 1.x stack is left exactly as it was (opencode-v2-steering D2).
     expect(provider.describe().capabilities).not.toContain("steering");
     expect(provider.describe().capabilities).not.toContain("send-now");
+    // Uatu's tool groups reach 2.x only (add-html-view-and-agent-render D6).
+    expect(provider.describe().capabilities).not.toContain("uatu-tools");
   });
 
   test("normalizes native and compatibility persisted configuration without inventing fields", () => {

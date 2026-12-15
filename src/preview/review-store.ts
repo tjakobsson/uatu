@@ -1,0 +1,119 @@
+// The page's copy of this user's pending review comments for the workspace,
+// kept on the Hub (`/api/hub/review-comments`, hub/review-comments.ts). Every
+// change is an edit of the latest list sent with its revision; when another
+// device wrote first (409), the edit is applied once more to the list the
+// Hub returned, so neither device's change is silently lost.
+
+import type { ReviewComment, ReviewCommentList } from "../shared/review-comments";
+
+type Fetcher = (url: string, init?: RequestInit) => Promise<Response>;
+
+// A change to the list, applied to the latest copy; null when there is
+// nothing to change any more (the comment it edits is gone).
+export type ReviewEdit = (comments: readonly ReviewComment[]) => ReviewComment[] | null;
+
+export type ReviewWriteResult =
+  | { ok: true; applied: boolean }
+  | { ok: false; code: string };
+
+function parseList(value: unknown): ReviewCommentList | null {
+  if (!value || typeof value !== "object") return null;
+  const { revision, comments } = value as Record<string, unknown>;
+  if (!Number.isSafeInteger(revision) || !Array.isArray(comments)) return null;
+  return { revision: revision as number, comments: comments as ReviewComment[] };
+}
+
+function wire(comment: ReviewComment): Omit<ReviewComment, "updatedAt"> {
+  const { updatedAt: _updatedAt, ...rest } = comment;
+  return rest;
+}
+
+export class ReviewStore {
+  private current: ReviewCommentList | null = null;
+  private failed = false;
+  private writes: Promise<unknown> = Promise.resolve();
+  // Advances whenever a write lands, so a read that started before it
+  // cannot put the older list back.
+  private epoch = 0;
+  private readonly fetcher: Fetcher;
+
+  constructor(private readonly options: { url: string; changed: () => void; fetcher?: Fetcher }) {
+    this.fetcher = options.fetcher ?? ((url, init) => fetch(url, init));
+  }
+
+  get comments(): readonly ReviewComment[] {
+    return this.current?.comments ?? [];
+  }
+
+  // True once the Hub answered and until a read fails.
+  get available(): boolean {
+    return this.current !== null && !this.failed;
+  }
+
+  private adopt(list: ReviewCommentList): void {
+    this.current = list;
+    this.failed = false;
+    this.options.changed();
+  }
+
+  async refresh(): Promise<void> {
+    const epoch = this.epoch;
+    try {
+      const response = await this.fetcher(this.options.url, { cache: "no-store" });
+      const list = response.ok ? parseList(await response.json()) : null;
+      if (epoch !== this.epoch) return;
+      if (!list) throw new Error("read");
+      this.adopt(list);
+    } catch {
+      if (epoch !== this.epoch) return;
+      this.failed = true;
+      this.options.changed();
+    }
+  }
+
+  // Applies `edit` to the latest list. Writes run one at a time.
+  apply(edit: ReviewEdit): Promise<ReviewWriteResult> {
+    const run = this.writes.then(() => this.write(edit));
+    this.writes = run.catch(() => undefined);
+    return run;
+  }
+
+  private async put(list: ReviewCommentList, comments: ReviewComment[]): Promise<{ status: number; body: Record<string, unknown> }> {
+    const response = await this.fetcher(this.options.url, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ expectedRevision: list.revision, comments: comments.map(wire) }),
+    });
+    const body = await response.json().catch(() => ({})) as Record<string, unknown>;
+    return { status: response.status, body: body && typeof body === "object" ? body : {} };
+  }
+
+  private async write(edit: ReviewEdit): Promise<ReviewWriteResult> {
+    if (!this.current) await this.refresh();
+    try {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const base = this.current;
+        if (!base) return { ok: false, code: "unavailable" };
+        const next = edit(base.comments);
+        if (next === null) return { ok: true, applied: false };
+        const { status, body } = await this.put(base, next);
+        if (status === 200) {
+          const list = parseList(body);
+          if (!list) return { ok: false, code: "unavailable" };
+          this.epoch += 1;
+          this.adopt(list);
+          return { ok: true, applied: true };
+        }
+        if (status !== 409) return { ok: false, code: typeof body.code === "string" ? body.code : "unavailable" };
+        // Another device wrote first: take its list and apply the edit again.
+        const latest = parseList(body.current);
+        this.epoch += 1;
+        if (latest) this.adopt(latest);
+        else await this.refresh();
+      }
+      return { ok: false, code: "conflict" };
+    } catch {
+      return { ok: false, code: "unavailable" };
+    }
+  }
+}

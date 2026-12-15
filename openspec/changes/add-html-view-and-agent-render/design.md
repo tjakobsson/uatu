@@ -1,0 +1,336 @@
+# Design
+
+## Context
+
+See proposal.md for motivation and the specs for required behavior. The
+relevant current state:
+
+- **Classification.** `.html`/`.htm` classify as `text` through
+  `languageForName` (`src/document/languages.ts:30`). `.svg` is `binary` and
+  shown as an inert `<img>`, which media-zoom's "SVG media stays inert"
+  requires. `render-dispatch.ts` forces every kind except Markdown and
+  AsciiDoc to `source`.
+- **Preview mounting.** Rendered HTML is inserted straight into `#preview`
+  (`src/preview/mount.ts:323`). Find, media zoom, anchors and the outline all
+  read that DOM. Freshness is guarded by `documentRevisionKey`,
+  `createDocumentLoadGuard` and `presentedFile`.
+- **Workspace file delivery.** `resolveStaticFileRequest`
+  (`src/server/static-files.ts`) applies the deny, ignore and realpath policy.
+  `staticFileResponse` sets no CSP or CORS headers. The chat-visual responses
+  (`VISUAL_CSP`, `visualResponse`) are the precedent for sandboxed responses.
+- **Renderers.** Markdown uses micromark, whose events carry line positions,
+  followed by `hast-util-sanitize`. AsciiDoc uses `@asciidoctor/core` without
+  `sourcemap`, followed by its own sanitizer. Both sanitizers strip unknown
+  `data-*` attributes. `hast-util-from-html` (parse5) is a runtime
+  dependency and keeps source positions.
+- **Agents.**
+  - Claude Code: `query()` options are built at
+    `src/chat/claude/provider.ts:1950-2000`. `canUseTool` brokers every
+    permission. Guidance arrives through a `SessionStart` hook returning
+    `additionalContext`. The installed `@anthropic-ai/claude-agent-sdk`
+    0.3.335 exports `createSdkMcpServer` and `tool`. `mcpServers` and
+    `allowedTools` are not used yet.
+  - OpenCode 2.x: `@opencode/client` 2.4.4 exports `connectClientMcp`
+    (WebSocket `/api/experimental/client-mcp`). Handlers receive
+    `{sessionID}`, and tools appear as `<name>_<tool>`. Guidance goes
+    through the inline config's presentation instructions file.
+  - Antigravity passes `mcpServers: []` to ACP. OpenCode 1.x MCP config is
+    server-wide.
+- **Live channel.** The browser holds one SSE stream (`/api/hub/live`) and
+  only visible pages hold it. Nothing travels from the server to the browser
+  expecting a reply. The closest pattern is pending interactions: an event on
+  the conversation stream, answered by a POST, settled once
+  (`src/chat/pending-interactions.ts`).
+- **Composer.** Drafts are per conversation behind
+  `ComposerDrafts.write(id, text)` (`src/chat/ui.ts:2155`). Touch mode shows
+  Preview and Chat as separate tabs.
+- **Coordination.** `add-chat-as-unit` plans a `uatu-chat` MCP server with
+  the same per-agent wiring and a 10 s request timeout. This change builds
+  that wiring once.
+
+## Goals / Non-Goals
+
+**Goals:**
+
+- Isolation comes from browser primitives (opaque origin through the CSP
+  `sandbox` directive and the iframe `sandbox` attribute), not from cleaning
+  up HTML.
+- One page route serves the preview frame, "Open in new tab" and agent
+  rendering, so all three share one security story.
+- One agent-neutral tool registry; each provider adapts it to its transport.
+
+**Non-Goals:**
+
+- Find inside the rendered HTML frame. The spec defines an explicit fallback.
+- Split layouts for HTML documents.
+- Uatu tools for OpenCode 1.x and Antigravity.
+- A headless browser on the server. The user chose rendering in their tab.
+- Images from non-Uatu tools are kept by the same normalization fix, but
+  no other tool-specific presentation is added.
+- Interacting with the agent's render page from Watch.
+- Zoom, the outline and in-page anchor handling inside rendered HTML.
+
+## Decisions
+
+### D1. The `html` document kind
+
+Add `"html"` to `DocumentKind` and classify `.html`/`.htm` as html ahead of
+the text fallback. `render-dispatch` honors `rendered` for html. Its rendered
+payload carries no inline HTML: it returns `{kind: "html", view: "rendered",
+frameUrl}`, where `frameUrl` is the token route URL for the document. Source
+and Diff keep the existing code path.
+
+*Alternative considered:* keep `text` and add a `renderable` flag. Rejected
+because view availability already keys on kind in `view-mode.ts` and
+`mount.ts`, and a flag would scatter the rule. This is the breaking payload
+change named in the proposal.
+
+### D2. The token route `/html-view/<token>/<root>/<path>`
+
+- **Token.** The session mints an unguessable token per view (32 random
+  bytes, as `mintSessionToken`), bound to one watched root, in an in-memory
+  table. A view is the preview frame, a new-tab link, or a render page. Each
+  accepted request slides its expiry to one hour after that request. The table
+  is bounded (oldest-idle evicted at 256 entries) and empty after restart.
+  Authenticated browser code obtains tokens from the document payload's
+  `frameUrl` or a mint endpoint; the preview re-mints on refusal and reloads.
+  An expired token on a navigation request gets a small "link expired, reopen
+  it from Uatu" page; on subresources, 404.
+- **Path.** `<root>` is the watched root's stable index or slug, so relative
+  URLs resolve within one root.
+- **Resolution.** Delegate to `resolveStaticFileRequest`, so deny, ignore and
+  containment rules are shared, not copied. Allow only `GET` and `HEAD`.
+- **Headers:**
+  - `Content-Security-Policy: sandbox allow-scripts; default-src <token-path>
+    'unsafe-inline' 'unsafe-eval' data: blob:`, which keeps network access to
+    the token path;
+  - in scripts-disabled mode, `script-src 'nonce-<per-response>'` admits only
+    the injected bridge tag; page scripts, inline handlers and `eval` are
+    blocked while the bridge keeps marking and rendering working;
+  - in external mode, the `default-src` list is widened to `* data: blob:
+    'unsafe-inline' 'unsafe-eval'`;
+  - `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and
+    `Cache-Control: no-cache`;
+  - `Access-Control-Allow-Origin: *` without credentials, so the opaque-origin
+    frame can read its own assets into a canvas for screenshots.
+- **Modes** are a path segment (`/html-view/<token>/<mode>/<root>/<path>`,
+  mode ∈ `w`, `x`, `wn`, `xn` for workspace-only or external, with `n` for
+  scripts disabled), so assets inherit them. The browser picks the segment
+  from the per-file device preferences.
+- **HTML responses only:** the server injects the bridge script tag and the
+  source-line attributes (D4).
+- **Hub.** `classifySessionPath` gains a class for this prefix. The Hub
+  forwards it without its cookie check, with no CSRF, and only for `GET` and
+  `HEAD`. The session authorizes by the token. The new private exception is
+  recorded in `api/exclusions.yaml`.
+
+*Alternatives considered:*
+
+- `srcdoc` with inlined assets: relative assets break.
+- Cookie auth: a sandboxed frame sends no `SameSite` cookies for its
+  subresources.
+- A separate port or hostname: strongest isolation, but awkward behind the
+  Hub and Tailscale.
+
+**Why the token is safe enough.** It grants read access only to files the
+workspace already serves to its logged-in user, under the same policy. It
+leaks only through a URL the user copied, and a session restart revokes it.
+Each session has its own token.
+
+### D3. Iframe sandbox
+
+The preview frame uses `sandbox="allow-scripts"`: no `allow-same-origin`,
+forms, popups or top navigation. Combined with the CSP `sandbox` header, the
+page has an opaque origin wherever it is opened. Uatu never adds
+`allow-same-origin` together with `allow-scripts`.
+
+### D4. Source lines and the bridge script
+
+- **HTML.** Parse with `hast-util-from-html` for positions. Splice
+  ` data-uatu-lines="start-end"` into each element's start tag at its offset,
+  so every other byte is preserved. The page text is not re-serialized.
+  Inject `<script src="<token-path>/__uatu/bridge.js">` as the first child of
+  `<head>`, or at the start of the document when there is no `<head>`.
+- **Markdown.** A post-pass over micromark events maps each block-start token
+  to its line range. Emit `data-uatu-lines` on block elements, and allow that
+  one attribute in `markdownSanitizeSchema` for every tag.
+- **AsciiDoc.** Load with `sourcemap: true`. A tree processor adds the
+  start line of each block, and the end comes from the next sibling's start.
+  Emit it as an attribute the sanitizer allows. Asciidoctor's first-match
+  rules mean the allowance must be added to each existing per-tag rule.
+- **The bridge (`bridge.js`)** is bundled from `src/preview/frame-bridge/`
+  and served from the token route. It talks to the parent only through
+  `postMessage`, and the parent accepts messages only from its own frame's
+  `contentWindow`. It handles:
+  - selection reporting;
+  - the element picker (highlight overlay, element path, line lookup through
+    the nearest `[data-uatu-lines]`), with the click captured so page
+    handlers do not run;
+  - scroll capture and restore across reloads;
+  - external-resource block reports from `securitypolicyviolation` events;
+  - render commands (D7).
+- **Trust.** Page scripts can forge bridge messages. The worst outcome is a
+  wrong quote in a draft the user reviews, or a wrong render result. Neither
+  crosses the sandbox. Message payloads are validated by schema and length.
+
+### D5. Quotes, selection and review mode
+
+- **Rendering.** One pure module (`src/preview/quote.ts`) formats a quote:
+
+  ```
+  In `docs/page.html` lines 42–57 (`main > section.pricing > h2`):
+  > Choose your plan
+  ```
+
+  It is unit-tested for shortening and missing lines.
+- **Sources.** Markdown and AsciiDoc compute quotes from the preview DOM
+  directly; HTML through the bridge.
+- **Insertion.** A small `chat` surface function appends to the selected
+  conversation's draft through the existing drafts adapter and places the
+  caret.
+- **No conversation open.** "Add to chat" calls the existing creation path
+  (`chooseAgentForCreation` with `lastAgentId` preselected), then writes the
+  quote into the new conversation's draft. A dismissed menu does nothing.
+- **Review comments** live in a dedicated Hub store,
+  `src/hub/review-comments.ts`, keyed by user and workspace, persisted in the
+  state dir like the worker-dismissal store. It is not part of personal
+  workspace state, which is navigation-only, uncapped and last-write-wins.
+  - Each comment: `{id, path, lines?, elementPath?, quote, note, updatedAt}`,
+    at most 4 KB; at most 200 per user and workspace.
+  - Writes carry `expectedRevision`; a stale write gets 409 and the client
+    re-reads.
+  - Changes emit the existing `personal` live invalidation so other pages
+    re-read.
+  - Comments expire 30 days after `updatedAt`, swept on read and write.
+  - The outdated and missing-file flags are computed client-side against the
+    current file.
+  - Hub routes `/api/hub/review-comments?workspace=…` (GET, PUT with
+    revision), same-origin and CSRF protected like other personal routes.
+
+### D6. The Uatu tool registry (`src/chat/uatu-tools/`)
+
+- **Shape.** An agent-neutral `UatuToolGroup {name, safe, guidance, tools}`.
+  Each tool has a Zod input schema and a handler
+  `(args, {conversationId, signal}) → {content: (text|image)[], isError?}`.
+- **Claude Code.** Per conversation, build one `createSdkMcpServer({name:
+  "uatu-<group>"})` per group into top-level `mcpServers`. Handlers close over
+  the qualified conversation id. Add `mcp__uatu-<group>__*` to `allowedTools`
+  for safe groups, which is checked before `canUseTool`. Append the group
+  guidance in the existing `SessionStart` hook.
+- **OpenCode 2.x.** Per OpenCode server, call `connectClientMcp({name:
+  "uatu-<group>", headers: <existing basic auth>})`. Handlers resolve
+  `opencode:<sessionID>` and refuse unknown sessions. Add a permission rule
+  allowing `uatu-<group>_*` to the inline config. If client-MCP tools ignore
+  config rules (verified by a real-process test), the provider auto-answers
+  only permissions whose MCP server is a safe `uatu-*` group, using
+  `mcp-tools.ts`. Guidance joins the presentation instructions file.
+- **Capability.** A new `ChatCapability` value, `uatu-tools`, is declared by
+  providers that wire the registry.
+- **`add-chat-as-unit`.** It registers `uatu-chat` as a group. Its Hub
+  round-trip stays its own concern; the registry only owns delivery to agents
+  and conversation identity.
+
+*Alternative considered:* a single `uatu` server with prefixed tool names.
+Rejected because per-group servers keep `allowedTools` and permission rules
+per group, and leave the planned `uatu-chat` name unchanged.
+
+### D7. How the browser carries out render work
+
+- **Request.** A render handler in the session creates a request `{requestId,
+  conversationId, user, op, args}` in a settle-once registry modelled on
+  `pending-interactions`, and publishes it on a new session SSE stream that the
+  Hub broker relays as a workspace-scoped `render` live topic. Every visible
+  page of the workspace subscribes to it, whichever conversation it shows.
+- **Whose tabs.** The Hub already authenticates every prompt and sends the
+  session a signed policy envelope carrying the principal. The session records
+  that principal as the conversation's latest prompter (in memory), resolving
+  a subagent's child conversation to its top-level parent. No unsigned
+  identity rides a chat action. Render claims and results carry the Hub user
+  in a Hub-only `x-uatu-hub-user` header (`src/session-contract/headers.ts`).
+  The broker delivers `render` envelopes only to that user's streams, so other
+  users' tabs never see the request. Without policy trust nobody is recorded,
+  and render calls fail with the no-tab error.
+- **Claim.** A tab claims with `POST /api/render/:requestId/claim`. The
+  first claim wins, and later claims get 409. The Hub forwards claims and
+  results only from the recorded user.
+- **Performing tab.** The winner keeps the conversation's render page in a
+  hidden, fixed-size iframe outside the layout flow: `inert`, `aria-hidden`,
+  never focused, at the viewport size. It loads the token route: HTML
+  directly; Markdown and AsciiDoc through `/__uatu/render?path=…`, which
+  wraps the Rendered payload with preview CSS; SVG through a wrapper page
+  holding an `<img>`.
+- **Result.** The bridge performs the operation and the tab posts the result
+  to `…/render/:requestId/result`. Images go up as PNG bytes, capped in size.
+- **Later requests** for that conversation carry the claimed tab's claim id,
+  so only it answers. If it disappears, the request times out with the
+  "render page lost" error.
+- **Bounds.** At most 4 render requests in flight per session. Timeouts are
+  15 s for the claim and 30 s for the operation.
+- **Screenshots.** Taken by `html-to-image` inside the bridge
+  (foreignObject into a canvas). Scaled to at most 1568 px on the long edge
+  by default, with a 2 MB output cap, scaled down rather than refused.
+- **Snapshot.** Walks the accessibility-relevant DOM, so roles, names and
+  states, and assigns references valid until the next navigation or reload.
+- **Viewing indicator.** Each render result carries the render page's path
+  (or `null` when lost). The session publishes it on the conversation's own
+  stream as `render.page`, so every tab showing the conversation renders the
+  composer chip. Only the tab holding the hidden frame offers Watch: it moves
+  the frame's presentation into a view-only panel (`pointer-events: none`,
+  `inert` contents, scaled to fit), or a full-screen sheet in touch mode,
+  without reloading it.
+- **Thumbnails.** Normalization keeps image blocks from tool results instead
+  of stringifying them (Claude `normalization.ts` `resultOutput`; OpenCode
+  v1/v2 tool parts). `ToolItem` gains `images?: {mimeType, data}[]` or a
+  `imagesOmitted` flag. The timeline renders thumbnails that open in
+  `zoom/`'s shared viewer, behind the existing blob/same-origin guard. Replay
+  shows the image where the agent's transcript keeps it, otherwise the
+  placeholder.
+
+*Alternatives considered:*
+
+- The conversation topic: already relayed, but reaches only tabs showing that
+  conversation, so render calls fail when you switch conversations.
+- Headless Chrome: declined by the user.
+- `getDisplayMedia`: real pixels, but a permission prompt per session and
+  Chromium-only.
+
+## Risks / Trade-offs
+
+- [DOM-to-image fidelity is approximate: some CSS such as backdrop filters,
+  canvas, video frames and cross-origin fonts may differ] → The result labels
+  the capture as DOM-based. The snapshot tool gives a structural view that
+  does not depend on pixels. Revisit headless rendering if fidelity
+  complaints recur.
+- [Render work needs an open, visible tab of the workspace] → A clear error
+  with a bounded timeout. The guidance tells agents the tools depend on the
+  user's tab.
+- [Prompt attribution may be missing for prompts sent before upgrade or by a
+  path the Hub does not stamp] → No recorded user means no performer and the
+  no-tab error; the next prompt records it.
+- [OpenCode client MCP is experimental] → The connection is optional,
+  failures produce a diagnostic, and a real-process test pins the behavior.
+  It is the same risk `add-chat-as-unit` accepts.
+- [A token in URLs can leak through copy and paste] → Read-only, one root,
+  one hour idle expiry, the same file policy as the logged-in user, revoked
+  on restart, and `Referrer-Policy: no-referrer`.
+- [Splicing attributes into HTML could break pages that compare markup
+  byte for byte] → Rare. Only start tags change. Source view and Diff show
+  the untouched file.
+- [Page scripts can forge bridge messages] → Validated payloads. The effect
+  is limited to draft text the user reviews and render results.
+- [Overlap with `add-chat-as-unit`] → The registry is factored to its design
+  (names, identity, permissions). Coordinate before either change lands.
+
+## Migration Plan
+
+- Additive except for the `html` kind and the new stream event. Bump the
+  workspace payload and stream revisions per `api/CHANGELOG.md` rules, and
+  refresh old clients through the bundled-web revision as the chat-visuals
+  change did.
+- Rollback: reverting returns `.html` to source-only. Device-local
+  allowances become inert keys; the review-comment state file is ignored.
+
+## Open Questions
+
+- The exact phone viewport default (390×844 proposed). It can be tuned
+  later.

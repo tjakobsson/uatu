@@ -643,3 +643,103 @@ describe("Claude rate-limit warnings", () => {
     expect(memory.rateLimit).toBeUndefined();
   });
 });
+
+describe("Claude tool-result images", () => {
+  const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+  const resultRow = (content: unknown) => {
+    const memory = createClaudeEventMemory();
+    const normalize = (frame: Record<string, unknown>) => normalizeClaudeMessage({ uuid: "frame", timestamp: 1, ...frame }, memory, "live");
+    normalize({ type: "assistant", message: { content: [{ type: "tool_use", id: "shot", name: "mcp__uatu-render__render_screenshot", input: {} }] } });
+    const update = normalize({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "shot", content }] } }).updates.find(entry => entry.kind === "upsert" && entry.item.type === "tool");
+    if (update?.kind !== "upsert") throw new Error("expected a tool row");
+    return update.item;
+  };
+
+  test("an image block becomes the row's image, its text the output, and no base64 is printed", () => {
+    const item = resultRow([{ type: "text", text: "Captured docs/page.html at 1280x800" }, { type: "image", source: { type: "base64", media_type: "image/png", data: PNG } }]);
+    expect(item).toMatchObject({ type: "tool", status: "completed", output: "Captured docs/page.html at 1280x800", images: [{ mimeType: "image/png", data: PNG }] });
+    expect(item).not.toHaveProperty("imagesOmitted");
+    expect(JSON.stringify((item as { output?: string }).output)).not.toContain(PNG);
+    expect(parseConversationItem(JSON.parse(JSON.stringify(item)))).toMatchObject({ images: [{ mimeType: "image/png" }] });
+  });
+
+  test("an image-only result has images and no output", () => {
+    const item = resultRow([{ type: "image", source: { type: "base64", media_type: "image/png", data: PNG } }]);
+    expect(item).toMatchObject({ images: [{ mimeType: "image/png", data: PNG }] });
+    expect(item).not.toHaveProperty("output");
+  });
+
+  test("an image block without bytes is marked not retained instead of printed", () => {
+    const item = resultRow([{ type: "text", text: "Captured" }, { type: "image", source: { type: "url", url: "https://example.test/shot.png" } }]);
+    expect(item).toMatchObject({ output: "Captured", imagesOmitted: true });
+    expect(item).not.toHaveProperty("images");
+    expect((item as { output?: string }).output).not.toContain("example.test");
+  });
+
+  // What Claude Code records for an MCP tool's image: the image block, then a
+  // text block naming the file it saved, then the tool's own text.
+  const PLACEHOLDER = "[Image: source: /home/agent/.claude/projects/-home-agent-workspace/958aad22-ef37-42de-a912-66bbd7628cf4/tool-results/mcp-uatu-render-blob-1797306575566-64yqsz.png]";
+  const CAPTION = "Screenshot of html-fixture/page.html (viewport): 390×844 px.";
+
+  test("Claude Code's image placeholder is dropped from the output, keeping the image and the tool's text", () => {
+    const item = resultRow([{ type: "image", source: { type: "base64", media_type: "image/png", data: PNG } }, { type: "text", text: PLACEHOLDER }, { type: "text", text: CAPTION }]);
+    expect(item).toMatchObject({ output: CAPTION, images: [{ mimeType: "image/png", data: PNG }] });
+    expect(item).not.toHaveProperty("imagesOmitted");
+    expect(JSON.stringify(item)).not.toContain("tool-results");
+  });
+
+  test("a placeholder with the image's dimensions after the path is dropped too", () => {
+    const item = resultRow([{ type: "image", source: { type: "base64", media_type: "image/png", data: PNG } }, { type: "text", text: "[Image: source: /tmp/claude-1001/session/images/4.png, original 2532x1170, displayed at 2000x924. Multiply coordinates by 1.27 to map to original image.]" }]);
+    expect(item).toMatchObject({ images: [{ mimeType: "image/png", data: PNG }] });
+    expect(item).not.toHaveProperty("output");
+  });
+
+  test("a placeholder whose image block is missing reads as not retained, not as the path", () => {
+    const blocks = resultRow([{ type: "text", text: PLACEHOLDER }, { type: "text", text: CAPTION }]);
+    expect(blocks).toMatchObject({ output: CAPTION, imagesOmitted: true });
+    expect(blocks).not.toHaveProperty("images");
+    const flattened = resultRow(`${PLACEHOLDER}\n${CAPTION}`);
+    expect(flattened).toMatchObject({ output: CAPTION, imagesOmitted: true });
+    expect(JSON.stringify([blocks, flattened])).not.toContain("tool-results");
+  });
+
+  test("only the placeholder pattern is dropped: text that mentions it is kept", () => {
+    const text = `The tool printed ${PLACEHOLDER} inline`;
+    const item = resultRow([{ type: "text", text }]);
+    expect(item).toMatchObject({ output: text });
+    expect(item).not.toHaveProperty("imagesOmitted");
+  });
+
+  test("replay from the transcript drops the placeholder, and marks a missing image not retained", async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), "uatu-claude-tool-images-"));
+    const file = path.join(directory, "session.jsonl");
+    try {
+      writeFileSync(file, [
+        { type: "assistant", message: { id: "m1", role: "assistant", content: [{ type: "tool_use", id: "kept", name: "mcp__uatu-render__render_screenshot", input: {} }, { type: "tool_use", id: "lost", name: "mcp__uatu-render__render_screenshot", input: {} }] } },
+        { type: "user", message: { role: "user", content: [
+          { type: "tool_result", tool_use_id: "kept", content: [{ type: "image", source: { type: "base64", media_type: "image/png", data: PNG } }, { type: "text", text: PLACEHOLDER }, { type: "text", text: CAPTION }] },
+          { type: "tool_result", tool_use_id: "lost", content: [{ type: "text", text: PLACEHOLDER }, { type: "text", text: CAPTION }] },
+        ] } },
+      ].map((value, index) => JSON.stringify({ uuid: `row-${index}`, parentUuid: index ? `row-${index - 1}` : null, isSidechain: false, timestamp: `2026-12-01T10:00:0${index}Z`, ...value })).join("\n") + "\n");
+      const { entries } = await readSessionTranscript(file);
+      const { items } = normalizeTranscriptEntries(entries);
+      expect(items.find(item => item.id === "tool:kept")).toMatchObject({ output: CAPTION, images: [{ mimeType: "image/png", data: PNG }] });
+      expect(items.find(item => item.id === "tool:lost")).toMatchObject({ output: CAPTION, imagesOmitted: true });
+      expect(JSON.stringify(items)).not.toContain("tool-results");
+    } finally { rmSync(directory, { recursive: true, force: true }); }
+  });
+
+  test("replay from the transcript keeps the image the same way", async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), "uatu-claude-tool-images-"));
+    const file = path.join(directory, "session.jsonl");
+    try {
+      writeFileSync(file, [
+        { type: "assistant", message: { id: "m1", role: "assistant", content: [{ type: "tool_use", id: "shot", name: "mcp__uatu-render__render_screenshot", input: {} }] } },
+        { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "shot", content: [{ type: "image", source: { type: "base64", media_type: "image/png", data: PNG } }] }] } },
+      ].map((value, index) => JSON.stringify({ uuid: `row-${index}`, parentUuid: index ? `row-${index - 1}` : null, isSidechain: false, timestamp: `2026-12-01T10:00:0${index}Z`, ...value })).join("\n") + "\n");
+      const { entries } = await readSessionTranscript(file);
+      const { items } = normalizeTranscriptEntries(entries);
+      expect(items.find(item => item.type === "tool")).toMatchObject({ images: [{ mimeType: "image/png", data: PNG }] });
+    } finally { rmSync(directory, { recursive: true, force: true }); }
+  });
+});

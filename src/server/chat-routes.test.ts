@@ -15,6 +15,9 @@ import { OperationOutcomeUnknownError, ReversibleHistoryTargetError, InvalidQues
 import { MetricsRegistry } from "../debug/metrics";
 import { activeGauge, closedCounter, openedCounter, reconnectedCounter } from "../debug/stream-metrics";
 import { buildRoutes } from "./routes";
+import { RenderRequests } from "../chat/uatu-tools/render-requests";
+import { HUB_USER_HEADER } from "../session-contract/headers";
+import { SESSION_RENDER_EVENTS_PATH } from "../session-contract/paths";
 import { MultiAgentChatService } from "../chat/agents";
 import { createChildPolicyAuthority, readChildPolicyBootstrap, CHILD_POLICY_HEADER } from "../session-contract/policy";
 import { LiveBroker } from "../hub/live-broker";
@@ -262,7 +265,7 @@ class FakeChatService implements WorkspaceChatService {
   private require(id: string) { if (id !== "local") throw new ConversationNotFoundError(); }
 }
 
-function routes(chatService = new FakeChatService(), basePath = "/", chatKeepaliveMs?: number, metrics?: MetricsRegistry, childPolicy?: ReturnType<typeof readChildPolicyBootstrap>, visualStore?: VisualStore) {
+function routes(chatService = new FakeChatService(), basePath = "/", chatKeepaliveMs?: number, metrics?: MetricsRegistry, childPolicy?: ReturnType<typeof readChildPolicyBootstrap>, visualStore?: VisualStore, renderRequests?: RenderRequests) {
   const repo = path.resolve(import.meta.dir, "..", "..");
   // The real router over the single-agent fake: route tests exercise the
   // qualifying seam exactly as production does. The fake keeps owning the
@@ -285,6 +288,7 @@ function routes(chatService = new FakeChatService(), basePath = "/", chatKeepali
     mode: "prod",
     basePath,
     childPolicy,
+    ...(renderRequests ? { renderRequests } : {}),
     ...(chatKeepaliveMs === undefined ? {} : { chatKeepaliveMs }),
     ...(metrics === undefined ? {} : { metrics }),
     assets: {
@@ -314,6 +318,95 @@ function request(pathname: string, init: RequestInit = {}, params?: Record<strin
   value.params = params;
   return value;
 }
+
+describe("render request routes", () => {
+  const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+  type Post = { POST(request: Request): Promise<Response> };
+
+  test("a verified prompt records its Hub user as the conversation's prompter; an unsigned one records nobody", async () => {
+    const authority = createChildPolicyAuthority("project", "/s/project/");
+    const render = new RenderRequests();
+    const table = routes(new FakeChatService(), "/s/project/", undefined, undefined, readChildPolicyBootstrap(authority.bootstrap()), undefined, render);
+    const handler = table["/s/project/api/chat/conversations/:conversationId/prompts"] as Post;
+    const path = "/s/project/api/chat/conversations/opencode:local/prompts";
+    const body = JSON.stringify({ requestId: "request", text: "hello" });
+    const send = (headers: Record<string, string> = {}) => handler.POST(request(path, { method: "POST", headers: { origin: "http://127.0.0.1:4711", "content-type": "application/json", ...headers }, body }, { conversationId: "opencode:local" }));
+    expect((await send()).status).toBe(202);
+    expect(render.prompters.latest("opencode:local")).toBeNull();
+    // A Hub user header is not prompt attribution: only the signed policy is.
+    expect((await send({ [HUB_USER_HEADER]: "mallory" })).status).toBe(202);
+    expect(render.prompters.latest("opencode:local")).toBeNull();
+    const policy = authority.sign({ method: "POST", pathname: path, body }, { principal: "alice", revision: 1, autoBackgroundOnSteer: false });
+    expect((await send({ [CHILD_POLICY_HEADER]: policy })).status).toBe(202);
+    expect(render.prompters.latest("opencode:local")).toBe("alice");
+  });
+
+  test("the render stream, claim and result: only the request's user claims, the first claim wins, and the result settles the call", async () => {
+    const published: Array<[string, string | null]> = [];
+    const render = new RenderRequests({ publishPage: (id, page) => published.push([id, page]) });
+    render.prompters.record("opencode:local", "Ada Ø");
+    const table = routes(new FakeChatService(), "/s/project/", undefined, undefined, undefined, undefined, render);
+    const stream = (table[`/s/project${SESSION_RENDER_EVENTS_PATH}`] as { GET(request: Request): Response }).GET;
+    expect(stream(new Request(`http://127.0.0.1:4711/s/project${SESSION_RENDER_EVENTS_PATH}`)).status).toBe(401);
+    const controller = new AbortController();
+    const response = stream(request(`/s/project${SESSION_RENDER_EVENTS_PATH}`, { signal: controller.signal }));
+    expect(response.headers.get("content-type")).toContain("text/event-stream");
+    const reader = response.body!.getReader();
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe(": open\n\n");
+    const call = render.request("opencode:local", "open", { path: "a.html" }, { newPage: true });
+    const frame = new TextDecoder().decode((await reader.read()).value);
+    expect(frame.startsWith("event: render\ndata: ")).toBe(true);
+    const event = JSON.parse(frame.split("data: ")[1]!);
+    expect(event).toMatchObject({ type: "render.request", conversationId: "opencode:local", user: "Ada Ø", op: "open", args: { path: "a.html" } });
+    const claim = table["/s/project/api/render/:requestId/claim"] as Post;
+    const result = table["/s/project/api/render/:requestId/result"] as Post;
+    const post = (route: Post, kind: string, user: string | null, body: unknown, origin = "http://127.0.0.1:4711") => route.POST(request(`/s/project/api/render/${event.requestId}/${kind}`, {
+      method: "POST", headers: { origin, "content-type": "application/json", ...(user === null ? {} : { [HUB_USER_HEADER]: encodeURIComponent(user) }) }, body: JSON.stringify(body),
+    }, { requestId: event.requestId }));
+    expect((await post(claim, "claim", "Ada Ø", {}, "https://foreign.example")).status).toBe(403);
+    expect((await post(claim, "claim", "bob", {})).status).toBe(403);
+    expect((await post(claim, "claim", null, {})).status).toBe(403);
+    expect((await post(claim, "claim", "Ada Ø", { claimId: 7 })).status).toBe(400);
+    const won = await post(claim, "claim", "Ada Ø", {});
+    expect(won.status).toBe(200);
+    const { claimId } = await won.json() as { claimId: string };
+    expect((await post(claim, "claim", "Ada Ø", {})).status).toBe(409);
+    expect((await post(result, "result", "Ada Ø", { claimId, page: "a.html", data: { title: "A" }, image: { mimeType: "image/png", data: PNG } })).status).toBe(204);
+    expect(await call).toEqual({ data: { title: "A" }, image: { mimeType: "image/png", data: PNG }, page: "a.html" });
+    expect(published).toEqual([["opencode:local", "a.html"]]);
+    // A reply after the request settled is ignored.
+    expect((await post(result, "result", "Ada Ø", { claimId, page: "a.html", data: null })).status).toBe(404);
+    controller.abort();
+    await reader.cancel().catch(() => undefined);
+  });
+
+  test("render.page reaches the conversation's own agent service, unqualified; an unknown agent hears nothing", () => {
+    const service = new FakeChatService() as FakeChatService & { publishRenderPage?: (id: string, path: string | null) => void };
+    const heard: Array<[string, string | null]> = [];
+    service.publishRenderPage = (id, page) => heard.push([id, page]);
+    const routed = new MultiAgentChatService({ workspacePath: os.tmpdir(), agents: [{ descriptor: OPENCODE_AGENT, service }] });
+    routed.publishRenderPage("opencode:local", "site/index.html");
+    routed.publishRenderPage("opencode:local", null);
+    routed.publishRenderPage("claude:other", "x.html");
+    expect(heard).toEqual([["local", "site/index.html"], ["local", null]]);
+  });
+
+  test("a result body over the bound is refused unread and fails the call", async () => {
+    const render = new RenderRequests();
+    render.prompters.record("opencode:local", "alice");
+    const table = routes(new FakeChatService(), "/", undefined, undefined, undefined, undefined, render);
+    let requestId = "";
+    render.subscribe(event => { requestId = event.requestId; });
+    const call = render.request("opencode:local", "screenshot", {}, { newPage: true });
+    const claimId = render.claim(requestId, "alice");
+    expect(claimId.ok).toBe(true);
+    const result = table["/api/render/:requestId/result"] as Post;
+    const huge = JSON.stringify({ claimId: "x", page: "a.html", data: "a".repeat(4 * 1024 * 1024) });
+    const response = await result.POST(request(`/api/render/${requestId}/result`, { method: "POST", headers: { origin: "http://127.0.0.1:4711", "content-type": "application/json", [HUB_USER_HEADER]: "alice" }, body: huge }, { requestId }));
+    expect(response.status).toBe(413);
+    await expect(call).rejects.toMatchObject({ code: "too-large" });
+  });
+});
 
 describe("workspace chat routes", () => {
   test("local discard validates closed scoped identities behind the ordinary mutation gate", async () => {
