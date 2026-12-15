@@ -7,7 +7,7 @@
 // and 44px controls taken at their centre (elementFromPoint). On the
 // in-memory GitHub fake (#642, the branch's pull request; src/github/fake.ts).
 
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 
 import { captureScreenshot } from "./evidence";
 import { expect, test } from "./fixtures";
@@ -20,6 +20,7 @@ import {
   LANDSCAPE,
   openPullRequest,
   openPullRequestPane,
+  pageWidth,
   pinnedFileHeadersAt,
   PORTRAIT,
   previewScrollHeight,
@@ -27,6 +28,7 @@ import {
   reviewButton,
   reviewButtonWords,
   reviewDialog,
+  showTab,
   tapCentre,
 } from "./pull-request-helpers";
 
@@ -442,5 +444,59 @@ test.describe("phone Finish review", () => {
     for (const row of rows) expect(row).toMatchObject({ whole: true, lines: 1 });
     await expect(dialog.locator(".gh-pending-location").first()).toHaveAccessibleName("docs/terminal-links.adoc:1 (new)");
     await captureScreenshot(page, testInfo, "pr-touch-portrait-finish-sheet");
+  });
+});
+
+test.describe("phone file headers", () => {
+  test.use(PORTRAIT);
+
+  // Each header's parts as drawn: the name whole, the folder either gone or
+  // wide enough for `…/`, and every fact on the row whole or wrapped out of
+  // sight, never cut.
+  const headerParts = (header: Locator) => header.evaluate(element => {
+    const row = element.querySelector<HTMLElement>(".pr-file-facts-row")!.getBoundingClientRect();
+    const name = element.querySelector<HTMLElement>(".pr-file-name")!;
+    const folder = element.querySelector<HTMLElement>(".pr-file-dir");
+    const shown = (part: HTMLElement) => { const box = part.getBoundingClientRect(); return box.width > 0 && box.top < row.bottom && box.bottom > row.top; };
+    const facts = [...element.querySelectorAll<HTMLElement>(".pr-file-facts-row > *")].filter(shown);
+    return {
+      nameWhole: name.scrollWidth <= name.clientWidth,
+      folder: folder && folder.getBoundingClientRect().width > 0 ? { whole: folder.scrollWidth <= folder.clientWidth, width: folder.clientWidth, ellipsis: getComputedStyle(folder).textOverflow } : null,
+      // In the order drawn: the counts by their words, a mark by its glyph.
+      facts: facts.sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left)
+        .flatMap(part => part.matches("[data-file-badges]") ? [...part.children].map(mark => mark.firstElementChild!.textContent!.trim()) : [part.textContent!.trim()]),
+      cut: facts.filter(part => { const box = part.getBoundingClientRect(); return box.left < row.left - 0.5 || box.right > row.right + 0.5; }).length,
+    };
+  });
+
+  test("with threads and a pending comment the file's name stays whole, the folder shortens to …/, and the line counts read +n −n", async ({ page, request }, testInfo) => {
+    await resetTouchGithub(page, request);
+    await page.goto("/");
+    await addPendingComment(page, 639, "docs/terminal.md", 5);
+    await page.goto("/?pr=639&path=docs/terminal.md");
+    await showTab(page, "preview");
+    await page.locator("#view-diff").click();
+    const header = page.locator('.pr-file-header[data-file-header="docs/terminal.md"]');
+    await expect(header.locator(".gh-count-pending")).toBeVisible();
+    // The title right above names the folder; the header keeps its room for
+    // the name, the counts and the marks.
+    expect(await headerParts(header)).toEqual({ nameWhole: true, folder: null, facts: ["+16 −1", "💬 1", "✎ 1"], cut: 0 });
+    expect(await pageWidth(page)).toBeLessThanOrEqual(390);
+    await captureScreenshot(page, testInfo, "pr-touch-portrait-file-header-marks");
+
+    // Files changed: every header names its folder, shortened from its start
+    // to no less than `…/`.
+    await openPullRequest(page, "pr=639&tab=files");
+    for (const each of await page.locator("#pr-panel-files .pr-file-header").all()) {
+      const parts = await headerParts(each);
+      expect(parts.nameWhole, await each.getAttribute("data-file-header") ?? "").toBe(true);
+      expect(parts.cut).toBe(0);
+      if (parts.folder && !parts.folder.whole) {
+        expect(parts.folder.ellipsis).toBe("ellipsis");
+        expect(parts.folder.width).toBeGreaterThanOrEqual(14);
+      }
+    }
+    const terminal = await headerParts(page.locator('#pr-panel-files .pr-file-header[data-file-header="docs/terminal.md"]'));
+    expect(terminal.facts).toEqual(["+16 −1", "💬 1", "✎ 1"]);
   });
 });

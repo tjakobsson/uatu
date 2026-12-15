@@ -14662,9 +14662,12 @@ html[data-ui-mode="touch"] .pr-omitted .gh-external { display: inline-flex; alig
 }
 
 /* The folder, the facts and the name share the toggle's row, and give way
-   in that order: the folder from its start, then the facts, then the
-   name's end. */
-.pr-file-dir { flex: 0 1000000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; }
+   in that order: the folder from its start down to `…/` (2ch: a narrower
+   box would show a bare slash with no room for the ellipsis), then the
+   facts, then the name's end. A million times apart, so the next in line
+   takes a share of the shrink too small to draw (under 1/64px): a larger
+   share would wrap a fact that fits out of sight, or cut the name. */
+.pr-file-dir { flex: 0 1e12 auto; min-width: 2ch; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; }
 
 .pr-file-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
@@ -14676,7 +14679,7 @@ html[data-ui-mode="touch"] .pr-omitted .gh-external { display: inline-flex; alig
    sit right after the name, so the counts keep their place whether or not
    a file has marks. */
 .pr-file-facts-row {
-  display: flex; flex: 1 1000 auto; flex-direction: row-reverse; flex-wrap: wrap; justify-content: flex-end; align-content: flex-start; align-items: center; gap: 0 0.5rem;
+  display: flex; flex: 1 1e6 auto; flex-direction: row-reverse; flex-wrap: wrap; justify-content: flex-end; align-content: flex-start; align-items: center; gap: 0 0.5rem;
   min-width: 0; height: 1.5rem; margin-left: 0.5rem; overflow: hidden;
 }
 
@@ -15806,6 +15809,10 @@ html[data-ui-mode="touch"] .pr-file-action[data-file-view] .pr-file-action-label
 .pr-file-header { container: pr-file-header / inline-size; }
 
 @container pr-file-header (max-width: 480px) {
+  /* One file's Diff (the file view, a document's Diff) names the folder in
+     its title right above: a narrow header keeps its room for the name, the
+     line counts and the marks. */
+  .pr-file-diff-view .pr-file-dir { display: none; }
   html[data-ui-mode="touch"] .pr-file-action[data-file-view] .pr-file-action-label,
   html[data-ui-mode="touch"] .pr-file-actions:has(> [data-file-view]) [data-file-comment] .pr-file-action-label { display: none; }
   html[data-ui-mode="touch"] .pr-file-action[data-file-view],
