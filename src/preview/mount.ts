@@ -274,7 +274,7 @@ export async function applyDocumentPayload(
 // True for documents that can meaningfully render as both Source and Rendered.
 // Text / source / code files have no rendered representation distinct from
 // source, so the layout chooser and the split layouts are hidden for them.
-export function documentSupportsSplit(payload: RenderedDocument | null): boolean {
+export function documentSupportsSplit(payload: { kind: string } | null): boolean {
   return payload !== null && (payload.kind === "markdown" || payload.kind === "asciidoc");
 }
 
@@ -657,8 +657,9 @@ async function executeLoadDocument(documentId: string, trigger: DocumentLoadTrig
       // layout or view switch). A switch during the outage may also have
       // cleared the toolbars (a layout switch that found nothing cached hides
       // the view chooser), even when the kept render is exactly the one asked
-      // for. So the toolbars are re-synced every time.
-      mountLayoutToolbar(true);
+      // for. So the toolbars are re-synced every time; the layout chooser
+      // only for a document that can split.
+      mountLayoutToolbar(documentSupportsSplit(doc));
       syncViewToggle({ kind: doc.kind });
       setReloadNotice(retrying ? "retrying" : "gave-up");
       return false;

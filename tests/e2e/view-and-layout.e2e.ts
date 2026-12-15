@@ -306,6 +306,28 @@ test("A text file that turns binary while a reload retries takes the reload noti
   await expect(notice).toBeHidden();
 });
 
+test("A text file whose reload fails keeps the layout chooser hidden", async ({ page }) => {
+  // Text and source files have no rendered form to split against, so the
+  // layout chooser is hidden for them. A failed reload that keeps the render
+  // on screen must not bring the chooser back.
+  let reloading = false;
+  await page.route("**/api/document?*", route => {
+    const id = new URL(route.request().url()).searchParams.get("id") ?? "";
+    if (reloading && id.endsWith("/plain-notes.txt")) return route.fulfill({ status: 500, json: { error: "document render failed" } });
+    return route.continue();
+  });
+  await fs.writeFile(workspacePath("plain-notes.txt"), "plain notes\n", "utf8");
+  await openTreeFile(page, "plain-notes.txt");
+  await expect(page.locator("#preview")).toContainText("plain notes");
+  await expect(page.locator(".uatu-layout-toolbar")).toBeHidden();
+
+  reloading = true;
+  await fs.writeFile(workspacePath("plain-notes.txt"), "plain notes, edited\n", "utf8");
+  await expect(page.locator("#preview-reload-notice")).toBeVisible();
+  await expect(page.locator("#preview")).toContainText("plain notes");
+  await expect(page.locator(".uatu-layout-toolbar")).toBeHidden();
+});
+
 test("A same-document reload whose retries all fail keeps the render and offers Retry", async ({ page }) => {
   // The schedule (250 ms, 1 s, 3 s, 10 s) is driven by a fake clock so the
   // test does not wait 14 s of real time. Every reload fails until the server
