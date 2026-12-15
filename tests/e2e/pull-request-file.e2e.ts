@@ -178,6 +178,21 @@ test.describe("desktop", () => {
     await expect(plus).toBeVisible();
     await expect(plus).toHaveAccessibleName("Comment on the line under the pointer in docs/terminal.md");
     await expect(plus).toHaveAttribute("tabindex", "-1");
+    // It sits in a column of its own, beside the line's number, never on it.
+    const overlap = await page.locator("#preview [data-column-number]").nth(1).evaluate(cell => {
+      const button = (cell.getRootNode() as ShadowRoot).querySelector("[data-utility-button]")!.getBoundingClientRect();
+      const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+      const digits: DOMRect[] = [];
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (!node.textContent!.trim() || node.parentElement?.closest("[data-gutter-utility-slot]")) continue;
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        digits.push(...range.getClientRects());
+      }
+      // Clear of the digits by a few pixels, not touching them.
+      return digits.length === 0 || digits.some(rect => rect.right > button.left - 3);
+    });
+    expect(overlap).toBe(false);
   });
 
   test("› steps to the next file in tree order, keeping the mode and focus; Back returns", async ({ page }) => {

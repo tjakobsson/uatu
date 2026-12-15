@@ -12943,6 +12943,7 @@ html[data-ui-mode="touch"] .switcher[data-step] {
 /* Touch diffs leave out the gutter's add-a-comment utility (diff-view.ts). */
 html[data-ui-mode="touch"] diffs-container {
   --uatu-diff-gutter-utility: none;
+  --uatu-diff-plus-room: 0px;
 }
 
 .switcher-chip:has(.switcher-chip-viewing:not([hidden])) {

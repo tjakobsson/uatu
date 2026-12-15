@@ -117,6 +117,7 @@ The viewer's pending reviews on pull requests other than the one shown SHALL sta
 - **WHEN** Files changed shows its how-to hint on a desktop
 - **THEN** it says how to comment with the mouse (click a line number, or hover a line and click `+`) and with the keyboard (Tab to a file's line numbers, the arrow keys, then Enter)
 - **AND** the hover `+` is named (`Comment on the line under the pointer in <path>`) and is out of the Tab order: the line numbers are the keyboard's way
+- **AND** the hover `+` sits in a column of its own beside the line number, clear of its digits, so the number stays readable while the pointer is on its line
 
 #### Scenario: Leaving a viewed pull request mid-review
 - **WHEN** the reviewer adds an inline comment on viewed pull request #639 and goes back to the checked-out branch

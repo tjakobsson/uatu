@@ -329,6 +329,11 @@ function markIndentedLines(host: HTMLElement): void {
 // properties inherit through the shadow boundary.
 const REVIEW_CSS = `
 [data-column-number][role="button"] { cursor: pointer; }
+/* The hover "+" has a column of its own, right of the line number, so it
+   never covers the number (Pierre lays it over the number's last digit).
+   Touch, which has no "+", sets the room to 0 (styles.css). */
+[data-column-number] { padding-right: calc(var(--uatu-diff-number-pad-end, 1ch) + var(--uatu-diff-plus-room, calc(1lh + 4px))); }
+[data-utility-button] { margin-right: 2px; }
 [data-column-number][role="button"]:focus-visible,
 [data-expand-button]:focus-visible {
   outline: 2px solid var(--accent, #0969da);
