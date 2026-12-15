@@ -93,7 +93,7 @@ test("hold portal matches Send when the fixed viewport origin differs from clien
   await page.clock.runFor(499);
   await expect(page.locator(".chat-hold-upward")).toBeHidden();
   await page.clock.runFor(1);
-  await page.screenshot({ path: info.outputPath("hold-offset.png") });
+  if (evidenceRequested()) await page.screenshot({ path: info.outputPath("hold-offset.png") });
   const visual = (await page.locator(".chat-hold-upward").boundingBox())!;
   expect(visual.x).toBeCloseTo(send.x, 0);
   expect(visual.y + visual.height).toBeCloseTo(send.y + send.height, 0);
