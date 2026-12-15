@@ -9,14 +9,14 @@ import { chatNow, chatTimeout, clearChatTimeout, type ChatTaskScheduler } from "
 import { ConversationInventoryBroadcaster, type ConversationInventorySubscription } from "./inventory-broadcaster";
 import type { InboxDelta, NormalizedProviderEvent, NormalizedProviderUpdate, NormalizedSessionLifecycle, StoredMessageAccounting, ProviderHistoryPage, ConversationHistoryFacts, WorkerSourceGuard, WorkerResultFallback, WorkerRecoverySource, WorkerAssociationWatch } from "./provider";
 import { describeToolDetail } from "./tool-detail";
-import { mergeAssistantMessage, sameUsage, TOKEN_USAGE_COMPONENTS } from "./usage";
+import { mergeAssistantMessage, sameUsage, TOKEN_USAGE_COMPONENTS, totalTokens } from "./usage";
 import { InterruptNotAppliedError, OperationOutcomeUnknownError, ReversibleHistoryTargetError, UnsupportedVariantSelectionError, type ChatProvider, type SteerConfirmation, type ProviderAttachment, type ProviderPermissionReply, type ProviderSession } from "./provider";
 import { IdempotencyReceipts } from "./receipts";
 import { ConversationReplay, type ReplaySubscription } from "./replay";
 import { ProviderTextReconciler } from "./text-reconciler";
 import { activeInteractionRequests, PermissionQueueOrder } from "./interaction-order";
 import { parsePromptSlashCommand, sideQuestionOperation } from "./slash-commands";
-import { isLiveConversationStatus, steerRefusedNotice } from "./types";
+import { CONTEXT_COMPACTED_NOTICE_CODE, isLiveConversationStatus, steerRefusedNotice } from "./types";
 import { OPENCODE_TEXT_START_FALLBACK, type OpenCodeTextStart } from "./opencode/normalization-types";
 import { CHAT_REPEAT_CONTINUES, CHAT_STATUS_REPEAT, CHAT_TURN, CHAT_TURN_CONTINUES, isTerminalStatus, withRetainedReplyFacts, type ChatStatusLiveness, type ChatTurnIdentity, type ChatTurnToken } from "./turn-liveness";
 import type { ChatActionContext, NoticeItem, AutomaticBackgroundOutcome, AutomaticBackgroundFeedback, WorkerActivity } from "./types";
@@ -1575,12 +1575,24 @@ export class ChatAdapter {
     const outOfPage = page.timeline ?? (page.facts ? [...page.facts.pricedCarriers, ...page.facts.launchers] : undefined);
     if (outOfPage && !cursor) {
       const held = new Set(items.map(item => item.id));
+      // Without the timeline, the readings and resets that matter to the
+      // meter are the page's own rows, the priced carriers and the
+      // compactions, in the order the client will sort them.
+      const readings = page.timeline ?? [...items, ...page.facts!.pricedCarriers, ...(page.facts!.compactions ?? [])]
+        .filter((item, index) => index < items.length || !held.has(item.id))
+        .sort((left, right) => left.createdAt - right.createdAt);
+      let carriedPrice = false;
       for (const item of outOfPage) {
         if (held.has(item.id)) continue;
         const pricedCarrier = item.type === "assistant_message" && item.markdown === "" && item.usage?.costUsd !== undefined;
         const launcher = item.type === "tool" && item.childConversationId !== undefined;
+        if (pricedCarrier) carriedPrice = true;
         if (pricedCarrier || launcher) items.push(item);
       }
+      // Out-of-page prices also carry context usage. Keep the latest reset
+      // with them so the meter cannot reach back past a hidden compaction.
+      const boundary = carriedPrice ? unreadCompaction(readings, held) : undefined;
+      if (boundary) items.push(boundary);
     }
     // A foreground run's row (a typed command's review, design D13) exists
     // only as a live row: the store keeps no record of it, and it is not
@@ -8365,6 +8377,22 @@ function mergeInteraction(current: ConversationItem | undefined, incoming: Conve
 }
 
 type HistoryCursor = { provider: string };
+
+/**
+ * The latest completed compaction no newer context reading follows, when it
+ * is not already on the page. A reading counts when it is on its way to the
+ * client: a row on the page or a priced carrier. Otherwise the old summary is
+ * unnecessary and stays on its own page.
+ */
+function unreadCompaction(readings: readonly ConversationItem[], held: ReadonlySet<string>): NoticeItem | undefined {
+  let boundary: NoticeItem | undefined;
+  for (const item of readings) {
+    if (item.type === "notice" && item.code === CONTEXT_COMPACTED_NOTICE_CODE) boundary = item;
+    else if (boundary && item.type === "assistant_message" && item.usage
+      && (held.has(item.id) || item.usage.costUsd !== undefined) && totalTokens(item.usage) > 0) boundary = undefined;
+  }
+  return boundary && !held.has(boundary.id) ? boundary : undefined;
+}
 
 /** Whether a row is anywhere in the conversation, from the page's best evidence:
  * the timeline, the provider's lookup, or (lacking both) the page alone. */

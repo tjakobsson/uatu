@@ -295,7 +295,7 @@ export class WorktreeService {
   // Registered children Git no longer lists at their path (the folder was
   // deleted and pruned, or something else now lives there). They stay
   // visible as missing or replaced — never recreated, never forgotten,
-  // never silently dropped from the picker.
+  // never silently dropped from the workspace switcher.
   private async unlistedRegistrations(view: RepositoryView, listed: readonly WorktreeCheckout[]): Promise<WorktreeCheckout[]> {
     const listedPaths = new Set(listed.map(checkout => checkout.path));
     const rows: WorktreeCheckout[] = [];
@@ -1040,7 +1040,7 @@ export class WorktreeService {
     return this.options.registry.byId(parent) ? parent : undefined;
   }
 
-  // Every registered workspace whose picker shows this repository.
+  // Every registered workspace whose workspace switcher shows this repository.
   familyOf(sourceWorkspaceId: string): string[] {
     return [sourceWorkspaceId, ...this.options.registry.list()
       .filter(entry => entry.worktree?.parentWorkspaceId === sourceWorkspaceId)

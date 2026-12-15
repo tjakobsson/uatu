@@ -1,4 +1,5 @@
-import type { AgentUsageReport, BackgroundTaskItem, BackgroundTaskOutput, BackgroundTaskUsage, ChatAccountChange, ChatAgent, ChatLoginState, ChatMode, ChatCommand, ChatModel, ConversationConfiguration, ConversationItem, ConversationStatus, MessageAttachment, MessageDelivery, ModelSelection, PermissionChoice, ReversibleHistoryResult, ReversibleHistoryState, ScheduledWakeupItem, StructuredQuestion, TokenUsage, UsageReadMode, UsageReadResult } from "./types";
+import type { AgentUsageReport, BackgroundTaskItem, BackgroundTaskOutput, BackgroundTaskUsage, ChatAccountChange, ChatAgent, ChatLoginState, ChatMode, ChatCommand, ChatModel, ConversationConfiguration, ConversationItem, ConversationStatus, MessageAttachment, MessageDelivery, ModelSelection, NoticeItem, PermissionChoice, ReversibleHistoryResult, ReversibleHistoryState, ScheduledWakeupItem, StructuredQuestion, TokenUsage, UsageReadMode, UsageReadResult } from "./types";
+import { CONTEXT_COMPACTED_NOTICE_CODE } from "./types";
 
 // One user entry pending in the agent's own inbox — a steer the agent holds
 // until its running turn's next step boundary (opencode-v2-steering D3). The
@@ -235,6 +236,10 @@ export type ConversationHistoryFacts = {
   launchers: ConversationItem[];
   // Hidden usage carriers that carry a price, for the conversation's cost.
   pricedCarriers: ConversationItem[];
+  // Completed-compaction notices (`context-compacted`), in timeline order, so
+  // the latest page can keep the meter from reaching back past a compaction
+  // that precedes an out-of-page price. Absent when the agent marks none.
+  compactions?: NoticeItem[];
   // Background-task rows anywhere in the conversation, in timeline order, so
   // the latest page can surface an off-page worker whose final guard withholds
   // or reopens it without receiving the whole timeline.
@@ -637,6 +642,7 @@ export function historyFacts(timeline: ConversationItem[], requested: boolean | 
     facts: {
       launchers: timeline.filter(item => item.type === "tool" && item.childConversationId !== undefined),
       pricedCarriers: timeline.filter(item => item.type === "assistant_message" && item.markdown === "" && item.usage?.costUsd !== undefined),
+      compactions: timeline.filter((item): item is NoticeItem => item.type === "notice" && item.code === CONTEXT_COMPACTED_NOTICE_CODE),
       backgroundTasks: timeline.filter((item): item is BackgroundTaskItem => item.type === "background_task"),
       item: id => (byId ??= new Map(timeline.map(item => [item.id, item]))).get(id),
     },

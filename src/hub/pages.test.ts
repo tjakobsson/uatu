@@ -3,8 +3,9 @@ import { parseHTML } from "linkedom";
 
 import { LOCAL_CREDENTIAL_ASSIGNMENT_WARNING, parseCloneRemote } from "./credential-context";
 import { createDashboardGroups, dashboardGroupsStyle } from "./dashboard-groups";
+import { HUB_STATE_EVENT } from "./hub-return";
 import { clonePage, dashboardPage, loginPage, settingsPage, stoppedSessionPage } from "./pages";
-import { workspaceIsCheckout } from "../shell/worktree-dialog";
+import { retryWorktreeRefresh, workspaceIsCheckout, worktreeRowActions } from "../shell/worktree-dialog";
 
 const htmlFor = {
   dashboard: () => dashboardPage("alice"),
@@ -19,15 +20,19 @@ test("standalone help distinguishes native/API facilities from absent chat autom
   expect(help).not.toContain("Standalone keeps explicit Continue");
 });
 
-test("authenticated navigation wraps dynamic notifications without losing labelled actions", () => {
+test("authenticated navigation lists its labelled actions; the Back control is keyed per user and absent on login", () => {
   for (const render of Object.values(htmlFor)) {
     const html = render();
-    expect(html).toMatch(/\.hub-nav \{[^}]*flex-wrap: wrap/);
-    expect(html).toContain('.hub-nav a, .hub-nav button { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; }');
-    expect(html).toContain('hosts: ".hub-nav"');
-    const nav = parseHTML(html).document.querySelector(".hub-nav")!;
+    const document = parseHTML(html).document;
+    const nav = document.querySelector(".hub-nav")!;
     expect([...nav.querySelectorAll("a, button")].map(node => node.textContent)).toEqual(["Dashboard", "Add workspace", "Settings", "Sign out"]);
+    const controls = [...document.querySelectorAll<HTMLElement>("[data-hub-return]")];
+    expect(controls).toHaveLength(1);
+    expect(controls[0]!.hasAttribute("hidden")).toBe(true);
+    expect(html).toContain(JSON.stringify(`uatu.hub.return-v1:${Buffer.from("alice").toString("base64url")}`));
   }
+  // Without a user (the shared presentation shell) there is no control.
+  expect(loginPage()).not.toContain("data-hub-return");
 });
 
 function documentFor(page: keyof typeof htmlFor) {
@@ -72,6 +77,7 @@ function dashboardRefreshHarness(entries: unknown[], overrides: Record<string, u
   const summaries = script.slice(mark("function shellSummary(shells)"), mark("function el(tag, className, text)"));
   const helpers = script.slice(mark("function workspaceLabel(w)"), mark("async function startRegisteredWorkspace"));
   const refreshSource = script.slice(mark("async function refresh(force)"), mark("// The device-session list"));
+  const readSource = script.slice(mark("async function readHubState()"), mark("async function loadSettingsState()"));
   const { document, window } = parseHTML('<html><body><div id="hub-version"></div><div id="sessions"></div><div id="workspaces"></div></body></html>');
   const row = (spec: any) => {
     const node = document.createElement("div"); node.className = "row";
@@ -81,18 +87,28 @@ function dashboardRefreshHarness(entries: unknown[], overrides: Record<string, u
     for (const action of spec.buttons) { const button = document.createElement("button"); button.textContent = action.label; button.setAttribute("aria-label", action.ariaLabel || ""); button.onclick = () => action.onClick(button); node.querySelector(".row-actions")!.append(button); }
     return node;
   };
+  const announced: unknown[] = [];
+  const events = new EventTarget();
+  events.addEventListener(HUB_STATE_EVENT, event => announced.push((event as CustomEvent).detail));
   const bindings: Record<string, unknown> = {
-    document, HTMLElement: window.HTMLElement,
+    document, HTMLElement: window.HTMLElement, window: events,
     fetch: async () => ({ ok: true, json: async () => ({ worktreeApi: "/api/hub/worktrees", workspaces: entries }) }),
     row, renderInto: (container: Element, rows: Element[]) => container.replaceChildren(...rows),
     actionErrorFor: () => ({}), setLocalError: () => {}, api: async () => {}, el: (tag: string) => document.createElement(tag),
-    worktreeProvenanceLabel: () => "", workspaceIsCheckout, worktreeForkIcon: "", renderDashboardGroups: () => {}, openWorktreeDialog: () => {},
+    worktreeProvenanceLabel: () => "", workspaceIsCheckout, worktreeRowActions, retryWorktreeRefresh, worktreeForkIcon: "", renderDashboardGroups: () => {}, openWorktreeDialog: () => {},
     sessionUrl: (id: string) => "/s/" + id + "/",
     ...overrides,
   };
-  const refresh = new Function(...Object.keys(bindings), `let uiBusy=0, dashboardWorkspaces=[]; ${summaries} ${helpers} ${refreshSource}; return refresh;`)(...Object.values(bindings)) as (force?: boolean) => Promise<void>;
-  return { document, refresh };
+  const refresh = new Function(...Object.keys(bindings), `let uiBusy=0, dashboardWorkspaces=[]; ${summaries} ${helpers} ${readSource} ${refreshSource}; return refresh;`)(...Object.values(bindings)) as (force?: boolean) => Promise<void>;
+  return { document, refresh, announced };
 }
+
+test("every dashboard read of the Hub's state is announced, so the pinned Back control follows it", async () => {
+  const entries = [{ id: "atlas", displayName: "atlas", path: "/src/atlas", running: false }];
+  const { refresh, announced } = dashboardRefreshHarness(entries);
+  await refresh(true);
+  expect(announced).toEqual([{ requestedAt: expect.any(Number), state: { worktreeApi: "/api/hub/worktrees", workspaces: entries } }]);
+});
 
 // Renders the settings page's real credentialCard() — with the credential
 // helpers and the policy-owner lookup it calls — against a given
@@ -550,7 +566,7 @@ describe("worktree dashboard integration (Section 11 UX review)", () => {
   test("W9 the parent fork button opens the shared three-item menu (New branch, Existing branch, Register worktree…)", () => {
     const html = htmlFor.dashboard();
     // The dashboard's own fork button calls the exact same openWorktreeFork
-    // the picker calls — inlined once as worktreeDialogScript, not
+    // the switcher calls — inlined once as worktreeDialogScript, not
     // reimplemented — so the menu shape (including W1's third item) is
     // identical on both surfaces by construction.
     expect(html).toContain('fork.onclick = () => openWorktreeFork(target, fork); actions.append(fork);');
@@ -561,8 +577,8 @@ describe("worktree dashboard integration (Section 11 UX review)", () => {
   });
 
   // Item A (2026-09-19 live-test decision): a dashboard child row labels a
-  // tree Uatu did not create "External worktree" — the same rule the picker
-  // and the register list apply, from the one inlined helper rather than a
+  // tree Uatu did not create "External worktree" — the same rule the register
+  // list applies, from the one inlined helper rather than a
   // second spelling of it here.
   test("child rows take their muted provenance label from the shared ownership rule", () => {
     const html = htmlFor.dashboard();
@@ -576,7 +592,7 @@ describe("worktree dashboard integration (Section 11 UX review)", () => {
   // Decision F8 (2026-09-19, second round): the Active-groups heading and the
   // main checkout's own row already say which rows belong to which
   // repository, so a child shares the main row's left edge — exactly as the
-  // picker's menu does since F4. No inset, no tree line.
+  // switcher's Checkouts do. No inset, no tree line.
   test("child rows are not indented under the repository heading", () => {
     const html = htmlFor.dashboard();
     // The parent link itself is what grouping reads; only the inset is gone.
@@ -608,7 +624,7 @@ describe("worktree dashboard integration (Section 11 UX review)", () => {
 
   // Decision F10 (2026-09-19): the repository heading's actions sit at the
   // row's right edge, where Open/Stop end on the rows beneath — the same
-  // treatment F2 gave the picker's group header.
+  // treatment F2 gave the old workspace menu's group header.
   test("the repository heading pushes its actions to the row's trailing edge", () => {
     expect(dashboardGroupsStyle).toContain(".dashboard-group-heading .row-actions{margin-inline-start:auto}");
     expect(dashboardGroupsStyle).toContain(".dashboard-group-heading .row-title{flex:1 1 auto;min-width:0}");
@@ -621,7 +637,7 @@ describe("worktree dashboard integration (Section 11 UX review)", () => {
   });
 
   // Decision F11 (2026-09-19): one sideways fork glyph, defined once on the
-  // dialog module's public surface so the SPA's picker and the dashboard's
+  // dialog module's public surface so the SPA's switcher and the dashboard's
   // inlined script cannot drift apart.
   test("both dashboard fork controls draw the one shared fork icon", () => {
     const html = htmlFor.dashboard();
@@ -1137,9 +1153,10 @@ describe("stopped session page", () => {
     expect(html).toContain('href="/"');
   });
 
-  test("escapes display names and ids", () => {
-    const html = stoppedSessionPage("x", true, "<script>alert(1)</script>");
+  test("escapes display names and ids, including inside the Back-return script", () => {
+    const html = stoppedSessionPage("x", true, "</script><script>alert(1)</script>", { user: "alice", path: "/tmp/x" });
     expect(html).not.toContain("<script>alert(1)</script>");
+    expect(html).toContain(JSON.stringify(`uatu.hub.return-v1:${Buffer.from("alice").toString("base64url")}`));
   });
 });
 

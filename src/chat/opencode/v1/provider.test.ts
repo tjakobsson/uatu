@@ -379,12 +379,12 @@ describe("OpenCode v2 identity policy", () => {
     expect(await provider.listModels()).toEqual([
       { selection: { providerId: "openai", modelId: "gpt-5.6-sol" }, provider: "OpenAI", name: "GPT-5.6 Sol", variants: ["high", "xhigh"], contextLimit: 200000, contextWindow: { source: "catalog", freshness: "current" } },
       { selection: { providerId: "opencode", modelId: "free" }, provider: "OpenCode", name: "Free" },
-      // The prompt limit the server sends (absent from the 1.x SDK type) is
-      // the window; the larger total capacity rides beside it.
-      { selection: { providerId: "opencode", modelId: "gpt-5.5" }, provider: "OpenCode", name: "GPT-5.5", contextLimit: 272000, contextWindow: { source: "catalog", freshness: "current", kind: "effective", capacity: 400000 } },
+      // The server sends a prompt limit even though the 1.x SDK type omits it.
+      { selection: { providerId: "opencode", modelId: "gpt-5.5" }, provider: "OpenCode", name: "GPT-5.5", contextLimit: 400000, inputLimit: 272000, outputLimit: 128000, contextWindow: { source: "catalog", freshness: "current" } },
     ]);
     // The variants capability is declared now that listModels reports variants.
     expect(provider.describe().capabilities).toContain("variants");
+    expect(provider.describe().capabilities).toContain("context-total");
   });
 
   test("maps and deduplicates compatibility commands and supplies missing built-ins", async () => {

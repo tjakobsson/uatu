@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtemp, mkdir, rm, unlink, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
 import { writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -9,6 +9,7 @@ import { MetricsRegistry } from "../debug/metrics";
 import { activeGauge, closedCounter, openedCounter, reconnectedCounter } from "../debug/stream-metrics";
 import { WORKSPACE_API_REVISION } from "../shared/version";
 import { DocumentStateIndex, type DocumentUpdate, type DocumentSnapshot } from "../shared/document-updates";
+import { documentErrorStatus, renderDocument } from "./render-dispatch";
 import { resolveWatchRoots } from "./roots";
 import { safeGit } from "../document/git-base-ref";
 import {
@@ -611,6 +612,50 @@ describe("createWatchSession watcher resilience", () => {
       await session.stop();
     }
   });
+});
+
+describe("containment under the polling observer", () => {
+  // Chokidar's poller (`fs.watchFile`) follows links. A descendant poller
+  // can outlive its directory and report changes to the outside file.
+  test("a directory replaced by a link out of the root is neither indexed nor read", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "uatu-poll-root-"));
+    const outside = await mkdtemp(path.join(os.tmpdir(), "uatu-poll-outside-"));
+    tempDirectories.push(root, outside);
+    const docs = path.join(root, "docs");
+    const id = path.join(docs, "in.md");
+    await mkdir(docs);
+    await writeFile(id, "# Inside\n");
+    await writeFile(path.join(outside, "in.md"), "# OUTSIDE SECRET\n");
+
+    const session = createWatchSession([{ kind: "dir", absolutePath: root }], false, {
+      usePolling: true, collectRepositories: async () => [],
+    });
+    try {
+      await session.start();
+      expect(session.findDocument(id)).toBeDefined();
+      const staleRoots = session.getDocumentRoots(id);
+      await rm(docs, { recursive: true });
+      await symlink(outside, docs);
+      await waitUntil(() => session.findDocument(id) === undefined, 5000);
+
+      // Deliver a late report deterministically, even if the baseline check
+      // already retired the poller. stat follows the link just as watchFile does.
+      await writeFile(path.join(outside, "in.md"), "# OUTSIDE SECRET, edited\n");
+      session._internalWatcher()!.emit("all", "change", id, await stat(id));
+      const sentinel = path.join(root, "sentinel.md");
+      await writeFile(sentinel, "# Sentinel\n");
+      await waitUntil(() => session.findDocument(sentinel) !== undefined, 5000);
+
+      expect(session.findDocument(id)).toBeUndefined();
+      expect(session.getUnscopedRoots().flatMap(group => group.docs).some(doc => doc.id === id)).toBe(false);
+      expect(await session.ensureDocument(id)).toBeUndefined();
+      // Even a root group taken before the swap cannot render the outside file.
+      const failure = await renderDocument(staleRoots, id).then(() => null, (error: unknown) => error);
+      expect(documentErrorStatus(failure)).toBe(404);
+    } finally {
+      await session.stop();
+    }
+  }, 15_000);
 });
 
 test("a slow classification cannot publish after stop", async () => {

@@ -51,6 +51,7 @@ import { MultiAgentChatService } from "./agents";
 import { VisualReadError, VisualStore } from "./visual-store";
 import type { WorkspaceChatService } from "./service";
 import type { AssistantMessageItem } from "./types";
+import { contextReadout } from "./context-readout";
 import type { ChatTaskScheduler } from "./task-scheduler";
 import { compactWorkerEvidence, workerDismissalEvidence } from "./worker-dismissal-evidence";
 import { WORKER_DISMISSAL_ALIAS_LIMIT } from "./worker-dismissal-identity";
@@ -6207,6 +6208,33 @@ describe("OpenCode conversation inventory and history", () => {
     expect((await adapter.listConversations())[0]?.title).toBe("Investigate authenticated model discovery");
     await expectInventorySignal(inventory);
     inventory.cancel();
+  });
+
+  for (const source of ["timeline", "facts"] as const) test(`a price from an older page cannot restore usage from before compaction (${source})`, async () => {
+    const provider = new FakeProvider();
+    provider.sessions = [fixtureSession("session")];
+    if (source === "facts") {
+      // As OpenCode reads an ordinary page: the named facts, no timeline.
+      const read = provider.listMessages.bind(provider);
+      provider.listMessages = async (id, options) => {
+        const { timeline, ...page } = await read(id, options);
+        return timeline ? { ...page, ...historyFacts(timeline, (options as { timeline?: boolean }).timeline) } : page;
+      };
+    }
+    const older = { id: "a", type: "assistant", time: { created: 1 }, tokens: { input: 300 }, cost: 0.5 };
+    const compacted = { id: "b", type: "compaction", time: { created: 2 }, status: "completed", summary: "Earlier turns" };
+    const latest = { id: "c", type: "user", time: { created: 3 }, text: "Continue" };
+    provider.pages.set("first", { items: [latest], nextCursor: "older-page", configurationItems: [older, compacted, latest] });
+    const adapter = new ChatAdapter({ provider, workspacePath: process.cwd() });
+    const first = await adapter.history("session");
+    expect(first.items.find(item => item.id === "usage:a")).toMatchObject({ usage: { costUsd: 0.5 } });
+    expect(contextReadout(first.items, [], undefined, "total")).toBeUndefined();
+
+    const reply = { ...older, id: "d", time: { created: 4 }, tokens: { input: 40 } };
+    provider.pages.set("first", { items: [reply], nextCursor: "older-page", configurationItems: [older, compacted, latest, reply] });
+    const fresh = await new ChatAdapter({ provider, workspacePath: process.cwd() }).history("session");
+    expect(contextReadout(fresh.items, [], undefined, "total")?.used).toBe(40);
+    expect(fresh.items.some(item => item.id === "notice:b")).toBe(false);
   });
 
   test("every priced usage carrier rides the first page, so the cost fold sees the whole conversation", async () => {

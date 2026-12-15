@@ -35,7 +35,7 @@
 //                 operation or a reconciliation that changed the inventory.
 //                 It takes no cursor, buffers nothing, never fails, and is
 //                 independent of whether the workspace's child is running —
-//                 a stopped parent's picker still learns that its repository
+//                 a stopped parent's switcher still learns that its repository
 //                 changed.
 //
 // Lifecycle: the first subscriber opens the upstream; the last leaving

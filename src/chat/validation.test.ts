@@ -257,6 +257,18 @@ describe("chat domain validation", () => {
     })).toThrow();
   });
 
+  test("model input and output limits are independently optional positive safe integers", () => {
+    const base = { selection: { providerId: "anthropic", modelId: "claude-sonnet" }, provider: "Anthropic", name: "Claude Sonnet" };
+    const limits = { inputLimit: 200_000, outputLimit: 8_192 };
+    expect(parseChatModel({ ...base, ...limits })).toMatchObject(limits);
+    for (const key of ["inputLimit", "outputLimit"]) {
+      expect(parseChatModel({ ...base, [key]: 1 })).toMatchObject({ [key]: 1 });
+      for (const invalid of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, "8192", null]) {
+        expect(() => parseChatModel({ ...base, ...limits, [key]: invalid })).toThrow(`model ${key}`);
+      }
+    }
+  });
+
   test("declared-default model and mode metadata round-trips; malformed values are rejected", () => {
     const base = { selection: { providerId: "anthropic", modelId: "default" }, provider: "Anthropic", name: "Default (recommended)" };
     expect(parseChatModel({

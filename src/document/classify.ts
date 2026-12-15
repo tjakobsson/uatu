@@ -1,6 +1,6 @@
-import { promises as fs } from "node:fs";
 import path from "node:path";
 
+import { isUncontained, openContainedFile } from "./contained-file";
 import { languageForName } from "./languages";
 import type { DocumentKind } from "../shared/types";
 import { mediaKind } from "../shared/media";
@@ -172,15 +172,18 @@ export function classifyFileName(fileName: string): DocumentKind | null {
   return null;
 }
 
-export async function classifyFile(absolutePath: string, name?: string): Promise<DocumentKind> {
-  return classifyFileName(name ?? path.basename(absolutePath)) ?? await sniffBinary(absolutePath);
+// A single-file root trusts its parent. Directory scans pass the watch root
+// so the sniff also checks every intervening directory.
+export async function classifyFile(absolutePath: string, name?: string, rootPath = path.dirname(absolutePath)): Promise<DocumentKind> {
+  return classifyFileName(name ?? path.basename(absolutePath)) ?? await sniffBinary(absolutePath, rootPath);
 }
 
-async function sniffBinary(absolutePath: string): Promise<DocumentKind> {
+async function sniffBinary(absolutePath: string, rootPath: string): Promise<DocumentKind> {
   let handle;
   try {
-    handle = await fs.open(absolutePath, "r");
-  } catch {
+    ({ handle } = await openContainedFile(rootPath, absolutePath));
+  } catch (error) {
+    if (isUncontained(error)) throw error;
     return "binary";
   }
 

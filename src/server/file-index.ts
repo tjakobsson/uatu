@@ -2,6 +2,7 @@ import type { Stats } from "node:fs";
 import { lstat } from "node:fs/promises";
 import path from "node:path";
 import { classifyFile, classifyFileName } from "../document/classify";
+import { statContainedFile, UNCONTAINED } from "../document/contained-file";
 import type { DiscoveryState, DocumentReference, DocumentRoot, RevisionedDocument, RevisionedFolder, RevisionedRoot } from "../shared/document-updates";
 import { isFollowableFile } from "../shared/types";
 import type { IgnoreMatcher } from "../ignore/engine";
@@ -23,7 +24,7 @@ export const IGNORED_LANE_PATCH_LIMIT = 1024;
 // render reaches Recent; at most this many per root, newest first.
 export const IGNORED_WINDOW_LIMIT = 2000;
 
-type Job = { id: string; stats?: Stats; order: number; live: boolean; attempts: number };
+type Job = { id: string; stats?: Stats; order: number; live: boolean; attempts: number; duplicate?: FileFingerprint };
 export type FileIndexBatch = {
   followCandidates?: { id: string; order: number }[];
   upserts: RevisionedDocument[];
@@ -263,12 +264,19 @@ export class FileIndex {
     // The same state discovered twice (a listed level is admitted directly
     // and then read by the watcher) is not a new revision. A change report is
     // an edit; ctime still separates an equal-mtime save.
-    if (event === "add" && stats && !this.current.has(id)) {
+    const live = !priority && (event === "change" || this.ready);
+    let duplicate: FileFingerprint | undefined;
+    if (event === "add" && stats) {
       const known = this.fingerprints.get(id);
       const doc = this.documents.get(id) ?? this.pending.get(id)?.doc ?? this.lanePending.get(id)?.doc;
-      if (known && doc?.revision === known.revision && sameFileFingerprint(known.value, fileFingerprint(stats))) return;
+      if (known && doc?.revision === known.revision && sameFileFingerprint(known.value, stats)) {
+        if (!live) return;
+        // A poller can report the same inode through a new directory link.
+        // Keep active transfers until the queued path check settles.
+        duplicate = known.value;
+      }
     }
-    if (["add", "change", "unlink", "unlinkDir"].includes(event)) {
+    if (!duplicate && ["add", "change", "unlink", "unlinkDir"].includes(event)) {
       this.fingerprints.delete(id);
       this.options.onInvalidate?.(id, event === "unlinkDir");
     }
@@ -286,7 +294,7 @@ export class FileIndex {
     if (event !== "add" && event !== "change") return;
     this.cancelRetry(id);
     this.current.set(id, order);
-    const job: Job = { id, stats, order, live: !priority && (event === "change" || this.ready), attempts: 0 };
+    const job: Job = { id, stats, order, live, attempts: 0, duplicate };
     this.track(id, true);
     if (priority && stats && classifyFileName(path.basename(id)) !== null) {
       this.run(job);
@@ -491,8 +499,12 @@ export class FileIndex {
     this.pathWaiters.clear();
   }
 
+  private get rootPath(): string {
+    return this.entry.kind === "dir" ? this.entry.absolutePath : this.entry.parentDir;
+  }
+
   private track(id: string, add: boolean): void {
-    const rootPath = this.entry.kind === "dir" ? this.entry.absolutePath : this.entry.parentDir;
+    const rootPath = this.rootPath;
     for (let parent = path.dirname(id); ; parent = path.dirname(parent)) {
       if (add) {
         let members = this.directories.get(parent);
@@ -580,14 +592,27 @@ export class FileIndex {
 
   private async process(job: Job): Promise<void> {
     try {
-      if (!job.stats) this.options.onWork?.("stat");
-      const stats = job.stats ?? await (this.options.stat ?? lstat)(job.id) as Stats;
+      // Discovery's metadata is the observer's own lstat from a walk that
+      // never descends through a link, and a targeted request carries metadata
+      // already checked below the root. A live event's metadata is not
+      // trusted: the polling observer (`fs.watchFile`) follows links, and a
+      // directory on the path may have become one. It is re-read below the
+      // root, which refuses (UNCONTAINED) a path that crosses a link.
+      const trusted = job.stats !== undefined && !job.live;
+      if (!trusted) this.options.onWork?.("stat");
+      const stats = trusted ? job.stats! : await (this.options.stat ?? (id => statContainedFile(this.rootPath, id)))(job.id);
       const valid = () => !this.stopped && this.current.get(job.id) === job.order;
       if (!valid()) return;
       if (!stats.isFile() || !this.policy.accepts(job.id, stats)) { this.remove(job.id, job.order); return; }
+      if (job.duplicate) {
+        if (sameFileFingerprint(job.duplicate, stats)) return;
+        job.duplicate = undefined;
+        this.fingerprints.delete(job.id);
+        this.options.onInvalidate?.(job.id, false);
+      }
       const name = path.basename(job.id);
       this.options.onWork?.("classify");
-      const kind = classifyFileName(name) ?? await (this.options.classify ?? classifyFile)(job.id, name);
+      const kind = classifyFileName(name) ?? await (this.options.classify ?? classifyFile)(job.id, name, this.rootPath);
       if (!valid()) return;
       const relative = rootRelative(this.entry, job.id)!;
       const inside = this.ignoredFolders.isInside(relative);
@@ -612,7 +637,7 @@ export class FileIndex {
       }
     } catch (error) {
       if (this.stopped || this.current.get(job.id) !== job.order) return;
-      if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) this.remove(job.id, job.order);
+      if (["ENOENT", "ENOTDIR", UNCONTAINED].includes((error as NodeJS.ErrnoException).code ?? "")) this.remove(job.id, job.order);
       else if (job.attempts < 2) {
         // Retain the job's generation while its retry is outstanding.
         const retry = { ...job, stats: undefined, attempts: job.attempts + 1 };
