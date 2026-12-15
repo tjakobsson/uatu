@@ -126,6 +126,18 @@ Tasks marked **(provisional: Q1)** or **(provisional: Q2)** depend on the open s
 - [x] 10.6 The PR files scope's failed state with Retry (`?pr=999`), the switcher's PR rows ending line 2 in an ellipsis on a phone, and the touch review dialog's evidence captured from its top. Verify with `pull-request-read.e2e.ts`, `switcher-pull-requests.e2e.ts` and `pull-request-review-touch.e2e.ts`.
 - Not done this round: a thumb-reachable review button at the bottom of a phone (the pinned tabs row holds it by design; moving it is a redesign), larger tab and mode labels, further disclosure in the pane's summary (Details already opens as a floating panel), and a remediation step for a checkout remote other than `origin`.
 
+## 11. UX round 2 (scored review of PR #659)
+
+- [x] 11.1 Phone: folded on the base, a Base badge stays beside the chooser; the document still starts within 220px. Verify with `pull-request-file.e2e.ts` ("a Base badge stays").
+- [x] 11.2 Desktop preview under 760px (Chat open): the file bar folds as on touch, the eyebrow goes and Files changed reads Files; the heading starts at about y=225, not 382. Verify with `pull-request-file.e2e.ts` ("a narrow preview beside Chat").
+- [x] 11.3 Touch Source: a marked line's tap target is a 44px band without a taller line. Verify with `pull-request-file.e2e.ts` ("44px tall").
+- [x] 11.4 Phone: the file view's `#n` opens Conversation in one tap. Verify with `pull-request-file.e2e.ts` ("opens Conversation in one tap").
+- [x] 11.5 The tabs row's Review / Finish review carries ⏸ and the reason while sending is paused; a viewed pull request stays viewed when the credential goes. Verify with `pull-request-read.e2e.ts` ("sending pauses") and `pull-request-store.test.ts`.
+- [x] 11.6 The PR files tree's rows are named with their threads, pending comments and line counts; Diff's hover `+` is named and out of the Tab order. Verify with `pull-request-file.e2e.ts` and `pull-request-scope-model.test.ts`.
+- [x] 11.7 Unreadable pull request: the preview explains (Retry, Browse pull requests…); the pane keeps one line with the sidebar's one Retry; the scope bar says `Couldn't read #n`. Verify with `pull-request-read.e2e.ts` ("an unresolvable URL").
+- [x] 11.8 Screenshots: Rendered's marker keeps clear of its block's text; the touch title keeps the file's name whole under its directory; the Viewing strip keeps `#n` whole; the pull request header is opaque, so nothing scrolled under it shows through as a blurred strip. Verify with `pull-request-file.e2e.ts`.
+- Not done this round: Diff line numbers on touch stay 20px tall rows (every row is already a full-width tap target, and the file header's 44px Comment opens a composer with a line picker; a 44px target per line needs taller lines); a guided file-by-file review flow; moving review controls near the bottom tab bar.
+
 ## Workflow follow-up
 
 - Archive the change after review and merge, then verify that the archived specs contain the new capabilities and the modified requirements.

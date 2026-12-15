@@ -70,6 +70,7 @@ Each repository's GitHub summary SHALL carry one status: `ready`, `no-pull-reque
 - **THEN** the view's banner explains it once, the pane shows a one-line `Rate-limited · sending paused` tag with Retry, and the Files pane does not repeat it
 - **AND** when GitHub named the reset time and it is still ahead, both say when sending can resume: the tag reads `sending paused until 14:32` and the banner `the limit resets at 14:32, in 12 min`
 - **AND** the review bar says only why its own Discard and Finish buttons wait
+- **AND** the tabs row's Review (or Finish review) carries a ⏸ mark with the reason as its description and tooltip, so the pause is in sight where the banner and the pane aren't (the file view, a phone's Preview tab)
 
 #### Scenario: Retrying from a stale notice
 - **WHEN** the user activates Retry on a stale notice
@@ -372,11 +373,15 @@ The pull request view SHALL have a same-origin URL naming the pull request numbe
 #### Scenario: Pull request cannot be loaded
 - **WHEN** the URL names an unknown repository, a pull request that does not exist, or a repository whose GitHub status is not ready
 - **THEN** the view explains why the pull request is unavailable and the sidebar remains usable
-- **AND** the Pull request pane and the Files pane's pull request scope say the same (`Couldn't read pull request #999` and GitHub's reason), each with Retry; the scope shows no file count and no Changed / All files switch until the pull request reads
+- **AND** the preview is the explanation (GitHub's reason, Retry and Browse pull requests…); the Pull request pane keeps one line, `Couldn't read #999 · the preview says why`, with the sidebar's one Retry, and the Files pane's scope bar says `Couldn't read #999` with no file count and no Changed / All files switch until the pull request reads
 
 #### Scenario: A viewed pull request without a credential
 - **WHEN** GitHub isn't connected and the user opens `?pr=639`
 - **THEN** the header still names `Pull request #639` (`#639 · <owner>/<repo> · GitHub not connected`), the main card gives the full guidance to connect GitHub, and the Pull request pane says it in one short line with a link to connect, so the message is said once
+
+#### Scenario: The credential goes while a pull request is viewed
+- **WHEN** #639 is viewed and GitHub stops answering about the branch (the credential is gone), after it had said which pull request is the branch's own
+- **THEN** #639 stays viewed: the sidebar keeps the Viewing line, `#639` in the Pull request pane's header and the `PR #639 files` scope, as the preview keeps #639, until the branch or the repository changes
 
 #### Scenario: A thread's place survives reload and Back / Forward
 - **WHEN** the reviewer chooses `View in diff →` on a thread in Conversation, then reloads, or goes Back to Conversation and Forward again
@@ -406,6 +411,10 @@ Choosing **View here** for a pull request SHALL make it what Files and Preview s
 #### Scenario: The Files options act on the workspace tree only
 - **WHEN** a viewed pull request's files are shown in the Files pane
 - **THEN** the Files options (ignored files, file types) and the tree's filters are hidden, so nothing changes the workspace tree out of sight, and they are back with the workspace tree
+
+#### Scenario: A changed file's row is named with its marks
+- **WHEN** the scope's row for `docs/terminal.md` shows one open thread and its line counts
+- **THEN** its accessible name says them too: `terminal.md, 1 open thread, 16 added, 1 deleted lines` (and pending comments when there are any)
 
 #### Scenario: One file order everywhere
 - **WHEN** a pull request changes `README.md`, `docs/pr-review.md` and `docs/hub.md`
