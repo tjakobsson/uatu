@@ -2159,12 +2159,9 @@ export class ChatAdapter {
         revokedChildren.add(child);
         this.revokeChildAttribution(id, child);
       }
-      if (whole.hiddenWorkerResultIds?.length) {
-        page = { ...page, hiddenWorkerResultIds: [...new Set([...(page.hiddenWorkerResultIds ?? []), ...whole.hiddenWorkerResultIds])] };
-      }
-      if (whole.workerResultFallbacks?.length) {
-        page = { ...page, workerResultFallbacks: [...(page.workerResultFallbacks ?? []), ...whole.workerResultFallbacks] };
-      }
+      // The rows restored from this timeline are judged by its evidence too.
+      for (const resultId of whole.hiddenWorkerResultIds ?? []) hiddenReports.add(resultId);
+      fallbackRelations.push(...whole.workerResultFallbacks ?? []);
       visibleTimeline = whole.timeline;
     }
     if (coverage && (coverage.dirty() || visibility && visibility.boundaryId !== currentBoundary)) {

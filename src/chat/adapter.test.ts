@@ -5821,6 +5821,40 @@ describe("native result fallback supersession", () => {
   }
 });
 
+test("a changed revert boundary judges the whole timeline's restored rows by that read's fallback relations", async () => {
+  let boundary: string | null = null;
+  const provider = Object.assign(new FakeProvider(), { waitForEventStream: async (_signal: AbortSignal) => {}, getHistoryRevertBoundary: async () => boundary });
+  provider.sessions = [fixtureSession("parent")];
+  provider.agent.capabilities.push("reversible-history");
+  const state = () => ({ staged: boundary !== null, canUndo: true, canRedo: boundary !== null, revertedMessages: [] });
+  provider.getReversibleHistoryState = async () => state();
+  provider.undo = provider.redo = provider.revert = provider.restore = async () => ({ outcome: "nothing-to-redo", state: state() });
+  const fallback: Extract<ConversationItem, { type: "notice" }> = { id: "notice:result", type: "notice", createdAt: 2, level: "info", message: "Native result" };
+  const worker: BackgroundTaskItem = { id: "task:worker", type: "background_task", taskId: "worker", taskType: "agent", description: "Worker",
+    createdAt: 1, status: "completed", summary: "Native result", resultId: "result", childConversationId: "child" };
+  const relation = { resultId: "result", childConversationId: "child", fallback, report: { status: "completed" as const, summary: "Native result" } };
+  const visibility = () => ({ boundaryId: boundary, state: state(), excludedItemIds: [] });
+  const timelineReads: number[] = [];
+  provider.listMessages = async (_id, options: Parameters<ChatProvider["listMessages"]>[1]) => {
+    if (boundary === null) return { items: [], timeline: [], accounting: [], revertVisibility: visibility() };
+    // The steady page reads facts only; the boundary it reports makes the
+    // adapter read the whole timeline, which alone carries the restored rows
+    // and the relation that says the worker represents the notice.
+    if (!options.timeline) return { items: [], accounting: [], revertVisibility: visibility() };
+    timelineReads.push(options.limit);
+    return { items: [], timeline: [worker, fallback], accounting: [], workerResultFallbacks: [relation], revertVisibility: visibility() };
+  };
+  const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), coalesceWindowMs: 0 });
+  try {
+    await adapter.history("parent");
+    boundary = "restored-boundary";
+    const restored = await adapter.history("parent");
+    expect(timelineReads).toEqual([1]);
+    expect(restored.items.some(item => item.id === worker.id)).toBe(true);
+    expect(restored.items.some(item => item.id === fallback.id)).toBe(false);
+  } finally { await adapter.dispose(); }
+});
+
 describe("native optional accounting ownership", () => {
   const launcher = (id: string, childConversationId: string): ToolItem => ({
     id, type: "tool", name: "subagent", status: "completed", createdAt: 1, input: "{}", childConversationId,
