@@ -6,12 +6,14 @@
 // (deny, ignore, realpath containment), limited to the token's root.
 //
 // Every response carries the sandbox CSP, so the page keeps an opaque origin
-// wherever its URL is opened. The mode segment chooses the network policy:
+// wherever its URL is opened. The mode segment chooses the network policy,
+// and must name the mode the token was minted for (any other is refused):
 //   w   workspace only: default-src is this token's path
 //   x   external resources allowed
 //   wn  w with page scripts disabled (only a nonce-tagged script may run)
 //   xn  x with page scripts disabled
-// Relative URLs keep the segment, so a page's assets inherit its mode.
+// Relative URLs keep the segment, so a page's assets inherit its mode; each
+// mode needs its own token.
 //
 // HTML pages get the frame bridge tag and source-line attributes through the
 // `transformHtml` seam (server/html-view-bridge.ts); the bridge script itself
@@ -66,6 +68,7 @@ export function mintHtmlViewUrl(options: {
   mode?: HtmlViewMode;
 }): string | null {
   const { tokens, entries, basePath, documentId } = options;
+  const mode = options.mode ?? "w";
   const rootIndex = entries.findIndex(entry => {
     if (options.rootId !== undefined && entry.absolutePath !== options.rootId) return false;
     if (entry.kind === "file") return entry.absolutePath === documentId;
@@ -74,7 +77,7 @@ export function mintHtmlViewUrl(options: {
   });
   if (rootIndex < 0) return null;
   const relative = path.relative(htmlViewRootDirectory(entries[rootIndex]!), documentId).split(path.sep).join("/");
-  return htmlViewUrl(basePath, tokens.mint(rootIndex), options.mode ?? "w", rootIndex, relative);
+  return htmlViewUrl(basePath, tokens.mint(rootIndex, mode), mode, rootIndex, relative);
 }
 
 // The CSP for one response. `source` is the absolute token-path source; the
@@ -214,7 +217,7 @@ export function createHtmlViewHandler(deps: HtmlViewDeps): (request: Request) =>
   const serveRenderWrapper = async (request: Request, url: URL, token: string, mode: HtmlViewMode): Promise<Response> => {
     const wrapper = deps.renderWrapper;
     if (!wrapper) return notFound();
-    const rootIndex = deps.tokens.acceptedRoot(token);
+    const rootIndex = deps.tokens.acceptedRoot(token, mode);
     const { entries, respectGitignore } = deps.getPolicy();
     const entry = rootIndex === null ? undefined : entries[rootIndex];
     if (rootIndex === null || !entry) return refused(request);
@@ -268,7 +271,7 @@ export function createHtmlViewHandler(deps: HtmlViewDeps): (request: Request) =>
     const bridge = parseTokenFilePath(url.pathname, deps.basePath, HTML_VIEW_BRIDGE_PATH);
     if (bridge) {
       if (deps.bridgeScript === undefined) return notFound();
-      if (!deps.tokens.acceptAnyRoot(bridge.token)) return refused(request);
+      if (!deps.tokens.acceptAnyRoot(bridge.token, bridge.mode)) return refused(request);
       const tokenPath = `${deps.basePath}${HTML_VIEW_SEGMENT}/${bridge.token}/${bridge.mode}/`;
       const body = new TextEncoder().encode(deps.bridgeScript);
       return new Response(request.method === "HEAD" ? null : body, { headers: {
@@ -283,7 +286,7 @@ export function createHtmlViewHandler(deps: HtmlViewDeps): (request: Request) =>
     const { token, mode, rootIndex, rest } = parsed;
     const { entries, respectGitignore } = deps.getPolicy();
     const entry = entries[rootIndex];
-    if (!entry || !deps.tokens.accept(token, rootIndex)) return refused(request);
+    if (!entry || !deps.tokens.accept(token, rootIndex, mode)) return refused(request);
 
     const resolved = await resolveStaticFileRequest(`/${rest}`, [entry], { respectGitignore });
     if (resolved.status !== "found") return notFound();

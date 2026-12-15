@@ -2,6 +2,7 @@ import { SESSION_REPLAY_RESYNC_HEADER } from "../session-contract/headers";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
 import { encodeReplayCursor } from "../chat/replay";
+import { RENDER_CLAIM_TIMEOUT_MS } from "../chat/uatu-tools/render-requests";
 import { MetricsRegistry } from "../debug/metrics";
 import { upstreamActiveGauge, upstreamCounter } from "../debug/stream-metrics";
 import { documentContextKey, type LiveEnvelope } from "../shared/live-protocol";
@@ -2429,6 +2430,58 @@ describe("render topic (add-html-view-and-agent-render 7.3)", () => {
     upstream.push(request("alice", "r1", "opencode:a"));
     await waitFor(() => notices(page.envelopes).length === 1, "delivery");
     expect(notices(page.envelopes)[0]).toMatchObject({ conversationId: "opencode:a" });
+  });
+
+  test("a tab that reattaches to a shared upstream gets its user's recent requests, never another user's, until the claim timeout", async () => {
+    const child = fakeSource();
+    const clock = { now: 1_000_000 };
+    const live = broker(child.source, { now: () => clock.now });
+    // Bob keeps the shared upstream open while Alice's tab reconnects.
+    const bobTab = sink();
+    live.subscribe(bobTab, "ws", { topic: "render" }, { user: "bob" });
+    const aliceBefore = sink();
+    const aliceAttachment = live.subscribe(aliceBefore, "ws", { topic: "render" }, { user: "alice" });
+    await waitFor(() => child.opened.length === 1, "render upstream");
+    child.opened[0]!.push(": open\n\n");
+    await waitFor(() => kinds(bobTab.envelopes).includes("ready"), "ready");
+    aliceAttachment.detach();
+    // Emitted in the gap: nobody of Alice's is attached.
+    child.opened[0]!.push(request("alice", "r1"));
+    child.opened[0]!.push(request("bob", "r2"));
+    await waitFor(() => notices(bobTab.envelopes).length === 1, "bob's request");
+    const aliceAfter = sink();
+    live.subscribe(aliceAfter, "ws", { topic: "render" }, { user: "alice" });
+    expect(child.opened).toHaveLength(1);
+    expect(notices(aliceAfter.envelopes).map(notice => notice.requestId)).toEqual(["r1"]);
+    expect(JSON.stringify(aliceAfter.envelopes)).not.toContain("\"user\"");
+    // Bob's other tab gets only Bob's, up to the claim timeout.
+    clock.now += RENDER_CLAIM_TIMEOUT_MS - 1;
+    const bobOther = sink();
+    live.subscribe(bobOther, "ws", { topic: "render" }, { user: "bob" });
+    expect(notices(bobOther.envelopes).map(notice => notice.requestId)).toEqual(["r2"]);
+    // A request whose claim timed out is not replayed.
+    clock.now += 1;
+    const aliceLater = sink();
+    live.subscribe(aliceLater, "ws", { topic: "render" }, { user: "alice" });
+    expect(notices(aliceLater.envelopes)).toEqual([]);
+  });
+
+  test("a request the child reports closed is not resent to a tab that attaches", async () => {
+    const child = fakeSource();
+    const live = broker(child.source);
+    const bobTab = sink();
+    live.subscribe(bobTab, "ws", { topic: "render" }, { user: "bob" });
+    await waitFor(() => child.opened.length === 1, "render upstream");
+    child.opened[0]!.push(": open\n\n");
+    child.opened[0]!.push(request("alice", "r1"));
+    child.opened[0]!.push(request("alice", "r2"));
+    child.opened[0]!.push(`event: render-closed\ndata: ${JSON.stringify({ requestId: "r1" })}\n\n`);
+    child.opened[0]!.push(request("bob", "r3"));
+    await waitFor(() => notices(bobTab.envelopes).length === 1, "bob's request");
+    const aliceTab = sink();
+    live.subscribe(aliceTab, "ws", { topic: "render" }, { user: "alice" });
+    expect(notices(aliceTab.envelopes).map(notice => notice.requestId)).toEqual(["r2"]);
+    expect(JSON.stringify(bobTab.envelopes)).not.toContain("render-closed");
   });
 
   test("a malformed or unattributed request is dropped, and the topic needs the stream's user", async () => {

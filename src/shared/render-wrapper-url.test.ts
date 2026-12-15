@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { isRenderWrapperPath, renderPagePath, renderWrapperUrl } from "./render-wrapper-url";
+import { isRenderWrapperPath, pageResourcePath, renderPagePath, renderWrapperUrl } from "./render-wrapper-url";
 
 describe("render wrapper URLs", () => {
   test("a page URL maps to its wrapper URL in the same token path", () => {
@@ -14,6 +14,17 @@ describe("render wrapper URLs", () => {
     expect(renderPagePath("https://h/s/w/html-view/TOK/xn/__uatu/render?path=docs%2Fguide.md")).toBe("docs/guide.md");
     expect(renderPagePath("https://h/s/w/html-view/TOK/w/0/site/other%20page.html")).toBe("site/other page.html");
     expect(renderPagePath("https://h/s/w/elsewhere")).toBeNull();
+  });
+
+  test("a page's resource maps to its path only within the page's token path and root", () => {
+    const page = "https://h/s/w/html-view/TOK/w/0/site/index.html";
+    expect(pageResourcePath(page, "https://h/s/w/html-view/TOK/w/0/site/style.css?v=2")).toBe("site/style.css");
+    expect(pageResourcePath(page, "https://h/s/w/html-view/TOK/w/0/img/a%20b.png")).toBe("img/a b.png");
+    expect(pageResourcePath(page, "https://h/s/w/html-view/TOK/w/1/site/style.css")).toBeNull();
+    expect(pageResourcePath(page, "https://h/s/w/html-view/OTHER/w/0/site/style.css")).toBeNull();
+    expect(pageResourcePath(page, "https://h/s/w/html-view/TOK/w/__uatu/bridge.js")).toBeNull();
+    expect(pageResourcePath(page, "https://cdn.example/s/w/html-view/TOK/w/0/site/style.css")).toBeNull();
+    expect(pageResourcePath("https://h/s/w/html-view/TOK/xn/__uatu/render?path=a.md", "https://h/s/w/html-view/TOK/xn/0/a.png")).toBeNull();
   });
 
   test("only Markdown, AsciiDoc and SVG go through the wrapper", () => {

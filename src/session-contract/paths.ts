@@ -101,6 +101,8 @@ export const INTERNAL_SESSION_PATHS: readonly { path: string; method: "GET" | "P
 // SSE event names on the internal streams.
 export const SESSION_ACTIVITY_EVENT = "activity";
 export const SESSION_RENDER_EVENT = "render";
+// A render request that can no longer be claimed: `{requestId}`.
+export const SESSION_RENDER_CLOSED_EVENT = "render-closed";
 // A conversation stream opens with this event, whose data names the cursor
 // its live events follow: `{ "cursor": "<replay cursor>" }`. A subscriber
 // that asked for no cursor (the Hub's broker opening a shared stream) learns

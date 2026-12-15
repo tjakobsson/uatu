@@ -16,9 +16,17 @@
 // fetched it and is used once, when the switches choose `w`; any other mount
 // mints a new one. Tokens slide on use, so a frame shown at least once an
 // hour stays valid.
+//
+// A change to a workspace file the page loaded (a stylesheet, script, image
+// or fetch, as the bridge reports them per load) also reloads the page in
+// place, scroll kept, while the frame's document is still the selection and
+// shown rendered. A change to the shown file itself reloads through mount.ts.
 
 import { appUrl } from "../shared/app-url";
+import { onDocumentsChanged } from "../shell/document-changes";
 import { presentationLocalStorage } from "../shell/presentation-storage";
+import { appState } from "../shell/state";
+import { findDocumentById } from "../shell/storage";
 import { connectFrameBridge, type BridgeElement, type BridgeSelection, type FrameBridgeConnection } from "./frame-bridge/host";
 import {
   externalBlockedHost,
@@ -39,6 +47,12 @@ type HtmlFrame = {
   scrollY: number;
   // Hosts the loaded page was refused, for the blocked-resources notice.
   blockedHosts: Set<string>;
+  // The workspace files the loaded page fetched (root-relative path → the
+  // revision seen), and the shown file's own revision at its load.
+  resources: Map<string, string>;
+  ownRevision: string;
+  // Bumped by each in-place reload, so an older one's mint yields.
+  reloads: number;
 };
 
 function requireElement<T extends Element>(selector: string): T {
@@ -118,6 +132,49 @@ export async function htmlFrameUrl(payload: HtmlFramePayload): Promise<string | 
   return mintFrameUrl(payload.id, prefs);
 }
 
+// A document's revision as the index knows it, or "missing".
+function revisionOf(rootId: string | undefined, relativePath: string): string {
+  if (rootId === undefined) return "missing";
+  const root = appState.roots.find(candidate => candidate.id === rootId);
+  const doc = root?.docs.find(candidate => candidate.relativePath === relativePath);
+  return doc ? String(doc.revision ?? doc.mtimeMs) : "missing";
+}
+
+function ownRevisionOf(documentId: string): string {
+  const doc = findDocumentById(documentId);
+  return doc ? String(doc.revision ?? doc.mtimeMs) : "missing";
+}
+
+// Whether the frame's document is still selected and shown rendered.
+function frameIsCurrent(frame: HtmlFrame): boolean {
+  return current === frame && frame.iframe.isConnected && appState.previewMode.kind === "document"
+    && appState.selectedId === frame.documentId && appState.viewMode === "rendered";
+}
+
+// Reloads the page on screen on a fresh token, scroll kept (onReady).
+async function reloadInPlace(frame: HtmlFrame): Promise<void> {
+  const reload = ++frame.reloads;
+  const frameUrl = await mintFrameUrl(frame.documentId, frame.prefs);
+  if (!frameUrl || reload !== frame.reloads || !frameIsCurrent(frame)) return;
+  navigate(frame, frameUrl);
+}
+
+onDocumentsChanged(() => {
+  const frame = current;
+  if (!frame || frame.resources.size === 0 || !frameIsCurrent(frame)) return;
+  // The shown file's own edit reloads through mount.ts.
+  if (ownRevisionOf(frame.documentId) !== frame.ownRevision) return;
+  const rootId = findDocumentById(frame.documentId)?.rootId;
+  let changed = false;
+  for (const [path, seen] of frame.resources) {
+    const now = revisionOf(rootId, path);
+    if (now === seen) continue;
+    frame.resources.set(path, now);
+    changed = true;
+  }
+  if (changed) void reloadInPlace(frame);
+});
+
 function navigate(frame: HtmlFrame, frameUrl: string): void {
   frame.blockedHosts.clear();
   // With srcdoc present the frame ignores src; set src first so removing
@@ -169,9 +226,13 @@ export function presentHtmlFrame(payload: HtmlFramePayload, frameUrl: string): {
     prefs: readHtmlViewPrefs(presentationLocalStorage(), payload.id),
     scrollY: 0,
     blockedHosts: new Set(),
+    resources: new Map(),
+    ownRevision: ownRevisionOf(payload.id),
+    reloads: 0,
     bridge: connectFrameBridge(iframe, {
       onReady: () => {
         if (current !== frame) return;
+        frame.ownRevision = ownRevisionOf(frame.documentId);
         if (frame.scrollY > 0) frame.bridge.restoreScroll(frame.scrollY);
         notifyFrameListeners("onPageLoad");
       },
@@ -188,6 +249,13 @@ export function presentHtmlFrame(payload: HtmlFramePayload, frameUrl: string): {
       },
       onPickCancel: () => {
         if (current === frame) notifyFrameListeners("onPickCancel");
+      },
+      // Each report lists everything the current load fetched so far, so it
+      // replaces the list (a page reached by a link has its own).
+      onResources: paths => {
+        if (current !== frame) return;
+        const rootId = findDocumentById(frame.documentId)?.rootId;
+        frame.resources = new Map(paths.map(path => [path, frame.resources.get(path) ?? revisionOf(rootId, path)]));
       },
       onCspViolation: violation => {
         if (current !== frame) return;

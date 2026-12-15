@@ -71,3 +71,37 @@ describe("render snapshot", () => {
     expect(snapshot.outline.split("\n").at(-1)).toContain("outline truncated");
   });
 });
+
+describe("render snapshot of display:contents", () => {
+  test("walks the children of a display:contents element without describing it", () => {
+    const { document, window } = parseHTML(`<html><body>
+      <div style="display:contents"><button>Inside</button><p>Visible words</p></div>
+      <ul style="display:contents"><li>contents item</li></ul>
+      <p style="display:contents">Loose paragraph</p>
+      <div style="display:none"><button>Gone</button></div>
+    </body></html>`);
+    // linkedom has no layout: emulate the browser, where checkVisibility is
+    // false for a display:contents element (it has no box) and for anything
+    // inside display:none.
+    const displayOf = (element: Element) => (element as unknown as { style: { display: string } }).style?.display ?? "";
+    (window as unknown as { getComputedStyle: (element: Element) => { display: string } }).getComputedStyle = element => ({ display: displayOf(element) });
+    const proto = Object.getPrototypeOf(Object.getPrototypeOf(document.body)) as { checkVisibility?: () => boolean };
+    let probe: Element | null;
+    proto.checkVisibility = function (this: Element) {
+      if (displayOf(this) === "contents") return false;
+      for (probe = this; probe; probe = probe.parentElement) if (displayOf(probe) === "none") return false;
+      return true;
+    };
+    try {
+      const { outline } = buildSnapshot(document.body, createRefTable("dc"));
+      expect(outline).toContain('- button "Inside"');
+      expect(outline).toContain('- text "Visible words"');
+      expect(outline).toContain('- listitem "contents item"');
+      expect(outline).not.toContain("- list ");
+      expect(outline).toContain('- text "Loose paragraph"');
+      expect(outline).not.toContain("Gone");
+    } finally {
+      delete proto.checkVisibility;
+    }
+  });
+});

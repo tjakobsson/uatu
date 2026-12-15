@@ -341,6 +341,21 @@ describe("render request routes", () => {
     expect(render.prompters.latest("opencode:local")).toBe("alice");
   });
 
+  test("sending another user's queued message now does not make the sender the prompter", async () => {
+    const authority = createChildPolicyAuthority("project", "/s/project/");
+    const render = new RenderRequests();
+    const table = routes(new FakeChatService(), "/s/project/", undefined, undefined, readChildPolicyBootstrap(authority.bootstrap()), undefined, render);
+    const handler = table["/s/project/api/chat/conversations/:conversationId/queue/:messageId/send-now"] as Post;
+    const path = "/s/project/api/chat/conversations/opencode:local/queue/held-1/send-now";
+    const body = JSON.stringify({ requestId: "send-1" });
+    // Alice's prompt was queued and recorded her; Bob sends it now.
+    render.prompters.record("opencode:local", "alice");
+    const policy = authority.sign({ method: "POST", pathname: path, body }, { principal: "bob", revision: 1, autoBackgroundOnSteer: false });
+    const response = await handler.POST(request(path, { method: "POST", headers: { origin: "http://127.0.0.1:4711", "content-type": "application/json", [CHILD_POLICY_HEADER]: policy }, body }, { conversationId: "opencode:local", messageId: "held-1" }));
+    expect(response.ok).toBe(true);
+    expect(render.prompters.latest("opencode:local")).toBe("alice");
+  });
+
   test("the render stream, claim and result: only the request's user claims, the first claim wins, and the result settles the call", async () => {
     const published: Array<[string, string | null]> = [];
     const render = new RenderRequests({ publishPage: (id, page) => published.push([id, page]) });

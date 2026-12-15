@@ -54,7 +54,7 @@ import {
 } from "./state-dir";
 import { HubPreferencesStore } from "./preferences";
 import { PersonalChatPreferencesStore } from "./personal-chat-preferences";
-import { ReviewCommentStore } from "./review-comments";
+import { REVIEW_COMMENT_PURGE_INTERVAL_MS, ReviewCommentStore } from "./review-comments";
 import { WorkerDismissalsStore } from "./worker-dismissals";
 import { createWorktreeRenameGuard } from "./worktree-rename-guard";
 import { WorktreeJournal, WorktreeProvenanceStore } from "./worktree-journal";
@@ -350,6 +350,9 @@ export async function runHub(options: RunHubOptions): Promise<void> {
   const activityMarks = new ActivityMarkStore(activityMarksPath(stateRoot));
   const credentialMetadata = new CredentialMetadataStore(credentialsPath(stateRoot));
   await Promise.all([personalState.load(), credentialMetadata.load(), activityMarks.load(), workerDismissals.load(), reviewComments.load()]);
+  // Expired review comments leave storage even when nobody reads them (the
+  // load above purged the ones that expired while the Hub was down).
+  setInterval(() => { void reviewComments.purgeExpired().catch(() => undefined); }, REVIEW_COMMENT_PURGE_INTERVAL_MS).unref();
   const credentialTokens = new CredentialTokenStore(credentialTokenStorePath(stateRoot));
   const credentialToolStore = new CredentialToolOverrideStore(credentialToolsPath(stateRoot));
   const credentialTools = new CredentialToolManager(

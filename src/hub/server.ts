@@ -1842,13 +1842,26 @@ export function createHubFetchHandler(deps: HubDeps) {
         || request.headers.has("x-hub-user") || request.headers.has("x-hub-account")) {
         return json(400, { error: "a workspace query parameter is required" }, NO_STORE_HEADERS);
       }
-      if (!registry.byId(workspaceId)) return json(404, { error: `unknown workspace: ${workspaceId}` }, NO_STORE_HEADERS);
-      if (!deps.reviewComments) return json(503, { error: "review comments are unavailable" }, NO_STORE_HEADERS);
+      const workspace = registry.byId(workspaceId);
+      if (!workspace) return json(404, { error: `unknown workspace: ${workspaceId}` }, NO_STORE_HEADERS);
+      const reviewComments = deps.reviewComments;
+      if (!reviewComments) return json(503, { error: "review comments are unavailable" }, NO_STORE_HEADERS);
       try {
-        if (request.method === "GET") return json(200, deps.reviewComments.get(session.user, workspaceId), NO_STORE_HEADERS);
+        if (request.method === "GET") return json(200, reviewComments.get(session.user, workspaceId), NO_STORE_HEADERS);
         let input: unknown;
         try { input = await request.json(); } catch { return json(400, { error: "invalid JSON body" }, NO_STORE_HEADERS); }
-        return json(200, await deps.reviewComments.replace(session.user, workspaceId, input), NO_STORE_HEADERS);
+        // The body can arrive after the workspace was forgotten (and its slug
+        // even re-registered for another folder). Write only under the
+        // workspace's lifecycle lock, which forget holds through its
+        // cleanup, and only while the registration admitted above is still
+        // the one registered, so a late write never recreates a forgotten
+        // workspace's comments.
+        const saved = await sessions.runExclusive(workspaceId, async () => {
+          if (registry.byId(workspaceId) !== workspace) return null;
+          return reviewComments.replace(session.user, workspaceId, input);
+        });
+        if (!saved) return json(404, { error: `unknown workspace: ${workspaceId}` }, NO_STORE_HEADERS);
+        return json(200, saved, NO_STORE_HEADERS);
       } catch (error) {
         if (error instanceof ReviewCommentsError) {
           const status = error.code === "conflict" ? 409

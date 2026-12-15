@@ -43,6 +43,11 @@ const items = new Map<string, HTMLElement>();
 // Notes typed but not yet saved, by comment id; kept until the Hub has them.
 const dirtyNotes = new Map<string, string>();
 const noteTimers = new Map<string, number>();
+// The stored note each edit started from, by comment id: a save finding the
+// comment changed since (on another device) does not overwrite it.
+const editBases = new Map<string, string>();
+// Notes whose save met such a change: kept unsaved until typed in again.
+const conflicted = new Set<string>();
 let outdated = new Set<string>();
 // The shown HTML file's source, by document id and revision.
 let htmlSource: { key: string; text: string } | null = null;
@@ -147,21 +152,53 @@ async function pin(source: QuoteSource): Promise<boolean> {
   return true;
 }
 
+// The stored note an edit of comment `id` starts from: what an unedited
+// field shows (render() keeps an unfocused field at the stored note).
+function beginEdit(id: string): void {
+  if (dirtyNotes.has(id)) return;
+  const comment = store?.comments.find(candidate => candidate.id === id);
+  if (comment) editBases.set(id, comment.note);
+}
+
 async function saveNote(id: string): Promise<void> {
   window.clearTimeout(noteTimers.get(id));
   noteTimers.delete(id);
   const note = dirtyNotes.get(id);
-  if (note === undefined || !store) return;
-  const result = await store.apply(comments => comments.some(comment => comment.id === id)
-    ? comments.map(comment => (comment.id === id ? { ...comment, note } : comment))
-    : null);
+  if (note === undefined || !store || conflicted.has(id)) return;
+  const base = editBases.get(id);
+  // Set when the comment's note changed elsewhere since this edit began
+  // (another device's edit of the same comment): the other note.
+  let theirs: string | null = null;
+  const result = await store.apply(comments => {
+    theirs = null;
+    const comment = comments.find(candidate => candidate.id === id);
+    if (!comment) return null;
+    if (base !== undefined && comment.note !== base && comment.note !== note) {
+      theirs = comment.note;
+      return null;
+    }
+    return comments.map(candidate => (candidate.id === id ? { ...candidate, note } : candidate));
+  });
   if (!result.ok) {
     showMessage(refusalMessage(result.code));
     return;
   }
+  if (theirs !== null) {
+    // Neither edit is lost: the other note stays stored and is shown, this
+    // device's text stays in the field, and typing in it again saves it
+    // over the other note on purpose.
+    editBases.set(id, theirs);
+    conflicted.add(id);
+    showMessage(`This comment was changed on another device to “${theirs}”. Your text is kept in the field; type in it again to save yours instead.`);
+    render();
+    return;
+  }
+  // Later typing continues from the note just saved.
+  if (result.applied) editBases.set(id, note);
   if (dirtyNotes.get(id) === note) dirtyNotes.delete(id);
   if (!result.applied) {
     dirtyNotes.delete(id);
+    editBases.delete(id);
     showMessage("That comment was removed on another device, so its note was not saved.");
     render();
   }
@@ -172,6 +209,8 @@ async function remove(id: string): Promise<void> {
   window.clearTimeout(noteTimers.get(id));
   noteTimers.delete(id);
   dirtyNotes.delete(id);
+  editBases.delete(id);
+  conflicted.delete(id);
   const result = await store.apply(comments => comments.filter(comment => comment.id !== id));
   showMessage(result.ok ? null : refusalMessage(result.code));
 }
@@ -191,6 +230,8 @@ async function send(): Promise<void> {
     window.clearTimeout(noteTimers.get(id));
     noteTimers.delete(id);
     dirtyNotes.delete(id);
+    editBases.delete(id);
+    conflicted.delete(id);
   }
   // A comment edited elsewhere while the agent was being chosen was not sent
   // as it now reads, so only comments still at the version taken are cleared.
@@ -249,7 +290,12 @@ function itemElement(id: string): HTMLElement {
   note.className = "preview-review-item__note";
   note.rows = 2;
   note.placeholder = "Your comment";
+  // A field shows the stored note until it is focused, so the edit starts
+  // from the note shown at focus.
+  note.addEventListener("focus", () => beginEdit(id));
   note.addEventListener("input", () => {
+    if (!editBases.has(id)) beginEdit(id);
+    conflicted.delete(id);
     dirtyNotes.set(id, note.value);
     window.clearTimeout(noteTimers.get(id));
     noteTimers.set(id, window.setTimeout(() => void saveNote(id), NOTE_SAVE_DELAY_MS));
@@ -310,7 +356,13 @@ function render(): void {
   const comments = store.comments;
   const groups = reviewGroups(comments, shownPath());
   const seen = new Set(comments.map(comment => comment.id));
-  for (const [id, item] of items) if (!seen.has(id)) { item.remove(); items.delete(id); }
+  for (const [id, item] of items) {
+    if (seen.has(id)) continue;
+    item.remove();
+    items.delete(id);
+    editBases.delete(id);
+    conflicted.delete(id);
+  }
   for (const comment of comments) updateItem(itemElement(comment.id), comment);
   // Moving a focused note would blur it, so the list is rebuilt around the
   // kept items only when its grouping or order changed.

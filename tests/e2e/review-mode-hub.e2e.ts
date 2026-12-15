@@ -321,6 +321,43 @@ for (const size of SIZES) {
       }
     });
 
+    test("a note edited on two devices at once is not overwritten: the conflict is shown and the typed text kept", async ({ browser, hub }) => {
+      const workspace = hub.workspaces[0]!;
+      const context = await signedInContext(browser, hub, size);
+      try {
+        const page = await openReviewDoc(context, workspace);
+        await turnOnReview(page);
+        await pinParagraph(page, "First paragraph here.", "Mine");
+        await expect.poll(async () => (await stored(page, workspace)).map(comment => comment.note)).toEqual(["Mine"]);
+        const field = item(page, "First paragraph here.").locator("textarea");
+        // This device starts editing; meanwhile another device edits the same note.
+        await press(page, field);
+        await page.evaluate(async id => {
+          const url = `/api/hub/review-comments?workspace=${encodeURIComponent(id)}`;
+          const { revision, comments } = await (await fetch(url, { cache: "no-store" })).json() as { revision: number; comments: { note: string }[] };
+          const edited = comments.map(comment => ({ ...comment, note: "Theirs" }));
+          await fetch(url, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ expectedRevision: revision, comments: edited }) });
+        }, workspace.id);
+        await field.press("End");
+        await page.keyboard.type(" more");
+        await field.blur();
+        await expect(panel(page).getByRole("alert")).toContainText("changed on another device");
+        await expect(panel(page).getByRole("alert")).toContainText("Theirs");
+        await expect(field).toHaveValue("Mine more");
+        // Neither edit is lost: the other device's note stays stored.
+        await page.waitForTimeout(1_000);
+        expect((await stored(page, workspace)).map(comment => comment.note)).toEqual(["Theirs"]);
+        // Editing again after seeing the conflict saves this device's text.
+        await press(page, field);
+        await field.press("End");
+        await page.keyboard.type("!");
+        await field.blur();
+        await expect.poll(async () => (await stored(page, workspace)).map(comment => comment.note)).toEqual(["Mine more!"]);
+      } finally {
+        await context.close();
+      }
+    });
+
     test("pinning beyond the cap is refused with a message naming the limit", async ({ browser, hub }) => {
       const workspace = hub.workspaces[0]!;
       const context = await signedInContext(browser, hub, size);

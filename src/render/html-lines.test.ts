@@ -22,6 +22,23 @@ describe("annotateHtmlLines", () => {
     expect(out).toBe(`<!DOCTYPE html>${BRIDGE}\n<p data-uatu-lines="2-2">x</p>\n`);
   });
 
+  test("a doctype after leading comments still comes before the bridge, so the page keeps standards mode", () => {
+    const source = "<!-- generated -->\n<!-- by a tool -->\n<!doctype html>\n<p>x</p>\n";
+    const out = annotateHtmlLines(source, BRIDGE);
+    expect(out).toBe(`<!-- generated -->\n<!-- by a tool -->\n<!doctype html>${BRIDGE}\n<p data-uatu-lines="4-4">x</p>\n`);
+  });
+
+  test("a leading byte order mark stays first, before the doctype and the bridge", () => {
+    const source = "\ufeff<!doctype html>\n<p>x</p>\n";
+    expect(annotateHtmlLines(source, BRIDGE)).toBe(`\ufeff<!doctype html>${BRIDGE}\n<p data-uatu-lines="2-2">x</p>\n`);
+    expect(annotateHtmlLines("\ufeff<div>a</div>", BRIDGE)).toBe(`\ufeff${BRIDGE}<div data-uatu-lines="1-1">a</div>`);
+  });
+
+  test("a doctype-looking text inside a leading comment is not the doctype", () => {
+    const source = "<!-- <!doctype html> -->\n<p>x</p>\n";
+    expect(annotateHtmlLines(source, BRIDGE)).toBe(`${BRIDGE}${source.replace("<p>", '<p data-uatu-lines="2-2">')}`);
+  });
+
   test("without a doctype the bridge goes at the start", () => {
     expect(annotateHtmlLines("<div>a</div>", BRIDGE)).toBe(`${BRIDGE}<div data-uatu-lines="1-1">a</div>`);
   });

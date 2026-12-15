@@ -40,7 +40,7 @@ A rendered HTML page SHALL run with an opaque origin. Its scripts MAY run, but i
 - **THEN** the page still has an opaque origin and the same restrictions
 
 ### Requirement: A capability-token route serves the page and its workspace files
-Rendered pages and the workspace files they reference SHALL be served read-only under a path carrying an unguessable token minted per view and bound to one watched root. Relative URLs SHALL resolve under that path. The route MUST apply the same deny and ignore policy as other workspace file delivery, and only `GET`/`HEAD`.
+Rendered pages and the workspace files they reference SHALL be served read-only under a path carrying an unguessable token minted per view and bound to one watched root and one view mode. Relative URLs SHALL resolve under that path. The route MUST apply the same deny and ignore policy as other workspace file delivery, and only `GET`/`HEAD`.
 
 #### Scenario: Relative assets load through the token path
 - **WHEN** `site/index.html` references `style.css` and `img/logo.png`

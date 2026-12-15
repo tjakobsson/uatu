@@ -1033,7 +1033,9 @@ preview instead of describing where they are.
 Each mark adds a quote to the selected conversation's draft, after any text
 already there, with the caret placed below it for your note. The quote names
 the file, the source lines when Uatu knows them, the element path for a picked
-element, and the text:
+element, and the text. In rendered HTML the file is the page shown in the
+preview at that moment, which can differ from the selected file after you
+follow a link inside the page:
 
 <!-- quote-example: formatQuote output, checked by src/preview/review-model.test.ts -->
 ```text
@@ -1076,7 +1078,10 @@ Comments are kept on the Hub for your account and that workspace, so they
 survive reloads and appear on your other devices; other Hub users never see
 them. Your other open pages update when you add, edit or remove one. When two
 devices change the list at once, Uatu applies your change again to the latest
-list instead of overwriting the other device's. A workspace keeps at most 200
+list instead of overwriting the other device's. If both devices edit the same
+comment's note, Uatu does not overwrite the other device's note: it shows that
+note and keeps your text in the field, and typing in the field again saves
+yours. A workspace keeps at most 200
 comments of at most 4,096 bytes each, quote included; Uatu refuses a comment
 beyond that and says which limit was reached. Unsent comments expire 30 days
 after their last edit.

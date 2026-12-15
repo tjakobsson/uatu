@@ -245,6 +245,26 @@ describe("html view route", () => {
     expect((await without(new Request(`http://127.0.0.1${BASE}html-view/${fresh}/w/__uatu/bridge.js`))).status).toBe(404);
   });
 
+  test("a token serves only the mode it was minted for: pages, the bridge and the render wrapper", async () => {
+    const tokens = createHtmlViewTokenTable();
+    const handler = createHtmlViewHandler({
+      tokens, getPolicy: () => ({ entries }), basePath: BASE, bridgeScript: "/*bridge*/",
+      renderWrapper: { css: "", bridgeTag: () => "", render: async () => ({ title: "t", html: "<p>t</p>" }) },
+    });
+    const get = (pathname: string) => handler(new Request(`http://127.0.0.1${pathname}`));
+    for (const minted of ["w", "x", "wn", "xn"] as const) {
+      const page = mintHtmlViewUrl({ tokens, entries, basePath: BASE, documentId: path.join(site, "index.html"), mode: minted })!;
+      const token = tokenOf(page);
+      for (const asked of ["w", "x", "wn", "xn"] as const) {
+        const expected = asked === minted ? 200 : 404;
+        const label = `${minted} token asked as ${asked}`;
+        expect((await get(`${BASE}html-view/${token}/${asked}/0/index.html`)).status, label).toBe(expected);
+        expect((await get(`${BASE}html-view/${token}/${asked}/__uatu/bridge.js`)).status, label).toBe(expected);
+        expect((await get(`${BASE}html-view/${token}/${asked}/__uatu/render?path=docs%2Fguide.md`)).status, label).toBe(expected);
+      }
+    }
+  });
+
   test("minting refuses a document outside every root", () => {
     const tokens = createHtmlViewTokenTable();
     expect(mintHtmlViewUrl({ tokens, entries, basePath: BASE, documentId: path.join(os.tmpdir(), "nowhere.html") })).toBeNull();
@@ -273,8 +293,11 @@ describe("html view route", () => {
           },
         },
       });
-      const token = tokens.mint(0);
-      const get = (query: string, mode = "xn") => handler(new Request(`http://127.0.0.1:4711${BASE}html-view/${token}/${mode}/__uatu/render?${query}`));
+      // One token per mode: a token serves only the mode it was minted for.
+      const minted = new Map<HtmlViewMode, string>();
+      const tokenFor = (mode: HtmlViewMode) => minted.get(mode) ?? minted.set(mode, tokens.mint(0, mode)).get(mode)!;
+      const token = tokenFor("xn");
+      const get = (query: string, mode: HtmlViewMode = "xn") => handler(new Request(`http://127.0.0.1:4711${BASE}html-view/${tokenFor(mode)}/${mode}/__uatu/render?${query}`));
       return { tokens, token, get, rendered };
     }
 
@@ -312,7 +335,7 @@ describe("html view route", () => {
       expect((await handler(new Request(`http://127.0.0.1${BASE}html-view/not-a-token/w/__uatu/render?path=docs%2Fguide.md`, { headers: { "sec-fetch-dest": "iframe" } }))).status).toBe(404);
       const { tokens } = setup();
       const without = createHtmlViewHandler({ tokens, getPolicy: () => ({ entries }), basePath: BASE });
-      expect((await without(new Request(`http://127.0.0.1${BASE}html-view/${tokens.mint(0)}/w/__uatu/render?path=docs%2Fguide.md`))).status).toBe(404);
+      expect((await without(new Request(`http://127.0.0.1${BASE}html-view/${tokens.mint(0, "w")}/w/__uatu/render?path=docs%2Fguide.md`))).status).toBe(404);
     });
   });
 });

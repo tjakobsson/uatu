@@ -178,10 +178,17 @@ function fieldState(element: Element, role: string): string {
   return parts.length ? ` ${parts.join(" ")}` : "";
 }
 
-function isHidden(element: Element): boolean {
-  if (element.hasAttribute("hidden") || element.getAttribute("aria-hidden") === "true") return true;
+// "boxless" is a display:contents element: checkVisibility says false
+// because it has no box, but its children render. It is not described, and
+// its children are walked in its place.
+type Visibility = "visible" | "hidden" | "boxless";
+
+function visibilityOf(element: Element): Visibility {
+  if (element.hasAttribute("hidden") || element.getAttribute("aria-hidden") === "true") return "hidden";
   const check = (element as { checkVisibility?: (options?: object) => boolean }).checkVisibility;
-  return typeof check === "function" ? !check.call(element, { visibilityProperty: true }) : false;
+  if (typeof check !== "function" || check.call(element, { visibilityProperty: true })) return "visible";
+  const display = element.ownerDocument.defaultView?.getComputedStyle?.(element).display;
+  return display === "contents" ? "boxless" : "hidden";
 }
 
 export type Snapshot = { outline: string; lines: number; truncated: boolean };
@@ -222,13 +229,15 @@ export function buildSnapshot(root: Element, refs: RefTable): Snapshot {
       if (node.nodeType === 3) {
         // Loose text in a generic element (one with no role of its own).
         const text = collapse(node.textContent ?? "");
-        if (text && roleOf(parent) === null && !push(depth, parent, `text ${quote(clip(text, TEXT_MAX))}`)) return false;
+        if (text && (roleOf(parent) === null || visibilityOf(parent) === "boxless") && !push(depth, parent, `text ${quote(clip(text, TEXT_MAX))}`)) return false;
         continue;
       }
       if (node.nodeType !== 1) continue;
       const element = node as Element;
-      if (SKIPPED.has(element.tagName.toLowerCase()) || isHidden(element)) continue;
-      const role = roleOf(element);
+      if (SKIPPED.has(element.tagName.toLowerCase())) continue;
+      const visibility = visibilityOf(element);
+      if (visibility === "hidden") continue;
+      const role = visibility === "boxless" ? null : roleOf(element);
       if (role === null) {
         if (!walk(element, depth)) return false;
         continue;
@@ -250,8 +259,10 @@ export function buildSnapshot(root: Element, refs: RefTable): Snapshot {
 
   const walkActionable = (parent: Element, depth: number): boolean => {
     for (const element of Array.from(parent.children)) {
-      if (SKIPPED.has(element.tagName.toLowerCase()) || isHidden(element)) continue;
-      const role = roleOf(element);
+      if (SKIPPED.has(element.tagName.toLowerCase())) continue;
+      const visibility = visibilityOf(element);
+      if (visibility === "hidden") continue;
+      const role = visibility === "boxless" ? null : roleOf(element);
       if (role !== null && role !== "text" && LEAVES.has(role)) {
         if (!push(depth, element, describe(element, role))) return false;
       } else if (!walkActionable(element, depth)) return false;

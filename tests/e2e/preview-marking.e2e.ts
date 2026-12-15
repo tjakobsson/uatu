@@ -45,6 +45,7 @@ const HTML_TEXT = `<!doctype html>
 </section>
 </main>
 <p id="clicks">0</p>
+<p><a id="details" href="details.html">Details</a></p>
 <script>
 document.getElementById("plans").addEventListener("click", () => {
   const clicks = document.getElementById("clicks");
@@ -55,7 +56,19 @@ document.getElementById("plans").addEventListener("click", () => {
 </html>
 `;
 
-const FIXTURES = { [MD]: MD_TEXT, [ADOC]: ADOC_TEXT, [HTML]: HTML_TEXT };
+// Reached by following a link inside the frame: quotes name this file.
+const DETAILS = "marking/details.html";
+const DETAILS_TEXT = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Details</title></head>
+<body>
+<h2 id="detail-head">Plan details</h2>
+<p id="detail-text">Details of every plan.</p>
+</body>
+</html>
+`;
+
+const FIXTURES = { [MD]: MD_TEXT, [ADOC]: ADOC_TEXT, [HTML]: HTML_TEXT, [DETAILS]: DETAILS_TEXT };
 
 const SIZES = [
   { name: "desktop", use: { viewport: { width: 1280, height: 900 }, hasTouch: false, isMobile: false } },
@@ -216,6 +229,32 @@ for (const size of SIZES) {
       await press(page, addButton(page));
       await expect(confirmation(page)).toBeVisible();
       await expect(draft(page)).toHaveValue("In `marking/page.html` line 8 (`p#lede`):\n> Plans for every team.\n\n");
+    });
+
+    test("after following a link inside the frame, quotes name the page now shown", async ({ page, request }) => {
+      await selectSeededConversation(page, request, "");
+      await openFile(page, HTML);
+      await press(page, frame(page).locator("#details"));
+      await expect(frame(page).locator("#detail-text")).toBeVisible();
+      // The sidebar still selects the page the preview opened.
+      await expect(page.locator("#preview-path")).toHaveText(HTML);
+
+      await selectText(page, "#detail-text", true);
+      await press(page, addButton(page));
+      await expect(confirmation(page)).toBeVisible();
+      await expect(draft(page)).toHaveValue("In `marking/details.html` line 6 (`p#detail-text`):\n> Details of every plan.\n\n");
+
+      await press(page, pickToggle(page));
+      await expect(frame(page).locator("uatu-picker-overlay")).toHaveCount(1);
+      const head = frame(page).locator("#detail-head");
+      if (await isTouch(page)) {
+        await head.tap();
+        await page.locator("#preview-pick-confirm").getByRole("button", { name: "Add to chat" }).tap();
+      } else {
+        await head.hover();
+        await head.click();
+      }
+      await expect(draft(page)).toHaveValue(/In `marking\/details\.html` line 5 \(`h2#detail-head`\):\n> Plan details\n\n$/);
     });
 
     test("with no conversation, Add to chat opens the agent menu; dismissing adds nothing, choosing creates the conversation with the quote", async ({ page, request }, testInfo) => {

@@ -432,6 +432,32 @@ for (const size of SIZES) {
       expect(await frameScrollY(page)).toBe(0);
     });
 
+    test("an edit of a stylesheet the page loads reloads it in place with its scroll kept; an unrelated edit does not", async ({ page }) => {
+      await fs.writeFile(workspacePath(PAGE), pageHtml('<div id="tall" style="height: 4000px"></div>\n'), "utf8");
+      await openFile(page, PAGE);
+      const styled = frame(page).locator("#styled");
+      await expect(frame(page).locator("#tall")).toBeAttached();
+      await expect(frame(page).locator("#heading")).toHaveText("Script ran");
+      await expect(styled).toHaveCSS("color", "rgb(0, 128, 0)");
+      await recordFrameMessages(page);
+      await frame(page).locator("html").evaluate(() => window.scrollTo(0, 900));
+      await expect.poll(async () => (await frameMessages(page, "scroll")).at(-1)?.y).toBe(900);
+      const markLoad = () => frame(page).locator("html").evaluate(() => { (window as unknown as { __load: number }).__load = 1; });
+      const sameLoad = () => frame(page).locator("html").evaluate(() => (window as unknown as { __load?: number }).__load === 1);
+      await markLoad();
+
+      // A file the page does not load leaves the page alone.
+      await fs.writeFile(workspacePath("site/unused.css"), "#styled { color: red; }\n", "utf8");
+      await page.waitForTimeout(1_500);
+      expect(await sameLoad()).toBe(true);
+
+      await fs.writeFile(workspacePath("site/style.css"), "#styled { color: rgb(200, 0, 0); }\n", "utf8");
+      await expect(styled).toHaveCSS("color", "rgb(200, 0, 0)");
+      expect(await sameLoad()).toBe(false);
+      await expect.poll(() => frameScrollY(page)).toBe(900);
+      await expect(page.locator("#preview-path")).toHaveText(PAGE);
+    });
+
     test("selecting another document while an HTML reload is in flight shows the new document", async ({ page }) => {
       await openFile(page, LONG_PAGE);
       await expect(frame(page).locator("#top")).toHaveText("Top");

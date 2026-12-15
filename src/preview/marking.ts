@@ -101,9 +101,11 @@ export function markingActionLabel(): string {
 // Adds one quote for `element` to the chat draft and confirms it (or, in
 // review mode, pins it as a comment). `anchor` places the agent menu when a
 // new conversation has to be chosen. Resolves false when nothing was added.
+// A frame's element names the page in the frame, which may not be the file
+// the preview opened.
 export async function addQuote(element: BridgeElement, anchor: DOMRect): Promise<boolean> {
   const source: QuoteSource = {
-    path: shownPath(),
+    path: element.path ?? shownPath(),
     lines: element.lines,
     elementPath: element.elementPath || null,
     text: element.text,

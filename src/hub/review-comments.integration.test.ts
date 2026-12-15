@@ -34,7 +34,7 @@ async function fixture(live?: unknown) {
   const alice = await sessionStore.issue("alice", "device A");
   const bob = await sessionStore.issue("bob", "device B");
   const cookie = (id: string) => `${hubCookieName(new URL(origin))}=${id}`;
-  return { origin, alice, bob, cookie, url: `${origin}/api/hub/review-comments?workspace=${workspace.id}`, base: `${origin}/api/hub/review-comments`, reviewComments, workspaceId: workspace.id };
+  return { registry, origin, alice, bob, cookie, url: `${origin}/api/hub/review-comments?workspace=${workspace.id}`, base: `${origin}/api/hub/review-comments`, reviewComments, workspaceId: workspace.id, storePath: path.join(root, "review-comments.json") };
 }
 
 const body = (expectedRevision: number, ids: string[]) => JSON.stringify({
@@ -87,4 +87,40 @@ test("a committed write invalidates the writing user's personal topic for that w
   await fetch(f.url, { method: "PUT", headers, body: body(0, ["c1"]) });
   await fetch(f.url, { method: "PUT", headers, body: body(0, ["c2"]) });
   expect(calls).toEqual([["alice", f.workspaceId]]);
+});
+
+test("a write whose body arrives after the workspace is forgotten is refused and stores nothing", async () => {
+  const f = await fixture();
+  const headers = { cookie: f.cookie(f.alice.id), origin: f.origin, "content-type": "application/json" };
+  // Learn when the route has admitted the PUT (its registration check), so
+  // the forget lands while the body is still in flight.
+  let admitted!: () => void;
+  const admission = new Promise<void>(resolve => { admitted = resolve; });
+  const byId = f.registry.byId.bind(f.registry);
+  let watching = true;
+  f.registry.byId = (id: string) => {
+    const entry = byId(id);
+    if (watching && id === f.workspaceId) { watching = false; admitted(); }
+    return entry;
+  };
+  let finish!: () => void;
+  const text = body(0, ["c1"]);
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(text.slice(0, 5)));
+      finish = () => { controller.enqueue(new TextEncoder().encode(text.slice(5))); controller.close(); };
+    },
+  });
+  const pending = fetch(f.url, { method: "PUT", headers, body: stream, duplex: "half" } as RequestInit);
+  await admission;
+  const forgot = await fetch(`${f.origin}/api/hub/workspaces/${f.workspaceId}/forget`, { method: "POST", headers: { cookie: f.cookie(f.alice.id), origin: f.origin } });
+  expect(forgot.status).toBe(200);
+  finish();
+  const response = await pending;
+  expect(response.status).toBe(404);
+  // Nothing recreated the forgotten workspace's record, in memory or on disk.
+  expect(f.reviewComments.get("alice", f.workspaceId)).toEqual({ revision: 0, comments: [] });
+  const reloaded = new ReviewCommentStore(f.storePath);
+  await reloaded.load();
+  expect(reloaded.get("alice", f.workspaceId)).toEqual({ revision: 0, comments: [] });
 });

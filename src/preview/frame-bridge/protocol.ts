@@ -22,6 +22,10 @@ export const BRIDGE_LIMITS = {
   // Selection text; the bridge cuts longer text and sets `truncated`.
   selectionText: 16_000,
   elementPath: 1_024,
+  // The workspace path of the page in the frame, or of a file it loaded.
+  pagePath: 4_096,
+  // Workspace files one page load reports having loaded.
+  resources: 500,
   // `securitypolicyviolation` fields.
   directive: 128,
   blockedUrl: 2_048,
@@ -81,6 +85,10 @@ export type BridgeElement = {
   elementPath: string;
   // The nearest `[data-uatu-lines]` range at or around it, if any.
   lines: BridgeLines | null;
+  // The workspace path (below its root) of the page the element is in, as
+  // the frame's location names it; set by the frame bridge, whose page may
+  // have followed a link away from the file the preview opened.
+  path?: string;
 };
 
 export type BridgeSelection = BridgeElement & {
@@ -109,7 +117,10 @@ export type FrameMessage =
   // The picker was cancelled inside the frame (Escape).
   | { kind: "pick-cancel" }
   // The answer to a render command.
-  | { kind: "render-result"; requestId: number; result: RenderFrameResult };
+  | { kind: "render-result"; requestId: number; result: RenderFrameResult }
+  // The workspace files (root-relative paths) this page load has loaded from
+  // its own token path so far: stylesheets, scripts, images, fetches.
+  | { kind: "resources"; paths: string[] };
 
 // Host → frame.
 export type HostCommand =
@@ -171,7 +182,10 @@ function parseElement(value: unknown): BridgeElement | undefined {
   if (!boundedString(elementPath, BRIDGE_LIMITS.elementPath)) return undefined;
   const lines = parseLines(value.lines);
   if (lines === undefined) return undefined;
-  return { text, truncated, elementPath, lines };
+  const { path } = value;
+  if (path === undefined) return { text, truncated, elementPath, lines };
+  if (!boundedString(path, BRIDGE_LIMITS.pagePath) || path.length === 0) return undefined;
+  return { text, truncated, elementPath, lines, path };
 }
 
 function parseSelection(value: unknown): BridgeSelection | null | undefined {
@@ -293,6 +307,12 @@ const FRAME_PARSERS: { [K in FrameMessage["kind"]]: (data: Record_) => Extract<F
     const requestId = parseRequestId(data.requestId);
     const result = parseRenderFrameResult(data.result);
     return requestId === undefined || result === null ? null : { kind: "render-result", requestId, result };
+  },
+  resources: data => {
+    const { paths } = data;
+    if (!Array.isArray(paths) || paths.length > BRIDGE_LIMITS.resources) return null;
+    if (!paths.every(path => boundedString(path, BRIDGE_LIMITS.pagePath) && path.length > 0)) return null;
+    return { kind: "resources", paths: [...paths] as string[] };
   },
 };
 

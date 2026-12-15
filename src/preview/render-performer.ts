@@ -4,10 +4,11 @@
 // Every page subscribes to the workspace's `render` live topic, whichever
 // conversation it shows. The Hub delivers a request only to the tabs of the
 // user who prompted the conversation, and only visible pages hold the live
-// stream, so a hidden tab never sees one. A request that opens a page (no
-// claim id) is claimed by any tab, first claim wins; a request for an
-// existing page carries the claim id of the tab holding it, and only that
-// tab claims it.
+// stream, so a hidden tab never sees one; a tab that becomes hidden drops
+// the render pages it holds, so the next call reports the page lost. A
+// request that opens a page (no claim id) is claimed by any tab, first
+// claim wins; a request for an existing page carries the claim id of the
+// tab holding it, and only that tab claims it.
 //
 // The winner keeps the conversation's render page in a hidden frame outside
 // the layout: fixed, transparent, inert, aria-hidden, never focused, at the
@@ -109,8 +110,9 @@ function withoutTokenUrls(data: Record<string, unknown>): Record<string, unknown
 
 export function startRenderPerformer(options: { host?: HTMLElement } = {}): RenderPerformer {
   const pages = new Map<string, RenderPage>();
-  // The latest open per conversation: an earlier one still minting yields.
-  const opening = new Map<string, object>();
+  // The latest open per conversation: an earlier one still minting yields,
+  // with the reason it was superseded.
+  const opening = new Map<string, { cancelled: string | null }>();
   const listeners = new Set<() => void>();
   const changed = () => { for (const listener of [...listeners]) listener(); };
 
@@ -123,7 +125,13 @@ export function startRenderPerformer(options: { host?: HTMLElement } = {}): Rend
     return element;
   })();
 
-  const drop = (conversationId: string) => {
+  // Ends the conversation's page here, and any open of it still minting.
+  const drop = (conversationId: string, reason = "A newer render_open replaced this one.") => {
+    const attempt = opening.get(conversationId);
+    if (attempt) {
+      attempt.cancelled = reason;
+      opening.delete(conversationId);
+    }
     const page = pages.get(conversationId);
     if (!page) return;
     pages.delete(conversationId);
@@ -163,12 +171,12 @@ export function startRenderPerformer(options: { host?: HTMLElement } = {}): Rend
 
   const open = async (conversationId: string, claimId: string, args: OpenArgs): Promise<Outcome> => {
     drop(conversationId);
-    const attempt = {};
+    const attempt = { cancelled: null as string | null };
     opening.set(conversationId, attempt);
     const prefs = args.kind === "html" ? readHtmlViewPrefs(presentationLocalStorage(), args.id) : null;
     const mode: HtmlViewMode = prefs ? htmlViewMode(prefs) : args.kind === "svg" ? "wn" : "xn";
     const frameUrl = await mintFrameUrl(args.id, mode);
-    if (opening.get(conversationId) !== attempt) return { error: "A newer render_open replaced this one.", page: null };
+    if (opening.get(conversationId) !== attempt) return { error: attempt.cancelled ?? "A newer render_open replaced this one.", page: null };
     opening.delete(conversationId);
     const url = frameUrl && (args.kind === "html" ? frameUrl : renderWrapperUrl(frameUrl));
     if (!url) return { error: `${args.path} could not be opened for rendering (it is missing, ignored or outside the workspace).`, page: null };
@@ -287,6 +295,16 @@ export function startRenderPerformer(options: { host?: HTMLElement } = {}): Rend
     if (claimId === null) return;
     await report(notice, claimId, await operate(page, notice.op, notice.args));
   };
+
+  // A hidden tab gives up its render pages and pending opens: it no longer
+  // holds the live stream, so a follow-up call reports the page lost
+  // (render-requests.ts) rather than reaching a page the user cannot see.
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "hidden") return;
+    for (const conversationId of new Set([...pages.keys(), ...opening.keys()])) {
+      drop(conversationId, "The Uatu tab was hidden before the render page opened; call render_open again.");
+    }
+  });
 
   liveChannel().subscribe({ topic: "render" }, {
     data: data => {

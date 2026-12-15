@@ -7,6 +7,9 @@ import { REVIEW_COMMENT_MAX_BYTES, REVIEW_COMMENT_MAX_COUNT, REVIEW_COMMENT_TTL_
 
 export { REVIEW_COMMENT_MAX_BYTES, REVIEW_COMMENT_MAX_COUNT, REVIEW_COMMENT_TTL_MS, type ReviewComment, type ReviewCommentList };
 
+// How often the Hub purges expired comments nobody has read.
+export const REVIEW_COMMENT_PURGE_INTERVAL_MS = 60 * 60 * 1000;
+
 export type ReviewCommentsErrorCode = "invalid-input" | "comment-too-large" | "too-many-comments" | "conflict" | "unavailable";
 
 export class ReviewCommentsError extends Error {
@@ -78,6 +81,8 @@ export class ReviewCommentStore {
   private available = false;
   private mutationChain: Promise<unknown> = Promise.resolve();
   private saveCounter = 0;
+  // A sweep dropped comments the file still holds.
+  private unsavedPurge = false;
   private listeners = new Set<(user: string, workspaceId: string) => void>();
 
   constructor(private readonly filePath: string, private readonly now: () => number = Date.now) {}
@@ -121,18 +126,36 @@ export class ReviewCommentStore {
         this.available = true;
       }
     }
+    // Comments that expired while the Hub was down leave the file now.
+    if (this.available) await this.purgeExpired().catch(() => undefined);
   }
 
   // Drops expired comments. A purge that removes anything also advances the
   // revision, so a device still holding an expired comment cannot write it
-  // back as a fresh one; the file catches up at the next write.
-  private sweep(record: Record_): void {
+  // back as a fresh one; the purge is then owed to the file.
+  private sweep(record: Record_): boolean {
     const cutoff = this.now() - REVIEW_COMMENT_TTL_MS;
     const kept = record.comments.filter(comment => comment.updatedAt > cutoff);
-    if (kept.length !== record.comments.length) {
-      record.comments = kept;
-      record.revision += 1;
-    }
+    if (kept.length === record.comments.length) return false;
+    record.comments = kept;
+    record.revision += 1;
+    this.unsavedPurge = true;
+    return true;
+  }
+
+  // Removes every record's expired comments from memory and the file, in
+  // the mutation order. The Hub runs it at load and periodically, so a
+  // comment nobody reads still leaves storage; a read that drops one
+  // queues it too.
+  purgeExpired(): Promise<void> {
+    const operation = this.mutationChain.then(async () => {
+      if (!this.available) return;
+      for (const record of this.records.values()) this.sweep(record);
+      if (!this.unsavedPurge) return;
+      await this.persist(this.records);
+    });
+    this.mutationChain = operation.catch(() => undefined);
+    return operation;
   }
 
   private snapshot(record: Record_ | undefined): ReviewCommentList {
@@ -144,7 +167,7 @@ export class ReviewCommentStore {
   get(user: string, workspaceId: string): ReviewCommentList {
     if (!this.available) throw new ReviewCommentsError("unavailable", "review comments are unavailable");
     const record = this.records.get(keyOf(user, workspaceId));
-    if (record) this.sweep(record);
+    if (record && this.sweep(record)) void this.purgeExpired().catch(() => undefined);
     return this.snapshot(record);
   }
 
@@ -200,18 +223,24 @@ export class ReviewCommentStore {
 
   private async persist(records: Map<string, Record_>): Promise<void> {
     const temp = `${this.filePath}.${process.pid}.${++this.saveCounter}.tmp`;
+    // Every write carries the whole table as it is now, sweeps included; a
+    // sweep after this point is owed to a later write.
+    const text = `${JSON.stringify({ version: 1, records: [...records.values()] })}\n`;
+    const owedPurge = this.unsavedPurge;
+    this.unsavedPurge = false;
     let created = false;
     try {
       const handle = await fs.open(temp, "wx", 0o600);
       created = true;
       try {
-        await handle.writeFile(`${JSON.stringify({ version: 1, records: [...records.values()] })}\n`, "utf8");
+        await handle.writeFile(text, "utf8");
         await handle.chmod(0o600);
         await handle.sync();
       } finally { await handle.close(); }
       await fs.rename(temp, this.filePath);
       created = false;
     } catch {
+      if (owedPurge) this.unsavedPurge = true;
       if (created) await fs.rm(temp, { force: true }).catch(() => undefined);
       throw new ReviewCommentsError("unavailable", "failed to save review comments");
     }

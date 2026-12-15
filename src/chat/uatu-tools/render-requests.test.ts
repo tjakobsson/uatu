@@ -64,6 +64,23 @@ describe("render requests", () => {
     expect(requests.inFlight()).toBe(0);
   });
 
+  test("a request is reported closed once it is claimed, or settles unclaimed", async () => {
+    const { requests, clock } = fixture({ claimTimeoutMs: 4_000 });
+    const closed: string[] = [];
+    requests.subscribe(() => {}, requestId => closed.push(requestId));
+    const claimed = requests.request("opencode:a", "open", {}, { newPage: true });
+    expect(closed).toEqual([]);
+    requests.claim("req-1", "alice");
+    expect(closed).toEqual(["req-1"]);
+    requests.result("req-1", "alice", { claimId: "claim-1", page: "a.html", data: null });
+    await claimed;
+    expect(closed).toEqual(["req-1"]);
+    const unclaimed = requests.request("opencode:a", "open", {}, { newPage: true });
+    clock.fire(4_000);
+    expect((await rejection(unclaimed)).code).toBe("no-tab");
+    expect(closed).toEqual(["req-1", "req-2"]);
+  });
+
   test("another user's claim or result is refused", async () => {
     const { requests } = fixture();
     const pending = requests.request("opencode:a", "open", {}, { newPage: true });

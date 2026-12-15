@@ -128,7 +128,8 @@ test.describe("HTML frame bridge", () => {
     // The page's restore command to its own window was ignored.
     expect(await frame.locator("html").evaluate(() => window.scrollY)).toBe(0);
 
-    // A real selection is reported with its element path and source lines.
+    // A real selection is reported with its element path, source lines and
+    // the workspace path of the page it is in.
     await frame.locator("#target").evaluate(element => {
       const range = element.ownerDocument.createRange();
       range.selectNodeContents(element);
@@ -139,7 +140,7 @@ test.describe("HTML frame bridge", () => {
     await expect.poll(async () => (await accepted(page)).find(message => message?.kind === "selection") ?? null).toEqual({
       kind: "selection",
       requestId: null,
-      selection: { text: "Choose your plan", truncated: false, elementPath: "p#target", lines: { start: 8, end: 10 }, rect: expect.objectContaining({ width: expect.any(Number) }) },
+      selection: { text: "Choose your plan", truncated: false, elementPath: "p#target", lines: { start: 8, end: 10 }, path: PAGE, rect: expect.objectContaining({ width: expect.any(Number) }) },
     });
 
     // A restore command from the parent scrolls the page, and the bridge

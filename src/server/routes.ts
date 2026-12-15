@@ -53,7 +53,7 @@ import {
   SESSION_INVENTORY_EVENTS_PATH,
   SESSION_NOTIFICATIONS_PATH,
   SESSION_POLICY_PROOF_PATH,
-  SESSION_RENDER_EVENT,
+  SESSION_RENDER_CLOSED_EVENT, SESSION_RENDER_EVENT,
   SESSION_RENDER_EVENTS_PATH,
   SESSION_WORKER_EVIDENCE_ROUTE,
 } from "../session-contract/paths";
@@ -717,7 +717,12 @@ function buildChatRoutes(deps: BuildRoutesDeps, p: (path: string) => string, ren
           start(controller) {
             const write = (text: string) => { try { controller.enqueue(encoder.encode(text)); } catch { stop(); } };
             write(": open\n\n");
-            unsubscribe = renderRequests.subscribe(event => write(`event: ${SESSION_RENDER_EVENT}\ndata: ${JSON.stringify(event)}\n\n`));
+            unsubscribe = renderRequests.subscribe(
+              event => write(`event: ${SESSION_RENDER_EVENT}\ndata: ${JSON.stringify(event)}\n\n`),
+              // Tells the Hub a request can no longer be claimed, so it stops
+              // resending it to tabs that attach.
+              requestId => write(`event: ${SESSION_RENDER_CLOSED_EVENT}\ndata: ${JSON.stringify({ requestId })}\n\n`),
+            );
             keepalive = setInterval(() => write(": keepalive\n\n"), keepaliveMs);
             request.signal.addEventListener("abort", () => { stop(); try { controller.close(); } catch { /* consumer cancelled */ } }, { once: true });
           },
@@ -1376,16 +1381,15 @@ function buildChatRoutes(deps: BuildRoutesDeps, p: (path: string) => string, ren
         return uncertaintyId instanceof Response ? uncertaintyId : run(() => deps.chatService.discardUnconfirmedSteer(id, messageId, requestId, uncertaintyId));
       }),
     },
-    // Sends a pending message now (D8).
+    // Sends a pending message now (D8). The prompter stays as it is: the
+    // message's own prompt recorded its sender, whoever sends it now.
     [p("/api/chat/conversations/:conversationId/queue/:messageId/send-now")]: {
       POST: async (request: RouteRequest) => chatMutation(request, ["requestId"], async (id, body, context, operationReceipt) => {
         const messageId = routeIdentity(request, "messageId");
         if (messageId instanceof Response) return messageId;
         const requestId = bodyIdentity(body, "requestId");
         if (requestId instanceof Response) return requestId;
-        const response = await run(() => deps.chatService.sendNow(id, messageId, requestId, context, operationReceipt));
-        recordPrompter(id, context, response);
-        return response;
+        return run(() => deps.chatService.sendNow(id, messageId, requestId, context, operationReceipt));
       }),
     },
     [p("/api/chat/conversations/:conversationId/permissions/:interactionId")]: {

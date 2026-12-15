@@ -16,14 +16,19 @@ type ElementNode = {
 // (1-based, inclusive) right after the tag name of its start tag. Elements the
 // parser implied (an absent `<html>`, `<head>` or `<body>`) have no position
 // and get nothing. `bridgeTag` goes first inside an explicit `<head>`, else at
-// the start of the document after any doctype.
+// the start of the document after any doctype (which may follow comments).
 export function annotateHtmlLines(source: string, bridgeTag: string): string {
   const insertions: Array<{ at: number; text: string }> = [];
   let head: { start: number } | undefined;
 
+  // A browser drops a leading byte order mark before parsing; the parser here
+  // would read it as text and so lose the doctype after it. Parse without it
+  // and shift the offsets back.
+  const bom = source.startsWith("\ufeff") ? 1 : 0;
   const visit = (node: ElementNode): void => {
     if (node.type === "element" && node.tagName && node.position) {
-      const start = node.position.start.offset;
+      const parsed = node.position.start.offset;
+      const start = parsed === undefined ? undefined : parsed + bom;
       if (start !== undefined && openingTagAt(source, start, node.tagName)) {
         insertions.push({
           at: start + 1 + node.tagName.length,
@@ -35,9 +40,12 @@ export function annotateHtmlLines(source: string, bridgeTag: string): string {
     if (node.content) visit(node.content);
     for (const child of node.children ?? []) visit(child);
   };
-  visit(fromHtml(source) as ElementNode);
-
-  const bridgeAt = head ? startTagEnd(source, head.start) : afterDoctype(source);
+  const tree = fromHtml(bom ? source.slice(1) : source) as ElementNode;
+  visit(tree);
+  // The doctype can follow leading comments and whitespace; the parser knows
+  // where it ends. Before it, the bridge would put the page in quirks mode.
+  const doctypeEnd = tree.children?.find(child => child.type === "doctype")?.position?.end.offset;
+  const bridgeAt = head ? startTagEnd(source, head.start) : doctypeEnd === undefined ? bom : doctypeEnd + bom;
   insertions.push({ at: bridgeAt, text: bridgeTag });
   // Stable by offset: an annotation never shares an offset with the bridge.
   insertions.sort((a, b) => a.at - b.at);
@@ -75,9 +83,4 @@ function startTagEnd(source: string, offset: number): number {
     if (!quote && !/\s/.test(char)) previous = char;
   }
   return source.length;
-}
-
-function afterDoctype(source: string): number {
-  const match = /^(?:﻿)?\s*<!doctype[^>]*>/i.exec(source);
-  return match ? match[0].length : 0;
 }

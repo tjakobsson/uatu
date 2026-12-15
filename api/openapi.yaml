@@ -470,7 +470,7 @@ paths:
       operationId: hubGetReviewComments
       tags: [Hub]
       summary: Read the authenticated user's pending review comments for a workspace
-      description: "Keyed by the verified session's user and the workspace. An absent list is revision zero. Comments older than 30 days since their last edit are dropped on read. Responses are no-store."
+      description: "Keyed by the verified session's user and the workspace. An absent list is revision zero. Comments older than 30 days since their last edit are no longer listed or stored. Responses are no-store."
       parameters:
         - { name: workspace, in: query, required: true, schema: { type: string }, description: A registered workspace id. }
       responses:
@@ -490,7 +490,7 @@ paths:
       operationId: hubReplaceReviewComments
       tags: [Hub]
       summary: Replace the authenticated user's pending review comments for a workspace
-      description: "Serialized compare-revision replacement of the whole list. The Hub stamps `updatedAt` (a client value is ignored): a comment whose content is unchanged keeps its stamp, any other is stamped now. A comment is limited to 4096 serialized bytes and a list to 200 comments. A committed write emits the `personal` live invalidation to the user's other pages of that workspace. Cookie mutations require same origin."
+      description: "Serialized compare-revision replacement of the whole list. The Hub stamps `updatedAt` (a client value is ignored): a comment whose content is unchanged keeps its stamp, any other is stamped now. A comment is limited to 4096 serialized bytes and a list to 200 comments. A committed write emits the `personal` live invalidation to the user's other pages of that workspace. A write whose workspace is forgotten before it lands answers 404 and stores nothing. Cookie mutations require same origin."
       parameters:
         - { name: workspace, in: query, required: true, schema: { type: string }, description: A registered workspace id. }
       requestBody:
@@ -3014,7 +3014,7 @@ components:
           required: [topic]
           properties:
             topic: { type: string, const: render }
-            cursor: { $ref: '#/components/schemas/LiveCursor', description: "Ignored. Render requests are not replayed." }
+            cursor: { $ref: '#/components/schemas/LiveCursor', description: "Ignored. Render requests have no cursor; an attach receives its user's recent ones (see streaming.yaml)." }
           additionalProperties: false
     LiveSubscriptionList:
       type: array

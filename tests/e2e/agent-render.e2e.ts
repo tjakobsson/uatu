@@ -168,13 +168,23 @@ test.describe("agent render operations", () => {
     expect(resultText(stale)).toContain("take a fresh render_snapshot");
   });
 
-  test("no result names a token URL: a blocked Uatu address is not spelled out", async ({ request }) => {
+  test("no result names a token URL: a blocked Uatu address is not spelled out", async ({ page, request }) => {
     await renderTool(request, "render_open", { path: "site/links.html" });
     const snapshot = resultText(await renderTool(request, "render_snapshot"));
     const blocked = await renderTool(request, "render_click", { ref: refFor(snapshot, /link "Other mode"/) });
     expect(resultText(blocked)).toContain("was not followed");
     expect(resultText(blocked)).not.toContain("html-view");
     expect(resultText(await renderTool(request, "render_snapshot"))).toContain('heading 1 "Links"');
+
+    // The server refuses it too: the render page's token serves only the
+    // mode it was minted for, so the link's other mode is 404 under it.
+    const src = await page.locator("#render-frames iframe.uatu-render-frame").getAttribute("src");
+    const pageUrl = new URL(src!, page.url());
+    const mode = /\/html-view\/[^/]+\/(w|x|wn|xn)\//.exec(pageUrl.pathname)![1]!;
+    const otherMode = mode === "xn" ? "w" : "xn";
+    const elsewhere = new URL(pageUrl.pathname.replace(`/${mode}/`, `/${otherMode}/`), pageUrl);
+    expect((await page.request.get(pageUrl.href)).status()).toBe(200);
+    expect((await page.request.get(elsewhere.href)).status()).toBe(404);
   });
 
   test("a relative link is classified against the page's <base>, not its location", async ({ request }) => {

@@ -111,6 +111,38 @@ test("comments expire 30 days after their last edit, on read and on write", asyn
   expect(JSON.parse(await fs.readFile(file, "utf8")).records[0].comments).toEqual([]);
 });
 
+test("expired comments leave the file: after a read, at load, and by the periodic purge", async () => {
+  const stored = async (file: string) => (JSON.parse(await fs.readFile(file, "utf8")).records as Array<{ workspaceId: string; comments: Array<{ id: string }> }>)
+    .flatMap(record => record.comments.map(c => `${record.workspaceId}:${c.id}`));
+
+  // A read that drops an expired comment also removes it from storage.
+  const read = await fixture();
+  await read.store.replace("alice", "w1", { expectedRevision: 0, comments: [comment("old")] });
+  read.clock.now += REVIEW_COMMENT_TTL_MS;
+  expect(read.store.get("alice", "w1")).toEqual({ revision: 2, comments: [] });
+  // Any later mutation runs after the purge the read queued; this one
+  // writes nothing itself.
+  await read.store.forgetWorkspace("unrelated");
+  expect(await stored(read.file)).toEqual([]);
+
+  // Loading purges every record's expired comments, not only one user's.
+  const load = await fixture();
+  await load.store.replace("alice", "w1", { expectedRevision: 0, comments: [comment("a")] });
+  load.clock.now += 10;
+  await load.store.replace("bob", "w2", { expectedRevision: 0, comments: [comment("b")] });
+  const clock = { now: load.clock.now + REVIEW_COMMENT_TTL_MS - 5 };
+  const restarted = new ReviewCommentStore(load.file, () => clock.now);
+  await restarted.load();
+  expect(await stored(load.file)).toEqual(["w2:b"]);
+  expect(restarted.get("alice", "w1").revision).toBe(2);
+
+  // The periodic purge removes comments nobody reads.
+  clock.now += 10;
+  await restarted.purgeExpired();
+  expect(await stored(load.file)).toEqual([]);
+  expect(restarted.get("bob", "w2")).toEqual({ revision: 2, comments: [] });
+});
+
 test("an edited comment is restamped and an unchanged one is not", async () => {
   const { store, clock } = await fixture();
   await store.replace("alice", "w1", { expectedRevision: 0, comments: [comment("a"), comment("b")] });

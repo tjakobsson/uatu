@@ -13,7 +13,8 @@
 // operations of design D7 live in render-ops.ts), and the setup section
 // their listeners.
 
-import { envelope, parseHostCommand, type FrameMessage, type HostCommand } from "./protocol";
+import { pageResourcePath, renderPagePath } from "../../shared/render-wrapper-url";
+import { BRIDGE_LIMITS, envelope, parseHostCommand, type BridgeElement, type FrameMessage, type HostCommand } from "./protocol";
 import { startPicker, type Picker } from "./picker";
 import { createRenderOps } from "./render-ops";
 import { describeElement, elementPath, readSelection } from "./selection";
@@ -21,6 +22,7 @@ import { createViolationFilter, summarizeViolation } from "./violations";
 
 const SELECTION_DEBOUNCE_MS = 200;
 const SCROLL_DEBOUNCE_MS = 150;
+const RESOURCES_DEBOUNCE_MS = 100;
 
 (() => {
   const host = window.parent;
@@ -28,6 +30,13 @@ const SCROLL_DEBOUNCE_MS = 150;
   if (!host || host === window) return;
 
   const post = (message: FrameMessage) => host.postMessage(envelope(message), "*");
+
+  // An element or selection report names the page it comes from, which a
+  // followed link may have changed from the file the host opened.
+  const withPagePath = <T extends BridgeElement | null>(element: T): T => {
+    const path = element && renderPagePath(window.location.href);
+    return path ? { ...element, path } : element;
+  };
 
   const debounce = (fn: () => void, ms: number) => {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -59,7 +68,7 @@ const SCROLL_DEBOUNCE_MS = 150;
   const renderOps = createRenderOps(window);
 
   const COMMANDS: { [K in HostCommand["kind"]]: (command: Extract<HostCommand, { kind: K }>) => void } = {
-    "get-selection": command => post({ kind: "selection", requestId: command.requestId, selection: readSelection(document.getSelection()) }),
+    "get-selection": command => post({ kind: "selection", requestId: command.requestId, selection: withPagePath(readSelection(document.getSelection())) }),
     "restore-scroll": command => {
       applyRestore(command.y);
       if (document.readyState !== "complete") pendingRestore = command.y;
@@ -75,7 +84,7 @@ const SCROLL_DEBOUNCE_MS = 150;
         root: null,
         label: element => elementPath(element),
         onPick: (element, confirm) => {
-          post({ kind: "pick", element: describeElement(element), confirm });
+          post({ kind: "pick", element: withPagePath(describeElement(element)), confirm });
           if (confirm) stopPicker();
         },
         onCancel: () => {
@@ -97,7 +106,7 @@ const SCROLL_DEBOUNCE_MS = 150;
   });
 
   document.addEventListener("selectionchange", debounce(() => {
-    post({ kind: "selection", requestId: null, selection: readSelection(document.getSelection()) });
+    post({ kind: "selection", requestId: null, selection: withPagePath(readSelection(document.getSelection())) });
   }, SELECTION_DEBOUNCE_MS));
 
   let lastScrollY = -1;
@@ -107,6 +116,27 @@ const SCROLL_DEBOUNCE_MS = 150;
     lastScrollY = y;
     post({ kind: "scroll", y });
   }, SCROLL_DEBOUNCE_MS), { passive: true });
+
+  // The workspace files this load fetched from its own token path, so the
+  // host reloads the page when one of them changes on disk.
+  const resources = new Set<string>();
+  const postResources = debounce(() => post({ kind: "resources", paths: [...resources] }), RESOURCES_DEBOUNCE_MS);
+  const noteResources = (entries: PerformanceEntryList) => {
+    const before = resources.size;
+    for (const entry of entries) {
+      if (resources.size >= BRIDGE_LIMITS.resources) break;
+      const path = pageResourcePath(window.location.href, entry.name);
+      if (path) resources.add(path);
+    }
+    if (resources.size !== before) postResources();
+  };
+  if (typeof PerformanceObserver === "function") {
+    try {
+      new PerformanceObserver(list => noteResources(list.getEntries())).observe({ type: "resource", buffered: true });
+    } catch {
+      noteResources(performance.getEntriesByType("resource"));
+    }
+  }
 
   const passViolation = createViolationFilter();
   document.addEventListener("securitypolicyviolation", event => {

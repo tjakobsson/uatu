@@ -88,8 +88,8 @@ change named in the proposal.
 ### D2. The token route `/html-view/<token>/<root>/<path>`
 
 - **Token.** The session mints an unguessable token per view (32 random
-  bytes, as `mintSessionToken`), bound to one watched root, in an in-memory
-  table. A view is the preview frame, a new-tab link, or a render page. Each
+  bytes, as `mintSessionToken`), bound to one watched root and one mode, in
+  an in-memory table. A view is the preview frame, a new-tab link, or a render page. Each
   accepted request slides its expiry to one hour after that request. The table
   is bounded (oldest-idle evicted at 256 entries) and empty after restart.
   Authenticated browser code obtains tokens from the document payload's
@@ -116,7 +116,9 @@ change named in the proposal.
 - **Modes** are a path segment (`/html-view/<token>/<mode>/<root>/<path>`,
   mode ∈ `w`, `x`, `wn`, `xn` for workspace-only or external, with `n` for
   scripts disabled), so assets inherit them. The browser picks the segment
-  from the per-file device preferences.
+  from the per-file device preferences and mints a token for that mode; a
+  request in any other mode is refused, so a page cannot reopen itself in a
+  looser one.
 - **HTML responses only:** the server injects the bridge script tag and the
   source-line attributes (D4).
 - **Hub.** `classifySessionPath` gains a class for this prefix. The Hub
@@ -243,12 +245,15 @@ per group, and leave the planned `uatu-chat` name unchanged.
   page of the workspace subscribes to it, whichever conversation it shows.
 - **Whose tabs.** The Hub already authenticates every prompt and sends the
   session a signed policy envelope carrying the principal. The session records
-  that principal as the conversation's latest prompter (in memory), resolving
-  a subagent's child conversation to its top-level parent. No unsigned
+  that principal as the conversation's latest prompter (in memory) when a
+  prompt is accepted, not when a queued message is sent now, resolving a
+  subagent's child conversation to its top-level parent. No unsigned
   identity rides a chat action. Render claims and results carry the Hub user
   in a Hub-only `x-uatu-hub-user` header (`src/session-contract/headers.ts`).
   The broker delivers `render` envelopes only to that user's streams, so other
-  users' tabs never see the request. Without policy trust nobody is recorded,
+  users' tabs never see the request. It keeps recent unclaimed requests
+  (bounded, for the claim timeout) and resends a user's own to a tab that
+  reattaches. Without policy trust nobody is recorded,
   and render calls fail with the no-tab error.
 - **Claim.** A tab claims with `POST /api/render/:requestId/claim`. The
   first claim wins, and later claims get 409. The Hub forwards claims and
@@ -338,9 +343,6 @@ per group, and leave the planned `uatu-chat` name unchanged.
   generation is known, so a 1.x install also receives it] → It matches only
   `uatu-<group>` names; a user's own MCP server with that name would be
   pre-approved.
-- [Edits to a stylesheet or script the HTML page loads do not reload the
-  preview] → Only the HTML file's own revision reloads it. The user can
-  reselect the file.
 - [Overlap with `add-chat-as-unit`] → The registry is factored to its design
   (names, identity, permissions). Coordinate before either change lands.
 

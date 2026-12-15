@@ -118,9 +118,13 @@ channels:
           caller's open pages to carry out. The Hub delivers each request
           only to streams of the Hub user it belongs to, the user who sent
           the conversation its latest message, whichever conversation the
-          page shows. Requests are not replayed: one still waiting for a
-          claim when the Hub's upstream opens or reopens is sent again, but a
-          page that subscribes later does not receive one already delivered.
+          page shows. There is no cursor: one still waiting for a claim when
+          the Hub's upstream opens or reopens is sent again, and a page that
+          subscribes while the upstream is open also receives its user's
+          requests from the last 15 seconds (the claim timeout) that are
+          still unclaimed, even ones already delivered elsewhere. Pages
+          dedupe by requestId; a request already claimed refuses a second
+          claim.
           A page claims a request with POST
           /s/{workspaceId}/api/render/{requestId}/claim, an internal route of
           the web client shipped in the same build; the first claim wins and

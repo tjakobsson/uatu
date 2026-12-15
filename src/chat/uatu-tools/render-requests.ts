@@ -159,6 +159,7 @@ export class RenderRequests {
   private readonly entries = new Map<string, Entry>();
   private readonly pages = new Map<string, { claimId: string; path: string | null }>();
   private readonly listeners = new Set<(event: RenderRequestEvent) => void>();
+  private readonly closedListeners = new Set<(requestId: string) => void>();
   private readonly timers: Timers;
   private readonly claimTimeoutMs: number;
   private readonly operationTimeoutMs: number;
@@ -230,15 +231,26 @@ export class RenderRequests {
   }
 
   /**
-   * Hears every request still waiting for a claim now, then every new one.
-   * Returns the unsubscribe.
+   * Hears every request still waiting for a claim now, then every new one,
+   * and (with `closed`) each request's id once it can no longer be claimed:
+   * claimed or settled. Returns the unsubscribe.
    */
-  subscribe(listener: (event: RenderRequestEvent) => void): () => void {
+  subscribe(listener: (event: RenderRequestEvent) => void, closed?: (requestId: string) => void): () => void {
     this.listeners.add(listener);
+    if (closed) this.closedListeners.add(closed);
     for (const entry of [...this.entries.values()]) {
       if (entry.claimedBy === null) listener(entry.event);
     }
-    return () => { this.listeners.delete(listener); };
+    return () => {
+      this.listeners.delete(listener);
+      if (closed) this.closedListeners.delete(closed);
+    };
+  }
+
+  private closed(requestId: string): void {
+    for (const listener of [...this.closedListeners]) {
+      try { listener(requestId); } catch { /* one stream's failure is its own */ }
+    }
   }
 
   /** A tab's claim. `user` is the Hub user header's value (null when absent). */
@@ -252,6 +264,7 @@ export class RenderRequests {
     }
     const granted = entry.event.claimId ?? this.newClaimId();
     entry.claimedBy = granted;
+    this.closed(requestId);
     this.timers.clearTimeout(entry.timer);
     entry.timer = this.timers.setTimeout(() => this.fail(entry, new RenderRequestError("timeout", `The render page did not finish within ${Math.round(this.operationTimeoutMs / 1000)} s.`)), this.operationTimeoutMs);
     if (entry.newPage) {
@@ -337,6 +350,7 @@ export class RenderRequests {
     this.entries.delete(entry.event.requestId);
     this.timers.clearTimeout(entry.timer);
     entry.cleanup();
+    if (entry.claimedBy === null) this.closed(entry.event.requestId);
   }
 
   private fail(entry: Entry, error: RenderRequestError): void {

@@ -60,3 +60,69 @@ test("closing the performing tab loses the render page; the next call says so", 
   const again = await renderTool(request, "render_click", { ref: "abcde1" });
   expect(resultText(again)).toContain("call render_open first");
 });
+
+async function setVisibility(tab: import("@playwright/test").Page, state: "hidden" | "visible") {
+  await tab.evaluate(value => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value });
+    Object.defineProperty(document, "hidden", { configurable: true, value: value === "hidden" });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, state);
+}
+
+test("hiding the performing tab retires its render page; the next call says it was lost", async ({ page, request }) => {
+  await standardBeforeEach(page, request, { extras: RENDER_FIXTURES });
+  await brokerWorkspaceCookie(page, request);
+  expect((await renderTool(request, "render_open", { path: "site/render.html" })).isError).toBeUndefined();
+  await expect(page.locator("#render-frames iframe")).toHaveCount(1);
+  await setVisibility(page, "hidden");
+  await expect(page.locator("#render-frames iframe")).toHaveCount(0);
+  // Visible again (and still connected): the page stays gone, so nobody
+  // answers the follow-up and the call says the page was lost.
+  await setVisibility(page, "visible");
+  const lost = await renderTool(request, "render_snapshot");
+  expect(lost.isError).toBe(true);
+  expect(resultText(lost)).toContain("The render page was lost");
+  expect(resultText(lost)).toContain("call render_open again");
+});
+
+test("an open still minting in one tab yields when another tab takes a newer open", async ({ page, request }) => {
+  await standardBeforeEach(page, request, { extras: RENDER_FIXTURES });
+  await brokerWorkspaceCookie(page, request);
+  let release!: () => void;
+  const released = new Promise<void>(resolve => { release = resolve; });
+  let held!: () => void;
+  const holding = new Promise<void>(resolve => { held = resolve; });
+  let heldOnce = false;
+  await page.route(url => url.pathname.endsWith("/api/html-view/tokens"), async route => {
+    if (!heldOnce) {
+      heldOnce = true;
+      held();
+      await released;
+    }
+    await route.continue();
+  });
+  try {
+    // The first tab claims the first open and holds its mint.
+    const first = renderTool(request, "render_open", { path: "site/render.html" });
+    await holding;
+    // A second tab opens; the first tab's claims now fail, so the second
+    // tab takes the newer open.
+    const second = await page.context().newPage();
+    await second.goto("/");
+    await expect(second.locator("#connection-state .connection-label")).toHaveText("Connected");
+    await page.route(url => /\/api\/render\/[^/]+\/claim$/.test(url.pathname), route => route.abort());
+    const newer = await renderTool(request, "render_open", { path: "site/other.html" });
+    expect(newer.isError).toBeUndefined();
+    await expect(second.locator("#render-frames iframe")).toHaveCount(1);
+    // The first tab's mint completes: its superseded open never mounts.
+    release();
+    const older = await first;
+    expect(older.isError).toBe(true);
+    expect(resultText(older)).toContain("replaced");
+    await expect(page.locator("#render-frames iframe")).toHaveCount(0);
+    expect(resultText(await renderTool(request, "render_snapshot"))).toContain("Another page");
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+  }
+});

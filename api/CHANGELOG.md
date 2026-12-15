@@ -8,7 +8,7 @@ Compatibility: breaking (workspace)
 
 ### Changes
 
-- The live stream gains the `render` topic (no key, no cursor). Its data is a `RenderRequestNotice`: a render request from one of the workspace's agents for the caller's open pages to carry out. The Hub delivers a request only to streams of the Hub user who sent the conversation its latest message, whichever conversation the page shows, and does not replay it. Clients that do not subscribe see nothing new.
+- The live stream gains the `render` topic (no key, no cursor). Its data is a `RenderRequestNotice`: a render request from one of the workspace's agents for the caller's open pages to carry out. The Hub delivers a request only to streams of the Hub user who sent the conversation its latest message, whichever conversation the page shows. It keeps no cursor: a stream that attaches while the Hub's upstream for that workspace is open also receives that user's requests from the last 15 seconds (the claim timeout), so a client dedupes by `requestId`. Clients that do not subscribe see nothing new.
 - `ChatEvent` gains `render.page` (`path`: a workspace path, or `null`), published on the conversation topic whenever the page the agent is viewing through the render tools changes. The workspace child's conversation snapshot carries the current page as optional `renderPage`.
 - The workspace child serves the internal routes `POST /s/{workspaceId}/api/render/{requestId}/claim` and `/result` for the web client shipped in the same build, and the internal stream `/api/render/events` the Hub relays (refused through the Hub with 410). They are recorded in `exclusions.yaml`. The Hub stamps its authenticated user on claims and results; the child refuses another user's with 403.
 
@@ -22,7 +22,7 @@ Compatibility: additive
 
 ### Changes
 
-- `hubGetReviewComments` and `hubReplaceReviewComments` (`/api/hub/review-comments?workspace=<id>`) keep the authenticated user's pending review comments per workspace on the Hub, so they follow the user across devices and are invisible to other users. The list is revisioned: `PUT` carries `expectedRevision` and replaces the whole list, and a stale write returns 409 with `current`. A comment is at most 4096 bytes and a list at most 200 comments; beyond either, 413 with `code` `comment-too-large` or `too-many-comments` and nothing stored. The Hub stamps `updatedAt`; a comment expires 30 days after its last edit. A committed write emits the existing `personal` live invalidation, so the user's other pages of that workspace re-read.
+- `hubGetReviewComments` and `hubReplaceReviewComments` (`/api/hub/review-comments?workspace=<id>`) keep the authenticated user's pending review comments per workspace on the Hub, so they follow the user across devices and are invisible to other users. The list is revisioned: `PUT` carries `expectedRevision` and replaces the whole list, and a stale write returns 409 with `current`. A comment is at most 4096 bytes and a list at most 200 comments; beyond either, 413 with `code` `comment-too-large` or `too-many-comments` and nothing stored. The Hub stamps `updatedAt`; a comment expires 30 days after its last edit and is then no longer listed or stored. A committed write emits the existing `personal` live invalidation, so the user's other pages of that workspace re-read.
 
 ### Migration
 
