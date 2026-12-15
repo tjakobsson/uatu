@@ -228,7 +228,7 @@ Files changed in the pull request view SHALL render GitHub's own diff of the pul
 #### Scenario: Resolving says it applies now
 - **WHEN** the reviewer reaches a thread's Resolve (or Unresolve) button
 - **THEN** its tooltip and accessible name say it applies on GitHub at once, not with the pending review
-- **AND** on touch, where no tooltip shows, a small `Applies now` stands beside it
+- **AND** on touch, where no tooltip shows, the button reads `Resolve` (or `Unresolve`) over a small `Applies now`, on the thread's `Reply…` row: `Reply…` is a 44px field that opens the reply box in its place, so a one-comment thread on a 390×844 phone is at most 200px tall
 
 #### Scenario: Add line comments from the review dialog
 - **WHEN** the reviewer opens the review dialog from any review button, types a summary, chooses a verdict and chooses `Add line comments`
@@ -238,9 +238,10 @@ Files changed in the pull request view SHALL render GitHub's own diff of the pul
 
 #### Scenario: Each file's header
 - **WHEN** Files changed lists a file
-- **THEN** its header is one row, pinned while the file's diff scrolls: a toggle that folds the diff (the path, shortened from its start so the file name stays, then New, the line counts and review marks; short of room the folder gives way first, then those facts, each whole and never shown cut, New first and the marks last, and the file's name last of all), then `Comment on a line in <path>`: an icon with a tooltip on desktop, an icon and a visible `Comment` label on touch, at least 44×44
+- **THEN** its header is one row, pinned while the file's diff scrolls: a toggle that folds the diff (the path, shortened from its start so the file name stays, then New, the line counts as `+added −removed` as in the tree and Jump to file, and review marks; short of room the folder gives way first, down to `…/`, then those facts, each whole and never shown cut, New first and the marks last, and the file's name last of all), then `Comment on a line in <path>`: an icon with a tooltip on desktop, an icon and a visible `Comment` label on touch, at least 44×44
 - **AND** the counts sit right after the name (and New), and the marks after the counts, so resolving a file's last thread never moves its counts across the header
-- **AND** on a header narrower than 480px (a phone in portrait) the file's name stays whole: View is its icon alone, and so is Comment beside it, both still 44×44 and named; the file view's Diff, which has no View, keeps the `Comment` label
+- **AND** on a header narrower than 480px (a phone in portrait) the file's name stays whole: View is its icon alone, and so is Comment beside it, both still 44×44 and named; the file view's Diff, which has no View, keeps the `Comment` label and leaves out the folder its title names, so with a thread and a pending comment on `docs/terminal.md` it reads `terminal.md +16 −1 💬1 ✎1`, none of it cut
+- **AND** a fact that fits is never wrapped out of sight while the folder can still give way
 - **AND** it opens a composer on the file's first non-blank changed line with focus on its line picker, and no separate row holds the action
 - **AND** before it, `View <path> at the pull request's head` (an icon on desktop, an icon and `View` on touch, at least 44×44) opens the file view on that file
 
@@ -342,10 +343,12 @@ The reviewer SHALL be able to submit the pending review as Comment, Approve, or 
 - **WHEN** the reviewer has pending comments and chooses `Discard review…` beside them in the review dialog, and confirms
 - **THEN** the pending review is deleted from GitHub and the dialog stays open as `Review`, with nothing pending
 - **AND** a toast and the live region say `Pending review on #642 discarded: 1 comment deleted.`, as they do for the review bar's Discard review
+- **AND** both Discard review buttons are named by their visible words first: `Discard review (1 pending comment)`
 
 #### Scenario: The summary submits from the keyboard
 - **WHEN** the reviewer presses ⌘/Ctrl+Enter in the review dialog's summary
-- **THEN** the review is submitted as Submit would, with the composers' `Markdown · Ctrl+Enter to submit` hint beside the Summary label on a desktop; while Submit is disabled the keys do nothing and the footer keeps saying why
+- **THEN** the review is submitted as Submit would, with the composers' `Markdown · Ctrl+Enter to submit` hint beside the Summary label on a desktop; while Submit is disabled the keys submit nothing and the footer keeps saying why
+- **AND** with no review type chosen the keys move focus to the review type choice, which is ringed and described by the footer's `Choose Comment, Approve or Request changes.` (shown stronger) until a type is chosen
 
 #### Scenario: Approving
 - **WHEN** the reviewer chooses Approve with summary `Ship it` and submits

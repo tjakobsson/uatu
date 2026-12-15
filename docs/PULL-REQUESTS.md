@@ -145,7 +145,9 @@ toolbar says how to comment (click a line number, or the keys). Its ×
 folds it for good on that device; Files changed keeps a **?** that opens
 it again.
 
-On a touch device the file's `#n` in the title row opens Conversation in one
+On a touch device a link to a file (`?pr=639&path=docs/terminal.md`) opens
+on the Preview tab, showing the file; a reload keeps the tab you were on. The
+file's `#n` in the title row opens Conversation in one
 tap. The bar folds to one row so the file starts high: the
 view chooser, the threads' count (💬 n, which opens them in Diff) and
 **File details** (⋯), which shows the revision and Head / Base, the size,
@@ -194,11 +196,15 @@ continues here.
 - **Finish review (n)** opens the review dialog. There you choose **Comment**,
   **Approve** or **Request changes**. Request changes needs a summary. So does
   Comment, unless the review holds line comments. Approve needs none.
-  Ctrl+Enter (⌘↵ on a Mac) in the summary submits, as in every composer.
+  Ctrl+Enter (⌘↵ on a Mac) in the summary submits, as in every composer;
+  with no review type chosen it moves you to the choice and says why.
 - On your own pull request, Approve and Request changes are disabled: "You
   can't approve or request changes on your own pull request."
-- **Discard** removes the pending review and its comments after you confirm,
-  and a short message says so.
+- **Discard review** removes the pending review and its comments after you
+  confirm, and a short message says so.
+- **Resolve conversation** applies on GitHub at once, outside your review.
+  On a phone a thread's Resolve sits beside its **Reply…** field and says
+  "Applies now".
 - If your pending review was started on an older commit than the pull
   request's head, new line comments are refused until you finish or discard
   it: "Your pending review was started on an older commit. Submit or discard

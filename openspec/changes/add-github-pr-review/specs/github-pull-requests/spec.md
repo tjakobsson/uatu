@@ -162,6 +162,7 @@ When a repository has a detected pull request, the workspace SHALL show it witho
 - **WHEN** the pane holding the summary is only a few lines tall
 - **THEN** a top row pinned while the pane scrolls holds the state and the review decision (the number is in the pane header), and below it the title and one status line (the checks count and the first merge blocker, the count of the others before it, `Blocked (+1 more): …`, so a line cut short never hides it; up to three lines, so a blocker like `Changes were requested; that reviewer must approve.` shows whole) sit above the summary's actions, followed by the full-width `Details` row
 - **AND** the review decision is never cut: `Open` and `Changes requested` fit one line in a 300px sidebar, and in a narrower one the decision wraps under the state
+- **AND** the checks count reads the same way here, in Details and in the merge box: `✓ 5 of 5 passed` when all passed, otherwise each state with its word, `✓ 4 passed, ● 1 running`
 - **AND** whenever what the pane says changes (the pull request, the status, the review decision, the pending count, an update on GitHub, or the fake's Reset data), the pane starts at its top, so its title row is in view
 - **AND** the pinned top row covers the pane from its top edge: nothing scrolled shows above it, with Details open or closed
 
@@ -400,8 +401,8 @@ Choosing **View here** for a pull request SHALL make it what Files and Preview s
 #### Scenario: Viewing another pull request
 - **WHEN** the user views pull request #639 while `feat/view-pr` (#642) is checked out
 - **THEN** the Pull request pane shows #639's summary, with no note of its own
-- **AND** the Files pane's heading reads `PR #639 files`, and it lists #639's changed files under a scope bar holding `PR #639` and #639's title (up to two lines on touch) in place of the workspace tree
-- **AND** Change Overview's label reads `⎇ feat/view-pr`, its tooltip saying it describes the local branch, not #639
+- **AND** the Files pane's heading reads `PR #639 files`, and it lists #639's changed files under a scope bar holding `PR #639` and #639's title (up to two lines on touch; on a desktop one row beside Changed | All files, with no `Mocked` chip, which the pane and the preview carry) in place of the workspace tree
+- **AND** Change Overview's label reads `⎇ feat/view-pr`, its tooltip saying it describes the local branch, not #639; short of room the label shortens before the pane's title
 - **AND** the same label, reading `Local branch`, marks Change Overview whenever its comparison isn't the shown pull request's diff: uncommitted changes, a checked-out commit other than the pull request's head, or Since last commit
 
 #### Scenario: Change Overview gives way while another pull request is viewed
@@ -501,6 +502,7 @@ The pull request view SHALL have a file view (`?pr=<n>&path=<path>[&rev=base]`) 
 #### Scenario: Direct arrival, reload, Back and Forward
 - **WHEN** the reviewer reloads `?pr=639&path=docs/terminal.md`, or goes Back and Forward between files, or from a file to Files changed
 - **THEN** the same file, revision and tab are shown again, and Conversation and Files changed keep their drafts while a file is open
+- **AND** on touch, a fresh load of such a link brings the Preview tab forward, showing the file, whichever tab was used last; a reload keeps the tab the reader was on
 
 #### Scenario: GitHub answers again
 - **WHEN** the file view shows `?pr=639&path=docs/terminal.md`, GitHub stops answering or the credential goes (the view gives way to a card), and GitHub then answers again

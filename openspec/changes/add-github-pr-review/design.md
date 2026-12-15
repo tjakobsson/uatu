@@ -318,7 +318,7 @@ Rules:
 
 Both stay, tested by the project owner through the UX loops; they were non-goals in the first draft.
 
-- **Resolve / Unresolve:** `resolveReviewThread` / `unresolveReviewThread` on a review thread in Files changed. It applies at once, outside the pending review. A resolved thread folds unless it holds the viewer's pending reply or unsent text, and offers `Undo` for a few seconds.
+- **Resolve / Unresolve:** `resolveReviewThread` / `unresolveReviewThread` on a review thread in Files changed. It applies at once, outside the pending review. A resolved thread folds unless it holds the viewer's pending reply or unsent text, and offers `Undo` for a few seconds. On touch, where no tooltip says it applies now, the button carries a small `Applies now` under its verb and sits on the `Reply…` row, so a thread card spends no row on it.
 - **Editing a pending comment or reply:** `updatePullRequestReviewComment` on the viewer's pending review only, in Files changed and in Finish review. Submitted comments stay read-only (a non-goal).
 
 ### D10. Inline UI on `@pierre/diffs`
