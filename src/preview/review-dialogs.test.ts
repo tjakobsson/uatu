@@ -1,7 +1,14 @@
 import { describe, expect, test } from "bun:test";
 
 import type { PullRequestDetail } from "../shared/github-contract";
-import { caretAtEnd, createLeftAsDrafts, reviewActionLabel, reviewDialogStart, reviewSubmitReason, submitReviewLabel, summaryGuidance, unsentReviewDrafts } from "./review-dialogs";
+import { caretAtEnd, createLeftAsDrafts, reviewActionLabel, reviewDialogStart, reviewSubmitReason, submitReviewLabel, submitShortcutLabel, summaryGuidance, unsentReviewDrafts } from "./review-dialogs";
+
+describe("submitShortcutLabel", () => {
+  test("names the platform's submit shortcut", () => {
+    expect(submitShortcutLabel(true)).toBe("⌘↵");
+    expect(submitShortcutLabel(false)).toBe("Ctrl+Enter");
+  });
+});
 
 describe("reviewSubmitReason", () => {
   const open = { number: 7, state: "OPEN" };

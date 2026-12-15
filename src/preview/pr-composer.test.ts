@@ -1,14 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
 import { previewPlan, tabKeyIndex } from "./pr-composer";
-import { submitShortcutLabel } from "./review-dialogs";
-
-describe("submitShortcutLabel", () => {
-  test("names the platform's submit shortcut", () => {
-    expect(submitShortcutLabel(true)).toBe("⌘↵");
-    expect(submitShortcutLabel(false)).toBe("Ctrl+Enter");
-  });
-});
 
 describe("tabKeyIndex", () => {
   test("Left / Right wrap, Home and End jump, other keys are not ours", () => {
