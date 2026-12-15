@@ -5534,19 +5534,17 @@ export function initChat(api = new ChatApiClient()): void {
   // An agent idle at page load has not declared anything yet, and a
   // workspace with no conversations never selects one to make it. The
   // inventory read has started every agent by the time it answers, so the
-  // statuses are read again then and each agent that declares usage is
-  // asked. Only one that still has not declared is asked blind (it answers
-  // 409 once if it does not report usage); one that declared no usage is
-  // never asked, so a page opening the chat logs no failed request.
-  const seedUsageFromInventory = async () => {
-    const undeclared = (status: AgentChatStatus) => status.availability.state !== "unavailable"
-      && !(status.availability.state === "ready" && status.availability.agent);
-    if (agentStatuses.some(undeclared)) {
-      try { setAgentStatuses(await api.status()); } catch { /* asked blind below */ }
-    }
+  // status read bootstrap makes then (or, when that read fails, the statuses
+  // already held) decides: each agent that declares usage is asked, and only
+  // one that still has not declared is asked blind (it answers 409 once if it
+  // does not report usage). One that declared no usage is never asked, so a
+  // page opening the chat logs no failed request.
+  const seedUsageFromInventory = () => {
     for (const status of agentStatuses) {
-      if (status.availability.state === "unavailable") continue;
-      if (undeclared(status) || status.availability.state === "ready" && status.availability.agent?.capabilities.includes("usage")) void seedUsage(status.agent.id);
+      const { availability } = status;
+      if (availability.state === "unavailable") continue;
+      const declared = availability.state === "ready" && availability.agent;
+      if (!declared || availability.agent?.capabilities.includes("usage")) void seedUsage(status.agent.id);
     }
   };
 
@@ -5829,7 +5827,6 @@ export function initChat(api = new ChatApiClient()): void {
       // as soon as the inventory answers.
       const contextReady = applyAgentContext(preferred.agent.id);
       const nextConversations = await api.conversations();
-      void seedUsageFromInventory();
       conversations = dedupeConversationInventory([...conversations, ...nextConversations]);
       // Bootstrap is the silent page-local baseline. The stream starts only
       // after this point, so its mandatory initial frame reconciles rather
@@ -5856,6 +5853,7 @@ export function initChat(api = new ChatApiClient()): void {
       // rather than after a reload.
       void api.status().then(next => {
         setAgentStatuses(next);
+        seedUsageFromInventory();
         if (next.length > 0 && next.every(status => status.availability.state === "unavailable")) {
           for (const status of next) {
             if (status.availability.state === "unavailable") showUnavailable(status.agent.id, status.availability, { takeover: true });
@@ -5874,7 +5872,7 @@ export function initChat(api = new ChatApiClient()): void {
         if ((current?.availability.state === "ready" && !agent) || current?.availability.state === "unavailable") {
           void applyAgentContext(contextAgentId);
         }
-      }).catch(() => undefined);
+      }).catch(() => { seedUsageFromInventory(); });
       startInventoryStream();
     } catch (error) { showReadError(readError, error, () => { void bootstrap(); }); }
     finally { bootstrapping = false; readSignal.settle(bootstrapRead ?? initialRead); bootstrapRead = null; }
