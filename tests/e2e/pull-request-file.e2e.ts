@@ -344,6 +344,12 @@ test.describe("touch", () => {
       await expect(hidden).toBeHidden();
     }
     const rowTop = await page.locator("#view-rendered").evaluate(element => element.getBoundingClientRect().top);
+    // The title keeps the file's name whole on one line, under its
+    // directory.
+    const name = page.locator("#preview-title .pr-title-name");
+    await expect(name).toHaveText("terminal.md");
+    expect(await name.evaluate(element => element.getClientRects().length === 1 && element.getBoundingClientRect().height < 30)).toBe(true);
+    await expect(page.locator("#preview-title")).toHaveText("docs/terminal.md");
     // The block's 💬 marker is beside its text on a phone too.
     await expect(page.locator("#preview .pr-block-thread")).toBeVisible();
     expect(await markerOverlapsText(page)).toBe(false);

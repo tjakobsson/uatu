@@ -15105,6 +15105,18 @@ html[data-ui-mode="touch"][data-preview-kind="pull-request"] #preview-title {
 
 html[data-ui-mode="touch"][data-preview-kind="pull-request"] #preview-title[data-expanded] { -webkit-line-clamp: unset; }
 
+/* The file view's title on touch: the directory on a small first line
+   (ending in an ellipsis when long), the file's name whole on the second,
+   in the height two title lines take anyway (pull-request-view.ts
+   syncTitle). */
+html[data-ui-mode="touch"][data-preview-kind="pull-request"] #preview-title[data-file-path] { display: flex; flex-direction: column; justify-content: center; }
+
+html[data-ui-mode="touch"][data-preview-kind="pull-request"] #preview-title[data-file-path] .pr-title-dir {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-subtle); font-size: 0.75rem; font-weight: 500; line-height: 1.2;
+}
+
+html[data-ui-mode="touch"][data-preview-kind="pull-request"] #preview-title[data-file-path] .pr-title-name { overflow-wrap: anywhere; line-height: 1.25; }
+
 html[data-ui-mode="touch"][data-preview-kind="pull-request"] .preview-meta { order: -1; flex: 0 0 auto; margin: 0; }
 
 html[data-ui-mode="touch"][data-preview-kind="pull-request"] .pr-path-repo { display: none; }

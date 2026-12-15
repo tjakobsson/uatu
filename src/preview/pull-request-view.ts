@@ -583,10 +583,16 @@ function syncTitle(view: Mounted): void {
   if (mounted !== view) return;
   const touch = document.documentElement.dataset.uiMode === "touch";
   if (view.tab === "file" && view.fileTarget && touch) {
-    previewTitleElement.textContent = view.fileTarget.path;
-    previewTitleElement.title = view.detail ? view.detail.summary.title : "";
+    // The directory gives way first (an ellipsis); the file's name stays
+    // whole, breaking only when it alone is wider than the row.
+    const path = view.fileTarget.path;
+    const slash = path.lastIndexOf("/") + 1;
+    previewTitleElement.innerHTML = `${slash > 0 ? `<span class="pr-title-dir">${escapeHtml(path.slice(0, slash))}</span>` : ""}<span class="pr-title-name">${escapeHtml(path.slice(slash))}</span>`;
+    previewTitleElement.dataset.filePath = "";
+    previewTitleElement.title = view.detail ? `${path}: ${view.detail.summary.title}` : path;
   } else {
     previewTitleElement.textContent = view.detail ? view.detail.summary.title : `Pull request #${view.number}`;
+    delete previewTitleElement.dataset.filePath;
     previewTitleElement.removeAttribute("title");
   }
 }
