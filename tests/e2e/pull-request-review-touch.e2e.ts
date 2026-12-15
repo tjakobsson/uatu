@@ -222,6 +222,25 @@ for (const [orientation, device] of [["portrait", PORTRAIT], ["landscape", LANDS
       }
     });
 
+    test("the review dialog lists every pending comment whole: the sheet is the one scroller", async ({ page }) => {
+      await page.goto("/");
+      const long = "A pending note long enough to wrap over several lines on a phone, so that a handful of them overflow the list. ".repeat(3).trim();
+      for (const line of [1, 2, 3, 4]) await addPendingComment(page, 642, "docs/pr-review.md", line, "RIGHT", long);
+      await openPullRequest(page, "pr=642&tab=files");
+      await expect(reviewButton(page)).toHaveAccessibleName("Finish review (4)");
+      await tapCentre(page, reviewButton(page));
+      const dialog = reviewDialog(page);
+      await expect(dialog.locator(".gh-pending-list li")).toHaveCount(4);
+      const layout = await dialog.evaluate(element => {
+        const list = element.querySelector<HTMLElement>(".gh-pending-list")!;
+        element.scrollTop = element.scrollHeight;
+        const footer = element.querySelector<HTMLElement>(".gh-dialog-footer")!.getBoundingClientRect();
+        const last = [...list.querySelectorAll<HTMLElement>(".gh-pending-body")].at(-1)!.getBoundingClientRect();
+        return { ownScroll: list.scrollHeight > list.clientHeight + 1, lastWhole: last.bottom <= footer.top + 0.5 };
+      });
+      expect(layout).toEqual({ ownScroll: false, lastWhole: true });
+    });
+
     test("the review dialog: every verdict in view and taken, the footer one row, and Submit from the tabs row keeps focus there", async ({ page }, testInfo) => {
       await page.goto("/");
       await addPendingComment(page, 642, "docs/pr-review.md", 1);

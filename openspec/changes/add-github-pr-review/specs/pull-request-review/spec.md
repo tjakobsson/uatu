@@ -185,6 +185,7 @@ A dialog that writes to a pull request SHALL close when the workspace stops show
 - **THEN** the dialog has one scrolling body and a one-row footer at most 64px tall, the why-not line in the attribution's place while it has something to say
 - **AND** every control (the summary, each verdict, each button) is hit at its centre once scrolled into view, never under the footer
 - **AND** the review dialog's three verdicts come first, right under its pinned head (the number and the title on one line), one compact 44px row each, all in view without scrolling; the summary and the pending list follow
+- **AND** the pending list is not a scroller of its own inside the dialog: with four long pending comments, each reads whole once scrolled into view, the last one above the footer, in portrait and in landscape
 
 #### Scenario: Focus never under a dialog's footer
 - **WHEN** the reviewer opens Finish review on a 390×844 phone, edits a pending comment and presses Tab to reach Save

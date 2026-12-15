@@ -15026,6 +15026,10 @@ html[data-ui-mode="touch"] .gh-review-dialog .gh-dialog-sub { display: -webkit-b
 
 html[data-ui-mode="touch"] .gh-pending-row { align-items: center; }
 
+/* On touch the sheet is the one scroller: a list scrolling inside it cut
+   its comments in half between its own edge and the pinned footer. */
+html[data-ui-mode="touch"] .gh-pending-list { max-height: none; overflow: visible; }
+
 html[data-ui-mode="touch"] .gh-pending-actions .gh-link-button { min-height: 44px; padding: 0 0.6rem; }
 
 /* Finish review: line comments typed but not added to the review. */
