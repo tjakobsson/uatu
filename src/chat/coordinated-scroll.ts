@@ -112,8 +112,14 @@ export class CoordinatedScrollOwner {
     scroller.addEventListener("focusin", this.focusIn);
   }
 
-  /** A correction is still owed: the timeline has not reached the position it is being placed at. */
-  get settling(): boolean { return this.frame !== null || this.pendingPosition !== undefined; }
+  /**
+   * Navigation is still being placed: a restored reading position or an
+   * explicit reveal has not yet been written. Ordinary following is not
+   * placement; while output streams its smooth motion never comes to rest.
+   */
+  get placing(): boolean {
+    return this.pendingPosition !== undefined || this.instantNext || this.revealTarget !== null;
+  }
 
   private active(): boolean { return !this.disposed && (this.options.active?.() ?? true); }
   private measure(preferredItemId?: string): AnchorGeometry {

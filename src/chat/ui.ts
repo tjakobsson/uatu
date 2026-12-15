@@ -1565,7 +1565,8 @@ export function initChat(api = new ChatApiClient()): void {
     // on load and on every rebuild of the card (#599). The pill keeps what it
     // shows until the observer has said where the card is, and a report taken
     // while the timeline is still being placed (a load restoring the reader's
-    // position) does not count: the card is about to move.
+    // position, or a reveal) does not count: the card is about to move.
+    // Following streamed output is not placement and does not hold reports.
     awaitingRequestReport = true;
     requestObserver = new IntersectionObserver(entries => {
       const entry = entries.at(-1);
@@ -1578,7 +1579,7 @@ export function initChat(api = new ChatApiClient()): void {
       requestTargetVisible = entry.isIntersecting
         && (entry.intersectionRatio >= 0.5
           || (entry.rootBounds ? entry.intersectionRect.height >= entry.rootBounds.height / 2 : false));
-      if (awaitingRequestReport && parentScroll.settling && items.contains(card)) return;
+      if (awaitingRequestReport && parentScroll.placing && items.contains(card)) return;
       awaitingRequestReport = false;
       syncRequestsJumpVisibility();
     }, { root: timeline, threshold: Array.from({ length: 21 }, (_, index) => index / 20) });
@@ -1587,7 +1588,7 @@ export function initChat(api = new ChatApiClient()): void {
   // Once the timeline is placed, ask again: observing anew always reports, so
   // a card whose intersection the placement did not change still gets one.
   settleRequestReport = () => {
-    if (!awaitingRequestReport || !requestObserver || !observedRequestCard || parentScroll.settling) return;
+    if (!awaitingRequestReport || !requestObserver || !observedRequestCard || parentScroll.placing) return;
     requestObserver.unobserve(observedRequestCard);
     requestObserver.observe(observedRequestCard);
   };

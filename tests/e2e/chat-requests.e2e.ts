@@ -592,3 +592,38 @@ test("a waiting request off screen shows the pill once on load", async ({ page, 
     expect(await pill.states()).toEqual(["hidden", "shown"]);
   }
 });
+
+test("a request card rebuilt while output streams below it still brings the pill once it leaves the screen", async ({ page, request }) => {
+  // Following output scrolls smoothly and, while the stream keeps growing,
+  // never comes to rest. Only the placement of a restored or revealed
+  // timeline may hold the card's first report back; ordinary following must
+  // not, or the pill stays hidden for the whole stream.
+  const pill = await openRecordingPill(page, request, [...fillerRows(), waitingPermission(["cmd"], 100)]);
+  const card = page.locator('[data-chat-item-id="permission:p0"]');
+  await expect(card).toBeInViewport();
+  const id = pill.conversationId;
+  await request.post("/__e2e/chat", { data: { action: "status", conversationId: id, status: "running" } });
+  await request.post("/__e2e/chat", { data: { action: "item", conversationId: id,
+    item: { id: "part:stream", type: "assistant_message", createdAt: 200, markdown: "Working\n\n" } satisfies ConversationItem } });
+  let streaming = true;
+  const stream = (async () => {
+    for (let index = 0; index < 120 && streaming; index++) {
+      await request.post("/__e2e/chat", { data: { action: "delta", conversationId: id, itemId: "part:stream",
+        delta: `Step ${index}: the renderer walked the tree and reported what it found.\n\n` } });
+      if (index === 3) {
+        // Republished, the card rebuilds and gets a new observer mid-stream.
+        await request.post("/__e2e/chat", { data: { action: "item", conversationId: id, item: waitingPermission(["cmd", "again"], 100) } });
+      }
+      await page.waitForTimeout(50);
+    }
+  })();
+  try {
+    await expect(card).toContainText("again");
+    await expect(card).not.toBeInViewport({ timeout: 4_000 });
+    await expect(page.locator("#chat-requests-jump")).toBeVisible({ timeout: 2_000 });
+    expect(streaming).toBe(true);
+  } finally {
+    streaming = false;
+    await stream;
+  }
+});
