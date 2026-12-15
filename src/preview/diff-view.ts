@@ -291,7 +291,14 @@ const COMPACT_NUMBERS_CSS = `
   padding-left: calc(var(--uatu-diff-line-pad, 1ch) + var(--uatu-indent, 0ch) + 2ch);
   text-indent: calc(-1 * (var(--uatu-indent, 0ch) + 2ch));
 }
-[data-overflow=wrap] [data-line][data-uatu-indented] { word-break: break-all; }`;
+[data-overflow=wrap] [data-line][data-uatu-indented] { word-break: break-all; }
+/* Dark: a changed word's emphasis is a lighter fill than its line, which
+   leaves dim tokens (a comment's grey) hard to read on it; their colours
+   are lifted toward white there. Light keeps the theme's colours. */
+[data-line-type=change-addition] [data-diff-span], [data-line-type=change-addition] [data-diff-span] span,
+[data-line-type=change-deletion] [data-diff-span], [data-line-type=change-deletion] [data-diff-span] span {
+  color: light-dark(var(--diffs-token-light, var(--diffs-light)), color-mix(in srgb, var(--diffs-token-dark, var(--diffs-dark)) 55%, #fff));
+}`;
 
 // The leading whitespace of one line, in columns (a tab is `tabSize`).
 export function leadingColumns(text: string, tabSize = 4): number {

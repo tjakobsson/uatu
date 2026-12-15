@@ -196,6 +196,20 @@ test.describe("desktop", () => {
     const viewing = page.locator("#switcher-chip-viewing");
     await expect(viewing).toContainText("Viewing #639");
     await expect(viewing.getByRole("button", { name: "Back to main" })).toBeVisible();
+    // Small text on the tinted line reaches 4.5:1: the darker blue, not the
+    // accent of every other link button.
+    const contrast = await viewing.getByRole("button", { name: "Back to main" }).evaluate(element => {
+      // rgb(…) in 0–255, or color(srgb …) (a color-mix) in 0–1.
+      const channels = (value: string) => value.match(/[\d.]+/g)!.slice(0, 3).map(Number).map(channel => value.startsWith("color(") ? channel * 255 : channel);
+      const luminance = (value: string) => {
+        const [r, g, b] = channels(value).map(channel => { const c = channel / 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; });
+        return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+      };
+      const fg = luminance(getComputedStyle(element).color);
+      const bg = luminance(getComputedStyle(element.closest("#switcher-chip-viewing")!).backgroundColor);
+      return (Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05);
+    });
+    expect(contrast).toBeGreaterThanOrEqual(4.5);
     await captureScreenshot(page, testInfo, "switcher-desktop-viewing");
 
     await openSwitcher(page);

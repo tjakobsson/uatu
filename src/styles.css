@@ -64,7 +64,10 @@
      the page scrolls. One token, because both selectors are live on a device
      that switches modes without reloading and they must not drift. */
   --preview-scroll-inset: 9rem;
-  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  /* The app's own UI type; documents in #preview keep GitHub's markdown
+     stack. */
+  --ui-font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-family: var(--ui-font-family);
   /* Chrome background/foreground. When these change, keep the theme-color
      meta values in src/shell/theme.ts in sync. */
   background: light-dark(#ffffff, #0d1117);
@@ -12986,8 +12989,10 @@ html[data-ui-mode="touch"] diffs-container {
   flex-shrink: 0;
 }
 
-/* Small text on the tinted line: darker than --accent to reach 4.5:1. */
-.viewing-back {
+/* Small text on the tinted line: darker than --accent to reach 4.5:1 (over
+   .gh-link-button's accent, which comes later). */
+.viewing-back,
+.gh-link-button.viewing-back {
   flex: 0 0 auto;
   min-height: 24px;
   color: light-dark(#0550ae, #79c0ff);
@@ -14032,11 +14037,12 @@ html[data-ui-mode="touch"] .pr-scope-title { white-space: normal; display: -webk
   overflow: hidden;
 }
 
-/* Always in view: checks and the first merge blocker on one line. */
+/* Always in view: checks and the first merge blocker, whole (up to three
+   lines; the title has the rest of a longer one). */
 .pr-pane-status {
   display: -webkit-box;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: 3;
   overflow: hidden;
   margin: 0 0 0.25rem;
   color: var(--text-subtle);
@@ -14263,6 +14269,11 @@ html[data-ui-mode="touch"] :is(.pr-pane-list > li, .pr-pane-facts > div) { min-h
 
 /* Files changed: the header names the pull request and the summary line
    has its counts, so the state / author / branches band is Conversation's. */
+/* The pull request view is app UI, not a document: one type family for the
+   chrome, the Conversation and the threads' text (github-markdown-css gives
+   #preview and every .markdown-body its own stack). */
+.pr-view, .pr-view .markdown-body { font-family: var(--ui-font-family); }
+
 .pr-view[data-pr-tab="files"] > .pr-view-meta { display: none; }
 
 .pr-view-meta {
