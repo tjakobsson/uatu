@@ -58,6 +58,7 @@ New inline comments and replies to existing review threads SHALL be added to the
 - **THEN** the new text replaces it in the pending review on GitHub, and an unsaved edit survives a reload
 - **AND** a pending reply under its thread has its own Edit and Discard, as a pending line comment does
 - **AND** ⌘/Ctrl+Enter saves the edit, in Finish review as in the composers
+- **AND** a pending line comment is one compact card: its header row holds `Line 4 (new)`, a `Pending` badge and Edit / Discard (44px on touch), then the comment; `Visible only to you until you finish your review.` is the badge's tooltip and the card's description, not a line in every card, so on a 390×844 phone a one-line comment's card is at most 130px tall
 - **AND** the text field opens with the caret after the comment's text, so typing appends; the same holds for every field that opens with text (a restored draft, the review summary)
 
 ### Requirement: A pending review stays in sight
@@ -186,6 +187,7 @@ A dialog that writes to a pull request SHALL close when the workspace stops show
 - **AND** every control (the summary, each verdict, each button) is hit at its centre once scrolled into view, never under the footer
 - **AND** the review dialog's three verdicts come first, right under its pinned head (the number and the title on one line), one compact 44px row each, all in view without scrolling; the summary and the pending list follow
 - **AND** the pending list is not a scroller of its own inside the dialog: with four long pending comments, each reads whole once scrolled into view, the last one above the footer, in portrait and in landscape
+- **AND** on a 390×844 phone in portrait the verdicts are one 44px radio row each, their descriptions read with the radio (shown only where they say why a verdict is unavailable), so with ten pending comments the first is whole above the footer as the dialog opens; each pending comment's location is one line, the folder shortened from its start and `terminal-links.adoc:1 (new)` whole, with Edit · Discard beside its text
 
 #### Scenario: Focus never under a dialog's footer
 - **WHEN** the reviewer opens Finish review on a 390×844 phone, edits a pending comment and presses Tab to reach Save
@@ -237,6 +239,7 @@ Files changed in the pull request view SHALL render GitHub's own diff of the pul
 #### Scenario: Each file's header
 - **WHEN** Files changed lists a file
 - **THEN** its header is one row, pinned while the file's diff scrolls: a toggle that folds the diff (the path, shortened from its start so the file name stays, then New, the line counts and review marks; short of room the folder gives way first, then those facts, each whole and never shown cut, New first and the marks last, and the file's name last of all), then `Comment on a line in <path>`: an icon with a tooltip on desktop, an icon and a visible `Comment` label on touch, at least 44×44
+- **AND** the counts sit right after the name (and New), and the marks after the counts, so resolving a file's last thread never moves its counts across the header
 - **AND** on a header narrower than 480px (a phone in portrait) the file's name stays whole: View is its icon alone, and so is Comment beside it, both still 44×44 and named; the file view's Diff, which has no View, keeps the `Comment` label
 - **AND** it opens a composer on the file's first non-blank changed line with focus on its line picker, and no separate row holds the action
 - **AND** before it, `View <path> at the pull request's head` (an icon on desktop, an icon and `View` on touch, at least 44×44) opens the file view on that file
@@ -246,6 +249,7 @@ Files changed in the pull request view SHALL render GitHub's own diff of the pul
 - **THEN** it is that file's Files changed: GitHub's diff, its threads, the gutter `+`, line taps, Comment on a line, the composer, pending comments and the review bar, with the same drafts as Files changed itself, and the same anchoring
 - **AND** the file view's Rendered and Source never offer a composer: their threads bar's Show in Diff is the way to comment
 - **AND** it leaves out Files changed's counts line: the file's header has its counts, and the file bar's facts name what it compares against (`at c0ffee1 (PR head) · against main@7dd6e40`), so on a 390×844 phone the first code line starts within 270px of the top once the hint is folded
+- **AND** on a desktop Unified / Split sits in the file's header, the review bar is one slim row and the document card's top padding is small, so at 1440×900 with a review pending the first code line starts within 330px of the top
 
 #### Scenario: Jumping to a file
 - **WHEN** the reviewer chooses Jump to file, the one button at the end of the pinned tabs row on Files changed (named `Jump to file (9 files)`; its words show on a desktop, its icon on touch)
@@ -337,6 +341,11 @@ The reviewer SHALL be able to submit the pending review as Comment, Approve, or 
 #### Scenario: Discarding from the dialog
 - **WHEN** the reviewer has pending comments and chooses `Discard review…` beside them in the review dialog, and confirms
 - **THEN** the pending review is deleted from GitHub and the dialog stays open as `Review`, with nothing pending
+- **AND** a toast and the live region say `Pending review on #642 discarded: 1 comment deleted.`, as they do for the review bar's Discard review
+
+#### Scenario: The summary submits from the keyboard
+- **WHEN** the reviewer presses ⌘/Ctrl+Enter in the review dialog's summary
+- **THEN** the review is submitted as Submit would, with the composers' `Markdown · Ctrl+Enter to submit` hint beside the Summary label on a desktop; while Submit is disabled the keys do nothing and the footer keeps saying why
 
 #### Scenario: Approving
 - **WHEN** the reviewer chooses Approve with summary `Ship it` and submits
@@ -358,7 +367,7 @@ The reviewer SHALL be able to submit the pending review as Comment, Approve, or 
 
 #### Scenario: Writes pause together
 - **WHEN** GitHub's rate limit is reached, or GitHub is unreachable, while the reviewer has pending comments
-- **THEN** Discard review is disabled; Finish review (n) and the Pull request pane's Finish review and pending count stay in the Tab order but do nothing (`aria-disabled`), so a keyboard or screen reader user reaches them and hears the reason, their description; the reason is shown beside them
+- **THEN** Discard review is disabled; Finish review (n) and the Pull request pane's Finish review and pending count keep the reason as their description, and activating one (a click or Enter) opens the review dialog read-only: a notice says sending is paused, until when (`Sending is paused until 14:32.`) and that the pending comments stay as they are; Submit is disabled with the reason, and the dialog's Edit, Discard, Discard review and Add to the review are disabled, so nothing pending can change; an open edit keeps its draft
 - **AND** composers stay open for drafting, and Review still opens the review dialog, whose Add line comments opens Files changed
 
 #### Scenario: Pending comments name their side and code

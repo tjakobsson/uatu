@@ -155,15 +155,18 @@ back to the head. With many comments the tabs row's button keeps its count
 and drops words ("✎ 10 Finish"), so nothing runs off the screen. While
 sending to GitHub is paused (rate-limited, unreachable), the tabs row's
 Review and the Pull request pane's carry a pause sign that says why; a
-paused Finish review can still be focused, to hear the reason, but does
-nothing. A desktop preview narrower than 760px (with Chat open beside it,
+paused Finish review opens the review dialog read-only, saying until when
+sending waits, with nothing in it that can change your pending comments.
+A desktop preview narrower than 760px (with Chat open beside it,
 say) folds the bar the same way. A wider one shows the whole bar but keeps
 Single / Side by side / Stacked in **File details** (⋯) too.
 
 On a desktop the header keeps one arrangement on every tab: the title on
 its line, then the tabs at the start of the controls row, and ↗, the review
 button and the file steps (or Jump to file) at its end, where they stay as
-you switch tabs and modes.
+you switch tabs and modes. On the base the file's tab carries a **Base**
+badge. In a file's Diff, Unified / Split sits in the file's header, so the
+code starts high.
 
 A document's own Diff (your checkout, not the pull request) takes comments only
 when it is provably GitHub's diff of that file. Otherwise it says why, and
@@ -184,14 +187,18 @@ GitHub's own draft review, not one uatu keeps. It survives reloads, shows on
 other devices, and appears on github.com. A review you started on github.com
 continues here.
 
+- Each pending comment shows under its line as a card marked **Pending**,
+  with Edit and Discard. Only you see it until you finish your review.
 - A comment on the conversation posts at once. It is never part of the review,
   as on GitHub.
 - **Finish review (n)** opens the review dialog. There you choose **Comment**,
   **Approve** or **Request changes**. Request changes needs a summary. So does
   Comment, unless the review holds line comments. Approve needs none.
+  Ctrl+Enter (⌘↵ on a Mac) in the summary submits, as in every composer.
 - On your own pull request, Approve and Request changes are disabled: "You
   can't approve or request changes on your own pull request."
-- **Discard** removes the pending review and its comments after you confirm.
+- **Discard** removes the pending review and its comments after you confirm,
+  and a short message says so.
 - If your pending review was started on an older commit than the pull
   request's head, new line comments are refused until you finish or discard
   it: "Your pending review was started on an older commit. Submit or discard
