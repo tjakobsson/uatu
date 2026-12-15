@@ -3,7 +3,7 @@
 // handful of open pull requests. Every login, branch, commit id and file body
 // here is invented; nothing is read from or sent to GitHub.
 
-import type { CheckRun, MergeMethod, ReviewerState } from "../shared/github-contract";
+import type { CheckRun, MergeMethod, PullRequestState, ReviewerState } from "../shared/github-contract";
 
 export const FAKE_REPOSITORY = { host: "github.com", owner: "octo-org", name: "uatu" } as const;
 export const FAKE_VIEWER = "octo-reviewer";
@@ -64,6 +64,8 @@ export type SeedPullRequest = {
   comments: SeedComment[];
   conflicting?: boolean;
   headTree?: SeedTree;
+  // Merged or closed; open when absent. The open list skips the others.
+  state?: PullRequestState;
 };
 
 const PR_REVIEW_DOC_OLD = `# Pull request review

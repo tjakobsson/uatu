@@ -197,6 +197,10 @@ Tasks marked **(provisional: Q1)** or **(provisional: Q2)** depend on the open s
 - [x] 16.9 Tidying: `submitShortcutLabel`'s test beside `review-dialogs.ts`; one `filePathHtml` for the file headers, Finish review rows, the file tab's crumb and the touch title; the store's duplicated comment merged; the dead `.gh-button[aria-disabled]` rule and two needless exports dropped; tasks 10.2, 10.5, 11.5, 12.6, 13.6 and 14.6 note what superseded them; `docs/PULL-REQUESTS.md` names the pane's and the banner's reset wording.
 - Not done this round: Back's label after a direct load, the landscape Viewing strip and the no-credential header keeping a cached title; phone A− / A+ at 44px, phone Mermaid label size and the file-view Diff's repeated file name (rounds 3–6's reasons stand); the Rendered thread bar's gap; the Finish dialog re-centring when its height changes; one check separator style, approval progress in the pane summary and one `Mocked` per screen; a fixed ⋯ / Wrap slot across file-view modes and the switcher popover's width; dark-mode SVG backdrops and link underlines; the sidebar panes menu's Escape (also on `main`). Each is polish beyond this round's small-fix scope.
 
+## 17. Mocked data across several repositories (demo)
+
+- [x] 17.1 The fake (`UATU_GITHUB_FAKE=1`) answers per repository: the seeded repository the checkout's base remote names (`src/github/fake-repositories.ts`: `octo-org/atlas` and `octo-org/handbook`, five pull requests each — review required, approved, changes requested, draft, failing checks, a fork, merged or closed), with the pull request its branch names (a `refs/pull/<n>/head` upstream or the head branch and owner), else none. Any other checkout, or none, answers as `octo-org/uatu` with #642 as before; its seed is unchanged. The scenario and Reset data cover every repository of the session. Verify with `fake.test.ts` ("FakeGithubService repositories").
+
 ## Workflow follow-up
 
 - Archive the change after review and merge, then verify that the archived specs contain the new capabilities and the modified requirements.

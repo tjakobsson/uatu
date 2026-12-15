@@ -278,8 +278,9 @@ src/
 │                   branch facts) + ops/ (one pinned query and soft parser per
 │                   call, readiness) + markdown + anchoring (whether a document
 │                   Diff is the pull request's own diff, design D8); fake +
-│                   fake-data (the
-│                   in-memory demo backend, UATU_GITHUB_FAKE=1); http (the
+│                   fake-data + fake-repositories (the in-memory demo
+│                   backend, UATU_GITHUB_FAKE=1, answering per repository
+│                   for octo-org/uatu, atlas and handbook); http (the
 │                   /api/github/* handlers); the browser half: client,
 │                   pull-request-store, availability, readiness, present,
 │                   connect. tests/fixtures/github-fake.ts is the

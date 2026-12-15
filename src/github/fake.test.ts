@@ -1,4 +1,8 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
 import { countLineChanges, FakeGithubService, reviewBlockers } from "./fake";
 import { GithubError } from "./error";
@@ -225,5 +229,61 @@ describe("FakeGithubService file contents", () => {
     expect(await text("docs/hub.md", "base")).toBe(await text("docs/hub.md", "head"));
     expect((await refusal(() => service.pullRequestBlob(REPO, 639, { path: "docs/terminal-links.adoc", rev: "base" }))).httpStatus).toBe(404);
     expect((await refusal(() => service.fetchPullRequestHead(REPO, 9))).httpStatus).toBe(404);
+  });
+});
+
+describe("FakeGithubService repositories", () => {
+  const scratch = mkdtempSync(path.join(os.tmpdir(), "uatu-fake-repos-"));
+  afterAll(() => rmSync(scratch, { recursive: true, force: true }));
+  // A checkout on `branch` whose origin is `url`, keyed by its folder name.
+  const checkout = (name: string, url: string | null, branch: string, upstream?: string) => {
+    const root = path.join(scratch, name);
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: root, stdio: "pipe" });
+    execFileSync("git", ["init", "-q", "-b", branch, root]);
+    if (url) git("remote", "add", "origin", url);
+    if (upstream) {
+      git("config", `branch.${branch}.remote`, "origin");
+      git("config", `branch.${branch}.merge`, upstream);
+    }
+    return name;
+  };
+  const service = new FakeGithubService({ repositoryRoot: id => path.join(scratch, id) });
+
+  test("answers for the repository the remote names, with the pull request its branch names", async () => {
+    const atlas = checkout("atlas", "git@github.com:octo-org/atlas.git", "feat/tile-cache");
+    const summary = await service.summary(atlas);
+    expect(summary.repository).toEqual({ host: "github.com", owner: "octo-org", name: "atlas" });
+    expect(summary.pullRequest?.number).toBe(214);
+    expect(summary.pullRequest?.url).toBe("https://github.com/octo-org/atlas/pull/214");
+    const list = await service.pullRequests(atlas);
+    expect(list.repository.name).toBe("atlas");
+    // The merged one is viewable by number, never listed.
+    expect(list.pullRequests.map(item => item.number)).not.toContain(199);
+    expect((await service.pullRequest(atlas, 199)).summary.state).toBe("MERGED");
+    expect((await refusal(() => service.pullRequest(atlas, 642))).message).toContain("octo-org/atlas");
+  });
+
+  test("a fork checkout's refs/pull upstream names its pull request; a branch with none has none", async () => {
+    const fork = checkout("handbook-fork", "https://github.com/octo-org/handbook.git", "pr/55", "refs/pull/55/head");
+    expect((await service.summary(fork)).pullRequest?.number).toBe(55);
+    const main = checkout("handbook-main", "https://github.com/octo-org/handbook.git", "main");
+    expect((await service.summary(main)).status).toBe("no-pull-request");
+  });
+
+  test("any other remote, or none, answers as octo-org/uatu with #642", async () => {
+    for (const id of [checkout("elsewhere", "https://github.com/someone/else.git", "fix-poles"), checkout("local", null, "main"), "missing"]) {
+      const summary = await service.summary(id);
+      expect(summary.repository?.name).toBe("uatu");
+      expect(summary.pullRequest?.number).toBe(642);
+    }
+  });
+
+  test("a write lands in its own repository, and Reset data re-seeds every one", async () => {
+    await service.addComment("atlas", 214, "atlas only");
+    const has = async () => (await service.pullRequest("atlas", 214)).timeline.some(item => item.kind === "comment" && item.comment.body === "atlas only");
+    expect(await has()).toBe(true);
+    expect((await refusal(() => service.pullRequest("local", 214))).httpStatus).toBe(404);
+    service.reset();
+    expect(await has()).toBe(false);
   });
 });

@@ -13,6 +13,12 @@
 // File contents: a changed file's head is its `new` text and its base its
 // `old` text; the seed's `headTree` holds the files a pull request leaves
 // unchanged (the same at head and base).
+//
+// Repositories: the fake answers for the repository the checkout's base
+// remote names (./remote.ts) when ./fake-repositories.ts seeds it, with the
+// pull request the branch names, as GitHub's detection would; any other
+// checkout, or none, answers as octo-org/uatu with #642. The scenario and
+// Reset data apply to every repository at once.
 
 import { renderMarkdownToHtml } from "../render/markdown";
 import {
@@ -36,15 +42,9 @@ import {
   type TimelineItem,
 } from "../shared/github-contract";
 import { GithubError } from "./error";
-import {
-  FAKE_CURRENT_PULL_REQUEST,
-  FAKE_REPOSITORY,
-  FAKE_REPOSITORY_SETTINGS,
-  FAKE_VIEWER,
-  seedPullRequests,
-  type SeedCheck,
-  type SeedPullRequest,
-} from "./fake-data";
+import { FAKE_VIEWER, type SeedCheck, type SeedPullRequest } from "./fake-data";
+import { FAKE_REPOSITORIES, fakeRepositoryFor, type FakeRepositorySeed } from "./fake-repositories";
+import { baseRemoteName, detectionInput, parseRemoteUrl, readRepositoryGitFacts } from "./remote";
 import type { GithubService, NewThreadInput, PullRequestBlob, PullRequestTreeAnswer, SubmitReviewInput } from "./service";
 
 const HOUR_MS = 3_600_000;
@@ -55,6 +55,7 @@ const RATE_LIMIT_RESET_MS = 14 * 60_000;
 type FakeFile = PullRequestFile & { oldContents: string; newContents: string };
 
 type PullRequestRecord = {
+  repository: FakeRepositorySeed;
   seed: SeedPullRequest;
   state: PullRequestState;
   updatedAt: number;
@@ -67,6 +68,12 @@ type PullRequestRecord = {
   pendingReview: PendingReview | null;
 };
 
+// One seeded repository's pull requests, and the heads fetched in it
+// (head-not-fetched only).
+type RepositoryRecords = { seed: FakeRepositorySeed; records: Map<number, PullRequestRecord>; fetched: Set<number> };
+// The repository a request is for, and the checked-out branch's pull request.
+type Target = { repo: RepositoryRecords; current: number | null };
+
 export class FakeGithubService implements GithubService {
   readonly mock = true;
   private readonly now: () => number;
@@ -74,12 +81,13 @@ export class FakeGithubService implements GithubService {
   private seededAt = 0;
   private lastGoodAt = 0;
   private sequence = 0;
-  private records = new Map<number, PullRequestRecord>();
-  // Pull requests whose head the reviewer fetched (head-not-fetched only).
-  private fetched = new Set<number>();
+  private repositories = new Map<FakeRepositorySeed, RepositoryRecords>();
+  // The session's repository id → its root on disk (absent: always uatu).
+  private readonly repositoryRoot: ((repositoryId: string) => string | null) | undefined;
 
-  constructor(options: { scenario?: string; now?: () => number } = {}) {
+  constructor(options: { scenario?: string; now?: () => number; repositoryRoot?: (repositoryId: string) => string | null } = {}) {
     this.now = options.now ?? Date.now;
+    this.repositoryRoot = options.repositoryRoot;
     this.scenario = isGithubFakeScenario(options.scenario) ? options.scenario : "ready";
     this.reset();
   }
@@ -89,19 +97,26 @@ export class FakeGithubService implements GithubService {
     this.seededAt = this.now();
     this.lastGoodAt = this.seededAt;
     this.sequence = 0;
-    this.fetched.clear();
-    this.records = new Map(seedPullRequests().map(seed => [seed.number, this.recordFrom(seed)]));
+    // The default repository first, so its ids stay what they always were.
+    this.repositories = new Map(FAKE_REPOSITORIES.map(repository => [repository, {
+      seed: repository,
+      records: new Map(repository.pullRequests().map(seed => [seed.number, this.recordFrom(repository, seed)])),
+      fetched: new Set<number>(),
+    }]));
   }
 
   setScenario(scenario: GithubFakeScenario): void {
     this.scenario = scenario;
     // Choosing it again shows the consent card again.
-    if (scenario === "head-not-fetched") this.fetched.clear();
+    if (scenario === "head-not-fetched") for (const repo of this.repositories.values()) repo.fetched.clear();
     if (scenario === "ready" || scenario === "no-pull-request" || scenario === "head-not-fetched") this.lastGoodAt = this.now();
   }
 
-  async summary(_repositoryId: string): Promise<GithubSummary> {
-    const base = { mock: true, repository: { ...FAKE_REPOSITORY }, mockScenario: this.scenario };
+  async summary(repositoryId: string): Promise<GithubSummary> {
+    const target = await this.target(repositoryId);
+    const base = { mock: true, repository: { ...target.repo.seed.repository }, mockScenario: this.scenario };
+    const current = target.current === null ? null : (target.repo.records.get(target.current) ?? null);
+    const known = current ? { pullRequest: this.toSummary(current) } : {};
     switch (this.scenario) {
       case "no-credential":
         return { ...base, status: "no-credential", viewer: null, checkedAt: this.now(), stale: false,
@@ -111,16 +126,15 @@ export class FakeGithubService implements GithubService {
         return { ...base, status: "no-pull-request", viewer: FAKE_VIEWER, checkedAt: this.lastGoodAt, stale: false };
       case "rate-limited":
         return { ...base, status: "rate-limited", viewer: FAKE_VIEWER, checkedAt: this.lastGoodAt, stale: true,
-          retryAt: this.lastGoodAt + RATE_LIMIT_RESET_MS, message: "API rate limit exceeded.",
-          pullRequest: this.toSummary(this.current()) };
+          retryAt: this.lastGoodAt + RATE_LIMIT_RESET_MS, message: "API rate limit exceeded.", ...known };
       case "unavailable":
         return { ...base, status: "unavailable", viewer: FAKE_VIEWER, checkedAt: this.lastGoodAt, stale: true,
-          message: "GitHub did not answer (connection timed out).", pullRequest: this.toSummary(this.current()) };
+          message: "GitHub did not answer (connection timed out).", ...known };
       case "ready":
       case "head-not-fetched":
         this.lastGoodAt = this.now();
-        return { ...base, status: "ready", viewer: FAKE_VIEWER, checkedAt: this.lastGoodAt, stale: false,
-          pullRequest: this.toSummary(this.current()) };
+        if (!current) return { ...base, status: "no-pull-request", viewer: FAKE_VIEWER, checkedAt: this.lastGoodAt, stale: false };
+        return { ...base, status: "ready", viewer: FAKE_VIEWER, checkedAt: this.lastGoodAt, stale: false, ...known };
     }
   }
 
@@ -128,18 +142,19 @@ export class FakeGithubService implements GithubService {
     return this.summary(repositoryId);
   }
 
-  async pullRequest(_repositoryId: string, number: number): Promise<PullRequestDetail> {
+  async pullRequest(repositoryId: string, number: number): Promise<PullRequestDetail> {
     this.assertReadable();
-    return this.toDetail(this.record(number));
+    return this.toDetail(await this.record(repositoryId, number));
   }
 
-  async pullRequests(_repositoryId: string): Promise<PullRequestList> {
+  async pullRequests(repositoryId: string): Promise<PullRequestList> {
     this.assertReadable();
-    const open = [...this.records.values()].filter(record => record.state === "OPEN");
+    const { repo } = await this.target(repositoryId);
+    const open = [...repo.records.values()].filter(record => record.state === "OPEN");
     open.sort((a, b) => b.updatedAt - a.updatedAt);
     return {
       mock: true,
-      repository: { ...FAKE_REPOSITORY },
+      repository: { ...repo.seed.repository },
       viewer: FAKE_VIEWER,
       pullRequests: open.map(record => {
         const summary = this.toSummary(record);
@@ -161,15 +176,15 @@ export class FakeGithubService implements GithubService {
     };
   }
 
-  async addComment(_repositoryId: string, number: number, body: string): Promise<PullRequestDetail> {
-    const record = this.writable(number);
+  async addComment(repositoryId: string, number: number, body: string): Promise<PullRequestDetail> {
+    const record = await this.writable(repositoryId, number);
     record.timeline.push({ kind: "comment", comment: this.comment(FAKE_VIEWER, checkedBody(body)) });
     this.touch(record);
     return this.toDetail(record);
   }
 
-  async addReviewThread(_repositoryId: string, number: number, input: NewThreadInput): Promise<PullRequestDetail> {
-    const record = this.writable(number);
+  async addReviewThread(repositoryId: string, number: number, input: NewThreadInput): Promise<PullRequestDetail> {
+    const record = await this.writable(repositoryId, number);
     if (input.headOid !== record.seed.headRefOid) {
       throw new GithubError(409, "The pull request changed since this diff was loaded. Reload it before commenting.");
     }
@@ -189,8 +204,8 @@ export class FakeGithubService implements GithubService {
     return this.toDetail(record);
   }
 
-  async replyToThread(_repositoryId: string, number: number, threadId: string, body: string): Promise<PullRequestDetail> {
-    const record = this.writable(number);
+  async replyToThread(repositoryId: string, number: number, threadId: string, body: string): Promise<PullRequestDetail> {
+    const record = await this.writable(repositoryId, number);
     const thread = this.thread(record, threadId);
     const text = checkedBody(body);
     this.pendingReviewFor(record).comments.push({ id: this.id("pending"), body: text, bodyHtml: renderBody(text),
@@ -198,15 +213,15 @@ export class FakeGithubService implements GithubService {
     return this.toDetail(record);
   }
 
-  async setThreadResolved(_repositoryId: string, number: number, threadId: string, resolved: boolean): Promise<PullRequestDetail> {
-    const record = this.writable(number);
+  async setThreadResolved(repositoryId: string, number: number, threadId: string, resolved: boolean): Promise<PullRequestDetail> {
+    const record = await this.writable(repositoryId, number);
     this.thread(record, threadId).isResolved = resolved;
     this.touch(record);
     return this.toDetail(record);
   }
 
-  async editPendingComment(_repositoryId: string, number: number, commentId: string, body: string): Promise<PullRequestDetail> {
-    const record = this.writable(number);
+  async editPendingComment(repositoryId: string, number: number, commentId: string, body: string): Promise<PullRequestDetail> {
+    const record = await this.writable(repositoryId, number);
     const comment = record.pendingReview?.comments.find(candidate => candidate.id === commentId);
     if (!comment) throw new GithubError(404, "That pending comment no longer exists.");
     comment.body = checkedBody(body);
@@ -214,8 +229,8 @@ export class FakeGithubService implements GithubService {
     return this.toDetail(record);
   }
 
-  async deletePendingComment(_repositoryId: string, number: number, commentId: string): Promise<PullRequestDetail> {
-    const record = this.writable(number);
+  async deletePendingComment(repositoryId: string, number: number, commentId: string): Promise<PullRequestDetail> {
+    const record = await this.writable(repositoryId, number);
     const pending = record.pendingReview;
     const index = pending?.comments.findIndex(candidate => candidate.id === commentId) ?? -1;
     if (!pending || index < 0) throw new GithubError(404, "That pending comment no longer exists.");
@@ -224,8 +239,8 @@ export class FakeGithubService implements GithubService {
     return this.toDetail(record);
   }
 
-  async submitReview(_repositoryId: string, number: number, input: SubmitReviewInput): Promise<PullRequestDetail> {
-    const record = this.writable(number);
+  async submitReview(repositoryId: string, number: number, input: SubmitReviewInput): Promise<PullRequestDetail> {
+    const record = await this.writable(repositoryId, number);
     if (record.seed.author === FAKE_VIEWER && input.event !== "COMMENT") {
       throw new GithubError(422, "You can't approve or request changes on your own pull request.");
     }
@@ -265,35 +280,38 @@ export class FakeGithubService implements GithubService {
 
   // GitHub deletes a pending review whatever the pull request's state: one
   // left on a pull request merged on GitHub can still be discarded here.
-  async discardReview(_repositoryId: string, number: number): Promise<PullRequestDetail> {
-    const record = this.writable(number, { anyState: true });
+  async discardReview(repositoryId: string, number: number): Promise<PullRequestDetail> {
+    const record = await this.writable(repositoryId, number, { anyState: true });
     record.pendingReview = null;
     return this.toDetail(record);
   }
 
   // The fetch is local Git work against origin: it needs no API budget, so
   // only an unreachable remote (`unavailable`) refuses it.
-  async fetchPullRequestHead(_repositoryId: string, number: number): Promise<{ headOid: string }> {
+  async fetchPullRequestHead(repositoryId: string, number: number): Promise<{ headOid: string }> {
     this.assertReadable();
     if (this.scenario === "unavailable") throw new GithubError(503, "Couldn't reach origin to fetch the pull request's head.");
-    const record = this.record(number);
-    this.fetched.add(number);
+    const { repo } = await this.target(repositoryId);
+    const record = this.recordIn(repo, number);
+    repo.fetched.add(number);
     return { headOid: record.seed.headRefOid };
   }
 
-  async pullRequestBlob(_repositoryId: string, number: number, input: { path: string; rev: PullRequestRevision }): Promise<PullRequestBlob> {
+  async pullRequestBlob(repositoryId: string, number: number, input: { path: string; rev: PullRequestRevision }): Promise<PullRequestBlob> {
     this.assertReadable();
-    const record = this.record(number);
-    if (!this.headIsLocal(record)) return { state: "not-fetched" };
+    const target = await this.target(repositoryId);
+    const record = this.recordIn(target.repo, number);
+    if (!this.headIsLocal(target, record)) return { state: "not-fetched" };
     const text = this.textAt(record, input.path, input.rev);
     if (text === null) throw new GithubError(404, `${input.path} is not in #${number} at its ${input.rev}.`);
     return { oid: input.rev === "base" ? record.seed.baseRefOid : record.seed.headRefOid, bytes: new TextEncoder().encode(text) };
   }
 
-  async pullRequestTree(_repositoryId: string, number: number): Promise<PullRequestTreeAnswer> {
+  async pullRequestTree(repositoryId: string, number: number): Promise<PullRequestTreeAnswer> {
     this.assertReadable();
-    const record = this.record(number);
-    if (!this.headIsLocal(record)) return { state: "not-fetched" };
+    const target = await this.target(repositoryId);
+    const record = this.recordIn(target.repo, number);
+    if (!this.headIsLocal(target, record)) return { state: "not-fetched" };
     const paths = new Set(Object.keys(record.seed.headTree ?? {}));
     for (const file of record.files) {
       if (file.status === "removed") paths.delete(file.path);
@@ -302,9 +320,9 @@ export class FakeGithubService implements GithubService {
     return { headOid: record.seed.headRefOid, paths: [...paths].sort(), truncated: false };
   }
 
-  async pullRequestCommits(_repositoryId: string, number: number): Promise<{ headOid: string; baseOid: string }> {
+  async pullRequestCommits(repositoryId: string, number: number): Promise<{ headOid: string; baseOid: string }> {
     this.assertReadable();
-    const record = this.record(number);
+    const record = await this.record(repositoryId, number);
     return { headOid: record.seed.headRefOid, baseOid: record.seed.baseRefOid };
   }
 
@@ -312,8 +330,32 @@ export class FakeGithubService implements GithubService {
 
   // The checked-out branch's head is local already; every other one only
   // after its Fetch (in head-not-fetched; every other scenario has them all).
-  private headIsLocal(record: PullRequestRecord): boolean {
-    return this.scenario !== "head-not-fetched" || record.seed.number === FAKE_CURRENT_PULL_REQUEST || this.fetched.has(record.seed.number);
+  private headIsLocal(target: Target, record: PullRequestRecord): boolean {
+    return this.scenario !== "head-not-fetched" || record.seed.number === target.current || target.repo.fetched.has(record.seed.number);
+  }
+
+  // The seeded repository the checkout's base remote names, else the
+  // default; and the pull request its branch names (by `refs/pull/<n>/head`
+  // upstream, or head branch and owner), else the repository's fallback.
+  private async target(repositoryId: string): Promise<Target> {
+    const root = this.repositoryRoot?.(repositoryId) ?? null;
+    const facts = root ? await readRepositoryGitFacts(root) : null;
+    const remote = facts ? baseRemoteName(facts) : null;
+    const base = facts && remote ? parseRemoteUrl(facts.remotes.get(remote)!) : null;
+    const seed = fakeRepositoryFor(base);
+    if (!facts || !base || !seed) {
+      const fallback = FAKE_REPOSITORIES[0]!;
+      return { repo: this.repositories.get(fallback)!, current: fallback.fallbackPullRequest };
+    }
+    const repo = this.repositories.get(seed)!;
+    const upstreamUrl = facts.upstreamRemote ? facts.remotes.get(facts.upstreamRemote) : undefined;
+    const input = detectionInput(facts, base, upstreamUrl ? parseRemoteUrl(upstreamUrl) : null);
+    const found = input.kind === "number"
+      ? repo.records.get(input.number)
+      : input.kind === "head"
+        ? [...repo.records.values()].find(record => record.seed.headRefName === input.headRefName && record.seed.headOwner === input.headOwner)
+        : undefined;
+    return { repo, current: found?.seed.number ?? seed.fallbackPullRequest };
   }
 
   private textAt(record: PullRequestRecord, path: string, rev: PullRequestRevision): string | null {
@@ -325,7 +367,7 @@ export class FakeGithubService implements GithubService {
     return record.seed.headTree?.[path] ?? null;
   }
 
-  private recordFrom(seed: SeedPullRequest): PullRequestRecord {
+  private recordFrom(repository: FakeRepositorySeed, seed: SeedPullRequest): PullRequestRecord {
     const createdAt = this.seededAt - seed.createdHoursAgo * HOUR_MS;
     const files: FakeFile[] = seed.files.map(file => {
       const counts = countLineChanges(file.old, file.new);
@@ -358,8 +400,9 @@ export class FakeGithubService implements GithubService {
       })),
     ].sort((a, b) => a.at - b.at).map(entry => entry.item);
     return {
+      repository,
       seed,
-      state: "OPEN",
+      state: seed.state ?? "OPEN",
       createdAt,
       updatedAt: this.seededAt - seed.updatedHoursAgo * HOUR_MS,
       files,
@@ -371,13 +414,14 @@ export class FakeGithubService implements GithubService {
     };
   }
 
-  private current(): PullRequestRecord {
-    return this.record(FAKE_CURRENT_PULL_REQUEST);
+  private async record(repositoryId: string, number: number): Promise<PullRequestRecord> {
+    return this.recordIn((await this.target(repositoryId)).repo, number);
   }
 
-  private record(number: number): PullRequestRecord {
-    const record = this.records.get(number);
-    if (!record) throw new GithubError(404, `Pull request #${number} does not exist in ${FAKE_REPOSITORY.owner}/${FAKE_REPOSITORY.name}.`, "missing");
+  private recordIn(repo: RepositoryRecords, number: number): PullRequestRecord {
+    const record = repo.records.get(number);
+    const { owner, name } = repo.seed.repository;
+    if (!record) throw new GithubError(404, `Pull request #${number} does not exist in ${owner}/${name}.`, "missing");
     return record;
   }
 
@@ -385,11 +429,11 @@ export class FakeGithubService implements GithubService {
     if (this.scenario === "no-credential") throw new GithubError(401, "GitHub isn't connected for this workspace.");
   }
 
-  private writable(number: number, options: { anyState?: boolean } = {}): PullRequestRecord {
+  private async writable(repositoryId: string, number: number, options: { anyState?: boolean } = {}): Promise<PullRequestRecord> {
     this.assertReadable();
     if (this.scenario === "rate-limited") throw new GithubError(429, "GitHub's API rate limit is exhausted. Comments and reviews are paused until it resets.");
     if (this.scenario === "unavailable") throw new GithubError(503, "GitHub is unreachable. Comments and reviews are paused.");
-    const record = this.record(number);
+    const record = await this.record(repositoryId, number);
     if (record.state !== "OPEN" && !options.anyState) throw new GithubError(422, `Pull request #${number} is ${record.state.toLowerCase()}.`);
     return record;
   }
@@ -447,7 +491,7 @@ export class FakeGithubService implements GithubService {
     const states = [...record.reviewerStates.values()];
     if (states.includes("CHANGES_REQUESTED")) return "CHANGES_REQUESTED";
     const approvals = states.filter(state => state === "APPROVED").length;
-    return approvals >= FAKE_REPOSITORY_SETTINGS.requiredApprovals ? "APPROVED" : "REVIEW_REQUIRED";
+    return approvals >= record.repository.settings.requiredApprovals ? "APPROVED" : "REVIEW_REQUIRED";
   }
 
   // Why GitHub would refuse a merge now, most important first (empty when
@@ -458,7 +502,7 @@ export class FakeGithubService implements GithubService {
     const blockers: string[] = [];
     if (record.seed.isDraft) blockers.push("Draft: mark it ready for review on GitHub first.");
     if (record.seed.conflicting) blockers.push(`Conflicts with ${record.seed.baseRefName} must be resolved.`);
-    blockers.push(...reviewBlockers([...record.reviewerStates.values()], FAKE_REPOSITORY_SETTINGS.requiredApprovals, record.seed.baseRefName));
+    blockers.push(...reviewBlockers([...record.reviewerStates.values()], record.repository.settings.requiredApprovals, record.seed.baseRefName));
     const runs = this.checkRuns(record);
     const failing = runs.filter(run => run.state === "FAILURE").map(run => run.name);
     if (failing.length > 0) blockers.push(`Required ${failing.length === 1 ? "check" : "checks"} failing: ${failing.join(", ")}.`);
@@ -469,10 +513,11 @@ export class FakeGithubService implements GithubService {
 
   private toSummary(record: PullRequestRecord): PullRequestSummary {
     const seed = record.seed;
+    const { host, owner, name } = record.repository.repository;
     return {
       number: seed.number,
       title: seed.title,
-      url: `https://${FAKE_REPOSITORY.host}/${FAKE_REPOSITORY.owner}/${FAKE_REPOSITORY.name}/pull/${seed.number}`,
+      url: `https://${host}/${owner}/${name}/pull/${seed.number}`,
       state: record.state,
       isDraft: seed.isDraft,
       author: seed.author,
@@ -499,7 +544,7 @@ export class FakeGithubService implements GithubService {
     const seed = record.seed;
     return {
       mock: true,
-      repository: { ...FAKE_REPOSITORY },
+      repository: { ...record.repository.repository },
       viewer: FAKE_VIEWER,
       summary: this.toSummary(record),
       body: seed.body,
@@ -513,8 +558,8 @@ export class FakeGithubService implements GithubService {
         return {
           mergeable: blockers.length === 0,
           blockers,
-          allowedMethods: [...FAKE_REPOSITORY_SETTINGS.allowed],
-          deleteBranchOnMerge: FAKE_REPOSITORY_SETTINGS.deleteBranchOnMerge,
+          allowedMethods: [...record.repository.settings.allowed],
+          deleteBranchOnMerge: record.repository.settings.deleteBranchOnMerge,
         };
       })(),
     };

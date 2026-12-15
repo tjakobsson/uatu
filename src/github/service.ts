@@ -121,7 +121,7 @@ export type GithubServiceDeps = {
 export function githubServiceFromEnvironment(env: Record<string, string | undefined> = process.env, deps?: GithubServiceDeps): GithubService | null {
   const setting = githubSetting(env);
   if (setting === "off") return null;
-  if (env[GITHUB_FAKE_ENV] === "1") return new FakeGithubService({ scenario: env[GITHUB_FAKE_SCENARIO_ENV] });
+  if (env[GITHUB_FAKE_ENV] === "1") return new FakeGithubService({ scenario: env[GITHUB_FAKE_SCENARIO_ENV], repositoryRoot: deps?.repositoryRoot });
   if (!deps) return null;
   return new GhGithubService({
     api: new GitHubApi(new GhTransport({ env })),
