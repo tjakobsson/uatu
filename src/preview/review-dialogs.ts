@@ -626,18 +626,18 @@ export function openSubmitReviewDialog(target: Target, options: DialogOptions = 
     // With no review type chosen it moves to the choice instead, which says
     // why (and the footer's reason stands out) until one is chosen.
     const choices = body.querySelector<HTMLElement>("[data-review-choices]")!;
-    textarea.addEventListener("keydown", event => {
-      if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey)) return;
-      event.preventDefault();
-      if (!submit.disabled) submit.click();
-      else if (reason.textContent === NO_CHOICE_REASON) askForChoice();
-    });
     const askForChoice = () => {
       choices.classList.add("is-asking");
       choices.setAttribute("aria-describedby", reason.id);
       reason.classList.add("is-asking");
       body.querySelector<HTMLInputElement>("input[name=gh-review-event]:not(:disabled)")?.focus();
     };
+    textarea.addEventListener("keydown", event => {
+      if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey)) return;
+      event.preventDefault();
+      if (!submit.disabled) submit.click();
+      else if (reason.textContent === NO_CHOICE_REASON) askForChoice();
+    });
     for (const radio of body.querySelectorAll<HTMLInputElement>("input[name=gh-review-event]")) {
       radio.addEventListener("change", () => {
         choice = radio.value as ReviewEvent;
