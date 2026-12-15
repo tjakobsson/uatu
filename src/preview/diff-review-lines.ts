@@ -26,7 +26,7 @@ export function reviewLineLabel(line: ReviewLine, split: boolean, path: string):
 
 // The gutter's hover "+": it follows the pointer from line to line, so its
 // name says "this line" (each line number names its own).
-export function hoverCommentLabel(path: string): string {
+function hoverCommentLabel(path: string): string {
   return `Comment on the line under the pointer in ${path}`;
 }
 

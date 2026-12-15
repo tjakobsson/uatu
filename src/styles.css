@@ -15326,9 +15326,6 @@ html[data-ui-mode="touch"] #pr-view-review .gh-button { min-height: 44px; }
   padding: 0 0.35rem; border-radius: 999px; background: color-mix(in srgb, #fff 22%, transparent); font-size: 0.8em; font-weight: 700; line-height: 1.8;
 }
 
-/* Busy or unavailable but focusable, so its reason can be heard. */
-.gh-button[aria-disabled="true"] { opacity: 0.55; cursor: not-allowed; }
-
 /* Paused: the buttons say why (title, description); the line itself stays
    off the pinned row. */
 #pr-view-review .pr-review-bar-reason { display: none; }

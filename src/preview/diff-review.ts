@@ -176,7 +176,7 @@ export function reviewBarShownOn(surface: ReviewBarSurface, layout: { touch: boo
 }
 
 // What a Pending badge means, said once per card as its description.
-export const PENDING_NOTE = "Visible only to you until you finish your review.";
+const PENDING_NOTE = "Visible only to you until you finish your review.";
 
 // The keys that comment on a line, said in the desktop hint.
 export const REVIEW_KEYS_HINT = "Click a line number (or hover a line and click <kbd>+</kbd>) to comment on it. From the keyboard: <kbd>Tab</kbd> to a file's line numbers, move with <kbd>↑</kbd> <kbd>↓</kbd>, and press <kbd>Enter</kbd>.";
