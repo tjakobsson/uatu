@@ -122,6 +122,26 @@ test.describe("desktop", () => {
       .toBe("thread-639-docs");
   });
 
+  test("a pending comment of yours is marked too: Source's line and Rendered's marker say so and open it in Diff", async ({ page }, testInfo) => {
+    await addPendingComment(page, 639, "docs/terminal.md", 5, "RIGHT", "Name the carry rule here");
+    await openFile(page, "pr=639&path=docs/terminal.md");
+    await chooseMode(page, "source");
+    const line = page.locator('#preview .uatu-cl[data-ln="5"]');
+    await expect(line).toHaveClass(/has-pr-pending/);
+    await expect(line).toHaveAttribute("aria-label", "1 pending comment of yours on line 5: Show in Diff");
+    await expect(page.locator('#preview .uatu-cl[data-ln="3"]')).toHaveAttribute("aria-label", "1 review thread on line 3: Show in Diff");
+    await captureScreenshot(page, testInfo, "pr-file-source-pending");
+    await chooseMode(page, "rendered");
+    // Line 5 is in the paragraph that starts on line 3: one marker for both.
+    const marker = page.locator("#preview .pr-block-thread");
+    await expect(marker).toHaveCount(1);
+    await expect(marker).toHaveAttribute("aria-label", "1 review thread and 1 pending comment of yours on lines 3, 5: Show in Diff");
+    await chooseMode(page, "source");
+    await line.click();
+    await expect(page.locator("#view-diff")).toHaveAttribute("aria-checked", "true");
+    await expect(page.locator("#preview").getByText("Name the carry rule here")).toBeInViewport();
+  });
+
   test("Source's marked line is a button, like Rendered's marker: Enter or a click opens its thread in Diff", async ({ page }) => {
     await openFile(page, "pr=639&path=docs/terminal.md");
     await chooseMode(page, "source");

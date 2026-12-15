@@ -30,7 +30,7 @@
 import { githubApi, GithubRequestError } from "../github/client";
 import { pullRequestStore } from "../github/pull-request-store";
 import { shortOid } from "../github/present";
-import type { PullRequestDetail, PullRequestFileFacts, PullRequestFileRevision, PullRequestRevision, ReviewThread } from "../shared/github-contract";
+import type { PendingComment, PullRequestDetail, PullRequestFileFacts, PullRequestFileRevision, PullRequestRevision, ReviewThread } from "../shared/github-contract";
 import { appUrl } from "../shared/app-url";
 import { escapeHtml, escapeHtmlAttribute } from "../shared/html";
 import type { ViewMode } from "../shared/types";
@@ -167,9 +167,9 @@ export function closePullRequestFile(): void {
 
 // Show in Diff (the threads bar) and Review the diff instead (the cards):
 // Diff, at the thread.
-export function showPullRequestFileThread(threadId: string | undefined): void {
+export function showPullRequestFileThread(threadId: string | undefined, pendingId?: string): void {
   if (!state) return;
-  const reveal = () => state?.diff?.reveal({ threadId, path: threadId ? undefined : state.target.path });
+  const reveal = () => state?.diff?.reveal({ threadId, pendingId, path: threadId ? undefined : state.target.path });
   if (appState.viewMode !== "diff") {
     pendingReveal = reveal;
     document.querySelector<HTMLButtonElement>("#view-diff")?.click();
@@ -606,62 +606,85 @@ function truncate(text: string, length: number): string {
 }
 
 // The head's lines that hold a review thread (a current RIGHT-side thread's
-// line is a head line): Source marks those lines, Rendered the blocks that
-// hold them. Read-only; replies are written in Diff.
+// line is a head line) or a pending comment of the reviewer's that starts
+// one: Source marks those lines, Rendered the blocks that hold them.
+// Read-only; replies and edits are written in Diff.
 function markThreads(current: State): void {
   if (state !== current) return;
   const head = effectiveRev(current) === "head";
   const threads = head ? threadsOn(current).filter(thread => thread.side === "RIGHT" && thread.line !== null) : [];
-  markThreadLines(threads);
-  markThreadBlocks(threads);
+  const pending = head ? (current.detail?.pendingReview?.comments ?? [])
+    .filter(comment => comment.path === current.target.path && comment.side === "RIGHT" && !comment.threadId) : [];
+  markThreadLines(threads, pending);
+  markThreadBlocks(threads, pending);
+}
+
+// What a line or block holds, in words: `1 review thread and 1 pending
+// comment of yours on line 5`.
+function markWords(threads: number, resolved: boolean, pending: number, where: string): string {
+  return [
+    threads > 0 ? `${threads} review ${threads === 1 ? "thread" : "threads"}${resolved ? " (resolved)" : ""}` : "",
+    pending > 0 ? `${pending} pending ${pending === 1 ? "comment" : "comments"} of yours` : "",
+  ].filter(Boolean).join(" and ") + ` on ${where}`;
 }
 
 // A marked line is a button, like Rendered's marker: a click (one that
-// selects nothing), Enter or Space opens its first unresolved thread in Diff.
-function markThreadLines(threads: readonly ReviewThread[]): void {
-  const byLine = new Map<number, { count: number; resolved: boolean; first: ReviewThread }>();
+// selects nothing), Enter or Space opens its first unresolved thread in Diff
+// (else its pending comment).
+function markThreadLines(threads: readonly ReviewThread[], pending: readonly PendingComment[]): void {
+  const byLine = new Map<number, { count: number; resolved: boolean; first: ReviewThread | null; pending: PendingComment[] }>();
+  const entryFor = (line: number) => {
+    const entry = byLine.get(line) ?? { count: 0, resolved: true, first: null, pending: [] };
+    byLine.set(line, entry);
+    return entry;
+  };
   for (const thread of threads) {
-    const entry = byLine.get(thread.line!) ?? { count: 0, resolved: true, first: thread };
+    const entry = entryFor(thread.line!);
     entry.count += 1;
     entry.resolved &&= thread.isResolved;
-    if (entry.first.isResolved && !thread.isResolved) entry.first = thread;
-    byLine.set(thread.line!, entry);
+    if (!entry.first || (entry.first.isResolved && !thread.isResolved)) entry.first = thread;
   }
+  for (const comment of pending) entryFor(comment.line).pending.push(comment);
   for (const line of previewElement.querySelectorAll<HTMLElement>("pre.uatu-source-pre .uatu-cl")) {
     const mark = byLine.get(Number(line.dataset.ln));
+    const onlyPending = Boolean(mark && mark.count === 0);
     line.classList.toggle("has-pr-thread", Boolean(mark));
-    line.classList.toggle("is-resolved", Boolean(mark?.resolved));
+    line.classList.toggle("is-resolved", Boolean(mark && !onlyPending && mark.resolved && mark.pending.length === 0));
+    line.classList.toggle("has-pr-pending", Boolean(mark && mark.pending.length > 0));
     if (mark) {
-      const what = `${mark.count} review ${mark.count === 1 ? "thread" : "threads"}${mark.resolved ? " (resolved)" : ""} on line ${line.dataset.ln}`;
+      const what = markWords(mark.count, mark.resolved, mark.pending.length, `line ${line.dataset.ln}`);
       line.title = `${what}: Show in Diff to read or reply`;
-      line.dataset.prLineThread = mark.first.id;
+      line.dataset.prLineThread = mark.first?.id ?? "";
+      if (mark.first) delete line.dataset.prLinePending;
+      else line.dataset.prLinePending = mark.pending[0]!.id;
       line.tabIndex = 0;
       line.setAttribute("role", "button");
       line.setAttribute("aria-label", `${what}: Show in Diff`);
     } else if (line.dataset.prLineThread !== undefined) {
-      for (const name of ["title", "data-pr-line-thread", "tabindex", "role", "aria-label"]) line.removeAttribute(name);
+      for (const name of ["title", "data-pr-line-thread", "data-pr-line-pending", "tabindex", "role", "aria-label"]) line.removeAttribute(name);
     }
   }
 }
 
-function sourceLineThread(event: Event): string | null {
+function sourceLineMark(event: Event): { threadId?: string; pendingId?: string } | null {
   if (!state || !pullRequestFileShowing()) return null;
   const line = (event.target as Element | null)?.closest<HTMLElement>("pre.uatu-source-pre .uatu-cl[data-pr-line-thread]");
-  return line && previewElement.contains(line) ? line.dataset.prLineThread! : null;
+  if (!line || !previewElement.contains(line)) return null;
+  return line.dataset.prLineThread ? { threadId: line.dataset.prLineThread } : { pendingId: line.dataset.prLinePending };
 }
 
 previewElement.addEventListener("click", event => {
-  const thread = sourceLineThread(event);
+  const mark = sourceLineMark(event);
   // A drag that selected text is a selection, not a press.
-  if (thread && (window.getSelection()?.isCollapsed ?? true)) showPullRequestFileThread(thread);
+  if (mark && (window.getSelection()?.isCollapsed ?? true)) showPullRequestFileThread(mark.threadId, mark.pendingId);
 });
 
 previewElement.addEventListener("keydown", event => {
   if (event.key !== "Enter" && event.key !== " ") return;
-  const thread = sourceLineThread(event);
-  if (!thread || event.target !== (event.target as Element).closest(".uatu-cl")) return;
+  const mark = sourceLineMark(event);
+  if (!mark || event.target !== (event.target as Element).closest(".uatu-cl")) return;
   event.preventDefault();
-  showPullRequestFileThread(thread);
+  showPullRequestFileThread(mark.threadId, mark.pendingId);
 });
 
 // Rendered Markdown and AsciiDoc: each block carries the source line it
@@ -669,36 +692,42 @@ previewElement.addEventListener("keydown", event => {
 // belongs to the last block, in document order, that starts at or before it,
 // so nested AsciiDoc blocks resolve to the innermost. The block gets a bar
 // and a marker beside it that opens the thread in Diff.
-function markThreadBlocks(threads: readonly ReviewThread[]): void {
+function markThreadBlocks(threads: readonly ReviewThread[], pending: readonly PendingComment[]): void {
   for (const anchor of previewElement.querySelectorAll(".pr-block-thread-anchor")) anchor.remove();
   for (const block of previewElement.querySelectorAll(".has-pr-thread-block")) block.classList.remove("has-pr-thread-block", "is-resolved");
-  if (threads.length === 0) return;
+  if (threads.length === 0 && pending.length === 0) return;
   const blocks = [...previewElement.querySelectorAll<HTMLElement>("[data-source-line]")]
     .map(element => ({ element, line: Number(element.dataset.sourceLine) }))
     .filter(block => Number.isInteger(block.line));
-  const byBlock = new Map<HTMLElement, ReviewThread[]>();
-  for (const thread of threads) {
-    const holder = blockHoldingLine(blocks, thread.line!);
-    if (!holder) continue;
-    byBlock.set(holder.element, [...(byBlock.get(holder.element) ?? []), thread]);
-  }
+  const byBlock = new Map<HTMLElement, { threads: ReviewThread[]; pending: PendingComment[] }>();
+  const heldBy = (line: number) => {
+    const holder = blockHoldingLine(blocks, line);
+    if (!holder) return null;
+    const held = byBlock.get(holder.element) ?? { threads: [], pending: [] };
+    byBlock.set(holder.element, held);
+    return held;
+  };
+  for (const thread of threads) heldBy(thread.line!)?.threads.push(thread);
+  for (const comment of pending) heldBy(comment.line)?.pending.push(comment);
   for (const [block, held] of byBlock) {
-    const resolved = held.every(thread => thread.isResolved);
+    const resolved = held.threads.length > 0 && held.pending.length === 0 && held.threads.every(thread => thread.isResolved);
     block.classList.add("has-pr-thread-block");
     block.classList.toggle("is-resolved", resolved);
-    const first = held.find(thread => !thread.isResolved) ?? held[0]!;
-    const lineNumbers = [...new Set(held.map(thread => thread.line!))].sort((a, b) => a - b);
+    const first = held.threads.find(thread => !thread.isResolved) ?? held.threads[0] ?? null;
+    const lineNumbers = [...new Set([...held.threads.map(thread => thread.line!), ...held.pending.map(comment => comment.line)])].sort((a, b) => a - b);
     const anchor = document.createElement("div");
     anchor.className = "pr-block-thread-anchor";
     const marker = document.createElement("button");
     marker.type = "button";
-    marker.className = `pr-block-thread${resolved ? " is-resolved" : ""}`;
-    marker.dataset.prBlockThread = first.id;
-    marker.dataset.count = String(held.length);
-    const what = `${held.length} review ${held.length === 1 ? "thread" : "threads"}${resolved ? " (resolved)" : ""} on ${lineNumbers.length === 1 ? "line" : "lines"} ${lineNumbers.join(", ")}`;
+    // Only pending comments of the reviewer's: the ✎ of the Diff's marks.
+    marker.className = `pr-block-thread${resolved ? " is-resolved" : ""}${held.threads.length === 0 ? " is-pending" : ""}`;
+    marker.dataset.prBlockThread = first?.id ?? "";
+    marker.dataset.count = String(held.threads.length + held.pending.length);
+    const what = markWords(held.threads.length, held.threads.every(thread => thread.isResolved), held.pending.length, `${lineNumbers.length === 1 ? "line" : "lines"} ${lineNumbers.join(", ")}`);
     marker.setAttribute("aria-label", `${what}: Show in Diff`);
     marker.title = `${what}: Show in Diff to read or reply`;
-    marker.addEventListener("click", () => showPullRequestFileThread(first.id));
+    const pendingId = held.pending[0]?.id;
+    marker.addEventListener("click", () => showPullRequestFileThread(first?.id, first ? undefined : pendingId));
     anchor.append(marker);
     block.before(anchor);
   }

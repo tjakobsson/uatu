@@ -15586,6 +15586,16 @@ pre.uatu-source-pre .uatu-cl.has-pr-thread[data-pr-line-thread] { cursor: pointe
 
 pre.uatu-source-pre .uatu-cl.has-pr-thread:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
+/* A line holding a pending comment of the reviewer's: the Diff's ✎ mark, a
+   dashed bar in the line's gutter edge. */
+pre.uatu-source-pre .uatu-cl.has-pr-pending {
+  background: var(--gh-attention-soft);
+  box-shadow: none;
+  background-image: repeating-linear-gradient(to bottom, var(--gh-attention-fg) 0 4px, transparent 4px 7px);
+  background-size: 3px 100%;
+  background-repeat: no-repeat;
+}
+
 /* Touch: a marked line's tap target reaches 44px tall without a taller line:
    a transparent band over the lines beside it (plain text, no target of
    their own). Only marked lines are positioned (a few per file), so the
@@ -15636,6 +15646,10 @@ html[data-ui-mode="touch"] #preview { --pr-block-thread-room: 52px; }
 .pr-block-thread::after { content: attr(data-count); font-weight: 600; }
 
 .pr-block-thread.is-resolved { border-color: var(--border-medium); background: var(--surface-muted); }
+
+.pr-block-thread.is-pending { border-style: dashed; color: var(--gh-attention-fg); }
+
+.pr-block-thread.is-pending::before { content: "✎"; }
 
 html[data-ui-mode="touch"] .pr-block-thread { min-height: 44px; min-width: 44px; justify-content: center; }
 

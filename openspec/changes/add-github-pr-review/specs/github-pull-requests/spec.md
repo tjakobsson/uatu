@@ -477,6 +477,7 @@ The pull request view SHALL have a file view (`?pr=<n>&path=<path>[&rev=base]`) 
 - **WHEN** the file has review threads and is shown in Rendered or Source
 - **THEN** a bar above it says `1 thread on this file`, with the first thread's author, line and an excerpt, and **Show in Diff**, which switches to Diff and focuses that thread
 - **AND** Source marks each line holding a current thread (a current thread's line is a head line, so the mark is exact); a marked line is a button named `1 review thread on line 3: Show in Diff` that a click (one that selects no text), Enter or Space activates, opening its thread in Diff like Rendered's marker
+- **AND** a pending comment of the reviewer's that starts a thread is marked the same way at its line, with a dashed ✎ mark (`1 pending comment of yours on line 5: Show in Diff`), opening that comment in Diff; Rendered's marker for a block holding both counts both (`1 review thread and 1 pending comment of yours on lines 3, 5`)
 - **AND** neither Rendered nor Source offers a composer
 
 #### Scenario: Thread markers beside rendered blocks
