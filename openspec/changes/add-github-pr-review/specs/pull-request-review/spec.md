@@ -71,7 +71,7 @@ The viewer's pending reviews on pull requests other than the one shown SHALL sta
 #### Scenario: The review button on a desktop
 - **WHEN** the reviewer opens a pull request on a desktop
 - **THEN** the same one review button is in the header's tabs row, beside the tabs, on Conversation and on Files changed alike; no other review button is in the pull request view (the Pull request pane keeps its own)
-- **AND** Files changed's bar above the files keeps the how-to, and while a review is pending its count and Discard review, pinned
+- **AND** while a review is pending, Files changed's bar above the files holds its count and Discard review, pinned; with nothing pending no bar takes a row (the how-to is the files toolbar's hint)
 
 #### Scenario: The review bar on Conversation
 - **WHEN** the reviewer has a pending review and shows the Conversation tab on a desktop
@@ -85,17 +85,18 @@ The viewer's pending reviews on pull requests other than the one shown SHALL sta
 
 #### Scenario: Files changed on a phone in portrait
 - **WHEN** the reviewer opens Files changed on a 390×844 touch device
-- **THEN** the first diff line is within the top 40% of the screen: the header is a title row (`#642`, then the title in up to two lines, a tap showing the rest, with Open on GitHub and the text size buttons at its end), then the tabs row with no frame around the 44px tabs; a viewed pull request has the one Viewing strip above the header and no chip in it. Files changed leaves out the state / author / branches band that Conversation shows, no review band takes a row, and the counts and base ← head are one line
+- **THEN** the first diff line is within the top 40% of the screen: the header is a title row (`#642`, then the title in up to two lines, a tap showing the rest, with Open on GitHub and the text size buttons at its end), then the tabs row with no frame around the 44px tabs; a viewed pull request has the one Viewing strip above the header and no chip in it. Files changed leaves out the state / author / branches band that Conversation shows, no review band takes a row, and the counts and head → base are one line, the arrow pointing the way Conversation's branches do
 - **AND** while the files scroll, the title row scrolls away with no sliver left, and only the tabs row (the tabs, the review button and Jump to file), the current file's header and the tab bar stay pinned: at most 120px over the diff
 
 #### Scenario: One file header pinned at a time
 - **WHEN** the reviewer scrolls Files changed through every file, on a 390×844 or 844×390 touch device or a 1440×900 desktop
 - **THEN** at every position exactly one file header is pinned, flush under the pinned tabs row (or an active review bar), and each file's header pins only within its own file: leaving with its file, it slides under the tabs row, which always paints over it, so no header is drawn over the tabs and no two headers stack in the pinned place
 
-#### Scenario: The touch how-to hint folds away
-- **WHEN** Files changed opens on a touch device for the first time
-- **THEN** the files toolbar carries a one-line hint, `Tap a line to comment on it.`, with a button that folds it to a `?` icon, and each file's header has a `Comment` button whose label shows beside its icon
+#### Scenario: The how-to hint folds away
+- **WHEN** Files changed opens for the first time on a device
+- **THEN** the files toolbar carries the hint, `Tap a line to comment on it.` on touch and the keys on a desktop, with a `×` button (`Hide how to comment`) that folds it to a `?` icon (`How to comment`)
 - **AND** it folds on its own once the reviewer has started (a pending comment or an open composer) or scrolled the files, and stays folded on that device; the icon opens it again on that page
+- **AND** in the file view's Diff the hint shows until it is folded and then takes no row at all, not even for its icon
 
 #### Scenario: A tap on a line opens its composer
 - **WHEN** the reviewer taps anywhere on a diff line's row in Files changed on a touch device (not a drag, not a long press that selects text, not a comment card)
@@ -113,7 +114,7 @@ The viewer's pending reviews on pull requests other than the one shown SHALL sta
 - **AND** no two controls share a name: the composer's Write / Preview tabs are named `Write comment` and `Preview comment`, apart from the tab bar's Preview
 
 #### Scenario: The desktop how-to names the keys
-- **WHEN** Files changed shows its idle review bar on a desktop
+- **WHEN** Files changed shows its how-to hint on a desktop
 - **THEN** it says how to comment with the mouse (click a line number, or hover a line and click `+`) and with the keyboard (Tab to a file's line numbers, the arrow keys, then Enter)
 - **AND** the hover `+` is named (`Comment on the line under the pointer in <path>`) and is out of the Tab order: the line numbers are the keyboard's way
 
@@ -234,6 +235,7 @@ Files changed in the pull request view SHALL render GitHub's own diff of the pul
 #### Scenario: Each file's header
 - **WHEN** Files changed lists a file
 - **THEN** its header is one row, pinned while the file's diff scrolls: a toggle that folds the diff (the path, shortened from its start so the file name stays, the line counts and review marks), then `Comment on a line in <path>`: an icon with a tooltip on desktop, an icon and a visible `Comment` label on touch, at least 44×44
+- **AND** on a header narrower than 480px (a phone in portrait) the file's name stays whole: View is its icon alone, and so is Comment beside it, both still 44×44 and named; the file view's Diff, which has no View, keeps the `Comment` label
 - **AND** it opens a composer on the file's first non-blank changed line with focus on its line picker, and no separate row holds the action
 - **AND** before it, `View <path> at the pull request's head` (an icon on desktop, an icon and `View` on touch, at least 44×44) opens the file view on that file
 
@@ -241,6 +243,7 @@ Files changed in the pull request view SHALL render GitHub's own diff of the pul
 - **WHEN** the reviewer shows a file of the pull request in the file view's Diff
 - **THEN** it is that file's Files changed: GitHub's diff, its threads, the gutter `+`, line taps, Comment on a line, the composer, pending comments and the review bar, with the same drafts as Files changed itself, and the same anchoring
 - **AND** the file view's Rendered and Source never offer a composer: their threads bar's Show in Diff is the way to comment
+- **AND** it leaves out Files changed's counts line: the file's header has its counts, and the file bar's facts name what it compares against (`at c0ffee1 (PR head) · against main@7dd6e40`), so on a 390×844 phone the first code line starts within 270px of the top once the hint is folded
 
 #### Scenario: Jumping to a file
 - **WHEN** the reviewer chooses Jump to file, the one button at the end of the pinned tabs row on Files changed (named `Jump to file (9 files)`; its words show on a desktop, its icon on touch)

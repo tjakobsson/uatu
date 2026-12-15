@@ -223,6 +223,34 @@ test.describe("desktop", () => {
     for (const each of seen) expect(each).toEqual(seen[0]);
   });
 
+  test("the how-to says the keys once: × folds it on this device, Files changed keeps a ? to open it, and the file view's Diff then shows neither", async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/?pr=639&tab=files");
+    const hint = page.locator("#pr-panel-files .pr-review-hint");
+    await expect(hint).toContainText("Click a line number");
+    // No review bar takes a row of its own while nothing is pending.
+    await expect(page.locator("#pr-panel-files [data-pr-review-bar]")).toBeHidden();
+    // Head → base, the way Conversation names the branches.
+    await expect(page.locator("#pr-panel-files [data-pr-files-summary]")).toContainText(/head c0ffee1 → into base\s+main@\S+/);
+    await captureScreenshot(page, testInfo, "pr-files-desktop-hint");
+    await hint.getByRole("button", { name: "Hide how to comment" }).click();
+    await expect(hint).not.toContainText("Click a line number");
+    const reopen = hint.getByRole("button", { name: "How to comment" });
+    await expect(reopen).toBeFocused();
+    await page.reload();
+    await expect(page.locator("#pr-panel-files .pr-file").first()).toBeVisible();
+    await expect(hint).not.toContainText("Click a line number");
+    await reopen.click();
+    await expect(hint).toContainText("Click a line number");
+
+    // The file view's Diff: folded means gone, no row for its icon.
+    await page.goto("/?pr=639&path=docs/terminal.md");
+    await chooseMode(page, "diff");
+    await expect(page.locator('.pr-file-header[data-file-header="docs/terminal.md"]')).toBeVisible();
+    await expect(page.locator("#preview [data-pr-files-toolbar] .pr-review-hint")).toBeHidden();
+    await expect(page.locator("#preview [data-pr-files-summary]")).toBeHidden();
+  });
+
   test("Base shows the file at the PR's base commit and adds rev=base", async ({ page }) => {
     await openFile(page, "pr=639&path=docs/terminal.md");
     await chooseMode(page, "rendered");
@@ -422,6 +450,48 @@ test.describe("touch", () => {
       return out;
     });
     expect(misses).toEqual([]);
+  });
+
+  test("Diff on a phone: the first code line starts high, the pinned header keeps the file's name whole, and the hint shows once", async ({ page, request }, testInfo) => {
+    await resetTouchGithub(page, request);
+    await page.goto("/?pr=639&path=docs/terminal.md");
+    await page.locator("#view-diff").click();
+    const header = page.locator('.pr-file-header[data-file-header="docs/terminal.md"]');
+    await expect(header).toBeVisible();
+    // The first visit says how to comment, once; no counts row repeats the
+    // file's header and the file bar.
+    const hint = page.locator("#preview .pr-review-hint");
+    await expect(hint).toContainText("Tap a line to comment on it.");
+    await expect(page.locator("#preview [data-pr-files-summary]")).toBeHidden();
+    await expect(facts(page)).toContainText(/against main@\S+/);
+    const name = header.locator(".pr-file-name");
+    await expect(name).toHaveText("terminal.md");
+    expect(await name.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+    await expect(header.locator("[data-file-comment] .pr-file-action-label")).toBeVisible();
+    await captureScreenshot(page, testInfo, "pr-file-touch-diff-hint");
+
+    await hint.getByRole("button", { name: "Hide how to comment" }).click();
+    await expect(hint).toBeHidden();
+    await expect(page.locator("#preview [data-pr-files-toolbar]")).toBeHidden();
+    const firstLine = () => page.locator('.pr-file[data-file-path="docs/terminal.md"] diffs-container [data-column-number="1"]').first().evaluate(element => element.getBoundingClientRect().top);
+    // Under a third of the screen before the first code line (it was 315px).
+    expect(await firstLine()).toBeLessThanOrEqual(270);
+    await captureScreenshot(page, testInfo, "pr-file-touch-diff");
+    // Folded for good on this device: a reload shows no hint and no icon.
+    await page.reload();
+    await expect(header).toBeVisible();
+    await expect(page.locator("#preview [data-pr-files-toolbar]")).toBeHidden();
+
+    // Files changed, where the header also holds View: icons only, so the
+    // name stays whole; the hint's ? is there to open it again.
+    await page.goto("/?pr=639&tab=files");
+    const filesHeader = page.locator('#pr-panel-files .pr-file-header[data-file-header="docs/terminal.md"]');
+    await expect(filesHeader).toBeVisible();
+    const filesName = filesHeader.locator(".pr-file-name");
+    expect(await filesName.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+    await expectTouchTarget(filesHeader.locator("[data-file-comment]"), "Comment on a line in docs/terminal.md");
+    await expectTouchTarget(filesHeader.locator("[data-file-view]"), "View docs/terminal.md at the pull request's head");
+    await expect(page.locator("#pr-panel-files .pr-review-hint").getByRole("button", { name: "How to comment" })).toBeVisible();
   });
 
   test("the bar folds to one row, so the document starts high; File details unfolds the revision, the threads and the layout", async ({ page, request }, testInfo) => {

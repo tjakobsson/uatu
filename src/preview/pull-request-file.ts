@@ -540,6 +540,8 @@ function renderBar(current: State): void {
   const oid = rev === "base" ? pr?.baseRefOid : pr?.headRefOid;
   const facts: string[] = [];
   if (oid) facts.push(`at <code>${escapeHtml(shortOid(oid))}</code> (${rev === "base" ? `${escapeHtml(pr!.baseRefName)}, the base` : "PR head"})`);
+  // Diff names what it compares against (its toolbar leaves the line out).
+  if (pr && mode === "diff") facts.push(`against <code>${escapeHtml(pr.baseRefName)}@${escapeHtml(shortOid(pr.baseRefOid))}</code>`);
   if (current.payload && mode !== "diff") facts.push(escapeHtml(formatBytes(current.payload.bytes)));
   if (changed?.status === "removed") facts.push("deleted by this pull request");
   else if (changed?.status === "added") facts.push("added by this pull request");

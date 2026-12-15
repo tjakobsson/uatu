@@ -14567,7 +14567,7 @@ html[data-ui-mode="touch"] .pr-review-bar.is-active .gh-button { min-height: 44p
 
 html[data-ui-mode="touch"] .pr-omitted .gh-external { display: inline-flex; align-items: center; min-height: 44px; }
 
-/* One line under the review bar: the counts and base ← head. */
+/* One line under the review bar: the counts and head → base. */
 .pr-files-toolbar {
   display: flex;
   flex-wrap: wrap;
@@ -14629,18 +14629,20 @@ html[data-ui-mode="touch"] .pr-omitted .gh-external { display: inline-flex; alig
 
 .pr-file.is-collapsed .pr-file-chevron::before { content: "▸"; }
 
-/* One line; when it must be shortened, the start goes (rtl with an ltr
-   isolate), so the file name stays. */
+/* One line; when it must be shortened, the folder goes first, from its
+   start (rtl with an ltr isolate), and the file's name stays whole while it
+   alone fits. */
 .pr-file-path {
+  display: flex;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
-  direction: rtl;
-  text-align: left;
   font-family: var(--font-mono, ui-monospace, monospace);
   font-weight: 600;
 }
+
+.pr-file-dir { flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; }
+
+.pr-file-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
 .pr-file-toggle > .gh-pill,
 .pr-file-counts { flex: 0 0 auto; }
@@ -15232,6 +15234,26 @@ html[data-ui-mode="touch"] #pr-view-review .gh-button { min-height: 44px; }
 
 .pr-review-hint-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: -6px; }
 
+/* Desktop: the open how-to is a band of its own above the counts (the keys
+   and the mouse), with its × at the end; folded, a small ? beside the
+   layout chooser. */
+.pr-files-toolbar[hidden] { display: none; }
+
+html[data-ui-mode="desktop"] .pr-review-hint:not(.is-folded) {
+  flex: 1 1 100%; order: -1; align-items: flex-start; gap: 0.6rem; padding: 0.55rem 0.4rem 0.55rem 0.8rem;
+  border: 1px solid var(--border-medium); border-radius: 0.6rem; background: var(--surface-subtle); font-size: 0.86rem;
+}
+
+html[data-ui-mode="desktop"] .pr-review-hint-text { flex: 1 1 auto; }
+
+html[data-ui-mode="desktop"] .pr-review-hint kbd { padding: 0 0.3rem; border: 1px solid var(--border-medium); border-radius: 0.25rem; font-size: 0.8em; }
+
+html[data-ui-mode="desktop"] .pr-review-hint-toggle { width: 1.75rem; height: 1.75rem; margin: -0.15rem 0; }
+
+html[data-ui-mode="desktop"] .pr-review-hint-toggle:hover { background: var(--surface-muted); color: var(--text-strong); }
+
+html[data-ui-mode="desktop"] .pr-review-hint-toggle:focus-visible { outline-offset: 0; }
+
 html[data-ui-mode="touch"] .pr-view .pr-review-bar { margin-bottom: 0.4rem; }
 
 html[data-ui-mode="touch"][data-preview-kind="pull-request"] .preview { margin-top: 0.3rem; }
@@ -15632,6 +15654,18 @@ html[data-ui-mode="touch"] .pr-fetch-actions .gh-button { min-height: 44px; disp
 html[data-ui-mode="touch"] .pr-file-action[data-file-view] { display: inline-flex; gap: 0.3rem; width: auto; padding: 0 0.55rem; color: var(--text-strong); }
 
 html[data-ui-mode="touch"] .pr-file-action[data-file-view] .pr-file-action-label { display: inline; font-size: 0.8rem; font-weight: 600; }
+
+/* A phone's file header keeps the file's name whole: View is its icon, and
+   beside View, so is Comment (the file view's Diff, without View, keeps
+   the Comment label). Both stay 44px and named. */
+.pr-file-header { container: pr-file-header / inline-size; }
+
+@container pr-file-header (max-width: 480px) {
+  html[data-ui-mode="touch"] .pr-file-action[data-file-view] .pr-file-action-label,
+  html[data-ui-mode="touch"] .pr-file-actions:has(> [data-file-view]) [data-file-comment] .pr-file-action-label { display: none; }
+  html[data-ui-mode="touch"] .pr-file-action[data-file-view],
+  html[data-ui-mode="touch"] .pr-file-actions:has(> [data-file-view]) [data-file-comment] { width: 44px; padding: 0; justify-content: center; }
+}
 
 /* The Files pane's PR scope: Changed n | All files. */
 .pr-scope-switch[hidden] { display: none; }

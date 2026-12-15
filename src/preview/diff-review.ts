@@ -98,6 +98,14 @@ export type FilesChangedOptions = {
   fromCheckout?: boolean;
 };
 
+// A file header's path: the folder gives way first (shortened from its
+// start), so the file's name stays whole while it alone fits.
+function filePathHtml(path: string): string {
+  const slash = path.lastIndexOf("/") + 1;
+  const folder = slash > 0 ? `<span class="pr-file-dir" dir="rtl"><bdi dir="ltr">${escapeHtml(path.slice(0, slash))}</bdi></span>` : "";
+  return `${folder}<span class="pr-file-name">${escapeHtml(path.slice(slash))}</span>`;
+}
+
 const VIEW_FILE_ICON = `<svg class="pr-icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6"/><path d="M8 13h8M8 17h5"/></svg>`;
 
 const LANGUAGE_BY_EXTENSION: Record<string, string> = {
@@ -149,8 +157,8 @@ const UNDO_RESOLVE_MS = 8000;
 // on touch a short visible label sits beside it).
 const COMMENT_PLUS_ICON = `<svg class="pr-icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.5 8.5 0 0 1-12.4 7.6L3.5 20.5l1.4-4.6A8.5 8.5 0 1 1 21 11.5z"/><path d="M12.25 8v7M8.75 11.5h7"/></svg>`;
 
-// The touch how-to hint (in the files toolbar), once folded to its icon on
-// this device: dismissed, or folded on its own once the reviewer started (a
+// The how-to hint (in the files toolbar), once folded to its icon on this
+// device: dismissed, or folded on its own once the reviewer started (a
 // pending comment, an open composer) or scrolled the files.
 const REVIEW_HINT_KEY = "uatu:pr-review-hint-dismissed";
 export const reviewHintDismissed = (): boolean => presentationLocalStorage()?.getItem(REVIEW_HINT_KEY) === "1";
@@ -160,17 +168,18 @@ const dismissReviewHint = () => presentationLocalStorage()?.setItem(REVIEW_HINT_
 // while a review is pending) is in the preview header's tabs row (the
 // "header" surface, pinned while the diff scrolls) on both tabs, on touch
 // and desktop alike. Desktop adds a bar above the files on Files changed
-// (the how-to, and while a review is pending its count and Discard review)
-// and above the conversation while a review is pending; touch has no such
-// band, so it takes no rows.
+// while a review is pending (its count and Discard review) or the pull
+// request is closed, and above the conversation while a review is pending;
+// touch has no such band, so it takes no rows. The how-to is a hint in the
+// files toolbar, on both.
 export type ReviewBarSurface = "files" | "conversation" | "header";
 export function reviewBarShownOn(surface: ReviewBarSurface, layout: { touch: boolean; pending: number; open: boolean }): boolean {
   if (surface === "header") return layout.open || layout.pending > 0;
-  if (surface === "files") return !layout.touch;
+  if (surface === "files") return !layout.touch && (layout.pending > 0 || !layout.open);
   return layout.pending > 0 && !layout.touch;
 }
 
-// The keys that comment on a line, said in the desktop bar.
+// The keys that comment on a line, said in the desktop hint.
 export const REVIEW_KEYS_HINT = "Click a line number (or hover a line and click <kbd>+</kbd>) to comment on it. From the keyboard: <kbd>Tab</kbd> to a file's line numbers, move with <kbd>↑</kbd> <kbd>↓</kbd>, and press <kbd>Enter</kbd>.";
 
 export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail, repositoryId: string, options: FilesChangedOptions = {}): FilesChangedView {
@@ -235,7 +244,7 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
 
   host.innerHTML = `
     <div class="pr-review-bar" data-pr-review-bar role="region" aria-label="Your review"></div>
-    <div class="pr-files-toolbar">
+    <div class="pr-files-toolbar" data-pr-files-toolbar>
       <p class="pr-files-summary" data-pr-files-summary></p>
       <span class="pr-review-hint" data-review-hint hidden></span>
       <div class="view-control" role="radiogroup" aria-label="Diff layout">
@@ -294,23 +303,38 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
     syncBarHeight();
   }
 
-  // Touch's how-to: one line in the files toolbar, with a button that folds
-  // it to an icon (remembered on this device). It folds on its own once the
-  // reviewer has started (a pending comment, an open composer) or scrolled
-  // the files; the icon opens it again for this page.
+  // The how-to: a line in the files toolbar (touch: "Tap a line…"; a
+  // desktop: the keys), with a button that folds it to an icon (remembered
+  // on this device). It folds on its own once the reviewer has started (a
+  // pending comment, an open composer) or scrolled the files; the icon opens
+  // it again for this page. One file's Diff (the file view) shows it only
+  // until it folds: no icon takes a row there.
+  const toolbar = host.querySelector<HTMLElement>("[data-pr-files-toolbar]")!;
+  // The pull request file view's Diff (not the document Diff over the
+  // checkout, which has no file bar of its own).
+  const fileView = options.only !== undefined && !options.fromCheckout;
   const hintElement = host.querySelector<HTMLElement>("[data-review-hint]")!;
   let hintOpen: boolean | null = null;
+  // The toolbar takes no row when nothing in it shows.
+  const syncToolbar = () => {
+    toolbar.hidden = [...toolbar.children].every(child => (child as HTMLElement).hidden);
+  };
   function renderHint() {
-    const show = touchMode() && detail.summary.state === "OPEN";
-    hintElement.hidden = !show;
-    if (!show) { hintElement.innerHTML = ""; return; }
     if (pendingComments().length > 0 || composers.size > 0) foldHint();
     const expanded = hintOpen ?? !reviewHintDismissed();
+    const show = detail.summary.state === "OPEN" && (expanded || !fileView);
+    hintElement.hidden = !show;
+    if (!show) { hintElement.innerHTML = ""; syncToolbar(); return; }
     const hadFocus = hintElement.contains(document.activeElement);
     const id = `pr-review-hint-${detail.summary.number}`;
+    const text = touchMode() ? "Tap a line to comment on it." : `${REVIEW_KEYS_HINT} Comments stay pending until you finish your review.`;
     hintElement.classList.toggle("is-folded", !expanded);
-    hintElement.innerHTML = `${expanded ? `<span class="pr-review-hint-text" id="${id}">Tap a line to comment on it.</span>` : ""}<button type="button" class="pr-review-hint-toggle" data-review-hint-toggle aria-expanded="${expanded}"${expanded ? ` aria-controls="${id}" aria-label="Hide how to comment" title="Hide this hint"` : ` aria-label="How to comment" title="How to comment"`}>${expanded ? "×" : "?"}</button>`;
-    if (hadFocus) hintElement.querySelector<HTMLElement>("[data-review-hint-toggle]")?.focus({ preventScroll: true });
+    hintElement.innerHTML = `${expanded ? `<span class="pr-review-hint-text" id="${id}">${text}</span>` : ""}<button type="button" class="pr-review-hint-toggle" data-review-hint-toggle aria-expanded="${expanded}"${expanded ? ` aria-controls="${id}" aria-label="Hide how to comment" title="Hide this hint"` : ` aria-label="How to comment" title="How to comment"`}>${expanded ? "×" : "?"}</button>`;
+    if (hadFocus) {
+      const toggle = hintElement.querySelector<HTMLElement>("[data-review-hint-toggle]");
+      if (toggle) toggle.focus({ preventScroll: true });
+    }
+    syncToolbar();
   }
   // Folded for good on this device; a hint reopened on this page stays open.
   function foldHint() {
@@ -321,6 +345,8 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
     const expanded = hintOpen ?? !reviewHintDismissed();
     if (expanded) { dismissReviewHint(); hintOpen = false; } else hintOpen = true;
     renderHint();
+    // Gone with its button (one file's Diff): focus goes to the file.
+    if (hintElement.hidden) filesElement.querySelector<HTMLElement>("[data-file-toggle]")?.focus({ preventScroll: true });
   });
   // The first scroll of the files folds the hint.
   const scrollTarget = previewScrollEventTarget();
@@ -365,15 +391,19 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
     return currentSection()?.querySelector<HTMLElement>("[data-file-toggle]") ?? null;
   }
 
-  // One line: the counts, then base → head (what the diffs compare).
+  // One line: the counts, then head → base (what the diffs compare, the
+  // way Conversation names the branches). The file view's Diff leaves it
+  // out: the file's header has its counts, and the file bar its commits.
   function renderSummary() {
     const pr = detail.summary;
     const refs = `Compared against the pull request's base, ${pr.baseRefName} at ${shortOid(pr.baseRefOid)}; head ${shortOid(pr.headRefOid)}`;
+    const summary = host.querySelector<HTMLElement>("[data-pr-files-summary]")!;
     const only = options.only === undefined ? null : detail.files.find(file => file.path === options.only) ?? null;
     const counts = only
       ? `<strong>This file</strong> · <span class="gh-add">+${only.additions}</span> <span class="gh-del">−${only.deletions}</span>`
       : `<strong>${plural(pr.changedFiles, "file", "files")}</strong> · <span class="gh-add">+${pr.additions}</span> <span class="gh-del">−${pr.deletions}</span>`;
-    host.querySelector("[data-pr-files-summary]")!.innerHTML = `${counts} · <span class="pr-files-refs" title="${escapeHtmlAttribute(refs)}"><span class="sr-only">base </span><code>${escapeHtml(pr.baseRefName)}@${escapeHtml(shortOid(pr.baseRefOid))}</code> <span aria-hidden="true">←</span><span class="sr-only"> head </span> <code>${escapeHtml(shortOid(pr.headRefOid))}</code></span>${detail.mock ? ` · <span class="gh-mock-label" title="Mocked diffs: served by the in-memory fake; nothing reaches GitHub">Mocked</span>` : ""}`;
+    summary.hidden = fileView;
+    summary.innerHTML = summary.hidden ? "" : `${counts} · <span class="pr-files-refs" title="${escapeHtmlAttribute(refs)}"><span class="sr-only">head </span><code>${escapeHtml(shortOid(pr.headRefOid))}</code> <span aria-hidden="true">→</span><span class="sr-only"> into base </span> <code>${escapeHtml(pr.baseRefName)}@${escapeHtml(shortOid(pr.baseRefOid))}</code></span>${detail.mock ? ` · <span class="gh-mock-label" title="Mocked diffs: served by the in-memory fake; nothing reaches GitHub">Mocked</span>` : ""}`;
     // One file of it (`only`) leaves the others out by design: only what
     // GitHub's answer lacks is said.
     const omitted = host.querySelector<HTMLElement>("[data-pr-files-omitted]")!;
@@ -391,6 +421,7 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
     // don't fit), so there is no layout to choose.
     const layout = host.querySelector<HTMLElement>(".pr-files-toolbar .view-control");
     if (layout) layout.hidden = narrow;
+    syncToolbar();
     const marks = reviewMarksByPath(detail);
     for (const file of detail.files) {
       const header = filesElement.querySelector<HTMLElement>(`[data-file-header="${CSS.escape(file.path)}"] [data-file-badges]`);
@@ -982,11 +1013,11 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
       const bodyId = `pr-file-body-${detail.summary.number}-${index}`;
       // The header is one row: the toggle (path, counts, marks), then the
       // icon buttons. The path keeps its end (the file name) when it must be
-      // shortened.
+      // shortened (filePathHtml).
       section.innerHTML = `<div class="pr-file-header" data-file-header="${escapeHtmlAttribute(file.path)}">
           <button type="button" class="pr-file-toggle" data-file-toggle aria-expanded="true" aria-controls="${bodyId}">
             <span class="pr-file-chevron" aria-hidden="true"></span>
-            <span class="pr-file-path" dir="rtl"><bdi dir="ltr">${escapeHtml(file.path)}</bdi></span>
+            <span class="pr-file-path">${filePathHtml(file.path)}</span>
             ${file.status === "added" ? `<span class="gh-pill">New</span>` : ""}
             <span class="pr-file-counts"><span class="gh-del">−${file.deletions}</span><span class="gh-add">+${file.additions}</span></span>
             <span class="pr-file-badges" data-file-badges>${reviewMarkBadges(marks.get(file.path))}</span>
@@ -1286,11 +1317,11 @@ export function renderReviewBar(bar: HTMLElement, detail: PullRequestDetail, rep
       ${reason}`;
   } else {
     bar.className = `${base}${paused && header && open ? " is-paused" : ""}`;
-    // Desktop's how-to is in the bar; touch's is a one-line hint in the files
-    // toolbar (mountFilesChanged). The tabs-row copy is the one button.
-    bar.innerHTML = !open ? `<span class="pr-review-bar-text">This pull request is ${pr.state.toLowerCase()}; reviewing is closed.</span>`
-      : header ? `<span class="pr-review-bar-actions"><button type="button" class="gh-button" data-review-open title="${escapeHtmlAttribute(paused ?? "Approve, comment or request changes, with a summary and any line comments")}"${paused ? ` aria-describedby="${reasonId}"` : ""}>${pausedMark}${reviewActionLabel(0)}</button></span>${reason}`
-      : `<span class="pr-review-bar-text">${REVIEW_KEYS_HINT} Comments stay pending until you finish your review.</span>`;
+    // The how-to is a hint in the files toolbar (mountFilesChanged); with
+    // nothing pending, the desktop bar only says a closed pull request is
+    // closed. The tabs-row copy is the one button.
+    bar.innerHTML = !open || !header ? `<span class="pr-review-bar-text">This pull request is ${pr.state.toLowerCase()}; reviewing is closed.</span>`
+      : `<span class="pr-review-bar-actions"><button type="button" class="gh-button" data-review-open title="${escapeHtmlAttribute(paused ?? "Approve, comment or request changes, with a summary and any line comments")}"${paused ? ` aria-describedby="${reasonId}"` : ""}>${pausedMark}${reviewActionLabel(0)}</button></span>${reason}`;
   }
   const target = { repository: repositoryId, number: pr.number };
   // Never scrolling: the bar may be pinned (the tabs row on touch), and a

@@ -17,8 +17,9 @@ describe("reviewBarShownOn", () => {
   const where = (input: Partial<typeof layout>) =>
     (["files", "conversation", "header"] as const).filter(surface => reviewBarShownOn(surface, { ...layout, ...input }));
 
-  test("desktop: the review button in the tabs row; the bar above the files, and above the conversation while a review is pending", () => {
-    expect(where({})).toEqual(["files", "header"]);
+  test("desktop: the review button in the tabs row; the bar above the files and the conversation while a review is pending", () => {
+    // The how-to is the files toolbar's hint, not a bar.
+    expect(where({})).toEqual(["header"]);
     expect(where({ pending: 2 })).toEqual(["files", "conversation", "header"]);
     // A closed pull request says so above its files, with no review button.
     expect(where({ open: false })).toEqual(["files"]);
