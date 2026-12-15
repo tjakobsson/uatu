@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import type { PullRequestDetail } from "../shared/github-contract";
-import { pullRequestFileDecoration, pullRequestFileRows, changeOverviewDifference } from "./pull-request-scope-model";
+import { pullRequestFileDecoration, pullRequestFileRowLabel, pullRequestFileRows, changeOverviewDifference } from "./pull-request-scope-model";
 
 function detail(): PullRequestDetail {
   const file = (path: string, status: "added" | "modified" | "removed", additions: number, deletions: number) =>
@@ -32,6 +32,15 @@ describe("pullRequestFileDecoration", () => {
     expect(pullRequestFileDecoration(a!).text).toBe("💬1 · +3 −1");
     expect(pullRequestFileDecoration(added!).text).toBe("✎1 · +5 −0");
     expect(pullRequestFileDecoration(a!).title).toBe("3 added, 1 deleted lines, 1 open thread");
+  });
+});
+
+describe("pullRequestFileRowLabel", () => {
+  test("names the file, then its open threads, pending comments and line counts", () => {
+    const [a, added, removed] = pullRequestFileRows(detail());
+    expect(pullRequestFileRowLabel("a.ts", a!)).toBe("a.ts, 1 open thread, 3 added, 1 deleted lines");
+    expect(pullRequestFileRowLabel("new.md", added!)).toBe("new.md, 1 pending comment, 5 added, 0 deleted lines");
+    expect(pullRequestFileRowLabel("old.txt", removed!)).toBe("old.txt, 0 added, 2 deleted lines");
   });
 });
 

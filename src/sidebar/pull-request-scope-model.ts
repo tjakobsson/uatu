@@ -45,6 +45,18 @@ export function pullRequestFileDecoration(row: PullRequestFileRow): { text: stri
   return { text: parts.map(part => part.text).join(""), title, parts: parts.filter(part => part.text) };
 }
 
+// A row's accessible name: the tree names a row by its file name alone, so
+// the marks a sighted reader sees beside it (open threads, pending comments,
+// the line counts) join the name.
+export function pullRequestFileRowLabel(name: string, row: PullRequestFileRow): string {
+  return [
+    name,
+    row.threads ? `${row.threads} open ${row.threads === 1 ? "thread" : "threads"}` : "",
+    row.pending ? `${row.pending} pending ${row.pending === 1 ? "comment" : "comments"}` : "",
+    `${row.additions} added, ${row.deletions} deleted ${row.additions + row.deletions === 1 ? "line" : "lines"}`,
+  ].filter(Boolean).join(", ");
+}
+
 // Why Change Overview's comparison isn't the pull request's diff, or null
 // when it is: a picked pull request (Change Overview still describes the
 // checked-out branch), uncommitted changes, a local HEAD other than the pull

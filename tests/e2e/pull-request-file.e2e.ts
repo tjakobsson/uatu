@@ -66,6 +66,11 @@ test.describe("desktop", () => {
     await expect(page.locator("#preview svg").first()).toBeVisible();
     await expect(page.locator("#pr-file-nav [data-pr-file-count]")).toContainText("2 of 4");
     await expect(page.locator(".pr-file-threads")).toContainText("1 thread");
+    // The PR files tree names each changed file with its marks.
+    await expect(page.locator('#pr-scope-tree [data-type="item"][data-item-path="docs/terminal.md"]'))
+      .toHaveAccessibleName("terminal.md, 1 open thread, 16 added, 1 deleted lines");
+    await expect(page.locator('#pr-scope-tree [data-type="item"][data-item-path="docs/terminal-links.adoc"]'))
+      .toHaveAccessibleName("terminal-links.adoc, 28 added, 0 deleted lines");
 
     // The relative image is the blob at #639's head, from the blob route.
     const image = page.locator('#preview img[alt="A wrapped row keeps its link"]');

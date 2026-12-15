@@ -42,7 +42,7 @@ import { showDefaultDocument } from "../shell/history";
 import { revealPreviewSurface } from "../shell/tab-bar";
 import { activeColorScheme, onColorSchemeChange } from "../shell/theme";
 import { activatePullRequestPreview } from "../shell/url";
-import { changeOverviewDifference, pullRequestFileDecoration, pullRequestFileRows, type PullRequestFileRow } from "./pull-request-scope-model";
+import { changeOverviewDifference, pullRequestFileDecoration, pullRequestFileRowLabel, pullRequestFileRows, type PullRequestFileRow } from "./pull-request-scope-model";
 import { onSidebarRepositories, renderSidebar, setFilesScopeCount, type FilesScopeCount } from "./shell";
 import { setPaneTitle, setViewingPullRequest } from "./panes";
 import { ancestorPaths, applyTreeTheme } from "./tree-view";
@@ -319,6 +319,7 @@ export function renderPullRequestScope(): void {
     });
     applyTreeTheme(treeElement, activeColorScheme());
     tree.render({ fileTreeContainer: treeElement });
+    watchRowLabels();
   } else if (nextKey !== pathsKey) {
     tree.resetPaths(paths, { initialExpandedPaths: expanded });
   } else {
@@ -328,6 +329,30 @@ export function renderPullRequestScope(): void {
   pathsKey = nextKey;
   tree.setGitStatus([...rows.values()].map(row => ({ path: row.path, status: row.status })));
   syncSelection();
+  labelRows();
+}
+
+// The library names a row by its file name; a changed file's row gets its
+// marks in its name too (pullRequestFileRowLabel). Rows are virtualized and
+// re-rendered by the library, so the names are re-applied as rows change.
+function labelRows(): void {
+  const root = treeElement.shadowRoot;
+  if (!root) return;
+  for (const element of root.querySelectorAll<HTMLElement>('[data-type="item"][data-item-path]')) {
+    const row = rows.get(element.getAttribute("data-item-path")!);
+    if (!row) continue;
+    const label = pullRequestFileRowLabel(row.path.split("/").at(-1) ?? row.path, row);
+    if (element.getAttribute("aria-label") !== label) element.setAttribute("aria-label", label);
+  }
+}
+
+let rowLabelObserver: MutationObserver | null = null;
+function watchRowLabels(): void {
+  const root = treeElement.shadowRoot;
+  if (!root) return;
+  rowLabelObserver?.disconnect();
+  rowLabelObserver = new MutationObserver(labelRows);
+  rowLabelObserver.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["aria-label", "data-item-path"] });
 }
 
 function syncSwitch(changed: number): void {
