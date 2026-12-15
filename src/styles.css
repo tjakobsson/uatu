@@ -15525,7 +15525,13 @@ pre.uatu-source-pre .uatu-cl.has-pr-thread:focus-visible { outline: 2px solid va
    at its top right that opens the thread in Diff (read-only). The marker
    sits in a zero-height anchor before the block, so the block's own
    structure (lists, tables, code) is untouched and Find reads no text. */
-#preview .has-pr-thread-block { box-shadow: -6px 0 0 0 var(--gh-attention-border); }
+#preview .has-pr-thread-block { box-shadow: -6px 0 0 0 var(--gh-attention-border); margin-right: var(--pr-block-thread-room); }
+
+/* The marker's column: the block gives up this much on its right, so the
+   marker never sits over its text. */
+#preview { --pr-block-thread-room: 3.25rem; }
+
+html[data-ui-mode="touch"] #preview { --pr-block-thread-room: 52px; }
 
 #preview .has-pr-thread-block.is-resolved { box-shadow: -6px 0 0 0 var(--border-medium); }
 

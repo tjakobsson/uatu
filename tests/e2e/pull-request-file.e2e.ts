@@ -33,6 +33,18 @@ async function chooseMode(page: Page, mode: "rendered" | "source" | "diff"): Pro
 }
 
 const param = (page: Page, name: string) => new URL(page.url()).searchParams.get(name);
+
+// Rendered's thread marker sits beside its block's text, never over it: the
+// text's line boxes and the marker's box don't meet.
+async function markerOverlapsText(page: Page): Promise<boolean> {
+  return page.evaluate(() => {
+    const marker = document.querySelector("#preview .pr-block-thread")!.getBoundingClientRect();
+    const range = document.createRange();
+    range.selectNodeContents(document.querySelector("#preview .has-pr-thread-block")!);
+    return [...range.getClientRects()].some(line => line.width > 0
+      && line.left < marker.right && line.right > marker.left && line.top < marker.bottom && line.bottom > marker.top);
+  });
+}
 const facts = (page: Page) => page.locator(".pr-file-bar [data-pr-file-facts]");
 
 test.afterEach(async ({ request }) => {
@@ -80,6 +92,7 @@ test.describe("desktop", () => {
     // Read-only: no composer, and the marker adds no text to the document.
     await expect(page.locator("#preview [data-file-comment]")).toHaveCount(0);
     await expect(marker).toHaveText("");
+    expect(await markerOverlapsText(page)).toBe(false);
     await captureScreenshot(page, testInfo, "pr-file-rendered-thread-marker");
 
     await marker.click();
@@ -331,6 +344,9 @@ test.describe("touch", () => {
       await expect(hidden).toBeHidden();
     }
     const rowTop = await page.locator("#view-rendered").evaluate(element => element.getBoundingClientRect().top);
+    // The block's 💬 marker is beside its text on a phone too.
+    await expect(page.locator("#preview .pr-block-thread")).toBeVisible();
+    expect(await markerOverlapsText(page)).toBe(false);
     for (const control of [count, more]) {
       await expectTouchTarget(control, await control.getAttribute("aria-label") ?? "");
       expect(Math.abs(await control.evaluate(element => element.getBoundingClientRect().top) - rowTop)).toBeLessThan(8);
