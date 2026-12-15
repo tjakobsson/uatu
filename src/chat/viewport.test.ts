@@ -3,7 +3,7 @@ import { chatComposerHalfCap, chatInputMax, chatInputTwoLinesFit, chatViewportMe
 import { parseHTML } from "linkedom";
 
 const TOUCH_MARKUP = '<html data-ui-mode="touch" data-active-tab="chat"><body><section></section><form></form></body></html>';
-const GLOBALS = ["window", "document", "visualViewport", "innerHeight", "requestAnimationFrame", "cancelAnimationFrame", "setTimeout", "clearTimeout"] as const;
+const GLOBALS = ["window", "document", "visualViewport", "innerHeight", "requestAnimationFrame", "cancelAnimationFrame", "setTimeout", "clearTimeout", "matchMedia", "screen"] as const;
 
 /** A controller over a fake visual viewport, with frames and timers in hand. */
 function harness(markup = TOUCH_MARKUP) {
@@ -768,6 +768,140 @@ describe("chat visual viewport geometry", () => {
       expect(f.frames.size).toBe(1);
       f.runFrames();
       expect(f.requests()).toBe(seen + 1);
+    } finally {
+      f.restore();
+    }
+  });
+
+  /** Window metrics, a page scroll that records resets, and a settable focused element. */
+  function device(f: ReturnType<typeof harness>) {
+    const win = globalThis.window as unknown as { innerHeight: number; innerWidth: number; scrollX: number; scrollY: number; scrollTo: (x: number, y: number) => void };
+    const scrolls: Array<[number, number]> = [];
+    win.innerWidth = 390;
+    win.scrollX = 0;
+    win.scrollY = 0;
+    win.scrollTo = (x, y) => { scrolls.push([x, y]); win.scrollX = x; win.scrollY = y; };
+    let active: Element | null = null;
+    Object.defineProperty(globalThis.document, "activeElement", { configurable: true, get: () => active });
+    const field = globalThis.document.createElement("textarea");
+    return {
+      win, scrolls,
+      size: (height: number) => { win.innerHeight = height; f.viewport.height = height; },
+      /** A Chat text control (editing) or another page text control takes or loses focus. */
+      focusChat: (on: boolean) => { active = on ? field : null; f.root.toggleAttribute("data-chat-editing", on); f.controller.apply(); },
+      focusOther: (on: boolean) => { active = on ? field : null; f.controller.apply(); },
+      keyboard: () => f.root.hasAttribute("data-chat-keyboard"),
+    };
+  }
+
+  test("a keyboard that is opening keeps the page scroll that reveals the caret", () => {
+    const f = harness();
+    const d = device(f);
+    try {
+      f.controller.start();
+      d.focusChat(true);
+      // iOS scrolls the page to the caret before the visual viewport shrinks.
+      d.win.scrollY = 120;
+      f.windowEvent("scroll");
+      f.runFrames();
+      expect(d.scrolls).toEqual([]);
+      d.size(420);
+      f.viewportEvent("resize");
+      f.runFrames();
+      expect(d.keyboard()).toBe(true);
+      expect(d.scrolls).toEqual([]);
+      // Dismissed with focus kept (iPad): the keyboard was seen, so the offset goes.
+      d.size(800);
+      f.viewportEvent("resize");
+      f.runFrames();
+      expect(d.keyboard()).toBe(false);
+      expect(d.scrolls).toEqual([[0, 0]]);
+    } finally {
+      f.restore();
+    }
+  });
+
+  test("focus leaving for another text control, or returning later, never settles the keyboard's height", () => {
+    const f = harness();
+    const d = device(f);
+    try {
+      f.controller.apply();
+      d.focusChat(true);
+      d.size(420);
+      f.controller.apply();
+      expect(d.keyboard()).toBe(true);
+      // The find field (not a Chat field) takes focus; the keyboard stays up.
+      d.focusChat(false);
+      d.focusOther(true);
+      f.runTimers();
+      expect(d.keyboard()).toBe(true);
+      // Focus comes back to the input from a later task.
+      d.focusChat(true);
+      expect(d.keyboard()).toBe(true);
+      // Blurred, then refocused before the settle period ends.
+      d.focusChat(false);
+      d.focusChat(true);
+      f.runTimers();
+      expect(d.keyboard()).toBe(true);
+    } finally {
+      f.restore();
+    }
+  });
+
+  test("a keyboard closing after a blur is still a keyboard until the band settles", () => {
+    const f = harness();
+    const d = device(f);
+    try {
+      f.controller.apply();
+      d.focusChat(true);
+      d.size(420);
+      d.win.scrollY = 120;
+      f.controller.apply();
+      d.focusChat(false);
+      expect(d.keyboard()).toBe(true);
+      d.size(610);
+      f.controller.apply();
+      expect(d.keyboard()).toBe(true);
+      expect(d.scrolls).toEqual([]);
+      d.size(800);
+      f.controller.apply();
+      expect(d.keyboard()).toBe(false);
+      expect(d.scrolls).toEqual([[0, 0]]);
+    } finally {
+      f.restore();
+    }
+  });
+
+  test("a standalone app seeds an orientation first reached while editing from the screen", () => {
+    const f = harness();
+    const d = device(f);
+    Object.defineProperty(globalThis, "matchMedia", { configurable: true, writable: true, value: (query: string) => ({ matches: query !== "(display-mode: browser)" }) });
+    Object.defineProperty(globalThis, "screen", { configurable: true, writable: true, value: { width: 390, height: 844 } });
+    try {
+      d.size(844);
+      f.controller.apply();
+      d.focusChat(true);
+      // Rotated with the keyboard up: landscape was never seen unfocused.
+      d.win.innerWidth = 844;
+      d.size(200);
+      f.controller.apply();
+      expect(d.keyboard()).toBe(true);
+    } finally {
+      f.restore();
+    }
+  });
+
+  test("a fine-pointer window in touch layout made shorter while editing is not a keyboard", () => {
+    const f = harness();
+    const d = device(f);
+    Object.defineProperty(globalThis, "matchMedia", { configurable: true, writable: true, value: () => ({ matches: false }) });
+    try {
+      d.size(900);
+      f.controller.apply();
+      d.focusChat(true);
+      d.size(600);
+      f.controller.apply();
+      expect(d.keyboard()).toBe(false);
     } finally {
       f.restore();
     }

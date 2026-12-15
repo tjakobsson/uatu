@@ -1808,8 +1808,7 @@ Preview and Chat SHALL remain co-visible and stateful on desktop; touch SHALL us
 - **WHEN** touch Chat returns to the foreground or the keyboard pans rather than shrinks the page
 - **THEN** The touch surface's geometry SHALL follow the viewport that is actually visible.
 - **AND** It SHALL be re-derived whenever the page returns to the foreground and not only when the platform announces a viewport change, so a keyboard dismissed while the app was backgrounded leaves no keyboard-sized surface behind and the user does not have to open and dismiss the keyboard to recover the full height.
-- **AND** Detection of the software keyboard SHALL hold on platforms that pan the page under the keyboard rather than only shrinking it, and on platforms that shrink the layout viewport along with the visible one while a Chat text control has focus.
-- **AND** It SHALL be re-derived when the device rotates, and on the Chat tab with no keyboard up the document SHALL be returned to zero scroll, so a rotation leaves no offset between where controls are drawn and where they take taps.
+- **AND** Detection of the software keyboard SHALL hold on platforms that pan the page under the keyboard rather than only shrinking it.
 
 #### Scenario: Pinned tracks expand or a text caret moves while the keyboard is present
 - **WHEN** pinned tracks expand or a text caret moves while the keyboard is present

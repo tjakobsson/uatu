@@ -28,8 +28,10 @@ export class ChatViewportController {
   private lastInputMax: number | null = null;
   /** The layout height last measured with no chat text control focused, per width. */
   private readonly settledHeights = new Map<number, number>();
-  /** A lower unfocused height waiting for a later task before it counts. */
+  /** A lower unfocused height that must hold for RESYNC_SETTLE_MS before it counts. */
   private pendingSettle: { width: number; height: number; timer: ReturnType<typeof setTimeout> } | null = null;
+  /** A software keyboard was seen during the current Chat focus. */
+  private keyboardSeen = false;
   private orientation: ScreenOrientation | null = null;
 
   /** Every listener shares one frame: a pan must cost one write, not one per event. */
@@ -139,8 +141,9 @@ export class ChatViewportController {
     const top = viewport?.offsetTop ?? 0;
     const root = document.documentElement;
     const editing = root.hasAttribute("data-chat-editing");
+    const focused = editing || textControlFocused();
     const touch = root.getAttribute("data-ui-mode") === "touch";
-    const layout = this.layoutHeight(touch, editing);
+    const layout = this.layoutHeight(touch, focused);
     const metrics = chatViewportMetrics(height, top, layout.height, tabBarBottomInset(), mediaDockHeight());
     root.toggleAttribute("data-chat-keyboard", metrics.keyboardVisible);
     root.toggleAttribute("data-chat-compact", touch && metrics.keyboardVisible && height <= 450);
@@ -172,9 +175,14 @@ export class ChatViewportController {
       // The Chat tab never scrolls the document; its surface is fixed. iOS
       // can leave the page scrolled after a rotation or a dismissed keyboard,
       // and then draws the fixed chrome in one place while hit-testing it in
-      // another. With no keyboard up there is no caret reveal to preserve,
-      // and that is only known against a settled height.
-      if (!metrics.keyboardVisible && layout.settled && root.getAttribute("data-active-tab") === "chat"
+      // another. The reset needs a settled height saying no keyboard is up,
+      // and never runs while a text control has focus, unless a keyboard was
+      // seen during this focus and has since closed: while one opens, iOS
+      // scrolls the page to reveal the caret before the visual viewport
+      // reports the smaller band, and that scroll must stand.
+      if (!focused) this.keyboardSeen = false;
+      else if (metrics.keyboardVisible) this.keyboardSeen = true;
+      if (!metrics.keyboardVisible && layout.settled && (!focused || this.keyboardSeen) && root.getAttribute("data-active-tab") === "chat"
         && (window.scrollX || window.scrollY)) window.scrollTo(0, 0);
       // Rewriting a value the surface already carries re-enters through our own
       // ResizeObserver, so each write has to be a real change.
@@ -232,69 +240,61 @@ export class ChatViewportController {
    * The layout height a keyboard is measured against. iOS can shrink the
    * layout viewport along with the visual one (a standalone app after a
    * rotation, for one), which hides the keyboard from innerHeight alone. A
-   * keyboard is only up while a chat text control has focus, so while one
-   * does, the height last measured without one at the same width still
+   * software keyboard is only up while a text control has focus, so while
+   * one does, the height last settled without one at the same width still
    * counts. Heights are kept per width, so a rotation while editing finds
-   * the orientation's own height again. Touch only: a desktop window that
-   * is made shorter while the input has focus is not a keyboard.
+   * the orientation's own height again. Only where a software keyboard is
+   * possible: touch mode with a coarse primary pointer.
    *
-   * An unfocused height above the settled one counts at once. A lower one
-   * counts only from a later task, if no text control has taken focus by
-   * then: focus moving between Chat fields passes through one unfocused
-   * apply (focusout's microtask runs before focusin) with the keyboard's
-   * height, which must not replace the full one.
+   * An unfocused height above the settled one counts at once: a keyboard
+   * never makes the layout taller. A lower one replaces it only once it has
+   * held for RESYNC_SETTLE_MS with no text control focused; until then the
+   * settled height still measures, so a keyboard that is closing, or focus
+   * moving between controls, is still seen as a keyboard. A width with no
+   * settled height is seeded from the screen in a standalone app, where the
+   * layout fills it.
    *
-   * Known limits: an orientation first reached with the input focused has no
-   * settled height, so a keyboard that shrinks both viewports there goes
-   * unseen until focus leaves; a touch-mode window made shorter while
-   * editing (iPad Stage Manager, hardware keyboard) reads as a keyboard; a
-   * field refocused before a closing keyboard has restored the full height
-   * can keep the keyboard's height as settled, so that edit's keyboard goes
-   * unseen until the next blur or resize; and at such an unseen width a
-   * keyboard dismissed with focus kept (iPad) leaves a page offset until
-   * focus leaves, since no settled height says no keyboard is up; and while
-   * a keyboard that shrinks both viewports animates closed after a blur, it
-   * is not seen as a keyboard (the chip and tab bar may show for that
-   * animation, and the page scroll may be reset before it ends).
+   * Known limits: in a browser tab, an orientation first reached with a
+   * field focused has no settled height, so a keyboard that shrinks both
+   * viewports there goes unseen until focus leaves; and a coarse-pointer
+   * touch window made shorter while editing (iPad Stage Manager) reads as a
+   * keyboard.
    */
-  private layoutHeight(touch: boolean, editing: boolean): { height: number; settled: boolean } {
-    if (!touch) {
+  private layoutHeight(touch: boolean, focused: boolean): { height: number; settled: boolean } {
+    if (!touch || !coarsePointer()) {
       this.settledHeights.clear();
       this.cancelSettle();
       return { height: window.innerHeight, settled: false };
     }
     const width = window.innerWidth;
-    if (!editing) {
-      const measured = window.innerHeight;
-      const settled = this.settledHeights.get(width);
-      if (settled === undefined || measured >= settled) {
+    const inner = window.innerHeight;
+    const settled = this.settledHeights.get(width);
+    if (!focused) {
+      if (settled === undefined || inner >= settled) {
         this.cancelSettle();
-        this.storeSettled(width, measured);
-      } else {
-        if (this.pendingSettle?.width !== width || this.pendingSettle.height !== measured) {
-          this.cancelSettle();
-          const timer = setTimeout(() => {
-            this.pendingSettle = null;
-            if (document.documentElement.hasAttribute("data-chat-editing")) return;
-            this.storeSettled(width, measured);
-            this.schedule();
-          }, 0);
-          this.pendingSettle = { width, height: measured, timer };
-        }
-        // A keyboard may still be up (a focus hop, or one still closing):
-        // nothing yet says there is no caret reveal to preserve.
-        return { height: window.innerHeight, settled: false };
+        this.storeSettled(width, inner);
+        return { height: inner, settled: true };
       }
-      return { height: window.innerHeight, settled: true };
+      if (this.pendingSettle?.width !== width || this.pendingSettle.height !== inner) {
+        this.cancelSettle();
+        const timer = setTimeout(() => {
+          this.pendingSettle = null;
+          if (document.documentElement.hasAttribute("data-chat-editing") || textControlFocused()) return;
+          if (window.innerWidth !== width || window.innerHeight !== inner) return;
+          this.storeSettled(width, inner);
+          this.schedule();
+        }, RESYNC_SETTLE_MS);
+        this.pendingSettle = { width, height: inner, timer };
+      }
+      return { height: settled, settled: false };
     }
     this.cancelSettle();
-    // A keyboard never makes the layout taller: a higher height while
-    // editing is the full one, even if it came back before a resize pass.
-    if ((this.settledHeights.get(width) ?? Infinity) < window.innerHeight) this.storeSettled(width, window.innerHeight);
-    const settled = this.settledHeights.get(width);
-    return settled === undefined
-      ? { height: window.innerHeight, settled: false }
-      : { height: Math.max(window.innerHeight, settled), settled: true };
+    if (settled === undefined) {
+      const seeded = screenLayoutHeight(width);
+      return { height: Math.max(inner, seeded ?? inner), settled: false };
+    }
+    if (inner > settled) this.storeSettled(width, inner);
+    return { height: Math.max(inner, settled), settled: true };
   }
 
   private storeSettled(width: number, height: number): void {
@@ -435,4 +435,32 @@ export function chatInputFallbackMax(cap: number, room: number, floor: number): 
  *  measured parts (strip or count, actions, notices, padding) are placed. */
 export function chatComposerHalfCap(visibleHeight: number, rest: number): number {
   return Math.round(visibleHeight * 0.5 - rest);
+}
+
+/** Whether a text control anywhere in the page has focus: only then can a software keyboard be up. */
+function textControlFocused(): boolean {
+  const active = typeof document !== "undefined" ? document.activeElement as HTMLElement | null : null;
+  if (!active) return false;
+  if (active.isContentEditable) return true;
+  if (active.tagName === "TEXTAREA") return true;
+  if (active.tagName !== "INPUT") return false;
+  const type = (active.getAttribute("type") ?? "text").toLowerCase();
+  return !["button", "checkbox", "color", "file", "hidden", "image", "radio", "range", "reset", "submit"].includes(type);
+}
+
+/** A coarse primary pointer: a device that brings up a software keyboard. */
+function coarsePointer(): boolean {
+  return typeof matchMedia !== "function" || matchMedia("(pointer: coarse)").matches;
+}
+
+/** The full layout height for a width, where a standalone app fills the screen. */
+function screenLayoutHeight(width: number): number | undefined {
+  const standalone = typeof matchMedia === "function" && matchMedia("(display-mode: standalone)").matches
+    || (typeof navigator !== "undefined" && (navigator as { standalone?: boolean }).standalone === true);
+  if (!standalone || typeof screen === "undefined") return undefined;
+  const long = Math.max(screen.width, screen.height);
+  const short = Math.min(screen.width, screen.height);
+  if (Math.abs(width - short) <= 1) return long;
+  if (Math.abs(width - long) <= 1) return short;
+  return undefined;
 }
