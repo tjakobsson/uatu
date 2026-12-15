@@ -14,10 +14,13 @@
 import { hubWorkspaceUrl } from "../shared/app-url";
 import {
   checkoutName,
+  checkoutRepositoryKey,
   checkoutRow,
   layoutCheckouts,
   checkoutDetail,
+  repositoryPullRequests,
   type HubWorkspaceSummary,
+  type RepositoryPullRequests,
   type WorkspaceActivityMap,
 } from "./checkout-model";
 import { closeSwitcher, focusSwitcherControl, refreshSwitcher, switcherPanel } from "./switcher";
@@ -153,11 +156,17 @@ export type CheckoutsViewHost = {
   refreshHubState(): Promise<boolean>;
 };
 
-// The pull request a branch of the current repository has, for line 1.
-export type PullRequestForBranch = (branch: string) => { number: number; title: string } | null;
+// The pull request a branch of a repository (by its group's key) has, for
+// line 1: known once that repository's pull requests have been read.
+export type PullRequestForBranch = (branch: string, repositoryKey: string) => { number: number; title: string } | null;
+
+// A repository's pull requests block (the switcher's: an expander and, once
+// expanded, the list), kept as the same node by the switcher and placed
+// after the repository's rows; null when there is none to show.
+export type PullRequestBlock = (repository: RepositoryPullRequests) => HTMLElement | null;
 
 export type CheckoutsView = {
-  renderCheckouts(container: HTMLElement, query: string, pullRequestFor?: PullRequestForBranch): void;
+  renderCheckouts(container: HTMLElement, query: string, pullRequestFor?: PullRequestForBranch, pullRequestBlock?: PullRequestBlock): void;
   // The main checkout this session belongs to.
   mainCheckout(): HubWorkspaceSummary | undefined;
   newControl(returnFocus: () => HTMLElement): HTMLButtonElement | null;
@@ -210,7 +219,7 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
     container.addEventListener("pointerdown", event => {
       if (event.button !== 0 && event.button !== 1) return;
       const target = event.target as HTMLElement | null;
-      if (!target?.closest(".switcher-row, .switcher-row-more")) return;
+      if (!target?.closest(".switcher-row, .switcher-row-more, .switcher-pr-expander, .switcher-pr-action")) return;
       pointerHeld = true;
       window.addEventListener("pointerup", release, true);
       window.addEventListener("pointercancel", release, true);
@@ -540,10 +549,9 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
     positionRowActions(layer);
   };
 
-  const renderCheckoutsNow = (container: HTMLElement, query: string, pullRequestFor?: PullRequestForBranch) => {
+  const renderCheckoutsNow = (container: HTMLElement, query: string, pullRequestFor?: PullRequestForBranch, pullRequestBlock?: PullRequestBlock) => {
     lastQuery = query;
     const latest = host.workspaces();
-    const mainId = mainCheckout()?.id ?? null;
     const activity = host.activity();
     const rowStart = host.rowStart();
     const listedIds = new Set(latest.map(workspace => workspace.id));
@@ -551,10 +559,9 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
     // One row, or null when the search leaves it out. A search matches the
     // row's repository too, so typing a repository's name lists its rows.
     const buildRow = (workspace: HubWorkspaceSummary, repository: string | null): HTMLElement | null => {
-      // A pull request names a checkout of this repository only: another
-      // repository's branches are not in this session's list.
-      const inRepository = mainId !== null && (workspace.id === mainId || workspace.parentId === mainId);
-      const pullRequest = inRepository && workspace.branch && !workspace.detached ? pullRequestFor?.(workspace.branch) ?? null : null;
+      // A pull request names a checkout from its own repository's list.
+      const repositoryKey = checkoutRepositoryKey(latest, workspace);
+      const pullRequest = repositoryKey !== null && workspace.branch && !workspace.detached ? pullRequestFor?.(workspace.branch, repositoryKey) ?? null : null;
       const row = checkoutRow(latest, workspace, activity, { pullRequest });
       const line1 = row.pullRequest ? `#${row.pullRequest.number} ${row.pullRequest.title}` : row.name;
       const pending = rowStart.get(workspace.id);
@@ -654,8 +661,14 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
         rowNames.delete(id);
       }
     }
-    const layout = layoutCheckouts(latest, activity, host.currentId());
+    const layout = layoutCheckouts(latest, activity, host.currentId(), { keepCurrent: pullRequestBlock !== undefined });
     container.classList.toggle("is-grouped", layout.headings);
+    // A repository's pull requests, after its rows (the switcher's block).
+    const blockFor = (key: string | null): HTMLElement[] => {
+      if (key === null || !pullRequestBlock) return [];
+      const block = pullRequestBlock(repositoryPullRequests(latest, activity, key, host.currentId(), id => rowStart.get(id) ?? null));
+      return block ? [block] : [];
+    };
     // Every row on screen, wherever it sits: when the list flips between
     // flat and grouped (a second repository registered or forgotten), each
     // row moves to its new place as the same node, so a press on it lands.
@@ -664,7 +677,9 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
       // One repository: one flat list in status order, no heading.
       const next = layout.rows.map(({ workspace, repository }) => buildRow(workspace, repository))
         .filter((row): row is HTMLElement => row !== null);
-      reconcileCheckoutEntries(container, next, shownRows);
+      // At most one repository here: its pull requests close the list.
+      const keys = new Set(latest.map(workspace => checkoutRepositoryKey(latest, workspace)).filter(key => key !== null));
+      reconcileCheckoutEntries(container, [...next, ...blockFor(keys.values().next().value ?? null)], shownRows);
       placeRowActions(container);
       syncRowMenu();
       return;
@@ -674,8 +689,11 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
     // its rows reconciled inside it, so a press on a row survives a refresh.
     const nextGroups: Element[] = [];
     for (const group of layout.groups) {
-      const rows = group.workspaces.map(workspace => buildRow(workspace, group.key === null ? null : group.name))
-        .filter((row): row is HTMLElement => row !== null);
+      const rows = [
+        ...group.workspaces.map(workspace => buildRow(workspace, group.key === null ? null : group.name))
+          .filter((row): row is HTMLElement => row !== null),
+        ...blockFor(group.key),
+      ];
       if (rows.length === 0) continue;
       const key = group.key ?? "";
       let element = [...container.children].find(
@@ -727,14 +745,14 @@ export function createCheckoutsView(host: CheckoutsViewHost): CheckoutsView {
   // regrouping, and disambiguation updates; while a pointer press is active on
   // a row, background refreshes with the same query wait until release so a
   // newly inserted heading cannot shift the row away under the pointer.
-  const renderCheckouts = (container: HTMLElement, query: string, pullRequestFor?: PullRequestForBranch) => {
+  const renderCheckouts = (container: HTMLElement, query: string, pullRequestFor?: PullRequestForBranch, pullRequestBlock?: PullRequestBlock) => {
     bindPointerGuard(container);
     if (pointerHeld && query === lastQuery) {
       deferredRender = container;
       return;
     }
     deferredRender = null;
-    renderCheckoutsNow(container, query, pullRequestFor);
+    renderCheckoutsNow(container, query, pullRequestFor, pullRequestBlock);
   };
 
   // `+ New` in the Checkouts heading: the worktree menu of the current

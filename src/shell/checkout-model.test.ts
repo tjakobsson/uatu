@@ -15,6 +15,7 @@ import {
   groupCheckouts,
   layoutCheckouts,
   orderCheckouts,
+  repositoryPullRequests,
   repositoryTitle,
   switcherBadge,
 } from "./checkout-model";
@@ -120,6 +121,9 @@ describe("groupCheckouts", () => {
 
   test("the current repository counts even with no row of its own", () => {
     expect(view(groupCheckouts([main, docs, docsChild], new Map(), "uatu"))).toEqual({ headings: true, groups: [["docs-site", "docs-y", "docs"]] });
+    // Kept, empty and first, where it carries the repository's pull requests.
+    expect(view(groupCheckouts([main, docs, docsChild], new Map(), "uatu", { keepCurrent: true }))).toEqual({ headings: true, groups: [["uatu"], ["docs-site", "docs-y", "docs"]] });
+    expect(view(groupCheckouts([plain, docs], new Map(), "notes", { keepCurrent: true }))).toEqual({ headings: false, groups: [["docs-site", "docs"]] });
   });
 
   test("folders outside any repository come last, also when the current workspace is one of them", () => {
@@ -470,5 +474,35 @@ describe("repository identity", () => {
     // child's name is its own branch, its repository its parent.
     const twin = { ...atlas, id: "atlas-two", repositoryId: "repo-2" };
     expect(repositoryTitle([...family, twin], "atlas-ext")).toBe("atlas");
+  });
+});
+
+describe("repositoryPullRequests", () => {
+  const main = { ...summary("atlas", true, "atlas"), repositoryId: "a", createWorktree: true, branch: "main" };
+  const tile = { ...summary("tile", true, "tile"), repositoryId: "a", parentId: "atlas", branch: "feat/tile-cache" };
+  const later = { ...summary("later", true, "later"), repositoryId: "a", parentId: "atlas", branch: "zz/later" };
+  const missing = { ...summary("gone", true, "gone"), repositoryId: "a", parentId: "atlas", branch: "gone", availability: "missing" as const };
+  const uatu = { ...summary("uatu", true, "uatu"), repositoryId: "u", createWorktree: true, branch: "main" };
+
+  test("read through the main checkout while it runs, from any workspace of the Hub", () => {
+    expect(repositoryPullRequests([uatu, main, tile], new Map(), "atlas", "uatu")).toEqual({
+      key: "atlas", name: "atlas", current: false, source: { id: "atlas", name: "atlas" }, start: null,
+    });
+    expect(repositoryPullRequests([uatu, main, tile], new Map(), "atlas", "tile").current).toBe(true);
+  });
+
+  test("with the main checkout stopped, the first running checkout in the Checkouts order; never an unavailable one", () => {
+    const stopped = { ...main, running: false };
+    expect(repositoryPullRequests([stopped, later, tile, missing], new Map(), "atlas", null).source).toEqual({ id: "tile", name: "feat/tile-cache" });
+    expect(repositoryPullRequests([stopped, { ...missing, running: true }], new Map(), "atlas", null).source).toBeNull();
+  });
+
+  test("none running: Start offers the main checkout, else the first available checkout, with how its start stands", () => {
+    const stopped = { ...main, running: false };
+    const tileStopped = { ...tile, running: false };
+    expect(repositoryPullRequests([stopped, tileStopped], new Map(), "atlas", "uatu", id => id === "atlas" ? "starting" : null).start)
+      .toEqual({ id: "atlas", name: "atlas", state: "starting" });
+    expect(repositoryPullRequests([tileStopped, missing], new Map(), "atlas", "uatu").start).toEqual({ id: "tile", name: "feat/tile-cache", state: null });
+    expect(repositoryPullRequests([missing], new Map(), "atlas", "uatu")).toMatchObject({ source: null, start: null });
   });
 });

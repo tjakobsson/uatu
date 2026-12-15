@@ -959,8 +959,15 @@ async function handleE2EChat(request: Request): Promise<Response> {
 // UATU_GITHUB_FAKE=1, as a real child has it (hub-fixtures.ts sets it for
 // `hubGithubFake` specs, whose children are never reset over HTTP). Never
 // the real `gh` transport (github-guard.test.ts checks this file).
+// It reads the repository's remote, as a real child's does, so a Hub
+// workspace whose origin names octo-org/atlas is answered as that repository.
 function environmentGithub(): GithubService | null {
-  return process.env[GITHUB_FAKE_ENV] === "1" ? new FakeGithubService({ scenario: process.env[GITHUB_FAKE_SCENARIO_ENV] }) : null;
+  return process.env[GITHUB_FAKE_ENV] === "1"
+    ? new FakeGithubService({
+      scenario: process.env[GITHUB_FAKE_SCENARIO_ENV],
+      repositoryRoot: id => watchSession.getRepositories()?.find(repository => repository.id === id)?.rootPath ?? null,
+    })
+    : null;
 }
 
 // The PR review backend for the current test: what its reset asked for, else

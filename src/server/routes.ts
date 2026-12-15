@@ -57,6 +57,7 @@ import { CHILD_POLICY_HEADER, CHAT_ACTION_BODY_BYTES, isChildPolicyAction, type 
 import type { ChatActionContext } from "../chat/types";
 import { SideGenerationUnsupportedError } from "../chat/adapter";
 import { findDocument, isViewMode } from "../shared/types";
+import { pullRequestRepository } from "../shared/github-contract";
 import { parseWatchContext, type WatchContext } from "../shared/watch-context";
 import { documentErrorStatus, renderDocument } from "./render-dispatch";
 import { buildSearchPattern, searchDocuments } from "./search";
@@ -65,6 +66,10 @@ import { FolderListingError, type WatchSession } from "./watch-session";
 import { documentDiffReview } from "../github/anchoring";
 import { githubRouteHandlers } from "../github/http";
 import type { GithubService } from "../github/service";
+
+// How long a pull request list asked for without a repository waits for a
+// just-started session's first look at its repositories.
+const FIRST_REPOSITORY_LOOK_MS = 10_000;
 
 // Bun.serve's idleTimeout. 0 = disabled: SSE connections and long-lived
 // terminal WebSockets must never be reaped by an idle timer.
@@ -191,7 +196,21 @@ export function buildRoutes(deps: BuildRoutesDeps): Serve.Routes<unknown, string
     if (!hasValidWorkspaceCredentials(request, new URL(request.url), deps.getWorkspaceCredential())) return new Response("Unauthorized", { status: 401 });
     if (!isAllowedOrigin(request.headers.get("origin"), new URL(request.url))) return new Response("Forbidden", { status: 403 });
     return null;
-  }, { repositoryIds: () => (getSession().getRepositories() ?? []).map(repository => repository.id) });
+  }, {
+    repositoryIds: () => (getSession().getRepositories() ?? []).map(repository => repository.id),
+    // A session started a moment ago (another workspace's switcher started
+    // it to list its pull requests) may not have looked at its repositories
+    // yet: it does now, and the answer waits for that first look, bounded.
+    defaultRepositoryId: async () => {
+      const session = getSession();
+      if (session.repositoryGeneration() === 0) {
+        session.requestRepositoryCollection();
+        const until = Date.now() + FIRST_REPOSITORY_LOOK_MS;
+        while (session.repositoryGeneration() === 0 && Date.now() < until) await Bun.sleep(50);
+      }
+      return pullRequestRepository(session.getRepositories() ?? [])?.id ?? null;
+    },
+  });
 
   const modeRoutes =
     deps.mode === "prod"

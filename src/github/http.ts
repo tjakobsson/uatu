@@ -59,6 +59,10 @@ export type GithubRouteHandlers = {
 export type GithubRouteOptions = {
   // The session's repository ids, to map a blob URL's repoKey back to one.
   repositoryIds?: () => readonly string[];
+  // The session's pull request repository (pullRequestRepository: its first
+  // Git repository), which a pull request list asked for without one names;
+  // it may wait for the session's first look at its repositories.
+  defaultRepositoryId?: () => string | null | Promise<string | null>;
 };
 
 // The blob route's short, stable name for a repository (its id is a root
@@ -143,7 +147,12 @@ export function githubRouteHandlers(
     summary: read((service, url) => service.summary(repositoryParam(url.searchParams.get("repository")))),
     pullRequest: read((service, url) => service.pullRequest(
       repositoryParam(url.searchParams.get("repository")), numberParam(url.searchParams.get("number")))),
-    pullRequests: read((service, url) => service.pullRequests(repositoryParam(url.searchParams.get("repository")))),
+    // Without a repository: the session's own pull request repository, so
+    // another workspace's switcher can ask for this workspace's list by its
+    // `/s/<id>/` path alone.
+    pullRequests: read(async (service, url) => service.pullRequests(url.searchParams.has("repository")
+      ? repositoryParam(url.searchParams.get("repository"))
+      : repositoryParam(await options.defaultRepositoryId?.() ?? null))),
     refresh: write((service, body) => service.refresh(repositoryParam(body.repository))),
     // The composer's Preview tab: the same sanitized renderer as posted bodies.
     markdown: write(async (_service, body) => ({ html: renderMarkdownToHtml(bodyText(body.body, true)).html })),

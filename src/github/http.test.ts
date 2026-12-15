@@ -138,6 +138,16 @@ describe("githubRouteHandlers", () => {
     expect(tree.paths).toContain("ARCHITECTURE.md");
   });
 
+  test("a pull request list asked for without a repository is the session's own pull request repository's", async () => {
+    const handlers = githubRouteHandlers(() => new FakeGithubService(), allow, { defaultRepositoryId: () => "/repo" });
+    const answer = await handlers.pullRequests(new Request("http://127.0.0.1/s/uatu/api/github/pull-requests"));
+    expect(answer.status).toBe(200);
+    expect((await answer.json() as { repository: { name: string } }).repository.name).toBe("uatu");
+    // No Git repository in the session: still a refusal, never a guess.
+    const none = githubRouteHandlers(() => new FakeGithubService(), allow, { defaultRepositoryId: () => null });
+    expect((await none.pullRequests(new Request("http://127.0.0.1/s/uatu/api/github/pull-requests"))).status).toBe(400);
+  });
+
   test("blobs are served by commit, never as HTML, under a sandbox CSP", async () => {
     const handlers = githubRouteHandlers(() => new FakeGithubService(), allow, { repositoryIds: () => ["/repo"] });
     const key = repositoryKey("/repo");

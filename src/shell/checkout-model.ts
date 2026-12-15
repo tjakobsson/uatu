@@ -5,7 +5,7 @@
 // badge's count, and how live activity folds into the Hub's list.
 
 import type { WorkspaceActivity } from "../shared/live-protocol";
-import { distinguishingTails, type SwitcherBadge } from "./switcher-model";
+import { distinguishingTails, type StartState, type SwitcherBadge } from "./switcher-model";
 import { workspaceIsCheckout } from "./worktree-dialog";
 
 export type HubWorkspaceSummary = {
@@ -232,10 +232,13 @@ export type CheckoutGroup = { key: string | null; name: string; detail: string |
 // any repository never count toward that, but go last when headings show. The current
 // repository's group comes first, then the others by name, then the folders
 // outside any repository; rows keep `orderCheckouts`' order within a group.
+// `keepCurrent` keeps the current repository's group when it has no other
+// row: it still carries the repository's pull requests.
 export function groupCheckouts(
   workspaces: HubWorkspaceSummary[],
   activity: WorkspaceActivityMap,
   currentId: string | null,
+  options: { keepCurrent?: boolean } = {},
 ): { headings: boolean; groups: CheckoutGroup[] } {
   const current = workspaces.find(workspace => workspace.id === currentId);
   const currentKey = current ? checkoutRepositoryKey(workspaces, current) : undefined;
@@ -248,6 +251,7 @@ export function groupCheckouts(
   }
   const keys = new Set(byKey.keys());
   if (currentKey !== undefined) keys.add(currentKey);
+  if (options.keepCurrent && currentKey != null && !byKey.has(currentKey)) byKey.set(currentKey, []);
   const name = (key: string | null) => key === null ? OTHER_FOLDERS_HEADING : repositoryName(workspaces, key);
   const detail = (key: string | null): string | null => {
     if (key === null) return null;
@@ -283,13 +287,55 @@ export function layoutCheckouts(
   workspaces: HubWorkspaceSummary[],
   activity: WorkspaceActivityMap,
   currentId: string | null,
+  options: { keepCurrent?: boolean } = {},
 ): CheckoutsLayout {
-  const { headings, groups } = groupCheckouts(workspaces, activity, currentId);
+  const { headings, groups } = groupCheckouts(workspaces, activity, currentId, options);
   if (headings) return { headings, groups };
   const repository = new Map(groups.flatMap(group => group.workspaces.map(workspace => [workspace.id, group.key === null ? null : group.name] as const)));
   return {
     headings,
     rows: orderCheckouts(workspaces, activity, currentId).map(workspace => ({ workspace, repository: repository.get(workspace.id) ?? null })),
+  };
+}
+
+// A repository family's pull requests, as the switcher's group for it reads
+// them (design: "Pull requests under each repository"): through a running
+// checkout of that repository, with that checkout's own credential.
+export type RepositoryPullRequests = {
+  // The main checkout's id: the group's key.
+  key: string;
+  name: string;
+  // The current workspace's repository: its list is the session's own.
+  current: boolean;
+  // The running checkout the list is read through, and where View opens a
+  // pull request: the main checkout while it runs, else the first running
+  // checkout in the Checkouts order. Null while none runs.
+  source: { id: string; name: string } | null;
+  // What Start starts while none runs (the main checkout, else the first
+  // available checkout), with how a start asked for stands. Null while one
+  // runs, or when none can run.
+  start: { id: string; name: string; state: StartState | null } | null;
+};
+
+export function repositoryPullRequests(
+  workspaces: HubWorkspaceSummary[],
+  activity: WorkspaceActivityMap,
+  key: string,
+  currentId: string | null,
+  startState: (workspaceId: string) => StartState | null = () => null,
+): RepositoryPullRequests {
+  const members = workspaces.filter(workspace => !workspace.availability && (workspace.id === key || workspace.parentId === key));
+  const main = members.find(workspace => workspace.id === key) ?? null;
+  const running = orderCheckouts(members, activity, null).filter(workspace => workspace.running);
+  const source = main?.running ? main : running[0] ?? null;
+  const startTarget = source ? null : main ?? orderCheckouts(members, activity, null)[0] ?? null;
+  const current = workspaces.find(workspace => workspace.id === currentId);
+  return {
+    key,
+    name: repositoryName(workspaces, key),
+    current: current !== undefined && checkoutRepositoryKey(workspaces, current) === key,
+    source: source && { id: source.id, name: checkoutName(source) },
+    start: startTarget && { id: startTarget.id, name: checkoutName(startTarget), state: startState(startTarget.id) },
   };
 }
 

@@ -12,19 +12,25 @@
 // the session is stopped, and Viewing with Back), one search over both
 // lists, Checkouts (rendered by the Hub's part, shell/hub-nav.ts, which owns
 // the Hub's list and live activity, grouped under repository headings when
-// there is more than one, each row with its More actions menu), Pull
-// requests (the repository's open pull requests, named in the heading, a
-// selector when the workspace has more than one Git repository; a filter
-// menu, the first three and "Show all n"), and a footer with the Hub's
-// dashboard and Settings. Sign out is not here: it lives on the Hub's own
-// pages.
+// there is more than one, each row with its More actions menu), and a
+// footer with the Hub's dashboard and Settings. Sign out is not here: it
+// lives on the Hub's own pages.
 //
-// The switcher is offered in a Hub, or with GitHub data: outside a Hub it
-// holds only the status card and Pull requests.
+// Pull requests: in a Hub with GitHub on, each repository's are listed under
+// its Checkouts group (pullRequestBlock: an expander, collapsed each time
+// the dialog opens, then the first three and "Show all n"; one filter menu
+// in Checkouts' heading). The current repository's list is this session's
+// own; another repository's is read on its first expansion through a running
+// checkout of it, via the Hub (that session's `/api/github/pull-requests`,
+// with its credential), and its pull requests are viewed or checked out in
+// that repository. Outside a Hub the switcher holds only the status card and
+// a Pull requests section (the repository named in the heading, a selector
+// when the workspace has more than one Git repository).
 //
 // Choosing a pull request that is not checked out asks first: View here
-// (show it in Files and Preview, nothing fetched or checked out) or Check
-// out as a worktree…. With the Hub's worktree service, Create worktree
+// (show it in Files and Preview, nothing fetched or checked out; for another
+// repository's, View in <repository>, which goes to that repository's
+// running checkout on `?pr=<n>`) or Check out as a worktree…. With the Hub's worktree service, Create worktree
 // really creates it (shell/pull-request-checkout.ts): you stay where you
 // are, the new checkout is listed under Checkouts as `Creating…` (a failure
 // stays there as `Couldn't create · Retry`), the pull request's row reads
@@ -52,8 +58,11 @@ import { errorMessage, pullRequestStore } from "../github/pull-request-store";
 import { clockTime, externalLink } from "../github/present";
 import { pullRequestLocalBranch, type PullRequestList, type PullRequestListItem, type PullRequestSummary } from "../shared/github-contract";
 import { escapeHtml, escapeHtmlAttribute } from "../shared/html";
+import { hubUrl } from "../shared/app-url";
 import { createVisualViewportSizer, type VisualViewportSizer } from "../shared/visual-viewport";
+import type { RepositoryPullRequests } from "./checkout-model";
 import { checkOutPullRequest } from "./pull-request-checkout";
+import type { PullRequestBlock, PullRequestForBranch } from "./switcher-checkouts";
 import {
   filterPullRequests,
   LOOKUP_DELAY_MS,
@@ -74,6 +83,7 @@ import {
   sortPullRequests,
   START_WORDS,
   switcherSpokenName,
+  type PullRequestQuery,
   type LinePart,
   type Lookup,
   type PullRequestFilter,
@@ -121,8 +131,10 @@ export type SwitcherHubFacts = {
 export type SwitcherHub = {
   facts(): SwitcherHubFacts;
   // Renders the Checkouts rows (role="option") into `list`, filtered by the
-  // search. `pullRequestFor` names a branch's pull request, for line 1.
-  renderCheckouts(list: HTMLElement, query: string, pullRequestFor: (branch: string) => { number: number; title: string } | null): void;
+  // search. `pullRequestFor` names a branch's pull request, for line 1;
+  // `pullRequestBlock`, when given, is each repository's pull requests,
+  // placed after its rows.
+  renderCheckouts(list: HTMLElement, query: string, pullRequestFor: PullRequestForBranch, pullRequestBlock?: PullRequestBlock): void;
   // `+ New` for the current repository, or null.
   newControl(returnFocus: () => HTMLElement): HTMLButtonElement | null;
   // Whether `node` is inside a popup the Hub's part opened from the dialog
@@ -133,15 +145,24 @@ export type SwitcherHub = {
   // one was open.
   closePopup(restoreFocus?: boolean): boolean;
   startCurrent(): void;
-  // The current repository's checkout that has `branch`, if any.
-  findCheckout(branch: string): SwitcherCheckout | null;
+  // The current repository's checkout that has `branch` (or, with
+  // `repositoryKey`, that repository's), if any.
+  findCheckout(branch: string, repositoryKey?: string): SwitcherCheckout | null;
   goTo(id: string): void;
-  // The main checkout's name, for a new worktree's folder.
-  repositoryName(): string;
-  // The Hub's worktree family and the main checkout to create from, when
-  // the Hub serves worktree operations; null, checking a pull request out
-  // is only simulated.
-  worktreeSource(): { api: string; sourceId: string } | null;
+  // The main checkout's name (the current repository's, or
+  // `repositoryKey`'s), for a new worktree's folder.
+  repositoryName(repositoryKey?: string): string;
+  // The Hub's worktree family and the main checkout to create from (the
+  // current repository's, or `repositoryKey`'s), when the Hub serves
+  // worktree operations; null, checking a pull request out is only
+  // simulated.
+  worktreeSource(repositoryKey?: string): { api: string; sourceId: string } | null;
+  // The current repository's group key (its main checkout's id), or null.
+  currentRepositoryKey(): string | null;
+  // Starts a workspace for its repository's pull requests; the page stays.
+  startForPullRequests(workspaceId: string): void;
+  // Opens a pull request in another workspace (its `?pr=<n>` page).
+  openPullRequestIn(workspaceId: string, number: number): void;
   footerLinks(): { label: string; href: string }[];
   refresh(): void;
 };
@@ -159,14 +180,25 @@ export function registerSwitcherHub(next: SwitcherHub): void {
 
 const touchMode = () => uiMode() === "touch";
 
+// `repository`: the key of another repository group whose pull request it
+// is (design: "Pull requests under each repository"), or null for the
+// session's own.
 type Step =
-  | { kind: "choice"; pr: ChosenPullRequest }
-  | { kind: "confirm"; pr: ChosenPullRequest }
-  | { kind: "done"; pr: ChosenPullRequest };
+  | { kind: "choice"; pr: ChosenPullRequest; repository: string | null }
+  | { kind: "confirm"; pr: ChosenPullRequest; repository: string | null }
+  | { kind: "done"; pr: ChosenPullRequest; repository: string | null };
 type ChosenPullRequest = Pick<PullRequestListItem, "number" | "title" | "headRefName" | "headOwner" | "isCrossRepository">;
 // A pull request being checked out as a worktree, until the Hub's list has
-// it. A failure stays here, with its reason, until retried.
-type Creation = { pr: ChosenPullRequest; branch: string; status: "creating" | "failed"; message?: string };
+// it. A failure stays here, with its reason, until retried. Keyed by
+// creationKey: numbers repeat across repositories.
+type Creation = { pr: ChosenPullRequest; repository: string | null; branch: string; status: "creating" | "failed"; message?: string };
+const creationKey = (repository: string | null, number: number) => repository === null ? String(number) : `${repository}#${number}`;
+// Another repository's list, read through a running checkout of it.
+type OtherList = {
+  list: PullRequestList | null;
+  error: { message: string; status: number; state: string | null } | null;
+  loading: boolean;
+};
 // The notice that a created worktree is ready (the design's "Go to").
 type ReadyNotice = { branch: string; workspaceId: string; differs: boolean };
 
@@ -195,10 +227,19 @@ const state = {
   // Opened at Pull requests: kept in view until its list has arrived, since
   // the rows that arrive later are what lets the lists scroll that far.
   revealPullRequests: false,
-  // Checkouts being created from pull requests, by number. Closing the
+  // Checkouts being created from pull requests, by creationKey. Closing the
   // dialog cancels nothing.
-  creations: new Map<number, Creation>(),
+  creations: new Map<string, Creation>(),
   ready: null as ReadyNotice | null,
+  // In a Hub, each repository group's pull requests, by the group's key:
+  // which are expanded (each opening starts with none) or show all, the
+  // other repositories' lists (kept between openings, re-read on the first
+  // expansion of each), and the facts each group was last drawn with.
+  expandedRepositories: new Set<string>(),
+  showAllRepositories: new Set<string>(),
+  readThisOpening: new Set<string>(),
+  otherLists: new Map<string, OtherList>(),
+  repositories: new Map<string, RepositoryPullRequests>(),
 };
 
 
@@ -220,6 +261,11 @@ export function initSwitcher(): void {
   Object.assign(state, { open: false, opener: null, query: "", settledQuery: "", active: null, expanded: false, filter: "open", menu: null, list: null, listRepositoryId: null, listError: null, listNoCredential: false, loadingFor: null, step: null, ready: null });
   state.lookups.clear();
   state.creations.clear();
+  state.expandedRepositories.clear();
+  state.showAllRepositories.clear();
+  state.readThisOpening.clear();
+  state.otherLists.clear();
+  state.repositories.clear();
   disposeStore?.();
   // The URL's own pick and the store's first answer arrive later; the
   // chrome follows the store from here.
@@ -494,7 +540,7 @@ function closeBackgroundPopovers(panel: HTMLElement): void {
 }
 
 // `section: "pull-requests"` (the Pull request pane's search) scrolls the
-// lists to Pull requests.
+// lists to Pull requests: in a Hub, the current repository's, expanded.
 export function openSwitcher(options: { opener?: HTMLElement; section?: "pull-requests" } = {}): void {
   initSwitcher();
   const panel = $<HTMLElement>("#hub-menu");
@@ -509,6 +555,12 @@ export function openSwitcher(options: { opener?: HTMLElement; section?: "pull-re
   state.step = null;
   state.menu = null;
   state.lookups.clear();
+  // Every repository's pull requests start collapsed.
+  state.expandedRepositories.clear();
+  state.showAllRepositories.clear();
+  state.readThisOpening.clear();
+  const currentKey = hub?.currentRepositoryKey() ?? null;
+  if (options.section === "pull-requests" && currentKey !== null) state.expandedRepositories.add(currentKey);
   const search = panel.querySelector<HTMLInputElement>("#switcher-search");
   if (search) search.value = "";
   state.open = true;
@@ -703,18 +755,28 @@ function wirePanel(panel: HTMLElement): void {
     }
     const retry = target.closest<HTMLElement>("[data-creating-retry]");
     if (retry) {
-      const creation = state.creations.get(Number(retry.dataset.creatingRetry));
-      if (creation) startCreation(creation.pr);
+      const creation = state.creations.get(retry.dataset.creatingRetry ?? "");
+      if (creation) startCreation(creation.pr, creation.repository);
       return;
     }
     const failed = target.closest<HTMLElement>("[data-creating-open]");
     if (failed) {
-      const creation = state.creations.get(Number(failed.dataset.creatingOpen));
-      if (creation) openChoice(creation.pr);
+      const creation = state.creations.get(failed.dataset.creatingOpen ?? "");
+      if (creation) openChoice(creation.pr, creation.repository);
       return;
     }
+    const expander = target.closest<HTMLElement>("[data-pr-expander]");
+    if (expander) { toggleRepository(expander.dataset.prExpander!); return; }
+    const blockAction = target.closest<HTMLElement>("[data-pr-action]");
+    if (blockAction) { runBlockAction(blockAction); return; }
     const row = target.closest<HTMLElement>("[data-pr-row]");
-    if (row) { choosePullRequest(Number(row.dataset.prRow)); return; }
+    if (row) {
+      // A row of another repository's group carries its key; the current
+      // repository's rows are the session's own.
+      const key = row.dataset.prRepo ?? null;
+      choosePullRequest(Number(row.dataset.prRow), key !== null && otherRepository(key)?.current !== true ? key : null);
+      return;
+    }
     const choice = target.closest<HTMLElement>("[data-choice]")?.dataset.choice;
     if (choice) runChoice(choice);
   });
@@ -832,7 +894,8 @@ function renderPanelContent(panel: HTMLElement): void {
   renderCheckouts(panel);
   renderPullRequests(panel);
   // The search is the listboxes' combobox: it says whether a list shows and
-  // controls the lists offered (Pull requests only where there is GitHub data).
+  // controls the lists offered (Pull requests only where there is GitHub data
+  // outside a Hub; in one they are in Checkouts).
   const search = panel.querySelector("#switcher-search");
   const shown = ["#switcher-checkouts-section", "#switcher-pull-requests-section"].some(id => panel.querySelector<HTMLElement>(id)?.hidden === false);
   search?.setAttribute("aria-expanded", String(shown));
@@ -843,11 +906,16 @@ function renderPanelContent(panel: HTMLElement): void {
   revealPullRequests(panel);
 }
 
+// In a Hub: the current repository's group, its pull requests expanded.
 function revealPullRequests(panel: HTMLElement): void {
   if (!state.revealPullRequests) return;
-  panel.querySelector<HTMLElement>("#switcher-pull-requests-section")?.scrollIntoView?.({ block: "start" });
-  // Settled once the section says anything but that it is reading.
-  if (!panel.querySelector("#switcher-pr-notes")?.textContent?.includes("Reading pull requests…")) state.revealPullRequests = false;
+  const key = pullRequestsInGroups() ? hub?.currentRepositoryKey() ?? null : null;
+  const block = key === null ? null : [...panel.querySelectorAll<HTMLElement>("[data-pr-block]")].find(element => element.dataset.prBlock === key) ?? null;
+  const target = block?.closest<HTMLElement>(".switcher-repo-group") ?? block ?? panel.querySelector<HTMLElement>("#switcher-pull-requests-section");
+  target?.scrollIntoView?.({ block: "start" });
+  // Settled once the list says anything but that it is reading.
+  const notes = block ?? panel.querySelector("#switcher-pr-notes");
+  if (!notes?.textContent?.includes("Reading pull requests…")) state.revealPullRequests = false;
 }
 
 
@@ -935,8 +1003,12 @@ function focusDialogStart(panel: HTMLElement): void {
   else search.focus({ preventScroll: true });
 }
 
-function pullRequestForBranch(branch: string): { number: number; title: string } | null {
-  const items = currentList()?.pullRequests ?? [];
+// A checkout row's pull request, for line 1: from its repository's list, the
+// session's own for the current repository, another's once it was read.
+function pullRequestForBranch(branch: string, repositoryKey?: string): { number: number; title: string } | null {
+  const items = (repositoryKey === undefined || repositoryKey === hub?.currentRepositoryKey()
+    ? currentList()
+    : state.otherLists.get(repositoryKey)?.list)?.pullRequests ?? [];
   const match = items.find(item => pullRequestLocalBranch(item) === branch);
   return match ? { number: match.number, title: match.title } : null;
 }
@@ -951,7 +1023,7 @@ function renderCheckouts(panel: HTMLElement): void {
     list.replaceChildren();
     return;
   }
-  current.renderCheckouts(list, state.query, pullRequestForBranch);
+  current.renderCheckouts(list, state.query, pullRequestForBranch, pullRequestsInGroups() ? pullRequestBlock : undefined);
   const slot = panel.querySelector<HTMLElement>("#switcher-new-slot");
   const control = slot ? current.newControl(() => state.opener ?? $<HTMLElement>("#hub-toggle")!) : null;
   if (slot) {
@@ -979,10 +1051,44 @@ function renderFooter(panel: HTMLElement): void {
   footer.innerHTML = html;
 }
 
+// --- Which repository a pull request is from ---------------------------------
+
+// Whether pull requests are listed under each repository of Checkouts
+// (design: "Pull requests under each repository"): in a Hub, with GitHub on
+// in this session, as the Hub sets it for every session alike. Otherwise
+// (outside a Hub) they have their own section.
+function pullRequestsInGroups(): boolean {
+  return hub !== null && pullRequestStore.state.enabled === true;
+}
+
+// Another repository group's facts, as last drawn; null for the session's own
+// (`key` null) or a group no longer shown.
+function otherRepository(key: string | null): RepositoryPullRequests | null {
+  return key === null ? null : state.repositories.get(key) ?? null;
+}
+
+function listFor(key: string | null): PullRequestList | null {
+  return key === null ? currentList() : state.otherLists.get(key)?.list ?? null;
+}
+
+function checkoutFor(pr: ChosenPullRequest, key: string | null): SwitcherCheckout | null {
+  const branch = pullRequestLocalBranch(pr);
+  return key === null ? hubForPullRequests()?.findCheckout(branch) ?? null : hub?.findCheckout(branch, key) ?? null;
+}
+
+function worktreeSourceFor(key: string | null): { api: string; sourceId: string } | null {
+  return key === null ? hubForPullRequests()?.worktreeSource() ?? null : hub?.worktreeSource(key) ?? null;
+}
+
+function repositoryNameFor(key: string | null): string {
+  return key === null ? hub?.repositoryName() ?? workspaceName() : hub?.repositoryName(key) ?? key;
+}
+
 // --- Checking a pull request out ----------------------------------------------
 
-function creationFor(number: number): Creation | null {
-  return hubForPullRequests() ? state.creations.get(number) ?? null : null;
+function creationFor(number: number, key: string | null = null): Creation | null {
+  if (key === null && !hubForPullRequests()) return null;
+  return state.creations.get(creationKey(key, number)) ?? null;
 }
 
 function creationLinePart(creation: Creation): LinePart {
@@ -997,20 +1103,21 @@ function creationLinePart(creation: Creation): LinePart {
 function renderCreations(panel: HTMLElement): void {
   const container = panel.querySelector<HTMLElement>("#switcher-creating");
   if (!container) return;
-  const rows = [...state.creations.values()]
-    .filter(creation => hubForPullRequests() && matchesSearch([creation.branch, `#${creation.pr.number}`, String(creation.pr.number), creation.pr.title], state.query))
-    .map(creation => {
+  const rows = [...state.creations.entries()]
+    .filter(([, creation]) => (creation.repository !== null || hubForPullRequests()) && matchesSearch([creation.branch, `#${creation.pr.number}`, String(creation.pr.number), creation.pr.title], state.query))
+    .map(([key, creation]) => {
       const line1 = `<span class="switcher-row-line1"><span class="switcher-row-number">#${creation.pr.number}</span> <strong>${escapeHtml(creation.pr.title)}</strong></span>`;
+      const where = creation.repository === null ? [] : [{ text: repositoryNameFor(creation.repository) }];
       if (creation.status === "creating") {
-        return `<div class="switcher-row switcher-creating-row" role="listitem" data-creating-row="${creation.pr.number}" aria-label="${escapeHtmlAttribute(`${creation.branch}, creating. Pull request ${creation.pr.number}`)}">
+        return `<div class="switcher-row switcher-creating-row" role="listitem" data-creating-row="${escapeHtmlAttribute(key)}" aria-label="${escapeHtmlAttribute(`${creation.branch}, creating. Pull request ${creation.pr.number}`)}">
           <span class="indicator-dot switcher-spinner" aria-hidden="true"></span>
-          <span class="switcher-row-text">${line1}<span class="switcher-row-line2">${lineHtml([{ text: creation.branch }, { text: "Creating…", tone: "progress" }])}</span></span>
+          <span class="switcher-row-text">${line1}<span class="switcher-row-line2">${lineHtml([...where, { text: creation.branch }, { text: "Creating…", tone: "progress" }])}</span></span>
         </div>`;
       }
-      return `<div class="switcher-row switcher-creating-row is-failed" role="listitem" data-creating-row="${creation.pr.number}">
+      return `<div class="switcher-row switcher-creating-row is-failed" role="listitem" data-creating-row="${escapeHtmlAttribute(key)}">
           <span class="indicator-dot is-hollow" aria-hidden="true"></span>
-          <button type="button" class="switcher-row-text switcher-creating-open" data-creating-open="${creation.pr.number}" aria-label="${escapeHtmlAttribute(`${creation.branch}, couldn't create. Pull request ${creation.pr.number}: show why`)}">${line1}<span class="switcher-row-line2">${lineHtml([{ text: creation.branch }, { text: "Couldn't create", tone: "danger" }])}</span></button>
-          <button type="button" class="gh-link-button switcher-creating-retry" data-creating-retry="${creation.pr.number}" aria-label="${escapeHtmlAttribute(`Retry creating ${creation.branch}`)}">Retry</button>
+          <button type="button" class="switcher-row-text switcher-creating-open" data-creating-open="${escapeHtmlAttribute(key)}" aria-label="${escapeHtmlAttribute(`${creation.branch}, couldn't create. Pull request ${creation.pr.number}: show why`)}">${line1}<span class="switcher-row-line2">${lineHtml([...where, { text: creation.branch }, { text: "Couldn't create", tone: "danger" }])}</span></button>
+          <button type="button" class="gh-link-button switcher-creating-retry" data-creating-retry="${escapeHtmlAttribute(key)}" aria-label="${escapeHtmlAttribute(`Retry creating ${creation.branch}`)}">Retry</button>
         </div>`;
     }).join("");
   container.hidden = rows === "";
@@ -1020,12 +1127,15 @@ function renderCreations(panel: HTMLElement): void {
 }
 
 // Create worktree, for real: you stay where you are. Called from the
-// confirmation and from Retry.
-function startCreation(pr: ChosenPullRequest): void {
-  const source = hubForPullRequests()?.worktreeSource();
-  if (!source || state.creations.get(pr.number)?.status === "creating") return;
+// confirmation and from Retry. `key`: another repository's group, whose main
+// checkout it is created from, with its list's remote.
+function startCreation(pr: ChosenPullRequest, key: string | null): void {
+  const source = worktreeSourceFor(key);
+  const id = creationKey(key, pr.number);
+  if (!source || state.creations.get(id)?.status === "creating") return;
   const branch = pullRequestLocalBranch(pr);
-  state.creations.set(pr.number, { pr, branch, status: "creating" });
+  const remote = listFor(key)?.remote ?? "origin";
+  state.creations.set(id, { pr, repository: key, branch, status: "creating" });
   const document_ = root;
   announce(`Checking out #${pr.number} as ${branch}. You stay here; a notice says when it's ready.`);
   refreshSwitcher();
@@ -1034,16 +1144,16 @@ function startCreation(pr: ChosenPullRequest): void {
     headRefName: pr.headRefName,
     isCrossRepository: pr.isCrossRepository,
     // The GitHub repository's local remote name, when the session says it.
-    remote: currentList()?.remote ?? "origin",
+    remote,
   }).then(outcome => {
     if (root !== document_) return;
     if (outcome.ok) {
-      state.creations.delete(pr.number);
+      state.creations.delete(id);
       // The Hub's list is re-read so the new checkout is a row to go to.
       hub?.refresh();
       showReady({ branch: outcome.branch, workspaceId: outcome.workspaceId, differs: outcome.differsFromHead });
     } else {
-      state.creations.set(pr.number, { pr, branch, status: "failed", message: outcome.message });
+      state.creations.set(id, { pr, repository: key, branch, status: "failed", message: outcome.message });
       announce(`Couldn't create ${branch}. ${outcome.message}`);
     }
     refreshSwitcher();
@@ -1119,6 +1229,33 @@ async function loadList(manual: boolean): Promise<void> {
   renderIfOpen();
 }
 
+// Another repository's list, through its running checkout: through the Hub,
+// with that checkout's own credential (that session's
+// `/api/github/pull-requests`, its own pull request repository's). A failed
+// re-read keeps the last list on screen.
+async function loadOtherList(repository: RepositoryPullRequests): Promise<void> {
+  const source = repository.source;
+  const entry = state.otherLists.get(repository.key) ?? { list: null, error: null, loading: false };
+  if (!source || entry.loading) return;
+  entry.loading = true;
+  state.otherLists.set(repository.key, entry);
+  state.readThisOpening.add(repository.key);
+  const document_ = root;
+  try {
+    entry.list = await githubApi.workspacePullRequests(source.id);
+    entry.error = null;
+  } catch (failure) {
+    entry.error = {
+      message: errorMessage(failure),
+      status: failure instanceof GithubRequestError ? failure.status : 0,
+      state: failure instanceof GithubRequestError ? failure.state : null,
+    };
+  } finally {
+    entry.loading = false;
+  }
+  if (root === document_) renderIfOpen();
+}
+
 // The list, when it is the current repository's.
 function currentList(): PullRequestList | null {
   return state.listRepositoryId === pullRequestStore.state.repositoryId ? state.list : null;
@@ -1180,6 +1317,14 @@ function fitPullRequestLines(listbox: HTMLElement): void {
   }
 }
 
+function fitLines(element: HTMLElement): void {
+  fitPullRequestLines(element);
+  if (!fittedListboxes.has(element) && typeof ResizeObserver === "function") {
+    fittedListboxes.add(element);
+    new ResizeObserver(() => fitPullRequestLines(element)).observe(element);
+  }
+}
+
 // The Hub's checkouts are its repository's: with another of the workspace's
 // repositories chosen, none of them is a pull request's checkout, and none
 // can be created from it.
@@ -1187,32 +1332,51 @@ function hubForPullRequests(): SwitcherHub | null {
   return hub && !pullRequestStore.otherRepositoryChosen() ? hub : null;
 }
 
-function rowFacts(item: PullRequestListItem) {
+function rowFacts(item: PullRequestListItem, key: string | null) {
+  if (key !== null) {
+    const checkout = checkoutFor(item, key);
+    return { viewing: false, checkedOut: checkout !== null, pending: item.viewerPendingComments, own: false, checkout };
+  }
   const viewing = viewingNumber() === item.number;
   const own = pullRequestStore.branchNumber() === item.number;
-  const checkout = hubForPullRequests()?.findCheckout(pullRequestLocalBranch(item)) ?? null;
+  const checkout = checkoutFor(item, null);
   const pending = Math.max(item.viewerPendingComments, pullRequestStore.pendingCount(item.number));
   return { viewing, checkedOut: own || checkout !== null, pending, own, checkout };
 }
 
-function rowAction(facts: ReturnType<typeof rowFacts>): string {
+function rowAction(facts: ReturnType<typeof rowFacts>, key: string | null): string {
+  if (key !== null) {
+    const name = repositoryNameFor(key);
+    if (facts.checkout) return `Choose: go to its worktree or view in ${name}`;
+    if (facts.pending > 0) return `View in ${name}`;
+    return `Choose: view in ${name} or check out`;
+  }
   if (facts.own) return facts.viewing ? "Go back to it" : "Shown when not viewing another";
   if (facts.pending > 0 || !hubForPullRequests()) return "View here";
   if (facts.checkout && !facts.checkout.current) return "Choose: go to its worktree or view here";
   return "Choose: view here or check out";
 }
 
-function pullRequestRowHtml(item: PullRequestListItem): string {
-  const facts = rowFacts(item);
+// A safe id part for a repository group's key (a workspace id).
+const idPart = (key: string) => key.replace(/[^A-Za-z0-9_-]/g, "_");
+
+// A row's id: `switcher-pr-<n>` for the session's own, with the group's key
+// for another repository's (numbers repeat across repositories).
+function pullRequestRowId(number: number, key: string | null): string {
+  return key === null ? `switcher-pr-${number}` : `switcher-pr-${idPart(key)}-${number}`;
+}
+
+function pullRequestRowHtml(item: PullRequestListItem, key: string | null = null): string {
+  const facts = rowFacts(item, key);
   const mark = facts.viewing
     ? `<span class="switcher-row-mark is-viewing" title="Viewing">${EYE_GLYPH}</span>`
     : facts.checkedOut ? `<span class="switcher-row-mark is-checked-out" title="Checked out">${BRANCH_GLYPH}</span>` : "";
   // A checkout being created reads so on the pull request's row too, so the
   // same pull request is not checked out twice.
-  const creation = creationFor(item.number);
+  const creation = creationFor(item.number, key);
   const creationPart: LinePart[] = creation ? [creationLinePart(creation)] : [];
-  const name = `${pullRequestRowName(item, facts, rowAction(facts))}${creation ? `. ${creationLinePart(creation).text}` : ""}`;
-  return `<div id="switcher-pr-${item.number}" class="switcher-row switcher-pr-row${facts.viewing ? " is-viewing" : ""}" role="option" aria-selected="false" data-pr-row="${item.number}" aria-label="${escapeHtmlAttribute(name)}">
+  const name = `${pullRequestRowName(item, facts, rowAction(facts, key))}${creation ? `. ${creationLinePart(creation).text}` : ""}`;
+  return `<div id="${pullRequestRowId(item.number, key)}" class="switcher-row switcher-pr-row${facts.viewing ? " is-viewing" : ""}" role="option" aria-selected="false" data-pr-row="${item.number}"${key === null ? "" : ` data-pr-repo="${escapeHtmlAttribute(key)}"`} aria-label="${escapeHtmlAttribute(name)}">
       <span class="switcher-row-text">
         <span class="switcher-row-line1"><span class="switcher-row-number">#${item.number}</span> <strong>${escapeHtml(item.title)}</strong></span>
         <span class="switcher-row-line2">${lineHtml([...pullRequestLine2(item, facts.pending), ...creationPart])}</span>
@@ -1242,23 +1406,308 @@ function repositoryLabel(repositoryId: string | null): string {
 }
 
 // `Pull requests · octo-org/uatu`: plain text with one repository, a compact
-// selector when the workspace has more than one Git repository.
-function renderRepository(slot: HTMLElement | null, menuSlot: HTMLElement | null, set: (element: HTMLElement, html: string) => void): void {
+// selector when the workspace has more than one Git repository. In a Hub the
+// selector sits in Checkouts' heading (for the current repository's group),
+// with no name when there is nothing to choose.
+function renderRepository(slot: HTMLElement | null, menuSlot: HTMLElement | null, set: (element: HTMLElement, html: string) => void, inGroups = false): void {
   if (!slot || !menuSlot) return;
   const current = pullRequestStore.state.repositoryId;
   const label = repositoryLabel(current);
   const repositories = pullRequestStore.repositories();
   if (repositories.length < 2) {
-    set(slot, label ? `<span class="switcher-sep" aria-hidden="true">·</span><span class="switcher-pr-repo-name" title="${escapeHtmlAttribute(label)}">${escapeHtml(label)}</span>` : "");
+    set(slot, label && !inGroups ? `<span class="switcher-sep" aria-hidden="true">·</span><span class="switcher-pr-repo-name" title="${escapeHtmlAttribute(label)}">${escapeHtml(label)}</span>` : "");
     set(menuSlot, "");
     return;
   }
   const open = state.menu === "repository";
-  set(slot, `<span class="switcher-sep" aria-hidden="true">·</span><button type="button" class="gh-link-button switcher-repo-toggle" data-switcher-menu-toggle="repository" aria-haspopup="menu" aria-expanded="${open}" aria-label="${escapeHtmlAttribute(`Repository: ${label}. Choose another`)}" title="${escapeHtmlAttribute(label)}"><span class="switcher-pr-repo-name">${escapeHtml(label)}</span> <span aria-hidden="true">▾</span></button>`);
+  set(slot, `${inGroups ? "" : `<span class="switcher-sep" aria-hidden="true">·</span>`}<button type="button" class="gh-link-button switcher-repo-toggle" data-switcher-menu-toggle="repository" aria-haspopup="menu" aria-expanded="${open}" aria-label="${escapeHtmlAttribute(`Repository: ${label}. Choose another`)}" title="${escapeHtmlAttribute(label)}"><span class="switcher-pr-repo-name">${escapeHtml(label)}</span> <span aria-hidden="true">▾</span></button>`);
   set(menuSlot, `<span class="switcher-filter-menu switcher-repo-menu" data-switcher-menu="repository" role="menu" aria-label="Pull requests from"${open ? "" : " hidden"}>${repositories.map(repository => {
     const name = repositoryLabel(repository.id);
     return `<button type="button" role="menuitemradio" aria-checked="${repository.id === current}" data-switcher-repository="${escapeHtmlAttribute(repository.id)}">${escapeHtml(name)}${name !== repository.label ? `<span class="switcher-repo-local">${escapeHtml(repository.label)}</span>` : ""}</button>`;
   }).join("")}</span>`);
+}
+
+const setHtml = (element: HTMLElement, html: string) => {
+  if (element.dataset.html === html) return;
+  element.dataset.html = html;
+  element.innerHTML = html;
+};
+
+function filterHtml(inGroups: boolean): string {
+  const filterLabel = PULL_REQUEST_FILTERS.find(entry => entry.value === state.filter)?.label ?? "Open";
+  // In a Hub's Checkouts heading the toggle says what it filters.
+  const name = inGroups ? `Pull request filter: ${filterLabel}` : `Filter: ${filterLabel}`;
+  return `<span class="switcher-filter">
+      <button type="button" class="gh-link-button switcher-filter-toggle" data-switcher-menu-toggle="filter" aria-haspopup="menu" aria-expanded="${state.menu === "filter"}" aria-label="${escapeHtmlAttribute(name)}">${inGroups ? `<span class="switcher-filter-key">PRs</span> ` : ""}${escapeHtml(filterLabel)} <span aria-hidden="true">▾</span></button>
+      <span class="switcher-filter-menu" data-switcher-menu="filter" role="menu" aria-label="Filter pull requests"${state.menu === "filter" ? "" : " hidden"}>${PULL_REQUEST_FILTERS.map(entry =>
+        `<button type="button" role="menuitemradio" aria-checked="${entry.value === state.filter}" data-switcher-filter="${entry.value}">${escapeHtml(entry.label)}</button>`).join("")}</span>
+    </span>`;
+}
+
+// The filter and repository controls live in the Pull requests section's
+// heading, or in a Hub in Checkouts' heading, before + New: the same nodes,
+// moved.
+function placePullRequestControls(panel: HTMLElement, inGroups: boolean): void {
+  const head = panel.querySelector<HTMLElement>(inGroups ? "#switcher-checkouts-section .switcher-section-head" : "#switcher-pull-requests-section .switcher-section-head");
+  if (!head) return;
+  const repoMenu = panel.querySelector<HTMLElement>("#switcher-repo-menu-slot");
+  const filter = panel.querySelector<HTMLElement>("#switcher-filter-slot");
+  const repo = panel.querySelector<HTMLElement>("#switcher-pr-repo");
+  if (inGroups) {
+    const before = head.querySelector("#switcher-new-slot");
+    for (const element of [repo, repoMenu, filter]) {
+      if (element && element.parentElement !== head) head.insertBefore(element, before);
+    }
+    return;
+  }
+  const title = head.querySelector("h3");
+  if (repo && title && repo.parentElement !== title) title.append(repo);
+  for (const element of [repoMenu, filter]) {
+    if (element && element.parentElement !== head) head.append(element);
+  }
+}
+
+// What a pull request list says: notes (their HTML), the rows, what follows
+// them, and whether a search found anything in it. Drawn as the section
+// outside a Hub, and as each repository group's block in one.
+type ListNote = { html: string; kind?: "error" | "status"; retry?: "dot" | "space"; connect?: boolean; start?: { id: string; label: string } };
+type ListMore = { kind: "show-all"; count: number } | { kind: "beyond"; count: number; href: string };
+type ListModel = { notes: ListNote[]; rows: string; more: ListMore | null; count: number | null; matches: boolean; reading: boolean };
+
+const noteOnly = (notes: ListNote[], matches = false): ListModel => ({ notes, rows: "", more: null, count: null, matches, reading: false });
+
+// The rows a search shows of a list, the visible ones of the filter, and the
+// pull request a number or URL names outright.
+function searchList(list: PullRequestList, items: PullRequestListItem[], query: string): { wanted: PullRequestQuery | null; other: string | null; exact: PullRequestListItem | null; visible: PullRequestListItem[] } {
+  const wanted = pullRequestQueryTarget(query);
+  const other = wanted ? otherRepositoryName(wanted, list.repository) : null;
+  const exact = wanted && !other ? list.pullRequests.find(item => item.number === wanted.number) ?? null : null;
+  let visible = other ? [] : wanted?.repository ? (exact ? [exact] : []) : items.filter(item => pullRequestMatches(item, query));
+  if (exact && !visible.includes(exact)) visible = [exact, ...visible];
+  return { wanted, other, exact, visible };
+}
+
+function moreFor(list: PullRequestList, visible: number, searching: boolean, showAll: boolean): ListMore | null {
+  // Under the whole list: the open pull requests beyond the 100 read.
+  const beyond = !searching && state.filter === "open" ? morePullRequestsOnGithub(list) : null;
+  if (!searching && !showAll && visible > PULL_REQUESTS_FOLDED) return { kind: "show-all", count: visible };
+  return beyond ? { kind: "beyond", ...beyond } : null;
+}
+
+function filterLabelText(): string {
+  return PULL_REQUEST_FILTERS.find(entry => entry.value === state.filter)?.label ?? "Open";
+}
+
+// The session's own list (the current repository's).
+function currentListModel(): ListModel {
+  const storeState = pullRequestStore.state;
+  const searching = state.query.trim() !== "";
+  const facts = currentFacts();
+  const listIsCurrent = state.listRepositoryId === storeState.repositoryId;
+  const noCredential = storeState.summary?.status === "no-credential" || (listIsCurrent && state.listNoCredential);
+  if (hub && facts.running === false) return noteOnly([{ html: `Start ${escapeHtml(workspaceName())} to list pull requests.` }]);
+  if (noCredential) return noteOnly([{ html: "<strong>GitHub isn't connected.</strong>", connect: true }]);
+  const summary = storeState.summary;
+  const stale = summary && (summary.status === "rate-limited" || summary.status === "unavailable");
+  const notes: ListNote[] = [];
+  if (stale) notes.push({ html: `${summary.status === "rate-limited" ? "Rate-limited" : "GitHub unreachable"} · as of ${escapeHtml(clockTime(summary.checkedAt))}`, kind: "status", retry: "dot" });
+  const list = currentList();
+  // Another repository chosen (or the first opening): read its list.
+  if (state.listRepositoryId !== storeState.repositoryId) void loadList(false);
+  if (!list) {
+    const reading = !(listIsCurrent && state.listError);
+    notes.push(reading ? { html: "Reading pull requests…" } : { html: escapeHtml(state.listError!), kind: "error", retry: "space" });
+    return { ...noteOnly(notes, true), reading };
+  }
+  const items = sortPullRequests(filterPullRequests(list.pullRequests, state.filter, list.viewer), number => {
+    const item = list.pullRequests.find(candidate => candidate.number === number);
+    return Math.max(item?.viewerPendingComments ?? 0, pullRequestStore.pendingCount(number));
+  });
+  // A number or pull request URL: this repository's names one pull request
+  // (its open row, else a lookup in any state); another repository's gets a
+  // sentence and no action.
+  const { wanted, other, exact, visible } = searchList(list, items, state.query);
+  const lookupNumber = wanted && shouldLookUp({ named: true, otherRepository: Boolean(other), exactOpen: Boolean(exact), visibleMatches: visible.length, settled: state.settledQuery === state.query }) ? wanted.number : null;
+  if (lookupNumber !== null) lookUp(lookupNumber);
+  const listRepository = `${list.repository.owner}/${list.repository.name}`;
+  // In a Hub another repository's URL may name a list read there.
+  if (other && !(pullRequestsInGroups() && otherListNames(other))) notes.push({ html: `This link is for <strong>${escapeHtml(other)}</strong>, not <strong>${escapeHtml(listRepository)}</strong>.`, kind: "status" });
+  const waiting = wanted && !other && !exact && visible.length === 0 && lookupNumber === null;
+  if (waiting) notes.push({ html: `#${wanted.number} isn't in the open list. Press Enter to look it up on GitHub.` });
+  let lookupRow = "";
+  if (lookupNumber !== null) {
+    const lookup = state.lookups.get(lookupNumber) ?? { status: "loading" as const };
+    notes.push({ html: escapeHtml(lookupText(lookupNumber, lookup, listRepository)), kind: "status" });
+    if (lookup.status === "found") lookupRow = lookupRowHtml(lookup.pr);
+  }
+  if (!other && !wanted && visible.length === 0) {
+    notes.push({
+      html: searching
+        ? "No open pull request matches. A number or a pull request URL also finds merged and closed ones."
+        : `No ${state.filter === "open" ? "open pull requests" : `pull requests in ${escapeHtml(filterLabelText())}`}.`,
+    });
+  }
+  const shown = searching || state.expanded ? visible : visible.slice(0, PULL_REQUESTS_FOLDED);
+  const matches = shown.length > 0 || lookupRow !== "" || notes.some(note => !(pullRequestsInGroups() && /^No open pull request matches/.test(note.html)));
+  return {
+    notes,
+    rows: shown.map(item => pullRequestRowHtml(item)).join("") + lookupRow,
+    more: moreFor(list, visible.length, searching, state.expanded),
+    count: list.totalCount ?? list.pullRequests.length,
+    matches,
+    reading: false,
+  };
+}
+
+// Whether a URL's repository (`owner/name`) is one whose list another group
+// has read.
+function otherListNames(name: string): boolean {
+  return [...state.otherLists.values()].some(entry => entry.list && `${entry.list.repository.owner}/${entry.list.repository.name}`.toLowerCase() === name.toLowerCase());
+}
+
+// Another repository's list, read through its running checkout when its
+// group is expanded (first in each opening, then kept).
+function otherListModel(repository: RepositoryPullRequests, expanded: boolean): ListModel {
+  const searching = state.query.trim() !== "";
+  if (!repository.source) {
+    const start = repository.start;
+    const note: ListNote = { html: `No checkout of ${escapeHtml(repository.name)} is running.` };
+    if (start) note.start = { id: start.id, label: start.state ? START_WORDS[start.state] : `Start ${start.name} to list its pull requests` };
+    return noteOnly([note]);
+  }
+  const entry = state.otherLists.get(repository.key);
+  if (expanded && !state.readThisOpening.has(repository.key) && !entry?.loading) void loadOtherList(repository);
+  const failure = entry?.error ?? null;
+  const failureNote = (): ListNote => {
+    if (!failure) return { html: "" };
+    if (failure.status === 401 || failure.state === "no-credential") return { html: `<strong>GitHub isn't connected</strong> for ${escapeHtml(repository.source!.name)}.`, connect: true };
+    if (failure.state === "not-github") return { html: `${escapeHtml(repository.name)} isn't on GitHub.` };
+    return { html: escapeHtml(failure.message), kind: "error", retry: "space" };
+  };
+  const list = entry?.list ?? null;
+  if (!list) {
+    if (failure) return noteOnly([failureNote()]);
+    return { ...noteOnly([{ html: "Reading pull requests…" }]), reading: true };
+  }
+  const notes: ListNote[] = failure ? [failureNote()] : [];
+  const items = sortPullRequests(filterPullRequests(list.pullRequests, state.filter, list.viewer), number => list.pullRequests.find(item => item.number === number)?.viewerPendingComments ?? 0);
+  const { wanted, other, visible } = searchList(list, items, state.query);
+  const showAll = state.showAllRepositories.has(repository.key);
+  const shown = searching || showAll ? visible : visible.slice(0, PULL_REQUESTS_FOLDED);
+  if (visible.length === 0) {
+    notes.push({ html: searching ? "No open pull request matches." : `No ${state.filter === "open" ? "open pull requests" : `pull requests in ${escapeHtml(filterLabelText())}`}.` });
+  }
+  return {
+    notes,
+    rows: shown.map(item => pullRequestRowHtml(item, repository.key)).join(""),
+    more: moreFor(list, visible.length, searching, showAll),
+    count: list.totalCount ?? list.pullRequests.length,
+    // A search names another repository's pull request by its rows only.
+    matches: shown.length > 0 && !(wanted && other),
+    reading: false,
+  };
+}
+
+// A repository group's pull requests (design: "Pull requests under each
+// repository"): an expander option, `Pull requests` with the open count once
+// known, and, expanded, the list's options. Every group starts collapsed
+// each time the switcher opens; the list is read on the first expansion.
+// While searching, a list already read shows only its matches (and the
+// expander reads expanded); a group without any shows just its expander
+// when the repository's name matches, and is expanded only by hand. No list
+// is read for a search.
+const blockElements = new Map<string, HTMLElement>();
+
+function pullRequestBlock(repository: RepositoryPullRequests): HTMLElement | null {
+  state.repositories.set(repository.key, repository);
+  if (repository.current && pullRequestStore.state.repositoryId === null) return null;
+  const expanded = state.expandedRepositories.has(repository.key);
+  const model = repository.current ? currentListModel() : otherListModel(repository, expanded);
+  const searching = state.query.trim() !== "";
+  const nameMatches = matchesSearch([repository.name, "pull requests"], state.query);
+  const shown = searching ? model.matches || (expanded && nameMatches) : expanded;
+  if (searching && !shown && !nameMatches) return null;
+  let element = blockElements.get(repository.key);
+  if (!element || element.ownerDocument !== document) {
+    element = document.createElement("div");
+    element.className = "switcher-pr-block";
+    element.setAttribute("role", "none");
+    element.dataset.prBlock = repository.key;
+    blockElements.set(repository.key, element);
+  }
+  const key = repository.key;
+  const id = idPart(key);
+  const count = model.count === null ? "" : `${model.count} open`;
+  const spoken = `Pull requests in ${repository.name}${count ? `, ${count}` : ""}`;
+  const chevron = `<svg class="switcher-pr-chevron" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="m6 4 4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  const notesId = `switcher-pr-notes-${id}`;
+  const notes = shown ? model.notes.filter(note => note.html !== "") : [];
+  const expander = `<div id="switcher-prs-${id}" class="switcher-pr-expander" role="option" aria-selected="false" aria-expanded="${shown}" data-pr-expander="${escapeHtmlAttribute(key)}" aria-label="${escapeHtmlAttribute(spoken)}"${notes.length ? ` aria-describedby="${notesId}"` : ""}>
+      ${chevron}<span class="switcher-pr-expander-label">Pull requests</span>${count ? `<span class="switcher-pr-count">${escapeHtml(count)}</span>` : ""}
+    </div>`;
+  let body = "";
+  if (shown) {
+    const action = (kind: string, label: string, spokenLabel = label, extra = "") =>
+      `<div id="switcher-pr-${kind}-${id}" class="switcher-pr-action" role="option" aria-selected="false" data-pr-action="${kind}" data-pr-repo="${escapeHtmlAttribute(key)}" aria-label="${escapeHtmlAttribute(spokenLabel)}"${extra}>${escapeHtml(label)}</div>`;
+    const actions: string[] = [];
+    for (const note of notes) {
+      if (note.retry) actions.push(action("retry", "Retry", `Retry reading pull requests in ${repository.name}`));
+      if (note.connect) actions.push(action("connect", "Connect in Settings ↗", "Connect GitHub in Settings, opens in a new tab"));
+      if (note.start) actions.push(action("start", note.start.label, note.start.label, ` data-pr-start="${escapeHtmlAttribute(note.start.id)}"${repository.start?.state === "starting" ? ` aria-disabled="true"` : ""}`));
+    }
+    if (model.more?.kind === "show-all") actions.push(action("show-all", `Show all ${model.more.count}`, `Show all ${model.more.count} pull requests in ${repository.name}`));
+    else if (model.more?.kind === "beyond") actions.push(action("github", `${model.more.count} more on GitHub ↗`, `${model.more.count} more on GitHub, opens in a new tab`, ` data-href="${escapeHtmlAttribute(model.more.href)}"`));
+    const notesHtml = notes.length
+      ? `<div id="${notesId}" class="switcher-pr-notes" role="none">${notes.map(note => `<p class="switcher-note${note.kind === "error" ? " is-error" : ""}">${note.html}</p>`).join("")}</div>`
+      : "";
+    body = `<div class="switcher-pr-items" role="group" aria-label="${escapeHtmlAttribute(`Pull requests in ${repository.name}`)}">${notesHtml}${model.rows}${actions.join("")}</div>`;
+  }
+  setHtml(element, expander + body);
+  element.toggleAttribute("data-expanded", shown);
+  fitLines(element);
+  return element;
+}
+
+// Expands or collapses a repository group's pull requests.
+function toggleRepository(key: string): void {
+  if (state.expandedRepositories.has(key)) state.expandedRepositories.delete(key);
+  else state.expandedRepositories.add(key);
+  renderPanel();
+}
+
+function runBlockAction(action: HTMLElement): void {
+  const key = action.dataset.prRepo ?? "";
+  const repository = otherRepository(key);
+  const current = repository?.current === true;
+  switch (action.dataset.prAction) {
+    case "retry":
+      if (current) {
+        state.lookups.clear();
+        void pullRequestStore.retry();
+        void loadList(true);
+      } else if (repository) {
+        state.readThisOpening.delete(key);
+        void loadOtherList(repository);
+        renderPanel();
+      }
+      return;
+    case "start":
+      if (action.getAttribute("aria-disabled") !== "true" && action.dataset.prStart) hub?.startForPullRequests(action.dataset.prStart);
+      return;
+    case "connect":
+      window.open(hubUrl("/settings#credentials-pane"), "_blank", "noopener,noreferrer");
+      return;
+    case "github":
+      if (action.dataset.href) window.open(action.dataset.href, "_blank", "noopener,noreferrer");
+      return;
+    case "show-all": {
+      if (current) state.expanded = true;
+      else state.showAllRepositories.add(key);
+      renderPanel();
+      const panel = $<HTMLElement>("#hub-menu");
+      if (panel) focusDialogStart(panel);
+    }
+  }
 }
 
 function renderPullRequests(panel: HTMLElement): void {
@@ -1269,15 +1718,23 @@ function renderPullRequests(panel: HTMLElement): void {
   const filterSlot = panel.querySelector<HTMLElement>("#switcher-filter-slot");
   if (!section || !notes || !listbox || !more || !filterSlot) return;
   const storeState = pullRequestStore.state;
-  const enabled = storeState.enabled === true && storeState.repositoryId !== null;
-  section.hidden = !enabled;
-  const set = (element: HTMLElement, html: string) => {
-    if (element.dataset.html === html) return;
-    element.dataset.html = html;
-    element.innerHTML = html;
-  };
+  const set = setHtml;
   const repoSlot = panel.querySelector<HTMLElement>("#switcher-pr-repo");
   const repoMenuSlot = panel.querySelector<HTMLElement>("#switcher-repo-menu-slot");
+  const inGroups = pullRequestsInGroups();
+  placePullRequestControls(panel, inGroups);
+  // In a Hub each repository's pull requests are in its Checkouts group;
+  // the filter (and the repository selector, with more than one Git
+  // repository in this session) sits in Checkouts' heading.
+  if (inGroups) {
+    section.hidden = true;
+    set(notes, ""); set(listbox, ""); set(more, "");
+    renderRepository(repoSlot, repoMenuSlot, set, true);
+    set(filterSlot, filterHtml(true));
+    return;
+  }
+  const enabled = storeState.enabled === true && storeState.repositoryId !== null;
+  section.hidden = !enabled;
   // With more than one Git repository the selector stays while the chosen
   // one is read or turns out not to be on GitHub: it is the way back.
   const notOnGithub = storeState.summary?.status === "not-github";
@@ -1296,86 +1753,31 @@ function renderPullRequests(panel: HTMLElement): void {
   }
   renderRepository(repoSlot, repoMenuSlot, set);
   const searching = state.query.trim() !== "";
-  const facts = currentFacts();
-  const listIsCurrent = state.listRepositoryId === storeState.repositoryId;
-  const noCredential = storeState.summary?.status === "no-credential" || (listIsCurrent && state.listNoCredential);
-  if (hub && facts.running === false) {
-    set(filterSlot, ""); set(listbox, ""); set(more, "");
-    set(notes, `<p class="switcher-note">Start ${escapeHtml(workspaceName())} to list pull requests.</p>`);
+  const model = currentListModel();
+  const noteHtml = (note: ListNote) => {
+    if (note.connect) return connectGithubHtml("line", workspaceName());
+    const retry = note.retry ? `${note.retry === "dot" ? " · " : " "}<button type="button" class="gh-link-button" data-switcher-retry>Retry</button>` : "";
+    const role = note.kind === "error" ? ` role="alert"` : note.kind === "status" ? ` role="status"` : "";
+    return `<p class="switcher-note${note.kind === "error" ? " is-error" : ""}"${role}>${note.html}${retry}</p>`;
+  };
+  const listed = model.count !== null;
+  // Nothing listed (stopped, no credential): no filter, and while searching
+  // the section folds away.
+  set(filterSlot, listed || model.reading || model.notes.some(note => note.retry) ? filterHtml(false) : "");
+  if (!listed && !model.reading && !model.notes.some(note => note.retry)) {
+    set(listbox, ""); set(more, "");
+    set(notes, model.notes.map(noteHtml).join(""));
     section.hidden = searching;
     return;
   }
-  if (noCredential) {
-    set(filterSlot, ""); set(listbox, ""); set(more, "");
-    set(notes, connectGithubHtml("line", workspaceName()));
-    section.hidden = searching;
-    return;
-  }
-  const filterLabel = PULL_REQUEST_FILTERS.find(entry => entry.value === state.filter)?.label ?? "Open";
-  set(filterSlot, `<span class="switcher-filter">
-      <button type="button" class="gh-link-button switcher-filter-toggle" data-switcher-menu-toggle="filter" aria-haspopup="menu" aria-expanded="${state.menu === "filter"}" aria-label="${escapeHtmlAttribute(`Filter: ${filterLabel}`)}">${escapeHtml(filterLabel)} <span aria-hidden="true">▾</span></button>
-      <span class="switcher-filter-menu" data-switcher-menu="filter" role="menu" aria-label="Filter pull requests"${state.menu === "filter" ? "" : " hidden"}>${PULL_REQUEST_FILTERS.map(entry =>
-        `<button type="button" role="menuitemradio" aria-checked="${entry.value === state.filter}" data-switcher-filter="${entry.value}">${escapeHtml(entry.label)}</button>`).join("")}</span>
-    </span>`);
-
-  const summary = storeState.summary;
-  const stale = summary && (summary.status === "rate-limited" || summary.status === "unavailable");
-  const noteParts: string[] = [];
-  if (stale) noteParts.push(`<p class="switcher-note" role="status">${summary.status === "rate-limited" ? "Rate-limited" : "GitHub unreachable"} · as of ${escapeHtml(clockTime(summary.checkedAt))} · <button type="button" class="gh-link-button" data-switcher-retry>Retry</button></p>`);
-  const list = currentList();
-  // Another repository chosen (or the first opening): read its list.
-  if (state.listRepositoryId !== storeState.repositoryId) void loadList(false);
-  if (!list) {
-    noteParts.push(listIsCurrent && state.listError
-      ? `<p class="switcher-note is-error" role="alert">${escapeHtml(state.listError)} <button type="button" class="gh-link-button" data-switcher-retry>Retry</button></p>`
-      : `<p class="switcher-note">Reading pull requests…</p>`);
-    set(notes, noteParts.join("")); set(listbox, ""); set(more, "");
-    return;
-  }
-  const items = sortPullRequests(filterPullRequests(list.pullRequests, state.filter, list.viewer), number => {
-    const item = list.pullRequests.find(candidate => candidate.number === number);
-    return Math.max(item?.viewerPendingComments ?? 0, pullRequestStore.pendingCount(number));
-  });
-  // A number or pull request URL: this repository's names one pull request
-  // (its open row, else a lookup in any state); another repository's gets a
-  // sentence and no action.
-  const wanted = pullRequestQueryTarget(state.query);
-  const otherRepository = wanted ? otherRepositoryName(wanted, list.repository) : null;
-  const exact = wanted && !otherRepository ? list.pullRequests.find(item => item.number === wanted.number) ?? null : null;
-  let visible = otherRepository ? [] : wanted?.repository ? (exact ? [exact] : []) : items.filter(item => pullRequestMatches(item, state.query));
-  if (exact && !visible.includes(exact)) visible = [exact, ...visible];
-  const lookupNumber = wanted && shouldLookUp({ named: true, otherRepository: Boolean(otherRepository), exactOpen: Boolean(exact), visibleMatches: visible.length, settled: state.settledQuery === state.query }) ? wanted.number : null;
-  if (lookupNumber !== null) lookUp(lookupNumber);
-  const listRepository = `${list.repository.owner}/${list.repository.name}`;
-  if (otherRepository) noteParts.push(`<p class="switcher-note" role="status">This link is for <strong>${escapeHtml(otherRepository)}</strong>, not <strong>${escapeHtml(listRepository)}</strong>.</p>`);
-  const waiting = wanted && !otherRepository && !exact && visible.length === 0 && lookupNumber === null;
-  if (waiting) noteParts.push(`<p class="switcher-note">#${wanted.number} isn't in the open list. Press Enter to look it up on GitHub.</p>`);
-  let lookupRow = "";
-  if (lookupNumber !== null) {
-    const lookup = state.lookups.get(lookupNumber) ?? { status: "loading" as const };
-    noteParts.push(`<p class="switcher-note" role="status">${escapeHtml(lookupText(lookupNumber, lookup, listRepository))}</p>`);
-    if (lookup.status === "found") lookupRow = lookupRowHtml(lookup.pr);
-  }
-  if (!otherRepository && !wanted && visible.length === 0) {
-    noteParts.push(searching
-      ? `<p class="switcher-note">No open pull request matches. A number or a pull request URL also finds merged and closed ones.</p>`
-      : `<p class="switcher-note">No ${state.filter === "open" ? "open pull requests" : `pull requests in ${escapeHtml(filterLabel)}`}.</p>`);
-  }
-  const shown = searching || state.expanded ? visible : visible.slice(0, PULL_REQUESTS_FOLDED);
-  set(notes, noteParts.join(""));
-  set(listbox, shown.map(pullRequestRowHtml).join("") + lookupRow);
-  fitPullRequestLines(listbox);
-  if (!fittedListboxes.has(listbox) && typeof ResizeObserver === "function") {
-    fittedListboxes.add(listbox);
-    new ResizeObserver(() => fitPullRequestLines(listbox)).observe(listbox);
-  }
-  // Under the whole list: the open pull requests beyond the 100 read.
-  const beyond = !searching && state.filter === "open" ? morePullRequestsOnGithub(list) : null;
-  set(more, !searching && !state.expanded && visible.length > PULL_REQUESTS_FOLDED
-    ? `<button type="button" class="gh-link-button switcher-show-all" data-switcher-show-all>Show all ${visible.length}</button>`
-    : beyond ? externalLink(beyond.href, `${beyond.count} more on GitHub`, "gh-external switcher-more-on-github") : "");
+  set(notes, model.notes.map(noteHtml).join(""));
+  set(listbox, model.rows);
+  fitLines(listbox);
+  set(more, model.more?.kind === "show-all"
+    ? `<button type="button" class="gh-link-button switcher-show-all" data-switcher-show-all>Show all ${model.more.count}</button>`
+    : model.more?.kind === "beyond" ? externalLink(model.more.href, `${model.more.count} more on GitHub`, "gh-external switcher-more-on-github") : "");
   // While searching, a section with nothing to show folds away.
-  section.hidden = searching && shown.length === 0 && lookupRow === "" && noteParts.length === 0;
+  if (listed) section.hidden = searching && model.rows === "" && model.notes.length === 0;
 }
 
 function openMenu(which: "filter" | "repository"): void {
@@ -1405,18 +1807,30 @@ function chooseRepository(repositoryId: string): void {
 
 // --- Choosing a pull request ------------------------------------------------
 
-function chosenPullRequest(number: number): ChosenPullRequest | null {
-  const item = currentList()?.pullRequests.find(candidate => candidate.number === number);
-  if (item) return item;
+function chosenPullRequest(number: number, key: string | null): ChosenPullRequest | null {
+  const item = listFor(key)?.pullRequests.find(candidate => candidate.number === number);
+  if (item || key !== null) return item ?? null;
   for (const lookup of state.lookups.values()) {
     if (lookup.status === "found" && lookup.pr.number === number) return lookup.pr;
   }
   return null;
 }
 
-export function choosePullRequest(number: number): void {
-  const pr = chosenPullRequest(number);
+// `repositoryKey`: another repository group's pull request, which is viewed
+// or checked out in that repository; null (the default) for the session's own.
+export function choosePullRequest(number: number, repositoryKey: string | null = null): void {
+  const pr = chosenPullRequest(number, repositoryKey);
   if (!pr) return;
+  if (repositoryKey !== null) {
+    const checkout = checkoutFor(pr, repositoryKey);
+    const pending = listFor(repositoryKey)?.pullRequests.find(item => item.number === number)?.viewerPendingComments ?? 0;
+    if (pending > 0 && checkout === null && !creationFor(number, repositoryKey)) {
+      viewIn(repositoryKey, number);
+      return;
+    }
+    openChoice(pr, repositoryKey);
+    return;
+  }
   // The checked-out branch's own pull request: choosing it is Back.
   if (pullRequestStore.branchNumber() === number) {
     closeSwitcher({ restoreFocus: false });
@@ -1424,7 +1838,7 @@ export function choosePullRequest(number: number): void {
     else viewHere(number);
     return;
   }
-  const checkout = hubForPullRequests()?.findCheckout(pullRequestLocalBranch(pr)) ?? null;
+  const checkout = checkoutFor(pr, null);
   if (checkout?.current) {
     closeSwitcher({ restoreFocus: false });
     showBranch("heading");
@@ -1438,11 +1852,11 @@ export function choosePullRequest(number: number): void {
     viewHere(number);
     return;
   }
-  openChoice(pr);
+  openChoice(pr, null);
 }
 
-function openChoice(pr: ChosenPullRequest): void {
-  state.step = { kind: "choice", pr };
+function openChoice(pr: ChosenPullRequest, repository: string | null): void {
+  state.step = { kind: "choice", pr, repository };
   renderPanel();
   document.querySelector<HTMLElement>("#switcher-step [data-choice]")?.focus({ preventScroll: true });
 }
@@ -1455,14 +1869,24 @@ function viewHere(number: number): void {
   if (number !== pullRequestStore.branchNumber()) announce(`Viewing #${number}. Terminal and agent stay on ${workingBranch()}.`);
 }
 
+// Another repository's pull request is viewed in that repository's running
+// checkout (its main checkout while it runs): this page goes there, to its
+// `?pr=<n>`.
+function viewIn(key: string, number: number): void {
+  const source = otherRepository(key)?.source;
+  if (!source) return;
+  closeSwitcher({ restoreFocus: false });
+  hub?.openPullRequestIn(source.id, number);
+}
+
 function stepBack(): void {
   const step = state.step;
   if (!step) return;
-  state.step = step.kind === "choice" ? null : { kind: "choice", pr: step.pr };
+  state.step = step.kind === "choice" ? null : { kind: "choice", pr: step.pr, repository: step.repository };
   renderPanel();
   if (state.step) document.querySelector<HTMLElement>("#switcher-step [data-choice]")?.focus({ preventScroll: true });
   else {
-    const row = document.getElementById(`switcher-pr-${step.pr.number}`);
+    const row = document.getElementById(pullRequestRowId(step.pr.number, step.repository));
     if (row) state.active = row.id;
     paintActive();
     const panel = $<HTMLElement>("#hub-menu");
@@ -1473,23 +1897,27 @@ function stepBack(): void {
 function runChoice(choice: string): void {
   const step = state.step;
   if (!step) return;
-  const pr = step.pr;
-  if (choice === "view") { viewHere(pr.number); return; }
+  const { pr, repository } = step;
+  if (choice === "view") {
+    if (repository === null) viewHere(pr.number);
+    else viewIn(repository, pr.number);
+    return;
+  }
   if (choice === "go") {
-    const checkout = hub?.findCheckout(pullRequestLocalBranch(pr));
+    const checkout = checkoutFor(pr, repository) ?? (repository === null ? hub?.findCheckout(pullRequestLocalBranch(pr)) ?? null : null);
     if (checkout) { closeSwitcher({ restoreFocus: false }); hub!.goTo(checkout.id); }
     return;
   }
   if (choice === "check-out") {
-    state.step = { kind: "confirm", pr };
+    state.step = { kind: "confirm", pr, repository };
     renderPanel();
     document.querySelector<HTMLElement>("#switcher-step [data-switcher-step-back]")?.focus({ preventScroll: true });
     return;
   }
   if (choice === "create" || choice === "retry") {
-    if (!hubForPullRequests()?.worktreeSource()) {
+    if (!worktreeSourceFor(repository)) {
       // No worktree service: the labelled simulation of the mocked demo.
-      state.step = { kind: "done", pr };
+      state.step = { kind: "done", pr, repository };
       renderPanel();
       document.querySelector<HTMLElement>('#switcher-step [data-choice="view"]')?.focus({ preventScroll: true });
       return;
@@ -1497,7 +1925,7 @@ function runChoice(choice: string): void {
     // You stay here: back to the lists, where the new checkout is listed as
     // Creating… until the notice says it is ready.
     state.step = null;
-    startCreation(pr);
+    startCreation(pr, repository);
     renderPanel();
     const panel = $<HTMLElement>("#hub-menu");
     if (panel) focusDialogStart(panel);
@@ -1517,19 +1945,28 @@ function choiceCard(choice: string, title: string, label: string, lines: string[
 function renderStep(element: HTMLElement, step: Step): void {
   element.hidden = false;
   const pr = step.pr;
-  const repository = hub?.repositoryName() ?? workspaceName();
+  const key = step.repository;
+  const other = otherRepository(key);
+  const repository = key === null ? hub?.repositoryName() ?? workspaceName() : repositoryNameFor(key);
   const checkout = pullRequestCheckout(pr, repository);
+  const list = listFor(key);
   const head = (title: string) => `<div class="switcher-head switcher-step-head">
       <button type="button" class="switcher-icon-button" data-switcher-step-back aria-label="Back to the lists" title="Back"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
       <h2 id="switcher-step-title" class="switcher-title">${title}</h2>
       <button type="button" class="switcher-icon-button" data-switcher-close aria-label="Close"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
     </div>`;
-  const viewLines = [`Opens in Files and Preview, from GitHub`, `Terminal and agent stay on ${escapeHtml(workingBranch())}`];
+  // Another repository's pull request is viewed in that repository: this
+  // page goes to its running checkout.
+  const viewTitle = key === null ? "View here" : `View in ${repository}`;
+  const viewLabel = key === null ? `View #${pr.number} here` : `View #${pr.number} in ${repository}`;
+  const viewLines = key === null
+    ? [`Opens in Files and Preview, from GitHub`, `Terminal and agent stay on ${escapeHtml(workingBranch())}`]
+    : [`Goes to ${escapeHtml(other?.source?.name ?? repository)} and shows it in Files and Preview, from GitHub`, "Nothing is checked out; that checkout's own terminal and agent"];
   if (step.kind === "choice") {
-    const found = hubForPullRequests()?.findCheckout(pullRequestLocalBranch(pr)) ?? null;
-    const view = choiceCard("view", "View here", `View #${pr.number} here`, viewLines, { primary: found === null });
+    const found = checkoutFor(pr, key);
+    const view = choiceCard("view", viewTitle, viewLabel, viewLines, { primary: found === null });
     let cards: string;
-    const creation = creationFor(pr.number);
+    const creation = creationFor(pr.number, key);
     if (found) {
       const state_ = found.state ? ` · <span class="switcher-part${found.tone ? ` is-${found.tone}` : ""}">${escapeHtml(found.state.toLowerCase())}</span>` : "";
       cards = choiceCard("go", "Go to its worktree", `Go to its worktree, ${found.label}`, [`Opens ${escapeHtml(found.label)}${state_}`, "Its own terminal and agent"], { primary: true }) + view;
@@ -1543,12 +1980,13 @@ function renderStep(element: HTMLElement, step: Step): void {
     } else {
       // A real Hub worktree service creates it; mocked GitHub data without
       // one still shows the labelled simulation.
-      const hub_ = hubForPullRequests();
-      cards = view + (hub_?.worktreeSource() || (hub_ && currentList()?.mock)
-        ? choiceCard("check-out", "Check out as a worktree…", `Check out #${pr.number} as a worktree…`, [`New folder ${escapeHtml(checkout.folderName)}, on branch ${escapeHtml(checkout.branch)}`, "Its own terminal and agent"])
+      const offered = worktreeSourceFor(key) || ((key === null ? hubForPullRequests() : hub) && list?.mock);
+      const where = key === null ? "" : ` in ${escapeHtml(repository)}`;
+      cards = view + (offered
+        ? choiceCard("check-out", "Check out as a worktree…", `Check out #${pr.number} as a worktree${key === null ? "" : ` in ${repository}`}…`, [`New folder ${escapeHtml(checkout.folderName)}${where}, on branch ${escapeHtml(checkout.branch)}`, "Its own terminal and agent"])
         : "");
     }
-    element.innerHTML = `${head(`#${pr.number}`)}
+    element.innerHTML = `${head(`${key === null ? "" : `${escapeHtml(repository)} `}#${pr.number}`)}
       <div class="switcher-step-body">
         <p class="switcher-step-subject">${escapeHtml(pr.title)}</p>
         <div class="switcher-choices">${cards}</div>
@@ -1557,10 +1995,10 @@ function renderStep(element: HTMLElement, step: Step): void {
     return;
   }
   // Simulated only when the Hub serves no worktree operations.
-  const simulated = !hubForPullRequests()?.worktreeSource();
-  const mock = simulated && Boolean(currentList()?.mock ?? true);
+  const simulated = !worktreeSourceFor(key);
+  const mock = simulated && Boolean(list?.mock ?? true);
   if (step.kind === "confirm") {
-    const remote = currentList()?.remote ?? "origin";
+    const remote = list?.remote ?? "origin";
     const source = pr.isCrossRepository ? `<code>pull/${pr.number}/head</code> from the base repository (${escapeHtml(remote)})` : `<code>${escapeHtml(remote)}/${escapeHtml(pr.headRefName)}</code>`;
     element.innerHTML = `${head(`Check out #${pr.number}`)}
       <div class="switcher-step-body">
@@ -1588,7 +2026,7 @@ function renderStep(element: HTMLElement, step: Step): void {
       <p class="gh-notice gh-notice-warn">GitHub data is mocked in this build, so checking out #${pr.number} is simulated. Nothing was fetched, no branch was created, and the Hub's list of checkouts is unchanged.</p>
       <p>With real GitHub data, <strong>${escapeHtml(checkout.branch)}</strong> would now be created in <code>${escapeHtml(checkout.folder)}</code>, and a notice would offer to go there when it's ready. You would stay here.</p>
       <div class="switcher-step-actions">
-        <button type="button" class="gh-button gh-button-primary" data-choice="view" aria-label="${escapeHtmlAttribute(`View #${pr.number} here`)}">View #${pr.number} here</button>
+        <button type="button" class="gh-button gh-button-primary" data-choice="view" aria-label="${escapeHtmlAttribute(viewLabel)}">${escapeHtml(key === null ? `View #${pr.number} here` : `View #${pr.number} in ${repository}`)}</button>
         <button type="button" class="gh-button" data-choice="close">Close</button>
       </div>
     </div>`;

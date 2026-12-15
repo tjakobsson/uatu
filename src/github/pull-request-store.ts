@@ -14,6 +14,9 @@
 import type { GithubSummary, PullRequestDetail, PullRequestList, PullRequestRevision } from "../shared/github-contract";
 import type { RepositorySnapshot } from "../shared/types";
 import { githubApi, GithubRequestError } from "./client";
+import { pullRequestRepository } from "../shared/github-contract";
+
+export { pullRequestRepository };
 
 // The outcome of the last Retry while GitHub was stale.
 export type RetryState =
@@ -44,15 +47,6 @@ export function scopedPullRequestNumber(selected: number | null, branchNumber: n
 
 // Focus and visibility changes come in bursts (switching windows, a tab
 // coming back): they refresh at most this often.
-// The workspace's pull request repository: its first Git repository, unless
-// the page chose another of its Git repositories (`chosen`: the switcher's
-// repository selector, or a pull request URL naming one). The pull request
-// URL (`?pr=<n>`) leaves the first one out; it names any other.
-export function pullRequestRepository<T extends { id: string; metadata: { status: string } }>(repositories: readonly T[], chosen: string | null = null): T | null {
-  const git = repositories.filter(candidate => candidate.metadata.status === "git");
-  return (chosen === null ? undefined : git.find(candidate => candidate.id === chosen)) ?? git[0] ?? null;
-}
-
 // One of the workspace's Git repositories, as the repository selector names
 // it: the GitHub repository (`owner/name`) once a summary has said it, else
 // its local label.

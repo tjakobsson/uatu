@@ -2,7 +2,7 @@
 // goes through appUrl() so the session stays relocatable under the Hub's
 // base path. Writes answer the refreshed pull request detail.
 
-import { appUrl } from "../shared/app-url";
+import { appUrl, hubWorkspaceAppUrl } from "../shared/app-url";
 import type {
   DiffSide,
   GithubFakeScenario,
@@ -56,6 +56,10 @@ export const githubApi = {
   refresh: (repository: string) => request<GithubSummary>("POST", appUrl("/api/github/refresh"), null, { repository }),
   pullRequest: (target: Target) => request<PullRequestDetail>("GET", appUrl("/api/github/pull-request"), target),
   pullRequests: (repository: string) => request<PullRequestList>("GET", appUrl("/api/github/pull-requests"), { repository }),
+  // Another workspace's open pull requests (its own pull request repository's),
+  // through the Hub, with that workspace's credential: the switcher's lists
+  // of the other repositories checked out in the Hub.
+  workspacePullRequests: (workspaceId: string) => request<PullRequestList>("GET", hubWorkspaceAppUrl(workspaceId, "/api/github/pull-requests"), null),
   markdown: (body: string) => request<{ html: string }>("POST", appUrl("/api/github/markdown"), null, { body }),
   comment: (target: Target, body: string) => request<PullRequestDetail>("POST", appUrl("/api/github/comments"), null, { ...target, body }),
   createThread: (target: Target, input: { headOid: string; path: string; line: number; side: DiffSide; body: string; fromCheckout?: boolean }) =>

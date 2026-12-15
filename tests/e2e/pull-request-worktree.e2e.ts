@@ -96,9 +96,9 @@ test("a fork's and a same-repository pull request become worktrees; you stay, th
   const creating = page.locator('#switcher-creating [data-creating-row="639"]');
   await expect(creating).toContainText("pr/639");
   await expect(creating).toContainText("Creating…");
-  await expect(page.locator('#switcher-pull-requests [data-pr-row="639"]')).toContainText("Checking out…");
+  await expect(page.locator('#switcher-checkouts [data-pr-row="639"]')).toContainText("Checking out…");
   // Choosing it again cannot start it twice: only View here, and why.
-  await page.locator('#switcher-pull-requests [data-pr-row="639"]').click();
+  await page.locator('#switcher-checkouts [data-pr-row="639"]').click();
   await expect(step.locator("[data-choice]")).toHaveCount(1);
   await expect(step.locator("[data-choice]")).toHaveAttribute("data-choice", "view");
   await expect(step).toContainText("Checking out…");

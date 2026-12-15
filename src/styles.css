@@ -12898,6 +12898,118 @@ html[data-layout-offer][data-ui-mode="desktop"] .app-shell { padding-bottom: cal
   box-shadow: inset 3px 0 0 var(--accent);
 }
 
+/* In a Hub, each repository's pull requests close its group's card
+   (shell/switcher.ts, pullRequestBlock): an expander row, `Pull requests`
+   with the open count once known, and, expanded, the list's rows, notes
+   and actions, slightly inset under it. */
+.switcher-pr-block {
+  border-top: 1px solid var(--border-soft);
+}
+
+.switcher-pr-block:first-child {
+  border-top: 0;
+}
+
+.switcher-pr-expander,
+.switcher-pr-action {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 40px;
+  box-sizing: border-box;
+  padding: 0.3rem 0.9rem;
+  cursor: pointer;
+}
+
+html[data-ui-mode="touch"] :is(.switcher-pr-expander, .switcher-pr-action) {
+  min-height: 44px;
+}
+
+.switcher-pr-expander {
+  color: var(--text-subtle);
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.switcher-pr-chevron {
+  flex: 0 0 auto;
+  transition: transform 120ms ease;
+}
+
+.switcher-pr-expander[aria-expanded="true"] .switcher-pr-chevron {
+  transform: rotate(90deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .switcher-pr-chevron {
+    transition: none;
+  }
+}
+
+.switcher-pr-count {
+  margin-left: auto;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+.switcher-pr-action {
+  color: var(--accent);
+  font-size: 0.95rem;
+  font-weight: 600;
+}
+
+.switcher-pr-action[aria-disabled="true"] {
+  color: var(--text-subtle);
+  cursor: default;
+}
+
+.switcher-pr-items {
+  background: var(--surface-subtle);
+}
+
+.switcher-pr-items > :is(.switcher-row, .switcher-pr-action, .switcher-pr-notes) {
+  border-top: 1px solid var(--border-soft);
+}
+
+.switcher-pr-items > .switcher-row {
+  padding-left: 1.6rem;
+  background: var(--surface);
+}
+
+.switcher-pr-notes {
+  padding: 0.1rem 0.9rem 0.1rem 1.6rem;
+}
+
+.switcher-pr-notes > .switcher-note {
+  margin: 0.4rem 0;
+}
+
+.switcher-pr-action {
+  padding-left: 1.6rem;
+}
+
+:is(.switcher-pr-expander, .switcher-pr-action, .switcher-pr-items > .switcher-row):hover {
+  background: var(--surface-subtle);
+}
+
+:is(.switcher-pr-expander, .switcher-pr-action, .switcher-pr-items > .switcher-row).is-active {
+  background: var(--accent-soft);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+/* A row brought into view (the arrow keys, a tap's scroll) stops clear of
+   its group's sticky heading. */
+.switcher-list.is-grouped :is(.switcher-row, .switcher-pr-expander, .switcher-pr-action),
+.switcher-list.is-grouped + .switcher-row-actions > .switcher-row-more {
+  scroll-margin-top: 2rem;
+}
+
+/* The filter in a Hub's Checkouts heading says what it filters. */
+.switcher-filter-key {
+  color: var(--text-subtle);
+  font-weight: 400;
+}
+
 /* `#n` before a pull request's title, on its row and on its checkout's. */
 .switcher-row-number {
   color: var(--text-subtle);

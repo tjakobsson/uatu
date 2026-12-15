@@ -69,6 +69,10 @@ type WorkerOptions = {
   // Children serve the in-memory GitHub fake (src/github/fake.ts), so the
   // switcher lists pull requests.
   hubGithubFake: boolean;
+  // An `origin` remote per workspace (with hubWorktrees), by workspace name:
+  // the fake answers for the GitHub repository it names
+  // (src/github/fake-repositories.ts). Nothing is fetched from it.
+  hubGitRemotes: Record<string, string>;
 };
 
 export const test = base.extend<TestFixtures, WorkerFixtures & WorkerOptions>({
@@ -82,9 +86,10 @@ export const test = base.extend<TestFixtures, WorkerFixtures & WorkerOptions>({
   hubWorkerDismissals: [false, { option: true, scope: "worker" }],
   hubSecondUser: [false, { option: true, scope: "worker" }],
   hubGithubFake: [false, { option: true, scope: "worker" }],
+  hubGitRemotes: [{}, { option: true, scope: "worker" }],
 
   hubProcess: [
-    async ({ hubWorkspaces, hubWorktrees, hubCredentials, hubPush, hubAgentAccounts, hubChatPolicy, hubChatPolicyTrust, hubWorkerDismissals, hubSecondUser, hubGithubFake }, use, workerInfo) => {
+    async ({ hubWorkspaces, hubWorktrees, hubCredentials, hubPush, hubAgentAccounts, hubChatPolicy, hubChatPolicyTrust, hubWorkerDismissals, hubSecondUser, hubGithubFake, hubGitRemotes }, use, workerInfo) => {
       const { hubPort, end } = hubPortBlock(workerInfo.parallelIndex);
       if (hubWorkspaces.length >= HUB_PORTS_PER_WORKER) {
         throw new Error(`a hub worker serves at most ${HUB_PORTS_PER_WORKER - 1} workspaces`);
@@ -105,6 +110,7 @@ export const test = base.extend<TestFixtures, WorkerFixtures & WorkerOptions>({
           UATU_E2E_HUB_WORKER_DISMISSALS: hubWorkerDismissals ? "1" : "0",
           UATU_E2E_HUB_SECOND_USER: hubSecondUser ? "1" : "0",
           UATU_GITHUB_FAKE: hubGithubFake ? "1" : "0",
+          UATU_E2E_HUB_GIT_REMOTES: JSON.stringify(hubGitRemotes),
           UATU_E2E_HUB_PUSH: hubPush ? "1" : "0",
           UATU_E2E_EXIT_ON_STDIN_CLOSE: "1",
         },

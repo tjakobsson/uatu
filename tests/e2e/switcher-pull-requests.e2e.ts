@@ -1,15 +1,19 @@
 // The workspace switcher's pull requests through a real Hub
 // (add-github-pr-review; the switcher itself is workspace-switcher.e2e.ts):
-// the chip and status card's Viewing and Back with the Viewing strip, one
-// search over both lists, `Pull requests · octo-org/uatu` with its filter
-// menu and Show all, a checkout row named by its pull request, the
-// view-or-check-out choice and Go to its worktree, the keyboard over both
-// lists (Escape's steps, focus return), and touch and landscape layouts.
+// the chip and status card's Viewing and Back with the Viewing strip, each
+// repository's pull requests under its Checkouts group (collapsed until
+// expanded, the filter in Checkouts' heading, Show all), another
+// repository's list read through its own running checkout and viewed there,
+// a group with no running checkout offering Start, one search over the
+// lists, a checkout row named by its pull request, the view-or-check-out
+// choice and Go to its worktree, the keyboard over the rows and expanders
+// (Escape's steps, focus return), and touch and landscape layouts.
 //
-// Two workspaces, each its own Git repository (atlas and beacon), with
-// stopped linked worktrees made through the Hub's worktree API; the
-// children serve the in-memory GitHub fake (src/github/fake.ts), whose #636
-// is on branch fix/pane-heights. Creating a pull request's worktree is
+// Two workspaces, each its own Git repository: atlas (no remote, so the
+// fake answers as octo-org/uatu) and beacon (origin at octo-org/atlas), with
+// stopped linked worktrees made through the Hub's worktree API; the children
+// serve the in-memory GitHub fake (src/github/fake.ts), whose #636 is on
+// branch fix/pane-heights. Creating a pull request's worktree is
 // pull-request-worktree.e2e.ts's. Nothing reaches GitHub.
 
 import type { Locator, Page } from "@playwright/test";
@@ -18,7 +22,7 @@ import { captureScreenshot } from "./evidence";
 import { expect, openWorkspaceSwitcher, test, type HubE2EInfo } from "./hub-fixtures";
 import { centreMiss, expectTouchTarget, focusedElement, tapCentre } from "./pull-request-helpers";
 
-test.use({ hubWorktrees: true, hubGithubFake: true, hubWorkspaces: ["atlas", "beacon"] });
+test.use({ hubWorktrees: true, hubGithubFake: true, hubWorkspaces: ["atlas", "beacon"], hubGitRemotes: { beacon: "https://github.com/octo-org/atlas.git" } });
 
 const WORKTREES = [["atlas", "feature/alpha"], ["atlas", "fix/pane-heights"], ["beacon", "feat/search"]] as const;
 
@@ -50,32 +54,40 @@ async function openAtlas(hub: HubE2EInfo, page: Page, documentPath = ""): Promis
 const menu = (page: Page) => page.locator("#hub-menu");
 const search = (page: Page) => page.locator("#switcher-search");
 const step = (page: Page) => page.locator("#switcher-step");
-const checkoutRows = (page: Page) => page.locator("#switcher-checkouts [role=option]");
-const prRows = (page: Page) => page.locator("#switcher-pull-requests [role=option]");
+const checkoutRows = (page: Page) => page.locator("#switcher-checkouts [data-workspace-id]");
+// A repository group's pull requests: its block, its expander, its rows.
+const block = (page: Page, key = "atlas") => page.locator(`#switcher-checkouts [data-pr-block="${key}"]`);
+const expander = (page: Page, key = "atlas") => block(page, key).locator("[data-pr-expander]");
+const prRows = (page: Page, key = "atlas") => block(page, key).locator("[data-pr-row]");
+const prRow = (page: Page, number: number, key = "atlas") => block(page, key).locator(`[data-pr-row="${number}"]`);
 const lineOne = (rows: Locator) => rows.locator(".switcher-row-line1").allInnerTexts().then(texts => texts.map(text => text.replace(/\s+/g, " ").trim()));
 
-async function openSwitcher(page: Page): Promise<void> {
-  await openWorkspaceSwitcher(page);
+// Opens the switcher with this repository's pull requests expanded.
+async function openSwitcher(page: Page, options: { tap?: boolean } = {}): Promise<void> {
+  await openWorkspaceSwitcher(page, options);
+  await expect(expander(page)).toHaveAttribute("aria-expanded", "false");
+  if (options.tap) await tapCentre(page, expander(page));
+  else await expander(page).click();
   await expect(prRows(page).first()).toBeVisible();
 }
 
 async function choosePullRequest(page: Page, number: number): Promise<void> {
   await search(page).fill(String(number));
-  await page.locator(`#switcher-pull-requests [data-pr-row="${number}"]`).click();
+  await prRow(page, number).click();
   await expect(step(page)).toBeVisible();
 }
 
 test.describe("desktop", () => {
   test.use({ viewport: { width: 1440, height: 1000 } });
 
-  test("the chip names where you work; the dialog holds the status card, Checkouts by repository, and Pull requests · octo-org/uatu", async ({ hub, hubContext }, testInfo) => {
+  test("the chip names where you work; the dialog holds the status card and Checkouts by repository, each repository's pull requests collapsed under it", async ({ hub, hubContext }, testInfo) => {
     const page = await hubContext.newPage();
     await openAtlas(hub, page);
     await page.reload();
     const chip = page.locator("#hub-toggle");
     await expect(chip).toHaveAccessibleName("Switch. Working in atlas, main.");
     await expect(chip).toHaveAttribute("aria-haspopup", "dialog");
-    await openSwitcher(page);
+    await openWorkspaceSwitcher(page);
     await expect(chip).toHaveAttribute("aria-expanded", "true");
     await expect(menu(page)).toHaveAttribute("role", "dialog");
     await expect(page.locator("#switcher-status")).toHaveText(/Working in\s*atlas\s*·\s*main/);
@@ -90,16 +102,28 @@ test.describe("desktop", () => {
       await expect(group).toHaveAttribute("aria-label", (await group.locator(".switcher-repo-heading").innerText()).trim());
     }
     // A pull request's checkout is named by its pull request.
-    expect(await lineOne(groups.nth(0).locator("[role=option]"))).toEqual(["feature/alpha", "#636 fix(sidebar): restore pane heights after reload"]);
-    expect(await lineOne(groups.nth(1).locator("[role=option]"))).toEqual(["beacon", "feat/search"]);
+    expect(await lineOne(groups.nth(0).locator("[data-workspace-id]"))).toEqual(["feature/alpha", "#636 fix(sidebar): restore pane heights after reload"]);
+    expect(await lineOne(groups.nth(1).locator("[data-workspace-id]"))).toEqual(["beacon", "feat/search"]);
     await expect(groups.nth(0).locator('[data-workspace-id="feature-alpha"]')).toHaveAccessibleName("feature/alpha, Stopped. Start and go to checkout");
 
-    // Pull requests: the repository named, as plain text with one Git
-    // repository, the first three, then Show all.
-    await expect(page.locator("#switcher-pull-requests-heading")).toHaveText(/^Pull requests\s*·\s*octo-org\/uatu$/);
+    // Each repository's pull requests close its group, collapsed: this
+    // one's with its open count (the session's own list is read as the
+    // dialog opens), beacon's with none until it is expanded. No separate
+    // Pull requests section; the filter sits in Checkouts' heading.
+    await expect(page.locator("#switcher-pull-requests-section")).toBeHidden();
+    await expect(expander(page)).toHaveAttribute("aria-expanded", "false");
+    await expect(expander(page)).toHaveAccessibleName("Pull requests in atlas, 6 open");
+    await expect(expander(page, "beacon")).toHaveAttribute("aria-expanded", "false");
+    await expect(expander(page, "beacon")).toHaveAccessibleName("Pull requests in beacon");
+    await expect(menu(page).locator("[data-pr-row]")).toHaveCount(0);
+    await expect(page.locator("#switcher-checkouts-section .switcher-section-head [data-switcher-menu-toggle=filter]")).toHaveAccessibleName("Pull request filter: Open");
     await expect(page.locator('[data-switcher-menu-toggle="repository"]')).toHaveCount(0);
+
+    // Expanded: the first three, then Show all.
+    await expander(page).click();
+    await expect(expander(page)).toHaveAttribute("aria-expanded", "true");
     await expect(prRows(page)).toHaveCount(3);
-    const showAll = page.locator("[data-switcher-show-all]");
+    const showAll = block(page).locator('[data-pr-action="show-all"]');
     await expect(showAll).toHaveText("Show all 6");
     await showAll.click();
     await expect(prRows(page)).toHaveCount(6);
@@ -120,17 +144,26 @@ test.describe("desktop", () => {
     await expect(page.locator("#switcher-status")).toBeHidden();
     await expect(page.locator("#switcher-checkouts .switcher-repo-heading")).toHaveText(["beacon"]);
     expect(await lineOne(checkoutRows(page))).toEqual(["beacon", "feat/search"]);
-    await expect(prRows(page)).toHaveCount(0);
+    // The repository's name keeps its pull requests' expander; no list is
+    // read for a search.
+    await expect(menu(page).locator("[data-pr-row]")).toHaveCount(0);
+    await expect(expander(page, "beacon")).toHaveAttribute("aria-expanded", "false");
 
     await search(page).fill("feat");
     expect(await lineOne(checkoutRows(page))).toEqual(["feature/alpha", "feat/search"]);
-    await expect(page.locator('#switcher-pull-requests [data-pr-row="642"]')).toBeVisible();
+    // A list already read shows its matches, collapsed or not.
+    await expect(prRow(page, 642)).toBeVisible();
+    await expect(expander(page)).toHaveAttribute("aria-expanded", "true");
 
     await search(page).fill("639");
     await expect(checkoutRows(page)).toHaveCount(0);
     await expect(prRows(page)).toHaveCount(1);
-    await expect(page.locator('#switcher-pull-requests [data-pr-row="639"]')).toBeVisible();
-    // Enter on the active row of the results acts on it.
+    await expect(prRow(page, 639)).toBeVisible();
+    await expect(block(page, "beacon")).toHaveCount(0);
+    // Enter on the active row of the results acts on it: past the
+    // repository's expander, the row.
+    await page.keyboard.press("ArrowDown");
+    await expect(search(page)).toHaveAttribute("aria-activedescendant", "switcher-prs-atlas");
     await page.keyboard.press("ArrowDown");
     await expect(search(page)).toHaveAttribute("aria-activedescendant", "switcher-pr-639");
     await page.keyboard.press("Enter");
@@ -146,7 +179,7 @@ test.describe("desktop", () => {
       if (url.pathname.endsWith("/api/github/pull-request")) lookups.push(url.searchParams.get("number") ?? "?");
     });
     await search(page).pressSequentially("630", { delay: 60 });
-    await expect(page.locator("#switcher-pr-notes")).toContainText("#630");
+    await expect(block(page)).toContainText("#630");
     expect(lookups.every(number => number === "630"), `lookups: ${lookups.join(", ")}`).toBe(true);
     await search(page).fill("");
     await expect(checkoutRows(page)).toHaveCount(4);
@@ -159,21 +192,21 @@ test.describe("desktop", () => {
     await openAtlas(hub, page);
     await openSwitcher(page);
     const toggle = page.locator('[data-switcher-menu-toggle="filter"]');
-    await expect(toggle).toHaveAccessibleName("Filter: Open");
+    await expect(toggle).toHaveAccessibleName("Pull request filter: Open");
     await toggle.click();
     await expect(toggle).toHaveAttribute("aria-expanded", "true");
     const choices = page.locator('[data-switcher-menu="filter"] [role=menuitemradio]');
     await expect(choices).toHaveText(["Open", "Review requested", "Mine", "Drafts"]);
     await expect(choices.first()).toHaveAttribute("aria-checked", "true");
     await choices.filter({ hasText: "Mine" }).click();
-    await expect(toggle).toHaveAccessibleName("Filter: Mine");
+    await expect(toggle).toHaveAccessibleName("Pull request filter: Mine");
     await expect(toggle).toBeFocused();
     // #627 is octo-reviewer's, the fake's viewer.
     await expect(prRows(page)).toHaveCount(1);
-    await expect(page.locator('#switcher-pull-requests [data-pr-row="627"]')).toBeVisible();
+    await expect(prRow(page, 627)).toBeVisible();
     await toggle.click();
     await choices.filter({ hasText: "Review requested" }).click();
-    await expect(toggle).toHaveAccessibleName("Filter: Review requested");
+    await expect(toggle).toHaveAccessibleName("Pull request filter: Review requested");
     for (const row of await prRows(page).all()) await expect(row).toHaveAccessibleName(/your review requested/);
   });
 
@@ -241,7 +274,7 @@ test.describe("desktop", () => {
     await page.reload();
     await openSwitcher(page);
     await search(page).fill("636");
-    const row = page.locator('#switcher-pull-requests [data-pr-row="636"]');
+    const row = prRow(page, 636);
     await expect(row).toHaveAccessibleName(/Checked out/);
     await row.click();
     const choices = step(page).locator("[data-choice]");
@@ -280,14 +313,27 @@ test.describe("desktop", () => {
     await expect(menu(page)).toBeVisible();
     await expect(search(page)).toBeFocused();
     await expect(search(page)).toHaveAttribute("role", "combobox");
-    await expect(search(page)).toHaveAttribute("aria-controls", "switcher-checkouts switcher-pull-requests");
-    await expect(prRows(page).first()).toBeVisible();
-    // Down through the four checkouts into the pull requests.
-    const expected = ["switcher-checkout-feature-alpha", "switcher-checkout-fix-pane-heights", "switcher-checkout-beacon", "switcher-checkout-feat-search", "switcher-pr-642", "switcher-pr-639"];
+    // One listbox: the checkouts, each repository's pull requests in it.
+    await expect(search(page)).toHaveAttribute("aria-controls", "switcher-checkouts");
+    await expect(expander(page)).toHaveAccessibleName(/6 open/);
+    // Down through atlas's checkouts to its pull requests' expander, then
+    // beacon's: each a stop of its own.
+    const expected = ["switcher-checkout-feature-alpha", "switcher-checkout-fix-pane-heights", "switcher-prs-atlas", "switcher-checkout-beacon", "switcher-checkout-feat-search", "switcher-prs-beacon"];
     for (const id of expected) {
       await page.keyboard.press("ArrowDown");
       await expect(search(page)).toHaveAttribute("aria-activedescendant", id);
       await expect(page.locator(`#${id}`)).toHaveAttribute("aria-selected", "true");
+    }
+    // Enter on an expander expands it in place, and it stays active.
+    for (let step = 0; step < 3; step += 1) await page.keyboard.press("ArrowUp");
+    await expect(search(page)).toHaveAttribute("aria-activedescendant", "switcher-prs-atlas");
+    await page.keyboard.press("Enter");
+    await expect(expander(page)).toHaveAttribute("aria-expanded", "true");
+    await expect(search(page)).toHaveAttribute("aria-activedescendant", "switcher-prs-atlas");
+    await expect(search(page)).toBeFocused();
+    for (const id of ["switcher-pr-642", "switcher-pr-639"]) {
+      await page.keyboard.press("ArrowDown");
+      await expect(search(page)).toHaveAttribute("aria-activedescendant", id);
     }
     await page.keyboard.press("ArrowUp");
     await expect(search(page)).toHaveAttribute("aria-activedescendant", "switcher-pr-642");
@@ -307,6 +353,116 @@ test.describe("desktop", () => {
   });
 });
 
+// Another repository's pull requests, from beacon's own session (origin at
+// octo-org/atlas): read on expansion through the Hub, viewed there.
+test.describe("another repository's pull requests", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test("expanding another repository lists its own pull requests, read through its running checkout; each opening starts collapsed", async ({ hub, hubContext }, testInfo) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    const reads: string[] = [];
+    page.on("request", request => {
+      const url = new URL(request.url());
+      if (url.pathname.endsWith("/api/github/pull-requests")) reads.push(url.pathname);
+    });
+    await openWorkspaceSwitcher(page);
+    await expect(expander(page)).toHaveAccessibleName("Pull requests in atlas, 6 open");
+    await expect(expander(page, "beacon")).toHaveAttribute("aria-expanded", "false");
+    // Nothing of beacon's is read until it is expanded.
+    expect(reads.filter(path => path.startsWith("/s/beacon/"))).toEqual([]);
+    await expander(page, "beacon").click();
+    await expect(expander(page, "beacon")).toHaveAttribute("aria-expanded", "true");
+    await expect(expander(page, "beacon")).toHaveAccessibleName("Pull requests in beacon, 4 open");
+    expect(await lineOne(prRows(page, "beacon"))).toEqual([
+      "#214 feat(tiles): cache vector tiles on disk",
+      "#211 fix(projection): clamp latitude at the poles",
+      "#208 refactor(styles): load sprites only when drawn",
+    ]);
+    expect(reads.filter(path => path.startsWith("/s/beacon/"))).toEqual(["/s/beacon/api/github/pull-requests"]);
+    // Its rows are beacon's own: their ids carry the repository, and atlas's
+    // stay collapsed.
+    await expect(prRow(page, 214, "beacon")).toHaveAttribute("id", "switcher-pr-beacon-214");
+    await expect(prRow(page, 214, "beacon")).toHaveAccessibleName(/Choose: view in beacon or check out$/);
+    await expect(expander(page)).toHaveAttribute("aria-expanded", "false");
+    await expect(block(page, "beacon").locator('[data-pr-action="show-all"]')).toHaveText("Show all 4");
+    await block(page, "beacon").scrollIntoViewIfNeeded();
+    await captureScreenshot(page, testInfo, "switcher-desktop-other-repository");
+    // A search finds them too, now that they were read.
+    await search(page).fill("sprites");
+    await expect(prRows(page, "beacon")).toHaveCount(1);
+    await search(page).fill("");
+
+    // Closed and opened again: collapsed, the list kept until expanded.
+    await page.keyboard.press("Escape");
+    await openWorkspaceSwitcher(page);
+    await expect(expander(page, "beacon")).toHaveAttribute("aria-expanded", "false");
+    await expect(expander(page, "beacon")).toHaveAccessibleName("Pull requests in beacon, 4 open");
+    await expect(menu(page).locator("[data-pr-row]")).toHaveCount(0);
+  });
+
+  test("View on another repository's pull request opens it in that repository's checkout; Check out is offered there", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    await openWorkspaceSwitcher(page);
+    await expander(page, "beacon").click();
+    await prRow(page, 208, "beacon").click();
+    await expect(step(page).locator("#switcher-step-title")).toHaveText("beacon #208");
+    const view = step(page).getByRole("button", { name: "View #208 in beacon" });
+    await expect(view).toBeFocused();
+    await expect(view).toContainText("Goes to beacon");
+    await expect(step(page).getByRole("button", { name: "Check out #208 as a worktree in beacon…" })).toContainText("New folder refactor-lazy-sprites in beacon");
+    await view.click();
+    await expect.poll(() => new URL(page.url()).pathname).toBe("/s/beacon/");
+    expect(new URL(page.url()).searchParams.get("pr")).toBe("208");
+    await expect(page.locator("#preview-title")).toHaveText("refactor(styles): load sprites only when drawn");
+    await expect(page.locator("#hub-toggle")).toHaveAccessibleName("Switch. Working in beacon, main. Viewing pull request 208.");
+  });
+
+  test("a repository with no running checkout says so and offers Start; once it runs, its pull requests are listed", async ({ hub, hubContext }) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    expect((await page.request.post(`${hub.origin}/api/hub/sessions/beacon/stop`)).ok()).toBe(true);
+    await openWorkspaceSwitcher(page);
+    await expect(page.locator('[data-workspace-id="beacon"]')).toHaveAccessibleName(/Stopped/);
+    await expander(page, "beacon").click();
+    await expect(block(page, "beacon")).toContainText("No checkout of beacon is running.");
+    await expect(expander(page, "beacon")).toHaveAccessibleDescription("No checkout of beacon is running.");
+    const start = block(page, "beacon").locator('[data-pr-action="start"]');
+    await expect(start).toHaveText("Start beacon to list its pull requests");
+    await start.click();
+    // The page stays; the list arrives once the Hub says beacon runs.
+    await expect(prRows(page, "beacon")).toHaveCount(3);
+    expect(new URL(page.url()).pathname).toMatch(/^\/s\/atlas\//);
+    await expect(menu(page)).toBeVisible();
+  });
+});
+
+test.describe("another repository's pull requests on a phone", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+
+  test("expanded by a tap, 44px rows and actions; View lands in that repository's checkout", async ({ hub, hubContext }, testInfo) => {
+    const page = await hubContext.newPage();
+    await openAtlas(hub, page);
+    await openWorkspaceSwitcher(page, { tap: true });
+    await expectTouchTarget(expander(page, "beacon"), "beacon's pull requests", { width: 0, height: 44 });
+    await tapCentre(page, expander(page, "beacon"));
+    await expect(prRows(page, "beacon")).toHaveCount(3);
+    for (const control of await block(page, "beacon").locator("[role=option]").all()) {
+      await control.evaluate(element => element.scrollIntoView({ block: "nearest" }));
+      await expectTouchTarget(control, (await control.innerText()).split("\n")[0]!.trim(), { width: 0, height: 44 });
+      expect(await centreMiss(control)).toBeNull();
+    }
+    await block(page, "beacon").evaluate(element => element.scrollIntoView({ block: "center" }));
+    await captureScreenshot(page, testInfo, "switcher-touch-other-repository");
+    await tapCentre(page, prRow(page, 211, "beacon"));
+    await tapCentre(page, step(page).getByRole("button", { name: "View #211 in beacon" }));
+    await expect.poll(() => new URL(page.url()).searchParams.get("pr")).toBe("211");
+    expect(new URL(page.url()).pathname).toBe("/s/beacon/");
+    await expect(page.locator("#switcher-button")).toHaveAccessibleName(/Working in beacon, main\. Viewing pull request 211/);
+  });
+});
+
 test.describe("touch", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
 
@@ -318,8 +474,8 @@ test.describe("touch", () => {
     expect(await button.evaluate(element => element.closest("#touch-tab-bar") !== null && element.closest("[role=tablist]") === null)).toBe(true);
     await expect(button).toHaveAttribute("aria-haspopup", "dialog");
     await expectTouchTarget(button, "the switcher button");
-    await openWorkspaceSwitcher(page, { tap: true });
-    await expect(prRows(page).first()).toBeVisible();
+    await openSwitcher(page, { tap: true });
+    await expectTouchTarget(expander(page), "the pull requests' expander", { width: 0, height: 44 });
     for (const row of await page.locator("#hub-menu .switcher-row").all()) {
       await row.evaluate(element => element.scrollIntoView({ block: "nearest" }));
       const box = (await row.boundingBox())!;
@@ -348,8 +504,7 @@ test.describe("touch", () => {
     await openAtlas(hub, page);
     await expect.poll(() => new URL(page.url()).pathname).not.toBe("/s/atlas/");
     const started = new URL(page.url()).pathname;
-    await openWorkspaceSwitcher(page, { tap: true });
-    await expect(prRows(page).first()).toBeVisible();
+    await openSwitcher(page, { tap: true });
     await choosePullRequest(page, 639);
     await tapCentre(page, step(page).getByRole("button", { name: "View #639 here" }));
     await expect(menu(page)).toBeHidden();
@@ -405,8 +560,8 @@ test.describe("touch", () => {
         expect(written.ok, String(written.json)).toBe(true);
       }
       await page.reload();
-      await openWorkspaceSwitcher(page, { tap: true });
-      const row = page.locator('#switcher-pull-requests [data-pr-row="639"]');
+      await openSwitcher(page, { tap: true });
+      const row = prRow(page, 639);
       await expect(row.locator(".switcher-row-line2")).toContainText("✎ 10 pending");
       const parts = await row.locator(".switcher-row-line2 .switcher-part").evaluateAll(elements => elements.map(element => ({
         text: element.textContent!,
@@ -436,8 +591,7 @@ test.describe("touch", () => {
       const page = await hubContext.newPage();
       await page.setViewportSize({ width, height: 844 });
       await openAtlas(hub, page);
-      await openWorkspaceSwitcher(page, { tap: true });
-      await expect(prRows(page).first()).toBeVisible();
+      await openSwitcher(page, { tap: true });
       const toggle = page.locator('#hub-menu [data-switcher-menu-toggle="filter"]');
       await tapCentre(page, toggle);
       await expect(toggle).toHaveAttribute("aria-expanded", "true");
@@ -458,13 +612,12 @@ test.describe("touch landscape", () => {
   test("the sheet is two columns whose lists scroll, the sheet itself never does, and every control is 44px and taken", async ({ hub, hubContext }, testInfo) => {
     const page = await hubContext.newPage();
     await openAtlas(hub, page);
-    await openWorkspaceSwitcher(page, { tap: true });
-    await expect(prRows(page).first()).toBeVisible();
+    await openSwitcher(page, { tap: true });
     const shape = await page.evaluate(() => {
       const sheet = document.querySelector<HTMLElement>("#hub-menu")!;
       const lists = sheet.querySelector<HTMLElement>(".switcher-scroll")!.getBoundingClientRect();
       const status = sheet.querySelector<HTMLElement>("#switcher-status")!.getBoundingClientRect();
-      const whole = [...sheet.querySelectorAll<HTMLElement>("#switcher-pull-requests [role=option]")].filter(row => {
+      const whole = [...sheet.querySelectorAll<HTMLElement>('[data-pr-block="atlas"] [data-pr-row]')].filter(row => {
         const box = row.getBoundingClientRect();
         return box.top >= lists.top - 0.5 && box.bottom <= lists.bottom + 0.5;
       }).length;
@@ -479,11 +632,11 @@ test.describe("touch landscape", () => {
       await expectTouchTarget(control, (await control.getAttribute("aria-label")) ?? (await control.innerText()).trim().slice(0, 24), { width: 0, height: 44 });
     }
     await captureScreenshot(page, testInfo, "switcher-touch-landscape");
-    // Scrolled to its Pull requests, three whole rows fit.
-    await page.locator("#switcher-pull-requests-section").evaluate(section => section.scrollIntoView({ block: "start" }));
+    // Scrolled to its pull requests, three whole rows fit.
+    await block(page).evaluate(element => element.scrollIntoView({ block: "start" }));
     const whole = await page.evaluate(() => {
       const lists = document.querySelector<HTMLElement>("#hub-menu .switcher-scroll")!.getBoundingClientRect();
-      return [...document.querySelectorAll<HTMLElement>("#switcher-pull-requests [role=option]")].filter(row => {
+      return [...document.querySelectorAll<HTMLElement>('[data-pr-block="atlas"] [data-pr-row]')].filter(row => {
         const box = row.getBoundingClientRect();
         return box.top >= lists.top - 0.5 && box.bottom <= lists.bottom + 0.5;
       }).length;
