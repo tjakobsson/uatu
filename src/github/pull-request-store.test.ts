@@ -87,6 +87,26 @@ describe("PullRequestStore selection", () => {
     expect(store.scopedNumber()).toBe(627);
   });
 
+  test("a pick stays a pick when GitHub stops answering about the branch, if it answered before", () => {
+    const store = new PullRequestStore();
+    store.state = { ...store.state, repositoryId: "repo" };
+    const answer = (status: GithubSummary["status"], number?: number): GithubSummary => ({
+      status, mock: true, repository: null, viewer: "octo-reviewer", checkedAt: 0, stale: false,
+      ...(number === undefined ? {} : { pullRequest: { number } as PullRequestSummary }),
+    });
+    store.select(639);
+    // Never answered: a preview, not a pick.
+    store.applySummary(answer("no-credential"));
+    expect(store.scopedNumber()).toBeNull();
+    store.applySummary(answer("ready", 642));
+    expect(store.scopedNumber()).toBe(639);
+    // The credential goes: the pick stays, against the branch's last known #642.
+    store.applySummary(answer("no-credential"));
+    expect(store.scopedNumber()).toBe(639);
+    store.select(642);
+    expect(store.scopedNumber()).toBeNull();
+  });
+
   test("a pull request whose head is the checked-out branch is never a pick", () => {
     const store = new PullRequestStore();
     withBranchPullRequest(store, null);

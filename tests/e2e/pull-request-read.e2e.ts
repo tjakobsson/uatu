@@ -209,7 +209,7 @@ test.describe("desktop", () => {
     await expect(banner(page)).toContainText("GitHub rate limit reached.");
   });
 
-  test("a file open when sending pauses: the tabs row's Review says so", async ({ page, request }) => {
+  test("a file open when sending pauses: the tabs row's Review says so; without a credential the sidebar keeps naming the viewed pull request", async ({ page, request }) => {
     await resetGithub(page, request);
     await page.goto("/?pr=639&path=docs/terminal.md");
     await expect(page.locator("#preview h1", { hasText: "Terminal" })).toBeVisible();
@@ -221,6 +221,14 @@ test.describe("desktop", () => {
     await expect(review).toHaveAccessibleDescription(/rate limit is exhausted; sending is paused/);
     await expect(review).toHaveAttribute("title", /rate limit is exhausted/);
 
+    // No credential: the preview still shows #639, and so does the sidebar.
+    await chooseScenario(page, "no-credential");
+    await expect(pane(page).locator(".gh-connect")).toBeVisible();
+    await expect(page.locator("#preview-path")).toContainText("#639");
+    await expect(paneNumber(page)).toHaveText(/#639$/);
+    await expect(page.locator("#switcher-chip-viewing")).toContainText("Viewing #639");
+    await expect(page.locator("#pr-scope-bar")).toContainText("PR #639");
+    await expect(page.locator('[data-pane-id="files"] > .pane-header h2')).toContainText("PR #639 files");
   });
 
   test("unavailable: the banner says GitHub couldn't be reached; once it answers, Retry clears the banner and the pane", async ({ page, request }) => {

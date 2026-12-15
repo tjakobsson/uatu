@@ -118,6 +118,9 @@ export class PullRequestStore {
   private readonly knownPending = new Map<number, number>();
   // Page-local: the URL's `?pr=` restores it on reload and Back/Forward.
   private selected: number | null = null;
+  // The branch's own pull request number (null: none) as GitHub last said
+  // on this branch; undefined until it has.
+  private knownBranchNumber: number | null | undefined = undefined;
   private readonly listeners = new Set<Listener>();
   private repositoryKey = "";
   // Page-local: the Git repository chosen in the switcher (or by a pull
@@ -159,9 +162,13 @@ export class PullRequestStore {
   scopedNumber(): number | null {
     const summary = this.state.summary;
     // Without an answer about the branch (no credential, GitHub down with no
-    // last result) a `?pr=` URL is just a preview, not a pick.
-    if (!summary || (!summary.pullRequest && summary.status !== "no-pull-request")) return null;
-    const scoped = scopedPullRequestNumber(this.selected, this.branchNumber());
+    // last result) a `?pr=` URL is just a preview, not a pick, unless an
+    // earlier answer on this branch said which pull request is its own: then
+    // a pick stays a pick, and the sidebar keeps naming it as the preview
+    // does.
+    const answered = summary !== null && (Boolean(summary.pullRequest) || summary.status === "no-pull-request");
+    if (!answered && this.knownBranchNumber === undefined) return null;
+    const scoped = scopedPullRequestNumber(this.selected, answered ? this.branchNumber() : this.knownBranchNumber!);
     // A pull request whose head is the checked-out branch is the branch's
     // own even when the summary no longer names it (a reload after it left
     // the summary): never a pick.
@@ -194,6 +201,8 @@ export class PullRequestStore {
     const previousRepositoryId = this.state.repositoryId;
     const repositoryChanged = (repository?.id ?? null) !== previousRepositoryId;
     this.repositoryKey = key;
+    // Another branch's own pull request is unknown until GitHub says.
+    if (repositoryChanged || (repository?.metadata.branch ?? null) !== this.state.branch) this.knownBranchNumber = undefined;
     this.state = { ...this.state, repositoryId: repository?.id ?? null, branch: repository?.metadata.branch ?? null };
     if (repositoryChanged) {
       this.details.clear();
@@ -319,6 +328,7 @@ export class PullRequestStore {
   // pull request, so only a real pick of another pull request scopes.
   applySummary(summary: GithubSummary): void {
     if (summary.pullRequest && this.selected === summary.pullRequest.number) this.selected = null;
+    if (summary.pullRequest || summary.status === "no-pull-request") this.knownBranchNumber = summary.pullRequest?.number ?? null;
     if (summary.pullRequest) this.knownPending.set(summary.pullRequest.number, summary.pullRequest.viewerPendingComments);
     if (summary.repository && this.state.repositoryId) this.githubNames.set(this.state.repositoryId, `${summary.repository.owner}/${summary.repository.name}`);
     const retry = retryAfterSummary(this.state.retry, this.state.summary?.status ?? null, summary.status);
