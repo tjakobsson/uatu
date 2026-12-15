@@ -51,7 +51,7 @@ UATU_CAPTURE_CHAT_SCREENSHOTS=1 bunx playwright test \
   --project=e2e --workers=1
 ```
 
-Captures use Playwright's per-test `test-results/` output paths and PNG report attachments through `tests/e2e/evidence.ts`. These outputs are ignored by Git; the tests do not write to this documentation directory. Leave `UATU_E2E_SCREENSHOTS_DIR` unset for local-only output (the shared evidence helper can otherwise copy captures to an explicitly chosen evidence folder).
+Captures use Playwright's per-test `test-results/` output paths and PNG report attachments through `tests/e2e/evidence.ts`. These outputs are ignored by Git; the tests do not write to this documentation directory. The gallery specs are skipped unless `UATU_CAPTURE_CHAT_SCREENSHOTS=1` and capture regardless of `UATU_E2E_EVIDENCE`. Leave `UATU_E2E_SCREENSHOTS_DIR` unset for local-only output (the shared evidence helper can otherwise copy captures to an explicitly chosen evidence folder). Other e2e specs take screenshots only when `UATU_E2E_EVIDENCE=1` or `UATU_E2E_SCREENSHOTS_DIR` is set.
 
 To select only the two hold frames from the desktop gallery writer:
 

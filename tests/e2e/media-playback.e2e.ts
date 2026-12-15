@@ -4,7 +4,7 @@ import { promises as fs } from "node:fs";
 import { workspacePath } from "./config";
 import { wavFixture, mp4Fixture, truncatedMediaFixture } from "./media-fixtures";
 import { fillFilesQuery, treeRow } from "./tree-helpers";
-import { captureScreenshot, evidencePath, recordEvidence, saveEvidence } from "./evidence";
+import { captureScreenshot, evidencePath, evidenceRequested, recordEvidence, saveEvidence } from "./evidence";
 
 const test = withEngineBrowsers(base);
 attachPageDiagnosticsOnFailure(test);
@@ -226,10 +226,12 @@ for (const engine of ["chromium", "webkit"] as const) {
       expect(frame.pixel[2]).toBeGreaterThan(150);
       await expect(dock(page).getByRole("button", { name: "Pause", exact: true })).toBeVisible();
       await expect(dock(page).getByRole("slider", { name: "Playback position" })).toBeVisible();
-      await page.evaluate(() => document.fonts.ready);
-      const screenshot = evidencePath(info, `${engine}-native-h264.png`);
-      await page.screenshot({ path: screenshot, animations: "disabled", caret: "hide" });
-      await recordEvidence(info, screenshot);
+      if (evidenceRequested()) {
+        await page.evaluate(() => document.fonts.ready);
+        const screenshot = evidencePath(info, `${engine}-native-h264.png`);
+        await page.screenshot({ path: screenshot, animations: "disabled", caret: "hide" });
+        await recordEvidence(info, screenshot);
+      }
       const fullscreen = dock(page).getByRole("button", { name: "Fullscreen video" });
       if (await fullscreen.isVisible()) {
         await fullscreen.click();

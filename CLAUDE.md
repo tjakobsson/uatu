@@ -308,8 +308,11 @@ is path-filtered (`.github/workflows/desktop-ci.yml`); it builds with plain
   `hubWorkspaceUrl()`.
 - **Tests never write into `openspec/`.** E2E screenshots and evidence
   reports go to Playwright's `test-results/` and the HTML report through
-  `tests/e2e/evidence.ts`. A change's `screenshots/` folder is PR evidence,
-  assembled at PR time by running the relevant suite with
+  `tests/e2e/evidence.ts`. Screenshots are opt-in: `captureScreenshot` (and
+  any helper that only produces evidence) does nothing unless
+  `UATU_E2E_EVIDENCE=1` (attach to the report) or `UATU_E2E_SCREENSHOTS_DIR`
+  is set; a test must never depend on one. A change's `screenshots/` folder
+  is PR evidence, assembled at PR time by running the relevant suite with
   `UATU_E2E_SCREENSHOTS_DIR=openspec/changes/<change>/screenshots`; it
   travels with the change to the archive. `tests/evidence-discipline.test.ts`
   fails any test that names a change folder.

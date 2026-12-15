@@ -1,7 +1,7 @@
 import type { APIRequestContext, Page } from "@playwright/test";
 
 import { openChatPanel } from "./chat-helpers";
-import { captureScreenshot, recordEvidence, saveEvidence } from "./evidence";
+import { captureScreenshot, evidenceRequested, recordEvidence, saveEvidence } from "./evidence";
 import { expect, test as base } from "./fixtures";
 import { withEngineBrowsers } from "./page-diagnostics";
 import { expectWorkLayoutReady, expectWorkTranscriptBudget } from "./work-panel-assertions";
@@ -1183,8 +1183,10 @@ for (const browserName of ["chromium", "webkit"] as const) test.describe(`steeri
       // Assert at the sample before potentially slow artifact I/O.
       expect(accepted).toHaveLength(0);
       const path = info.outputPath(`hold-${browserName}-${theme}-${scene.width}-vv${scene.visual}-${ms}ms.png`);
-      await page.screenshot({ path });
-      await recordEvidence(info, path);
+      if (evidenceRequested()) {
+        await page.screenshot({ path });
+        await recordEvidence(info, path);
+      }
     }
     await saveEvidence(info, `hold-${browserName}-${theme}-${scene.width}-vv${scene.visual}-frames.json`, JSON.stringify({ original, frames }, null, 2));
     expect(await send.boundingBox()).toEqual(original);
