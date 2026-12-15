@@ -1523,9 +1523,9 @@ export function createHubFetchHandler(deps: HubDeps) {
     // origin and send no Hub cookie, so the session authorizes each request
     // by its view token alone (api/exclusions.yaml, workspace-html-view).
     // GET/HEAD only; nothing else on the prefix reaches a session. A stopped
-    // or unknown workspace gets exactly the session's answer to a token it
-    // never minted, so an anonymous caller learns nothing about which
-    // workspaces exist or run.
+    // or unknown workspace, or a non-canonical spelling of a slug, gets
+    // exactly the session's answer to a token it never minted, so an
+    // anonymous caller learns nothing about which workspaces exist or run.
     const htmlViewMatch = parseSessionPath(pathname);
     if (htmlViewMatch) {
       const htmlViewClass = classifySessionPath(request.method, htmlViewMatch.suffix);
@@ -1535,6 +1535,10 @@ export function createHubFetchHandler(deps: HubDeps) {
       if (htmlViewClass === "html-view") {
         let workspaceId: string | null = null;
         try { workspaceId = decodeURIComponent(htmlViewMatch.workspaceId); } catch { /* Answered 404 below. */ }
+        // Only the canonical spelling names a workspace: the path is
+        // forwarded as written, and an encoded slug (`%6Dyproject`) would
+        // reach the session outside its base prefix and answer differently.
+        if (workspaceId !== null && encodeURIComponent(workspaceId) !== htmlViewMatch.workspaceId) workspaceId = null;
         const running = workspaceId === null ? undefined : sessions.get(workspaceId);
         if (!running) return framedAsProxied(htmlViewRefusal(request));
         return proxyHttp(request, running);

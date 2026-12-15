@@ -73,6 +73,24 @@ function quote(value: string): string {
   return JSON.stringify(value);
 }
 
+const XLINK_NAMESPACE = "http://www.w3.org/1999/xlink";
+
+// A link's target as written: an `a` element's `href`, else (an SVG link)
+// its `xlink:href`; null for anything else. `a[href]` alone misses the
+// XLink-namespaced attribute.
+export function linkHref(element: Element): string | null {
+  if (element.localName !== "a") return null;
+  return element.getAttribute("href") ?? element.getAttributeNS(XLINK_NAMESPACE, "href");
+}
+
+// The link the element is in (itself included), HTML or SVG.
+export function closestLink(element: Element): Element | null {
+  for (let current: Element | null = element; current; current = current.parentElement) {
+    if (linkHref(current) !== null) return current;
+  }
+  return null;
+}
+
 // The element's role: explicit, else implicit from its tag, else null for a
 // generic element whose children are listed in its place.
 export function roleOf(element: Element): string | null {
@@ -81,7 +99,7 @@ export function roleOf(element: Element): string | null {
   const tag = element.tagName.toLowerCase();
   if (/^h[1-6]$/.test(tag)) return "heading";
   switch (tag) {
-    case "a": return element.hasAttribute("href") ? "link" : null;
+    case "a": return linkHref(element) !== null ? "link" : null;
     case "button": case "summary": return "button";
     case "input": {
       const type = (element.getAttribute("type") ?? "").toLowerCase();
@@ -218,7 +236,7 @@ export function buildSnapshot(root: Element, refs: RefTable): Snapshot {
     }
     if (name) text += ` ${quote(name)}`;
     if (role === "link") {
-      const href = element.getAttribute("href") ?? "";
+      const href = linkHref(element) ?? "";
       if (href) text += ` → ${clip(href, HREF_MAX)}`;
     }
     return text + fieldState(element, role);

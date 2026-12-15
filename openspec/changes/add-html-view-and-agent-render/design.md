@@ -125,12 +125,16 @@ change named in the proposal.
 - **HTML responses only:** the server injects the bridge script tag and the
   source-line attributes (D4). A file that is not valid UTF-8 is annotated
   byte for byte (read and written as latin1) and served without a charset, so
-  its own declaration decides.
+  its own declaration decides. The same splice removes every authored
+  `referrerpolicy` attribute and rewrites a `<meta name="referrer">` to
+  `content="no-referrer"`, so markup cannot lift the route's `no-referrer`
+  and send the token URL to a third party.
 - **Hub.** `classifySessionPath` gains a class for this prefix. The Hub
   forwards it without its cookie check, with no CSRF, and only for `GET` and
   `HEAD`. The session authorizes by the token. A stopped or unknown
-  workspace gets the same answer as a refused token (one builder in
-  `session-contract/`), so anonymous probes cannot tell which workspaces run.
+  workspace, or a non-canonical spelling of a slug, gets the same answer as
+  a refused token (one builder in `session-contract/`), so anonymous probes
+  cannot tell which workspaces run.
   The new private exception is recorded in `api/exclusions.yaml`.
 
 *Alternatives considered:*
@@ -338,12 +342,22 @@ per group, and leave the planned `uatu-chat` name unchanged.
   It is the same risk `add-chat-as-unit` accepts.
 - [A token in URLs can leak through copy and paste] → Read-only, one root,
   one hour idle expiry, the same file policy as the logged-in user, revoked
-  on restart, and `Referrer-Policy: no-referrer`.
+  on restart, and `Referrer-Policy: no-referrer`, which authored
+  `referrerpolicy` attributes and referrer `<meta>` elements cannot lift (the
+  server removes or rewrites them). A page script can still set a policy at
+  runtime, which needs scripts on.
 - [Splicing attributes into HTML could break pages that compare markup
   byte for byte] → Rare. Only start tags change. Source view and Diff show
   the untouched file.
 - [Page scripts can forge bridge messages] → Validated payloads. The effect
-  is limited to draft text the user reviews and render results.
+  is limited to draft text the user reviews and render results. In review
+  mode a forged confirmed pick can also add a review comment: it shows in
+  the panel on the user's devices, can be removed, and is never sent without
+  the user's Send.
+- [An external document reached by script-driven navigation could forge the
+  bridge's `ready` and receive later render commands] → It needs scripts on
+  (already an accepted risk, below) and a destination that speaks Uatu's
+  bridge protocol.
 - [A page with scripts on can navigate its own frame away from the token
   route, for example a button whose handler sets `location`] → CSP has no
   supported navigation directive. Link clicks the agent makes are checked

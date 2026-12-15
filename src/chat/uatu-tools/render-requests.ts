@@ -35,6 +35,9 @@
  *   then rather than at the next call's claim timeout. The next call for
  *   that conversation fails at once with "render page lost", as a timed-out
  *   holder's would; the one after says there is no page.
+ * - A page belongs to the user whose tab opened it. When the latest prompter
+ *   is someone else, a request for the existing page fails at once with
+ *   "no page" and is not published: the new prompter opens their own.
  */
 
 import { randomBytes, randomUUID } from "node:crypto";
@@ -223,6 +226,11 @@ export class RenderRequests {
       return Promise.reject(released
         ? new RenderRequestError("page-lost", PAGE_LOST_MESSAGE)
         : new RenderRequestError("no-page", "There is no render page; call render_open first."));
+    }
+    if (!newPage && page!.user !== user) {
+      // The page is another user's (an earlier prompter's tab holds it): the
+      // new prompter must not reach it with that tab's claim id.
+      return Promise.reject(new RenderRequestError("no-page", "There is no render page for the user who sent the latest message; call render_open first."));
     }
     const event: RenderRequestEvent = {
       type: "render.request",

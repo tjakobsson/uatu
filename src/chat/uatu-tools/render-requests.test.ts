@@ -124,6 +124,30 @@ describe("render requests", () => {
     expect((await click).data).toEqual({ changed: true });
   });
 
+  test("a new prompter cannot act on the previous prompter's page: no-page, nothing published, the page kept", async () => {
+    const { requests, events, pages } = fixture();
+    const open = requests.request("opencode:a", "open", {}, { newPage: true });
+    requests.claim("req-1", "alice");
+    requests.result("req-1", "alice", { claimId: "claim-1", page: "a.html", data: null });
+    await open;
+    requests.prompters.record("opencode:a", "bob");
+    const error = await rejection(requests.request("opencode:a", "click", { ref: "e1" }));
+    expect(error.code).toBe("no-page");
+    expect(error.message).toContain("render_open");
+    expect(events).toHaveLength(1);
+    expect(requests.inFlight()).toBe(0);
+    expect(requests.pageOf("opencode:a")).toBe("a.html");
+    expect(pages).toEqual([["opencode:a", "a.html"]]);
+    // Bob opens his own page; it replaces Alice's.
+    const bobOpen = requests.request("opencode:a", "open", {}, { newPage: true });
+    expect(events.at(-1)).toMatchObject({ user: "bob" });
+    expect(events.at(-1)?.claimId).toBeUndefined();
+    requests.claim(events.at(-1)!.requestId, "bob");
+    requests.result(events.at(-1)!.requestId, "bob", { claimId: "claim-2", page: "b.html", data: null });
+    await bobOpen;
+    expect(requests.pageOf("opencode:a")).toBe("b.html");
+  });
+
   test("acting with no render page fails at once", async () => {
     const { requests, events } = fixture();
     expect((await rejection(requests.request("opencode:a", "click", {}))).code).toBe("no-page");

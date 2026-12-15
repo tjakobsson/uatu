@@ -53,6 +53,18 @@ document.getElementById("routed").addEventListener("click", event => { event.pre
 </script>
 </body></html>
 `;
+// Inline SVG links: one leaving the workspace through `xlink:href` (the
+// XLink namespace, which `a[href]` does not match), and one into the
+// workspace through `xlink:href` with no explicit role.
+const SVG_LINKS_PAGE = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>SVG links fixture</title></head>
+<body><h1>SVG links</h1>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="240" height="120" viewBox="0 0 240 120">
+<a role="link" aria-label="SVG away" xlink:href="${EXTERNAL_URL}"><rect width="240" height="50" fill="rgb(0, 96, 192)"/><text x="10" y="30">SVG away</text></a>
+<a xlink:href="other.html"><rect y="60" width="240" height="50" fill="rgb(0, 160, 96)"/><text x="10" y="90">SVG other</text></a>
+</svg>
+</body></html>
+`;
 // The external document records every message its window receives.
 const EXTERNAL_PAGE = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>External</title></head>
@@ -73,6 +85,7 @@ const FIXTURES = {
   "site/styled.css": STYLED_CSS,
   "site/links.html": LINKS_PAGE,
   "site/based.html": BASED_PAGE,
+  "site/svg-links.html": SVG_LINKS_PAGE,
 };
 
 // What the user sees and holds: the preview's file and scroll, the
@@ -293,6 +306,22 @@ test.describe("agent render operations", () => {
     expect(resultText(followed)).toContain("Navigating to site/other.html.");
     expect(resultText(await renderTool(request, "render_snapshot"))).toContain('heading 1 "Another page"');
     expect(page.frames().some(frame => frame.url().startsWith(EXTERNAL_ORIGIN))).toBe(false);
+  });
+
+  test("SVG links are guarded like HTML links: an external xlink:href is not followed, a workspace one is followed by hand", async ({ page, request }) => {
+    await serveExternalPage(page);
+    await renderTool(request, "render_open", { path: "site/svg-links.html" });
+    const snapshot = resultText(await renderTool(request, "render_snapshot"));
+    const away = await renderTool(request, "render_click", { ref: refFor(snapshot, /link "SVG away"/) });
+    expect(away.isError, resultText(away)).toBeUndefined();
+    expect(resultText(away)).toContain(`leads outside the workspace (${EXTERNAL_URL}) and was not followed`);
+    expect(resultText(await renderTool(request, "render_snapshot"))).toContain('heading 1 "SVG links"');
+    expect(page.frames().some(frame => frame.url().startsWith(EXTERNAL_ORIGIN))).toBe(false);
+
+    expect(snapshot).toMatch(/link "SVG other" → other\.html \[ref=/);
+    const followed = await renderTool(request, "render_click", { ref: refFor(snapshot, /link "SVG other"/) });
+    expect(resultText(followed)).toContain("Navigating to site/other.html.");
+    expect(resultText(await renderTool(request, "render_snapshot"))).toContain('heading 1 "Another page"');
   });
 
   test("a link a page script cancels (a script router) keeps the page", async ({ request }) => {

@@ -79,6 +79,15 @@ Rendered pages and the workspace files they reference SHALL be served read-only 
 - **WHEN** a Hub-served session's sandboxed page requests a token-route file
 - **THEN** the Hub forwards it to the session, which authorizes it by the token alone
 
+#### Scenario: Markup cannot send the token URL as a referrer
+- **WHEN** a served page sets `referrerpolicy="unsafe-url"` on an element or has `<meta name="referrer" content="unsafe-url">`
+- **THEN** the served markup carries no `referrerpolicy` attribute and the meta says `no-referrer`
+- **AND** every other byte of the page is unchanged
+
+#### Scenario: An encoded workspace slug reveals nothing
+- **WHEN** an anonymous request names a running workspace's slug in a percent-encoded spelling
+- **THEN** the Hub answers exactly as it does for an unknown workspace
+
 ### Requirement: External resources are blocked unless allowed per file
 By default a rendered page SHALL load resources only from its token path. A visible per-file "Allow external resources" control SHALL let the page load resources from other hosts. The choice SHALL persist per device and file, and be shown while it is on.
 

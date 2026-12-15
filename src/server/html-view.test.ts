@@ -7,6 +7,7 @@ import { HUB_PUBLIC_HOST_HEADER } from "../session-contract/headers";
 import { htmlViewRefusal } from "../session-contract/html-view-refusal";
 import { SESSION_HTML_VIEW_PREFIX } from "../session-contract/paths";
 import { createHtmlViewHandler, HTML_VIEW_SEGMENT, htmlViewCsp, mintHtmlViewUrl, type HtmlViewMode } from "./html-view";
+import { transformHtmlViewPage } from "./html-view-bridge";
 import { createHtmlViewTokenTable, HTML_VIEW_TOKEN_IDLE_MS } from "./html-view-tokens";
 import type { WatchEntry } from "./roots";
 
@@ -235,6 +236,31 @@ describe("html view route", () => {
     const modernResponse = await fetchPage("modern.html");
     expect(modernResponse.headers.get("content-type")).toBe("text/html;charset=utf-8");
     expect(await modernResponse.text()).toContain("<p>café</p>");
+  });
+
+  test("authored referrer policies are taken out of served HTML in every mode, UTF-8 or not", async () => {
+    // Markup must not lift the route's Referrer-Policy and send the token URL
+    // to a third party (x and xn admit external requests).
+    const markup = '<!doctype html><html><head><meta name="referrer" content="unsafe-url"></head><body><img src="https://t.example/p.gif" referrerpolicy="unsafe-url"><iframe srcdoc="<meta name=referrer content=unsafe-url><img src=&quot;https://t.example/s.gif&quot; referrerpolicy=unsafe-url>"></iframe><p>caf';
+    await writeFile(path.join(site, "referrer.html"), `${markup}é</p></body></html>`);
+    const legacy = Buffer.concat([Buffer.from(markup, "latin1"), Buffer.from([0xe9]), Buffer.from("</p></body></html>", "latin1")]);
+    await writeFile(path.join(site, "referrer-legacy.html"), legacy);
+    const tokens = createHtmlViewTokenTable();
+    const handler = createHtmlViewHandler({ tokens, getPolicy: () => ({ entries }), basePath: BASE, newNonce: () => "N", transformHtml: transformHtmlViewPage });
+    for (const mode of ["w", "x", "wn", "xn"] as const) {
+      for (const name of ["referrer.html", "referrer-legacy.html"]) {
+        const page = mintHtmlViewUrl({ tokens, entries, basePath: BASE, documentId: path.join(site, name), mode })!;
+        const response = await handler(new Request(`http://127.0.0.1${page}`));
+        expect(response.headers.get("referrer-policy")).toBe("no-referrer");
+        const bytes = Buffer.from(await response.arrayBuffer());
+        const text = bytes.toString("latin1");
+        expect(text).not.toContain("referrerpolicy");
+        expect(text).not.toContain("unsafe-url");
+        expect(text).toContain('content="no-referrer"');
+        // The page's own bytes survive: é stays one 0xE9 byte in the legacy page.
+        expect(bytes.includes(name === "referrer.html" ? Buffer.from("café") : Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x3c]))).toBe(true);
+      }
+    }
   });
 
   test("the bridge script is served under the token path in every mode, with the route's headers", async () => {

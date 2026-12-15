@@ -11,7 +11,7 @@
 // mutations it caused, and the scroll position.
 
 import { isRenderWrapperPath, renderPagePath, renderWrapperUrl } from "../../shared/render-wrapper-url";
-import { nameOf, roleOf } from "./snapshot";
+import { closestLink, linkHref, nameOf, roleOf } from "./snapshot";
 
 export type Navigation =
   | { kind: "page"; url: string }
@@ -116,7 +116,9 @@ async function observe(context: ActionContext, run: () => Navigation | undefined
 export async function clickElement(context: ActionContext, element: Element): Promise<ActionOutcome> {
   const win = context.window;
   element.scrollIntoView?.({ block: "center", inline: "nearest" });
-  const anchor = element.closest("a[href]") as HTMLAnchorElement | null;
+  // HTML or SVG (whose `xlink:href` an `a[href]` selector misses): either
+  // would otherwise navigate the frame natively.
+  const anchor = closestLink(element);
   // Named as it was clicked: a handler may change the name.
   const clicked = label(element);
   const { navigation, change } = await observe(context, () => {
@@ -131,7 +133,7 @@ export async function clickElement(context: ActionContext, element: Element): Pr
     // (a <base> element moves it).
     const guard = (event: Event) => {
       if (decided || !anchor || !anchor.contains(event.target as Node)) return;
-      const href = anchor.getAttribute("href") ?? "";
+      const href = linkHref(anchor) ?? "";
       let resolved = href;
       try { resolved = new URL(href, win.document.baseURI).href; } catch { /* classified as written */ }
       decided = classifyLink(resolved, win.location.href);

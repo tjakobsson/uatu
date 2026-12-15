@@ -960,6 +960,10 @@ describe("hub end to end", () => {
       expect(running.headers.find(([name]) => name === "content-security-policy")?.[1], shape.name).toStartWith("sandbox;");
       expect(await answer("nosuch", shape.suffix, shape.init), shape.name).toEqual(running);
       expect(await answer("%E0%A4%A", shape.suffix, shape.init), shape.name).toEqual(running);
+      // An encoded spelling of the running workspace's slug is not that
+      // workspace: the session would see a path outside its base prefix.
+      expect(await answer("%6Dyproject", shape.suffix, shape.init), shape.name).toEqual(running);
+      expect(await answer("myprojec%74", shape.suffix, shape.init), shape.name).toEqual(running);
     }
   });
 

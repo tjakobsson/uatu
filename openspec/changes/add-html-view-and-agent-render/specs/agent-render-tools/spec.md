@@ -80,6 +80,7 @@ The `uatu-render` group SHALL offer `render_open`, `render_screenshot`, `render_
 - **WHEN** a click follows a link to a workspace page
 - **THEN** the render page shows that page
 - **AND** a link to an external site is not followed and the result says so
+- **AND** an SVG link (`href` or `xlink:href`) is treated the same way
 
 ### Requirement: The user's open tab carries out render work
 Render work SHALL run in a visible Uatu tab of the conversation's workspace belonging to the Hub user who sent the conversation's latest prompt, whichever conversation that tab shows, in a hidden frame that leaves the user's view unchanged. The first such tab to accept performs it; with none, the tool fails within a bounded time and says why.
@@ -107,6 +108,11 @@ Render work SHALL run in a visible Uatu tab of the conversation's workspace belo
 #### Scenario: The performing tab goes away
 - **WHEN** the tab holding the render page is closed or hidden
 - **THEN** the next render call returns an error saying the render page was lost and to call `render_open` again
+
+#### Scenario: A new prompter does not reach the previous prompter's page
+- **WHEN** Alice's tab holds the conversation's render page and Bob then prompts the conversation
+- **THEN** a render call for the existing page fails at once with the no-page error asking for `render_open`
+- **AND** no tab receives the request, so Alice's page is unchanged
 
 ### Requirement: Render results are bounded and attributed
 Each render call SHALL be bounded in time and result size, settle exactly once, and appear in the conversation's timeline as an ordinary tool call.

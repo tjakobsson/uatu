@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
+import { fromHtml } from "hast-util-from-html";
+
 import { annotateHtmlLines } from "./html-lines";
 
 const BRIDGE = '<script src="/b.js" nonce="n"></script>';
@@ -97,5 +99,115 @@ describe("annotateHtmlLines", () => {
     const out = annotateHtmlLines(source, BRIDGE);
     expect(strip(out)).toBe(source);
     expect(out.match(/data-uatu-lines/g)).toHaveLength(2);
+  });
+  test("authored referrer policies are removed, so the capability URL never leaves as a referrer", () => {
+    // The token route sends Referrer-Policy: no-referrer; markup could lift it
+    // per request or for the document.
+    const source = [
+      "<!doctype html><html><head>",
+      '<meta name="referrer" content="unsafe-url">',
+      "<META NAME=Referrer CONTENT='origin'>",
+      '<meta name="viewport" content="width=device-width">',
+      '<link rel=stylesheet href="https://cdn.example/a.css" referrerpolicy="unsafe-url">',
+      "</head><body>",
+      '<img src="https://t.example/p.gif" REFERRERPOLICY=unsafe-url alt=x>',
+      "<a href='https://t.example/' referrerpolicy = 'unsafe-url'>l</a>",
+      '<iframe src="https://t.example/f" referrerpolicy></iframe>',
+      '<svg><image href="https://t.example/i.png" referrerpolicy="unsafe-url"/></svg>',
+      "<template><img src=https://t.example/t.gif referrerpolicy=unsafe-url></template>",
+      "<p data-note='referrerpolicy=unsafe-url'>text referrerpolicy=unsafe-url</p>",
+      "</body></html>",
+    ].join("\n");
+    const out = annotateHtmlLines(source, BRIDGE);
+    expect(out.toLowerCase()).not.toMatch(/<[^>]*\sreferrerpolicy/);
+    expect(out).not.toContain("unsafe-url\"");
+    expect(out).toContain('<meta data-uatu-lines="2-2" name="referrer" content="no-referrer">');
+    expect(out).toContain('<META data-uatu-lines="3-3" NAME=Referrer content="no-referrer">');
+    expect(out).toContain('<meta data-uatu-lines="4-4" name="viewport" content="width=device-width">');
+    expect(out).toContain('<img data-uatu-lines="7-7" src="https://t.example/p.gif"  alt=x>');
+    expect(out).toContain("<p data-uatu-lines=\"12-12\" data-note='referrerpolicy=unsafe-url'>text referrerpolicy=unsafe-url</p>");
+    // Everything but the removed attributes and the rewritten meta values is unchanged.
+    const expected = source
+      .replace('content="unsafe-url"', 'content="no-referrer"')
+      .replace("CONTENT='origin'", 'content="no-referrer"')
+      .replace(' referrerpolicy="unsafe-url">', " >")
+      .replace("REFERRERPOLICY=unsafe-url", "")
+      .replace(" referrerpolicy = 'unsafe-url'", " ")
+      .replace(" referrerpolicy></iframe>", " ></iframe>")
+      .replace(' referrerpolicy="unsafe-url"/>', " />")
+      .replace(" referrerpolicy=unsafe-url></template>", " ></template>");
+    expect(strip(out)).toBe(expected);
+  });
+  test("a duplicate referrerpolicy cannot take over once the first is removed", () => {
+    const out = annotateHtmlLines("<img referrerpolicy=no-referrer REFERRERPOLICY='unsafe-url' src=x><meta name=referrer content=origin content=unsafe-url>", BRIDGE);
+    expect(out.toLowerCase()).not.toContain("referrerpolicy");
+    expect(out).toContain('<meta data-uatu-lines="1-1" name=referrer content="no-referrer" content="no-referrer">');
+    expect(strip(out)).toBe('<img   src=x><meta name=referrer content="no-referrer" content="no-referrer">');
+  });
+
+  // A srcdoc document's requests carry the parent's (token) URL as referrer, so
+  // the markup inside the attribute is neutralized too, as its own document.
+  const srcdocOf = (html: string): string => {
+    const iframe = (fromHtml(html, { fragment: true }).children as Array<{ tagName?: string; properties?: { srcDoc?: string } }>)
+      .find(child => child.tagName === "iframe");
+    return iframe!.properties!.srcDoc!;
+  };
+
+  test("referrer policies inside a srcdoc are neutralized, and only its value changes", () => {
+    const inner = '<meta name=referrer content=unsafe-url><img src="https://t.example/p.gif" referrerpolicy="unsafe-url"><p title=\'a&b\'>x</p>';
+    const encoded = inner.replaceAll("&", "&amp;").replaceAll('"', "&quot;");
+    const source = `<p>before</p><iframe title="t" srcdoc="${encoded}" width=1></iframe><p>after</p>`;
+    const out = annotateHtmlLines(source, BRIDGE);
+    expect(out.toLowerCase()).not.toContain("referrerpolicy");
+    expect(out).not.toContain("unsafe-url");
+    // The srcdoc gets neither line annotations nor the bridge.
+    expect(srcdocOf(out)).toBe('<meta name=referrer content="no-referrer"><img src="https://t.example/p.gif" ><p title=\'a&b\'>x</p>');
+    const neutralized = srcdocOf(out).replaceAll("&", "&amp;").replaceAll('"', "&quot;");
+    expect(strip(out)).toBe(source.replace(`srcdoc="${encoded}"`, `srcdoc="${neutralized}"`));
+  });
+
+  test("single-quoted and unquoted srcdoc values are neutralized, keeping other bytes", () => {
+    const single = "<iframe srcdoc='<img src=x referrerpolicy=\"unsafe-url\">'></iframe>";
+    const unquoted = "<iframe SRCDOC=&lt;img&#32;src=x&#32;referrerpolicy=unsafe-url&gt;></iframe>";
+    for (const source of [single, unquoted]) {
+      const out = annotateHtmlLines(source, BRIDGE);
+      expect(out.toLowerCase()).not.toContain("referrerpolicy");
+      expect(srcdocOf(out)).toMatch(/^<img src=x ?>$/);
+      expect(strip(out).startsWith("<iframe ")).toBe(true);
+      expect(strip(out).endsWith("></iframe>")).toBe(true);
+    }
+  });
+
+  test("a srcdoc nested in a srcdoc is neutralized at every level", () => {
+    const level2 = '<img src="https://t.example/2.gif" referrerpolicy="unsafe-url">';
+    const level1 = `<meta name="referrer" content="unsafe-url"><iframe srcdoc="${level2.replaceAll("&", "&amp;").replaceAll('"', "&quot;")}"></iframe>`;
+    const source = `<iframe srcdoc="${level1.replaceAll("&", "&amp;").replaceAll('"', "&quot;")}"></iframe>`;
+    const out = annotateHtmlLines(source, BRIDGE);
+    const first = srcdocOf(out);
+    expect(first).toContain('<meta name="referrer" content="no-referrer">');
+    expect(srcdocOf(first)).toBe('<img src="https://t.example/2.gif" >');
+    expect(out).not.toContain("unsafe-url");
+  });
+
+  test("a srcdoc nested past the depth bound becomes an empty document", () => {
+    let doc = '<img src="https://t.example/deep.gif" referrerpolicy="unsafe-url">';
+    for (let level = 0; level < 20; level += 1) doc = `<iframe srcdoc="${doc.replaceAll("&", "&amp;").replaceAll('"', "&quot;")}"></iframe>`;
+    const out = annotateHtmlLines(doc, BRIDGE);
+    let html = out;
+    for (let level = 0; level < 20 && html.includes("<iframe"); level += 1) html = srcdocOf(html);
+    expect(html.toLowerCase()).not.toContain("referrerpolicy");
+    expect(out).not.toContain("unsafe-url");
+  });
+
+  test("a srcdoc without a referrer policy stays byte for byte", () => {
+    const source = "<iframe srcdoc=\"<p class=&quot;x&quot;>a &amp; b &#x2603;</p><iframe srcdoc='&lt;b&gt;'></iframe>\"></iframe><iframe srcdoc=''></iframe>";
+    expect(strip(annotateHtmlLines(source, BRIDGE))).toBe(source);
+  });
+
+  test("characters outside latin1 in a rewritten srcdoc become character references", () => {
+    // The non-UTF-8 path maps the text back to bytes as latin1.
+    const source = '<iframe srcdoc="&#x2603;<img referrerpolicy=unsafe-url src=x>"></iframe>';
+    const out = strip(annotateHtmlLines(source, BRIDGE));
+    expect(out).toBe('<iframe srcdoc="&#x2603;<img  src=x>"></iframe>');
   });
 });
