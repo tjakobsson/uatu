@@ -568,7 +568,7 @@ test.describe("inline review", () => {
     // The Undo window (8 s) passes: the footer settles on Unresolve, and focus
     // stays on the button.
     await expect(footer).toContainText("Conversation resolved.", { timeout: 15_000 });
-    await expect(thread.locator('[data-thread-resolve="false"]')).toHaveText("Unresolve");
+    await expect(thread.locator('[data-thread-resolve="false"]')).toHaveText("Unresolve", { useInnerText: true });
     await expect(thread.locator('[data-thread-resolve="false"]')).toBeFocused();
   });
 

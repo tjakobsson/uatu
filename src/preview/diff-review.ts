@@ -139,9 +139,13 @@ export function reviewMarkBadges(mark: { threads: number; pending: number } | un
 // full-size control: touch, where line numbers are too small to aim at.
 const touchMode = () => document.documentElement.dataset.uiMode === "touch";
 
-// Beside Resolve / Unresolve on touch, where no tooltip shows: resolving is
-// not part of the pending review. Decoration: the button's name says it.
-const APPLIES_NOW = `<span class="pr-applies-now" aria-hidden="true">Applies now</span>`;
+// Resolve / Unresolve's words. On touch, where no tooltip shows, the button
+// is the short verb over a small `Applies now` (resolving is not part of the
+// pending review), so it shares the Reply… row; the name says both.
+function resolveLabel(resolve: boolean, note: boolean): string {
+  const words = resolve ? `Resolve<span class="pr-resolve-more"> conversation</span>` : "Unresolve";
+  return `<span class="pr-resolve-label">${words}</span>${note ? `<span class="pr-applies-now" aria-hidden="true">Applies now</span>` : ""}`;
+}
 // How long a thread just resolved offers Undo in its folded footer.
 const UNDO_RESOLVE_MS = 8000;
 
@@ -602,7 +606,7 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
       element.innerHTML = `${header}<div class="pr-thread-footer">
         <span class="pr-muted"${undo ? ` data-thread-outcome` : ""}>${undo ? "Resolved on GitHub just now." : "Conversation resolved."}</span>
         <span class="pr-thread-actions"><button type="button" class="gh-button gh-button-quiet" data-thread-show aria-label="Show resolved conversation on ${escapeHtmlAttribute(where)}">Show</button>
-        ${blocked || undo ? "" : APPLIES_NOW}<button type="button" class="gh-button" data-thread-resolve="false" aria-label="${undo ? "Undo: unresolve" : "Unresolve"} conversation on ${escapeHtmlAttribute(where)} (applies now)"${resolveAttributes}>${undo ? "Undo" : "Unresolve"}</button></span></div>`;
+        <button type="button" class="gh-button pr-resolve" data-thread-resolve="false" aria-label="${undo ? "Undo: unresolve" : "Unresolve"} conversation on ${escapeHtmlAttribute(where)} (applies now)"${resolveAttributes}>${undo ? "Undo" : resolveLabel(false, !blocked)}</button></span></div>`;
     } else {
       element.innerHTML = `${header}
         ${thread.comments.map(comment => commentHtml(comment.author, comment.createdAt, comment.bodyHtml)).join("")}
@@ -611,7 +615,7 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
           <div class="pr-thread-reply" data-thread-reply></div>
           <span class="pr-thread-actions">
             ${isResolved && replies.length === 0 && !openReplies.has(thread.id) ? `<button type="button" class="gh-button gh-button-quiet" data-thread-hide aria-label="Hide resolved conversation on ${escapeHtmlAttribute(where)}">Hide</button>` : ""}
-            ${blocked ? "" : APPLIES_NOW}<button type="button" class="gh-button" data-thread-resolve="${isResolved ? "false" : "true"}" aria-label="${isResolved ? "Unresolve" : "Resolve"} conversation on ${escapeHtmlAttribute(where)} (applies now)"${resolveAttributes}>${isResolved ? "Unresolve" : "Resolve conversation"}</button>
+            <button type="button" class="gh-button pr-resolve" data-thread-resolve="${isResolved ? "false" : "true"}" aria-label="${isResolved ? "Unresolve" : "Resolve"} conversation on ${escapeHtmlAttribute(where)} (applies now)"${resolveAttributes}>${resolveLabel(!isResolved, !blocked)}</button>
           </span>
         </div>`;
       const replySlot = element.querySelector<HTMLElement>("[data-thread-reply]")!;

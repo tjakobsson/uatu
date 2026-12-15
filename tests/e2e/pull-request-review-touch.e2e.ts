@@ -411,6 +411,43 @@ test.describe("phone review density", () => {
   });
 });
 
+test.describe("phone thread cards", () => {
+  test.use(PORTRAIT);
+
+  test("a one-comment thread is compact: Reply… and Resolve share one row, both 44px, Resolve saying it applies now", async ({ page, request }, testInfo) => {
+    await resetTouchGithub(page, request);
+    await page.goto("/?pr=639&path=docs/terminal.md");
+    await showTab(page, "preview");
+    await page.locator("#view-diff").click();
+    const card = page.locator(".pr-thread", { hasText: "Does carryOpenLink also close a link" });
+    await card.evaluate(element => element.scrollIntoView({ block: "center" }));
+    const reply = card.locator("[data-thread-reply-open]");
+    const resolve = card.locator('[data-thread-resolve="true"]');
+    await expectTouchTarget(reply, "Reply…");
+    await expectTouchTarget(resolve, "Resolve");
+    await expect(resolve).toHaveText("Resolve Applies now", { useInnerText: true });
+    await expect(resolve).toHaveAccessibleName("Resolve conversation on docs/terminal.md line 3 (applies now)");
+    const rows = await card.evaluate(element => {
+      const middle = (selector: string) => { const box = element.querySelector(selector)!.getBoundingClientRect(); return Math.round(box.top + box.height / 2); };
+      return { reply: middle("[data-thread-reply-open]"), resolve: middle("[data-thread-resolve]"), height: element.getBoundingClientRect().height };
+    });
+    expect(Math.abs(rows.resolve - rows.reply)).toBeLessThanOrEqual(2);
+    // Round 6's card was about 240px with a three-line comment.
+    expect(rows.height).toBeLessThanOrEqual(200);
+    await captureScreenshot(page, testInfo, "pr-touch-portrait-thread-card");
+    // Reply… opens the reply box in its place, taking the row; Resolve goes
+    // under it.
+    await tapCentre(page, reply);
+    const box = card.locator("[data-thread-reply] textarea");
+    await expect(box).toBeFocused();
+    const opened = await card.evaluate(element => ({
+      box: element.querySelector<HTMLElement>("[data-thread-reply]")!.getBoundingClientRect().bottom,
+      resolve: element.querySelector<HTMLElement>("[data-thread-resolve]")!.getBoundingClientRect().top,
+    }));
+    expect(opened.resolve).toBeGreaterThanOrEqual(opened.box);
+  });
+});
+
 test.describe("phone Finish review", () => {
   test.use(PORTRAIT);
 

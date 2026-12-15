@@ -15147,7 +15147,6 @@ html[data-ui-mode="touch"] .gh-button { min-height: 44px; }
 html[data-ui-mode="touch"] #pr-view-github { min-width: 44px; min-height: 44px; align-items: center; justify-content: center; }
 
 html[data-ui-mode="touch"] :is(.pr-view, .pull-request-pane-body, .gh-dialog, #pr-scope) .gh-link-button,
-html[data-ui-mode="touch"] .pr-thread-reply-placeholder,
 html[data-ui-mode="touch"] .pr-composer-tabs button,
 /* The header's pending-review pill stays a compact pill; its 44px tap box
    is a pseudo-element over the header row (the meta stretches to the row so
@@ -15187,7 +15186,18 @@ html[data-ui-mode="touch"] .pr-jump-item { min-height: 44px; }
 
 .pr-applies-now { display: none; }
 
-html[data-ui-mode="touch"] .pr-applies-now { display: inline; align-self: center; color: var(--text-subtle); font-size: 0.74rem; white-space: nowrap; }
+/* A thread's footer on touch is one row: Reply… (44px tall, the reply box
+   opening in its place) and Resolve, its words over a small `Applies now`.
+   An open reply box takes the row; the actions go under it. */
+html[data-ui-mode="touch"] .pr-thread-reply { flex: 1 1 8rem; }
+
+html[data-ui-mode="touch"] .pr-thread-reply-placeholder { min-height: 44px; }
+
+html[data-ui-mode="touch"] .pr-resolve { display: inline-flex; flex-direction: column; justify-content: center; gap: 0; line-height: 1.15; }
+
+html[data-ui-mode="touch"] .pr-resolve-more { display: none; }
+
+html[data-ui-mode="touch"] .pr-applies-now { display: block; color: var(--text-subtle); font-size: 0.68rem; font-weight: 400; white-space: nowrap; }
 
 /* The pull request preview's header on touch: one slim row (number, then
    the title, shortened) over the tabs. The repository is in the Files
