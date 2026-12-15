@@ -12,10 +12,10 @@
 // when the workspace stops showing it (another PR, Back / Forward), the
 // dialog closes, and what was typed stays as a draft.
 
-import { githubWritesPausedReason } from "../github/availability";
+import { githubWritesPausedReason, rateLimitResetsAt } from "../github/availability";
 import { githubApi } from "../github/client";
 import { errorMessage, pullRequestStore } from "../github/pull-request-store";
-import { branchesHtml, mockNotice } from "../github/present";
+import { branchesHtml, clockTime, mockNotice } from "../github/present";
 import { bodyLengthCheck, type PendingComment, type PullRequestDetail, type ReviewEvent } from "../shared/github-contract";
 import { escapeHtml, escapeHtmlAttribute } from "../shared/html";
 import { anchorLabel, lineExcerpt } from "./diff-review-lines";
@@ -487,6 +487,12 @@ export function openSubmitReviewDialog(target: Target, options: DialogOptions = 
   const render = (detail: PullRequestDetail, focus: "summary" | "editing" | "list" | "unsent" = "summary") => {
     const pr = detail.summary;
     const comments = detail.pendingReview?.comments ?? [];
+    // While GitHub can't take writes the dialog opens read-only: it says why
+    // and until when, Submit waits with that reason, and nothing here can
+    // change or delete a pending comment. The summary is still a draft.
+    const paused = githubWritesPausedReason(pullRequestStore.state.summary);
+    const resetsAt = rateLimitResetsAt(pullRequestStore.state.summary);
+    const pausedAttribute = paused ? ` disabled title="${escapeHtmlAttribute(paused)}"` : "";
     const own = pr.author === detail.viewer;
     const closed = pr.state !== "OPEN";
     if (choice && (closed || own && choice !== "COMMENT")) {
@@ -502,7 +508,7 @@ export function openSubmitReviewDialog(target: Target, options: DialogOptions = 
           <p id="gh-unsent-title"><strong>${one ? "1 comment isn't" : `${undecided.length} comments aren't`} in your review yet.</strong> ${one ? "It was typed in Files changed but not added, so submitting wouldn't publish it." : "They were typed in Files changed but not added, so submitting wouldn't publish them."}</p>
           <ul class="gh-unsent-list">${undecided.map(draft => `<li><code>${escapeHtml(draft.where)}</code> <span class="gh-unsent-text">${escapeHtml(draft.text.trim().replace(/\s+/g, " ").slice(0, 120))}</span></li>`).join("")}</ul>
           <div class="gh-unsent-actions">
-            <button type="button" class="gh-button gh-button-primary" data-unsent-add>${one ? "Add it to the review" : "Add them to the review"}</button>
+            <button type="button" class="gh-button gh-button-primary" data-unsent-add${pausedAttribute}>${one ? "Add it to the review" : "Add them to the review"}</button>
             <button type="button" class="gh-button" data-unsent-leave>${one ? "Leave it as a draft" : "Leave them as drafts"}</button>
           </div>
         </div>`
@@ -514,6 +520,7 @@ export function openSubmitReviewDialog(target: Target, options: DialogOptions = 
         <h2 class="gh-dialog-title">${comments.length ? "Finish your review" : "Review"} · #${pr.number}</h2>
         <p class="gh-dialog-sub" title="${escapeHtmlAttribute(pr.title)}">${escapeHtml(pr.title)} — ${branchesHtml(pr)} ${mockNotice(detail.mock)}</p>
       </div>
+      ${paused ? `<p class="gh-notice gh-notice-warn gh-review-paused" data-review-paused><strong>Sending is paused${resetsAt ? ` until ${escapeHtml(clockTime(resetsAt))}` : ""}.</strong> ${escapeHtml(paused)} ${comments.length ? `${comments.length === 1 ? "Your pending comment stays as it is" : `Your ${comments.length} pending comments stay as they are`}, visible only to you, until you can finish.` : "Your summary is kept as a draft."}</p>` : ""}
       ${unsentHtml}
       <label class="gh-dialog-label" for="gh-review-summary">Summary <span class="gh-dialog-label-need" data-summary-need></span></label>
       <textarea id="gh-review-summary" class="gh-input" rows="3">${escapeHtml(summary)}</textarea>
@@ -530,7 +537,7 @@ export function openSubmitReviewDialog(target: Target, options: DialogOptions = 
       <div class="gh-dialog-section-row">
         <h3 class="gh-dialog-section">Pending comments · ${comments.length}</h3>
         <span class="gh-dialog-section-actions">
-          ${comments.length > 0 ? `<button type="button" class="gh-link-button" data-review-discard aria-label="Discard your pending review (${plural(comments.length, "comment", "comments")})">Discard review…</button>` : ""}
+          ${comments.length > 0 ? `<button type="button" class="gh-link-button" data-review-discard aria-label="Discard your pending review (${plural(comments.length, "comment", "comments")})"${pausedAttribute}>Discard review…</button>` : ""}
           ${closed ? "" : `<button type="button" class="gh-button" data-review-add-lines title="Close this dialog and comment on lines in Files changed; your summary and verdict are kept">Add line comments</button>`}
         </span>
       </div>
@@ -541,7 +548,7 @@ export function openSubmitReviewDialog(target: Target, options: DialogOptions = 
           return `<li data-pending-id="${escapeHtmlAttribute(comment.id)}">
           <div class="gh-pending-row">
             <a href="#" class="gh-pending-location" data-pending-jump>${escapeHtml(where)}${comment.threadId ? " · reply" : ""}</a>
-            <span class="gh-pending-actions"><button type="button" class="gh-link-button" data-pending-edit aria-label="Edit pending comment on ${escapeHtmlAttribute(where)}">Edit</button> · <button type="button" class="gh-link-button" data-pending-discard aria-label="Discard pending comment on ${escapeHtmlAttribute(where)}">Discard</button></span>
+            <span class="gh-pending-actions"><button type="button" class="gh-link-button" data-pending-edit aria-label="Edit pending comment on ${escapeHtmlAttribute(where)}"${pausedAttribute}>Edit</button> · <button type="button" class="gh-link-button" data-pending-discard aria-label="Discard pending comment on ${escapeHtmlAttribute(where)}"${pausedAttribute}>Discard</button></span>
           </div>
           ${excerpt ? `<code class="gh-pending-excerpt" title="${escapeHtmlAttribute(excerpt)}">${escapeHtml(excerpt)}</code>` : ""}
           ${editing === comment.id
@@ -588,7 +595,7 @@ export function openSubmitReviewDialog(target: Target, options: DialogOptions = 
       const saveButton = body.querySelector<HTMLButtonElement>("[data-pending-save]");
       if (saveButton) {
         const text = editText ?? "";
-        const why = text.trim() === "" ? "A comment can't be empty; Discard removes it." : bodyLengthCheck(text.length).tooLong ?? "";
+        const why = paused ?? (text.trim() === "" ? "A comment can't be empty; Discard removes it." : bodyLengthCheck(text.length).tooLong ?? "");
         saveButton.disabled = why !== "" || text === editOriginal;
         body.querySelector<HTMLElement>("[data-pending-save-reason]")!.textContent = why;
       }
@@ -750,7 +757,13 @@ export function openSubmitReviewDialog(target: Target, options: DialogOptions = 
     else focusAtTop(dialog, touchMode() ? body.querySelector<HTMLButtonElement>("[data-dialog-cancel]") : textarea);
   };
 
-  readDetail(target).then(detail => {
+  // Paused, GitHub may not answer the read either: the pull request this
+  // page already holds is enough to show what is pending.
+  const held = pullRequestStore.detail(target.number);
+  readDetail(target).catch(error => {
+    if (held && githubWritesPausedReason(pullRequestStore.state.summary)) return held;
+    throw error;
+  }).then(detail => {
     if (!dialog.open) return;
     // An edit left open when the dialog last closed comes back open.
     const kept = prDrafts.list(draftTarget, "edit")

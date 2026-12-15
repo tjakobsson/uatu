@@ -701,8 +701,8 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
     const editing = openEdits.has(comment.id) && detail.summary.state === "OPEN";
     // One compact card: the line, the Pending badge and Edit / Discard on
     // its header row, then the comment. That nobody else sees it yet is the
-    // badge's description (the desktop review bar and the Finish review
-    // dialog say it once for the whole review), not a line in every card.
+    // badge's description (the desktop review bar says it once for the
+    // whole review), not a line in every card.
     const noteId = `pr-pending-note-${comment.id}`;
     element.setAttribute("aria-describedby", noteId);
     element.innerHTML = `<div class="pr-thread-header pr-pending-header"><span class="pr-pending-where">Line ${comment.line} (${comment.side === "LEFT" ? "old" : "new"})</span><span class="gh-pill gh-pill-attention" title="${PENDING_NOTE}">Pending</span><span class="sr-only" id="${escapeHtmlAttribute(noteId)}">${PENDING_NOTE}</span>
@@ -1319,11 +1319,11 @@ export function renderReviewBar(bar: HTMLElement, detail: PullRequestDetail, rep
     // In the tabs row it is one short button: the count and Finish review,
     // named in full. Where the row is short of room its words give way, the
     // last first (styles.css: "review", then "Finish"), and the count stays.
-    // Paused, it stays focusable with the reason as its description, and
-    // does nothing (aria-disabled). The desktop bars say what is pending and
-    // hold Discard review.
+    // Paused, the reason is its description, and it opens the review dialog
+    // read-only: the pending list, why sending waits and until when. The
+    // desktop bars say what is pending and hold Discard review.
     bar.innerHTML = header
-      ? `<button type="button" class="gh-button gh-button-primary" data-review-finish aria-label="${reviewActionLabel(count)}" title="${escapeHtmlAttribute(paused ?? `${reviewActionLabel(count)}: publish your pending comments as a comment, approval or change request`)}"${paused ? ` aria-disabled="true" aria-describedby="${reasonId}"` : ""}>${pausedMark}<span class="pr-header-review-label" aria-hidden="true"><span class="pr-header-review-count">✎ ${count}</span><span>Finish</span><span class="pr-header-review-word">review</span></span></button>${reason}`
+      ? `<button type="button" class="gh-button gh-button-primary" data-review-finish aria-label="${reviewActionLabel(count)}" title="${escapeHtmlAttribute(paused ?? `${reviewActionLabel(count)}: publish your pending comments as a comment, approval or change request`)}"${paused ? ` aria-describedby="${reasonId}"` : ""}>${pausedMark}<span class="pr-header-review-label" aria-hidden="true"><span class="pr-header-review-count">✎ ${count}</span><span>Finish</span><span class="pr-header-review-word">review</span></span></button>${reason}`
       : `<span class="gh-pill gh-pill-solid-attention">Review in progress</span>
       <span class="pr-review-bar-text"><strong>${comments}</strong> on #${pr.number} · visible only to you until submitted</span>
       <span class="pr-review-bar-actions">
@@ -1357,7 +1357,6 @@ export function renderReviewBar(bar: HTMLElement, detail: PullRequestDetail, rep
   const afterReview = () => bar.querySelector<HTMLElement>("[data-review-finish], [data-review-open]") ?? options.fallbackFocus?.() ?? null;
   for (const button of bar.querySelectorAll("[data-review-finish], [data-review-open]")) {
     button.addEventListener("click", () => {
-      if (button.getAttribute("aria-disabled") === "true") return;
       openSubmitReviewDialog({ repositoryId, number: pr.number }, { fallbackFocus: afterReview });
     });
   }

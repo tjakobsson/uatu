@@ -211,7 +211,7 @@ test.describe("desktop", () => {
     await expect(banner(page)).toContainText("GitHub rate limit reached.");
   });
 
-  test("paused, both Finish review buttons stay focusable: aria-disabled, the reason as their description, and Enter or a click opens nothing", async ({ page, request }) => {
+  test("paused, Finish review opens the review dialog read-only: why and until when, Submit waiting with that reason, and the pending comments untouchable", async ({ page, request }, testInfo) => {
     await resetGithub(page, request);
     await addPendingComment(page, 639, "docs/terminal.md", 5);
     await page.goto("/?pr=639&path=docs/terminal.md");
@@ -219,24 +219,45 @@ test.describe("desktop", () => {
     await chooseScenario(page, "rate-limited");
     const header = page.locator("#pr-view-review [data-review-finish]");
     const paneFinish = pane(page).locator('.pr-pane-actions [data-pr-action="review"]');
-    for (const [finish, reason] of [[header, /rate limit is exhausted; sending is paused/], [paneFinish, /Rate-limited · sending paused/]] as const) {
-      await expect(finish).toHaveAttribute("aria-disabled", "true");
-      await expect(finish).not.toHaveAttribute("disabled", /.*/);
+    for (const [finish, reason, open] of [
+      [header, /rate limit is exhausted; sending is paused/, "keyboard"],
+      [paneFinish, /Rate-limited · sending paused/, "click"],
+    ] as const) {
+      await expect(finish).not.toHaveAttribute("aria-disabled", /.*/);
+      await expect(finish).toBeEnabled();
       await expect(finish).toHaveAccessibleName("Finish review (1)");
       await expect(finish).toHaveAccessibleDescription(reason);
-      await finish.focus();
+      if (open === "keyboard") {
+        await finish.focus();
+        await page.keyboard.press("Enter");
+      } else {
+        await finish.click();
+      }
+      const dialog = reviewDialog(page);
+      await expect(dialog).toBeVisible();
+      const notice = dialog.locator("[data-review-paused]");
+      await expect(notice).toContainText(/Sending is paused until \d{1,2}:\d{2}/);
+      await expect(notice).toContainText("Your pending comment stays as it is, visible only to you, until you can finish.");
+      await expect(dialog.locator(".gh-pending-list li")).toHaveCount(1);
+      for (const write of [dialog.locator("[data-pending-edit]"), dialog.locator("[data-pending-discard]"), dialog.locator("[data-review-discard]")]) {
+        await expect(write).toBeDisabled();
+        await expect(write).toHaveAttribute("title", /rate limit is exhausted/);
+      }
+      await dialog.locator(".gh-choice", { has: page.locator('input[value="COMMENT"]') }).click();
+      await expect(dialog.locator("[data-review-submit]")).toBeDisabled();
+      await expect(dialog.locator("[data-submit-reason]")).toContainText(/rate limit is exhausted; sending is paused/);
+      if (open === "keyboard") await captureScreenshot(page, testInfo, "pr-read-paused-finish-dialog");
+      await page.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
       await expect(finish).toBeFocused();
-      await page.keyboard.press("Enter");
-      // A real click (Playwright waits for an aria-disabled control to be
-      // enabled; force clicks it as it is).
-      await finish.click({ force: true });
-      await expect(reviewDialog(page)).toHaveCount(0);
     }
-    // Sending again: Finish review opens the review dialog.
+    // Sending again: the same dialog can submit.
     await chooseScenario(page, "ready");
-    await expect(header).not.toHaveAttribute("aria-disabled", /.*/);
     await header.click();
-    await expect(reviewDialog(page)).toBeVisible();
+    const dialog = reviewDialog(page);
+    await expect(dialog.locator("[data-review-paused]")).toHaveCount(0);
+    await expect(dialog.locator("[data-pending-edit]")).toBeEnabled();
+    await expect(dialog.locator("[data-review-submit]")).toBeEnabled();
   });
 
   test("a file open when sending pauses: the tabs row's Review says so; without a credential the sidebar keeps naming the viewed pull request", async ({ page, request }, testInfo) => {

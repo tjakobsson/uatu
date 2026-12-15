@@ -13722,8 +13722,6 @@ html[data-ui-mode="touch"] #pr-view-control .view-segment { min-height: 44px; di
 
 .gh-pill-button:hover { border-color: var(--gh-attention-fg); }
 
-.gh-pill-button[aria-disabled="true"] { opacity: 0.55; cursor: not-allowed; }
-
 .gh-pill-fork { border-color: var(--gh-merged); color: var(--gh-merged); }
 
 .gh-pill-xs { padding: 0 0.35rem; font-size: 0.66rem; }
@@ -13838,6 +13836,8 @@ html[data-ui-mode="touch"] #pr-view-control .view-segment { min-height: 44px; di
 }
 
 .gh-link-button:hover { text-decoration: underline; }
+
+.gh-link-button:disabled { color: var(--text-subtle); text-decoration: none; cursor: not-allowed; }
 
 .gh-input {
   box-sizing: border-box;
@@ -15258,8 +15258,7 @@ html[data-ui-mode="touch"] #pr-view-review .gh-button { min-height: 44px; }
   padding: 0 0.35rem; border-radius: 999px; background: color-mix(in srgb, #fff 22%, transparent); font-size: 0.8em; font-weight: 700; line-height: 1.8;
 }
 
-/* Paused: focusable, so its reason can be heard, and inert (diff-review.ts
-   ignores the click). */
+/* Busy or unavailable but focusable, so its reason can be heard. */
 .gh-button[aria-disabled="true"] { opacity: 0.55; cursor: not-allowed; }
 
 /* Paused: the buttons say why (title, description); the line itself stays
