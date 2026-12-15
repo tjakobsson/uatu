@@ -6711,8 +6711,14 @@ describe("scheduled wakeups hold, fire, release, and lose (claude-scheduled-wake
     // Writes the setup queued finish first: one still in flight would race
     // the directory below (EEXIST) instead of failing.
     await settledWrites(provider);
-    // The state file's temporary path is a directory: every write fails.
-    mkdirSync(path.join(workspace, ".uatu-test-state.json.tmp"));
+    // The state file's temporary path is a directory: every write fails. A
+    // write queued after the settle above may already have left its file
+    // there (EEXIST), so clear it first; the swap is synchronous, so no write
+    // can slip in between, and one that already wrote its file fails at its
+    // rename instead.
+    const temporary = path.join(workspace, ".uatu-test-state.json.tmp");
+    rmSync(temporary, { recursive: true, force: true });
+    mkdirSync(temporary);
     await expect(provider.cancelWakeup(session.id, "c1")).rejects.toThrow();
     await expect(provider.release(session.id)).rejects.toThrow();
     expect(events.some(event => event.eventType === "wakeup.cancelled" || event.eventType === "session.released")).toBe(false);
