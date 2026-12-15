@@ -5530,23 +5530,29 @@ html[data-ui-mode="touch"] .files-query-control:not(.is-open):has(input:placehol
   transition: background-color 0.15s ease, color 0.15s ease;
 }
 
-/* On a desktop, the UI font, as the buttons beside it (a button's own
-   default is the platform's, Arial on Linux). Touch keeps its measured
-   tabs row: the wider face would take a phone's Finish review words. */
-html[data-ui-mode="desktop"] .view-segment { font-family: inherit; }
-
 .view-segment:hover:not(.is-active) {
   color: var(--text-strong);
   background: light-dark(rgba(255, 255, 255, 0.6), rgba(255, 255, 255, 0.06));
 }
 
-/* The chosen segment reads at a glance: a raised chip with an accent ring
-   and heavier accent text, not only a lighter background. */
 .view-segment.is-active,
 .wrap-control .view-segment[aria-pressed="true"] {
   background: var(--surface-raised);
   color: var(--accent);
-  font-weight: 650;
+  box-shadow: 0 1px 2px rgba(36, 41, 47, 0.08);
+}
+
+/* The pull request views (Conversation, Files changed, a PR file): on a
+   desktop the segments take the UI font, as the Review and ↗ buttons beside
+   them do (a button's own default is the platform's, Arial on Linux; touch
+   keeps its measured tabs row, where the wider face would take a phone's
+   Finish review words). The chosen segment adds an accent ring so it reads
+   at a glance; a ring, not a heavier weight, so no segment changes width
+   when the choice moves. Other previews keep the plain chip. */
+html[data-ui-mode="desktop"][data-preview-kind="pull-request"] .view-segment { font-family: inherit; }
+
+html[data-preview-kind="pull-request"] .view-segment.is-active,
+html[data-preview-kind="pull-request"] .wrap-control .view-segment[aria-pressed="true"] {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent), 0 1px 2px rgba(36, 41, 47, 0.12);
 }
 
@@ -6112,8 +6118,10 @@ html[data-ui-mode="touch"]:not([data-active-tab="preview"]) .uatu-outline {
    / Source / Diff in the header, Unified / Split in the diff body, and
    Single / Side by side / Stacked above the markdown body — read as the
    same primitive. The container and segment rules below are intentionally
-   value-for-value identical to .view-control / .view-segment; only the
-   layout-specific margin sits the body toolbars below the header. */
+   value-for-value identical to the base .view-control / .view-segment
+   rules; only the layout-specific margin sits the body toolbars below the
+   header. (The pull request views' font and ring on .view-segment, and the
+   PR file view's 44px touch layout segments, are scoped to those views.) */
 .uatu-diff-toolbar,
 .uatu-layout-toolbar {
   display: inline-flex;
@@ -15971,8 +15979,9 @@ html[data-preview-kind="pull-request"] :is(html[data-ui-mode="touch"] .preview-s
 
 :is(html[data-ui-mode="touch"], .preview-shell[data-pr-narrow]) .pr-file-bar.is-expanded > .pr-file-threads-slot:empty { display: none; }
 
-/* The layout chooser on touch: 44px segments, like every other chooser. */
-html[data-ui-mode="touch"] .uatu-layout-toolbar-segment { min-height: 44px; min-width: 44px; justify-content: center; }
+/* The PR file view's layout chooser on touch: 44px segments, like the
+   bar's other choosers. */
+html[data-ui-mode="touch"] .preview-shell:has(> .pr-file-bar) .uatu-layout-toolbar-segment { min-height: 44px; min-width: 44px; justify-content: center; }
 
 html[data-ui-mode="touch"] .pr-scope .tree-empty .gh-button { min-height: 44px; }
 

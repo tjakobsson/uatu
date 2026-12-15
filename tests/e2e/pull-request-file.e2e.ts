@@ -443,6 +443,21 @@ test.describe("desktop", () => {
     expect(fonts[5]).toBe(fonts[0]);
   });
 
+  test("the chosen segment's ring keeps every segment's width, and other previews keep the plain chooser", async ({ page }) => {
+    await openFile(page, "pr=639&path=docs/terminal.md");
+    const widths = () => page.evaluate(() => ["#view-rendered", "#view-source", "#view-diff"].map(selector => document.querySelector(selector)!.getBoundingClientRect().width));
+    const ring = () => page.locator("#view-control .view-segment.is-active").evaluate(element => getComputedStyle(element).boxShadow);
+    await chooseMode(page, "rendered");
+    const before = await widths();
+    expect(await ring()).toContain("inset");
+    await chooseMode(page, "source");
+    expect(await widths()).toEqual(before);
+    // A workspace document (not a pull request): the chooser as it was.
+    await page.goto("/");
+    await expect(page.locator("#view-control .view-segment.is-active")).toBeVisible();
+    expect(await ring()).not.toContain("inset");
+  });
+
   test("All files opens a file the pull request leaves unchanged, without Diff", async ({ page }) => {
     await openFile(page, "pr=639&path=docs/terminal.md");
     await page.locator('[data-pr-scope-mode="all"]').click();
