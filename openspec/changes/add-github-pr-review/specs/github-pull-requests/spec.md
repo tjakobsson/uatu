@@ -454,7 +454,7 @@ The pull request view SHALL have a file view (`?pr=<n>&path=<path>[&rev=base]`) 
 #### Scenario: Reading a changed document rendered
 - **WHEN** the reviewer opens `docs/terminal.md` of #639 in Rendered
 - **THEN** the preview shows it rendered at #639's head with the document preview's machinery: the metadata card, Mermaid diagrams, the outline, Find, text size, and Side by side / Stacked
-- **AND** the tabs row adds the file as a crumb tab after Conversation and Files changed, with ‹ n of m › (the counter, `2 of 4 ▾`, is the file view's one Jump to file) and the review button
+- **AND** the tabs row adds the file as a crumb tab after Conversation and Files changed (on a desktop wide enough, `docs/terminal.md` with the directory muted and cut first; touch and a narrow preview name the file only), with ‹ n of m › (the counter, `2 of 4 ▾`, is the file view's one Jump to file) and the review button
 - **AND** on desktop the title keeps a readable width: when it and the tabs row can't share a line, the tabs row moves under it, and the repository name breaks only between words
 - **AND** on desktop the file view keeps one header arrangement in Rendered, Source and Diff, from file to file and while a review is pending: the title on its own line, the tabs row under it with the tabs at its start and ‹ n of m › at its end, and the view chooser as the file bar's last control, so none of them moves when Copy and Outline, Wrap, Head / Base or Finish review come and go
 - **AND** a facts line says `at c0ffee1 (PR head) · 439 B` beside the view chooser

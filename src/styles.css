@@ -15478,7 +15478,13 @@ html[data-preview-kind="pull-request"] #pr-tab-file:not([hidden]) {
 
 #pr-tab-file .pr-icon { flex: 0 0 auto; }
 
-#pr-tab-file .pr-tab-file-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#pr-tab-file .pr-tab-file-name { display: inline-flex; min-width: 0; overflow: hidden; white-space: nowrap; }
+
+#pr-tab-file .pr-tab-file-dir { flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; opacity: 0.75; }
+
+#pr-tab-file .pr-tab-file-base { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
+:is(html[data-ui-mode="touch"], .preview-shell[data-pr-narrow]) #pr-tab-file .pr-tab-file-dir { display: none; }
 
 html[data-preview-kind="pull-request"] #pr-file-nav:not([hidden]) {
   display: inline-flex; flex: 0 0 auto; align-items: stretch; gap: 0.25rem; margin-left: auto;

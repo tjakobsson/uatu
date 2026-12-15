@@ -563,7 +563,13 @@ function syncTabs(view: Mounted): void {
     fileTab.hidden = view.fileTarget === null;
     const label = fileTab.querySelector<HTMLElement>("[data-pr-tab-file-name]");
     const path = view.fileTarget?.path ?? "";
-    if (label) label.textContent = path.split("/").at(-1) ?? path;
+    // The directory too on a desktop, cut from its start first (touch's
+    // title row already names it).
+    if (label && label.dataset.path !== path) {
+      const slash = path.lastIndexOf("/") + 1;
+      label.dataset.path = path;
+      label.innerHTML = `${slash > 0 ? `<span class="pr-tab-file-dir" dir="rtl"><bdi dir="ltr">${escapeHtml(path.slice(0, slash))}</bdi></span>` : ""}<span class="pr-tab-file-base">${escapeHtml(path.slice(slash))}</span>`;
+    }
     fileTab.title = path;
     fileTab.setAttribute("aria-label", path ? `File ${path}${view.fileTarget?.rev === "base" ? " at the base" : ""}` : "File");
   }

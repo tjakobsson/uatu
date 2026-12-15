@@ -60,7 +60,9 @@ test.describe("desktop", () => {
   test("Rendered shows the file at the PR head with its facts, Mermaid and the blob-route image", async ({ page }, testInfo) => {
     await openFile(page, "pr=639&path=docs/terminal.md");
     await chooseMode(page, "rendered");
-    await expect(page.locator("#pr-tab-file")).toContainText("terminal.md");
+    // The crumb names the directory too, which gives way first.
+    await expect(page.locator("#pr-tab-file")).toHaveText("docs/terminal.md");
+    await expect(page.locator("#pr-tab-file .pr-tab-file-dir")).toBeVisible();
     await expect(facts(page)).toContainText(new RegExp(`at ${HEAD} \\(PR head\\) · \\d+ B`));
     await expect(page.locator("#preview h1", { hasText: "Terminal" })).toBeVisible();
     await expect(page.locator("#preview svg").first()).toBeVisible();
