@@ -1027,17 +1027,20 @@ preview instead of describing where they are.
   chat** beside it.
 - **Picked elements.** Turn on the element picker in the preview action bar.
   Hover an element to see its element path, and click or tap it to mark it;
-  click or tap a marked element (or anything inside it) to unmark it. Drag to
-  draw a box: it marks the elements entirely inside it, only the outermost
-  (a list, not also its items), and a box edge within 24 pixels of the
-  preview's edge reaches past it, so full-width blocks can be boxed. Marks
+  click or tap a marked element (or anything inside it) to unmark it. Drag
+  with the mouse to draw a box; with a finger or a pen, press and hold until a circle
+  appears under it, then drag. The box marks the elements entirely inside
+  it, only the outermost (a list, not also its items), and a box edge within
+  24 pixels of the preview's edge reaches past it, so full-width blocks can
+  be boxed. Dragging a box to the top or bottom of the preview scrolls it,
+  faster the closer you get, and the box grows with the content. Marks
   build up a set of at most 10 elements, each outlined. The bar at the bottom
   shows how many are marked (for one, its element path); **Add N to chat**
   adds them all as one quote and ends picking, **Clear** unmarks everything,
-  and **Cancel** or Escape ends picking without adding anything. It works the
-  same with mouse and touch: while the picker is on, a one-finger drag draws
-  a box instead of scrolling, while two fingers and the mouse wheel still
-  scroll. The page's own click handlers do not run while you pick.
+  and **Cancel** or Escape ends picking without adding anything. While the
+  picker is on, a one-finger drag and the mouse wheel still scroll, and the
+  marks stay as you scroll; a long press opens no text selection or callout
+  menu. The page's own click handlers do not run while you pick.
 
 Each addition attaches one quote to the selected conversation's draft. It
 shows as a chip in the composer, beside any staged images, naming the file

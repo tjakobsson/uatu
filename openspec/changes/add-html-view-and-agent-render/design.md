@@ -226,13 +226,29 @@ page has an opaque origin wherever it is opened. Uatu never adds
   outermost. A box edge within 24 px of the picking area's edge reaches past
   it, since blocks often span the area's full width and a drag must start
   inside it. Taps and boxes build up one set of at most 10 elements in which
-  no element contains another. Mouse, pen and touch behave the same: the
-  picking area gets `touch-action: pinch-zoom` while the picker is on, so a
-  one-finger drag draws a box while two fingers still pan and zoom, plus a
-  prevented one-finger `touchmove` where that is not honoured. The confirm
+  no element contains another. A mouse drag draws a box at once. A
+  finger or pen keeps scrolling while the picker is on (browsers pan with a
+  stylus too), so reading and marking mix; a touch or pen press held 350 ms without moving 8 px starts box mode (a mark at
+  the press point and `navigator.vibrate?.(10)`), and from then a non-passive
+  `touchmove` listener prevents scrolling until the finger lifts.
+  `touch-action` cannot change in the middle of a gesture, so the picking
+  area keeps its own. A long press released in place marks nothing. The
+  press rules and the edge-scroll speed are a pure module
+  (`frame-bridge/press-rules.ts`) holding the numbers as named constants.
+  While picking, the picking area gets `-webkit-touch-callout: none` and
+  `user-select: none` (a style element keyed to an attribute on the area,
+  in this page and inside the frame), so a long press opens no loupe or
+  callout. A box drag within 40 px of the scrolling viewport's top or bottom
+  edge scrolls it each animation frame, up to 20 px a frame at the edge,
+  and the box keeps its start in document space so it grows as the content
+  scrolls. In this page the viewport is the rendered pane's nearest
+  scrolling ancestor (the preview shell on desktop) or the page (touch mode,
+  the stacked layout), its visible part below the sticky preview header and
+  above the touch tab bar; in the frame it is the frame's own page. The 24
+  px edge allowance stays: it applies to the box in client coordinates at
+  release and does not interact with the 40 px scroll zone. The confirm
   bar shows at every size with the count, "Add N to chat" (or, in review
-  mode, "Add comment on N"), Clear and Cancel; adding ends picking. Edge
-  auto-scroll while dragging is left out.
+  mode, "Add comment on N"), Clear and Cancel; adding ends picking.
 - **Sources.** Markdown and AsciiDoc compute quotes from the preview DOM
   directly; HTML through the bridge.
 - **Insertion as attachments.** A small `chat` surface function

@@ -6,8 +6,9 @@
 // stays in front; with no conversation, the agent menu for a new
 // one opens first. The picker keeps the page's own click handlers from
 // running; its clicks, taps and drawn boxes build up a set of elements that
-// the confirm bar adds as one combined quote, and while it is on a one-finger
-// drag draws a box instead of scrolling.
+// the confirm bar adds as one combined quote. While it is on, a one-finger
+// drag still scrolls; a finger draws a box after a long press, and a box
+// dragged to the viewport's edge scrolls it.
 
 import type { APIRequestContext, Page } from "@playwright/test";
 
@@ -99,7 +100,37 @@ const BOX_TEXT = `<!doctype html>
 const LONG = "marking/long.md";
 const LONG_TEXT = `# Long notes\n\n${Array.from({ length: 60 }, (_, index) => `Paragraph ${index + 1} of the long notes.`).join("\n\n")}\n`;
 
-const FIXTURES = { [MD]: MD_TEXT, [ADOC]: ADOC_TEXT, [HTML]: HTML_TEXT, [DETAILS]: DETAILS_TEXT, [BOX]: BOX_TEXT, [LONG]: LONG_TEXT };
+// The same in rendered HTML, scrolled inside the frame.
+const LONG_HTML = "marking/long.html";
+const LONG_HTML_TEXT = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Long</title></head>
+<body>
+${Array.from({ length: 60 }, (_, index) => `<p id="p${index + 1}">Paragraph ${index + 1} of the long page.</p>`).join("\n")}
+</body>
+</html>
+`;
+
+// Blocks taller than half the desktop viewport, for edge scrolling: the
+// second starts below the first screen.
+const TALL = "marking/tall.md";
+const tallBlock = (name: string) => `\`\`\`text\n${Array.from({ length: 30 }, (_, index) => `block ${name} line ${index + 1}`).join("\n")}\n\`\`\``;
+const TALL_TEXT = `# Tall notes\n\nStart here.\n\n${["one", "two", "three", "four"].map(tallBlock).join("\n\n")}\n`;
+const TALL_HTML = "marking/tall.html";
+const TALL_HTML_TEXT = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Tall</title></head>
+<body>
+<p id="start">Start here.</p>
+${["one", "two", "three", "four"].map(name => `<div id="${name}" style="height: 900px; border: 1px solid #ccc">Block ${name}.</div>`).join("\n")}
+</body>
+</html>
+`;
+
+const FIXTURES = {
+  [MD]: MD_TEXT, [ADOC]: ADOC_TEXT, [HTML]: HTML_TEXT, [DETAILS]: DETAILS_TEXT, [BOX]: BOX_TEXT, [LONG]: LONG_TEXT,
+  [LONG_HTML]: LONG_HTML_TEXT, [TALL]: TALL_TEXT, [TALL_HTML]: TALL_HTML_TEXT,
+};
 
 const SIZES = [
   { name: "desktop", use: { viewport: { width: 1280, height: 900 }, hasTouch: false, isMobile: false } },
@@ -195,27 +226,54 @@ async function addMarked(page: Page, name: string | RegExp = "Add to chat"): Pro
 
 type Point = { x: number; y: number };
 
-// Drags from `from` to `to` with the mouse, or with one finger on touch.
-async function drag(page: Page, from: Point, to: Point): Promise<void> {
+// The picker's long-press mark, in this page or in the preview frame.
+const pressMark = (page: Page, inFrame: boolean) => (inFrame ? frame(page) : page).locator("uatu-picker-overlay .press");
+
+// One finger, with real touch input: `hold` waits for the picker's long-press
+// mark before moving.
+async function touchGesture(page: Page, from: Point, to: Point | null, options: { hold?: boolean; inFrame?: boolean } = {}): Promise<void> {
   const steps = 8;
-  if (await isTouch(page)) {
-    const cdp = await page.context().newCDPSession(page);
-    try {
-      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [from] });
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [from] });
+    if (options.hold) await expect(pressMark(page, options.inFrame ?? false)).toBeVisible();
+    if (to) {
       for (let step = 1; step <= steps; step++) {
         const point = { x: from.x + ((to.x - from.x) * step) / steps, y: from.y + ((to.y - from.y) * step) / steps };
         await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [point] });
       }
-      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-    } finally {
-      await cdp.detach();
     }
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  } finally {
+    await cdp.detach();
+  }
+}
+
+// Draws a box from `from` to `to`: a mouse drag, or on touch a long press and
+// then a one-finger drag.
+async function drag(page: Page, from: Point, to: Point, inFrame = false): Promise<void> {
+  if (await isTouch(page)) {
+    await touchGesture(page, from, to, { hold: true, inFrame });
     return;
   }
   await page.mouse.move(from.x, from.y);
   await page.mouse.down();
-  await page.mouse.move(to.x, to.y, { steps });
+  await page.mouse.move(to.x, to.y, { steps: 8 });
   await page.mouse.up();
+}
+
+// How far the preview frame's page is scrolled.
+const frameScroll = (page: Page) => frame(page).locator("body").evaluate(() => window.scrollY);
+
+// Waits for a touch scroll's fling to end: a tap during one only stops it.
+async function scrollSettled(read: () => Promise<number>): Promise<void> {
+  let last = Number.NaN;
+  await expect.poll(async () => {
+    const now = await read();
+    const settled = now === last;
+    last = now;
+    return settled;
+  }, { intervals: [150] }).toBe(true);
 }
 
 // How far the preview is scrolled: the preview shell on desktop, the page in
@@ -405,7 +463,7 @@ for (const size of SIZES) {
       await press(page, pickToggle(page));
       // The confirm bar shows from the start, with nothing to add yet.
       await expect(pickBar(page)).toBeVisible();
-      await expect(pickLabel(page)).toHaveText(touch ? "Tap elements or drag a box" : "Click elements or drag a box");
+      await expect(pickLabel(page)).toHaveText(touch ? "Tap, or long-press and drag a box" : "Click elements or drag a box");
       await expect(pickBar(page).getByRole("button", { name: "Add to chat" })).toBeDisabled();
       if (!touch) {
         await heading.hover();
@@ -572,7 +630,7 @@ for (const size of SIZES) {
 
       await press(page, pickToggle(page));
       await expect(frame(page).locator("uatu-picker-overlay")).toHaveCount(1);
-      await drag(page, { x: frameBox.x + 2, y: list.y - 3 }, { x: frameBox.x + frameBox.width - 4, y: note.y + note.height + 3 });
+      await drag(page, { x: frameBox.x + 2, y: list.y - 3 }, { x: frameBox.x + frameBox.width - 4, y: note.y + note.height + 3 }, true);
       await expect(pickLabel(page)).toHaveText("2 elements");
       await expect(frame(page).locator("uatu-picker-overlay .mark")).toHaveCount(2);
       // A tap adds one more; a tap inside a marked element removes it.
@@ -591,7 +649,7 @@ for (const size of SIZES) {
       ].join("\n\n")]);
     });
 
-    test("while the picker is on a one-finger drag does not scroll the preview; off, it scrolls again", async ({ page, request }) => {
+    test("while the picker is on, a one-finger drag or the wheel scrolls the preview and marks nothing; a tap still marks and stays marked across scrolling", async ({ page, request }) => {
       await selectSeededConversation(page, request, "");
       await openFile(page, LONG);
       const touch = await isTouch(page);
@@ -600,38 +658,155 @@ for (const size of SIZES) {
       const x = root.x + root.width / 2;
       const top = Math.max(root.y, 0) + 40;
       const bottom = Math.min(root.y + root.height, viewport.height - (touch ? 220 : 40));
+      // Scrolls with one finger on touch, the wheel on desktop.
+      const scroll = async () => {
+        const before = await previewScroll(page);
+        if (touch) await touchGesture(page, { x, y: bottom }, { x, y: top });
+        else {
+          await page.mouse.move(x, top);
+          await page.mouse.wheel(0, 300);
+        }
+        await expect.poll(() => previewScroll(page)).toBeGreaterThan(before);
+        await scrollSettled(() => previewScroll(page));
+      };
       expect(await previewScroll(page)).toBe(0);
 
       await press(page, pickToggle(page));
-      if (touch) {
-        await drag(page, { x: root.x + 2, y: bottom }, { x: root.x + root.width - 2, y: top });
-        // The drag drew a box (marking the paragraphs it covered) instead of
-        // scrolling.
-        await expect(pickLabel(page)).toHaveText(/\d+ elements/);
-        expect(await previewScroll(page)).toBe(0);
-      }
-      // The mouse wheel (and two-finger scrolling) still scrolls while picking.
-      if (!touch) {
-        await page.mouse.move(x, top);
-        await page.mouse.wheel(0, 300);
-        await expect.poll(() => previewScroll(page)).toBeGreaterThan(0);
-        await page.evaluate(() => {
-          document.querySelector(".preview-shell")?.scrollTo(0, 0);
-          document.scrollingElement?.scrollTo(0, 0);
-        });
-      }
+      await scroll();
+      await expect(pickLabel(page)).toHaveText(/drag a box/);
+      await expect(page.locator("uatu-picker-overlay .mark")).toHaveCount(0);
+      expect(await page.evaluate(() => document.getSelection()?.isCollapsed ?? true)).toBe(true);
+      await press(page, page.locator("#preview p", { hasText: /^Paragraph 12 of/ }));
+      await expect(pickLabel(page)).toHaveText("p");
+      await scroll();
+      await expect(pickLabel(page)).toHaveText("p");
+      await expect(page.locator("uatu-picker-overlay .mark")).toHaveCount(1);
 
       await press(page, pickToggle(page));
       await expect(pickToggle(page)).toHaveAttribute("aria-pressed", "false");
-      if (touch) {
-        await drag(page, { x, y: bottom }, { x, y: top });
-        await expect.poll(() => previewScroll(page)).toBeGreaterThan(0);
-      } else {
-        await page.mouse.move(x, top);
-        await page.mouse.wheel(0, 300);
-        await expect.poll(() => previewScroll(page)).toBeGreaterThan(0);
-      }
+      await scroll();
       await expect(quoteChips(page)).toHaveCount(0);
+    });
+
+    test("while the picker is on, a one-finger drag scrolls a rendered HTML page in its frame and marks nothing; a tap still marks", async ({ page, request }) => {
+      test.skip(size.name !== "touch", "touch input only");
+      await selectSeededConversation(page, request, "");
+      await openFile(page, LONG_HTML);
+      await expect(frame(page).locator("#p1")).toBeVisible();
+      const frameBox = (await page.locator("#preview > iframe.uatu-html-frame").boundingBox())!;
+      const x = frameBox.x + frameBox.width / 2;
+      const swipe = async () => {
+        const before = await frameScroll(page);
+        // From above the confirm bar, which covers the frame's bottom.
+        await touchGesture(page, { x, y: frameBox.y + frameBox.height - 160 }, { x, y: frameBox.y + 40 });
+        await expect.poll(() => frameScroll(page)).toBeGreaterThan(before);
+        await scrollSettled(() => frameScroll(page));
+      };
+
+      await press(page, pickToggle(page));
+      await expect(frame(page).locator("uatu-picker-overlay")).toHaveCount(1);
+      await swipe();
+      await expect(pickLabel(page)).toHaveText(/drag a box/);
+      await expect(frame(page).locator("uatu-picker-overlay .mark")).toHaveCount(0);
+      await press(page, frame(page).locator("#p14"));
+      await expect(pickLabel(page)).toHaveText("p#p14");
+      await swipe();
+      await expect(pickLabel(page)).toHaveText("p#p14");
+      await expect(frame(page).locator("uatu-picker-overlay .mark")).toHaveCount(1);
+    });
+
+    for (const kind of ["Markdown", "HTML"] as const) {
+      test(`in rendered ${kind}, a long press then a drag draws a box without scrolling; a long press released in place marks nothing`, async ({ page, request }, testInfo) => {
+        test.skip(size.name !== "touch", "touch input only");
+        const inFrame = kind === "HTML";
+        await selectSeededConversation(page, request, "");
+        await openFile(page, inFrame ? LONG_HTML : LONG);
+        const scope = inFrame ? frame(page) : page;
+        const paragraph = (n: number) => (inFrame ? frame(page).locator(`#p${n}`) : page.locator("#preview p", { hasText: new RegExp(`^Paragraph ${n} of`) }));
+        await expect(paragraph(4)).toBeVisible();
+        const area = (await (inFrame ? page.locator("#preview > iframe.uatu-html-frame") : markdownRoot(page)).boundingBox())!;
+        const scrolled = () => (inFrame ? frameScroll(page) : previewScroll(page));
+        const second = (await paragraph(2).boundingBox())!;
+        const third = (await paragraph(3).boundingBox())!;
+        const fourth = (await paragraph(4).boundingBox())!;
+
+        await press(page, pickToggle(page));
+        await expect(scope.locator("uatu-picker-overlay")).toHaveCount(1);
+        // While picking, the picking area selects no text (nor, on iOS, opens
+        // the long-press callout); turning the picker off restores it.
+        expect(await paragraph(3).evaluate(element => getComputedStyle(element).userSelect)).toBe("none");
+
+        // A long press released in place shows the mark and marks nothing.
+        await touchGesture(page, { x: third.x + 20, y: third.y + third.height / 2 }, null, { hold: true, inFrame });
+        await expect(pressMark(page, inFrame)).toBeHidden();
+        await expect(pickLabel(page)).toHaveText(/drag a box/);
+        await expect(scope.locator("uatu-picker-overlay .mark")).toHaveCount(0);
+
+        // A long press and a drag across the full width, from the gap above
+        // the second paragraph to below the fourth, marks the three.
+        await drag(page, { x: area.x + 2, y: second.y - 3 }, { x: area.x + area.width - 4, y: fourth.y + fourth.height + 3 }, inFrame);
+        await expect(pickLabel(page)).toHaveText("3 elements");
+        await expect(scope.locator("uatu-picker-overlay .mark")).toHaveCount(3);
+        expect(await scrolled()).toBe(0);
+        await captureScreenshot(page, testInfo, `preview-marking-${kind.toLowerCase()}-long-press-box-${size.name}`);
+
+        await press(page, pickToggle(page));
+        await expect(scope.locator("uatu-picker-overlay")).toHaveCount(0);
+        expect(await paragraph(3).evaluate(element => getComputedStyle(element).userSelect)).not.toBe("none");
+      });
+    }
+
+    test("a box dragged to the bottom of the Markdown preview scrolls it, and marks the blocks scrolled into view", async ({ page, request }) => {
+      test.skip(size.name !== "desktop", "mouse input only");
+      await selectSeededConversation(page, request, "");
+      await openFile(page, TALL);
+      const root = (await markdownRoot(page).boundingBox())!;
+      const shell = (await page.locator(".preview-shell").boundingBox())!;
+      const start = (await page.locator("#preview p", { hasText: "Start here." }).boundingBox())!;
+      const blockTwo = (await page.locator("#preview pre", { hasText: "block two line 1" }).boundingBox())!;
+      const edge = Math.min(shell.y + shell.height, page.viewportSize()!.height) - 4;
+      // Block two starts below the first screen.
+      expect(blockTwo.y).toBeGreaterThan(edge);
+
+      await press(page, pickToggle(page));
+      await page.mouse.move(root.x + 2, start.y - 3);
+      await page.mouse.down();
+      await page.mouse.move(root.x + root.width - 2, edge, { steps: 8 });
+      // Held at the edge, the preview scrolls until block two is above the pointer.
+      await expect.poll(() => previewScroll(page), { timeout: 10_000 }).toBeGreaterThan(blockTwo.y + blockTwo.height - edge + 20);
+      await page.mouse.up();
+      await expect(pickLabel(page)).toHaveText(/^\d+ elements$/);
+      await addMarked(page, /^Add \d+ to chat$/);
+      const [quote] = await stagedQuotes(page);
+      expect(quote).toContain("> Start here.");
+      expect(quote).toContain("> block one line 30");
+      expect(quote).toContain("> block two line 30");
+    });
+
+    test("a box dragged to the bottom of a rendered HTML page scrolls its frame, and marks the blocks scrolled into view", async ({ page, request }) => {
+      test.skip(size.name !== "desktop", "mouse input only");
+      await selectSeededConversation(page, request, "");
+      await openFile(page, TALL_HTML);
+      await expect(frame(page).locator("#start")).toBeVisible();
+      const frameBox = (await page.locator("#preview > iframe.uatu-html-frame").boundingBox())!;
+      const start = (await frame(page).locator("#start").boundingBox())!;
+      const blockTwo = (await frame(page).locator("#two").boundingBox())!;
+      const edge = frameBox.y + frameBox.height - 4;
+      expect(blockTwo.y).toBeGreaterThan(edge);
+
+      await press(page, pickToggle(page));
+      await expect(frame(page).locator("uatu-picker-overlay")).toHaveCount(1);
+      await page.mouse.move(frameBox.x + 2, start.y - 3);
+      await page.mouse.down();
+      await page.mouse.move(frameBox.x + frameBox.width - 4, edge, { steps: 8 });
+      await expect.poll(() => frameScroll(page), { timeout: 10_000 }).toBeGreaterThan(blockTwo.y + blockTwo.height - edge + 20);
+      await page.mouse.up();
+      await expect(pickLabel(page)).toHaveText(/^\d+ elements$/);
+      await addMarked(page, /^Add \d+ to chat$/);
+      const [quote] = await stagedQuotes(page);
+      expect(quote).toContain("Element `p#start`");
+      expect(quote).toContain("Element `div#one`");
+      expect(quote).toContain("Element `div#two`");
     });
 
     test("quote chips open their quote, are removed with ×, survive a reload, and are sent after the typed text, showing as chips in the timeline", async ({ page, request }, testInfo) => {

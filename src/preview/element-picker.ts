@@ -1,6 +1,6 @@
 // The element picker in the preview action bar: while on, a click or tap
-// marks an element (or unmarks a marked one) and a drag draws a box that
-// marks the elements inside it, building up one set (frame-bridge/picker.ts
+// marks an element (or unmarks a marked one) and a drag (on touch, after a
+// long press) draws a box that marks the elements inside it, building up one set (frame-bridge/picker.ts
 // and its rules in frame-bridge/mark-set.ts). The confirm bar shows the count
 // and adds the whole set as one quote ("Add N to chat"), or in review mode one
 // comment; Clear empties the set, and Cancel, Escape or the toggle end picking
@@ -15,7 +15,7 @@ import { tabBarBottomInset } from "../shell/tab-bar";
 import { uiMode } from "../shell/ui-mode";
 import type { BridgeElement } from "./frame-bridge/host";
 import { MARK_SET_MAX } from "./frame-bridge/mark-set";
-import { startPicker, type Picker } from "./frame-bridge/picker";
+import { startPicker, type Picker, type PickerViewport } from "./frame-bridge/picker";
 import { describeElement, elementPath } from "./frame-bridge/selection";
 import { subscribeHtmlFrame } from "./html-frame";
 import { suppressAddToChat } from "./add-to-chat";
@@ -36,6 +36,35 @@ let confirmAdd: HTMLButtonElement;
 let confirmClear: HTMLButtonElement;
 let session: Session | null = null;
 
+// Where the rendered pane scrolls: its nearest scrolling ancestor (the
+// preview shell on desktop, the pane itself in a split) or the page (touch
+// mode, the stacked layout). Its visible part starts below the sticky preview
+// header and ends above the touch tab bar.
+function scrollerOf(root: HTMLElement): HTMLElement | null {
+  for (let element: HTMLElement | null = root; element && element !== document.body; element = element.parentElement) {
+    const overflow = getComputedStyle(element).overflowY;
+    if ((overflow === "auto" || overflow === "scroll") && element.scrollHeight > element.clientHeight) return element;
+  }
+  return null;
+}
+
+function previewViewport(root: HTMLElement): PickerViewport {
+  const page = () => document.scrollingElement ?? document.documentElement;
+  return {
+    edges() {
+      const scroller = scrollerOf(root);
+      const rect = scroller ? scroller.getBoundingClientRect() : { top: 0, bottom: window.innerHeight };
+      let top = Math.max(rect.top, 0);
+      const header = document.querySelector<HTMLElement>(".preview-header")?.getBoundingClientRect();
+      const bottom = Math.min(rect.bottom, window.innerHeight - tabBarBottomInset());
+      if (header && header.height > 0 && header.bottom > top && header.bottom < bottom) top = header.bottom;
+      return { top, bottom };
+    },
+    offset: () => (scrollerOf(root) ?? page()).scrollTop,
+    scrollBy: dy => (scrollerOf(root) ?? page()).scrollBy(0, dy),
+  };
+}
+
 function syncToggle(): void {
   toggle.hidden = markingTarget() === null;
   toggle.setAttribute("aria-pressed", String(session !== null));
@@ -47,7 +76,7 @@ function syncConfirm(): void {
     return;
   }
   const count = session.marked.length;
-  const hint = uiMode() === "touch" ? "Tap elements or drag a box" : "Click elements or drag a box";
+  const hint = uiMode() === "touch" ? "Tap, or long-press and drag a box" : "Click elements or drag a box";
   const label = count === 0 ? hint : count === 1 ? session.marked[0]!.elementPath || "element" : `${count} elements`;
   confirmLabel.textContent = session.limited ? `${label} (at most ${MARK_SET_MAX})` : label;
   confirmLabel.classList.toggle("is-hint", count === 0);
@@ -112,6 +141,7 @@ function startPicking(): void {
       label: element => elementPath(element, root),
       onChange: (marked, limited) => marksChanged(marked.map(element => describeElement(element, root)), limited),
       onCancel: stopPicking,
+      viewport: previewViewport(root),
     });
   } else {
     target.bridge.setPicker(true);

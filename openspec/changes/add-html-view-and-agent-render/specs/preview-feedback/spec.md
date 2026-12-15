@@ -164,7 +164,7 @@ Clicks, taps and boxes SHALL build up one set of at most 10 marked elements, eac
 - **THEN** no element is marked and picking goes on
 
 ### Requirement: A drawn box marks the elements inside it
-While the picker is on, a press that moves 8 CSS pixels or more SHALL draw a box instead of marking one element; on release the box SHALL add the elements entirely inside it to the set, keeping only the outermost and ignoring the page root and invisible or zero-size elements. A box edge within 24 CSS pixels of the picking area's edge SHALL count as reaching past it.
+While the picker is on, a mouse press that moves 8 CSS pixels or more, or a touch or pen drag after a long press, SHALL draw a box instead of marking one element; on release the box SHALL add the elements entirely inside it to the set, keeping only the outermost and ignoring the page root and invisible or zero-size elements. A box edge within 24 CSS pixels of the picking area's edge SHALL count as reaching past it.
 
 #### Scenario: A box marks the outermost elements inside it
 - **WHEN** the user drags a box over a paragraph and a list with its items
@@ -175,16 +175,45 @@ While the picker is on, a press that moves 8 CSS pixels or more SHALL draw a box
 - **WHEN** the user starts or ends a box within 24 CSS pixels of the picking area's edge
 - **THEN** that side of the box counts as reaching past the edge, so blocks spanning the full width can be marked
 
-### Requirement: A one-finger drag draws a box while picking
-While the picker is on, a one-finger drag over the preview SHALL draw a box and SHALL NOT scroll the preview. Two-finger scrolling and the mouse wheel SHALL still scroll, and turning the picker off SHALL restore one-finger scrolling.
+### Requirement: A finger scrolls while picking
+While the picker is on, a one-finger drag over the preview SHALL scroll it and mark nothing, and the marked set SHALL stay as it scrolls. A tap SHALL still mark an element, and the mouse wheel SHALL still scroll.
 
-#### Scenario: A one-finger drag does not scroll while picking
-- **WHEN** the picker is on and the user drags one finger over the preview
-- **THEN** a box is drawn and the preview does not scroll
+#### Scenario: A one-finger drag scrolls while picking
+- **WHEN** the picker is on and the user drags one finger over the preview without holding first
+- **THEN** the preview scrolls, nothing is marked, and elements already marked stay marked
 
-#### Scenario: Turning the picker off restores scrolling
-- **WHEN** the user turns the picker off and drags one finger over the preview
-- **THEN** the preview scrolls
+#### Scenario: A tap still marks
+- **WHEN** the picker is on and the user taps an element
+- **THEN** the element is marked
+
+### Requirement: A long press starts a box on touch and pen
+While the picker is on, a touch or pen press held 350 ms without moving 8 CSS pixels SHALL start box mode: a mark SHALL show at the press point, the device SHALL vibrate briefly where it can, and the drag that follows SHALL draw a box and SHALL NOT scroll. Moving before then SHALL scroll instead. A long press released without moving SHALL mark nothing.
+
+#### Scenario: A long press and a drag draw a box
+- **WHEN** the user holds one finger still on the preview until the long-press mark shows, then drags
+- **THEN** a box is drawn, the preview does not scroll, and on release the box marks the outermost elements inside it
+
+#### Scenario: A long press released in place marks nothing
+- **WHEN** the user holds one finger still until the long-press mark shows and lifts it without moving
+- **THEN** nothing is marked or unmarked
+
+### Requirement: Picking suppresses text selection and the touch callout
+While the picker is on, the picking area SHALL NOT select text or show the long-press callout or loupe, in this page and inside the HTML frame. Turning the picker off SHALL restore both.
+
+#### Scenario: A long press opens no callout while picking
+- **WHEN** the picker is on and the user long-presses text or a link
+- **THEN** no text is selected and no callout opens
+
+#### Scenario: Turning the picker off restores selection
+- **WHEN** the user turns the picker off
+- **THEN** text in the preview can be selected again
+
+### Requirement: A box dragged to the viewport's edge scrolls it
+While a box is drawn with mouse, pen or touch, a pointer within 40 CSS pixels of the top or bottom edge of the visible scrolling area SHALL scroll it, faster the closer it is to the edge, until the drag ends or the pointer leaves that zone. In this page that area is the preview below its sticky header and above the touch tab bar; in the HTML frame, the frame's page. The box SHALL keep its start in the document, so it grows as the content scrolls.
+
+#### Scenario: A box held at the bottom edge takes in content below
+- **WHEN** the user drags a box from near the top of a long document to the bottom edge of the preview and holds it there
+- **THEN** the preview scrolls down, and on release the box marks the elements from its start to the pointer, including ones that were below the first screen
 
 ### Requirement: Review mode collects comments and sends them together
 Review mode SHALL let the user pin comments to selections or picked elements of the shown document, list them with their quotes, edit or remove them, and attach them all to the chat draft, one quote attachment per comment holding its quote followed by its note, in document order. A set of several picked elements SHALL pin one comment that refers to all of them, listing each element's place and quote; it is sent as one combined quote followed by its note.

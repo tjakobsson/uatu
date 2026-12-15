@@ -3,9 +3,8 @@
 // unmarks a marked one) and a drag draws a box that marks the elements
 // inside it (mark-set.ts holds the rules). The marks build up one set, each
 // marked element outlined, until the caller adds or cancels them; Escape
-// cancels. The same with mouse, pen and touch. Shared by the frame bridge
-// (rendered HTML, inside the sandboxed page) and the in-page preview
-// (rendered Markdown and AsciiDoc).
+// cancels. Shared by the frame bridge (rendered HTML, inside the sandboxed
+// page) and the in-page preview (rendered Markdown and AsciiDoc).
 //
 // The page's own handlers must not run while picking, so pointer, mouse,
 // touch and click events aimed inside the picking area are stopped in the
@@ -13,12 +12,28 @@
 // ancestors. In the frame the bridge script runs first, so its window
 // listeners also precede the page's own window capture listeners.
 //
-// A one-finger drag draws a box instead of scrolling: the picking area gets
-// `touch-action: pinch-zoom`, which leaves two-finger panning and zooming to
-// the browser, and a one-finger touchmove is prevented where the browser
-// does not honour that. Turning the picker off restores both.
+// A mouse or pen drag draws a box at once. A finger scrolls as usual; it
+// draws a box after a long press (press-rules.ts holds the rules), which
+// shows a mark at the press point, and from then its touchmoves are
+// prevented so the drag does not scroll (touch-action cannot change in the
+// middle of a gesture). While picking, the picking area suppresses text
+// selection and the touch callout, so a long press opens no loupe or menu.
+//
+// A box drag held near the scrolling viewport's top or bottom edge scrolls
+// it, and the box keeps its start in the document, so it grows as the
+// content scrolls.
 
-import { addMarks, boxFromPoints, elementsInBox, isDrag, snapToArea, toggleMark, type MarkPoint, type MarkRect } from "./mark-set";
+import { addMarks, boxFromPoints, elementsInBox, snapToArea, toggleMark, type MarkPoint, type MarkRect } from "./mark-set";
+import { edgeScrollStep, LONG_PRESS_MS, nextPressState, pressBlocksScroll, pressOutcome, type PressState } from "./press-rules";
+
+// The viewport the picking area scrolls in.
+export type PickerViewport = {
+  // Its visible part's top and bottom, in client coordinates.
+  edges(): { top: number; bottom: number };
+  // How far it is scrolled down.
+  offset(): number;
+  scrollBy(dy: number): void;
+};
 
 export type PickerOptions = {
   window: Window;
@@ -31,6 +46,8 @@ export type PickerOptions = {
   // an addition was left out at the set's limit.
   onChange(marked: Element[], limited: boolean): void;
   onCancel(): void;
+  // Where the picking area scrolls; the window when absent.
+  viewport?: PickerViewport;
 };
 
 export type Picker = {
@@ -41,7 +58,7 @@ export type Picker = {
 
 // Stopped inside the picking area; all but the touch events also prevented,
 // so a mouse drag selects no text and drags no link or image.
-const STOPPED_EVENTS = ["mousedown", "mouseup", "dblclick", "auxclick", "contextmenu", "dragstart", "selectstart", "touchstart", "touchend"] as const;
+const STOPPED_EVENTS = ["mousedown", "mouseup", "dblclick", "auxclick", "contextmenu", "dragstart", "selectstart", "touchstart", "touchend", "touchcancel"] as const;
 const PREVENTED_EVENTS = new Set(["mousedown", "mouseup", "dblclick", "auxclick", "contextmenu", "dragstart", "selectstart"]);
 // Elements a box looks at, at most: a bound on one drag's work.
 const MAX_BOX_CANDIDATES = 20_000;
@@ -52,13 +69,40 @@ const OVERLAY_CSS = `
 .box { border: 2px solid #2f81f7; background: rgb(47 129 247 / 12%); }
 .mark { border: 2px solid #2f81f7; background: rgb(47 129 247 / 22%); box-shadow: 0 0 0 1px rgb(255 255 255 / 70%); }
 .drag { border: 1px dashed #2f81f7; background: rgb(47 129 247 / 8%); }
+.press { position: fixed; pointer-events: none; z-index: 2147483647; width: 36px; height: 36px; margin: -18px 0 0 -18px;
+  border-radius: 50%; border: 2px solid #2f81f7; background: rgb(47 129 247 / 25%); box-shadow: 0 0 0 4px rgb(47 129 247 / 15%); }
 .label { position: fixed; pointer-events: none; z-index: 2147483647; max-width: min(32rem, 90vw);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 2px 6px; border-radius: 4px;
   background: #1f2328; color: #ffffff; font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
 [hidden] { display: none; }
 `;
 
-type Gesture = { pointerId: number; pointerType: string; start: MarkPoint; target: Element | null; dragging: boolean };
+// The picking area while picking: no text selection, no touch callout, on
+// every element inside it (a page's own rules included).
+const PICKING_ATTRIBUTE = "data-uatu-picking";
+const PICKING_CSS = `[${PICKING_ATTRIBUTE}], [${PICKING_ATTRIBUTE}] * {
+  -webkit-touch-callout: none !important; -webkit-user-select: none !important; user-select: none !important; }`;
+
+type Gesture = {
+  pointerId: number;
+  pointerType: string;
+  // Where the press started, in client coordinates at `startOffset`.
+  start: MarkPoint;
+  startOffset: number;
+  // The pointer's latest position.
+  last: MarkPoint;
+  target: Element | null;
+  state: PressState;
+  longPressTimer: number | undefined;
+};
+
+function windowViewport(win: Window): PickerViewport {
+  return {
+    edges: () => ({ top: 0, bottom: win.innerHeight }),
+    offset: () => win.scrollY,
+    scrollBy: dy => win.scrollBy(0, dy),
+  };
+}
 
 function placeBox(element: HTMLElement, rect: { left: number; top: number; width: number; height: number }): void {
   Object.assign(element.style, { left: `${rect.left}px`, top: `${rect.top}px`, width: `${rect.width}px`, height: `${rect.height}px` });
@@ -67,6 +111,7 @@ function placeBox(element: HTMLElement, rect: { left: number; top: number; width
 
 export function startPicker(options: PickerOptions): Picker {
   const { window: win, root } = options;
+  const viewport = options.viewport ?? windowViewport(win);
   const doc = win.document;
   const host = doc.createElement("uatu-picker-overlay");
   host.setAttribute("data-uatu-picker", "");
@@ -80,22 +125,30 @@ export function startPicker(options: PickerOptions): Picker {
   drag.className = "drag";
   const label = doc.createElement("div");
   label.className = "label";
-  shadow.append(style, marks, box, drag, label);
+  const pressMark = doc.createElement("div");
+  pressMark.className = "press";
+  shadow.append(style, marks, box, drag, label, pressMark);
   box.hidden = true;
   drag.hidden = true;
   label.hidden = true;
+  pressMark.hidden = true;
   (doc.body ?? doc.documentElement).append(host);
 
-  // One-finger drags draw boxes, not scroll (see the header).
-  const touchArea = (root ?? doc.documentElement) as HTMLElement;
-  const touchAction = { value: touchArea.style.getPropertyValue("touch-action"), priority: touchArea.style.getPropertyPriority("touch-action") };
-  touchArea.style.setProperty("touch-action", "pinch-zoom", "important");
+  // No selection or callout in the picking area (see the header).
+  const pickingArea = root ?? doc.documentElement;
+  pickingArea.setAttribute(PICKING_ATTRIBUTE, "");
+  const pickingStyle = doc.createElement("style");
+  pickingStyle.setAttribute("data-uatu-picker", "");
+  pickingStyle.textContent = PICKING_CSS;
+  (doc.head ?? doc.documentElement).append(pickingStyle);
 
   let hovered: Element | null = null;
   let marked: Element[] = [];
   let gesture: Gesture | null = null;
   // When the last press ended: the click that follows it has nothing to do.
   let pressEndedAt = -Infinity;
+  // The pending edge-scroll animation frame.
+  let edgeScrollFrame = 0;
 
   const isElement = (target: EventTarget | null): target is Element => Boolean(target) && (target as Node).nodeType === 1;
 
@@ -118,7 +171,7 @@ export function startPicker(options: PickerOptions): Picker {
     [...elements].sort((a, b) => (a.compareDocumentPosition(b) & 4 /* FOLLOWING */ ? -1 : 1));
 
   const placeHover = () => {
-    if (!hovered || !hovered.isConnected || gesture?.dragging) {
+    if (!hovered || !hovered.isConnected || gesture?.state === "box") {
       box.hidden = true;
       label.hidden = true;
       return;
@@ -140,6 +193,16 @@ export function startPicker(options: PickerOptions): Picker {
     marked.forEach((element, index) => placeBox(marks.children[index] as HTMLElement, element.getBoundingClientRect()));
   };
 
+  // The press's start where it is now: it keeps its place in the document
+  // as the viewport scrolls.
+  const startNow = (pressed: Gesture): MarkPoint => ({ x: pressed.start.x, y: pressed.start.y - (viewport.offset() - pressed.startOffset) });
+
+  const showDrag = () => {
+    if (gesture?.state !== "box") return;
+    const area = boxFromPoints(startNow(gesture), gesture.last);
+    placeBox(drag, { left: area.left, top: area.top, width: area.right - area.left, height: area.bottom - area.top });
+  };
+
   const place = () => {
     // A page script may have removed a marked element.
     const connected = marked.filter(element => element.isConnected);
@@ -149,6 +212,7 @@ export function startPicker(options: PickerOptions): Picker {
     }
     placeMarks();
     placeHover();
+    showDrag();
   };
 
   const setMarked = (next: Element[], limited: boolean) => {
@@ -191,27 +255,68 @@ export function startPicker(options: PickerOptions): Picker {
     setMarked(result.marked, result.limited);
   };
 
-  const showDrag = (from: MarkPoint, to: MarkPoint) => {
-    const area = boxFromPoints(from, to);
-    placeBox(drag, { left: area.left, top: area.top, width: area.right - area.left, height: area.bottom - area.top });
+  // Scrolls the viewport while a box drag is held near its edge, one step a
+  // frame, until the drag ends, leaves the edge zone or the viewport stops.
+  const edgeScroll = () => {
+    edgeScrollFrame = 0;
+    if (gesture?.state !== "box") return;
+    const { top, bottom } = viewport.edges();
+    const step = edgeScrollStep(gesture.last.y, top, bottom);
+    if (step === 0) return;
+    const before = viewport.offset();
+    viewport.scrollBy(step);
+    if (viewport.offset() === before) return;
+    showDrag();
+    edgeScrollFrame = win.requestAnimationFrame(edgeScroll);
+  };
+
+  const stopEdgeScroll = () => {
+    if (edgeScrollFrame) win.cancelAnimationFrame(edgeScrollFrame);
+    edgeScrollFrame = 0;
   };
 
   const endGesture = () => {
+    if (gesture) win.clearTimeout(gesture.longPressTimer);
+    stopEdgeScroll();
     gesture = null;
     drag.hidden = true;
+    pressMark.hidden = true;
     placeHover();
   };
 
+  // A finger rested long enough: box mode, shown at the press point.
+  const onLongPress = (pressed: Gesture) => {
+    if (gesture !== pressed) return;
+    pressed.longPressTimer = undefined;
+    pressed.state = nextPressState(pressed.state, { kind: "long-press" }, true);
+    if (pressed.state !== "armed") return;
+    Object.assign(pressMark.style, { left: `${pressed.start.x}px`, top: `${pressed.start.y}px` });
+    pressMark.hidden = false;
+    (win.navigator as Navigator & { vibrate?: (pattern: number) => boolean }).vibrate?.(10);
+  };
+
+  // Touch and pen pan the page by default (an iPad Pencil, a stylus in
+  // Chrome), so both scroll on a drag and draw a box only after a long
+  // press; a mouse draws a box at once.
+  const pansByDefault = (pointerType: string) => pointerType === "touch" || pointerType === "pen";
+
   const onPointerDown = (event: PointerEvent) => {
     if (!inArea(event.target)) return;
-    if (event.pointerType !== "touch") event.preventDefault();
+    if (!pansByDefault(event.pointerType)) event.preventDefault();
     event.stopImmediatePropagation();
     // A second finger is a pinch or a two-finger pan, not a pick.
     if (!event.isPrimary || (event.pointerType === "mouse" && event.button !== 0)) {
       endGesture();
       return;
     }
-    gesture = { pointerId: event.pointerId, pointerType: event.pointerType, start: { x: event.clientX, y: event.clientY }, target: markable(event.target), dragging: false };
+    endGesture();
+    const start = { x: event.clientX, y: event.clientY };
+    const pressed: Gesture = {
+      pointerId: event.pointerId, pointerType: event.pointerType, start, startOffset: viewport.offset(), last: start,
+      target: markable(event.target), state: "pending", longPressTimer: undefined,
+    };
+    if (pansByDefault(event.pointerType)) pressed.longPressTimer = win.setTimeout(() => onLongPress(pressed), LONG_PRESS_MS);
+    gesture = pressed;
   };
 
   const onPointerMove = (event: PointerEvent) => {
@@ -222,11 +327,18 @@ export function startPicker(options: PickerOptions): Picker {
         return;
       }
       const point = { x: event.clientX, y: event.clientY };
-      if (!gesture.dragging && isDrag(gesture.start, point)) {
-        gesture.dragging = true;
+      const before = gesture.state;
+      gesture.last = point;
+      gesture.state = nextPressState(before, { kind: "move", from: startNow(gesture), to: point }, pansByDefault(gesture.pointerType));
+      if (gesture.state !== before) {
+        win.clearTimeout(gesture.longPressTimer);
+        pressMark.hidden = true;
         placeHover();
       }
-      if (gesture.dragging) showDrag(gesture.start, point);
+      if (gesture.state === "box") {
+        showDrag();
+        if (!edgeScrollFrame) edgeScrollFrame = win.requestAnimationFrame(edgeScroll);
+      }
       return;
     }
     if (event.pointerType === "touch") return;
@@ -237,10 +349,12 @@ export function startPicker(options: PickerOptions): Picker {
   const onPointerUp = (event: PointerEvent) => {
     if (gesture && event.pointerId === gesture.pointerId) {
       const ended = gesture;
+      const start = startNow(ended);
       endGesture();
       pressEndedAt = event.timeStamp;
-      if (ended.dragging) markBox(boxFromPoints(ended.start, { x: event.clientX, y: event.clientY }));
-      else tap(ended.target, ended.pointerType);
+      const outcome = pressOutcome(ended.state);
+      if (outcome === "box") markBox(boxFromPoints(start, { x: event.clientX, y: event.clientY }));
+      else if (outcome === "tap") tap(ended.target, ended.pointerType);
     }
     if (inArea(event.target)) event.stopImmediatePropagation();
   };
@@ -255,11 +369,10 @@ export function startPicker(options: PickerOptions): Picker {
     event.stopImmediatePropagation();
   };
 
-  // One finger moving draws the box; two fingers still pan and zoom.
+  // A finger in box mode draws the box instead of scrolling.
   const onTouchMove = (event: TouchEvent) => {
-    if (!inArea(event.target)) return;
-    if (event.touches.length === 1 && event.cancelable) event.preventDefault();
-    event.stopImmediatePropagation();
+    if (gesture && pressBlocksScroll(gesture.state) && event.cancelable) event.preventDefault();
+    if (inArea(event.target)) event.stopImmediatePropagation();
   };
 
   // A click's work was done at pointerup; it must not reach the page (a link
@@ -307,12 +420,12 @@ export function startPicker(options: PickerOptions): Picker {
       win.removeEventListener("keydown", onKey, capture);
       win.removeEventListener("scroll", place, capture);
       win.removeEventListener("resize", place);
-      touchArea.style.removeProperty("touch-action");
-      if (touchAction.value) touchArea.style.setProperty("touch-action", touchAction.value, touchAction.priority);
+      endGesture();
+      pickingArea.removeAttribute(PICKING_ATTRIBUTE);
+      pickingStyle.remove();
       host.remove();
       hovered = null;
       marked = [];
-      gesture = null;
     },
   };
 }
