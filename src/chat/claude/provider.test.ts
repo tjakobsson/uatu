@@ -14,24 +14,38 @@ import { createClaudeEventMemory, markTasksBackgrounded, normalizeClaudeMessage,
 import { CHAT_TEXT_SEAL, CHAT_TURN, type ChatTurnIdentity } from "../turn-liveness";
 import { CHAT_TEXT_BLOCKS, CHAT_VISUAL_MESSAGE } from "../visual-identity";
 import { SIGTERM_GRACE_MS } from "../../session-contract/spawn";
-import { ClaudeProvider, SDK_CLOSE_BUDGET_MS, SHUTDOWN_FLUSH_MARGIN_MS, SHUTDOWN_GRACE_MS, normalizePlanUtilization, normalizeSessionTotals, taskOutputKey, wakeupPromptMatches, WAKEUP_PAUSED_MESSAGE, WAKEUP_PAUSED_ONCE_MESSAGE, type ClaudeProviderOptions, type ClaudeQueryHandle, type ClaudeQueryInput, type ClaudeUserEnvelope } from "./provider";
+import { ClaudeProvider, presentationHookCommand, SDK_CLOSE_BUDGET_MS, SHUTDOWN_FLUSH_MARGIN_MS, SHUTDOWN_GRACE_MS, normalizePlanUtilization, normalizeSessionTotals, taskOutputKey, wakeupPromptMatches, WAKEUP_PAUSED_MESSAGE, WAKEUP_PAUSED_ONCE_MESSAGE, type ClaudeProviderOptions, type ClaudeQueryHandle, type ClaudeQueryInput, type ClaudeUserEnvelope } from "./provider";
 import type { QuestionRequest } from "../types";
 import { BackgroundTaskUnavailableError, ReleaseUnavailableError, ScheduledWakeupUnavailableError } from "../provider";
 import { claudeProjectDir } from "./transcript";
 import { contextReadout } from "../context-readout";
 import { CHAT_PRESENTATION_GUIDANCE } from "../presentation-guidance";
-import type { SessionStartHookInput, SyncHookJSONOutput } from "@anthropic-ai/claude-agent-sdk";
 
-async function presentationContext(query: FakeQuery, source: SessionStartHookInput["source"]): Promise<void> {
+// The SDK's in-process SessionStart callback fires only for compaction: the
+// CLI runs startup/resume/fork hooks before the callbacks are registered
+// (#656). A flag-tier command hook is in force before any hook, so it is the
+// one carrier, and running its command shows what the model receives.
+async function presentationContext(query: FakeQuery): Promise<void> {
   const options = query.input.options;
   // Imported sessions may carry a recorded custom prompt and appends unknown
   // to Uatu. Leave their selection and snapshot policy entirely to the CLI.
   for (const field of ["systemPrompt", "appendSystemPrompt", "systemPromptSnapshot"]) {
     expect(options).not.toHaveProperty(field);
   }
-  const input: SessionStartHookInput = { hook_event_name: "SessionStart", source, session_id: "native-custom-session", transcript_path: "/native/transcript", cwd: "/workspace" };
-  const output: SyncHookJSONOutput = await options.hooks!.SessionStart![0]!.hooks[0]!(input, undefined, { signal: new AbortController().signal });
-  expect(output).toEqual({ continue: true, hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: CHAT_PRESENTATION_GUIDANCE } });
+  // One carrier: a callback too would add the guidance twice after compaction.
+  expect(options.hooks).not.toHaveProperty("SessionStart");
+  const matchers = options.settings?.hooks?.SessionStart;
+  expect(matchers).toHaveLength(1);
+  // No matcher: every source (startup, resume, clear, compact, fork).
+  expect(matchers![0]).not.toHaveProperty("matcher");
+  expect(matchers![0]!.hooks).toHaveLength(1);
+  const hook = matchers![0]!.hooks[0]!;
+  expect(hook.type).toBe("command");
+  // Exec form: no shell parses the guidance text.
+  expect(hook.args).toBeArray();
+  const run = Bun.spawnSync([hook.command, ...hook.args]);
+  expect(run.exitCode).toBe(0);
+  expect(JSON.parse(run.stdout.toString())).toEqual({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: CHAT_PRESENTATION_GUIDANCE } });
 }
 
 class FakeQuery implements ClaudeQueryHandle {
@@ -1018,20 +1032,48 @@ describe("catalog hydration probe", () => {
   });
 });
 
+describe("presentationHookCommand", () => {
+  const json = JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: CHAT_PRESENTATION_GUIDANCE } });
+  const decode = (args: string[]) => {
+    expect(args.slice(0, 3)).toEqual(["-NoProfile", "-NonInteractive", "-EncodedCommand"]);
+    const script = Buffer.from(args[3]!, "base64").toString("utf16le");
+    const match = /^\[Console\]::Out\.Write\('([\s\S]*)'\)$/.exec(script);
+    expect(match).not.toBeNull();
+    return match![1]!.replaceAll("''", "'");
+  };
+
+  test("uses exec-form printf outside Windows", () => {
+    expect(presentationHookCommand("linux", json)).toEqual({ command: "printf", args: ["%s", json] });
+  });
+
+  test("carries the guidance through PowerShell on Windows", () => {
+    const hook = presentationHookCommand("win32", json);
+    expect(hook.command).toBe("powershell.exe");
+    expect(JSON.parse(decode(hook.args))).toEqual({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: CHAT_PRESENTATION_GUIDANCE } });
+  });
+
+  test("round-trips apostrophes on Windows", () => {
+    const payload = JSON.stringify({ text: "don't ''stop'' \u00e9" });
+    expect(decode(presentationHookCommand("win32", payload).args)).toBe(payload);
+  });
+});
+
 describe("ClaudeProvider sessions", () => {
-  test("adds presentation context through SessionStart without changing native prompts, user text, or permissions", async () => {
+  test("adds presentation context through a flag-tier SessionStart command hook without changing native prompts, user text, or permissions", async () => {
     const { provider, queries } = fixture();
     try {
       const session = await provider.createSession("visuals");
       const text = "  Show ![plot](plots/result.svg)\nexactly as requested.  ";
       await provider.prompt(session.id, { id: "visual-prompt", text, delivery: "queue" });
       const input = queries[0]!.input;
-      for (const source of ["startup", "resume", "compact", "clear", "fork"] as const) await presentationContext(queries[0]!, source);
+      await presentationContext(queries[0]!);
       expect(input.options.canUseTool).toBeFunction();
       expect(input.options.permissionMode).toBe("auto");
       const envelope = await input.prompt[Symbol.asyncIterator]().next();
       expect(envelope.value?.message.content).toEqual([{ type: "text", text }]);
-      expect(input.options).not.toHaveProperty("settings");
+      // The flag tier carries only the guidance hook.
+      expect(Object.keys(input.options.settings!)).toEqual(["hooks"]);
+      expect(Object.keys(input.options.settings!.hooks!)).toEqual(["SessionStart"]);
     } finally { await provider.dispose(); }
   });
 
@@ -1064,7 +1106,7 @@ describe("ClaudeProvider sessions", () => {
     await provider.prompt(storedId, { id: "req-2", text: "continue", delivery: "queue" });
     expect(queries).toHaveLength(2);
     expect(queries[1]!.input.options.resume).toBe(storedId);
-    await presentationContext(queries[1]!, "resume");
+    await presentationContext(queries[1]!);
     expect(queries[1]!.input.options.sessionId).toBeUndefined();
     await provider.dispose();
   });
@@ -7510,7 +7552,7 @@ describe("scheduled wakeups hold, fire, release, and lose (claude-scheduled-wake
     await provider.release(session.id);
     await provider.prompt(session.id, { id: "r2", text: "keep going", delivery: "queue" });
     const resumed = queries[1]!;
-    await presentationContext(resumed, "resume");
+    await presentationContext(resumed);
     expect(await promptHook(resumed, { prompt: "keep going", prompt_id: "typed-2" })).toEqual({ continue: true });
     // Another wakeup keeps this session up, so the cancelled cron can fire in it.
     const other = { id: "o1", schedule: "*/10 * * * *", recurring: true, prompt: "OTHER check" };
