@@ -221,8 +221,11 @@ export function attachPopstateHandler() {
       setSelectedId(requestedDoc.id);
       setPreviewMode({ kind: "document" });
       renderSidebar();
-      void loadDocument(requestedDoc.id).then(() => {
-        if (appState.selectedId !== requestedDoc.id || appState.previewMode.kind !== "document") return;
+      // A load that did not present the document may leave an older render
+      // on screen, where the fragment can be somewhere else. Scroll only once
+      // this one landed (#698).
+      void loadDocument(requestedDoc.id).then(presented => {
+        if (!presented || appState.selectedId !== requestedDoc.id || appState.previewMode.kind !== "document") return;
         if (window.location.hash) {
           scrollToFragment(window.location.hash.slice(1));
         }

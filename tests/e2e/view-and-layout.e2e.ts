@@ -306,6 +306,28 @@ test("A text file that turns binary while a reload retries takes the reload noti
   await expect(notice).toBeHidden();
 });
 
+test("A text file whose reload fails keeps the layout chooser hidden", async ({ page }) => {
+  // Text and source files have no rendered form to split against, so the
+  // layout chooser is hidden for them. A failed reload that keeps the render
+  // on screen must not bring the chooser back.
+  let reloading = false;
+  await page.route("**/api/document?*", route => {
+    const id = new URL(route.request().url()).searchParams.get("id") ?? "";
+    if (reloading && id.endsWith("/plain-notes.txt")) return route.fulfill({ status: 500, json: { error: "document render failed" } });
+    return route.continue();
+  });
+  await fs.writeFile(workspacePath("plain-notes.txt"), "plain notes\n", "utf8");
+  await openTreeFile(page, "plain-notes.txt");
+  await expect(page.locator("#preview")).toContainText("plain notes");
+  await expect(page.locator(".uatu-layout-toolbar")).toBeHidden();
+
+  reloading = true;
+  await fs.writeFile(workspacePath("plain-notes.txt"), "plain notes, edited\n", "utf8");
+  await expect(page.locator("#preview-reload-notice")).toBeVisible();
+  await expect(page.locator("#preview")).toContainText("plain notes");
+  await expect(page.locator(".uatu-layout-toolbar")).toBeHidden();
+});
+
 test("A same-document reload whose retries all fail keeps the render and offers Retry", async ({ page }) => {
   // The schedule (250 ms, 1 s, 3 s, 10 s) is driven by a fake clock so the
   // test does not wait 14 s of real time. Every reload fails until the server
@@ -368,6 +390,92 @@ test("A same-document reload whose retries all fail keeps the render and offers 
   await expect(page.locator("#preview")).toContainText("Reload landed marker.");
   await expect(notice).toBeHidden();
   expect(reload.reloads()).toBe(6);
+});
+
+// Drives links-demo.md's reload through every scheduled retry on the fake
+// clock until the notice offers Retry. Call after `page.clock.install()`.
+async function exhaustLinksDemoReloads(
+  page: Page,
+  answer: () => Promise<"continue" | number>,
+): Promise<{ reloads: () => number }> {
+  const reload = await reloadRenderedLinksDemo(page, answer);
+  await expect.poll(async () => {
+    await page.clock.runFor(10_000);
+    return reload.reloads();
+  }, { timeout: 20_000 }).toBe(5);
+  await expect(page.getByRole("button", { name: "Retry loading this file" })).toBeVisible();
+  return reload;
+}
+
+test("A given-up reload retries once when the live stream reconnects", async ({ page }) => {
+  // The session was unreachable long enough for the schedule to give up. When
+  // the page's live stream comes back, the preview tries the file once more
+  // on its own instead of waiting for a press of Retry (#699).
+  await page.clock.install();
+  await page.reload();
+  await expect(page.locator("#preview-path")).toHaveText("README.md");
+  let recovered = false;
+  const reload = await exhaustLinksDemoReloads(page, async () => recovered ? "continue" : 500);
+  // The visible notice stays short; the status region also names Retry (#700).
+  await expect(page.locator("#preview-reload-notice .preview-reload-message")).toHaveText("This file couldn't be reloaded.");
+  await expect(page.locator("#preview-reload-status")).toHaveText("This file couldn't be reloaded. Retry is available.");
+
+  const label = page.locator("#connection-state .connection-label");
+  await page.route("**/api/hub/live*", route => route.abort());
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect.poll(async () => {
+    await page.clock.runFor(1_000);
+    return label.textContent();
+  }, { timeout: 15_000 }).toBe("Reconnecting");
+  expect(reload.reloads()).toBe(5);
+
+  recovered = true;
+  await page.unroute("**/api/hub/live*");
+  await page.evaluate(() => {
+    const event = new Event("pageshow");
+    Object.defineProperty(event, "persisted", { value: true });
+    window.dispatchEvent(event);
+  });
+  await expect.poll(async () => {
+    await page.clock.runFor(1_000);
+    return label.textContent();
+  }, { timeout: 15_000 }).toBe("Connected");
+  await expect(page.locator("#preview")).toContainText("Reload landed marker.");
+  await expect(page.locator("#preview-reload-notice")).toBeHidden();
+  expect(reload.reloads()).toBe(6);
+});
+
+test("A link to a fragment of the kept render does not scroll while its reload fails", async ({ page }) => {
+  // A load that did not present the document leaves an older render on
+  // screen; the link's fragment may not be where it was, so nothing scrolls
+  // (#698).
+  await page.clock.install();
+  await page.reload();
+  await expect(page.locator("#preview-path")).toHaveText("README.md");
+  await exhaustLinksDemoReloads(page, async () => 500);
+  await page.evaluate(() => {
+    const preview = document.querySelector("#preview")!;
+    const link = document.createElement("a");
+    link.href = "links-demo.md#kept-target";
+    link.id = "self-fragment-link";
+    link.textContent = "Jump within the kept render";
+    const target = document.createElement("p");
+    target.id = "user-content-kept-target";
+    target.textContent = "Kept target";
+    preview.prepend(link);
+    preview.append(target);
+    const win = window as unknown as { __fragmentScrolls: number };
+    win.__fragmentScrolls = 0;
+    target.scrollIntoView = () => { win.__fragmentScrolls += 1; };
+  });
+
+  await page.locator("#self-fragment-link").click();
+  // The click's own load has failed once the notice says it is retrying; a
+  // fragment scroll would have run by then.
+  await expect(page.locator("#preview-reload-notice .preview-reload-message"))
+    .toHaveText("This file couldn't be reloaded. Retrying…");
+  expect(await page.evaluate(() => (window as unknown as { __fragmentScrolls: number }).__fragmentScrolls)).toBe(0);
+  await expect(page.locator("#preview")).toContainText("External links are unaffected");
 });
 
 test("Switching to Diff while a failed reload retries takes the reload notice down", async ({ page }) => {
@@ -534,6 +642,88 @@ test("A split's fallback pane retries when only the second view fails to reload"
   await expect(split.locator(".preview-pane-source")).toContainText("Reload landed marker.");
   await expect(notice).toBeHidden();
   expect(sourceReloads).toBeGreaterThanOrEqual(2);
+});
+
+// Waits until the page has handled the failed answer to the load a layout or
+// view switch started.
+async function switchDuringOutage(page: Page, failures: () => number, change: () => Promise<void>): Promise<void> {
+  const before = failures();
+  const failed = page.waitForResponse(response =>
+    response.url().includes("links-demo.md") && response.url().includes("/api/document?") && response.status() === 500);
+  await change();
+  await failed;
+  expect(failures()).toBeGreaterThan(before);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+}
+
+test("Layout and view switches while a split reload fails keep the split on screen", async ({ page }) => {
+  // The kept split shows both views, so switching orientation, switching
+  // Rendered and Source inside it, or choosing Single still has the document
+  // on screen. Only a reload with nothing of the document showing blanks it
+  // (#697, #468).
+  let failing = false;
+  let failures = 0;
+  await routeLinksDemoViews(page, async () => {
+    if (!failing) return "continue";
+    failures += 1;
+    return 500;
+  });
+  await openTreeFile(page, "links-demo.md");
+  await page.locator(".uatu-layout-toolbar [data-layout-value='split-h']").click();
+  const split = page.locator("#preview.is-split");
+  await expect(split.locator(".preview-pane-rendered")).toContainText("External links are unaffected");
+  await expect(split.locator(".preview-pane-source")).toContainText("External links are unaffected");
+
+  failing = true;
+  await editLinksDemo();
+  const notice = page.locator("#preview-reload-notice");
+  await expect(notice).toBeVisible();
+
+  const expectSplitKept = async () => {
+    await expect(notice).toBeVisible();
+    await expect(page.locator("#preview")).not.toContainText("couldn't be loaded");
+    await expect(split.locator(".preview-pane-rendered")).toContainText("External links are unaffected");
+    await expect(split.locator(".preview-pane-source")).toContainText("External links are unaffected");
+  };
+  await switchDuringOutage(page, () => failures, () => page.locator(".uatu-layout-toolbar [data-layout-value='split-v']").click());
+  await expectSplitKept();
+  await switchDuringOutage(page, () => failures, () => page.locator("#view-source").click());
+  await expectSplitKept();
+  await switchDuringOutage(page, () => failures, () => page.locator(".uatu-layout-toolbar [data-layout-value='single']").click());
+  await expectSplitKept();
+  await expect(page.locator(".uatu-layout-toolbar [data-layout-value='single']")).toHaveAttribute("aria-checked", "true");
+
+  // Once the server answers, the scheduled retry lands in the layout and
+  // view chosen during the outage.
+  failing = false;
+  await expect(page.locator("#preview")).toContainText("Reload landed marker.");
+  await expect(page.locator("#preview")).not.toHaveClass(/is-split/);
+  await expect(page.locator("#preview pre.uatu-source-pre")).toBeVisible();
+  await expect(notice).toBeHidden();
+});
+
+test("Returning to the kept split's layout during an outage restores the toolbars", async ({ page }) => {
+  // Stacked then Side by side again leaves the kept render exactly the one
+  // asked for; the toolbars must still show the choice and the view chooser.
+  let failing = false;
+  let failures = 0;
+  await routeLinksDemoViews(page, async () => {
+    if (!failing) return "continue";
+    failures += 1;
+    return 500;
+  });
+  await openTreeFile(page, "links-demo.md");
+  await page.locator(".uatu-layout-toolbar [data-layout-value='split-h']").click();
+  await expect(page.locator("#preview.is-split .preview-pane-source")).toContainText("External links are unaffected");
+  failing = true;
+  await editLinksDemo();
+  await expect(page.locator("#preview-reload-notice")).toBeVisible();
+
+  await switchDuringOutage(page, () => failures, () => page.locator(".uatu-layout-toolbar [data-layout-value='split-v']").click());
+  await switchDuringOutage(page, () => failures, () => page.locator(".uatu-layout-toolbar [data-layout-value='split-h']").click());
+  await expect(page.locator(".uatu-layout-toolbar [data-layout-value='split-h']")).toHaveAttribute("aria-checked", "true");
+  await expect(page.locator("#view-control")).toBeVisible();
+  await expect(page.locator("#view-diff")).toBeVisible();
 });
 
 test("A re-selection that recovers from a failed load does not pulse Updated", async ({ page }) => {
