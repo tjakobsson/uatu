@@ -160,7 +160,7 @@ When a repository has a detected pull request, the workspace SHALL show it witho
 
 #### Scenario: A short pane
 - **WHEN** the pane holding the summary is only a few lines tall
-- **THEN** a top row pinned while the pane scrolls holds the state and the review decision (the number is in the pane header), and below it the title and one status line (the checks count and the first merge blocker, the count of the others before it, `Blocked (+1 more): …`, so a line cut short never hides it) sit above the summary's actions, followed by the full-width `Details` row
+- **THEN** a top row pinned while the pane scrolls holds the state and the review decision (the number is in the pane header), and below it the title and one status line (the checks count and the first merge blocker, the count of the others before it, `Blocked (+1 more): …`, so a line cut short never hides it; up to three lines, so a blocker like `Changes were requested; that reviewer must approve.` shows whole) sit above the summary's actions, followed by the full-width `Details` row
 - **AND** the review decision is never cut: `Open` and `Changes requested` fit one line in a 300px sidebar, and in a narrower one the decision wraps under the state
 - **AND** whenever what the pane says changes (the pull request, the status, the review decision, the pending count, an update on GitHub, or the fake's Reset data), the pane starts at its top, so its title row is in view
 - **AND** the pinned top row covers the pane from its top edge: nothing scrolled shows above it, with Details open or closed
@@ -262,7 +262,7 @@ The workspace SHALL list the resolved repository's open pull requests in the wor
 #### Scenario: Listing open pull requests
 - **WHEN** the user opens the switcher in a workspace that serves GitHub data
 - **THEN** Pull requests loads and shows each open pull request as a two-line row: `#number title`, then author, `Draft` or `Fork`, checks and review state
-- **AND** a second line that doesn't fit ends in an ellipsis inside the row, never cut at its edge; the author gives way first and the review state last
+- **AND** a second line that doesn't fit stays inside the row, never cut at its edge and never in fragments: Fork or Draft goes whole first, then the checks, then the author ends in the line's one ellipsis; the review state (`✎ 10 pending`) stays whole
 
 #### Scenario: Filtering the list
 - **WHEN** the user types `login` into the switcher's search field
@@ -416,6 +416,7 @@ Choosing **View here** for a pull request SHALL make it what Files and Preview s
 #### Scenario: A changed file's row is named with its marks
 - **WHEN** the scope's row for `docs/terminal.md` shows one open thread and its line counts
 - **THEN** its accessible name says them too: `terminal.md, 1 open thread, 16 added, 1 deleted lines` (and pending comments when there are any)
+- **AND** the marks keep their width at the row's end: a long name such as `terminal-links.adoc` ends in an ellipsis before them, and no mark is cut
 
 #### Scenario: One file order everywhere
 - **WHEN** a pull request changes `README.md`, `docs/pr-review.md` and `docs/hub.md`
@@ -453,10 +454,11 @@ The pull request view SHALL have a file view (`?pr=<n>&path=<path>[&rev=base]`) 
 
 #### Scenario: Reading a changed document rendered
 - **WHEN** the reviewer opens `docs/terminal.md` of #639 in Rendered
-- **THEN** the preview shows it rendered at #639's head with the document preview's machinery: the metadata card, Mermaid diagrams, the outline, Find, text size, and Side by side / Stacked
+- **THEN** the preview shows it rendered at #639's head with the document preview's machinery: the metadata card, Mermaid diagrams, the outline, Find, text size, and Side by side / Stacked (in File details, ⋯)
 - **AND** the tabs row adds the file as a crumb tab after Conversation and Files changed (on a desktop wide enough, `docs/terminal.md` with the directory muted and cut first; touch and a narrow preview name the file only), with ‹ n of m › (the counter, `2 of 4 ▾`, is the file view's one Jump to file) and the review button
-- **AND** on desktop the title keeps a readable width: when it and the tabs row can't share a line, the tabs row moves under it, and the repository name breaks only between words
-- **AND** on desktop the file view keeps one header arrangement in Rendered, Source and Diff, from file to file and while a review is pending: the title on its own line, the tabs row under it with the tabs at its start and ‹ n of m › at its end, and the view chooser as the file bar's last control, so none of them moves when Copy and Outline, Wrap, Head / Base or Finish review come and go
+- **AND** on desktop the title keeps a readable width on its own line, and the repository name breaks only between words
+- **AND** on desktop the pull request header keeps one arrangement on Conversation, Files changed and the file view in Rendered, Source and Diff, from file to file and while a review is pending: the title on its own line, and under it one controls row with the tabs (and the file's crumb) at its start and, from its end, Open on GitHub, the review button, then Jump to file or ‹ n of m ›, then Rendered's Copy and Outline; so the tabs, the review button, ↗ and the file steps never move when Copy and Outline, Jump to file or the crumb come and go; the row never wraps, even beside Chat (the crumb shortens, the review button's words give way); in the file bar the view chooser is the last control before File details, whose place is kept, so Wrap and Head / Base never move it either
+- **AND** on a wide desktop the file bar shows everything but Single / Side by side / Stacked, which File details (⋯) holds there as on touch, so a stored split layout stays changeable; where there is no layout to choose (Diff, an image) ⋯ keeps its place out of reach
 - **AND** a facts line says `at c0ffee1 (PR head) · 439 B` beside the view chooser
 
 #### Scenario: Relative images and links resolve at the pull request's head
@@ -540,15 +542,16 @@ The pull request view SHALL have a file view (`?pr=<n>&path=<path>[&rev=base]`) 
 #### Scenario: Touch
 - **WHEN** the file view is shown on a touch device
 - **THEN** it is the Preview tab, with the Viewing strip unchanged above it; the title row reads `#639 docs/terminal.md`, the directory over the file's name, which stays whole, and its `#639` opens Conversation in one tap; the pinned row holds `‹ Files`, ‹ n/m › and Review; every control is at least 44px
-- **AND** under it one row holds the chooser (and Wrap), the threads' count (`💬 1`, named `Show in Diff (1 thread on this file)`, opening them in Diff) and **File details**, so on a 390×844 phone the document starts within 220px of the top
+- **AND** under it one row holds the chooser (and Wrap), the threads' count (`💬1`, named `Show in Diff (1 thread on this file)`, opening them in Diff) and **File details**, so on a 390×844 phone the document starts within 220px of the top; with two-digit counts (11 threads, 10 pending) the page never scrolls sideways, the file's name stays whole and File details stays on that row
 - **AND** File details unfolds the facts line, Head / Base, the threads bar and the layout chooser, and stays unfolded from file to file until folded again; a notice that asks for something (new commits, with Reload) shows folded too
-- **AND** while the base is shown, folded, a **Base ×** badge stays on that row beside the chooser, so the reader never takes the old file for the proposed one; it is a 44px button that goes back to the head in one tap; the document still starts within 220px
+- **AND** on a phone the threads bar keeps its counts short (`11 threads · 10 pending on this file`), inside its border, and is named by what it shows
+- **AND** while the base is shown, folded, a **Base ×** badge stays on that row beside the chooser, so the reader never takes the old file for the proposed one; it is a 44px button that goes back to the head in one tap, and it takes the threads' count's place (the threads are the head's; File details still shows them), so File details stays on the row; the document still starts within 220px
 - **AND** Rendered is the reading mode and Diff the commenting mode, with no new gestures
 - **AND** a Source line holding a thread takes a tap anywhere in a 44px band around it, though the line is no taller than its neighbours
 
 #### Scenario: A narrow desktop preview
 - **WHEN** the file view is shown on a desktop whose preview is narrower than 760px, for example 664px beside an open Chat panel in a 1440×900 window
-- **THEN** the bar folds as on touch, to the chooser, the threads' count and File details (with the Base badge on the base), and the header drops its eyebrow and reads `Files` for Files changed, so the title, the tabs row with ‹ n of m › and Review, and the document's heading all fit in the top third of the window
+- **THEN** the bar folds as on touch, to the chooser, the threads' count and File details (the Base badge in the count's place on the base), and the header drops its eyebrow and reads `Files` for Files changed, so the title, the tabs row with ‹ n of m › and Review, and the document's heading all fit in the top third of the window
 
 #### Scenario: Follow leaves it alone
 - **WHEN** a workspace file changes while a file view is shown

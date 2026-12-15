@@ -65,7 +65,7 @@ The viewer's pending reviews on pull requests other than the one shown SHALL sta
 
 #### Scenario: The review button on a phone
 - **WHEN** the reviewer opens a pull request on a 390×844 touch device
-- **THEN** the one review button is in the pull request's tabs row, pinned with it, on Conversation and on Files changed: `Review`, or with 2 pending comments a `✎ 2` badge and `Finish review` (just `Finish` on a phone narrower than 375px), named `Finish review (2)` everywhere, the same words as the Pull request pane; no separate review band takes the diff's rows, and the pull request tabs are at least 44px tall
+- **THEN** the one review button is in the pull request's tabs row, pinned with it, on Conversation and on Files changed: `Review`, or with 2 pending comments a `✎ 2` badge and `Finish review`, named `Finish review (2)` everywhere; where the tabs row is short of room (a phone, a two-digit count) its words give way whole, `review` first, then `Finish`, the badge staying, so the button never reaches past the screen's edge or over a neighbour, the same words as the Pull request pane; no separate review band takes the diff's rows, and the pull request tabs are at least 44px tall
 - **AND** Discard review is in the review dialog, beside its pending comments
 
 #### Scenario: The review button on a desktop
@@ -236,7 +236,7 @@ Files changed in the pull request view SHALL render GitHub's own diff of the pul
 
 #### Scenario: Each file's header
 - **WHEN** Files changed lists a file
-- **THEN** its header is one row, pinned while the file's diff scrolls: a toggle that folds the diff (the path, shortened from its start so the file name stays, the line counts and review marks), then `Comment on a line in <path>`: an icon with a tooltip on desktop, an icon and a visible `Comment` label on touch, at least 44×44
+- **THEN** its header is one row, pinned while the file's diff scrolls: a toggle that folds the diff (the path, shortened from its start so the file name stays, then New, the line counts and review marks; short of room the folder gives way first, then those facts, each whole and never shown cut, New first and the marks last, and the file's name last of all), then `Comment on a line in <path>`: an icon with a tooltip on desktop, an icon and a visible `Comment` label on touch, at least 44×44
 - **AND** on a header narrower than 480px (a phone in portrait) the file's name stays whole: View is its icon alone, and so is Comment beside it, both still 44×44 and named; the file view's Diff, which has no View, keeps the `Comment` label
 - **AND** it opens a composer on the file's first non-blank changed line with focus on its line picker, and no separate row holds the action
 - **AND** before it, `View <path> at the pull request's head` (an icon on desktop, an icon and `View` on touch, at least 44×44) opens the file view on that file
@@ -358,7 +358,7 @@ The reviewer SHALL be able to submit the pending review as Comment, Approve, or 
 
 #### Scenario: Writes pause together
 - **WHEN** GitHub's rate limit is reached, or GitHub is unreachable, while the reviewer has pending comments
-- **THEN** Discard review, Finish review (n) and the Pull request pane's Finish review and pending count are all disabled, each naming the reason, and the reason is shown beside them
+- **THEN** Discard review is disabled; Finish review (n) and the Pull request pane's Finish review and pending count stay in the Tab order but do nothing (`aria-disabled`), so a keyboard or screen reader user reaches them and hears the reason, their description; the reason is shown beside them
 - **AND** composers stay open for drafting, and Review still opens the review dialog, whose Add line comments opens Files changed
 
 #### Scenario: Pending comments name their side and code

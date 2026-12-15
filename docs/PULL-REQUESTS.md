@@ -150,10 +150,20 @@ tap. The bar folds to one row so the file starts high: the
 view chooser, the threads' count (💬 n, which opens them in Diff) and
 **File details** (⋯), which shows the revision and Head / Base, the size,
 the threads' summary and the layout chooser. While you read the base, a
-**Base ×** badge stays on the folded row; tap it to go back to the head. While sending to GitHub is paused
-(rate-limited, unreachable), the tabs row's Review and the Pull request
-pane's carry a pause sign that says why. A desktop preview narrower than
-760px (with Chat open beside it, say) folds the bar the same way.
+**Base ×** badge takes the count's place on the folded row; tap it to go
+back to the head. With many comments the tabs row's button keeps its count
+and drops words ("✎ 10 Finish"), so nothing runs off the screen. While
+sending to GitHub is paused (rate-limited, unreachable), the tabs row's
+Review and the Pull request pane's carry a pause sign that says why; a
+paused Finish review can still be focused, to hear the reason, but does
+nothing. A desktop preview narrower than 760px (with Chat open beside it,
+say) folds the bar the same way. A wider one shows the whole bar but keeps
+Single / Side by side / Stacked in **File details** (⋯) too.
+
+On a desktop the header keeps one arrangement on every tab: the title on
+its line, then the tabs at the start of the controls row, and ↗, the review
+button and the file steps (or Jump to file) at its end, where they stay as
+you switch tabs and modes.
 
 A document's own Diff (your checkout, not the pull request) takes comments only
 when it is provably GitHub's diff of that file. Otherwise it says why, and
