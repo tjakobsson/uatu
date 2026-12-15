@@ -5524,14 +5524,16 @@ html[data-ui-mode="touch"] .files-query-control:not(.is-open):has(input:placehol
   background: transparent;
   color: var(--text-subtle);
   border-radius: 0.3rem;
-  /* The UI font, as the buttons beside it (a button's own default is the
-     platform's, Arial on Linux). */
-  font-family: inherit;
   font-size: 0.74rem;
   font-weight: 500;
   cursor: pointer;
   transition: background-color 0.15s ease, color 0.15s ease;
 }
+
+/* On a desktop, the UI font, as the buttons beside it (a button's own
+   default is the platform's, Arial on Linux). Touch keeps its measured
+   tabs row: the wider face would take a phone's Finish review words. */
+html[data-ui-mode="desktop"] .view-segment { font-family: inherit; }
 
 .view-segment:hover:not(.is-active) {
   color: var(--text-strong);
@@ -6131,9 +6133,6 @@ html[data-ui-mode="touch"]:not([data-active-tab="preview"]) .uatu-outline {
   background: transparent;
   color: var(--text-subtle);
   border-radius: 0.3rem;
-  /* The UI font, as the buttons beside it (a button's own default is the
-     platform's, Arial on Linux). */
-  font-family: inherit;
   font-size: 0.74rem;
   font-weight: 500;
   cursor: pointer;
