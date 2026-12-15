@@ -330,7 +330,7 @@ In a Hub, the switcher lists pull requests under each repository's Checkouts gro
 - **Collapsed and lazy:** every list starts collapsed on each opening and is read on its first expansion in that opening; expansion lasts while the switcher stays open. The current repository's count shows at once, since the session reads it anyway. The pull request pane's search entry point opens the switcher with the current group expanded.
 - **One filter:** the state filter applies to every group, so it moved into Checkouts' heading (`PRs Open ▾`, named `Pull request filter`), with the multi-repository session's repository control.
 - **Search** filters only lists already read, expanded or not, and never reads a list: typing would otherwise start a GitHub call per repository per keystroke. A repository whose name matches keeps its expander.
-- **Choosing** another repository's pull request offers `View in <repo>` (its running checkout at `?pr=<n>`) and `Check out as a worktree in <repo>…`, the existing pull request checkout from that repository's main checkout, with the remote and facts its list returned.
+- **Choosing** another repository's pull request offers `View in <repo>` (its running checkout at `?pr=<n>`) and `Check out as a worktree…` (its folder line and name say `in <repo>`), the existing pull request checkout from that repository's main checkout, with the remote and facts its list returned.
 - **Markup:** the expander is an option with `aria-expanded` in the Checkouts listbox, its rows and actions options in a `group`, and notes `role="none"`, so the listbox keeps one keyboard model and stays valid ARIA.
 - Groups appear only when the current session serves GitHub data, since its availability is the only one known before any list is read.
 

@@ -335,7 +335,7 @@ In a Hub, when the workspace serves GitHub data, the switcher SHALL list every c
 
 #### Scenario: Viewing or checking out another repository's pull request
 - **WHEN** the user chooses beacon's #208 from atlas
-- **THEN** the choice offers `View in beacon` and `Check out as a worktree in beacon…`: View goes to beacon's running checkout on `?pr=208`, and Check out creates the worktree from beacon's main checkout with the remote beacon's list names
+- **THEN** the choice offers `View in beacon` and `Check out as a worktree…`, whose new folder is `in beacon`: View goes to beacon's running checkout on `?pr=208`, and Check out creates the worktree from beacon's main checkout with the remote beacon's list names
 - **AND** a pull request already checked out in beacon offers Go to its worktree first
 
 #### Scenario: Searching across the repositories' lists

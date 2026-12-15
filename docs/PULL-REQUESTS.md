@@ -27,7 +27,8 @@ Diff, comment on lines and finish a review. Merging stays on GitHub.
   list is read from a running checkout of it, with that checkout's GitHub
   credential; when none runs, the group offers to start one. Its pull requests
   offer **View in <repository>** (that checkout, on the pull request) and
-  **Check out as a worktree in <repository>…**. Search filters the lists
+  **Check out as a worktree…**, which makes the new folder in that
+  repository. Search filters the lists
   already shown; it doesn't read a repository's list for you.
 
 ## Connect GitHub
