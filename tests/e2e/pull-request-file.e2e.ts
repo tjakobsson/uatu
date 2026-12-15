@@ -307,7 +307,7 @@ test.describe("touch", () => {
     expect(misses).toEqual([]);
   });
 
-  test("the bar folds to one row, so the document starts high; File details unfolds the revision, the threads and the layout", async ({ page, request }) => {
+  test("the bar folds to one row, so the document starts high; File details unfolds the revision, the threads and the layout", async ({ page, request }, testInfo) => {
     await request.post("/__e2e/reset", { data: { git: true, github: true } });
     await page.goto("/");
     await page.evaluate(() => { try { window.localStorage.clear(); } catch { /* best-effort */ } });
@@ -331,6 +331,7 @@ test.describe("touch", () => {
       await expectTouchTarget(control, await control.getAttribute("aria-label") ?? "");
       expect(Math.abs(await control.evaluate(element => element.getBoundingClientRect().top) - rowTop)).toBeLessThan(8);
     }
+    await captureScreenshot(page, testInfo, "pr-file-touch-folded");
 
     await more.click();
     await expect(more).toHaveAttribute("aria-expanded", "true");
@@ -340,6 +341,8 @@ test.describe("touch", () => {
     for (const control of [page.locator('[data-pr-file-rev="base"]'), page.locator(".uatu-layout-toolbar [data-layout-value='split-h']")]) {
       await expectTouchTarget(control, await control.innerText());
     }
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await captureScreenshot(page, testInfo, "pr-file-touch-details");
     // Unfolded stays unfolded on the next file.
     await page.locator('#pr-file-nav [data-pr-file-direction="next"]').click();
     await expect.poll(() => param(page, "path")).toBe("src/terminal/links.test.ts");
