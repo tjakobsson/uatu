@@ -59,7 +59,9 @@ test.describe("desktop", () => {
     await image.scrollIntoViewIfNeeded();
     await expect.poll(() => image.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 100 && img.currentSrc.includes("/api/github/pr-blob/")))
       .toBe(true);
-    await page.locator("#preview h1").scrollIntoViewIfNeeded();
+    // From the top: the facts, the threads bar and the document's start.
+    await page.locator(".preview-shell").evaluate(shell => shell.scrollTo({ top: 0 }));
+    await expect(page.locator(".pr-file-threads")).toBeInViewport();
     await captureScreenshot(page, testInfo, "pr-file-rendered-desktop");
   });
 

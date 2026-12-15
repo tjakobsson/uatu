@@ -15246,11 +15246,6 @@ html[data-ui-mode="touch"] .pr-composer-hint { display: none; }
    whole pinned stack into the scroll inset. */
 @media (max-height: 500px) {
   html[data-ui-mode="touch"][data-preview-kind="pull-request"] .preview-header { top: 0; padding-block: 0; gap: 0.6rem; }
-  /* Opaque, with no frosted falloff over the rows under it. */
-  html[data-ui-mode="touch"][data-preview-kind="pull-request"] .preview-header::before {
-    bottom: 0; background: light-dark(#fbfcfd, #0d1117); -webkit-backdrop-filter: none; backdrop-filter: none; -webkit-mask-image: none; mask-image: none;
-  }
-  html[data-ui-mode="touch"][data-preview-kind="pull-request"] .preview-header { border-bottom: 1px solid var(--border-soft); }
   html[data-ui-mode="touch"][data-preview-kind="pull-request"] .preview-toolbar { gap: 0.3rem; }
   html[data-ui-mode="touch"][data-preview-kind="pull-request"] #pr-view-control { padding: 0; }
   /* No card around the pull request: the diff starts right under the bars. */
@@ -15327,6 +15322,15 @@ html[data-ui-mode="touch"] .pr-composer-hint { display: none; }
    review bar, each file's header): a file header leaving with its file
    slides under the tabs row, never over it. */
 html[data-preview-kind="pull-request"] .preview-header { z-index: 6; }
+
+/* Opaque, with no frosted falloff: what scrolls under the header (the file
+   view's threads bar, a file's pinned header, the review bar) would show
+   through the frost as a blurred smudge under the tabs row. */
+html[data-preview-kind="pull-request"] .preview-header::before {
+  bottom: 0; background: light-dark(#fbfcfd, #0d1117); -webkit-backdrop-filter: none; backdrop-filter: none; -webkit-mask-image: none; mask-image: none;
+}
+
+html[data-preview-kind="pull-request"] .preview-header { border-bottom: 1px solid var(--border-soft); }
 
 /* Files changed's facts band may hold nothing (no credential: the card says
    it). */
