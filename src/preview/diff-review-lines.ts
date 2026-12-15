@@ -236,14 +236,18 @@ export function anchorLabel(anchor: Anchor): string {
   return `${anchor.path}:${anchor.line} (${anchor.side === "LEFT" ? "old" : "new"})`;
 }
 
-// A path on one line (a file's header, a Finish review row): the folder
-// gives way first (shortened from its start, styles.css .pr-file-dir), so
-// the file's name and what follows it (`:4 (new)`) stay whole while they
-// alone fit.
-export function filePathHtml(path: string, suffix = ""): string {
+// A path on one line (a file's header, a Finish review row, the file tab's
+// crumb, the touch title): the folder gives way first, so the file's name
+// and what follows it (`:4 (new)`) stay whole while they alone fit. `cut`
+// "start" shortens the folder from its start (right-to-left with the path
+// isolated, styles.css .pr-file-dir); "end" leaves that to the CSS.
+export function filePathHtml(path: string, suffix = "", parts: { folder: string; name: string; cut: "start" | "end" } = { folder: "pr-file-dir", name: "pr-file-name", cut: "start" }): string {
   const slash = path.lastIndexOf("/") + 1;
-  const folder = slash > 0 ? `<span class="pr-file-dir" dir="rtl"><bdi dir="ltr">${escapeHtml(path.slice(0, slash))}</bdi></span>` : "";
-  return `${folder}<span class="pr-file-name">${escapeHtml(path.slice(slash) + suffix)}</span>`;
+  const dir = escapeHtml(path.slice(0, slash));
+  const folder = slash === 0 ? ""
+    : parts.cut === "start" ? `<span class="${parts.folder}" dir="rtl"><bdi dir="ltr">${dir}</bdi></span>`
+    : `<span class="${parts.folder}">${dir}</span>`;
+  return `${folder}<span class="${parts.name}">${escapeHtml(path.slice(slash) + suffix)}</span>`;
 }
 
 // An inline composer's prompt and accessible name. The side is part of it:

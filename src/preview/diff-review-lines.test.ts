@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { parseHTML } from "linkedom";
 
-import { anchorLabel, expandButtonLabel, filterJumpPaths, firstCommentLine, inlineComposerPrompt, lineExcerpt, lineOptionText, moveLineIndex, reviewLineLabel, rowTapNumberCell } from "./diff-review-lines";
+import { anchorLabel, expandButtonLabel, filePathHtml, filterJumpPaths, firstCommentLine, inlineComposerPrompt, lineExcerpt, lineOptionText, moveLineIndex, reviewLineLabel, rowTapNumberCell } from "./diff-review-lines";
 
 describe("review line numbers", () => {
   test("name the action, the file and the side", () => {
@@ -114,5 +114,13 @@ describe("filterJumpPaths", () => {
   test("an empty or blank query keeps every path", () => {
     expect(filterJumpPaths(paths, "")).toEqual(paths);
     expect(filterJumpPaths(paths, "   ")).toEqual(paths);
+  });
+});
+
+describe("filePathHtml", () => {
+  test("splits a path into its folder and its name, escaped, with the suffix on the name", () => {
+    expect(filePathHtml("docs/a&b.md", ":4 (new)")).toBe('<span class="pr-file-dir" dir="rtl"><bdi dir="ltr">docs/</bdi></span><span class="pr-file-name">a&amp;b.md:4 (new)</span>');
+    expect(filePathHtml("README.md")).toBe('<span class="pr-file-name">README.md</span>');
+    expect(filePathHtml("src/x/y.ts", "", { folder: "d", name: "n", cut: "end" })).toBe('<span class="d">src/x/</span><span class="n">y.ts</span>');
   });
 });

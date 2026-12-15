@@ -78,6 +78,7 @@ import { hideViewToggle } from "./view-mode";
 import { deferHiddenPreview } from "./deferred";
 import { createComposer, tabKeyIndex, type Composer } from "./pr-composer";
 import { mountFilesChanged, renderReviewBar, type FilesChangedView } from "./diff-review";
+import { filePathHtml } from "./diff-review-lines";
 import { openSwitcher } from "../shell/switcher";
 import { onUiModeChange } from "../shell/ui-mode";
 import { revealPreviewSurface } from "../shell/tab-bar";
@@ -569,9 +570,8 @@ function syncTabs(view: Mounted): void {
     const onBase = view.fileTarget?.rev === "base";
     const key = `${path}\n${onBase ? "base" : "head"}`;
     if (label && label.dataset.path !== key) {
-      const slash = path.lastIndexOf("/") + 1;
       label.dataset.path = key;
-      label.innerHTML = `${slash > 0 ? `<span class="pr-tab-file-dir" dir="rtl"><bdi dir="ltr">${escapeHtml(path.slice(0, slash))}</bdi></span>` : ""}<span class="pr-tab-file-base">${escapeHtml(path.slice(slash))}</span>${onBase ? `<span class="pr-tab-file-rev" aria-hidden="true">Base</span>` : ""}`;
+      label.innerHTML = `${filePathHtml(path, "", { folder: "pr-tab-file-dir", name: "pr-tab-file-base", cut: "start" })}${onBase ? `<span class="pr-tab-file-rev" aria-hidden="true">Base</span>` : ""}`;
     }
     fileTab.title = path;
     fileTab.setAttribute("aria-label", path ? `File ${path}${view.fileTarget?.rev === "base" ? " at the base" : ""}` : "File");
@@ -622,8 +622,7 @@ function syncTitle(view: Mounted): void {
     // The directory gives way first (an ellipsis); the file's name stays
     // whole, breaking only when it alone is wider than the row.
     const path = view.fileTarget.path;
-    const slash = path.lastIndexOf("/") + 1;
-    previewTitleElement.innerHTML = `${slash > 0 ? `<span class="pr-title-dir">${escapeHtml(path.slice(0, slash))}</span>` : ""}<span class="pr-title-name">${escapeHtml(path.slice(slash))}</span>`;
+    previewTitleElement.innerHTML = filePathHtml(path, "", { folder: "pr-title-dir", name: "pr-title-name", cut: "end" });
     previewTitleElement.dataset.filePath = "";
     previewTitleElement.title = view.detail ? `${path}: ${view.detail.summary.title}` : path;
   } else {
