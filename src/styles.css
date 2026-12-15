@@ -15538,6 +15538,16 @@ pre.uatu-source-pre .uatu-cl.has-pr-thread[data-pr-line-thread] { cursor: pointe
 
 pre.uatu-source-pre .uatu-cl.has-pr-thread:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
+/* Touch: a marked line's tap target reaches 44px tall without a taller line:
+   a transparent band over the lines beside it (plain text, no target of
+   their own). Only marked lines are positioned (a few per file), so the
+   no-layer-per-line rule above still holds for the rest. */
+html[data-ui-mode="touch"] pre.uatu-source-pre .uatu-cl.has-pr-thread[data-pr-line-thread] { position: relative; }
+
+html[data-ui-mode="touch"] pre.uatu-source-pre .uatu-cl.has-pr-thread[data-pr-line-thread]::after {
+  content: ""; position: absolute; inset: 50% 0 auto; height: 44px; transform: translateY(-50%);
+}
+
 /* Rendered: the block holding a thread's line, a bar beside it and a marker
    at its top right that opens the thread in Diff (read-only). The marker
    sits in a zero-height anchor before the block, so the block's own

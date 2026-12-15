@@ -429,6 +429,35 @@ test.describe("touch", () => {
     await expect(facts(page).locator(".pr-file-facts-text")).toBeHidden();
   });
 
+  test("Source's marked line takes a tap 44px tall without a taller line, and opens its thread in Diff", async ({ page, request }) => {
+    await request.post("/__e2e/reset", { data: { git: true, github: true } });
+    await page.goto("/");
+    await page.evaluate(() => { try { window.localStorage.clear(); } catch { /* best-effort */ } });
+    await page.goto("/?pr=639&path=docs/terminal.md");
+    await page.locator("#view-source").click();
+    const line = page.getByRole("button", { name: "1 review thread on line 3: Show in Diff" });
+    await expect(line).toBeVisible();
+    const neighbour = page.locator('#preview .uatu-cl[data-ln="2"]');
+    await expect(neighbour).toBeVisible();
+    const box = (await line.boundingBox())!;
+    const plain = (await neighbour.boundingBox())!;
+    // The line is as tall as its neighbours; its target reaches 44px.
+    expect(Math.abs(box.height - plain.height)).toBeLessThan(1);
+    const hits = await line.evaluate(element => {
+      const box = element.getBoundingClientRect();
+      const middle = box.top + box.height / 2;
+      return [-21, -12, 0, 12, 21].map(offset => {
+        const hit = document.elementFromPoint(box.left + box.width / 2, middle + offset);
+        return hit === element || element.contains(hit);
+      });
+    });
+    expect(hits).toEqual([true, true, true, true, true]);
+    // A tap just below the line, over line 4, opens line 3's thread.
+    await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height + 10);
+    await expect(page.locator("#view-diff")).toHaveAttribute("aria-checked", "true");
+    await expect(page.locator('#preview [data-thread-id="thread-639-docs"]')).toBeVisible();
+  });
+
   test("folded on Base, a Base badge stays beside the chooser; the document still starts within 220px", async ({ page, request }, testInfo) => {
     await request.post("/__e2e/reset", { data: { git: true, github: true } });
     await page.goto("/");

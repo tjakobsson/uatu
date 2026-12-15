@@ -128,7 +128,8 @@ threads without a composer:
 
 - The bar above the file counts its threads and offers **Show in Diff**.
 - Source marks each line that holds a thread; a click on the line, or Enter
-  on it, opens the thread in Diff.
+  on it, opens the thread in Diff. On a touch device a tap up to 12px above
+  or below the line counts too, so the target is 44px tall.
 - Rendered Markdown and AsciiDoc mark the block that holds the line with a
   💬 marker beside it, which opens the thread in Diff.
 

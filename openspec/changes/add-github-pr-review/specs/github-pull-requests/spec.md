@@ -526,6 +526,7 @@ The pull request view SHALL have a file view (`?pr=<n>&path=<path>[&rev=base]`) 
 - **AND** File details unfolds the facts line, Head / Base, the threads bar and the layout chooser, and stays unfolded from file to file until folded again; a notice that asks for something (new commits, with Reload) shows folded too
 - **AND** while the base is shown, folded, a **Base** badge stays on that row beside the chooser, so the reader never takes the old file for the proposed one; the document still starts within 220px
 - **AND** Rendered is the reading mode and Diff the commenting mode, with no new gestures
+- **AND** a Source line holding a thread takes a tap anywhere in a 44px band around it, though the line is no taller than its neighbours
 
 #### Scenario: A narrow desktop preview
 - **WHEN** the file view is shown on a desktop whose preview is narrower than 760px, for example 664px beside an open Chat panel in a 1440×900 window
