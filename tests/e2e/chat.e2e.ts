@@ -21,6 +21,27 @@ async function control(request: APIRequestContext, body: Record<string, unknown>
   return response.json();
 }
 
+// A slash text opens the palette, whose Enter chooses rather than sends. The
+// palette opens when the catalog read that the query starts lands, so a
+// visibility check right after fill() can run before it opens; and dismissing
+// it with Escape is undone by a read that lands later. Wait for the palette,
+// choose the command with Enter (the trailing space ends the query, so no
+// later render reopens it), then send.
+async function sendPrompt(page: Page, text: string) {
+  const input = page.locator("#chat-input");
+  const menu = page.locator("#chat-command-menu");
+  await input.fill(text);
+  if (text.startsWith("/")) {
+    await expect(menu.getByRole("option", { name: new RegExp(`^${text}\\b`) })).toBeVisible();
+    await input.press("Enter");
+    await expect(menu).toBeHidden();
+    await expect(input).toHaveValue(`${text} `);
+  }
+  const accepted = page.waitForResponse(response => response.url().endsWith("/prompts"));
+  await input.press("Enter");
+  await accepted;
+}
+
 test.describe("desktop OpenCode chat", () => {
   test.beforeEach(async ({ page, request }) => bootChat(page, request));
 
@@ -250,14 +271,7 @@ test.describe("desktop OpenCode chat", () => {
     await expect(page.locator("#chat-conversation-select")).not.toHaveValue("");
     const conversationId = await page.locator("#chat-conversation-select").inputValue();
     const input = page.locator("#chat-input");
-    const send = async (text: string) => {
-      await input.fill(text);
-      // A slash text opens the palette, whose Enter would choose rather than send.
-      if (await page.locator("#chat-command-menu").isVisible()) await page.keyboard.press("Escape");
-      const accepted = page.waitForResponse(response => response.url().endsWith("/prompts"));
-      await input.press("Enter");
-      await accepted;
-    };
+    const send = (text: string) => sendPrompt(page, text);
     await send("Start the work");
     await expect(page.locator("#chat-stop")).toBeEnabled();
     await send("/reload");
@@ -280,13 +294,7 @@ test.describe("desktop OpenCode chat", () => {
     await expect(page.locator("#chat-conversation-select")).not.toHaveValue("");
     const conversationId = await page.locator("#chat-conversation-select").inputValue();
     const input = page.locator("#chat-input");
-    const send = async (text: string) => {
-      await input.fill(text);
-      if (await page.locator("#chat-command-menu").isVisible()) await page.keyboard.press("Escape");
-      const accepted = page.waitForResponse(response => response.url().endsWith("/prompts"));
-      await input.press("Enter");
-      await accepted;
-    };
+    const send = (text: string) => sendPrompt(page, text);
     await send("Start the work");
     await expect(page.locator("#chat-stop")).toBeEnabled();
     await send("/reload");
