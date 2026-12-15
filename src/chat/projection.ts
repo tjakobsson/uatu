@@ -397,6 +397,7 @@ export function catchUpLoadedRange(assembled: ConversationSnapshot, origins: Rea
 
 /** Approximate byte budget per conversation in the client stream-event log. */
 export const CHAT_EVENT_LOG_BYTES = 1024 * 1024;
+const RETIRED_GENERATION_LIMIT = 8;
 
 function estimateBytes(value: unknown): number {
   if (typeof value === "string") return value.length * 2;
@@ -417,10 +418,11 @@ function estimateBytes(value: unknown): number {
  * last `conversations` conversations it heard from, bounded by both count
  * (`perConversation`) and estimated bytes (`bytesPerConversation`, though
  * the newest event is always kept), in sequence order without duplicates; a
- * generation change starts over.
+ * generation change starts over. A generation never returns once replaced, so
+ * a late event from one the log already left is ignored.
  */
 export class ChatEventLog {
-  private readonly logs = new Map<string, { generation: string; events: Array<ReceivedChatEvent & { bytes: number }>; bytes: number; lastSequence: number }>();
+  private readonly logs = new Map<string, { generation: string; retired: string[]; events: Array<ReceivedChatEvent & { bytes: number }>; bytes: number; lastSequence: number }>();
   private readonly waiters = new Set<() => void>();
 
   constructor(private readonly perConversation = 1_024, private readonly conversations = 4, private readonly bytesPerConversation = CHAT_EVENT_LOG_BYTES) {}
@@ -428,7 +430,11 @@ export class ChatEventLog {
   record(event: ChatEvent, cursor: string): void {
     if (event.type === "resync") return;
     let log = this.logs.get(event.conversationId);
-    if (!log || log.generation !== event.generation) log = { generation: event.generation, events: [], bytes: 0, lastSequence: -1 };
+    if (log && log.generation !== event.generation && log.retired.includes(event.generation)) return;
+    if (!log || log.generation !== event.generation) {
+      const retired = log ? [...log.retired, log.generation].slice(-RETIRED_GENERATION_LIMIT) : [];
+      log = { generation: event.generation, retired, events: [], bytes: 0, lastSequence: -1 };
+    }
     this.logs.delete(event.conversationId);
     this.logs.set(event.conversationId, log);
     for (const [id] of this.logs) if (this.logs.size > this.conversations) this.logs.delete(id);

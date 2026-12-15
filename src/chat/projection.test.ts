@@ -398,6 +398,20 @@ describe("loaded-range catch-up from the stream", () => {
     expect(await log.waitFor("c1", "g1", 10, 10)).toBe(false);
   });
 
+  test("a late event from a generation the log already left does not reset it", () => {
+    const log = new ChatEventLog();
+    const at = (generation: string, sequence: number) => ({ generation, sequence, conversationId: "c1", type: "conversation.status", status: "running" } as ChatEvent);
+    for (const sequence of [1, 2, 3]) log.record(at("g1", sequence), cursorAt(sequence));
+    // The conversation rotates to g2; a g1 event delivered late changes nothing.
+    log.record(at("g2", 1), cursorAt(1));
+    log.record(at("g2", 2), cursorAt(2));
+    log.record(at("g1", 4), cursorAt(4));
+    log.record(at("g2", 3), cursorAt(3));
+    expect(log.since("c1", "g2", 0)!.map(entry => entry.event.sequence)).toEqual([1, 2, 3]);
+    expect(log.latest("c1", "g2")).toBe(3);
+    expect(log.since("c1", "g1", 0)).toBeNull();
+  });
+
   test("the event log evicts oldest entries beyond its byte budget without creating holes", () => {
     const log = new ChatEventLog(1_024, 4, 4_000);
     // Four ~1,200-byte upserts exceed the 4,000-byte budget well below the count cap.
