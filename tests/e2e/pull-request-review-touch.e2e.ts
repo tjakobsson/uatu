@@ -25,6 +25,7 @@ import {
   previewScrollHeight,
   resetTouchGithub,
   reviewButton,
+  reviewButtonWords,
   reviewDialog,
   tapCentre,
 } from "./pull-request-helpers";
@@ -247,7 +248,7 @@ for (const [orientation, device] of [["portrait", PORTRAIT], ["landscape", LANDS
       await openPullRequest(page, "pr=642&tab=files");
       // The same words as the pane and the desktop: Finish review.
       await expect(reviewButton(page)).toHaveAccessibleName("Finish review (1)");
-      expect(await reviewButton(page).evaluate(element => (element as HTMLElement).innerText.replace(/\s+/g, " ").trim())).toBe("✎ 1 Finish review");
+      expect(await reviewButtonWords(page)).toBe("✎ 1 Finish review");
       expect((await reviewButton(page).boundingBox())!.height).toBeLessThan(50);
       await page.evaluate(() => window.scrollTo(0, 900));
       await tapCentre(page, reviewButton(page));
@@ -368,7 +369,7 @@ test.describe("narrow phone", () => {
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
     }
     await expect(reviewButton(page)).toHaveAccessibleName("Finish review (1)");
-    // The narrowest phones keep the short word.
-    expect(await reviewButton(page).evaluate(element => (element as HTMLElement).innerText.replace(/\s+/g, " ").trim())).toBe("✎ 1 Finish");
+    // The words that fit stay whole: the count always, then Finish.
+    expect(await reviewButtonWords(page)).toMatch(/^✎ 1 Finish( review)?$/);
   });
 });

@@ -83,6 +83,30 @@ export async function addPendingComment(page: Page, number: number, path: string
   await githubWrite(page, "/api/github/review/threads", { repository, number, headOid: detail.summary.headRefOid, path, line, side, body });
 }
 
+// The pending review submitted through the API (its comments become review
+// threads).
+export async function submitReview(page: Page, number: number, event: "COMMENT" | "APPROVE" | "REQUEST_CHANGES" = "COMMENT", body = ""): Promise<void> {
+  await githubWrite(page, "/api/github/review/submit", { repository: await repositoryId(page), number, event, body });
+}
+
+// The page scrolls sideways when anything is wider than the viewport (on a
+// phone the layout viewport then grows past the device's width).
+export async function pageWidth(page: Page): Promise<number> {
+  return page.evaluate(() => document.scrollingElement!.scrollWidth);
+}
+
+// The words the header's Finish button shows: its label is one clipped line,
+// and the words that don't fit wrap out of sight.
+export async function reviewButtonWords(page: Page): Promise<string> {
+  return page.locator("#pr-view-review [data-review-finish] .pr-header-review-label").evaluate(label => {
+    const line = label.getBoundingClientRect();
+    return [...label.children]
+      .filter(word => { const box = word.getBoundingClientRect(); return box.width > 0 && box.top >= line.top - 1 && box.bottom <= line.bottom + 1; })
+      .map(word => word.textContent!.trim())
+      .join(" ");
+  });
+}
+
 // A conversation comment through the API.
 export async function postComment(page: Page, number: number, body: string): Promise<void> {
   await githubWrite(page, "/api/github/comments", { repository: await repositoryId(page), number, body });

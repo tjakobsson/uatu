@@ -1011,16 +1011,20 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
       section.className = "pr-file";
       section.dataset.filePath = file.path;
       const bodyId = `pr-file-body-${detail.summary.number}-${index}`;
-      // The header is one row: the toggle (path, counts, marks), then the
-      // icon buttons. The path keeps its end (the file name) when it must be
-      // shortened (filePathHtml).
+      // The header is one row: the toggle (path, then its facts: New, the
+      // counts, the marks), then the icon buttons. Short of room, the folder
+      // gives way first (filePathHtml), then the facts, whole, New first and
+      // the marks last (styles.css, .pr-file-facts-row, written in reverse),
+      // and the file's name last of all.
       section.innerHTML = `<div class="pr-file-header" data-file-header="${escapeHtmlAttribute(file.path)}">
           <button type="button" class="pr-file-toggle" data-file-toggle aria-expanded="true" aria-controls="${bodyId}">
             <span class="pr-file-chevron" aria-hidden="true"></span>
             <span class="pr-file-path">${filePathHtml(file.path)}</span>
-            ${file.status === "added" ? `<span class="gh-pill">New</span>` : ""}
-            <span class="pr-file-counts"><span class="gh-del">−${file.deletions}</span><span class="gh-add">+${file.additions}</span></span>
-            <span class="pr-file-badges" data-file-badges>${reviewMarkBadges(marks.get(file.path))}</span>
+            <span class="pr-file-facts-row">
+              <span class="pr-file-badges" data-file-badges>${reviewMarkBadges(marks.get(file.path))}</span>
+              <span class="pr-file-counts"><span class="gh-del">−${file.deletions}</span> <span class="gh-add">+${file.additions}</span></span>
+              ${file.status === "added" ? `<span class="gh-pill">New</span>` : ""}
+            </span>
           </button>
           <span class="pr-file-actions">
             ${options.onViewFile ? `<button type="button" class="pr-file-action" data-file-view aria-label="View ${escapeHtmlAttribute(file.path)} at the pull request's head" title="View file: Rendered, Source or Diff">${VIEW_FILE_ICON}<span class="pr-file-action-label" aria-hidden="true">View</span></button>` : ""}
@@ -1304,11 +1308,14 @@ export function renderReviewBar(bar: HTMLElement, detail: PullRequestDetail, rep
   if (detail.pendingReview && count > 0) {
     const comments = plural(count, "pending comment", "pending comments");
     bar.className = `${base} is-active${paused ? " is-paused" : ""}`;
-    // In the tabs row it is one short button: the count and Finish review
-    // (named in full; the narrowest phones drop "review"). The desktop bars
-    // say what is pending and hold Discard review.
+    // In the tabs row it is one short button: the count and Finish review,
+    // named in full. Where the row is short of room its words give way, the
+    // last first (styles.css: "review", then "Finish"), and the count stays.
+    // Paused, it stays focusable with the reason as its description, and
+    // does nothing (aria-disabled). The desktop bars say what is pending and
+    // hold Discard review.
     bar.innerHTML = header
-      ? `<button type="button" class="gh-button gh-button-primary" data-review-finish aria-label="${reviewActionLabel(count)}" title="${escapeHtmlAttribute(paused ?? `${reviewActionLabel(count)}: publish your pending comments as a comment, approval or change request`)}"${paused ? ` disabled aria-describedby="${reasonId}"` : ""}>${pausedMark}<span class="pr-header-review-count" aria-hidden="true">✎ ${count}</span> Finish<span class="pr-header-review-word"> review</span></button>${reason}`
+      ? `<button type="button" class="gh-button gh-button-primary" data-review-finish aria-label="${reviewActionLabel(count)}" title="${escapeHtmlAttribute(paused ?? `${reviewActionLabel(count)}: publish your pending comments as a comment, approval or change request`)}"${paused ? ` aria-disabled="true" aria-describedby="${reasonId}"` : ""}>${pausedMark}<span class="pr-header-review-label" aria-hidden="true"><span class="pr-header-review-count">✎ ${count}</span><span>Finish</span><span class="pr-header-review-word">review</span></span></button>${reason}`
       : `<span class="gh-pill gh-pill-solid-attention">Review in progress</span>
       <span class="pr-review-bar-text"><strong>${comments}</strong> on #${pr.number} · visible only to you until submitted</span>
       <span class="pr-review-bar-actions">

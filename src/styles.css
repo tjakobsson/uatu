@@ -14615,7 +14615,7 @@ html[data-ui-mode="touch"] .pr-omitted .gh-external { display: inline-flex; alig
   display: flex;
   flex: 1 1 auto;
   align-items: center;
-  gap: 0.5rem;
+  gap: 0;
   min-width: 0;
   min-height: 2rem;
   padding: 0;
@@ -14637,21 +14637,37 @@ html[data-ui-mode="touch"] .pr-omitted .gh-external { display: inline-flex; alig
    start (rtl with an ltr isolate), and the file's name stays whole while it
    alone fits. */
 .pr-file-path {
-  display: flex;
-  min-width: 0;
+  display: contents;
   white-space: nowrap;
   font-family: var(--font-mono, ui-monospace, monospace);
   font-weight: 600;
 }
 
-.pr-file-dir { flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; }
+/* The folder, the facts and the name share the toggle's row, and give way
+   in that order: the folder from its start, then the facts, then the
+   name's end. */
+.pr-file-dir { flex: 0 1000000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; }
 
 .pr-file-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
-.pr-file-toggle > .gh-pill,
-.pr-file-counts { flex: 0 0 auto; }
+.pr-file-chevron { margin-right: 0.5rem; }
 
-.pr-file-badges { display: inline-flex; flex: 0 0 auto; gap: 0.3rem; margin-left: auto; }
+/* One clipped line, filled from its end (row-reverse over reversed markup:
+   New, the counts, the marks): a fact that no longer fits wraps out of
+   sight whole, New first and the marks last, never shown cut. The marks
+   keep to the row's end. */
+.pr-file-facts-row {
+  display: flex; flex: 1 1000 auto; flex-direction: row-reverse; flex-wrap: wrap; align-content: flex-start; align-items: center; gap: 0 0.5rem;
+  min-width: 0; height: 1.5rem; margin-left: 0.5rem; overflow: hidden;
+}
+
+.pr-file-facts-row > * { display: inline-flex; flex: 0 0 auto; align-items: center; min-height: 1.5rem; white-space: nowrap; }
+
+.pr-file-counts { gap: 0.3em; }
+
+.pr-file-badges { gap: 0.3rem; margin-left: auto; }
+
+.pr-file-badges:empty { display: none; }
 
 .pr-file-actions { display: inline-flex; flex: 0 0 auto; gap: 0.1rem; }
 
@@ -15175,7 +15191,7 @@ html[data-ui-mode="touch"][data-preview-kind="pull-request"] .preview-heading:ha
   html[data-ui-mode="touch"][data-preview-kind="pull-request"] :is(#pr-view-github, #preview-action-bar) { position: absolute; top: 0.4rem; }
   html[data-ui-mode="touch"][data-preview-kind="pull-request"] #pr-view-github { right: calc(0.75rem + var(--pr-text-size-width, 4.6rem)); }
   html[data-ui-mode="touch"][data-preview-kind="pull-request"] #preview-action-bar { right: 0.75rem; }
-  html[data-ui-mode="touch"][data-preview-kind="pull-request"] .preview-toolbar { flex-wrap: nowrap; justify-content: space-between; }
+  html[data-ui-mode="touch"][data-preview-kind="pull-request"] .preview-toolbar { flex-wrap: nowrap; justify-content: space-between; min-width: 0; }
   /* "Files changed" reads "Files" here; its name stays whole. */
   html[data-ui-mode="touch"] #pr-view-control .pr-tab-long {
     position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap;
@@ -15200,10 +15216,24 @@ html[data-ui-mode="touch"][data-preview-kind="pull-request"] #pr-view-review:not
 
 html[data-ui-mode="touch"] #pr-view-review .gh-button { min-height: 44px; }
 
-/* Pending: the count rides on Finish, as a small badge. */
-#pr-view-review .pr-header-review-count {
-  margin-right: 0.15rem; padding: 0 0.35rem; border-radius: 999px; background: color-mix(in srgb, #fff 22%, transparent); font-size: 0.8em; font-weight: 700;
+/* Pending: the count rides on Finish, as a small badge. The button may
+   shrink (min-width 0) where the row is short of room: its label is one
+   clipped line that wraps the words that no longer fit out of sight, so
+   "review" goes first, then "Finish", and the count stays. */
+#pr-view-review [data-review-finish] { display: inline-flex; align-items: center; min-width: 0; max-width: 100%; }
+
+.pr-header-review-label {
+  display: inline-flex; flex-wrap: wrap; align-content: flex-start; align-items: center; column-gap: 0.3em;
+  min-width: 0; height: 1.45em; overflow: hidden; line-height: 1.45;
 }
+
+#pr-view-review .pr-header-review-count {
+  padding: 0 0.35rem; border-radius: 999px; background: color-mix(in srgb, #fff 22%, transparent); font-size: 0.8em; font-weight: 700; line-height: 1.8;
+}
+
+/* Paused: focusable, so its reason can be heard, and inert (diff-review.ts
+   ignores the click). */
+.gh-button[aria-disabled="true"] { opacity: 0.55; cursor: not-allowed; }
 
 /* Paused: the buttons say why (title, description); the line itself stays
    off the pinned row. */
@@ -15844,8 +15874,3 @@ html[data-preview-kind="pull-request"] .preview-shell[data-pr-narrow] .preview-h
 
 .preview-shell[data-pr-narrow] .pr-file-bar:not(.is-expanded) .pr-file-threads-show { min-height: 2rem; }
 
-/* The tabs row's Finish review: the narrowest phones keep "Finish" (the
-   button is named "Finish review (n)" either way). */
-@media (max-width: 374px) {
-  #pr-view-review .pr-header-review-word { display: none; }
-}
