@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
-import { previewPlan, submitShortcutLabel, tabKeyIndex } from "./pr-composer";
+import { previewPlan, tabKeyIndex } from "./pr-composer";
+import { submitShortcutLabel } from "./review-dialogs";
 
 describe("submitShortcutLabel", () => {
   test("names the platform's submit shortcut", () => {

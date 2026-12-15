@@ -21,10 +21,9 @@ import { githubApi } from "../github/client";
 import { errorMessage } from "../github/pull-request-store";
 import { bodyLengthCheck } from "../shared/github-contract";
 import { escapeHtml } from "../shared/html";
-import { detectIsMac } from "../terminal/clipboard";
 import type { PullRequestDetail } from "../shared/github-contract";
 import { draftAlreadySent, matchingComments, prDrafts, sendThenClearDraft, type DraftLocation } from "./pr-drafts";
-import { caretAtEnd, confirmDiscardDraft } from "./review-dialogs";
+import { caretAtEnd, confirmDiscardDraft, submitShortcutLabel } from "./review-dialogs";
 
 export type ComposerOptions = {
   placeholder: string;
@@ -91,11 +90,6 @@ export function previewPlan(text: string): { kind: "empty" | "too-long"; message
   const tooLong = bodyLengthCheck(text.length).tooLong;
   if (tooLong) return { kind: "too-long", message: `${tooLong} Shorten it to preview.` };
   return { kind: "render" };
-}
-
-// "⌘↵" on a Mac, "Ctrl+Enter" elsewhere.
-export function submitShortcutLabel(isMac = detectIsMac()): string {
-  return isMac ? "⌘↵" : "Ctrl+Enter";
 }
 
 export function createComposer(options: ComposerOptions): Composer {

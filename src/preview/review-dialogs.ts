@@ -18,6 +18,7 @@ import { errorMessage, pullRequestStore } from "../github/pull-request-store";
 import { branchesHtml, clockTime, mockNotice } from "../github/present";
 import { bodyLengthCheck, type PendingComment, type PullRequestDetail, type ReviewEvent } from "../shared/github-contract";
 import { escapeHtml, escapeHtmlAttribute } from "../shared/html";
+import { detectIsMac } from "../terminal/clipboard";
 import { anchorLabel, filePathHtml, lineExcerpt } from "./diff-review-lines";
 import { draftAlreadySent, draftKey, matchingComments, prDrafts, type Draft, type DraftLocation } from "./pr-drafts";
 
@@ -201,6 +202,12 @@ async function readDetail(target: Target): Promise<PullRequestDetail> {
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 
+// "⌘↵" on a Mac, "Ctrl+Enter" elsewhere: what submits a composer, saves an
+// edit, and submits Finish review's summary.
+export function submitShortcutLabel(isMac = detectIsMac()): string {
+  return isMac ? "⌘↵" : "Ctrl+Enter";
+}
+
 // --- Toasts ------------------------------------------------------------------
 
 // A short-lived message for outcomes with no inline place to show them: a
@@ -279,6 +286,11 @@ export function confirmDiscardReview(count: number, number?: number): Promise<bo
     keep: "Keep reviewing",
     confirm: `Discard ${plural(count, "comment", "comments")}`,
   });
+}
+
+// Said once a pending review is discarded, wherever that was done.
+export function reviewDiscardedMessage(number: number, count: number): string {
+  return `Pending review on #${number} discarded: ${plural(count, "comment", "comments")} deleted.`;
 }
 
 export function confirmDiscardPendingComment(where: string, number?: number): Promise<boolean> {
@@ -522,7 +534,7 @@ export function openSubmitReviewDialog(target: Target, options: DialogOptions = 
       </div>
       ${paused ? `<p class="gh-notice gh-notice-warn gh-review-paused" data-review-paused><strong>Sending is paused${resetsAt ? ` until ${escapeHtml(clockTime(resetsAt))}` : ""}.</strong> ${escapeHtml(paused)} ${comments.length ? `${comments.length === 1 ? "Your pending comment stays as it is" : `Your ${comments.length} pending comments stay as they are`}, visible only to you, until you can finish.` : "Your summary is kept as a draft."}</p>` : ""}
       ${unsentHtml}
-      <label class="gh-dialog-label" for="gh-review-summary">Summary <span class="gh-dialog-label-need" data-summary-need></span></label>
+      <div class="gh-dialog-label-row"><label class="gh-dialog-label" for="gh-review-summary">Summary <span class="gh-dialog-label-need" data-summary-need></span></label><span class="pr-composer-hint">Markdown · ${escapeHtml(submitShortcutLabel())} to submit</span></div>
       <textarea id="gh-review-summary" class="gh-input" rows="3">${escapeHtml(summary)}</textarea>
       <p class="gh-field-counter" data-summary-counter aria-live="polite" hidden></p>
       <div class="gh-choice-list" role="radiogroup" aria-label="Review type">
@@ -601,6 +613,13 @@ export function openSubmitReviewDialog(target: Target, options: DialogOptions = 
       }
     };
     textarea.addEventListener("input", () => { summary = textarea.value; save(); sync(); });
+    // ⌘/Ctrl+Enter submits, as it does in the composers; while Submit
+    // waits, its reason is already in the footer.
+    textarea.addEventListener("keydown", event => {
+      if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey)) return;
+      event.preventDefault();
+      if (!submit.disabled) submit.click();
+    });
     for (const radio of body.querySelectorAll<HTMLInputElement>("input[name=gh-review-event]")) {
       radio.addEventListener("change", () => {
         choice = radio.value as ReviewEvent;
@@ -682,6 +701,7 @@ export function openSubmitReviewDialog(target: Target, options: DialogOptions = 
         stopEdit();
         pullRequestStore.applyDetail(next);
         render(next, "summary");
+        showToast(reviewDiscardedMessage(pr.number, comments.length));
       } catch (error) { showError(errorLine, error); }
     });
     body.querySelector("[data-unsent-leave]")?.addEventListener("click", () => {

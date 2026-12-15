@@ -57,7 +57,7 @@ import { onUiModeChange } from "../shell/ui-mode";
 import type { DiffStyle } from "../shared/types";
 import { createComposer, type Composer } from "./pr-composer";
 import { draftAlreadySent, matchingComments, prDrafts } from "./pr-drafts";
-import { confirmDiscardPendingComment, confirmDiscardReview, openSubmitReviewDialog, reviewActionLabel, showToast, trackDialogFooter } from "./review-dialogs";
+import { confirmDiscardPendingComment, confirmDiscardReview, openSubmitReviewDialog, reviewActionLabel, reviewDiscardedMessage, showToast, trackDialogFooter } from "./review-dialogs";
 import { anchorLabel, filePathHtml, filterJumpPaths, firstCommentLine, inlineComposerPrompt, lineOptionText, moveLineIndex } from "./diff-review-lines";
 import { inTreeOrder } from "../shared/tree-order";
 import { presentationLocalStorage } from "../shell/presentation-storage";
@@ -1355,6 +1355,7 @@ export function renderReviewBar(bar: HTMLElement, detail: PullRequestDetail, rep
     if (!(await confirmDiscardReview(count, pr.number))) return;
     await githubApi.discardReview(target).then(next => {
       pullRequestStore.applyDetail(next);
+      showToast(reviewDiscardedMessage(pr.number, count));
       // The bar may have moved (touch: the header copy goes with the review).
       if (bar.contains(document.activeElement)) return;
       if (!bar.hidden) focusFinish();

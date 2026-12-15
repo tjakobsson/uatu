@@ -179,6 +179,35 @@ test("Discard review asks first, then removes the pending review", async ({ page
   await page.locator(".gh-dialog [data-dialog-confirm]").click();
   await expect(page.locator("#pr-panel-files").getByText("A comment to throw away.")).toHaveCount(0);
   await expect(page.locator("[data-review-finish]:visible")).toHaveCount(0);
+  // Said as submitting is: a toast and the live region.
+  await expect(page.locator('[data-pr-live="status"]')).toHaveText("Pending review on #642 discarded: 1 comment deleted.");
+  await expect(page.locator(".pr-toast")).toHaveText("Pending review on #642 discarded: 1 comment deleted.");
+});
+
+test("Discard review in Finish review says so too, and the dialog stays open on its summary", async ({ page }) => {
+  await addLineComment(page, "Another comment to throw away.");
+  await reviewButton(page).click();
+  const dialog = reviewDialog(page);
+  await dialog.locator("[data-review-discard]").click();
+  await page.locator('dialog[open][aria-label="Discard pending review"] [data-dialog-confirm]').click();
+  await expect(dialog.locator(".gh-pending-list li")).toHaveCount(0);
+  await expect(page.locator('[data-pr-live="status"]')).toHaveText("Pending review on #642 discarded: 1 comment deleted.");
+});
+
+test("a file header's counts keep their place beside the name, with or without its marks", async ({ page }) => {
+  await openPullRequest(page, "pr=642&tab=files");
+  // Where the counts start, from the end of the file's name (or New).
+  const gaps = await page.locator("#pr-panel-files .pr-file-header").evaluateAll(headers => headers.map(header => {
+    const facts = [...header.querySelectorAll<HTMLElement>(".pr-file-facts-row > *")].filter(part => part.getBoundingClientRect().width > 0);
+    const counts = header.querySelector<HTMLElement>(".pr-file-counts")!.getBoundingClientRect();
+    const before = [header.querySelector<HTMLElement>(".pr-file-name")!, ...facts.filter(part => part.getBoundingClientRect().right <= counts.left)];
+    const badges = header.querySelector<HTMLElement>("[data-file-badges]")!.getBoundingClientRect();
+    return { gap: Math.round(counts.left - Math.max(...before.map(part => part.getBoundingClientRect().right))), marked: badges.width > 0, marksAfter: badges.width === 0 || badges.left >= counts.right };
+  }));
+  expect(gaps.some(each => each.marked)).toBe(true);
+  expect(gaps.some(each => !each.marked)).toBe(true);
+  for (const each of gaps) expect(each).toMatchObject({ marksAfter: true });
+  for (const each of gaps) expect(each.gap).toBeLessThanOrEqual(16);
 });
 
 test("on the viewer's own pull request, Approve and Request changes are disabled", async ({ page, request }) => {
@@ -305,7 +334,7 @@ test.describe("inline review", () => {
     await expect.poll(async () => (await focusedElement(page)).label).toBe("Comment on docs/pr-review.md line 9");
   });
 
-  test("Ctrl+Enter adds a line comment, posts a conversation comment, and saves an edit in Finish review", async ({ page }) => {
+  test("Ctrl+Enter adds a line comment, posts a conversation comment, saves an edit in Finish review, and submits its summary", async ({ page }) => {
     await openPullRequest(page, "pr=642&tab=files");
     await lineNumber(page, "docs/pr-review.md", 10).click();
     await page.keyboard.type("Added with the keyboard.");
@@ -333,6 +362,21 @@ test.describe("inline review", () => {
     await composer.press("Control+Enter");
     await expect(page.locator("#pr-panel-conversation .pr-event", { hasText: "Posted with the keyboard." })).toBeVisible();
     await expect(composer).toHaveValue("");
+
+    // The summary: the same hint, and the same keys. Until Submit can go
+    // they do nothing, and the footer says why.
+    await reviewButton(page).click();
+    await expect(dialog.locator(".gh-dialog-label-row .pr-composer-hint")).toHaveText("Markdown · Ctrl+Enter to submit");
+    const summary = dialog.locator("#gh-review-summary");
+    await summary.fill("Submitted with the keyboard.");
+    await summary.press("Control+Enter");
+    await expect(dialog).toBeVisible();
+    await expect(dialog.locator("[data-submit-reason]")).toHaveText("Choose Comment, Approve or Request changes.");
+    await dialog.locator('input[value="COMMENT"]').check();
+    await summary.press("Control+Enter");
+    await expect(dialog).toBeHidden();
+    await expect(page.locator('[data-pr-live="status"]')).toHaveText("Review submitted on #642: Comment, 1 comment published.");
+    await expect(page.locator("#pr-panel-conversation .pr-review").last()).toContainText("Submitted with the keyboard.");
   });
 
   test("a reply joins the pending review; Edit saves it, Discard asks first and removes it", async ({ page }) => {

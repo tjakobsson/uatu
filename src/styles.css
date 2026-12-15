@@ -14667,10 +14667,11 @@ html[data-ui-mode="touch"] .pr-omitted .gh-external { display: inline-flex; alig
 
 /* One clipped line, filled from its end (row-reverse over reversed markup:
    New, the counts, the marks): a fact that no longer fits wraps out of
-   sight whole, New first and the marks last, never shown cut. The marks
-   keep to the row's end. */
+   sight whole, New first and the marks last, never shown cut. The facts
+   sit right after the name, so the counts keep their place whether or not
+   a file has marks. */
 .pr-file-facts-row {
-  display: flex; flex: 1 1000 auto; flex-direction: row-reverse; flex-wrap: wrap; align-content: flex-start; align-items: center; gap: 0 0.5rem;
+  display: flex; flex: 1 1000 auto; flex-direction: row-reverse; flex-wrap: wrap; justify-content: flex-end; align-content: flex-start; align-items: center; gap: 0 0.5rem;
   min-width: 0; height: 1.5rem; margin-left: 0.5rem; overflow: hidden;
 }
 
@@ -14678,7 +14679,7 @@ html[data-ui-mode="touch"] .pr-omitted .gh-external { display: inline-flex; alig
 
 .pr-file-counts { gap: 0.3em; }
 
-.pr-file-badges { gap: 0.3rem; margin-left: auto; }
+.pr-file-badges { gap: 0.3rem; }
 
 .pr-file-badges:empty { display: none; }
 
@@ -14927,6 +14928,9 @@ html[data-ui-mode="touch"]:has(.pr-composer-box:focus-within) .pr-toast { bottom
 .gh-dialog-label { display: block; margin: 0.9rem 0 0.35rem; font-weight: 700; }
 
 .gh-dialog-label-need { color: var(--text-subtle); font-size: 0.84rem; font-weight: 400; }
+
+/* Finish review's Summary label, with the composers' shortcut hint. */
+.gh-dialog-label-row { display: flex; align-items: baseline; gap: 0.5rem; }
 
 .gh-dialog-section {
   margin: 1.1rem 0 0.5rem;
