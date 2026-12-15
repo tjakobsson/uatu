@@ -553,7 +553,7 @@ test.describe("touch", () => {
     const count = page.locator("[data-pr-file-show-threads]");
     await expect(more).toHaveAttribute("aria-expanded", "false");
     const shown = (control: typeof count) => control.evaluate(element => (element as HTMLElement).innerText.trim());
-    await expect.poll(() => shown(count)).toBe("💬 1");
+    await expect.poll(() => shown(count)).toBe("💬1");
     await expect(count).toHaveAccessibleName("Show in Diff (1 thread on this file)");
     for (const hidden of [facts(page).locator(".pr-file-facts-text"), page.locator('[data-pr-file-rev="base"]'), page.locator(".uatu-layout-toolbar")]) {
       await expect(hidden).toBeHidden();

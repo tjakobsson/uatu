@@ -15604,7 +15604,11 @@ html[data-ui-mode="touch"] .pr-file-bar .gh-link-button { min-height: 44px; }
 
 .pr-file-threads-show { flex: 0 0 auto; font-weight: 600; }
 
-html[data-ui-mode="touch"] .pr-file-threads { flex-wrap: nowrap; padding-block: 0; }
+html[data-ui-mode="touch"] .pr-file-threads { flex-wrap: nowrap; padding-block: 0.2rem; }
+
+/* A phone keeps the counts short ("1 thread · 10 pending on this file"):
+   the long words would wrap the note to three lines. */
+html[data-ui-mode="touch"] .pr-file-threads-long { display: none; }
 
 html[data-ui-mode="touch"] .pr-file-threads-text { flex: 1 1 auto; }
 
@@ -15786,9 +15790,15 @@ html[data-preview-kind="pull-request"] :is(html[data-ui-mode="touch"] .preview-s
 
 :is(html[data-ui-mode="touch"], .preview-shell[data-pr-narrow]) .pr-file-bar:not(.is-expanded) .pr-file-threads-slot:empty { display: none; }
 
+/* Folded on Base, the Base badge takes the threads' place (they are the
+   head's; File details still shows them), so ⋯ stays on the row. */
+:is(html[data-ui-mode="touch"], .preview-shell[data-pr-narrow]) .pr-file-bar:not(.is-expanded):has(.pr-file-rev-badge-slot:not(:empty)) .pr-file-threads-slot { display: none; }
+
 :is(html[data-ui-mode="touch"], .preview-shell[data-pr-narrow]) .pr-file-bar:not(.is-expanded) .pr-file-more { order: 5; margin-left: auto; }
 
 :is(html[data-ui-mode="touch"], .preview-shell[data-pr-narrow]) .pr-file-bar:not(.is-expanded) .pr-file-threads-slot:not(:empty) ~ .pr-file-more { margin-left: 0; }
+
+:is(html[data-ui-mode="touch"], .preview-shell[data-pr-narrow]) .pr-file-bar:not(.is-expanded):has(.pr-file-rev-badge-slot:not(:empty)) .pr-file-more { margin-left: auto; }
 
 :is(html[data-ui-mode="touch"], .preview-shell[data-pr-narrow]) .pr-file-bar:not(.is-expanded) .pr-file-threads { padding: 0; border: 0; background: none; }
 

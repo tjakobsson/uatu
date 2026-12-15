@@ -579,7 +579,7 @@ function renderBar(current: State): void {
     const excerpt = !onBase && first?.comments[0] ? `${escapeHtml(first.comments[0].author)} on line ${first.line}: “${escapeHtml(truncate(first.comments[0].body, 70))}”` : "";
     const counts = [
       threads.length > 0 ? `<strong>${threads.length} ${threads.length === 1 ? "thread" : "threads"}</strong>${unresolved < threads.length ? ` (${unresolved} unresolved)` : ""}` : "",
-      pending > 0 ? `<strong>${pending} pending</strong> ${pending === 1 ? "comment" : "comments"} of yours` : "",
+      pending > 0 ? `<strong>${pending} pending</strong><span class="pr-file-threads-long"> ${pending === 1 ? "comment" : "comments"} of yours</span>` : "",
     ].filter(Boolean).join(" · ");
     // Folded on touch, the bar is only its button, showing the count.
     const count = threads.length + pending;
@@ -587,10 +587,12 @@ function renderBar(current: State): void {
       threads.length > 0 ? `${threads.length} ${threads.length === 1 ? "thread" : "threads"}` : "",
       pending > 0 ? `${pending} pending` : "",
     ].filter(Boolean).join(", ");
-    threadBar = `<div class="pr-file-threads" role="note" aria-label="Review threads on this file">
+    // The note is named by its own counts, as shown (a phone leaves out
+    // "comments of yours" and the excerpt).
+    threadBar = `<div class="pr-file-threads" role="note" aria-labelledby="pr-file-threads-counts">
         <span class="pr-file-threads-icon" aria-hidden="true">💬</span>
-        <span class="pr-file-threads-text">${counts} on ${onBase ? "the PR head" : "this file"}${excerpt ? `<span class="pr-file-threads-excerpt"> · ${excerpt}</span>` : ""}</span>
-        <button type="button" class="gh-link-button pr-file-threads-show" data-pr-file-show-threads aria-label="Show in Diff (${named} on ${onBase ? "the PR head" : "this file"})"><span class="pr-file-threads-chip" aria-hidden="true">💬 ${count}</span><span class="pr-file-threads-show-label">Show in Diff</span></button>
+        <span class="pr-file-threads-text"><span id="pr-file-threads-counts">${counts} on ${onBase ? "the PR head" : "this file"}</span>${excerpt ? `<span class="pr-file-threads-excerpt"> · ${excerpt}</span>` : ""}</span>
+        <button type="button" class="gh-link-button pr-file-threads-show" data-pr-file-show-threads aria-label="Show in Diff (${named} on ${onBase ? "the PR head" : "this file"})"><span class="pr-file-threads-chip" aria-hidden="true">💬${count}</span><span class="pr-file-threads-show-label">Show in Diff</span></button>
       </div>`;
   }
   const factsHtml = `<span class="pr-file-facts-text">${facts.join(" · ")}</span>
