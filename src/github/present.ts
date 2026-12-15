@@ -67,14 +67,17 @@ export function checkGlyph(state: CheckState, decorative = false): string {
   return `<span class="gh-check gh-check-${kind}" ${decorative ? `aria-hidden="true"` : `aria-label="${label}"`}>${glyph}</span>`;
 }
 
+// The checks in words, the same way everywhere (the pane, Details, the
+// merge box): "✓ 5 of 5 passed", or each state with its count, "✓ 1 passed,
+// ● 1 running".
 export function checksSummaryHtml(checks: { passed: number; failed: number; pending: number }): string {
   const parts: string[] = [];
   const total = checks.passed + checks.failed + checks.pending;
   if (checks.failed === 0 && checks.pending === 0) return `${checkGlyph("SUCCESS", true)} ${checks.passed} of ${total} passed`;
-  if (checks.passed > 0) parts.push(`${checkGlyph("SUCCESS", true)} ${checks.passed}<span class="sr-only"> passed,</span>`);
+  if (checks.passed > 0) parts.push(`${checkGlyph("SUCCESS", true)} ${checks.passed} passed`);
   if (checks.failed > 0) parts.push(`${checkGlyph("FAILURE", true)} ${checks.failed} failing`);
   if (checks.pending > 0) parts.push(`${checkGlyph("PENDING", true)} ${checks.pending} running`);
-  return parts.join(" ");
+  return parts.join(", ");
 }
 
 export function branchesHtml(pr: Pick<PullRequestSummary, "headRefName" | "baseRefName" | "isCrossRepository" | "headOwner">): string {

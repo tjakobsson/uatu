@@ -75,8 +75,8 @@ test.describe("desktop", () => {
     await expect(pane(page).locator(".pr-pane-top")).toContainText("Review required");
     await expect(pane(page).locator(".pr-pane-title")).toHaveText("feat(preview): add GitHub PR review");
     const status = pane(page).locator(".pr-pane-status");
-    await expect(status).toContainText("4 passed");
-    await expect(status).toContainText("1 running");
+    // Each state in words, as everywhere checks are summed up.
+    await expect(status.locator(".pr-pane-status-checks")).toHaveText("✓ 4 passed, ● 1 running", { useInnerText: true });
     await expect(status).toContainText("Blocked (+1 more): main requires 2 approving reviews.");
     await expect(pane(page).getByRole("button", { name: "Review", exact: true })).toBeVisible();
     // Blocked: the link out is the secondary View on GitHub, in a new tab.

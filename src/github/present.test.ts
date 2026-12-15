@@ -27,6 +27,12 @@ describe("check glyphs", () => {
   test("the summary names each state once", () => {
     expect(text(checksSummaryHtml({ passed: 4, failed: 0, pending: 1 }))).toBe("4 passed, 1 running");
     expect(text(checksSummaryHtml({ passed: 3, failed: 0, pending: 0 }))).toBe("3 of 3 passed");
+    expect(text(checksSummaryHtml({ passed: 1, failed: 2, pending: 0 }))).toBe("1 passed, 2 failing");
+  });
+  test("what shows says each state in words, as the spoken summary does", () => {
+    const shown = (html: string) => html.replace(/<span class="sr-only">[^<]*<\/span>/g, "").replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
+    expect(shown(checksSummaryHtml({ passed: 1, failed: 0, pending: 1 }))).toBe("✓ 1 passed, ● 1 running");
+    expect(shown(checksSummaryHtml({ passed: 5, failed: 0, pending: 0 }))).toBe("✓ 5 of 5 passed");
   });
 });
 
