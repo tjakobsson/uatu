@@ -463,7 +463,7 @@ function ensureChrome(_current: State): HTMLElement {
   if (!bar) {
     bar = document.createElement("div");
     bar.className = "pr-file-bar";
-    bar.innerHTML = `<div class="pr-file-row"><div class="pr-file-facts" data-pr-file-facts></div><div class="pr-file-modes" data-pr-file-modes><span class="pr-file-rev-slot" data-pr-file-rev-slot></span></div></div><div class="pr-file-threads-slot" data-pr-file-threads></div>
+    bar.innerHTML = `<div class="pr-file-row"><div class="pr-file-facts" data-pr-file-facts></div><div class="pr-file-modes" data-pr-file-modes><span class="pr-file-rev-slot" data-pr-file-rev-slot></span><span class="pr-file-rev-badge-slot" data-pr-file-rev-badge></span></div></div><div class="pr-file-threads-slot" data-pr-file-threads></div>
       <button type="button" class="pr-file-more" data-pr-file-more aria-expanded="false" aria-label="File details" title="File details: revision, size, threads and layout"><span aria-hidden="true">⋯</span></button>`;
     bar.addEventListener("click", onBarClick);
   }
@@ -547,6 +547,10 @@ function renderBar(current: State): void {
   const revSwitch = both && mode !== "diff" ? `<span class="view-control pr-file-rev" role="radiogroup" aria-label="Revision">
       ${(["head", "base"] as const).map(value => `<button type="button" class="view-segment${rev === value ? " is-active" : ""}" role="radio" aria-checked="${rev === value}" data-pr-file-rev="${value}" title="${value === "head" ? "The file as the pull request leaves it" : `The file on ${escapeHtmlAttribute(pr?.baseRefName ?? "the base")} before the pull request`}">${value === "head" ? "Head" : "Base"}</button>`).join("")}
     </span>` : "";
+  // Folded, the bar hides Head / Base: a badge keeps the base in view.
+  const revBadge = rev === "base" && mode !== "diff"
+    ? `<span class="pr-file-rev-badge" title="The file on ${escapeHtmlAttribute(pr?.baseRefName ?? "the base")} before the pull request">Base<span class="sr-only"> revision: the file on ${escapeHtml(pr?.baseRefName ?? "the base")} before the pull request</span></span>`
+    : "";
   const local = current.local;
   const localHtml = !local || rev !== "head" || mode === "diff" ? ""
     : local.state === "same" ? `<span class="pr-file-local is-same">Same as your checkout <button type="button" class="gh-link-button" data-pr-file-open-local>Open in workspace</button></span>`
@@ -581,7 +585,7 @@ function renderBar(current: State): void {
       ${localHtml}${lfs}${notice}
       ${detail?.mock ? `<span class="gh-mock-label" title="Served by the in-memory fake (src/github/fake.ts). Nothing reaches GitHub.">Mocked</span>` : ""}`;
   // Rewritten only when they say something new: focus stays.
-  for (const [slot, html] of [["[data-pr-file-facts]", factsHtml], ["[data-pr-file-rev-slot]", revSwitch], ["[data-pr-file-threads]", threadBar]] as const) {
+  for (const [slot, html] of [["[data-pr-file-facts]", factsHtml], ["[data-pr-file-rev-slot]", revSwitch], ["[data-pr-file-rev-badge]", revBadge], ["[data-pr-file-threads]", threadBar]] as const) {
     const element = bar.querySelector<HTMLElement>(slot)!;
     if (element.dataset.html === html) continue;
     const focused = element.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset : null;

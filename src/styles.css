@@ -15643,6 +15643,18 @@ html[data-ui-mode="touch"] .pr-file-bar:not(.is-expanded) .pr-file-threads-show 
 
 html[data-ui-mode="touch"] .pr-file-bar:not(.is-expanded) .pr-file-threads-chip { display: inline; }
 
+/* Base, folded: the badge says which revision is shown (Head / Base itself
+   is in File details). */
+.pr-file-rev-badge-slot { display: none; }
+
+html[data-ui-mode="touch"] .pr-file-bar:not(.is-expanded) .pr-file-rev-badge-slot:not(:empty) { display: inline-flex; order: 1; }
+
+.pr-file-rev-badge {
+  display: inline-flex; align-items: center; min-height: 28px; padding: 0 0.6rem; box-sizing: border-box;
+  border: 1px solid var(--accent); border-radius: 999px; background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+  color: var(--accent); font-size: 0.8rem; font-weight: 700; white-space: nowrap;
+}
+
 html[data-ui-mode="touch"][data-preview-kind="pull-request"] .preview-shell > .pr-file-bar.is-expanded {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 0.45rem;
 }

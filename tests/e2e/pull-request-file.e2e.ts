@@ -166,6 +166,8 @@ test.describe("desktop", () => {
     // The base predates the diagram.
     await expect(page.locator("#preview p", { hasText: "Links printed with OSC 8 open in a new tab." })).toBeVisible();
     await expect(page.locator("#preview svg")).toHaveCount(0);
+    // Desktop shows Head / Base itself: no badge.
+    await expect(page.locator(".pr-file-rev-badge")).toBeHidden();
   });
 
   test("All files opens a file the pull request leaves unchanged, without Diff", async ({ page }) => {
@@ -349,6 +351,33 @@ test.describe("touch", () => {
     await expect(more).toHaveAttribute("aria-expanded", "true");
     await more.click();
     await expect(facts(page).locator(".pr-file-facts-text")).toBeHidden();
+  });
+
+  test("folded on Base, a Base badge stays beside the chooser; the document still starts within 220px", async ({ page, request }, testInfo) => {
+    await request.post("/__e2e/reset", { data: { git: true, github: true } });
+    await page.goto("/");
+    await page.evaluate(() => { try { window.localStorage.clear(); } catch { /* best-effort */ } });
+    await page.goto("/?pr=639&path=docs/terminal.md&rev=base");
+    await expect(page.locator("#preview p", { hasText: "Links printed with OSC 8 open in a new tab." })).toBeVisible();
+    const badge = page.locator(".pr-file-bar .pr-file-rev-badge");
+    await expect(badge).toBeVisible();
+    await expect(badge).toHaveText(/^Base revision: the file on main before the pull request$/);
+    // One short word on the chooser's row (the rest is for screen readers).
+    const rowBottom = await page.locator("#view-rendered").evaluate(element => element.getBoundingClientRect().bottom);
+    const badgeBox = await badge.boundingBox();
+    expect(badgeBox!.width).toBeLessThan(80);
+    expect(badgeBox!.y).toBeLessThan(rowBottom);
+    expect(await page.locator("#preview").evaluate(element => element.getBoundingClientRect().top)).toBeLessThanOrEqual(220);
+    await captureScreenshot(page, testInfo, "pr-file-touch-base-badge");
+
+    // File details holds Head / Base; the badge gives way to it there.
+    await page.getByRole("button", { name: "File details" }).click();
+    await expect(page.locator('[data-pr-file-rev="base"]')).toHaveAttribute("aria-checked", "true");
+    await expect(badge).toBeHidden();
+    await page.locator('[data-pr-file-rev="head"]').click();
+    await expect.poll(() => param(page, "rev")).toBeNull();
+    await page.getByRole("button", { name: "File details" }).click();
+    await expect(badge).toHaveCount(0);
   });
 });
 

@@ -524,6 +524,7 @@ The pull request view SHALL have a file view (`?pr=<n>&path=<path>[&rev=base]`) 
 - **THEN** it is the Preview tab, with the Viewing strip unchanged above it; the title row reads `#639 docs/terminal.md`; the pinned row holds `‹ Files`, ‹ n/m › and Review; every control is at least 44px
 - **AND** under it one row holds the chooser (and Wrap), the threads' count (`💬 1`, named `Show in Diff (1 thread on this file)`, opening them in Diff) and **File details**, so on a 390×844 phone the document starts within 220px of the top
 - **AND** File details unfolds the facts line, Head / Base, the threads bar and the layout chooser, and stays unfolded from file to file until folded again; a notice that asks for something (new commits, with Reload) shows folded too
+- **AND** while the base is shown, folded, a **Base** badge stays on that row beside the chooser, so the reader never takes the old file for the proposed one; the document still starts within 220px
 - **AND** Rendered is the reading mode and Diff the commenting mode, with no new gestures
 
 #### Scenario: Follow leaves it alone
