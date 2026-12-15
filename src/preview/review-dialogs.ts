@@ -771,7 +771,7 @@ export function openSubmitReviewDialog(target: Target, options: DialogOptions = 
       dialog.scrollTop = scroll;
     }
     else if (focus === "editing") body.querySelector<HTMLTextAreaElement>("[data-pending-text]")?.focus();
-    else if (focus === "list") (body.querySelector<HTMLElement>("[data-pending-edit]") ?? textarea).focus();
+    else if (focus === "list") (body.querySelector<HTMLElement>("[data-pending-edit]:not(:disabled)") ?? textarea).focus();
     // On touch the keyboard would cover the verdicts and the pending list:
     // focus starts on Cancel there.
     else focusAtTop(dialog, touchMode() ? body.querySelector<HTMLButtonElement>("[data-dialog-cancel]") : textarea);
