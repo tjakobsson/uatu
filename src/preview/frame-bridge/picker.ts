@@ -62,6 +62,8 @@ const STOPPED_EVENTS = ["mousedown", "mouseup", "dblclick", "auxclick", "context
 const PREVENTED_EVENTS = new Set(["mousedown", "mouseup", "dblclick", "auxclick", "contextmenu", "dragstart", "selectstart"]);
 // Elements a box looks at, at most: a bound on one drag's work.
 const MAX_BOX_CANDIDATES = 20_000;
+// The element path label's height before it has been laid out once.
+const LABEL_HEIGHT = 20;
 
 const OVERLAY_CSS = `
 :host { all: initial; }
@@ -178,9 +180,21 @@ export function startPicker(options: PickerOptions): Picker {
     }
     const rect = hovered.getBoundingClientRect();
     placeBox(box, rect);
+    // The label names what it sits on: none while the element is scrolled
+    // out of the visible area, above it when there is room, else below it,
+    // else just inside its top, and always within the window's width.
+    const { top, bottom } = viewport.edges();
+    if (rect.bottom <= top || rect.top >= bottom) {
+      label.hidden = true;
+      return;
+    }
     label.hidden = false;
-    const labelTop = rect.top >= 22 ? rect.top - 22 : rect.bottom + 2;
-    Object.assign(label.style, { left: `${Math.max(0, rect.left)}px`, top: `${Math.max(0, labelTop)}px` });
+    const height = label.offsetHeight || LABEL_HEIGHT;
+    const labelTop = rect.top - height - 2 >= top ? rect.top - height - 2
+      : rect.bottom + 2 + height <= bottom ? rect.bottom + 2
+      : Math.max(top, rect.top);
+    const left = Math.max(0, Math.min(rect.left, win.innerWidth - label.offsetWidth));
+    Object.assign(label.style, { left: `${left}px`, top: `${labelTop}px` });
   };
 
   const placeMarks = () => {
@@ -353,7 +367,12 @@ export function startPicker(options: PickerOptions): Picker {
       endGesture();
       pressEndedAt = event.timeStamp;
       const outcome = pressOutcome(ended.state);
-      if (outcome === "box") markBox(boxFromPoints(start, { x: event.clientX, y: event.clientY }));
+      if (outcome === "box") {
+        markBox(boxFromPoints(start, { x: event.clientX, y: event.clientY }));
+        // The element hovered before the drag is no longer under the
+        // pointer: the next move shows what is.
+        hover(null);
+      }
       else if (outcome === "tap") tap(ended.target, ended.pointerType);
     }
     if (inArea(event.target)) event.stopImmediatePropagation();

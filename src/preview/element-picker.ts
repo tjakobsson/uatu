@@ -19,7 +19,7 @@ import { startPicker, type Picker, type PickerViewport } from "./frame-bridge/pi
 import { describeElement, elementPath } from "./frame-bridge/selection";
 import { subscribeHtmlFrame } from "./html-frame";
 import { suppressAddToChat } from "./add-to-chat";
-import { addQuotes, markingActionLabel, markingTarget, onMarkingChange, type MarkingTarget } from "./marking";
+import { addQuotes, markingActionLabel, markingTarget, onMarkingActionChange, onMarkingChange, pickerToggleLabel, type MarkingTarget } from "./marking";
 
 type Session = {
   target: MarkingTarget;
@@ -68,7 +68,21 @@ function previewViewport(root: HTMLElement): PickerViewport {
 function syncToggle(): void {
   toggle.hidden = markingTarget() === null;
   toggle.setAttribute("aria-pressed", String(session !== null));
+  const label = pickerToggleLabel();
+  toggle.setAttribute("aria-label", label);
+  toggle.title = label;
 }
+
+// The bar's distance from the bottom: above the touch tab bar and, while it
+// is open, above review mode's touch sheet, so the sheet's controls stay
+// reachable while picking.
+function confirmBottom(): number {
+  const sheet = document.querySelector<HTMLElement>('#preview-review-panel[data-presentation="sheet"]:not([hidden])');
+  return tabBarBottomInset() + (sheet ? sheet.getBoundingClientRect().height : 0) + 16;
+}
+
+// Follows the review sheet opening, closing and resizing while picking.
+let sheetObserver: ResizeObserver | null = null;
 
 function syncConfirm(): void {
   if (!session) {
@@ -84,7 +98,7 @@ function syncConfirm(): void {
   confirmAdd.textContent = markingActionLabel(count);
   confirmAdd.disabled = count === 0;
   confirmClear.hidden = count === 0;
-  confirmBar.style.bottom = `${tabBarBottomInset() + 16}px`;
+  confirmBar.style.bottom = `${confirmBottom()}px`;
   confirmBar.hidden = false;
 }
 
@@ -92,6 +106,8 @@ export function stopPicking(): void {
   const ending = session;
   if (!ending) return;
   session = null;
+  sheetObserver?.disconnect();
+  sheetObserver = null;
   ending.picker?.stop();
   if (ending.target.kind === "frame") ending.target.bridge.setPicker(false);
   document.removeEventListener("keydown", onKey, true);
@@ -146,6 +162,11 @@ function startPicking(): void {
   } else {
     target.bridge.setPicker(true);
   }
+  const sheet = document.querySelector("#preview-review-panel");
+  if (sheet && typeof ResizeObserver === "function") {
+    sheetObserver = new ResizeObserver(() => syncConfirm());
+    sheetObserver.observe(sheet);
+  }
   // Escape where the focus is in this page (in this page's DOM picker, the
   // picker's own listener has already handled it).
   document.addEventListener("keydown", onKey, true);
@@ -197,6 +218,11 @@ export function initElementPicker(): void {
     onPageLoad: () => {
       if (session?.target.kind === "frame") stopPicking();
     },
+  });
+  // Review mode turned on or off while picking: the bar names the new action.
+  onMarkingActionChange(() => {
+    syncConfirm();
+    syncToggle();
   });
   // A render or another document ends picking.
   onMarkingChange(() => {

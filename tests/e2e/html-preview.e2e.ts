@@ -268,6 +268,8 @@ for (const size of SIZES) {
       await chooseView(page, "diff");
       await expectView(page, "diff");
       await expect(frameElement(page)).toHaveCount(0);
+      // Diff has no type label, and its empty pill stays out of the header.
+      await expect(page.locator("#preview-type")).toBeHidden();
       await chooseView(page, "rendered");
       await expect(frame(page).locator("#heading")).toHaveText("Script ran");
       const secondSrc = await frameElement(page).getAttribute("src");

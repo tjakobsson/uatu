@@ -14,6 +14,7 @@ import type { Browser, BrowserContext, Page } from "@playwright/test";
 
 import { captureScreenshot } from "./evidence";
 import { childChatControl, expect, signIn, test, type HubE2EInfo, type HubE2EWorkspace } from "./hub-fixtures";
+import { expectTouchTarget } from "./touch-target-helpers";
 import { openTreeFile } from "./tree-helpers";
 
 test.use({ hubWorkspaces: ["review"] });
@@ -513,6 +514,34 @@ for (const size of SIZES) {
       }
     });
 
+    test("turning review on while picking renames the picker and its bar; the touch controls are full targets", async ({ browser, hub }) => {
+      const workspace = hub.workspaces[0]!;
+      const context = await signedInContext(browser, hub, size);
+      try {
+        const page = await openReviewDoc(context, workspace);
+        const pick = page.locator("#preview-pick-toggle");
+        const add = page.locator("#preview-pick-confirm .preview-pick-confirm__add");
+        await expect(pick).toHaveAttribute("aria-label", "Pick elements to add to chat");
+        await press(page, pick);
+        await expect(add).toHaveText("Add to chat");
+        await turnOnReview(page);
+        // Still picking: the toggle and the bar now name the comment.
+        await expect(pick).toHaveAttribute("aria-pressed", "true");
+        await expect(pick).toHaveAttribute("aria-label", "Pick elements to comment on");
+        await expect(add).toHaveText("Add comment");
+        if (await isTouch(page)) {
+          for (const control of [pick, toggle(page), panel(page).getByRole("button", { name: "Close review" })]) {
+            await expectTouchTarget(control, (await control.getAttribute("aria-label")) ?? "control");
+          }
+        }
+        await press(page, panel(page).getByRole("button", { name: "Close review" }));
+        await expect(pick).toHaveAttribute("aria-label", "Pick elements to add to chat");
+        await expect(add).toHaveText("Add to chat");
+      } finally {
+        await context.close();
+      }
+    });
+
     test("pinning beyond the cap is refused with a message naming the limit", async ({ browser, hub }) => {
       const workspace = hub.workspaces[0]!;
       const context = await signedInContext(browser, hub, size);
@@ -536,3 +565,24 @@ for (const size of SIZES) {
     });
   });
 }
+
+// A narrow desktop window stacks the sidebar over the preview and puts the
+// review toggle near the window's left edge: the popover stays inside it.
+test("in a narrow desktop window, the review popover stays inside the window", async ({ browser, hub }, testInfo) => {
+  const workspace = hub.workspaces[0]!;
+  await fs.mkdir(path.join(workspace.path, "review"), { recursive: true });
+  await fs.writeFile(path.join(workspace.path, DOC), DOC_TEXT);
+  const context = await signedInContext(browser, hub, { name: "desktop", options: { viewport: { width: 600, height: 900 }, hasTouch: false, isMobile: false } } as unknown as Size);
+  try {
+    const page = await openReviewDoc(context, workspace);
+    await toggle(page).scrollIntoViewIfNeeded();
+    await turnOnReview(page);
+    const box = (await panel(page).boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(8);
+    expect(box.x + box.width).toBeLessThanOrEqual(600 - 8 + 0.5);
+    expect(box.y + box.height).toBeLessThanOrEqual(900 - 8 + 0.5);
+    await captureScreenshot(page, testInfo, "review-mode-panel-narrow-desktop");
+  } finally {
+    await context.close();
+  }
+});

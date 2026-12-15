@@ -401,14 +401,21 @@ function place(): void {
     panel.dataset.presentation = "sheet";
     panel.style.top = "";
     panel.style.right = "";
+    panel.style.maxHeight = "";
     panel.style.bottom = `${tabBarBottomInset()}px`;
     return;
   }
   panel.dataset.presentation = "popover";
   const anchor = toggle.hidden ? null : toggle.getBoundingClientRect();
+  const top = Math.round(anchor ? anchor.bottom + 6 : 64);
   panel.style.bottom = "";
-  panel.style.top = `${Math.round(anchor ? anchor.bottom + 6 : 64)}px`;
-  panel.style.right = `${Math.round(anchor ? Math.max(EDGE, window.innerWidth - anchor.right) : EDGE)}px`;
+  panel.style.top = `${top}px`;
+  // Right-aligned under the toggle, but never past the window's left edge
+  // (a narrow window puts the toggle near it) or its bottom.
+  const right = anchor ? window.innerWidth - anchor.right : EDGE;
+  const widest = window.innerWidth - EDGE - panel.offsetWidth;
+  panel.style.right = `${Math.round(Math.max(EDGE, Math.min(right, widest)))}px`;
+  panel.style.maxHeight = `${Math.max(160, window.innerHeight - top - EDGE)}px`;
 }
 
 function render(): void {

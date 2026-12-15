@@ -3261,6 +3261,12 @@ html:not([data-ui-mode="touch"]) .app-shell:has(.terminal-panel[data-dock="right
   flex-shrink: 0;
 }
 
+/* A Diff or an image preview has no type label: keep the empty pill out of
+   the header (display above would otherwise override [hidden]). */
+.preview-type[hidden] {
+  display: none;
+}
+
 /* Rendered HTML's per-file switches that are on (preview/html-frame.ts),
    in the accent the pressed switch buttons use. */
 .html-view-modes {
@@ -5867,8 +5873,26 @@ html[data-ui-mode="touch"] .files-query-control:not(.is-open):has(input:placehol
 }
 
 @media (pointer: coarse) {
-  .preview-pick-confirm button {
+  .preview-pick-confirm button,
+  .preview-add-to-chat {
     min-height: 44px;
+  }
+}
+
+/* A phone-width bar puts its status (the hint, the element path or the
+   count) on a row of its own, so the buttons never squeeze it to "…". */
+@media (max-width: 640px) {
+  .preview-pick-confirm {
+    flex-wrap: wrap;
+    row-gap: 0.4rem;
+  }
+
+  .preview-pick-confirm__label {
+    flex: 1 0 100%;
+  }
+
+  .preview-pick-confirm button {
+    flex: 1 1 auto;
   }
 }
 
@@ -7480,6 +7504,7 @@ html[data-ui-mode="desktop"][data-notification-chat] .chat-expand-strip {
 }
 
 .chat-quote-dialog h2 {
+  margin: 0 0 0.75rem;
   overflow-wrap: anywhere;
 }
 
@@ -10660,6 +10685,18 @@ html[data-ui-mode="touch"]:not([data-active-tab="preview"]) .preview-shell {
 html[data-ui-mode="touch"] .preview-shell {
   overflow: visible;
   height: auto;
+}
+
+/* The preview header's action icons (the HTML switches, Open in new tab,
+   the picker, review mode, copy, outline and text size) and the review
+   panel's close button are full 44px touch targets. */
+html[data-ui-mode="touch"] .action-icon {
+  width: 2.75rem;
+  height: 2.75rem;
+}
+
+html[data-ui-mode="touch"] .preview-review-panel__close {
+  min-width: 2.75rem;
 }
 
 html[data-ui-mode="touch"]:not([data-active-tab="chat"]) .chat-surface {

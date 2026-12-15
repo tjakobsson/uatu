@@ -1099,7 +1099,9 @@ adding it to the draft. Several marked elements pin one comment (**Add comment
 on N**) that lists each element's place and quote, and is sent as one quote of
 all of them followed by its note. The review panel, under the toggle on desktop and a sheet
 above the tabs in touch mode, lists the comments with an editable note each,
-the shown document's first. **Remove** deletes one.
+the shown document's first. **Remove** deletes one. While review mode is
+on, the picker's button and its bar say **comment** instead of **chat**, and
+in touch mode the bar sits above the sheet.
 
 **Send to chat** attaches the review to the draft, one quote chip per comment
 in document order, each holding its quote followed by its note, and then

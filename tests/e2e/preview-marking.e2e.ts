@@ -15,6 +15,7 @@ import type { APIRequestContext, Page } from "@playwright/test";
 import { openChatPanel } from "./chat-helpers";
 import { captureScreenshot } from "./evidence";
 import { expect, standardBeforeEach, test } from "./fixtures";
+import { expectTouchTarget } from "./touch-target-helpers";
 import { openTreeFile } from "./tree-helpers";
 
 const MD = "marking/notes.md";
@@ -591,6 +592,52 @@ for (const size of SIZES) {
       await expect(pickBar(page)).toBeHidden();
       await expect(page.locator("uatu-picker-overlay")).toHaveCount(0);
       await expect(quoteChips(page)).toHaveCount(0);
+    });
+
+    test("the confirm bar shows its status in full, the element path stays on what it names, and the touch controls are full targets", async ({ page, request }, testInfo) => {
+      await selectSeededConversation(page, request, "");
+      await openFile(page, LONG_HTML);
+      await expect(frame(page).locator("#p1")).toBeVisible();
+      const touch = await isTouch(page);
+      const unclipped = () => pickLabel(page).evaluate(element => element.scrollWidth <= element.clientWidth);
+      if (touch) {
+        for (const control of [pickToggle(page), page.locator("#preview-review-toggle"), page.locator("#html-external-toggle"), page.locator("#html-open-tab")]) {
+          if (await control.isVisible()) await expectTouchTarget(control, (await control.getAttribute("aria-label")) ?? "control");
+        }
+      }
+      await press(page, pickToggle(page));
+      await expect(pickLabel(page)).toHaveText(/drag a box/);
+      expect(await unclipped(), "the hint is not cut off").toBe(true);
+      await press(page, frame(page).locator("#p2"));
+      await press(page, frame(page).locator("#p3"));
+      await expect(pickLabel(page)).toHaveText("2 elements");
+      expect(await unclipped(), "the count is not cut off").toBe(true);
+      if (touch) await expectTouchTarget(pickBar(page).getByRole("button", { name: "Add 2 to chat" }), "Add 2 to chat");
+      await captureScreenshot(page, testInfo, `preview-marking-confirm-bar-${size.name}`);
+
+      // The label of the tapped (or hovered) element sits inside the frame
+      // and disappears once that element is scrolled away.
+      const label = frame(page).locator("uatu-picker-overlay .label");
+      if (!touch) await frame(page).locator("#p3").hover();
+      await expect(label).toHaveText("p#p3");
+      const frameWidth = (await page.locator("#preview > iframe.uatu-html-frame").boundingBox())!.width;
+      const labelBox = (await label.boundingBox())!;
+      const frameBox = (await page.locator("#preview > iframe.uatu-html-frame").boundingBox())!;
+      expect(labelBox.x + labelBox.width).toBeLessThanOrEqual(frameBox.x + frameWidth + 0.5);
+      await frame(page).locator("body").evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+      await expect(label).toBeHidden();
+
+      // After a mouse box the highlight does not stay on the element hovered
+      // before the drag.
+      if (!touch) {
+        await frame(page).locator("body").evaluate(() => window.scrollTo(0, 0));
+        const p5 = (await frame(page).locator("#p5").boundingBox())!;
+        const p6 = (await frame(page).locator("#p6").boundingBox())!;
+        await frame(page).locator("#p5").hover();
+        await drag(page, { x: frameBox.x + 2, y: p5.y - 2 }, { x: frameBox.x + frameBox.width - 4, y: p6.y + p6.height + 2 }, true);
+        await expect(pickLabel(page)).toHaveText("4 elements");
+        await expect(frame(page).locator("uatu-picker-overlay .box")).toBeHidden();
+      }
     });
 
     test("a box drawn over Markdown marks only the outermost elements inside it", async ({ page, request }, testInfo) => {

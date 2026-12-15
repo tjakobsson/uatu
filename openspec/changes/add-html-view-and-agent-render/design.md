@@ -248,7 +248,12 @@ page has an opaque origin wherever it is opened. Uatu never adds
   px edge allowance stays: it applies to the box in client coordinates at
   release and does not interact with the 40 px scroll zone. The confirm
   bar shows at every size with the count, "Add N to chat" (or, in review
-  mode, "Add comment on N"), Clear and Cancel; adding ends picking.
+  mode, "Add comment on N", relabelled when review mode changes mid-pick),
+  Clear and Cancel; adding ends picking. At 640 px and narrower the bar
+  puts its status on a row of its own above the buttons, so the hint and
+  count are never cut off; the element path label stays inside the picking
+  area and hides while its element is scrolled away. In touch mode the
+  bar sits above review mode's sheet while that is open.
 - **Sources.** Markdown and AsciiDoc compute quotes from the preview DOM
   directly; HTML through the bridge.
 - **Insertion as attachments.** A small `chat` surface function

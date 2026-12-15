@@ -147,6 +147,17 @@ The preview SHALL offer an element picker that works the same with mouse, pen an
 - **THEN** the marks live in the frame's picker, and the frame reports all of them to the host after each change
 - **AND** the host adds them only when the user chooses the confirm bar's action
 
+### Requirement: Picker controls fit every screen
+The picker's confirm bar SHALL show its status (a hint, the element path or the count) in full at every width, and SHALL stay above review mode's touch sheet while it is open. An element path label SHALL stay on the element it names, inside the picking area, and hide while that element is scrolled out of view. In touch mode the preview's action icons and the bar's buttons SHALL be at least 44 by 44 CSS pixels.
+
+#### Scenario: The confirm bar fits a phone
+- **WHEN** the user turns on the picker on a 390-pixel-wide phone and marks two elements
+- **THEN** the bar shows "2 elements" uncut above its buttons, and every button is a 44-pixel target
+
+#### Scenario: A label follows its element
+- **WHEN** the user marks or hovers an element and then scrolls it out of view
+- **THEN** its element path label is no longer shown over other content
+
 ### Requirement: Picked elements build up one set
 Clicks, taps and boxes SHALL build up one set of at most 10 marked elements, each outlined. A click or tap on an unmarked element SHALL add it; on a marked element, or inside one, it SHALL remove that element. The set SHALL never hold an element together with one it contains, keeping only the outermost. The confirm bar SHALL show the number of marked elements (for one, its element path) and add the whole set as one quote ("Add N to chat").
 
@@ -214,6 +225,18 @@ While a box is drawn with mouse, pen or touch, a pointer within 40 CSS pixels of
 #### Scenario: A box held at the bottom edge takes in content below
 - **WHEN** the user drags a box from near the top of a long document to the bottom edge of the preview and holds it there
 - **THEN** the preview scrolls down, and on release the box marks the elements from its start to the pointer, including ones that were below the first screen
+
+### Requirement: Marking actions follow review mode
+While review mode is on, the marking actions and the picker toggle SHALL name the comment, also when review mode is turned on or off while picking. On desktop the review panel SHALL open inside the window, however narrow.
+
+#### Scenario: Review mode turned on while picking
+- **WHEN** the user is picking elements and turns review mode on
+- **THEN** picking goes on, the picker toggle is named "Pick elements to comment on" and the confirm bar offers "Add comment"
+- **AND** in touch mode the confirm bar sits above the review sheet, whose Close stays reachable
+
+#### Scenario: A narrow window keeps the review panel inside it
+- **WHEN** the user turns review mode on in a 600-pixel-wide desktop window
+- **THEN** the whole review panel is inside the window
 
 ### Requirement: Review mode collects comments and sends them together
 Review mode SHALL let the user pin comments to selections or picked elements of the shown document, list them with their quotes, edit or remove them, and attach them all to the chat draft, one quote attachment per comment holding its quote followed by its note, in document order. A set of several picked elements SHALL pin one comment that refers to all of them, listing each element's place and quote; it is sent as one combined quote followed by its note.

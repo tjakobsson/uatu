@@ -90,12 +90,26 @@ export function shownPath(): string {
 export type QuoteInterceptor = (set: QuoteSet, anchor: DOMRect) => Promise<boolean>;
 let interceptor: QuoteInterceptor | null = null;
 
+const actionListeners = new Set<() => void>();
+
 export function setQuoteInterceptor(next: QuoteInterceptor | null): void {
   interceptor = next;
+  for (const listener of actionListeners) listener();
+}
+
+// Runs `listener` when what marking does changes (review mode turned on or
+// off), so labels naming the action can follow, also in the middle of picking.
+export function onMarkingActionChange(listener: () => void): void {
+  actionListeners.add(listener);
 }
 
 // The label of the selection button and the picker's confirm action, for
 // `count` marked elements.
+// The element picker toggle's name: what picking does now.
+export function pickerToggleLabel(): string {
+  return interceptor ? "Pick elements to comment on" : "Pick elements to add to chat";
+}
+
 export function markingActionLabel(count = 1): string {
   if (interceptor) return count > 1 ? `Add comment on ${count}` : "Add comment";
   return count > 1 ? `Add ${count} to chat` : "Add to chat";
