@@ -158,11 +158,14 @@ export function closePullRequestDialogsOutside(shown: readonly number[]): void {
 
 // Focuses the first candidate that can take focus (connected, enabled,
 // rendered); a function is asked only when the ones before it could not.
+// Never scrolling: the control focus goes back to may be pinned (the tabs
+// row's Review on a phone), and a plain focus() scrolls the page to where it
+// would sit unpinned.
 export function focusFirst(...candidates: (HTMLElement | null | undefined | (() => HTMLElement | null | undefined))[]): boolean {
   for (const candidate of candidates) {
     const element = typeof candidate === "function" ? candidate() : candidate;
     if (!element?.isConnected) continue;
-    element.focus();
+    element.focus({ preventScroll: true });
     if (document.activeElement === element) return true;
   }
   return false;

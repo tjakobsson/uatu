@@ -482,6 +482,37 @@ test.describe("phone Finish review", () => {
     await expect(dialog.locator(".gh-pending-location").first()).toHaveAccessibleName("docs/terminal-links.adoc:1 (new)");
     await captureScreenshot(page, testInfo, "pr-touch-portrait-finish-sheet");
   });
+
+  test("closing Review with Cancel or Escape leaves the page where it was: focus goes back to the pinned Review button without scrolling", async ({ page, request }) => {
+    await resetTouchGithub(page, request);
+    await openPullRequest(page, "pr=639&tab=files");
+    const button = reviewButton(page);
+    await expect(button).toBeVisible();
+    const scroll = () => page.evaluate(() => {
+      const shell = document.querySelector<HTMLElement>(".preview-shell")!;
+      return { window: Math.round(scrollY), shell: Math.round(shell.scrollTop) };
+    });
+    // Well down Files changed, with the tabs row (and its Review) pinned.
+    await page.evaluate(() => {
+      const shell = document.querySelector<HTMLElement>(".preview-shell")!;
+      const root = shell.scrollHeight > shell.clientHeight + 4 && getComputedStyle(shell).overflowY !== "visible" ? shell : document.scrollingElement as HTMLElement;
+      root.scrollTop = Math.min(1500, root.scrollHeight - root.clientHeight);
+    });
+    const before = await scroll();
+    expect(before.window + before.shell, "the page scrolled down").toBeGreaterThan(400);
+    for (const close of ["Cancel", "Escape"] as const) {
+      // The way a keyboard (or a browser that focuses on tap) opens it.
+      await button.evaluate(element => (element as HTMLElement).focus({ preventScroll: true }));
+      await page.keyboard.press("Enter");
+      const dialog = reviewDialog(page);
+      await expect(dialog).toBeVisible();
+      if (close === "Cancel") await tapCentre(page, dialog.locator("[data-dialog-cancel]"));
+      else await page.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+      await expect.poll(() => page.evaluate(() => document.activeElement?.closest("#pr-view-review") !== null), `${close}: focus is back on Review`).toBe(true);
+      expect(await scroll(), `${close}: the page stays put`).toEqual(before);
+    }
+  });
 });
 
 test.describe("phone file headers", () => {
