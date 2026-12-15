@@ -12,7 +12,7 @@
 // when the workspace stops showing it (another PR, Back / Forward), the
 // dialog closes, and what was typed stays as a draft.
 
-import { githubWritesPausedReason, rateLimitResetsAt } from "../github/availability";
+import { githubSendingPaused, githubWritesPausedReason, writesWaitTitle } from "../github/availability";
 import { githubApi } from "../github/client";
 import { errorMessage, pullRequestStore } from "../github/pull-request-store";
 import { branchesHtml, clockTime, mockNotice } from "../github/present";
@@ -521,8 +521,12 @@ export function openSubmitReviewDialog(target: Target, options: DialogOptions = 
     // While GitHub can't take writes the dialog opens read-only: it says why
     // and until when, Submit waits with that reason, and nothing here can
     // change or delete a pending comment. The summary is still a draft.
-    const paused = githubWritesPausedReason(pullRequestStore.state.summary);
-    const resetsAt = rateLimitResetsAt(pullRequestStore.state.summary);
+    const facts = pullRequestStore.state.summary;
+    const paused = githubWritesPausedReason(facts);
+    // A pause (a rate limit, GitHub unreachable) is headed so, with when it
+    // ends; a read-only session or a missing credential is a plain notice.
+    const sendingPaused = githubSendingPaused(facts);
+    const pausedTitle = sendingPaused ? writesWaitTitle(facts, clockTime) : null;
     const pausedAttribute = paused ? ` disabled title="${escapeHtmlAttribute(paused)}"` : "";
     const own = pr.author === detail.viewer;
     const closed = pr.state !== "OPEN";
@@ -551,7 +555,7 @@ export function openSubmitReviewDialog(target: Target, options: DialogOptions = 
         <h2 class="gh-dialog-title">${comments.length ? "Finish your review" : "Review"} · #${pr.number}</h2>
         <p class="gh-dialog-sub" title="${escapeHtmlAttribute(pr.title)}">${escapeHtml(pr.title)} — ${branchesHtml(pr)} ${mockNotice(detail.mock)}</p>
       </div>
-      ${paused ? `<p class="gh-notice gh-notice-warn gh-review-paused" data-review-paused><strong>Sending is paused${resetsAt ? ` until ${escapeHtml(clockTime(resetsAt))}` : ""}.</strong> ${escapeHtml(paused)} ${comments.length ? `${comments.length === 1 ? "Your pending comment stays as it is" : `Your ${comments.length} pending comments stay as they are`}, visible only to you, until you can finish.` : "Your summary is kept as a draft."}</p>` : ""}
+      ${paused ? `<p class="gh-notice gh-notice-warn gh-review-paused" data-review-paused>${pausedTitle ? `<strong>${escapeHtml(pausedTitle)}</strong> ` : ""}${escapeHtml(paused)} ${comments.length ? `${comments.length === 1 ? "Your pending comment stays as it is" : `Your ${comments.length} pending comments stay as they are`}, visible only to you${sendingPaused ? ", until you can finish" : ""}.` : "Your summary is kept as a draft."}</p>` : ""}
       ${unsentHtml}
       <div class="gh-dialog-label-row"><label class="gh-dialog-label" for="gh-review-summary">Summary <span class="gh-dialog-label-need" data-summary-need></span></label><span class="pr-composer-hint">Markdown · ${escapeHtml(submitShortcutLabel())} to submit</span></div>
       <textarea id="gh-review-summary" class="gh-input" rows="3">${escapeHtml(summary)}</textarea>
@@ -609,7 +613,8 @@ export function openSubmitReviewDialog(target: Target, options: DialogOptions = 
     const edited = editing ? comments.find(comment => comment.id === editing) : undefined;
     const sync = () => {
       const why = reviewSubmitReason({
-        paused: githubWritesPausedReason(pullRequestStore.state.summary), pr, choice, summary, pendingComments: comments.length,
+        // Short: the notice above already says why, once.
+        paused: writesWaitTitle(pullRequestStore.state.summary, clockTime), pr, choice, summary, pendingComments: comments.length,
         editing: edited ? anchorLabel(edited) : null, unsent: undecided.length,
       });
       submit.disabled = why !== null;

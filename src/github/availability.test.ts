@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { githubWritesPausedReason, rateLimitResetsAt, retryNoticeText, sendBlockedReason, staleNotice } from "./availability";
+import { githubSendingPaused, githubWritesPausedReason, rateLimitResetsAt, retryNoticeText, sendBlockedReason, staleNotice, writesWaitTitle } from "./availability";
 
 const NOW = 1_000_000;
 
@@ -22,12 +22,32 @@ describe("sendBlockedReason", () => {
     expect(sendBlockedReason({ status: "ready" }, { number: 7, state: "CLOSED" }, NOW)).toBe("#7 is closed; new comments are closed here.");
   });
 
-  test("pauses sending when the session reads GitHub only", () => {
-    expect(sendBlockedReason({ status: "ready", readOnly: true }, { number: 7, state: "OPEN" }, NOW)).toContain("reads GitHub only");
+  test("says writes are off, not paused, when the session reads GitHub only", () => {
+    const reason = sendBlockedReason({ status: "ready", readOnly: true }, { number: 7, state: "OPEN" }, NOW);
+    expect(reason).toBe("Writes are off for this session: it reads GitHub only. Start it with UATU_GITHUB=full to send.");
+    expect(reason).not.toContain("paused");
   });
 
   test("says nothing before the session has answered", () => {
     expect(githubWritesPausedReason(null, NOW)).toBeNull();
+  });
+});
+
+describe("githubSendingPaused and writesWaitTitle", () => {
+  const clock = (ms: number) => `t${ms}`;
+  test("only a rate limit or GitHub unreachable is a pause, named with when it ends", () => {
+    expect(githubSendingPaused({ status: "rate-limited" })).toBe(true);
+    expect(githubSendingPaused({ status: "unavailable" })).toBe(true);
+    expect(writesWaitTitle({ status: "rate-limited", retryAt: NOW + 60_000 }, clock, NOW)).toBe(`Sending is paused until t${NOW + 60_000}.`);
+    expect(writesWaitTitle({ status: "unavailable" }, clock, NOW)).toBe("Sending is paused.");
+  });
+
+  test("a read-only session is off, no credential isn't connected, and a ready one says nothing", () => {
+    expect(githubSendingPaused({ status: "rate-limited", readOnly: true })).toBe(false);
+    expect(githubSendingPaused({ status: "no-credential" })).toBe(false);
+    expect(writesWaitTitle({ status: "rate-limited", readOnly: true }, clock, NOW)).toBe("Writes are off for this session.");
+    expect(writesWaitTitle({ status: "no-credential" }, clock, NOW)).toBe("GitHub isn't connected, so nothing can be sent.");
+    expect(writesWaitTitle({ status: "ready" }, clock, NOW)).toBeNull();
   });
 });
 

@@ -44,7 +44,7 @@
 // anchoring rule proves the checkout shows that same diff (`fromCheckout`,
 // src/preview/diff-pr-review.ts).
 
-import { githubWritesPausedReason, sendBlockedReason } from "../github/availability";
+import { githubSendingPaused, githubWritesPausedReason, sendBlockedReason } from "../github/availability";
 import { githubApi } from "../github/client";
 import { pullRequestStore } from "../github/pull-request-store";
 import { age, avatar, omittedNoteHtml, omittedNotes, pausedMarkHtml, shortOid } from "../github/present";
@@ -1323,8 +1323,9 @@ export function renderReviewBar(bar: HTMLElement, detail: PullRequestDetail, rep
   const pausedAttributes = paused ? ` disabled aria-describedby="${reasonId}" title="${escapeHtmlAttribute(paused)}"` : "";
   // The tabs row's button says sending is paused itself: the sidebar's
   // notice may be out of sight (touch's Preview tab, a closed pane, the
-  // file view without the banner).
-  const pausedMark = paused && header ? pausedMarkHtml("pr-header-paused") : "";
+  // file view without the banner). Only a pause that will pass carries the
+  // sign; a read-only session's reason is the description alone.
+  const pausedMark = header && githubSendingPaused(pullRequestStore.state.summary) ? pausedMarkHtml("pr-header-paused") : "";
   bar.hidden = false;
   if (detail.pendingReview && count > 0) {
     const comments = plural(count, "pending comment", "pending comments");

@@ -71,6 +71,11 @@ Each repository's GitHub summary SHALL carry one status: `ready`, `no-pull-reque
 - **AND** when GitHub named the reset time and it is still ahead, both say when sending can resume: the tag reads `sending paused until 14:32` and the banner `the limit resets at 14:32, in 12 min`
 - **AND** the review bar says only why its own Discard and Finish buttons wait
 - **AND** the tabs row's Review (or Finish review) and the Pull request pane's carry a drawn pause sign (two bars in a ring, not a character a font may draw as an emoji square) with the reason as their description and tooltip, so the pause is in sight where the banner and the pane's notice aren't (the file view, a phone's Preview tab)
+- **AND** Finish review opens read-only under `Sending is paused until 14:32.` followed by the reason once; a disabled Submit carries only the short `Sending is paused until 14:32.`, and the dialog follows when sending resumes while it is open
+
+#### Scenario: A read-only session is not a pause
+- **WHEN** the session runs with `UATU_GITHUB=read`
+- **THEN** no Review button carries the pause sign and nothing says sending is paused: the dialog's plain notice and every Review button's description say `Writes are off for this session: it reads GitHub only. Start it with UATU_GITHUB=full to send.`, and a disabled Submit carries `Writes are off for this session.`
 
 #### Scenario: Retrying from a stale notice
 - **WHEN** the user activates Retry on a stale notice

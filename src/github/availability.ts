@@ -12,10 +12,21 @@ export function minutesUntil(ms: number, now = Date.now()): number {
   return Math.max(1, Math.ceil((ms - now) / 60_000));
 }
 
+// A read-only session (UATU_GITHUB=read) is a setting, not a pause: writes
+// are off for the session's life. The session's own refusal says the same.
+export const READ_ONLY_REASON = "Writes are off for this session: it reads GitHub only. Start it with UATU_GITHUB=full to send.";
+
+// Whether sending is paused for now and will resume (a rate limit, GitHub
+// unreachable), as opposed to off (a read-only session) or impossible (no
+// credential): only a pause shows the pause sign and "Sending is paused".
+export function githubSendingPaused(summary: SummaryFacts): boolean {
+  return !summary?.readOnly && (summary?.status === "rate-limited" || summary?.status === "unavailable");
+}
+
 // Why GitHub as a whole can't take writes now (null when it can, or when the
 // session hasn't answered yet).
 export function githubWritesPausedReason(summary: SummaryFacts, now = Date.now()): string | null {
-  if (summary?.readOnly) return "This session reads GitHub only, so nothing can be sent. Start it with UATU_GITHUB=full to send.";
+  if (summary?.readOnly) return READ_ONLY_REASON;
   switch (summary?.status) {
     case "no-credential":
       return "GitHub isn't connected for this workspace, so nothing can be sent.";
@@ -26,6 +37,17 @@ export function githubWritesPausedReason(summary: SummaryFacts, now = Date.now()
     default:
       return null;
   }
+}
+
+// The short form a disabled Submit carries (the dialog's notice says the
+// rest): a pause names when it ends, a read-only session that writes are
+// off, no credential that GitHub isn't connected.
+export function writesWaitTitle(summary: SummaryFacts, clock: (ms: number) => string, now = Date.now()): string | null {
+  if (githubWritesPausedReason(summary, now) === null) return null;
+  if (summary?.readOnly) return "Writes are off for this session.";
+  if (!githubSendingPaused(summary)) return "GitHub isn't connected, so nothing can be sent.";
+  const resetsAt = rateLimitResetsAt(summary, now);
+  return `Sending is paused${resetsAt ? ` until ${clock(resetsAt)}` : ""}.`;
 }
 
 // Why this pull request can't take a new comment or review now.

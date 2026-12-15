@@ -374,6 +374,9 @@ async function handleE2EReset(request: Request): Promise<Response> {
     // route answers 404, as before, so suites that don't ask see no pull
     // request surfaces.
     github?: boolean | string;
+    // With `github: "transport"`: the session's UATU_GITHUB mode (default
+    // `full`); `read` is a read-only session.
+    githubMode?: "read" | "full";
     // A second watched root beside the workspace: a separate Git repository
     // named `docs-site` (in the OS temp directory), so the session has two
     // repositories. Needs `git: true`. `"github"` also gives it `origin` at
@@ -488,7 +491,7 @@ async function handleE2EReset(request: Request): Promise<Response> {
     e2eGithubTransport = new FakeGitHub({ siblings: body.secondRepository === "github" ? ["docs"] : [] });
     e2eGithub = new GhGithubService({
       api: new GitHubApi(e2eGithubTransport),
-      mode: "full",
+      mode: body.githubMode ?? "full",
       repositoryRoot: id => watchSession.getRepositories()?.find(repository => repository.id === id)?.rootPath ?? null,
       // Hermetic: no global or system Git config takes part in a fetch, which
       // `/__e2e/github` points at a local bare remote (never github.com).

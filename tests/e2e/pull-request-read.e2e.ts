@@ -30,6 +30,7 @@ import {
   resetGithub,
   resetTouchGithub,
   reviewDialog,
+  signIn,
   showTab,
 } from "./pull-request-helpers";
 
@@ -245,7 +246,9 @@ test.describe("desktop", () => {
       }
       await dialog.locator(".gh-choice", { has: page.locator('input[value="COMMENT"]') }).click();
       await expect(dialog.locator("[data-review-submit]")).toBeDisabled();
-      await expect(dialog.locator("[data-submit-reason]")).toContainText(/rate limit is exhausted; sending is paused/);
+      // Submit's reason is the short form: the notice says why, once.
+      await expect(dialog.locator("[data-submit-reason]")).toHaveText(/^Sending is paused until \d{1,2}:\d{2}/);
+      await expect(dialog.locator("[data-submit-reason]")).not.toContainText("rate limit");
       if (open === "keyboard") await captureScreenshot(page, testInfo, "pr-read-paused-finish-dialog");
       await page.keyboard.press("Escape");
       await expect(dialog).toHaveCount(0);
@@ -258,6 +261,30 @@ test.describe("desktop", () => {
     await expect(dialog.locator("[data-review-paused]")).toHaveCount(0);
     await expect(dialog.locator("[data-pending-edit]")).toBeEnabled();
     await expect(dialog.locator("[data-review-submit]")).toBeEnabled();
+  });
+
+  test("a read-only session (UATU_GITHUB=read) says writes are off, without the pause sign, and every Review button is described by why", async ({ page, request }) => {
+    await request.post("/__e2e/reset", { data: { git: true, github: "transport", githubMode: "read" } });
+    await signIn(page, request);
+    await page.goto("/?pr=42");
+    const header = page.locator("#pr-view-review").locator("[data-review-open], [data-review-finish]");
+    await expect(header).toBeVisible();
+    await expect(header.locator(".pr-header-paused")).toHaveCount(0);
+    await expect(header).toHaveAccessibleDescription(/^Writes are off for this session: it reads GitHub only\./);
+    await openPullRequestPane(page);
+    const paneReview = pane(page).locator('.pr-pane-actions [data-pr-action="review"]');
+    await expect(paneReview).toBeVisible();
+    await expect(paneReview.locator("svg")).toHaveCount(0);
+    await expect(paneReview).toHaveAccessibleDescription(/^Writes are off for this session/);
+    await paneReview.click();
+    const dialog = reviewDialog(page);
+    const notice = dialog.locator("[data-review-paused]");
+    await expect(notice).toContainText("Writes are off for this session: it reads GitHub only. Start it with UATU_GITHUB=full to send.");
+    await expect(notice).not.toContainText("paused");
+    await expect(notice.locator("strong")).toHaveCount(0);
+    await dialog.locator(".gh-choice", { has: page.locator('input[value="COMMENT"]') }).click();
+    await expect(dialog.locator("[data-review-submit]")).toBeDisabled();
+    await expect(dialog.locator("[data-submit-reason]")).toHaveText("Writes are off for this session.");
   });
 
   test("a Finish review left open while sending is paused follows when it resumes: the notice goes and the pending comments can be changed again, focus kept", async ({ page, request }) => {

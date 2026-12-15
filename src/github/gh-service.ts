@@ -42,6 +42,7 @@ import {
 } from "./classify";
 import { GitHubApi } from "./api";
 import { GithubError } from "./error";
+import { READ_ONLY_REASON } from "./availability";
 import { PULL_REQUEST_CONVERSATION, parseConversation } from "./ops/conversation";
 import { FILES_PAGE_LIMIT, filesPath, parseFilesPage, PATCH_BYTES_LIMIT, PULL_REQUEST_FILES } from "./ops/files";
 import { OPEN_PULL_REQUESTS, parseOpenPullRequests } from "./ops/list";
@@ -659,7 +660,7 @@ export class GhGithubService implements GithubService {
     options: { anyState?: boolean },
     run: (pre: WritePrecondition, context: Context, state: RepositoryState) => Promise<void>,
   ): Promise<PullRequestDetail> {
-    if (this.options.mode !== "full") throw new GithubError(403, "This session reads GitHub only, so nothing can be sent. Start it with UATU_GITHUB=full to send.");
+    if (this.options.mode !== "full") throw new GithubError(403, READ_ONLY_REASON);
     // Taken before anything is awaited, so overlapping writes can't both pass.
     const state = this.state(repositoryId);
     if (state.writing.has(number)) throw new GithubError(409, `Another change to #${number} is still being sent.`);

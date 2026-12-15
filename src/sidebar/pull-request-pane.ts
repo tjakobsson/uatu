@@ -33,7 +33,7 @@
 // the pane marks itself unavailable and leaves the pane stack and the panels
 // menu, so a production session without the integration shows nothing.
 
-import { githubWritesPausedReason, rateLimitResetsAt, retryNoticeText, staleNotice } from "../github/availability";
+import { githubSendingPaused, githubWritesPausedReason, rateLimitResetsAt, retryNoticeText, staleNotice } from "../github/availability";
 import { githubApi } from "../github/client";
 import { errorMessage, pullRequestStore } from "../github/pull-request-store";
 import {
@@ -53,7 +53,7 @@ import {
   stateBadge,
 } from "../github/present";
 import { detailsDisclosureText, mergeReadinessView, readinessVerdict, type ReadinessView } from "../github/readiness";
-import { GITHUB_FAKE_SCENARIOS, type GithubStatus, type PullRequestSummary } from "../shared/github-contract";
+import { GITHUB_FAKE_SCENARIOS, type GithubStatus, type GithubSummary, type PullRequestSummary } from "../shared/github-contract";
 import { escapeHtml, escapeHtmlAttribute } from "../shared/html";
 import { appState } from "../shell/state";
 import { buildPullRequestPreviewPath } from "../shell/history";
@@ -425,7 +425,7 @@ function renderPaneContent(): void {
   const pendingLabel = `Finish review (${pending} pending ${pending === 1 ? "comment" : "comments"})`;
   const paused = githubWritesPausedReason(summary);
   const repository = repositoryBesideNumber();
-  setMeta(pr ? `<a href="${escapeHtmlAttribute(previewHref(pr.number))}" data-pr-open="${pr.number}" class="pr-pane-number">${repository ? `<span class="pr-pane-repo" title="${escapeHtmlAttribute(repository)}">${escapeHtml(repository)}</span> ` : ""}#${pr.number}</a><span class="pane-collapsed-summary">· ${escapeHtml(collapsedSummary(pr))}</span>${pending && pr.state === "OPEN" ? `<button type="button" class="gh-pill gh-pill-attention gh-pill-xs gh-pill-button" data-pr-action="review" title="${escapeHtmlAttribute(paused ? `${pendingLabel}: ${paused}` : pendingLabel)}" aria-label="${escapeHtmlAttribute(pendingLabel)}"${paused ? ` aria-describedby="pr-pane-paused"` : ""}><span aria-hidden="true">✎ ${pending}</span></button>` : ""}` : "");
+  setMeta(pr ? `<a href="${escapeHtmlAttribute(previewHref(pr.number))}" data-pr-open="${pr.number}" class="pr-pane-number">${repository ? `<span class="pr-pane-repo" title="${escapeHtmlAttribute(repository)}">${escapeHtml(repository)}</span> ` : ""}#${pr.number}</a><span class="pane-collapsed-summary">· ${escapeHtml(collapsedSummary(pr))}</span>${pending && pr.state === "OPEN" ? `<button type="button" class="gh-pill gh-pill-attention gh-pill-xs gh-pill-button" data-pr-action="review" title="${escapeHtmlAttribute(paused ? `${pendingLabel}: ${paused}` : pendingLabel)}" aria-label="${escapeHtmlAttribute(pendingLabel)}"${paused && writesReasonShown(summary) ? ` aria-describedby="pr-pane-paused"` : ""}><span aria-hidden="true">✎ ${pending}</span></button>` : ""}` : "");
   const stale = summary.status === "rate-limited" || summary.status === "unavailable";
   // No credential: nothing can be read. The preview, when it shows a pull
   // request, holds the full guidance; the pane says it in one line then.
@@ -515,6 +515,17 @@ function stateCard(tone: "danger" | "attention" | "neutral", title: string, body
       <p>${bodyHtml}</p>
       ${actionsHtml ? `<div class="gh-state-card-actions">${actionsHtml}</div>` : ""}
     </div>`;
+}
+
+// Whether the pane holds the element (#pr-pane-paused) that says why writes
+// wait: the stale line while rate-limited or unreachable, else, in a
+// read-only session, a screen-reader note beside the Review button.
+function writesReasonShown(summary: GithubSummary): boolean {
+  return summary.status === "rate-limited" || summary.status === "unavailable" || readOnlyNoteShown(summary);
+}
+
+function readOnlyNoteShown(summary: GithubSummary): boolean {
+  return summary.readOnly === true && summary.status !== "rate-limited" && summary.status !== "unavailable" && summary.status !== "no-credential";
 }
 
 // Stale data over a pull request: one line, so the summary and the actions
@@ -618,7 +629,7 @@ function summaryHtml(pr: PullRequestSummary): string {
       <p class="pr-pane-status ${toneClass}" title="${escapeHtmlAttribute([readiness.headline, ...readiness.reasons.slice(1)].join(" "))}"><span class="pr-pane-status-checks">${checksSummaryHtml(pr.checks)}</span> · <span>${escapeHtml(readiness.headline)}</span></p>
       ${open && readiness.pendingNote ? `<p class="pr-pane-pending"><span class="pr-pane-pending-full">${escapeHtml(readiness.pendingNote)}</span><span class="pr-pane-pending-short" aria-hidden="true">Finish your review before merging.</span></p>` : ""}
       <div class="pr-pane-actions">
-        <button type="button" class="gh-button${pending > 0 ? " gh-button-primary" : ""}" data-pr-action="review"${!open ? " disabled" : ""}${open && paused ? ` aria-describedby="pr-pane-paused"` : ""} title="${escapeHtmlAttribute(reviewTitle)}">${open && paused ? pausedMarkHtml() : ""}${reviewActionLabel(pending)}</button>
+        <button type="button" class="gh-button${pending > 0 ? " gh-button-primary" : ""}" data-pr-action="review"${!open ? " disabled" : ""}${open && paused && writesReasonShown(summary) ? ` aria-describedby="pr-pane-paused"` : ""} title="${escapeHtmlAttribute(reviewTitle)}">${open && githubSendingPaused(summary) ? pausedMarkHtml() : ""}${reviewActionLabel(pending)}</button>${open && paused && readOnlyNoteShown(summary) ? `<span id="pr-pane-paused" class="sr-only">${escapeHtml(paused)}</span>` : ""}
         ${open ? mergeLinkHtml(pr.url, readiness.tone === "ready" && !readiness.stale, "pr-pane-merge") : externalLink(pr.url, "View on GitHub")}
         <button type="button" class="pr-pane-disclosure" data-pr-details-toggle aria-expanded="${open_}" aria-controls="pr-pane-details"${open_ && !float ? "" : " data-pane-essential-end"}>
           <span class="pr-pane-disclosure-label">Details</span>

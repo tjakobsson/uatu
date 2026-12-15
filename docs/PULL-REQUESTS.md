@@ -74,7 +74,7 @@ comments and reviews.
 
 | Value | Effect |
 |---|---|
-| unset or `read` | Read only. Composers keep your drafts, and sending says: "This session reads GitHub only, so nothing can be sent. Start it with UATU_GITHUB=full to send." |
+| unset or `read` | Read only. Composers keep your drafts, and sending says: "Writes are off for this session: it reads GitHub only. Start it with UATU_GITHUB=full to send." This is a setting, not a pause: Review buttons carry no pause sign. |
 | `full` | Read pull requests, and send comments and reviews. |
 | `off` (or an unknown value) | No pull request surfaces at all. |
 
@@ -89,8 +89,10 @@ Nothing asks GitHub on a timer. uatu reads again when one of these happens:
 - you press Refresh or Retry.
 
 A rate limit stops requests to that host until it resets. When GitHub says
-when that is, the pane and the pull request view show the time sending can
-resume (`sending paused until 14:32`). Retry asks anyway.
+when that is, the pane and the pull request view show the time: the pane's
+line reads `Rate-limited · sending paused until 14:32`, the pull request
+view's banner says the limit resets `at 14:32, in 12 min`, and Finish review
+opens read-only under `Sending is paused until 14:32.` Retry asks anyway.
 While GitHub is unreachable or rate-limited, the last answer stays on screen
 with the time it was read. Sending is paused, and your drafts are kept.
 
