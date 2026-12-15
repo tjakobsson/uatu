@@ -503,9 +503,11 @@ for (const size of SIZES) {
     });
 
     test("a stylesheet reload still minting when scripts are disabled never loads the page with scripts on", async ({ page }) => {
+      // Record before opening: the bridge reports its resources once per
+      // load, possibly before the heading check below resolves.
+      await recordFrameMessages(page);
       await openFile(page, PAGE);
       await expect(frame(page).locator("#heading")).toHaveText("Script ran");
-      await recordFrameMessages(page);
       await expect.poll(async () => (await frameMessages(page, "resources")).at(-1)?.paths).toContain("site/style.css");
 
       // Hold the stylesheet reload's mint (scripts on) until the switch is done.

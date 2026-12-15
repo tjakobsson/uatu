@@ -118,12 +118,15 @@ test.describe("HTML frame bridge", () => {
     await expect(frame.locator("#forged")).toHaveText("forged");
 
     // The forged messages did arrive from the frame's window, and the host
-    // refuses every one of them; the bridge's ready message is accepted.
-    await expect.poll(async () => (await recorded(page)).filter(entry => entry.fromFrame).length).toBeGreaterThanOrEqual(4);
-    const forgedFromFrame = (await recorded(page)).filter(entry => entry.fromFrame && (entry.data as { kind?: string }).kind !== "ready");
+    // refuses every one of them; the bridge's own ready message is accepted.
+    // Its once-per-load resources report may land at any point, so it is
+    // left out of both counts.
+    const bridgeOwn = (kind: unknown) => kind === "ready" || kind === "resources";
+    await expect.poll(async () => (await recorded(page)).filter(entry => entry.fromFrame && (entry.data as { kind?: string }).kind !== "resources").length).toBeGreaterThanOrEqual(4);
+    const forgedFromFrame = (await recorded(page)).filter(entry => entry.fromFrame && !bridgeOwn((entry.data as { kind?: string }).kind));
     expect(forgedFromFrame.length).toBe(3);
     const firstVerdicts = await accepted(page);
-    expect(firstVerdicts.filter(message => message !== null)).toEqual([{ kind: "ready" }]);
+    expect(firstVerdicts.filter(message => message !== null && (message as { kind?: string }).kind !== "resources")).toEqual([{ kind: "ready" }]);
 
     // The page's restore command to its own window was ignored.
     expect(await frame.locator("html").evaluate(() => window.scrollY)).toBe(0);
