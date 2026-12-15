@@ -362,7 +362,8 @@ export class GhGithubService implements GithubService {
       const refused = this.options.api.sectionFailure(conversationAnswer.value, ["repository"]);
       if (refused && refused.kind !== "not-found") throw refused;
       const repositoryMissing = !(conversationAnswer.value.data as { repository?: unknown }).repository;
-      throw new GithubError(404, repositoryMissing ? `${base.owner}/${base.name} wasn't found on ${base.host}.` : `There's no pull request #${number} in ${base.owner}/${base.name}.`);
+      if (repositoryMissing) throw new GithubError(404, `${base.owner}/${base.name} wasn't found on ${base.host}.`);
+      throw new GithubError(404, `There's no pull request #${number} in ${base.owner}/${base.name}.`, "missing");
     }
     const unavailable: string[] = [];
     if (this.options.api.sectionFailure(conversationAnswer.value, ["repository", "pullRequest", "lastCommit"])) unavailable.push("checks");
@@ -670,7 +671,7 @@ export class GhGithubService implements GithubService {
       if (limit > this.now()) throw this.githubError(new GitHubFailure("rate-limited", "", { retryAt: limit }), context);
       const answer = await this.options.api.graphql(context.base.host, WRITE_PRECONDITION, { owner: context.base.owner, name: context.base.name, number });
       const pre = parseWritePrecondition(answer.data, new ParseNotes());
-      if (!pre) throw new GithubError(404, `There's no pull request #${number} in ${context.base.owner}/${context.base.name}.`);
+      if (!pre) throw new GithubError(404, `There's no pull request #${number} in ${context.base.owner}/${context.base.name}.`, "missing");
       if (pre.state !== "OPEN" && !options.anyState) throw new GithubError(422, `Pull request #${number} is ${pre.state.toLowerCase()}.`);
       await run(pre, context, state);
       // The write changed what every cached answer says.

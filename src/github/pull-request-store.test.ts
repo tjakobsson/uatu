@@ -337,11 +337,14 @@ describe("PullRequestStore repository choice", () => {
 });
 
 describe("pullRequestMissing", () => {
-  test("GitHub's 404 for the pull request is missing: nothing to retry", () => {
-    expect(pullRequestMissing(new GithubRequestError(404, "There's no pull request #9999 in octo-org/uatu."))).toBe(true);
+  test("the server's 404 marked missing (the repository has no such pull request): nothing to retry", () => {
+    expect(pullRequestMissing(new GithubRequestError(404, "There's no pull request #9999 in octo-org/uatu.", "missing"))).toBe(true);
   });
 
-  test("a repository that isn't on GitHub, a transient failure, or no answer is not", () => {
+  test("a repository not found or not visible, one that isn't on GitHub, GitHub not enabled, a transient failure, or no answer is not", () => {
+    expect(pullRequestMissing(new GithubRequestError(404, "octo-org/uatu wasn't found on github.com."))).toBe(false);
+    expect(pullRequestMissing(new GithubRequestError(404, "Unknown repository."))).toBe(false);
+    expect(pullRequestMissing(new GithubRequestError(404, "GitHub pull requests are not enabled for this session."))).toBe(false);
     expect(pullRequestMissing(new GithubRequestError(404, "This repository isn't on GitHub.", "not-github"))).toBe(false);
     expect(pullRequestMissing(new GithubRequestError(502, "GitHub didn't answer."))).toBe(false);
     expect(pullRequestMissing(new Error("offline"))).toBe(false);

@@ -379,6 +379,18 @@ test.describe("desktop", () => {
     await expect(pane(page).locator(".pr-pane-failed")).toContainText("Couldn't read #639");
     await expect(page.locator(".sidebar").getByRole("button", { name: "Retry" })).toHaveCount(1);
     await page.unrouteAll();
+    // A repository the credential can't see is a 404 too, but not one that
+    // says the pull request is missing: it keeps Retry (after fixing the
+    // token's access) and doesn't claim there is no such pull request.
+    await page.route(url => url.pathname.endsWith("/api/github/pull-request") && url.searchParams.get("number") === "639", route =>
+      route.fulfill({ status: 404, contentType: "application/json", body: JSON.stringify({ error: "octo-org/uatu wasn't found on github.com." }) }));
+    await page.goto("/?pr=639");
+    await expect(page.locator("#preview")).toContainText("Couldn't read this pull request");
+    await expect(page.locator("#preview")).toContainText("octo-org/uatu wasn't found on github.com.");
+    await expect(page.locator("#preview")).not.toContainText("No such pull request");
+    await expect(page.locator("#preview").getByRole("button", { name: "Retry" })).toBeVisible();
+    await expect(pane(page).locator(".pr-pane-failed")).toContainText("Couldn't read #639");
+    await page.unrouteAll();
     await page.locator("#preview").getByRole("button", { name: "Retry" }).click();
     await expect(page.locator("#preview-title")).toHaveText("fix(terminal): keep OSC 8 links across reflow");
     for (const bad of ["0", "abc", "-4"]) {

@@ -11,7 +11,7 @@ Diff, comment on lines and finish a review. Merging stays on GitHub.
   **View file** on a file in Files changed opens the file view, where you can
   step through the changed files with ‹ and ›. A number GitHub has no pull
   request for says **No such pull request**, without Retry; a failure that
-  may pass keeps Retry.
+  may pass, including a repository your credential can't see, keeps Retry.
 - **Workspace switcher → Pull requests**: the repository's open pull requests.
   **View here** shows one in this workspace: the Files pane lists its files,
   and on a desktop Change Overview, which describes your checkout, folds to

@@ -377,7 +377,7 @@ export class FakeGithubService implements GithubService {
 
   private record(number: number): PullRequestRecord {
     const record = this.records.get(number);
-    if (!record) throw new GithubError(404, `Pull request #${number} does not exist in ${FAKE_REPOSITORY.owner}/${FAKE_REPOSITORY.name}.`);
+    if (!record) throw new GithubError(404, `Pull request #${number} does not exist in ${FAKE_REPOSITORY.owner}/${FAKE_REPOSITORY.name}.`, "missing");
     return record;
   }
 

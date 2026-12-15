@@ -2,7 +2,9 @@
 // user-facing message. Nothing else (stack, stderr, environment) reaches a
 // client.
 // `state` names a refusal the browser tells apart from others with the same
-// status (`not-github`: the repository itself isn't on GitHub).
+// status (`not-github`: the repository itself isn't on GitHub; `missing`: the
+// repository answered and has no such pull request, unlike a repository that
+// isn't found or isn't visible to the credential, which is worth a Retry).
 export class GithubError extends Error {
   constructor(readonly httpStatus: number, message: string, readonly state: string | null = null) {
     super(message);

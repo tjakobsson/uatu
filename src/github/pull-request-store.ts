@@ -103,20 +103,19 @@ export function retryAfterSummary(retry: RetryState | null, previous: GithubSumm
   return previous === next ? retry : null;
 }
 
-// GitHub answered that the pull request doesn't exist (or isn't visible), so
-// asking again won't help; a repository that isn't on GitHub at all says so
-// on its own.
+// GitHub answered that the repository has no such pull request, so asking
+// again won't help. Any other 404 (a repository not found or not visible to
+// the credential, GitHub not enabled) keeps its Retry.
 export function pullRequestMissing(error: unknown): boolean {
-  return error instanceof GithubRequestError && error.status === 404 && error.state !== "not-github";
+  return error instanceof GithubRequestError && error.status === 404 && error.state === "missing";
 }
 
 export class PullRequestStore {
   state: PullRequestStoreState = { repositoryId: null, branch: null, enabled: null, summary: null, loading: false, error: null, retry: null };
   private readonly details = new Map<number, PullRequestDetail>();
-  // Why a pull request's detail couldn't be read, until a read succeeds (the
-  // pane and the Files pane's scope say the same).
-  // Why a pull request couldn't be read, and whether GitHub said it isn't
-  // there (a 404: asking again won't help).
+  // Why a pull request's detail couldn't be read, until a read succeeds, and
+  // whether GitHub said it isn't there (asking again won't help). The pane
+  // and the Files pane's scope say the same.
   private readonly detailFailures = new Map<number, { message: string; missing: boolean }>();
   // The viewer's pending comment counts from the last open-PR list, for the
   // pull requests whose detail this page hasn't read.

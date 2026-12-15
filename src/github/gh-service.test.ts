@@ -240,9 +240,17 @@ describe("detail", () => {
     expect(fake.operations().filter(name => name === "UatuPullRequestFiles")).toHaveLength(2);
   });
 
-  test("an unknown pull request is a 404 naming it", async () => {
+  test("an unknown pull request is a 404 naming it, marked missing", async () => {
     const { service } = harness(await repository());
-    await expect(service.pullRequest("repo", 9)).rejects.toMatchObject({ httpStatus: 404, message: "There's no pull request #9 in acme/widgets." });
+    await expect(service.pullRequest("repo", 9)).rejects.toMatchObject({ httpStatus: 404, message: "There's no pull request #9 in acme/widgets.", state: "missing" });
+  });
+
+  test("a repository the credential can't see is a 404 naming the repository, not marked missing", async () => {
+    const { fake, service } = harness(await repository());
+    fake.setFailure("not-found");
+    const refusal = await service.pullRequest("repo", 42).catch((error: unknown) => error) as { httpStatus?: number; state?: string | null };
+    expect(refusal.httpStatus).toBe(404);
+    expect(refusal.state ?? null).not.toBe("missing");
   });
 
   test("the open list is cached for 30 s and counts what GitHub holds", async () => {
