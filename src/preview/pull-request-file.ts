@@ -511,6 +511,10 @@ function onBarClick(event: Event): void {
     state.context.open({ path: state.target.path, rev: rev.dataset.prFileRev as PullRequestRevision });
     return;
   }
+  if (target.closest("[data-pr-file-to-head]")) {
+    state.context.open({ path: state.target.path, rev: "head" });
+    return;
+  }
   if (target.closest("[data-pr-file-show-threads]")) {
     const first = threadsOn(state)[0];
     showPullRequestFileThread(first?.id);
@@ -551,9 +555,10 @@ function renderBar(current: State): void {
   const revSwitch = both && mode !== "diff" ? `<span class="view-control pr-file-rev" role="radiogroup" aria-label="Revision">
       ${(["head", "base"] as const).map(value => `<button type="button" class="view-segment${rev === value ? " is-active" : ""}" role="radio" aria-checked="${rev === value}" data-pr-file-rev="${value}" title="${value === "head" ? "The file as the pull request leaves it" : `The file on ${escapeHtmlAttribute(pr?.baseRefName ?? "the base")} before the pull request`}">${value === "head" ? "Head" : "Base"}</button>`).join("")}
     </span>` : "";
-  // Folded, the bar hides Head / Base: a badge keeps the base in view.
+  // Folded, the bar hides Head / Base: a badge keeps the base in view, and
+  // one tap on it goes back to the head.
   const revBadge = rev === "base" && mode !== "diff"
-    ? `<span class="pr-file-rev-badge" title="The file on ${escapeHtmlAttribute(pr?.baseRefName ?? "the base")} before the pull request">Base<span class="sr-only"> revision: the file on ${escapeHtml(pr?.baseRefName ?? "the base")} before the pull request</span></span>`
+    ? `<button type="button" class="pr-file-rev-badge" data-pr-file-to-head title="The file on ${escapeHtmlAttribute(pr?.baseRefName ?? "the base")} before the pull request: show the PR head">Base<span class="pr-file-rev-badge-close" aria-hidden="true">×</span><span class="sr-only"> revision: the file on ${escapeHtml(pr?.baseRefName ?? "the base")} before the pull request. Show the PR head</span></button>`
     : "";
   const local = current.local;
   const localHtml = !local || rev !== "head" || mode === "diff" ? ""
@@ -567,8 +572,11 @@ function renderBar(current: State): void {
   const unresolved = threads.filter(thread => !thread.isResolved).length;
   let threadBar = "";
   if (mode !== "diff" && (threads.length > 0 || pending > 0)) {
+    // The threads sit on the head's lines: on Base they are named as the
+    // head's, without a line the base may not have.
+    const onBase = rev === "base";
     const first = threads.find(thread => !thread.isResolved) ?? threads[0];
-    const excerpt = first?.comments[0] ? `${escapeHtml(first.comments[0].author)} on line ${first.line}: “${escapeHtml(truncate(first.comments[0].body, 70))}”` : "";
+    const excerpt = !onBase && first?.comments[0] ? `${escapeHtml(first.comments[0].author)} on line ${first.line}: “${escapeHtml(truncate(first.comments[0].body, 70))}”` : "";
     const counts = [
       threads.length > 0 ? `<strong>${threads.length} ${threads.length === 1 ? "thread" : "threads"}</strong>${unresolved < threads.length ? ` (${unresolved} unresolved)` : ""}` : "",
       pending > 0 ? `<strong>${pending} pending</strong> ${pending === 1 ? "comment" : "comments"} of yours` : "",
@@ -581,8 +589,8 @@ function renderBar(current: State): void {
     ].filter(Boolean).join(", ");
     threadBar = `<div class="pr-file-threads" role="note" aria-label="Review threads on this file">
         <span class="pr-file-threads-icon" aria-hidden="true">💬</span>
-        <span class="pr-file-threads-text">${counts} on this file${excerpt ? `<span class="pr-file-threads-excerpt"> · ${excerpt}</span>` : ""}</span>
-        <button type="button" class="gh-link-button pr-file-threads-show" data-pr-file-show-threads aria-label="Show in Diff (${named} on this file)"><span class="pr-file-threads-chip" aria-hidden="true">💬 ${count}</span><span class="pr-file-threads-show-label">Show in Diff</span></button>
+        <span class="pr-file-threads-text">${counts} on ${onBase ? "the PR head" : "this file"}${excerpt ? `<span class="pr-file-threads-excerpt"> · ${excerpt}</span>` : ""}</span>
+        <button type="button" class="gh-link-button pr-file-threads-show" data-pr-file-show-threads aria-label="Show in Diff (${named} on ${onBase ? "the PR head" : "this file"})"><span class="pr-file-threads-chip" aria-hidden="true">💬 ${count}</span><span class="pr-file-threads-show-label">Show in Diff</span></button>
       </div>`;
   }
   const factsHtml = `<span class="pr-file-facts-text">${facts.join(" · ")}</span>

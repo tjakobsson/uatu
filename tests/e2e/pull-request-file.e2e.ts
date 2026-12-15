@@ -299,6 +299,14 @@ test.describe("desktop", () => {
     await expect(page.locator("#preview svg")).toHaveCount(0);
     // Desktop shows Head / Base itself: no badge.
     await expect(page.locator(".pr-file-rev-badge")).toBeHidden();
+    // The threads are the head's: on Base the bar says so and quotes no
+    // line the base may not have.
+    const threads = page.locator(".pr-file-threads-text");
+    await expect(threads).toContainText("1 thread on the PR head");
+    await expect(threads).not.toContainText("on line");
+    await page.locator('[data-pr-file-rev="head"]').click();
+    await expect(threads).toContainText("1 thread on this file");
+    await expect(threads).toContainText("on line");
   });
 
   test("All files opens a file the pull request leaves unchanged, without Diff", async ({ page }) => {
@@ -644,14 +652,23 @@ test.describe("touch", () => {
     await expect(page.locator("#preview p", { hasText: "Links printed with OSC 8 open in a new tab." })).toBeVisible();
     const badge = page.locator(".pr-file-bar .pr-file-rev-badge");
     await expect(badge).toBeVisible();
-    await expect(badge).toHaveText(/^Base revision: the file on main before the pull request$/);
+    await expect(badge).toHaveText(/^Base×? revision: the file on main before the pull request\. Show the PR head$/);
+    await expect(badge).toHaveAccessibleName("Base revision: the file on main before the pull request. Show the PR head");
     // One short word on the chooser's row (the rest is for screen readers).
     const rowBottom = await page.locator("#view-rendered").evaluate(element => element.getBoundingClientRect().bottom);
     const badgeBox = await badge.boundingBox();
     expect(badgeBox!.width).toBeLessThan(80);
     expect(badgeBox!.y).toBeLessThan(rowBottom);
+    await expectTouchTarget(badge, "Base badge");
     expect(await page.locator("#preview").evaluate(element => element.getBoundingClientRect().top)).toBeLessThanOrEqual(220);
     await captureScreenshot(page, testInfo, "pr-file-touch-base-badge");
+    // One tap on the badge goes back to the head.
+    await badge.click();
+    await expect.poll(() => param(page, "rev")).toBeNull();
+    await expect(badge).toHaveCount(0);
+    await expect(page.locator("#preview svg").first()).toBeVisible();
+    await page.goto("/?pr=639&path=docs/terminal.md&rev=base");
+    await expect(badge).toBeVisible();
 
     // File details holds Head / Base; the badge gives way to it there.
     await page.getByRole("button", { name: "File details" }).click();

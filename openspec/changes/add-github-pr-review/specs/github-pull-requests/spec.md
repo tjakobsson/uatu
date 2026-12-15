@@ -477,6 +477,7 @@ The pull request view SHALL have a file view (`?pr=<n>&path=<path>[&rev=base]`) 
 #### Scenario: Threads beside Rendered and Source
 - **WHEN** the file has review threads and is shown in Rendered or Source
 - **THEN** a bar above it says `1 thread on this file`, with the first thread's author, line and an excerpt, and **Show in Diff**, which switches to Diff and focuses that thread
+- **AND** on Base the bar says `1 thread on the PR head`, with no line or excerpt (the threads are on the head's lines, which the base may not have), and marks no lines
 - **AND** Source marks each line holding a current thread (a current thread's line is a head line, so the mark is exact); a marked line is a button named `1 review thread on line 3: Show in Diff` that a click (one that selects no text), Enter or Space activates, opening its thread in Diff like Rendered's marker
 - **AND** a pending comment of the reviewer's that starts a thread is marked the same way at its line, with a dashed ✎ mark (`1 pending comment of yours on line 5: Show in Diff`), opening that comment in Diff; Rendered's marker for a block holding both counts both (`1 review thread and 1 pending comment of yours on lines 3, 5`)
 - **AND** neither Rendered nor Source offers a composer
@@ -541,7 +542,7 @@ The pull request view SHALL have a file view (`?pr=<n>&path=<path>[&rev=base]`) 
 - **THEN** it is the Preview tab, with the Viewing strip unchanged above it; the title row reads `#639 docs/terminal.md`, the directory over the file's name, which stays whole, and its `#639` opens Conversation in one tap; the pinned row holds `‹ Files`, ‹ n/m › and Review; every control is at least 44px
 - **AND** under it one row holds the chooser (and Wrap), the threads' count (`💬 1`, named `Show in Diff (1 thread on this file)`, opening them in Diff) and **File details**, so on a 390×844 phone the document starts within 220px of the top
 - **AND** File details unfolds the facts line, Head / Base, the threads bar and the layout chooser, and stays unfolded from file to file until folded again; a notice that asks for something (new commits, with Reload) shows folded too
-- **AND** while the base is shown, folded, a **Base** badge stays on that row beside the chooser, so the reader never takes the old file for the proposed one; the document still starts within 220px
+- **AND** while the base is shown, folded, a **Base ×** badge stays on that row beside the chooser, so the reader never takes the old file for the proposed one; it is a 44px button that goes back to the head in one tap; the document still starts within 220px
 - **AND** Rendered is the reading mode and Diff the commenting mode, with no new gestures
 - **AND** a Source line holding a thread takes a tap anywhere in a 44px band around it, though the line is no taller than its neighbours
 

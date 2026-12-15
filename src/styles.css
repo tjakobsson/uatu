@@ -15773,8 +15773,14 @@ html[data-preview-kind="pull-request"] :is(html[data-ui-mode="touch"] .preview-s
 .pr-file-rev-badge {
   display: inline-flex; align-items: center; min-height: 28px; padding: 0 0.6rem; box-sizing: border-box;
   border: 1px solid var(--accent); border-radius: 999px; background: color-mix(in srgb, var(--accent) 12%, var(--surface));
-  color: var(--accent); font-size: 0.8rem; font-weight: 700; white-space: nowrap;
+  color: var(--accent); font: inherit; font-size: 0.8rem; font-weight: 700; white-space: nowrap; cursor: pointer;
 }
+
+.pr-file-rev-badge-close { margin-left: 0.2rem; font-weight: 400; }
+
+.pr-file-rev-badge:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+html[data-ui-mode="touch"] .pr-file-rev-badge { min-height: 44px; padding: 0 0.45rem; }
 
 html[data-preview-kind="pull-request"] :is(html[data-ui-mode="touch"] .preview-shell, .preview-shell[data-pr-narrow]) > .pr-file-bar.is-expanded {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 0.45rem;
