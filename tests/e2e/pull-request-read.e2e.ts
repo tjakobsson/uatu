@@ -619,6 +619,21 @@ test.describe("desktop", () => {
 test.describe("touch", () => {
   test.use(PORTRAIT);
 
+  test("a link to a pull request's file opens on the Preview tab showing it, even from the Files tab; a reload keeps the tab", async ({ page, request }) => {
+    await resetTouchGithub(page, request);
+    await page.goto("/");
+    await showTab(page, "files");
+    await page.goto("/?pr=639&path=docs/terminal.md");
+    await expect(page.locator("html")).toHaveAttribute("data-active-tab", "preview");
+    await expect(page.locator("#preview h1", { hasText: "Terminal" })).toBeVisible();
+    await showTab(page, "files");
+    await page.reload();
+    // Once the pull request's files are listed (boot chose it), the tab is
+    // still Files.
+    await expect(page.getByRole("treeitem", { name: /^terminal\.md,/ })).toBeVisible();
+    expect(await page.locator("html").getAttribute("data-active-tab")).toBe("files");
+  });
+
   test("the Files tab's expanded pane: the summary, a 44px Details row across the pane, and the title bringing Preview forward", async ({ page, request }, testInfo) => {
     await resetTouchGithub(page, request);
     await page.goto("/");
