@@ -18,7 +18,7 @@ import { errorMessage, pullRequestStore } from "../github/pull-request-store";
 import { branchesHtml, clockTime, mockNotice } from "../github/present";
 import { bodyLengthCheck, type PendingComment, type PullRequestDetail, type ReviewEvent } from "../shared/github-contract";
 import { escapeHtml, escapeHtmlAttribute } from "../shared/html";
-import { anchorLabel, lineExcerpt } from "./diff-review-lines";
+import { anchorLabel, filePathHtml, lineExcerpt } from "./diff-review-lines";
 import { draftAlreadySent, draftKey, matchingComments, prDrafts, type Draft, type DraftLocation } from "./pr-drafts";
 
 type Target = { repositoryId: string; number: number };
@@ -547,7 +547,7 @@ export function openSubmitReviewDialog(target: Target, options: DialogOptions = 
           const excerpt = lineExcerpt(detail.files, comment);
           return `<li data-pending-id="${escapeHtmlAttribute(comment.id)}">
           <div class="gh-pending-row">
-            <a href="#" class="gh-pending-location" data-pending-jump>${escapeHtml(where)}${comment.threadId ? " · reply" : ""}</a>
+            <a href="#" class="gh-pending-location" data-pending-jump title="${escapeHtmlAttribute(where)}" aria-label="${escapeHtmlAttribute(`${where}${comment.threadId ? " · reply" : ""}`)}">${filePathHtml(comment.path, `${where.slice(comment.path.length)}${comment.threadId ? " · reply" : ""}`)}</a>
             <span class="gh-pending-actions"><button type="button" class="gh-link-button" data-pending-edit aria-label="Edit pending comment on ${escapeHtmlAttribute(where)}"${pausedAttribute}>Edit</button> · <button type="button" class="gh-link-button" data-pending-discard aria-label="Discard pending comment on ${escapeHtmlAttribute(where)}"${pausedAttribute}>Discard</button></span>
           </div>
           ${excerpt ? `<code class="gh-pending-excerpt" title="${escapeHtmlAttribute(excerpt)}">${escapeHtml(excerpt)}</code>` : ""}

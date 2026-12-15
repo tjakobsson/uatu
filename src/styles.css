@@ -15048,7 +15048,12 @@ html[data-ui-mode="touch"] .gh-review-dialog .gh-dialog-sub { display: -webkit-b
 
 .gh-pending-row { display: flex; align-items: baseline; justify-content: space-between; gap: 0.5rem; }
 
-.gh-pending-location { color: var(--accent); font-family: var(--font-mono, ui-monospace, monospace); font-size: 0.82rem; text-decoration: none; }
+/* One line: the folder shortens from its start, the file and line stay
+   whole (filePathHtml). */
+.gh-pending-location {
+  display: inline-flex; min-width: 0; max-width: 100%; white-space: nowrap;
+  color: var(--accent); font-family: var(--font-mono, ui-monospace, monospace); font-size: 0.82rem; text-decoration: none;
+}
 
 .gh-pending-actions { color: var(--text-subtle); font-size: 0.84rem; white-space: nowrap; }
 
@@ -15068,6 +15073,27 @@ html[data-ui-mode="touch"] .gh-review-dialog .gh-dialog-sub { display: -webkit-b
 .gh-pending-edit-actions .gh-dialog-reason { order: 0; flex: 1 1 12rem; text-align: left; }
 
 html[data-ui-mode="touch"] .gh-pending-row { align-items: center; }
+
+/* A phone's Finish review: the verdicts are one 44px radio row each (a
+   description is read with its radio, and shown only where it says why a
+   verdict is unavailable), so the pending list starts sooner. Each pending
+   comment's location has the row's whole width, Edit · Discard sits beside
+   its text. */
+@media (max-width: 600px) {
+  html[data-ui-mode="touch"] .gh-review-dialog .gh-choice-list { gap: 0.3rem; margin-top: 0.5rem; }
+  html[data-ui-mode="touch"] .gh-review-dialog .gh-choice { position: relative; align-items: center; min-height: 44px; box-sizing: border-box; padding: 0.2rem 0.75rem; }
+  html[data-ui-mode="touch"] .gh-review-dialog .gh-choice input { margin-top: 0; }
+  html[data-ui-mode="touch"] .gh-review-dialog .gh-choice:not(.is-disabled) .gh-choice-description {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+  }
+  html[data-ui-mode="touch"] .gh-review-dialog .gh-choice.is-disabled .gh-choice-description { font-size: 0.78rem; }
+  html[data-ui-mode="touch"] .gh-pending-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 0.25rem; padding-block: 0.15rem 0.45rem; }
+  html[data-ui-mode="touch"] .gh-pending-row { display: contents; }
+  html[data-ui-mode="touch"] .gh-pending-location { grid-column: 1 / -1; }
+  html[data-ui-mode="touch"] .gh-pending-actions { grid-column: 2; grid-row: 2 / span 2; align-self: start; margin-right: -0.6rem; }
+  html[data-ui-mode="touch"] :is(.gh-pending-excerpt, .gh-pending-body) { grid-column: 1; align-self: center; }
+  html[data-ui-mode="touch"] .gh-pending-list li > :is(textarea, .gh-pending-edit-actions) { grid-column: 1 / -1; }
+}
 
 /* On touch the sheet is the one scroller: a list scrolling inside it cut
    its comments in half between its own edge and the pinned footer. */

@@ -408,3 +408,39 @@ test.describe("phone review density", () => {
     await expect(page.locator(`[data-pending-id="${id}"] textarea`)).toBeFocused();
   });
 });
+
+test.describe("phone Finish review", () => {
+  test.use(PORTRAIT);
+
+  test("the pending list starts on the first screen: the verdicts are radio rows, and each row's path is one line with its file and line whole", async ({ page, request }, testInfo) => {
+    await resetTouchGithub(page, request);
+    await page.goto("/");
+    for (const line of [1, 2, 3, 5, 6, 7, 8, 9, 10, 11]) await addPendingComment(page, 639, "docs/terminal-links.adoc", line, "RIGHT", `Phone note ${line}`);
+    await openPullRequest(page, "pr=639&tab=files");
+    await tapCentre(page, reviewButton(page));
+    const dialog = reviewDialog(page);
+    await expect(dialog.locator(".gh-pending-list li")).toHaveCount(10);
+    for (const choice of await dialog.locator(".gh-choice").all()) {
+      await expectTouchTarget(choice, await choice.innerText());
+      expect((await choice.boundingBox())!.height).toBeLessThanOrEqual(52);
+    }
+    // Each verdict keeps its description for a screen reader.
+    await expect(dialog.getByRole("radio", { name: /^Approve/ })).toHaveAccessibleName(/Give your approval to merge these changes/);
+    const first = await dialog.evaluate(element => {
+      const footer = element.querySelector<HTMLElement>(".gh-dialog-footer")!.getBoundingClientRect();
+      const row = element.querySelector<HTMLElement>(".gh-pending-list li")!.getBoundingClientRect();
+      return { rowBottom: row.bottom, footerTop: footer.top };
+    });
+    // The first pending comment is whole above the pinned footer as it opens.
+    expect(first.rowBottom).toBeLessThanOrEqual(first.footerTop);
+    const rows = await dialog.locator(".gh-pending-location").evaluateAll(links => links.map(link => {
+      const name = link.querySelector<HTMLElement>(".pr-file-name")!;
+      const lines = new Set([...link.querySelectorAll<HTMLElement>(".pr-file-dir, .pr-file-name")].map(part => Math.round(part.getBoundingClientRect().top))).size;
+      return { text: name.textContent, whole: name.scrollWidth <= name.clientWidth + 0.5, lines };
+    }));
+    expect(rows[0]).toEqual({ text: "terminal-links.adoc:1 (new)", whole: true, lines: 1 });
+    for (const row of rows) expect(row).toMatchObject({ whole: true, lines: 1 });
+    await expect(dialog.locator(".gh-pending-location").first()).toHaveAccessibleName("docs/terminal-links.adoc:1 (new)");
+    await captureScreenshot(page, testInfo, "pr-touch-portrait-finish-sheet");
+  });
+});

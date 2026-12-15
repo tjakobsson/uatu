@@ -12,6 +12,7 @@
 // anywhere on a line's row opens its composer the same way: a tap, not a
 // drag or a long press that selected text, and never one on a comment.
 
+import { escapeHtml } from "../shared/html";
 import type { DiffAnnotationSide } from "./diff-view";
 
 export type ReviewLine = { side: DiffAnnotationSide; lineNumber: number };
@@ -233,6 +234,16 @@ type Anchor = { path: string; line: number; side: "LEFT" | "RIGHT" };
 // place names its side.
 export function anchorLabel(anchor: Anchor): string {
   return `${anchor.path}:${anchor.line} (${anchor.side === "LEFT" ? "old" : "new"})`;
+}
+
+// A path on one line (a file's header, a Finish review row): the folder
+// gives way first (shortened from its start, styles.css .pr-file-dir), so
+// the file's name and what follows it (`:4 (new)`) stay whole while they
+// alone fit.
+export function filePathHtml(path: string, suffix = ""): string {
+  const slash = path.lastIndexOf("/") + 1;
+  const folder = slash > 0 ? `<span class="pr-file-dir" dir="rtl"><bdi dir="ltr">${escapeHtml(path.slice(0, slash))}</bdi></span>` : "";
+  return `${folder}<span class="pr-file-name">${escapeHtml(path.slice(slash) + suffix)}</span>`;
 }
 
 // An inline composer's prompt and accessible name. The side is part of it:

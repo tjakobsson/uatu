@@ -58,7 +58,7 @@ import type { DiffStyle } from "../shared/types";
 import { createComposer, type Composer } from "./pr-composer";
 import { draftAlreadySent, matchingComments, prDrafts } from "./pr-drafts";
 import { confirmDiscardPendingComment, confirmDiscardReview, openSubmitReviewDialog, reviewActionLabel, showToast, trackDialogFooter } from "./review-dialogs";
-import { anchorLabel, filterJumpPaths, firstCommentLine, inlineComposerPrompt, lineOptionText, moveLineIndex } from "./diff-review-lines";
+import { anchorLabel, filePathHtml, filterJumpPaths, firstCommentLine, inlineComposerPrompt, lineOptionText, moveLineIndex } from "./diff-review-lines";
 import { inTreeOrder } from "../shared/tree-order";
 import { presentationLocalStorage } from "../shell/presentation-storage";
 import { renderReviewDiff, type DiffAnnotationSide, type DiffReviewAnnotation, type DiffReviewHandle } from "./diff-view";
@@ -97,14 +97,6 @@ export type FilesChangedOptions = {
   // re-check the checkout when they are sent.
   fromCheckout?: boolean;
 };
-
-// A file header's path: the folder gives way first (shortened from its
-// start), so the file's name stays whole while it alone fits.
-function filePathHtml(path: string): string {
-  const slash = path.lastIndexOf("/") + 1;
-  const folder = slash > 0 ? `<span class="pr-file-dir" dir="rtl"><bdi dir="ltr">${escapeHtml(path.slice(0, slash))}</bdi></span>` : "";
-  return `${folder}<span class="pr-file-name">${escapeHtml(path.slice(slash))}</span>`;
-}
 
 const VIEW_FILE_ICON = `<svg class="pr-icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6"/><path d="M8 13h8M8 17h5"/></svg>`;
 
