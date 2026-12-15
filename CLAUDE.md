@@ -313,7 +313,9 @@ src/
                     link-click (whether a link click carries a modifier,
                     shared by inline zoom and the preview's anchors),
                     review-comments (the review comment shape and limits,
-                    shared by the Hub store and the review panel)
+                    shared by the Hub store and the review panel),
+                    chat-limits (the chat prompt's byte limit, shared by
+                    the prompt route and the review panel)
 ```
 
 Outside `src/`: `desktop/macos/` is **UatuCode Desktop**, the SwiftUI macOS

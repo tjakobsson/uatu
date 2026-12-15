@@ -10,7 +10,7 @@
 // and reported. Every action reports what changed: a navigation, the DOM
 // mutations it caused, and the scroll position.
 
-import { isRenderWrapperPath, renderWrapperUrl } from "../../shared/render-wrapper-url";
+import { isRenderWrapperPath, renderPagePath, renderWrapperUrl } from "../../shared/render-wrapper-url";
 import { nameOf, roleOf } from "./snapshot";
 
 export type Navigation =
@@ -53,6 +53,25 @@ export function classifyLink(target: string, current: string): Navigation {
   return { kind: "page", url: url.href };
 }
 
+// A navigation in words for the agent, from a page at `current`. The view's
+// URLs carry its capability token, so a followed link is named by the
+// workspace file it loads, and a blocked Uatu address is not spelled out.
+export function describeNavigation(navigation: Navigation, current: string): string {
+  if (navigation.kind === "hash") return `moved to ${new URL(navigation.url).hash}`;
+  if (navigation.kind === "page") {
+    const path = renderPagePath(navigation.url);
+    const hash = path ? new URL(navigation.url).hash : "";
+    return path ? `Navigating to ${path}${hash}.` : "Navigating to another page of the workspace.";
+  }
+  let sameOrigin = true;
+  try {
+    sameOrigin = new URL(navigation.url).origin === new URL(current).origin;
+  } catch { /* unparseable: not spelled out */ }
+  return sameOrigin
+    ? "The link leads to a Uatu address outside this page's view and was not followed."
+    : `The link leads outside the workspace (${navigation.url}) and was not followed.`;
+}
+
 function label(element: Element): string {
   const role = roleOf(element) ?? element.tagName.toLowerCase();
   const name = nameOf(element, role).slice(0, 80);
@@ -85,12 +104,11 @@ async function observe(context: ActionContext, run: () => Navigation | undefined
     mutations += observer.takeRecords().length;
     observer.disconnect();
   }
-  if (navigation?.kind === "page") return { navigation, change: `Navigating to ${navigation.url}.` };
-  if (navigation?.kind === "external-blocked") return { navigation, change: `The link leads outside the workspace (${navigation.url}) and was not followed.` };
+  if (navigation && navigation.kind !== "hash") return { navigation, change: describeNavigation(navigation, context.window.location.href) };
   const changes: string[] = [];
   if (doc.title !== title) changes.push(`title is now ${JSON.stringify(doc.title)}`);
   if (Math.round(context.window.scrollY) !== scrollY) changes.push(`scrolled to y=${Math.round(context.window.scrollY)}`);
-  if (navigation?.kind === "hash") changes.push(`moved to ${new URL(navigation.url).hash}`);
+  if (navigation?.kind === "hash") changes.push(describeNavigation(navigation, context.window.location.href));
   if (mutations > 0) changes.push(`${mutations} DOM change${mutations === 1 ? "" : "s"}`);
   return { navigation, change: changes.length ? `The page changed: ${changes.join(", ")}.` : "No visible change." };
 }
@@ -107,25 +125,40 @@ export async function clickElement(context: ActionContext, element: Element): Pr
     let assign = false;
     // Capturing on the window, so it decides before any page handler can
     // stop the event: a link out of the view is cancelled at once (page
-    // handlers still run); a link the wrapper shows, or one aimed at
-    // another browsing context (which the sandbox would not open), is
-    // followed by hand in the render page.
+    // handlers still run). The link is resolved as the browser resolves it,
+    // against the document's base URL (a <base> element moves it).
     const guard = (event: Event) => {
       if (!anchor || !anchor.contains(event.target as Node)) return;
       clickEvent = event;
       const href = anchor.getAttribute("href") ?? "";
-      decided = classifyLink(href, win.location.href);
+      let resolved = href;
+      try { resolved = new URL(href, win.document.baseURI).href; } catch { /* classified as written */ }
+      decided = classifyLink(resolved, win.location.href);
       if (decided.kind === "external-blocked") {
         event.preventDefault();
       } else if (decided.kind === "page") {
+        // A link the wrapper shows, or one aimed at another browsing
+        // context (which the sandbox would not open), is cancelled now.
         const target = (anchor.getAttribute("target") ?? "").toLowerCase();
-        if (decided.url !== new URL(href, win.location.href).href || (target !== "" && target !== "_self")) {
+        if (decided.url !== resolved || (target !== "" && target !== "_self")) {
           event.preventDefault();
           assign = true;
         }
       }
     };
+    // Bubbling on the window, after the page's handlers: a page link nobody
+    // cancelled is cancelled here and followed by hand to the URL the guard
+    // classified, so a handler that rewrites the link cannot move it. A
+    // click the page cancelled (a script router, say) stays put. (A handler
+    // that stops propagation without cancelling leaves the browser to follow
+    // the link, which resolves to the same classified URL.)
+    const follow = (event: Event) => {
+      if (event !== clickEvent || decided?.kind !== "page" || assign || event.defaultPrevented) return;
+      event.preventDefault();
+      assign = true;
+    };
     win.addEventListener("click", guard, { capture: true });
+    win.addEventListener("click", follow);
     try {
       const init = { bubbles: true, cancelable: true, composed: true, view: win };
       element.dispatchEvent(new PointerEvent("pointerdown", init));
@@ -136,6 +169,7 @@ export async function clickElement(context: ActionContext, element: Element): Pr
       else element.dispatchEvent(new MouseEvent("click", init));
     } finally {
       win.removeEventListener("click", guard, { capture: true });
+      win.removeEventListener("click", follow);
     }
     const followed = decided as Navigation | undefined;
     if (followed?.kind === "page") {

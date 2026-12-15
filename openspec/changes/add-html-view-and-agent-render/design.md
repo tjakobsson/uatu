@@ -318,6 +318,29 @@ per group, and leave the planned `uatu-chat` name unchanged.
   the untouched file.
 - [Page scripts can forge bridge messages] → Validated payloads. The effect
   is limited to draft text the user reviews and render results.
+- [A page with scripts on can navigate its own frame away from the token
+  route, for example a button whose handler sets `location`] → CSP has no
+  supported navigation directive. Link clicks the agent makes are checked
+  and followed by hand; script-driven navigation is not. The sandbox still
+  blocks top-level navigation, popups and Uatu access, and "Disable scripts"
+  removes the path.
+- [Following a link inside a frame keeps the mode the frame was opened in,
+  so a file's own switches apply only when it is opened directly] → Holds
+  for the user's frame and the agent's render page alike. Switches are per
+  file and the destination is in the same root.
+- [A retried prompt whose cached receipt is replayed records its caller as
+  the conversation's latest prompter] → Needs two Hub users on one
+  workspace and a lost response; both users are allowed to render there.
+- [The render page's claim id is broadcast to all of the prompting user's
+  tabs] → The holder rule is enforced per user on the server and per frame
+  in the client; nothing crosses to another user.
+- [Uatu's OpenCode allow rule is set at spawn, before the server's
+  generation is known, so a 1.x install also receives it] → It matches only
+  `uatu-<group>` names; a user's own MCP server with that name would be
+  pre-approved.
+- [Edits to a stylesheet or script the HTML page loads do not reload the
+  preview] → Only the HTML file's own revision reloads it. The user can
+  reselect the file.
 - [Overlap with `add-chat-as-unit`] → The registry is factored to its design
   (names, identity, permissions). Coordinate before either change lands.
 

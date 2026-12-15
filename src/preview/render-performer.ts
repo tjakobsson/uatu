@@ -99,8 +99,18 @@ async function mintFrameUrl(documentId: string, mode: HtmlViewMode): Promise<str
   return typeof body?.frameUrl === "string" ? body.frameUrl : null;
 }
 
+// The frame's answer as it leaves this tab: without the page's URL or a
+// navigation's target, which carry the view's capability token. The page is
+// named by its workspace path instead.
+function withoutTokenUrls(data: Record<string, unknown>): Record<string, unknown> {
+  const { url: _url, navigation: _navigation, ...rest } = data;
+  return rest;
+}
+
 export function startRenderPerformer(options: { host?: HTMLElement } = {}): RenderPerformer {
   const pages = new Map<string, RenderPage>();
+  // The latest open per conversation: an earlier one still minting yields.
+  const opening = new Map<string, object>();
   const listeners = new Set<() => void>();
   const changed = () => { for (const listener of [...listeners]) listener(); };
 
@@ -153,9 +163,13 @@ export function startRenderPerformer(options: { host?: HTMLElement } = {}): Rend
 
   const open = async (conversationId: string, claimId: string, args: OpenArgs): Promise<Outcome> => {
     drop(conversationId);
+    const attempt = {};
+    opening.set(conversationId, attempt);
     const prefs = args.kind === "html" ? readHtmlViewPrefs(presentationLocalStorage(), args.id) : null;
     const mode: HtmlViewMode = prefs ? htmlViewMode(prefs) : args.kind === "svg" ? "wn" : "xn";
     const frameUrl = await mintFrameUrl(args.id, mode);
+    if (opening.get(conversationId) !== attempt) return { error: "A newer render_open replaced this one.", page: null };
+    opening.delete(conversationId);
     const url = frameUrl && (args.kind === "html" ? frameUrl : renderWrapperUrl(frameUrl));
     if (!url) return { error: `${args.path} could not be opened for rendering (it is missing, ignored or outside the workspace).`, page: null };
     const iframe = document.createElement("iframe");
@@ -208,7 +222,8 @@ export function startRenderPerformer(options: { host?: HTMLElement } = {}): Rend
         page: page.path,
       };
     } catch (error) {
-      drop(conversationId);
+      // Only this open's page: a newer open's page stays.
+      if (pages.get(conversationId) === page) drop(conversationId);
       return { error: error instanceof Error ? error.message : String(error), page: null };
     }
   };
@@ -225,12 +240,12 @@ export function startRenderPerformer(options: { host?: HTMLElement } = {}): Rend
       try {
         await nextLoad(page, loadsBefore);
         const data = await info(page);
-        return { data: { ...result.data, title: data.title, path: page.path, page: data.page }, page: page.path };
+        return { data: { ...withoutTokenUrls(result.data), title: data.title, path: page.path, page: data.page }, page: page.path };
       } catch (error) {
         return { error: `The link was followed but the new page did not load: ${error instanceof Error ? error.message : String(error)}`, page: page.path };
       }
     }
-    return { data: { ...result.data, path: page.path }, ...(result.image ? { image: result.image } : {}), page: page.path };
+    return { data: { ...withoutTokenUrls(result.data), path: page.path }, ...(result.image ? { image: result.image } : {}), page: page.path };
   };
 
   const report = async (notice: RenderRequestNotice, claimId: string, outcome: Outcome) => {

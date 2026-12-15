@@ -13,6 +13,7 @@
 
 import { addToChatDraft } from "../chat/draft-insert";
 import { appBasePath, appUrl, hubUrl, isHubPage, workspaceIdFromBasePath } from "../shared/app-url";
+import { CHAT_PROMPT_BYTES } from "../shared/chat-limits";
 import type { ReviewComment } from "../shared/review-comments";
 import { onDocumentsChanged } from "../shell/document-changes";
 import { liveChannel, registerRecoveryWork } from "../shell/live";
@@ -177,21 +178,41 @@ async function remove(id: string): Promise<void> {
 
 async function send(): Promise<void> {
   if (!store || store.comments.length === 0) return;
-  const comments = store.comments.map(comment => (dirtyNotes.has(comment.id) ? { ...comment, note: dirtyNotes.get(comment.id)! } : comment));
-  const added = await addToChatDraft(reviewMessage(comments, shownPath()), { anchor: sendButton.getBoundingClientRect() });
+  const stored = store.comments;
+  const comments = stored.map(comment => (dirtyNotes.has(comment.id) ? { ...comment, note: dirtyNotes.get(comment.id)! } : comment));
+  const message = reviewMessage(comments, shownPath());
+  if (new TextEncoder().encode(message).length > CHAT_PROMPT_BYTES) {
+    showMessage(`The review is too large for one chat message (the limit is ${CHAT_PROMPT_BYTES / 1024} KiB). Remove or shorten some comments, then send again.`);
+    return;
+  }
+  const added = await addToChatDraft(message, { anchor: sendButton.getBoundingClientRect() });
   if (!added) return;
-  const sent = new Set(comments.map(comment => comment.id));
-  for (const id of sent) {
+  for (const { id } of comments) {
     window.clearTimeout(noteTimers.get(id));
     noteTimers.delete(id);
     dirtyNotes.delete(id);
   }
-  const result = await store.apply(current => current.filter(comment => !sent.has(comment.id)));
+  // A comment edited elsewhere while the agent was being chosen was not sent
+  // as it now reads, so only comments still at the version taken are cleared.
+  const sentVersion = new Map(stored.map(comment => [comment.id, comment]));
+  let kept = 0;
+  const result = await store.apply(current => {
+    kept = 0;
+    return current.filter(comment => {
+      const sent = sentVersion.get(comment.id);
+      if (!sent) return true;
+      if (sent.updatedAt === comment.updatedAt && sent.note === comment.note && sent.quote === comment.quote) return false;
+      kept += 1;
+      return true;
+    });
+  });
   if (!result.ok) {
     showMessage(`The review was added to chat, but its comments could not be cleared. ${refusalMessage(result.code)}`);
     return;
   }
-  showMessage(null);
+  showMessage(kept > 0
+    ? `The review was added to chat. ${kept === 1 ? "One comment was" : `${kept} comments were`} changed on another device meanwhile, so ${kept === 1 ? "it was" : "they were"} kept.`
+    : null);
   showConfirmation();
 }
 

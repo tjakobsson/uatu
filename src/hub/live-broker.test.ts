@@ -2405,6 +2405,17 @@ describe("render topic (add-html-view-and-agent-render 7.3)", () => {
     expect(aliceTab.envelopes.at(-1)).toMatchObject({ ws: "ws", topic: "render", cursor: "" });
   });
 
+  test("a request in the same chunk as the opening comment is delivered", async () => {
+    const child = fakeSource();
+    const live = broker(child.source);
+    const tab = sink();
+    live.subscribe(tab, "ws", { topic: "render" }, { user: "alice" });
+    await waitFor(() => child.opened.length === 1, "render upstream");
+    child.opened[0]!.push(`: open\n\n${request("alice", "r1")}`);
+    await waitFor(() => notices(tab.envelopes).length === 1, "the request from the opening chunk");
+    expect(notices(tab.envelopes).map(notice => notice.requestId)).toEqual(["r1"]);
+  });
+
   test("a page receives requests whichever conversation it shows", async () => {
     const child = fakeSource();
     const live = broker(child.source);

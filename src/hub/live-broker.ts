@@ -1317,6 +1317,10 @@ export class LiveBroker implements PresenceSource {
           if (next.done) break;
           if (upstream.abort !== controller) return;
           clearGrace();
+          // The render child writes pending requests right after its opening
+          // comment, often in the same chunk. Its notices reach only live
+          // subscribers, so the topic goes live before its first frames.
+          if (upstream.topic === "render" && upstream.state === "opening") this.becomeLive(upstream);
           for (const frame of parser.push(next.value)) {
             if ("comment" in frame) continue;
             if (this.handleFrame(upstream, frame)) {

@@ -21,7 +21,26 @@ const STYLED_PAGE = `<!doctype html>
 `;
 const STYLED_CSS = "html, body { margin: 0; height: 100%; background: rgb(0, 128, 255); }\n";
 
-const FIXTURES = { ...RENDER_FIXTURES, "docs/long.md": LONG_MD, "site/styled.html": STYLED_PAGE, "site/styled.css": STYLED_CSS };
+// Links the frame must not follow: one into another mode of the same token
+// (a Uatu address whose wording would carry the token), and one that
+// resolves outside the workspace only through the page's <base>.
+const LINKS_PAGE = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Links fixture</title></head>
+<body><h1>Links</h1><p><a id="mode" href="../../../xn/0/site/other.html">Other mode</a></p></body></html>
+`;
+const BASED_PAGE = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><base href="https://example.invalid/"><title>Based fixture</title></head>
+<body><h1>Based</h1><p><a id="based" href="away.html">Based away</a></p></body></html>
+`;
+
+const FIXTURES = {
+  ...RENDER_FIXTURES,
+  "docs/long.md": LONG_MD,
+  "site/styled.html": STYLED_PAGE,
+  "site/styled.css": STYLED_CSS,
+  "site/links.html": LINKS_PAGE,
+  "site/based.html": BASED_PAGE,
+};
 
 // What the user sees and holds: the preview's file and scroll, the
 // selection, and the focused element.
@@ -139,12 +158,67 @@ test.describe("agent render operations", () => {
     expect(resultText(away)).toContain("leads outside the workspace (https://example.invalid/away) and was not followed");
 
     const followed = await renderTool(request, "render_click", { ref: refFor(snapshot, /link "Other page"/) });
+    expect(resultText(followed)).toContain("Navigating to site/other.html.");
     expect(resultText(followed)).toContain("(render page: site/other.html)");
+    expect(resultText(followed)).not.toContain("html-view");
     expect(resultText(await renderTool(request, "render_snapshot"))).toContain('heading 1 "Another page"');
 
     const stale = await renderTool(request, "render_click", { ref: refFor(snapshot, /button "Buy"/) });
     expect(stale.isError).toBe(true);
     expect(resultText(stale)).toContain("take a fresh render_snapshot");
+  });
+
+  test("no result names a token URL: a blocked Uatu address is not spelled out", async ({ request }) => {
+    await renderTool(request, "render_open", { path: "site/links.html" });
+    const snapshot = resultText(await renderTool(request, "render_snapshot"));
+    const blocked = await renderTool(request, "render_click", { ref: refFor(snapshot, /link "Other mode"/) });
+    expect(resultText(blocked)).toContain("was not followed");
+    expect(resultText(blocked)).not.toContain("html-view");
+    expect(resultText(await renderTool(request, "render_snapshot"))).toContain('heading 1 "Links"');
+  });
+
+  test("a relative link is classified against the page's <base>, not its location", async ({ request }) => {
+    await renderTool(request, "render_open", { path: "site/based.html" });
+    const snapshot = resultText(await renderTool(request, "render_snapshot"));
+    const clicked = await renderTool(request, "render_click", { ref: refFor(snapshot, /link "Based away"/) });
+    expect(clicked.isError).toBeUndefined();
+    expect(resultText(clicked)).toContain("leads outside the workspace (https://example.invalid/away.html) and was not followed");
+    const after = await renderTool(request, "render_snapshot");
+    expect(after.isError).toBeUndefined();
+    expect(resultText(after)).toContain('heading 1 "Based"');
+  });
+
+  test("a slower earlier render_open never replaces the newer page", async ({ page, request }) => {
+    // Hold the first open's token mint until the second open has finished.
+    let release!: () => void;
+    const released = new Promise<void>(resolve => { release = resolve; });
+    let held!: () => void;
+    const holding = new Promise<void>(resolve => { held = resolve; });
+    let heldOnce = false;
+    await page.route(url => url.pathname.endsWith("/api/html-view/tokens"), async route => {
+      const id = String((route.request().postDataJSON() as { id?: unknown } | null)?.id ?? "");
+      if (!heldOnce && id.endsWith("site/render.html")) {
+        heldOnce = true;
+        held();
+        await released;
+      }
+      await route.continue();
+    });
+    try {
+      const first = renderTool(request, "render_open", { path: "site/render.html" });
+      await holding;
+      const second = await renderTool(request, "render_open", { path: "site/other.html" });
+      expect(resultText(second)).toContain('title "Other fixture"');
+      release();
+      await first;
+      await expect(page.locator("#render-frames iframe")).toHaveCount(1);
+      const snapshot = await renderTool(request, "render_snapshot");
+      expect(snapshot.isError).toBeUndefined();
+      expect(resultText(snapshot)).toContain('heading 1 "Another page"');
+    } finally {
+      release();
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+    }
   });
 
   test("a full-page capture over the size bound is scaled down and says so", async ({ request }) => {

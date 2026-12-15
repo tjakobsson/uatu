@@ -368,6 +368,29 @@ for (const size of SIZES) {
       await expect(pick).toHaveAttribute("aria-pressed", "false");
     });
 
+    test("a switch whose reload cannot be opened stops the old page instead of leaving it running", async ({ page }) => {
+      await openFile(page, PAGE);
+      await expect(frame(page).locator("#heading")).toHaveText("Script ran");
+
+      await page.route(url => url.pathname.endsWith("/api/html-view/tokens"), route => route.fulfill({ status: 500, body: "mint refused" }));
+      try {
+        await page.locator("#html-scripts-toggle").click();
+        await expect(page.locator("#html-scripts-toggle")).toHaveAttribute("aria-pressed", "true");
+        // The page that runs scripts is gone: the frame says why instead.
+        await expect(frame(page).locator("body")).toContainText("could not be reloaded");
+        await expect(frame(page).locator("#heading")).toHaveCount(0);
+      } finally {
+        await page.unrouteAll({ behavior: "ignoreErrors" });
+      }
+
+      // Selecting the file again opens it in the chosen mode.
+      await openFile(page, LONG_PAGE);
+      await expect(frame(page).locator("#top")).toHaveText("Top");
+      await openFile(page, PAGE);
+      await expect(frameElement(page)).toHaveAttribute("src", /\/html-view\/[^/]+\/wn\//);
+      await expect(frame(page).locator("#heading")).toHaveText("Static heading");
+    });
+
     test("Open in new tab opens the sandboxed page on a fresh token in the current modes", async ({ page }) => {
       await openFile(page, PAGE);
       await expect(frame(page).locator("#heading")).toHaveText("Script ran");

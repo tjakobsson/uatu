@@ -39,6 +39,7 @@ import {
 import type { createTerminalServer } from "../terminal/server";
 import { handleTerminalSessionsRoute } from "../terminal/sessions-route";
 import { joinBasePath, stripBasePath } from "../shared/base-path";
+import { CHAT_PROMPT_BYTES } from "../shared/chat-limits";
 import { DOCUMENT_NOT_READABLE_ERROR } from "../shared/document-errors";
 import { CHAT_OPERATION_RECEIPT_HEADER, decodeHubUser, HUB_USER_HEADER, SESSION_REPLAY_RESYNC_HEADER, validChatOperationReceipt } from "../session-contract/headers";
 import { RENDER_RESULT_BODY_MAX_BYTES, RenderRequests } from "../chat/uatu-tools/render-requests";
@@ -631,7 +632,6 @@ export function buildRoutes(deps: BuildRoutesDeps): Serve.Routes<unknown, string
 
 const CHAT_ID_LIMIT = 512;
 const CHAT_CURSOR_LIMIT = 2_048;
-const CHAT_PROMPT_BYTES = 64 * 1024;
 const CHAT_TITLE_BYTES = 200;
 const CHAT_BODY_BYTES = CHAT_ACTION_BODY_BYTES;
 const CHAT_KEEPALIVE_MS = 15_000;

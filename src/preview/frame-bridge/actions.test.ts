@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { classifyLink, parseKey, tokenPathOf } from "./actions";
+import { classifyLink, describeNavigation, parseKey, tokenPathOf } from "./actions";
 import { dataUrlBytes, fitScale, SCREENSHOT_MAX_BYTES, SCREENSHOT_MAX_EDGE, shrinkFactor } from "./screenshot";
 
 const PAGE = "https://hub.example/s/ws/html-view/TOKEN/wn/0/site/index.html";
@@ -21,6 +21,24 @@ describe("contained navigation", () => {
   test("anything outside the view's token path is not followed", () => {
     for (const href of ["https://example.com/", "/s/ws/api/state", "/s/ws/html-view/OTHER/wn/0/x.html", "//evil.example/x", "javascript:alert(1)", "mailto:a@b.c"]) {
       expect(classifyLink(href, PAGE).kind, href).toBe("external-blocked");
+    }
+  });
+});
+
+describe("navigation wording", () => {
+  // The agent sees the wording: it names workspace paths, never a token URL.
+  test("a followed link names the workspace file it loads", () => {
+    expect(describeNavigation(classifyLink("other.html", PAGE), PAGE)).toBe("Navigating to site/other.html.");
+    expect(describeNavigation(classifyLink("../docs/guide.md#usage", PAGE), PAGE)).toBe("Navigating to docs/guide.md#usage.");
+  });
+
+  test("a blocked link names an outside address, but never a Uatu one", () => {
+    expect(describeNavigation(classifyLink("https://example.com/away", PAGE), PAGE)).toBe("The link leads outside the workspace (https://example.com/away) and was not followed.");
+    for (const href of ["/s/ws/api/state", "/s/ws/html-view/OTHER/wn/0/x.html", "../../../w/0/site/other.html"]) {
+      const wording = describeNavigation(classifyLink(href, PAGE), PAGE);
+      expect(wording, href).toContain("was not followed");
+      expect(wording, href).not.toContain("html-view");
+      expect(wording, href).not.toContain("hub.example");
     }
   });
 });

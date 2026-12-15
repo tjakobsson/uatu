@@ -269,6 +269,58 @@ for (const size of SIZES) {
       }
     });
 
+    test("a review too large for one chat message is refused and kept", async ({ browser, hub }) => {
+      const workspace = hub.workspaces[0]!;
+      const context = await signedInContext(browser, hub, size);
+      try {
+        const page = await openReviewDoc(context, workspace);
+        const status = await page.evaluate(async id => {
+          const url = `/api/hub/review-comments?workspace=${encodeURIComponent(id)}`;
+          const { revision } = await (await fetch(url)).json() as { revision: number };
+          const comments = Array.from({ length: 20 }, (_, index) => ({ id: `big${index}`, path: "review/notes.md", quote: "q", note: "x".repeat(3900) }));
+          return (await fetch(url, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ expectedRevision: revision, comments }) })).status;
+        }, workspace.id);
+        expect(status).toBe(200);
+        await expect(toggle(page).locator(".preview-review-count")).toHaveText("20");
+        await turnOnReview(page);
+        await press(page, panel(page).getByRole("button", { name: "Send to chat" }));
+        await expect(panel(page).getByRole("alert")).toContainText("too large");
+        await expect(page.locator("#chat-agent-menu")).toHaveCount(0);
+        expect((await stored(page, workspace)).length).toBe(20);
+        await expect(page.locator("#chat-input")).toHaveValue("");
+      } finally {
+        await context.close();
+      }
+    });
+
+    test("a comment edited on another device while sending is kept, not deleted", async ({ browser, hub }) => {
+      const workspace = hub.workspaces[0]!;
+      await childChatControl(workspace, { action: "agents", count: 2 });
+      const context = await signedInContext(browser, hub, size);
+      try {
+        const page = await openReviewDoc(context, workspace);
+        await turnOnReview(page);
+        await pinParagraph(page, "First paragraph here.", "Old one");
+        await pinParagraph(page, "Second paragraph here.", "Stays two");
+        await expect.poll(async () => (await stored(page, workspace)).length).toBe(2);
+        await press(page, panel(page).getByRole("button", { name: "Send to chat" }));
+        const menu = page.locator("#chat-agent-menu");
+        await expect(menu).toBeVisible();
+        // Another device edits the first note while the agent is being chosen.
+        await page.evaluate(async id => {
+          const url = `/api/hub/review-comments?workspace=${encodeURIComponent(id)}`;
+          const { revision, comments } = await (await fetch(url, { cache: "no-store" })).json() as { revision: number; comments: { note: string }[] };
+          const edited = comments.map(comment => (comment.note === "Old one" ? { ...comment, note: "Edited elsewhere" } : comment));
+          await fetch(url, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ expectedRevision: revision, comments: edited }) });
+        }, workspace.id);
+        await press(page, menu.locator(".chat-agent-menu__item", { hasText: "Claude Code" }));
+        await expect(panel(page).getByRole("alert")).toContainText("changed on another device");
+        await expect.poll(async () => (await stored(page, workspace)).map(comment => comment.note)).toEqual(["Edited elsewhere"]);
+      } finally {
+        await context.close();
+      }
+    });
+
     test("pinning beyond the cap is refused with a message naming the limit", async ({ browser, hub }) => {
       const workspace = hub.workspaces[0]!;
       const context = await signedInContext(browser, hub, size);

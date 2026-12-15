@@ -120,7 +120,22 @@ export async function htmlFrameUrl(payload: HtmlFramePayload): Promise<string | 
 
 function navigate(frame: HtmlFrame, frameUrl: string): void {
   frame.blockedHosts.clear();
+  // With srcdoc present the frame ignores src; set src first so removing
+  // srcdoc loads the new page once.
   frame.iframe.src = frameUrl;
+  frame.iframe.removeAttribute("srcdoc");
+  syncControls();
+}
+
+// Ends the page in the frame and says why, when its reload in the modes the
+// switches now show could not be opened: a page left running in the old
+// modes would contradict them (scripts still running under "scripts off").
+const STOPPED_PAGE = `<!doctype html><meta charset="utf-8"><body style="font:14px/1.4 system-ui,sans-serif;margin:24px;color:#555">`
+  + `<p>The page could not be reloaded with the new settings. Select the file again to retry.</p>`;
+
+function stopPage(frame: HtmlFrame): void {
+  frame.blockedHosts.clear();
+  frame.iframe.srcdoc = STOPPED_PAGE;
   syncControls();
 }
 
@@ -227,8 +242,9 @@ async function changePrefs(change: Partial<HtmlViewPrefs>): Promise<void> {
   syncControls();
   const frameUrl = await mintFrameUrl(frame.documentId, prefs);
   // Discard if the frame ended or another flip overtook this one.
-  if (!frameUrl || current !== frame || frame.prefs !== prefs) return;
-  navigate(frame, frameUrl);
+  if (current !== frame || frame.prefs !== prefs) return;
+  if (frameUrl) navigate(frame, frameUrl);
+  else stopPage(frame);
 }
 
 externalToggle.addEventListener("click", () => {
