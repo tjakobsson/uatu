@@ -933,6 +933,36 @@ describe("hub end to end", () => {
     expect((await fetch(`${origin}/s/myproject/api/state`)).status).toBe(401);
   });
 
+  test("an anonymous HTML-view probe cannot tell a running workspace from an unknown one", async () => {
+    const forgedToken = "A".repeat(43);
+    const shapes: Array<{ name: string; suffix: string; init: RequestInit }> = [
+      { name: "navigation", suffix: `html-view/${forgedToken}/w/0/page.html`, init: { headers: { "sec-fetch-dest": "document" } } },
+      { name: "frame", suffix: `html-view/${forgedToken}/xn/0/page.html`, init: { headers: { "sec-fetch-dest": "iframe" } } },
+      { name: "accept html", suffix: `html-view/${forgedToken}/w/0/page.html`, init: { headers: { accept: "text/html" } } },
+      { name: "subresource", suffix: `html-view/${forgedToken}/w/0/style.css`, init: { headers: { "sec-fetch-dest": "style" } } },
+      { name: "no fetch metadata", suffix: `html-view/${forgedToken}/w/0/page.html`, init: {} },
+      { name: "HEAD", suffix: `html-view/${forgedToken}/w/0/page.html`, init: { method: "HEAD", headers: { "sec-fetch-dest": "document" } } },
+      { name: "bridge", suffix: `html-view/${forgedToken}/w/__uatu/bridge.js`, init: { headers: { "sec-fetch-dest": "script" } } },
+      { name: "render wrapper", suffix: `html-view/${forgedToken}/w/__uatu/render?path=a.md`, init: { headers: { "sec-fetch-dest": "iframe" } } },
+      { name: "malformed mode", suffix: `html-view/${forgedToken}/zz/0/page.html`, init: { headers: { "sec-fetch-dest": "document" } } },
+    ];
+    const answer = async (workspace: string, suffix: string, init: RequestInit) => {
+      const response = await fetch(`${origin}/s/${workspace}/${suffix}`, init);
+      const headers = [...response.headers].filter(([name]) => name !== "date").sort(([a], [b]) => a.localeCompare(b));
+      return { status: response.status, headers, body: await response.text() };
+    };
+    const started = await fetch(`${origin}/api/hub/sessions/myproject/start`, { method: "POST", headers: { cookie, origin } });
+    expect(started.status).toBe(200);
+    expect(sessions.isRunning("myproject")).toBe(true);
+    for (const shape of shapes) {
+      const running = await answer("myproject", shape.suffix, shape.init);
+      expect(running.status, shape.name).toBe(404);
+      expect(running.headers.find(([name]) => name === "content-security-policy")?.[1], shape.name).toStartWith("sandbox;");
+      expect(await answer("nosuch", shape.suffix, shape.init), shape.name).toEqual(running);
+      expect(await answer("%E0%A4%A", shape.suffix, shape.init), shape.name).toEqual(running);
+    }
+  });
+
   test("stylesheet assets (the bundled font) resolve through the prefix", async () => {
     const shell = await fetch(`${origin}/s/myproject/`, { headers: { cookie, accept: "text/html" } });
     const html = await shell.text();
@@ -3437,7 +3467,7 @@ describe("hub end to end", () => {
   });
 
   test("review comments black-box contracts include successful reads, writes and stale conflicts", async () => {
-    const url = `${origin}/api/hub/review-comments?workspace=myproject`;
+    const url = `${origin}/api/hub/review-comments?workspace=myproject&path=${encodeURIComponent(registry.byId("myproject")!.path)}`;
     const initial = await fetch(url, { headers: { cookie } });
     expect(initial.status).toBe(200);
     await assertContract("GET", "/api/hub/review-comments", initial.clone());

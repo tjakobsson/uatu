@@ -101,6 +101,8 @@ export function refusalMessage(code: string | undefined): string {
       return `Not saved: a review comment is limited to ${REVIEW_COMMENT_MAX_BYTES} bytes, including its quote.`;
     case "conflict":
       return "Review comments changed on another device. Try again.";
+    case "workspace-replaced":
+      return "This page belongs to a workspace that was removed. Reopen the workspace from the Hub.";
     default:
       return "Review comments are unavailable right now.";
   }

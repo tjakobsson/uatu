@@ -16843,3 +16843,28 @@ describe("immediate steering (add-antigravity-chat D9)", () => {
     } finally { await adapter.dispose(); }
   });
 });
+
+test("a prompt's admission hook runs before the agent is handed the message, once per accepted request, and is undone when the agent refuses it", async () => {
+  const provider = new FakeProvider();
+  provider.sessions = [fixtureSession("admit"), fixtureSession("refused")];
+  const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), coalesceWindowMs: 0 });
+  const log: string[] = [];
+  const context: ChatActionContext = { receiptScope: "alice", automaticBackground: "off", admit: () => { log.push("admit"); return () => log.push("undo"); } };
+  const prompt = provider.prompt.bind(provider);
+  let refuse = false;
+  provider.prompt = async (sessionId, input) => {
+    log.push("agent");
+    if (refuse) throw new Error("agent refused");
+    return prompt(sessionId, input);
+  };
+  try {
+    await adapter.prompt("admit", "first", "hello", undefined, undefined, undefined, undefined, undefined, context);
+    expect(log).toEqual(["admit", "agent"]);
+    // A replay of the accepted request is its cached receipt: no new admission.
+    await adapter.prompt("admit", "first", "hello", undefined, undefined, undefined, undefined, undefined, context);
+    expect(log).toEqual(["admit", "agent"]);
+    refuse = true;
+    await expect(adapter.prompt("refused", "second", "again", undefined, undefined, undefined, undefined, undefined, context)).rejects.toThrow("agent refused");
+    expect(log).toEqual(["admit", "agent", "admit", "agent", "undo"]);
+  } finally { await adapter.dispose(); }
+});

@@ -106,7 +106,10 @@ change named in the proposal.
     the token path;
   - in scripts-disabled mode, `script-src 'nonce-<per-response>'` admits only
     the injected bridge tag; page scripts, inline handlers and `eval` are
-    blocked while the bridge keeps marking and rendering working;
+    blocked while the bridge keeps marking and rendering working; nested
+    documents and objects (`frame-src`, `child-src`, `object-src`) are
+    limited to the token path, where they get the same scripts-off policy,
+    and `worker-src 'none'`;
   - in external mode, the `default-src` list is widened to `* data: blob:
     'unsafe-inline' 'unsafe-eval'`;
   - `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and
@@ -120,11 +123,15 @@ change named in the proposal.
   request in any other mode is refused, so a page cannot reopen itself in a
   looser one.
 - **HTML responses only:** the server injects the bridge script tag and the
-  source-line attributes (D4).
+  source-line attributes (D4). A file that is not valid UTF-8 is annotated
+  byte for byte (read and written as latin1) and served without a charset, so
+  its own declaration decides.
 - **Hub.** `classifySessionPath` gains a class for this prefix. The Hub
   forwards it without its cookie check, with no CSRF, and only for `GET` and
-  `HEAD`. The session authorizes by the token. The new private exception is
-  recorded in `api/exclusions.yaml`.
+  `HEAD`. The session authorizes by the token. A stopped or unknown
+  workspace gets the same answer as a refused token (one builder in
+  `session-contract/`), so anonymous probes cannot tell which workspaces run.
+  The new private exception is recorded in `api/exclusions.yaml`.
 
 *Alternatives considered:*
 
@@ -201,13 +208,16 @@ page has an opaque origin wherever it is opened. Uatu never adds
     at most 4 KB; at most 200 per user and workspace.
   - Writes carry `expectedRevision`; a stale write gets 409 and the client
     re-reads.
-  - Changes emit the existing `personal` live invalidation so other pages
-    re-read.
-  - Comments expire 30 days after `updatedAt`, swept on read and write.
+  - Changes, expiry purges included, emit the existing `personal` live
+    invalidation so other pages re-read.
+  - Comments expire 30 days after `updatedAt`, swept on load, read, write
+    and hourly, and removed from the file.
   - The outdated and missing-file flags are computed client-side against the
     current file.
-  - Hub routes `/api/hub/review-comments?workspace=…` (GET, PUT with
+  - Hub routes `/api/hub/review-comments?workspace=…&path=…` (GET, PUT with
     revision), same-origin and CSRF protected like other personal routes.
+    `path` is the folder the page was served for; a slug now naming another
+    folder is refused with `workspace-replaced`.
 
 ### D6. The Uatu tool registry (`src/chat/uatu-tools/`)
 
@@ -252,8 +262,9 @@ per group, and leave the planned `uatu-chat` name unchanged.
   page of the workspace subscribes to it, whichever conversation it shows.
 - **Whose tabs.** The Hub already authenticates every prompt and sends the
   session a signed policy envelope carrying the principal. The session records
-  that principal as the conversation's latest prompter (in memory) when a
-  prompt is accepted, not when a queued message is sent now, resolving a
+  that principal as the conversation's latest prompter (in memory) when the
+  adapter admits a prompt, before the agent runs (undone if it is refused;
+  not on a cached receipt's replay, nor when a queued message is sent now), resolving a
   subagent's child conversation to its top-level parent. No unsigned
   identity rides a chat action. Render claims and results carry the Hub user
   in a Hub-only `x-uatu-hub-user` header (`src/session-contract/headers.ts`).
@@ -339,13 +350,15 @@ per group, and leave the planned `uatu-chat` name unchanged.
   and followed by hand; script-driven navigation is not. The sandbox still
   blocks top-level navigation, popups and Uatu access, and "Disable scripts"
   removes the path.
+- [With scripts off, a link the user follows to an external site loads that
+  site in the frame, where its own scripts run] → The frame's sandbox must
+  allow scripts for the bridge, and CSP cannot stop the navigation. The
+  external page has an opaque origin and no token, so it reaches neither
+  Uatu nor the workspace.
 - [Following a link inside a frame keeps the mode the frame was opened in,
   so a file's own switches apply only when it is opened directly] → Holds
   for the user's frame and the agent's render page alike. Switches are per
   file and the destination is in the same root.
-- [A retried prompt whose cached receipt is replayed records its caller as
-  the conversation's latest prompter] → Needs two Hub users on one
-  workspace and a lost response; both users are allowed to render there.
 - [The render page's claim id is broadcast to all of the prompting user's
   tabs] → The holder rule is enforced per user on the server and per frame
   in the client; nothing crosses to another user.

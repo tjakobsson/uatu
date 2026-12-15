@@ -121,44 +121,31 @@ export async function clickElement(context: ActionContext, element: Element): Pr
   const clicked = label(element);
   const { navigation, change } = await observe(context, () => {
     let decided: Navigation | undefined;
-    let clickEvent: Event | null = null;
-    let assign = false;
-    // Capturing on the window, so it decides before any page handler can
-    // stop the event: a link out of the view is cancelled at once (page
-    // handlers still run). The link is resolved as the browser resolves it,
-    // against the document's base URL (a <base> element moves it).
+    // Whether a page handler cancelled the click (a script router, say).
+    let pageCancelled = false;
+    // Capturing on the window, so it decides before any page handler runs:
+    // the browser's own navigation is cancelled at once, whatever handlers
+    // do later (rewrite the href, stop propagation), and a link in the view
+    // is followed by hand afterwards to the URL classified here. The link is
+    // resolved as the browser resolves it, against the document's base URL
+    // (a <base> element moves it).
     const guard = (event: Event) => {
-      if (!anchor || !anchor.contains(event.target as Node)) return;
-      clickEvent = event;
+      if (decided || !anchor || !anchor.contains(event.target as Node)) return;
       const href = anchor.getAttribute("href") ?? "";
       let resolved = href;
       try { resolved = new URL(href, win.document.baseURI).href; } catch { /* classified as written */ }
       decided = classifyLink(resolved, win.location.href);
-      if (decided.kind === "external-blocked") {
-        event.preventDefault();
-      } else if (decided.kind === "page") {
-        // A link the wrapper shows, or one aimed at another browsing
-        // context (which the sandbox would not open), is cancelled now.
-        const target = (anchor.getAttribute("target") ?? "").toLowerCase();
-        if (decided.url !== resolved || (target !== "" && target !== "_self")) {
-          event.preventDefault();
-          assign = true;
-        }
-      }
-    };
-    // Bubbling on the window, after the page's handlers: a page link nobody
-    // cancelled is cancelled here and followed by hand to the URL the guard
-    // classified, so a handler that rewrites the link cannot move it. A
-    // click the page cancelled (a script router, say) stays put. (A handler
-    // that stops propagation without cancelling leaves the browser to follow
-    // the link, which resolves to the same classified URL.)
-    const follow = (event: Event) => {
-      if (event !== clickEvent || decided?.kind !== "page" || assign || event.defaultPrevented) return;
       event.preventDefault();
-      assign = true;
+      // Page handlers see the click as uncancelled until they cancel it
+      // themselves; their cancelling is recorded, and the click stays
+      // cancelled either way.
+      Object.defineProperties(event, {
+        preventDefault: { configurable: true, value: () => { pageCancelled = true; } },
+        defaultPrevented: { configurable: true, get: () => pageCancelled },
+        returnValue: { configurable: true, get: () => !pageCancelled, set: (value: unknown) => { if (value === false) pageCancelled = true; } },
+      });
     };
     win.addEventListener("click", guard, { capture: true });
-    win.addEventListener("click", follow);
     try {
       const init = { bubbles: true, cancelable: true, composed: true, view: win };
       element.dispatchEvent(new PointerEvent("pointerdown", init));
@@ -169,14 +156,12 @@ export async function clickElement(context: ActionContext, element: Element): Pr
       else element.dispatchEvent(new MouseEvent("click", init));
     } finally {
       win.removeEventListener("click", guard, { capture: true });
-      win.removeEventListener("click", follow);
     }
     const followed = decided as Navigation | undefined;
-    if (followed?.kind === "page") {
-      if (assign) win.location.assign(followed.url);
-      // A page handler that cancelled the click kept the page (a script
-      // router, say).
-      else if ((clickEvent as Event | null)?.defaultPrevented) return undefined;
+    if (followed?.kind === "page" || followed?.kind === "hash") {
+      // A click the page cancelled keeps the page.
+      if (pageCancelled) return undefined;
+      win.location.assign(followed.url);
     }
     return followed;
   });

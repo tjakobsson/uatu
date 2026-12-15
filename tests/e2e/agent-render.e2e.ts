@@ -33,8 +33,41 @@ const BASED_PAGE = `<!doctype html>
 <body><h1>Based</h1><p><a id="based" href="away.html">Based away</a></p></body></html>
 `;
 
+// A page whose scripts try to move the render page out of the workspace:
+// the Leave button navigates the frame to an external document, the Sneaky
+// link's handler rewrites its href and stops the click's propagation (without
+// cancelling it), and the Routed link's handler cancels the click as a script
+// router does.
+const EXTERNAL_ORIGIN = "https://render-external.example";
+const EXTERNAL_URL = `${EXTERNAL_ORIGIN}/landing.html`;
+const ESCAPE_PAGE = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Escape fixture</title></head>
+<body><h1 id="heading">Escape</h1>
+<label>Secret <input id="secret" type="text"></label>
+<button id="leave" type="button">Leave</button>
+<p><a id="sneaky" href="other.html">Sneaky</a> · <a id="routed" href="other.html">Routed</a></p>
+<script>
+document.getElementById("leave").addEventListener("click", () => { setTimeout(() => { location.href = ${JSON.stringify(EXTERNAL_URL)}; }, 500); });
+document.getElementById("sneaky").addEventListener("click", event => { event.currentTarget.href = ${JSON.stringify(EXTERNAL_URL)}; event.stopPropagation(); });
+document.getElementById("routed").addEventListener("click", event => { event.preventDefault(); document.getElementById("heading").textContent = "Routed in page"; });
+</script>
+</body></html>
+`;
+// The external document records every message its window receives.
+const EXTERNAL_PAGE = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>External</title></head>
+<body><h1>External</h1><pre id="received"></pre>
+<script>addEventListener("message", event => { document.getElementById("received").textContent += JSON.stringify(event.data) + "\\n"; });</script>
+</body></html>
+`;
+
+async function serveExternalPage(page: Page): Promise<void> {
+  await page.route(`${EXTERNAL_ORIGIN}/**`, route => route.fulfill({ status: 200, contentType: "text/html", body: EXTERNAL_PAGE }));
+}
+
 const FIXTURES = {
   ...RENDER_FIXTURES,
+  "site/escape.html": ESCAPE_PAGE,
   "docs/long.md": LONG_MD,
   "site/styled.html": STYLED_PAGE,
   "site/styled.css": STYLED_CSS,
@@ -221,6 +254,81 @@ test.describe("agent render operations", () => {
       expect(resultText(second)).toContain('title "Other fixture"');
       release();
       await first;
+      await expect(page.locator("#render-frames iframe")).toHaveCount(1);
+      const snapshot = await renderTool(request, "render_snapshot");
+      expect(snapshot.isError).toBeUndefined();
+      expect(resultText(snapshot)).toContain('heading 1 "Another page"');
+    } finally {
+      release();
+      await page.unrouteAll({ behavior: "ignoreErrors" });
+    }
+  });
+
+  test("render commands never reach a document the render page navigated to outside the workspace", async ({ page, request }) => {
+    await serveExternalPage(page);
+    await renderTool(request, "render_open", { path: "site/escape.html" });
+    const snapshot = resultText(await renderTool(request, "render_snapshot"));
+    const clicked = await renderTool(request, "render_click", { ref: refFor(snapshot, /button "Leave"/) });
+    expect(clicked.isError, resultText(clicked)).toBeUndefined();
+    // The page's script has taken the frame to the external document.
+    const external = () => page.frames().find(frame => frame.url().startsWith(EXTERNAL_ORIGIN)) ?? null;
+    await expect.poll(async () => (await external()?.locator("#received").count()) ?? 0).toBe(1);
+
+    const filled = await renderTool(request, "render_fill", { ref: refFor(snapshot, /textbox "Secret"/), text: "agent-typed-secret" });
+    expect(filled.isError, resultText(filled)).toBe(true);
+    expect(resultText(filled)).toContain("The render page left the workspace; call render_open again.");
+    const later = await renderTool(request, "render_snapshot");
+    expect(later.isError).toBe(true);
+    expect(resultText(later)).toContain("call render_open again");
+    // Nothing the tab sent reached the external document.
+    expect(await external()!.locator("#received").textContent()).toBe("");
+  });
+
+  test("a link whose handler rewrites it and stops propagation still loads only the classified workspace page", async ({ page, request }) => {
+    await serveExternalPage(page);
+    await renderTool(request, "render_open", { path: "site/escape.html" });
+    const snapshot = resultText(await renderTool(request, "render_snapshot"));
+    const followed = await renderTool(request, "render_click", { ref: refFor(snapshot, /link "Sneaky"/) });
+    expect(followed.isError, resultText(followed)).toBeUndefined();
+    expect(resultText(followed)).toContain("Navigating to site/other.html.");
+    expect(resultText(await renderTool(request, "render_snapshot"))).toContain('heading 1 "Another page"');
+    expect(page.frames().some(frame => frame.url().startsWith(EXTERNAL_ORIGIN))).toBe(false);
+  });
+
+  test("a link a page script cancels (a script router) keeps the page", async ({ request }) => {
+    await renderTool(request, "render_open", { path: "site/escape.html" });
+    const snapshot = resultText(await renderTool(request, "render_snapshot"));
+    const routed = await renderTool(request, "render_click", { ref: refFor(snapshot, /link "Routed"/) });
+    expect(routed.isError).toBeUndefined();
+    expect(resultText(routed)).not.toContain("Navigating");
+    expect(resultText(await renderTool(request, "render_snapshot"))).toContain('heading 1 "Routed in page"');
+  });
+
+  test("a delayed claim answer for an earlier render_open never replaces the newer page", async ({ page, request }) => {
+    // The first open's claim reaches the session at once, but its answer
+    // reaches the tab only after the second open has finished.
+    let release!: () => void;
+    const released = new Promise<void>(resolve => { release = resolve; });
+    let held!: () => void;
+    const holding = new Promise<void>(resolve => { held = resolve; });
+    let heldOnce = false;
+    await page.route(url => /\/api\/render\/[^/]+\/claim$/.test(url.pathname), async route => {
+      if (heldOnce) return route.continue();
+      heldOnce = true;
+      const response = await route.fetch();
+      held();
+      await released;
+      await route.fulfill({ response });
+    });
+    try {
+      const first = renderTool(request, "render_open", { path: "site/render.html" });
+      await holding;
+      const second = await renderTool(request, "render_open", { path: "site/other.html" });
+      expect(resultText(second)).toContain('title "Other fixture"');
+      release();
+      const superseded = await first;
+      expect(superseded.isError, resultText(superseded)).toBe(true);
+      expect(resultText(superseded)).toContain("A newer render_open replaced this one.");
       await expect(page.locator("#render-frames iframe")).toHaveCount(1);
       const snapshot = await renderTool(request, "render_snapshot");
       expect(snapshot.isError).toBeUndefined();

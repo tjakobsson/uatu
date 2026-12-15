@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { BRIDGE_CHANNEL, BRIDGE_LIMITS, BRIDGE_VERSION, envelope, parseFrameMessage, parseHostCommand } from "./protocol";
+import { BRIDGE_CHANNEL, BRIDGE_LIMITS, BRIDGE_VERSION, envelope, envelopeLoad, newLoadId, parseFrameMessage, parseHostCommand } from "./protocol";
 
 const wire = (payload: Record<string, unknown>) => ({ channel: BRIDGE_CHANNEL, v: BRIDGE_VERSION, ...payload });
 const element = { text: "Choose your plan", truncated: false, elementPath: "main > section.pricing > h2", lines: { start: 42, end: 57 } };
@@ -25,9 +25,22 @@ describe("frame messages", () => {
       .toEqual({ kind: "csp-violation", violation: { directive: "img-src", blockedUrl: "https://cdn.example/a.png" } });
   });
 
-  test("the envelope round-trips", () => {
-    expect(parseFrameMessage(envelope({ kind: "scroll", y: 3 }))).toEqual({ kind: "scroll", y: 3 });
-    expect(parseHostCommand(envelope({ kind: "restore-scroll", y: 3 }))).toEqual({ kind: "restore-scroll", y: 3 });
+  test("the envelope round-trips and carries the load id", () => {
+    const load = newLoadId();
+    expect(parseFrameMessage(envelope({ kind: "scroll", y: 3 }, load))).toEqual({ kind: "scroll", y: 3 });
+    expect(parseHostCommand(envelope({ kind: "restore-scroll", y: 3 }, load))).toEqual({ kind: "restore-scroll", y: 3 });
+    expect(parseFrameMessage(envelope({ kind: "unload" }, load))).toEqual({ kind: "unload" });
+    expect(envelopeLoad(envelope({ kind: "ready" }, load))).toBe(load);
+  });
+
+  test("load ids are fresh 32-digit hex; anything else is no load id", () => {
+    const load = newLoadId();
+    expect(load).toMatch(/^[0-9a-f]{32}$/);
+    expect(newLoadId()).not.toBe(load);
+    for (const bad of [undefined, null, 7, "", "A".repeat(32), "0".repeat(31), "0".repeat(33), `${"0".repeat(31)}g`]) {
+      expect(envelopeLoad(wire({ kind: "ready", load: bad }))).toBeNull();
+    }
+    expect(envelopeLoad("ready")).toBeNull();
   });
 
   test("wrong channel, version, unknown kinds and non-objects are refused", () => {

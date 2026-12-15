@@ -694,11 +694,13 @@ function buildChatRoutes(deps: BuildRoutesDeps, p: (path: string) => string, ren
   };
 
   // The conversation's latest prompter, for render work (D7): the Hub user
-  // the verified chat policy names, recorded once the message is accepted.
-  // An unsigned request names nobody and changes nothing.
-  const recordPrompter = (conversationId: string, context: ChatActionContext | undefined, response: Response) => {
-    if (context && response.ok) renderRequests.prompters.record(conversationId, context.receiptScope);
-  };
+  // the verified chat policy names, recorded when the workspace admits the
+  // message, before the agent runs (its tool calls can arrive before the
+  // prompt call returns), and undone if the agent refuses it. A cached
+  // receipt's replay is not an admission. An unsigned request names nobody
+  // and changes nothing.
+  const withPrompterAdmission = (conversationId: string, context: ChatActionContext | undefined): ChatActionContext | undefined =>
+    context && { ...context, admit: () => renderRequests.prompters.record(conversationId, context.receiptScope) };
   const renderUser = (request: Request) => decodeHubUser(request.headers.get(HUB_USER_HEADER));
 
   return {
@@ -1245,9 +1247,7 @@ function buildChatRoutes(deps: BuildRoutesDeps, p: (path: string) => string, ren
         // workspace decides and reports what it did.
         const delivery = parseDelivery(body.delivery);
         if (delivery instanceof Response) return delivery;
-        const response = await run(() => deps.chatService.prompt(id, requestId, body.text as string, model, mode, variant, attachments, delivery, context, operationReceipt), 202);
-        recordPrompter(id, context, response);
-        return response;
+        return run(() => deps.chatService.prompt(id, requestId, body.text as string, model, mode, variant, attachments, delivery, withPrompterAdmission(id, context), operationReceipt), 202);
       }),
     },
     // Multipart rather than JSON: image bytes ride the request as a file

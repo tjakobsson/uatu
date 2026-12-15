@@ -187,3 +187,23 @@ test("writes notify subscribers once, refused writes do not, and an unreadable f
   await broken.load();
   expect(() => broken.get("alice", "w1")).toThrow(ReviewCommentsError);
 });
+
+test("a purge that drops comments notifies that list's subscribers, so an open tab re-reads it", async () => {
+  const { store, clock } = await fixture();
+  await store.replace("alice", "w1", { expectedRevision: 0, comments: [comment("a")] });
+  clock.now += 10;
+  await store.replace("bob", "w2", { expectedRevision: 0, comments: [comment("b")] });
+  const seen: string[] = [];
+  store.subscribe((user, workspaceId) => seen.push(`${user}/${workspaceId}`));
+  // Nothing expired: no notice.
+  await store.purgeExpired();
+  expect(seen).toEqual([]);
+  // The periodic purge drops alice's comment only.
+  clock.now += REVIEW_COMMENT_TTL_MS - 5;
+  await store.purgeExpired();
+  expect(seen).toEqual(["alice/w1"]);
+  // A read that drops bob's comment notifies too.
+  clock.now += 10;
+  expect(store.get("bob", "w2").comments).toEqual([]);
+  expect(seen).toEqual(["alice/w1", "bob/w2"]);
+});

@@ -132,7 +132,9 @@ export class ReviewCommentStore {
 
   // Drops expired comments. A purge that removes anything also advances the
   // revision, so a device still holding an expired comment cannot write it
-  // back as a fresh one; the purge is then owed to the file.
+  // back as a fresh one; the purge is then owed to the file. It notifies like
+  // a write, so an open tab re-reads the list instead of showing (and later
+  // sending) what expired.
   private sweep(record: Record_): boolean {
     const cutoff = this.now() - REVIEW_COMMENT_TTL_MS;
     const kept = record.comments.filter(comment => comment.updatedAt > cutoff);
@@ -140,7 +142,14 @@ export class ReviewCommentStore {
     record.comments = kept;
     record.revision += 1;
     this.unsavedPurge = true;
+    this.notify(record.user, record.workspaceId);
     return true;
+  }
+
+  private notify(user: string, workspaceId: string): void {
+    for (const listener of this.listeners) {
+      try { listener(user, workspaceId); } catch { /* a listener never fails a committed change */ }
+    }
   }
 
   // Removes every record's expired comments from memory and the file, in
@@ -212,9 +221,7 @@ export class ReviewCommentStore {
       records.set(keyOf(user, workspaceId), next);
       await this.persist(records);
       this.records = records;
-      for (const listener of this.listeners) {
-        try { listener(user, workspaceId); } catch { /* a listener never fails a committed write */ }
-      }
+      this.notify(user, workspaceId);
       return this.snapshot(next);
     });
     this.mutationChain = operation.catch(() => undefined);

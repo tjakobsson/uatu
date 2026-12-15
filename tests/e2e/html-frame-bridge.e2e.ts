@@ -143,12 +143,23 @@ test.describe("HTML frame bridge", () => {
       selection: { text: "Choose your plan", truncated: false, elementPath: "p#target", lines: { start: 8, end: 10 }, path: PAGE, rect: expect.objectContaining({ width: expect.any(Number) }) },
     });
 
-    // A restore command from the parent scrolls the page, and the bridge
-    // reports the settled position.
-    await page.evaluate(([selector, channel, version]) => {
-      document.querySelector<HTMLIFrameElement>(selector as string)!.contentWindow!.postMessage({ channel, v: version, kind: "restore-scroll", y: 400 }, "*");
-    }, [PREVIEW_FRAME, BRIDGE_CHANNEL, BRIDGE_VERSION] as const);
+    // A restore command from the parent is obeyed only with the load id of
+    // the document in the frame, which the bridge's ready message names.
+    const load = (await recorded(page)).find(entry => entry.fromFrame && (entry.data as { kind?: string }).kind === "ready")!.data as { load: string };
+    const restore = (y: number, loadId: string) => page.evaluate(([selector, channel, version, scrollY, id]) => {
+      document.querySelector<HTMLIFrameElement>(selector as string)!.contentWindow!.postMessage({ channel, v: version, kind: "restore-scroll", y: scrollY, load: id }, "*");
+    }, [PREVIEW_FRAME, BRIDGE_CHANNEL, BRIDGE_VERSION, y, loadId] as const);
+    await frame.locator("html").evaluate(() => {
+      const record = window as unknown as { __maxScroll: number };
+      record.__maxScroll = 0;
+      window.addEventListener("scroll", () => { record.__maxScroll = Math.max(record.__maxScroll, Math.round(window.scrollY)); });
+    });
+    await restore(900, "0".repeat(32));
+    await restore(400, load.load);
+    // The restore scrolls the page, and the bridge reports the settled
+    // position; the command for another load never ran.
     await expect.poll(() => frame.locator("html").evaluate(() => Math.round(window.scrollY))).toBe(400);
+    await expect.poll(() => frame.locator("html").evaluate(() => (window as unknown as { __maxScroll: number }).__maxScroll)).toBe(400);
     await expect.poll(async () => (await accepted(page)).filter(message => message?.kind === "scroll").at(-1) ?? null).toEqual({ kind: "scroll", y: 400 });
   });
 

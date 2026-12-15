@@ -23,6 +23,15 @@
 // external images allowed and page scripts off, as the preview shows them;
 // SVG through the wrapper's inert <img>.
 //
+// The frame bridge binds its commands to one document load (host.ts): when
+// the page's own script takes the frame outside the workspace, the page is
+// marked as left, and that call and every later one on it fail and ask for a
+// new render_open; nothing more is sent into the frame.
+//
+// An open notice supersedes any earlier open of the same conversation still
+// claiming or minting in this tab: the earlier one reports that it was
+// replaced (to its claim, when it won one) and never touches the newer page.
+//
 // Watch (render-watch.ts) shows a held frame by restyling it in place,
 // never by moving it, so the page is not reloaded.
 
@@ -32,7 +41,7 @@ import { renderPagePath, renderWrapperUrl } from "../shared/render-wrapper-url";
 import { isRenderViewport, type RenderViewport } from "../shared/render-viewport";
 import { liveChannel } from "../shell/live";
 import { presentationLocalStorage } from "../shell/presentation-storage";
-import { connectFrameBridge, type FrameBridgeConnection, type RenderFrameResult } from "./frame-bridge/host";
+import { connectFrameBridge, RENDER_PAGE_LEFT, type FrameBridgeConnection, type RenderFrameResult } from "./frame-bridge/host";
 import { isRenderOp, parseRenderArgs, type RenderOp } from "./frame-bridge/protocol";
 import { htmlViewMode, readHtmlViewPrefs, type HtmlViewPrefs } from "./html-view-prefs";
 import type { HtmlViewMode } from "../server/html-view";
@@ -43,6 +52,7 @@ const LOAD_TIMEOUT_MS = 15_000;
 const SEEN_MAX = 256;
 const HIDDEN_BEFORE_OPEN = "The Uatu tab was hidden before the render page opened; call render_open again.";
 const HIDDEN_PAGE_LOST = "The render page was lost (its Uatu tab was hidden); call render_open again.";
+const REPLACED = "A newer render_open replaced this one.";
 
 type RenderKind = "html" | "markdown" | "asciidoc" | "svg";
 
@@ -60,7 +70,13 @@ type RenderPage = {
   // Pages loaded so far (bridge ready messages), and who waits for the next.
   loads: number;
   loadWaiters: Set<() => void>;
+  // The page's script took the frame outside the workspace.
+  left: boolean;
 };
+
+// One render_open in this tab, from its notice to its page. A newer open of
+// the same conversation cancels it, with the reason.
+type OpenAttempt = { cancelled: string | null };
 
 type Outcome =
   | { data: Record<string, unknown>; image?: string; page: string | null }
@@ -115,9 +131,9 @@ function withoutTokenUrls(data: Record<string, unknown>): Record<string, unknown
 
 export function startRenderPerformer(options: { host?: HTMLElement } = {}): RenderPerformer {
   const pages = new Map<string, RenderPage>();
-  // The latest open per conversation: an earlier one still minting yields,
-  // with the reason it was superseded.
-  const opening = new Map<string, { cancelled: string | null }>();
+  // The latest open per conversation: an earlier one still claiming or
+  // minting yields, with the reason it was superseded.
+  const opening = new Map<string, OpenAttempt>();
   const listeners = new Set<() => void>();
   const changed = () => { for (const listener of [...listeners]) listener(); };
 
@@ -130,8 +146,9 @@ export function startRenderPerformer(options: { host?: HTMLElement } = {}): Rend
     return element;
   })();
 
-  // Ends the conversation's page here, and any open of it still minting.
-  const drop = (conversationId: string, reason = "A newer render_open replaced this one.") => {
+  // Ends the conversation's page here, and any open of it still claiming or
+  // minting.
+  const drop = (conversationId: string, reason = REPLACED) => {
     const attempt = opening.get(conversationId);
     if (attempt) {
       attempt.cancelled = reason;
@@ -151,10 +168,11 @@ export function startRenderPerformer(options: { host?: HTMLElement } = {}): Rend
     if (page.loads > count) return resolve();
     const timer = setTimeout(() => { page.loadWaiters.delete(wake); reject(new Error("The page did not finish loading in time.")); }, LOAD_TIMEOUT_MS);
     const wake = () => {
-      if (page.loads <= count && pages.get(page.conversationId) === page) return;
+      if (page.loads <= count && !page.left && pages.get(page.conversationId) === page) return;
       clearTimeout(timer);
       page.loadWaiters.delete(wake);
       if (pages.get(page.conversationId) !== page) reject(new Error("The render page was closed."));
+      else if (page.left) reject(new Error(RENDER_PAGE_LEFT));
       else resolve();
     };
     page.loadWaiters.add(wake);
@@ -174,14 +192,23 @@ export function startRenderPerformer(options: { host?: HTMLElement } = {}): Rend
 
   const switchesOf = (page: RenderPage) => page.prefs ? { externalResources: page.prefs.external, scriptsDisabled: page.prefs.scriptsOff } : null;
 
-  const open = async (conversationId: string, claimId: string, args: OpenArgs): Promise<Outcome> => {
+  // Starts an open of the conversation's page, superseding any earlier one.
+  const beginOpen = (conversationId: string): OpenAttempt => {
     drop(conversationId);
-    const attempt = { cancelled: null as string | null };
+    const attempt: OpenAttempt = { cancelled: null };
     opening.set(conversationId, attempt);
+    return attempt;
+  };
+
+  const superseded = (conversationId: string, attempt: OpenAttempt): Outcome | null =>
+    opening.get(conversationId) === attempt ? null : { error: attempt.cancelled ?? REPLACED, page: null };
+
+  const open = async (conversationId: string, claimId: string, args: OpenArgs, attempt: OpenAttempt): Promise<Outcome> => {
     const prefs = args.kind === "html" ? readHtmlViewPrefs(presentationLocalStorage(), args.id) : null;
     const mode: HtmlViewMode = prefs ? htmlViewMode(prefs) : args.kind === "svg" ? "wn" : "xn";
     const frameUrl = await mintFrameUrl(args.id, mode);
-    if (opening.get(conversationId) !== attempt) return { error: attempt.cancelled ?? "A newer render_open replaced this one.", page: null };
+    const replaced = superseded(conversationId, attempt);
+    if (replaced) return replaced;
     opening.delete(conversationId);
     const url = frameUrl && (args.kind === "html" ? frameUrl : renderWrapperUrl(frameUrl));
     if (!url) return { error: `${args.path} could not be opened for rendering (it is missing, ignored or outside the workspace).`, page: null };
@@ -207,7 +234,12 @@ export function startRenderPerformer(options: { host?: HTMLElement } = {}): Rend
       prefs,
       loads: 0,
       loadWaiters: new Set(),
+      left: false,
       bridge: connectFrameBridge(iframe, {
+        onLeave: () => {
+          page.left = true;
+          for (const wake of [...page.loadWaiters]) wake();
+        },
         onReady: () => {
           page.loads += 1;
           for (const wake of [...page.loadWaiters]) wake();
@@ -217,8 +249,10 @@ export function startRenderPerformer(options: { host?: HTMLElement } = {}): Rend
       }),
     };
     pages.set(conversationId, page);
-    host.append(iframe);
+    // The src first: inserted without one, the frame would load an initial
+    // about:blank, a load the bridge connection has no use for.
     iframe.src = url;
+    host.append(iframe);
     changed();
     try {
       await nextLoad(page, 0);
@@ -244,6 +278,7 @@ export function startRenderPerformer(options: { host?: HTMLElement } = {}): Rend
   const operate = async (page: RenderPage, op: Exclude<RenderOp, "info">, args: Record<string, unknown>): Promise<Outcome> => {
     const parsed = parseRenderArgs(op, args);
     if (!parsed) return { error: `Invalid arguments for ${op}.`, page: page.path };
+    if (page.left) return { error: RENDER_PAGE_LEFT, page: page.path };
     const loadsBefore = page.loads;
     const result: RenderFrameResult = await page.bridge.render(op, parsed as never);
     if (pages.get(page.conversationId) !== page) return { error: "The render page was closed.", page: null };
@@ -298,18 +333,28 @@ export function startRenderPerformer(options: { host?: HTMLElement } = {}): Rend
       // Opening a page replaces the conversation's page wherever it is.
       if (notice.op !== "open") return;
       const previous = pages.get(notice.conversationId)?.claimId;
-      drop(notice.conversationId);
+      // Marked before the claim: a newer open notice arriving while this
+      // claim is in flight supersedes it.
+      const attempt = beginOpen(notice.conversationId);
       const args = parseOpenArgs(notice.args);
       const claimId = await claim(notice);
       if (claimId === null) {
+        if (opening.get(notice.conversationId) === attempt) opening.delete(notice.conversationId);
         // Another tab won (its claim replaced this page in the session) or
         // nobody did: either way this tab no longer holds the page.
         if (previous !== undefined) release(notice.conversationId, previous);
         return;
       }
-      // Hidden while the claim was in flight: answer it, never perform.
-      if (document.hidden) return report(notice, claimId, { error: HIDDEN_BEFORE_OPEN, page: null });
-      const outcome = args ? await open(notice.conversationId, claimId, args) : { error: "Invalid render_open arguments.", page: null };
+      // Superseded, or hidden, while the claim was in flight: answer it,
+      // never perform (and never touch the newer open's page).
+      const replaced = superseded(notice.conversationId, attempt);
+      if (replaced) return report(notice, claimId, replaced);
+      if (document.hidden) {
+        opening.delete(notice.conversationId);
+        return report(notice, claimId, { error: HIDDEN_BEFORE_OPEN, page: null });
+      }
+      const outcome = args ? await open(notice.conversationId, claimId, args, attempt) : { error: "Invalid render_open arguments.", page: null };
+      if (!args && opening.get(notice.conversationId) === attempt) opening.delete(notice.conversationId);
       await report(notice, claimId, outcome);
       return;
     }

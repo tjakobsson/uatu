@@ -4,8 +4,10 @@
 //
 // It talks to the hosting Uatu page only through `postMessage`. The frame's
 // origin is opaque, so messages go to `parent` with target origin "*", and
-// commands are accepted only from `parent` and only when they validate
-// (protocol.ts). The page's own scripts share this realm and can forge frame
+// commands are accepted only from `parent`, only when they validate
+// (protocol.ts), and only when they carry this document's load id, which the
+// bridge announces in `ready`. On pagehide it says `unload`, so the host
+// stops sending before the frame shows whatever comes next. The page's own scripts share this realm and can forge frame
 // messages; the host validates them, and the worst outcome is a wrong quote
 // the user reviews (design D4).
 //
@@ -14,7 +16,7 @@
 // their listeners.
 
 import { pageResourcePath, renderPagePath } from "../../shared/render-wrapper-url";
-import { BRIDGE_LIMITS, envelope, parseHostCommand, type BridgeElement, type FrameMessage, type HostCommand } from "./protocol";
+import { BRIDGE_LIMITS, envelope, envelopeLoad, newLoadId, parseHostCommand, type BridgeElement, type FrameMessage, type HostCommand } from "./protocol";
 import { startPicker, type Picker } from "./picker";
 import { createRenderOps } from "./render-ops";
 import { describeElement, elementPath, readSelection } from "./selection";
@@ -29,7 +31,20 @@ const RESOURCES_DEBOUNCE_MS = 100;
   // Opened in its own tab: nobody to talk to.
   if (!host || host === window) return;
 
-  const post = (message: FrameMessage) => host.postMessage(envelope(message), "*");
+  // This document load's id: the host's commands must carry it.
+  const load = newLoadId();
+  const send = (message: FrameMessage) => host.postMessage(envelope(message, load), "*");
+  // The host binds to this load at `ready`: anything earlier (a CSP report
+  // while the head parses) is held until `ready` has gone out.
+  let early: FrameMessage[] | null = [];
+  const post = (message: FrameMessage) => {
+    if (message.kind === "ready" && early) {
+      send(message);
+      for (const held of early) send(held);
+      early = null;
+    } else if (early) early.push(message);
+    else send(message);
+  };
 
   // An element or selection report names the page it comes from, which a
   // followed link may have changed from the file the host opened.
@@ -99,7 +114,7 @@ const RESOURCES_DEBOUNCE_MS = 100;
   };
 
   window.addEventListener("message", event => {
-    if (event.source !== host) return;
+    if (event.source !== host || envelopeLoad(event.data) !== load) return;
     const command = parseHostCommand(event.data);
     if (!command) return;
     (COMMANDS[command.kind] as (command: HostCommand) => void)(command);
@@ -149,6 +164,10 @@ const RESOURCES_DEBOUNCE_MS = 100;
     const violation = summarizeViolation(event);
     if (passViolation(violation)) post({ kind: "csp-violation", violation });
   });
+
+  window.addEventListener("pagehide", () => post({ kind: "unload" }));
+  // A document restored from the back/forward cache is back in the frame.
+  window.addEventListener("pageshow", event => { if (event.persisted) post({ kind: "ready" }); });
 
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", () => post({ kind: "ready" }), { once: true });

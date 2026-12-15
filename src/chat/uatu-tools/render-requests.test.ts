@@ -51,6 +51,22 @@ async function rejection(promise: Promise<unknown>): Promise<RenderRequestError>
 }
 
 describe("render requests", () => {
+  test("a prompter's record can be undone, restoring the previous prompter unless someone prompted since", () => {
+    const prompters = new ConversationPrompters();
+    prompters.record("c", "alice");
+    const undoBob = prompters.record("c", "bob");
+    expect(prompters.latest("c")).toBe("bob");
+    undoBob();
+    expect(prompters.latest("c")).toBe("alice");
+    const undoCarol = prompters.record("c", "carol");
+    prompters.record("c", "dave");
+    undoCarol();
+    expect(prompters.latest("c")).toBe("dave");
+    const undoFirst = prompters.record("fresh", "erin");
+    undoFirst();
+    expect(prompters.latest("fresh")).toBeNull();
+  });
+
   test("a request names its prompter and the first claim wins; a later one gets 409", async () => {
     const { requests, events, pages } = fixture();
     const pending = requests.request("opencode:a", "open", { path: "a.html" }, { newPage: true });

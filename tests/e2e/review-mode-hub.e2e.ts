@@ -124,11 +124,16 @@ async function writeNote(page: Page, quote: string, note: string): Promise<void>
 
 type StoredComment = { id: string; path: string; quote: string; note: string };
 
+// The workspace's comment list, named as its pages name it: by id and the
+// folder the page was served for.
+const commentsUrl = (workspace: HubE2EWorkspace) =>
+  `/api/hub/review-comments?workspace=${encodeURIComponent(workspace.id)}&path=${encodeURIComponent(workspace.path)}`;
+
 async function stored(page: Page, workspace: HubE2EWorkspace): Promise<StoredComment[]> {
-  return page.evaluate(async id => {
-    const response = await fetch(`/api/hub/review-comments?workspace=${encodeURIComponent(id)}`, { cache: "no-store" });
+  return page.evaluate(async url => {
+    const response = await fetch(url, { cache: "no-store" });
     return ((await response.json()) as { comments: StoredComment[] }).comments;
-  }, workspace.id);
+  }, commentsUrl(workspace));
 }
 
 for (const size of SIZES) {
@@ -274,12 +279,11 @@ for (const size of SIZES) {
       const context = await signedInContext(browser, hub, size);
       try {
         const page = await openReviewDoc(context, workspace);
-        const status = await page.evaluate(async id => {
-          const url = `/api/hub/review-comments?workspace=${encodeURIComponent(id)}`;
+        const status = await page.evaluate(async url => {
           const { revision } = await (await fetch(url)).json() as { revision: number };
           const comments = Array.from({ length: 20 }, (_, index) => ({ id: `big${index}`, path: "review/notes.md", quote: "q", note: "x".repeat(3900) }));
           return (await fetch(url, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ expectedRevision: revision, comments }) })).status;
-        }, workspace.id);
+        }, commentsUrl(workspace));
         expect(status).toBe(200);
         await expect(toggle(page).locator(".preview-review-count")).toHaveText("20");
         await turnOnReview(page);
@@ -307,15 +311,64 @@ for (const size of SIZES) {
         const menu = page.locator("#chat-agent-menu");
         await expect(menu).toBeVisible();
         // Another device edits the first note while the agent is being chosen.
-        await page.evaluate(async id => {
-          const url = `/api/hub/review-comments?workspace=${encodeURIComponent(id)}`;
+        await page.evaluate(async url => {
           const { revision, comments } = await (await fetch(url, { cache: "no-store" })).json() as { revision: number; comments: { note: string }[] };
           const edited = comments.map(comment => (comment.note === "Old one" ? { ...comment, note: "Edited elsewhere" } : comment));
           await fetch(url, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ expectedRevision: revision, comments: edited }) });
-        }, workspace.id);
+        }, commentsUrl(workspace));
         await press(page, menu.locator(".chat-agent-menu__item", { hasText: "Claude Code" }));
         await expect(panel(page).getByRole("alert")).toContainText("changed on another device");
         await expect.poll(async () => (await stored(page, workspace)).map(comment => comment.note)).toEqual(["Edited elsewhere"]);
+      } finally {
+        await context.close();
+      }
+    });
+
+    test("a note edited while Send to chat creates the conversation is kept and saved", async ({ browser, hub }) => {
+      const workspace = hub.workspaces[0]!;
+      await childChatControl(workspace, { action: "agents", count: 2 });
+      const context = await signedInContext(browser, hub, size);
+      try {
+        const page = await openReviewDoc(context, workspace);
+        await turnOnReview(page);
+        await pinParagraph(page, "First paragraph here.", "Old one");
+        await pinParagraph(page, "Second paragraph here.", "Stays two");
+        await expect.poll(async () => (await stored(page, workspace)).map(comment => comment.note).sort()).toEqual(["Old one", "Stays two"]);
+        // Hold the new conversation's creation: the send waits on it.
+        let release!: () => void;
+        const released = new Promise<void>(resolve => { release = resolve; });
+        let held!: () => void;
+        const holding = new Promise<void>(resolve => { held = resolve; });
+        await page.route(url => url.pathname.endsWith("/api/chat/conversations"), async route => {
+          if (route.request().method() !== "POST") return route.continue();
+          held();
+          await released;
+          await route.continue();
+        });
+        try {
+          await press(page, panel(page).getByRole("button", { name: "Send to chat" }));
+          const menu = page.locator("#chat-agent-menu");
+          await expect(menu).toBeVisible();
+          await press(page, menu.locator(".chat-agent-menu__item", { hasText: "Claude Code" }));
+          await holding;
+          // The user keeps editing the first note while the send is pending.
+          const field = item(page, "First paragraph here.").locator("textarea");
+          await press(page, field);
+          await page.keyboard.press("End");
+          await page.keyboard.type(", revised");
+          release();
+          await expect(page.locator("#chat-input")).toHaveValue(/Old one\n\nIn `review\/notes.md` line 5 \(`p`\):\n> Second paragraph here\.\n\nStays two\n\n$/);
+          // The sent version is gone; the newer edit stays, and is saved.
+          await expect(items(page)).toHaveCount(1);
+          await expect(field).toHaveValue("Old one, revised");
+          await field.blur();
+          await expect.poll(async () => (await stored(page, workspace)).map(comment => comment.note)).toEqual(["Old one, revised"]);
+          // Nothing claims another device changed it.
+          await expect(panel(page).locator(".preview-review-panel__alert")).toBeHidden();
+        } finally {
+          release();
+          await page.unrouteAll({ behavior: "ignoreErrors" });
+        }
       } finally {
         await context.close();
       }
@@ -332,12 +385,11 @@ for (const size of SIZES) {
         const field = item(page, "First paragraph here.").locator("textarea");
         // This device starts editing; meanwhile another device edits the same note.
         await press(page, field);
-        await page.evaluate(async id => {
-          const url = `/api/hub/review-comments?workspace=${encodeURIComponent(id)}`;
+        await page.evaluate(async url => {
           const { revision, comments } = await (await fetch(url, { cache: "no-store" })).json() as { revision: number; comments: { note: string }[] };
           const edited = comments.map(comment => ({ ...comment, note: "Theirs" }));
           await fetch(url, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ expectedRevision: revision, comments: edited }) });
-        }, workspace.id);
+        }, commentsUrl(workspace));
         await field.press("End");
         await page.keyboard.type(" more");
         await field.blur();
@@ -399,12 +451,11 @@ for (const size of SIZES) {
       const context = await signedInContext(browser, hub, size);
       try {
         const page = await openReviewDoc(context, workspace);
-        const status = await page.evaluate(async id => {
-          const url = `/api/hub/review-comments?workspace=${encodeURIComponent(id)}`;
+        const status = await page.evaluate(async url => {
           const { revision } = await (await fetch(url)).json() as { revision: number };
           const comments = Array.from({ length: 200 }, (_, index) => ({ id: `c${index}`, path: "other.md", quote: "q", note: "" }));
           return (await fetch(url, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ expectedRevision: revision, comments }) })).status;
-        }, workspace.id);
+        }, commentsUrl(workspace));
         expect(status).toBe(200);
         await expect(toggle(page).locator(".preview-review-count")).toHaveText("200");
         await turnOnReview(page);

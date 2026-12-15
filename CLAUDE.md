@@ -282,7 +282,10 @@ src/
 │                   (chat-policy signing and verification), paths (the
 │                   `/s/<id>/` base path, the internal session paths, and
 │                   `classifySessionPath`, which says what the Hub does with a
-│                   session path), headers (what crosses the hop), token (the
+│                   session path), html-view-refusal (the one answer to an
+│                   unauthorized HTML-view request, from the session or the
+│                   Hub, so probes learn nothing), headers (what crosses the
+│                   hop), token (the
 │                   session token), link (the session link: the Hub's one
 │                   handle to a running session); its real-process check is
 │                   `session.integration.test.ts`, its test adapter

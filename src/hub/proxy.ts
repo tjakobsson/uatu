@@ -294,6 +294,19 @@ export async function proxyHttp(request: Request, session: RunningSession, polic
   });
 }
 
+// A Hub-made answer framed as proxyHttp frames a session's: the body streams
+// through the same relay, so its transfer framing (chunked, no
+// Content-Length) is the same too. For answers that must be
+// indistinguishable from a session's (the HTML view's refusal).
+export function framedAsProxied(response: Response): Response {
+  if (response.body === null) return response;
+  return new Response(cancellableBody(response.body, () => {}), {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
+  });
+}
+
 // How a proxied stream ended. Fixed set — these names are the only stream
 // lifecycle vocabulary the hub records (see design D6), so a diagnostic can
 // never widen into request contents.

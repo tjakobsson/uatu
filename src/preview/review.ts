@@ -3,7 +3,8 @@
 // and an editable note) instead of writing to the chat draft, and the review
 // panel lists the pending comments — a popover under the toggle on desktop,
 // a sheet above the tab bar in touch mode. "Send to chat" puts them all into
-// one draft message, in document order, and then clears them.
+// one draft message, in document order, and then clears them (a note edited
+// while the send was pending stays, with its newer text).
 //
 // Comments live on the Hub per user and workspace (review-store.ts), so
 // review mode exists only on a Hub-served workspace page. Every page of the
@@ -226,9 +227,23 @@ async function send(): Promise<void> {
     showMessage(`The review is too large for one chat message (the limit is ${CHAT_PROMPT_BYTES / 1024} KiB). Remove or shorten some comments, then send again.`);
     return;
   }
+  const basesBefore = new Map(editBases);
   const added = await addToChatDraft(message, { anchor: sendButton.getBoundingClientRect() });
   if (!added) return;
+  // A note this tab edited while the agent was being chosen or the
+  // conversation created (still typed, or typed and saved since) is newer
+  // than the note sent: that comment stays, and its edit stays pending or
+  // saved. Only the local versions actually sent are cleared.
+  const sentNotes = new Map(comments.map(comment => [comment.id, comment.note]));
+  const editedSince = (id: string) => {
+    const dirty = dirtyNotes.get(id);
+    if (dirty !== undefined) return dirty !== sentNotes.get(id);
+    const saved = editBases.get(id);
+    return saved !== basesBefore.get(id) && saved !== undefined && saved !== sentNotes.get(id);
+  };
+  const locallyEdited = new Set(comments.filter(({ id }) => editedSince(id)).map(({ id }) => id));
   for (const { id } of comments) {
+    if (locallyEdited.has(id)) continue;
     window.clearTimeout(noteTimers.get(id));
     noteTimers.delete(id);
     dirtyNotes.delete(id);
@@ -244,6 +259,8 @@ async function send(): Promise<void> {
     return current.filter(comment => {
       const sent = sentVersion.get(comment.id);
       if (!sent) return true;
+      // Edited here since sending (also while this write waited).
+      if (locallyEdited.has(comment.id) || dirtyNotes.has(comment.id)) return true;
       if (sent.updatedAt === comment.updatedAt && sent.note === comment.note && sent.quote === comment.quote) return false;
       kept += 1;
       return true;

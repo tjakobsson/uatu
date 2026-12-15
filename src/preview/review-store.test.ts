@@ -28,6 +28,26 @@ function fakeHub(initial: ReviewCommentList) {
 }
 
 describe("ReviewStore", () => {
+  test("every read and write names the folder the page was served for", async () => {
+    const hub = fakeHub({ revision: 0, comments: [] });
+    const urls: string[] = [];
+    const store = new ReviewStore({
+      url: "/api/hub/review-comments?workspace=ws", workspacePath: "/srv/ws ø", changed: () => {},
+      fetcher: (url, init) => { urls.push(url); return hub.fetcher(url, init); },
+    });
+    await store.refresh();
+    await store.apply(list => [...list, item("a")]);
+    expect(urls).toEqual(Array(2).fill(`/api/hub/review-comments?workspace=ws&path=${encodeURIComponent("/srv/ws ø")}`));
+  });
+
+  test("a page whose workspace was replaced reports it", async () => {
+    const hub = fakeHub({ revision: 0, comments: [] });
+    const store = new ReviewStore({ url: "/x?workspace=ws", workspacePath: "/srv/ws", fetcher: hub.fetcher, changed: () => {} });
+    await store.refresh();
+    hub.overrides.push({ status: 404, body: { code: "workspace-replaced" } });
+    expect(await store.apply(list => [...list, item("a")])).toEqual({ ok: false, code: "workspace-replaced" });
+  });
+
   test("a write based on a stale list re-applies the user's edit to the latest list", async () => {
     const hub = fakeHub({ revision: 1, comments: [item("a")] });
     const store = new ReviewStore({ url: "/x", fetcher: hub.fetcher, changed: () => {} });

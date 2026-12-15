@@ -1081,10 +1081,15 @@ devices change the list at once, Uatu applies your change again to the latest
 list instead of overwriting the other device's. If both devices edit the same
 comment's note, Uatu does not overwrite the other device's note: it shows that
 note and keeps your text in the field, and typing in the field again saves
-yours. A workspace keeps at most 200
+yours. A note you edit while **Send to chat** is still choosing the agent or
+creating the conversation keeps its comment, with your newer text saved;
+only the version that went into the draft is cleared. A workspace keeps at most 200
 comments of at most 4,096 bytes each, quote included; Uatu refuses a comment
 beyond that and says which limit was reached. Unsent comments expire 30 days
-after their last edit.
+after their last edit, and open pages drop them when they do. A page left
+open after its workspace was removed from the Hub can no longer read or
+change the comments of a workspace added later under the same name; reopen
+the workspace from the Hub.
 
 A comment is marked **Possibly outdated** when the shown document no longer
 contains its quoted text at its lines; it keeps the original quote. For HTML,

@@ -717,8 +717,10 @@ Source and Diff stay on the code path.
   without sliding, so a page cannot reach a looser mode through its own token
   and every mode change mints a new one. `POST /api/html-view/tokens {id, mode?}` mints one for an indexed
   document; it is authenticated and same-origin like other browser mutations.
-  A refused token answers 404, and a navigation gets the "This link expired"
-  page. The cross-origin frame cannot detect a refusal, so the client never
+  A request without a valid token (refused, expired, or a malformed view
+  path) answers 404, and a navigation gets the "This link expired" page;
+  both come from `session-contract/html-view-refusal.ts`, which the Hub also
+  answers with (below). The cross-origin frame cannot detect a refusal, so the client never
   reuses a URL: a payload's own `frameUrl` (mode `w`) is used once, and every
   other mount mints afresh.
 - **Modes.** Every response carries `sandbox allow-scripts` in its CSP, so the
@@ -727,7 +729,12 @@ Source and Diff stay on the code path.
   origin's CORS-mode requests, such as `fetch` and module scripts, can read
   its own files). `w` limits `default-src` to the
   absolute token-path source; `x` allows any origin; `wn` and `xn` add
-  `script-src 'nonce-…'`, so only the bridge tag runs. The token-path source
+  `script-src 'nonce-…'`, so only the bridge tag runs, and limit
+  `frame-src`, `child-src` and `object-src` to the token path (with
+  `worker-src 'none'`): a nested document inherits the sandbox's
+  `allow-scripts`, so with scripts off it may come only from the token path,
+  whose responses carry the same mode's CSP, even when `xn` admits external
+  images and styles. The token-path source
   names the host the browser used: behind the Hub, from the Hub-set
   `x-uatu-hub-public-host` header (`session-contract/headers.ts`), which a
   caller cannot supply. The client chooses the mode from the per-file,
@@ -735,14 +742,27 @@ Source and Diff stay on the code path.
 - **Bridge injection.** For HTML responses `server/html-view-bridge.ts`
   splices `data-uatu-lines` into start tags (`render/html-lines.ts`) and adds a
   `<script nonce>` tag for `<token-path>__uatu/bridge.js`, the bundled
-  `src/preview/frame-bridge/` script, leaving every other byte unchanged. The
+  `src/preview/frame-bridge/` script, leaving every other byte unchanged. A
+  page that is not valid UTF-8 is read as latin1 (one code unit per byte) and
+  written back the same way, and served as `text/html` without a charset, so
+  its own declaration (`<meta charset=windows-1252>`, say) decides how it
+  decodes. The
   bridge talks to the host page over origin-checked, schema-validated
   `postMessage`: selections and picked elements (each naming the workspace
   path of the page now in the frame, which a followed link may have changed),
   the element picker, scroll capture and restore across file-edit reloads, CSP
   violation reports (the blocked-resources notice), and the workspace files
   each load fetched from its own token path (resource timing entries, reported
-  with the page's own path, once per load even when it fetched nothing). A
+  with the page's own path, once per load even when it fetched nothing). The
+  channel is bound to one document load (`frame-bridge/host.ts`): each bridge
+  announces a random load id in `ready` and obeys only commands carrying it,
+  the host sends only to the load whose `ready` came last and counts a
+  reply only from the load its request went to, and between documents
+  commands wait. Every document with the bridge brings one `ready` and one
+  frame `load` event, in either order; a `load` left unpaired for 1 s is a
+  document without the bridge (the page's script took the frame outside the
+  workspace), which retires the channel: waiting and pending commands fail,
+  and later ones fail at once until a bridge says `ready` again. A
   change to one of those files, or to a page a link inside the frame led to,
   reloads the page now in the frame in place, like an edit of the page itself
   (`preview/html-frame.ts`). Every navigation of the frame, and every mint
@@ -752,8 +772,12 @@ Source and Diff stay on the code path.
 - **Hub forwarding.** The frame sends no Hub cookie, so
   `classifySessionPath` (`session-contract/paths.ts`) names the
   `/s/<id>/html-view/` prefix `html-view` for GET/HEAD and the Hub forwards it
-  ahead of its login gate and CSRF check; any other method is 405 at the Hub,
-  and a stopped or unknown workspace is a plain 404. The proxy leaves these
+  ahead of its login gate and CSRF check; any other method is 405 at the Hub.
+  A stopped or unknown workspace gets the session's own answer to a request
+  without a valid token, built by the same `htmlViewRefusal` and streamed
+  through the proxy's relay (`framedAsProxied`), so status, body, headers
+  and framing match and an anonymous caller cannot tell which workspaces
+  exist or run. The proxy leaves these
   HTML bodies untransformed. The exception is recorded in
   `api/exclusions.yaml` (`workspace-html-view`).
 
@@ -1482,9 +1506,9 @@ Uatu offers its own tools to agents through MCP, in named groups, through one ag
 
 An agent that receives the tools declares the `uatu-tools` capability when at least one group is registered. Tool results can carry images: each normalizer keeps a result's image blocks as `ToolItem.images` (base64 raster, at most four, bounded in size, `src/chat/tool-images.ts`), or sets `imagesOmitted` when the agent's history kept no bytes. The timeline turns the bytes into `blob:` URLs and shows thumbnails that open in the shared media viewer, or "Screenshot not retained".
 
-**Render requests** (`src/chat/uatu-tools/render-requests.ts`, D7). Render tools act through the user's open Uatu tab. `RenderRequests.request(conversationId, op, args, { newPage?, rootConversationId?, signal? })` names the Hub user who last sent the root conversation a signed chat action (the session records the verified policy principal of each accepted prompt, in memory; sending a queued message now leaves it as it is, since that message's prompt recorded its sender) and publishes the request on the internal `/api/render/events` stream. The Hub's broker relays it as the `render` live topic to that user's streams only. A page claims it at `POST /api/render/<requestId>/claim` (first claim wins, 409 after) and posts `{claimId, page, data, image?}` or `{claimId, page, error}` to `…/result?claimId=<claimId>` (the query names the claim even when an oversized body is refused unread, so only the winner's oversized result fails the call); the Hub stamps its authenticated user on both (`HUB_USER_HEADER`) and the session refuses another user's with 403. The winner of a new-page request holds the conversation's render page; later requests carry its claim id, and only it may claim them. The holder ends the page itself with `POST /api/render/pages/<conversationId>/release {claimId}` (same user stamp): the session forgets the page, publishes `render.page` null, and answers the next call "render page lost" at once. Bounds: 4 in flight per session, 15 s to claim (then "no tab", or "render page lost" for an existing page), 30 s to finish, PNG images up to 2 MiB. Each result names the page's path; a change goes out on the conversation's stream as the `render.page` event. A session stopping abandons every request.
+**Render requests** (`src/chat/uatu-tools/render-requests.ts`, D7). Render tools act through the user's open Uatu tab. `RenderRequests.request(conversationId, op, args, { newPage?, rootConversationId?, signal? })` names the Hub user who last sent the root conversation a signed chat action (the session records the verified policy principal of each prompt when the workspace admits it, in memory, through the `admit` hook of `ChatActionContext`: the adapter runs it inside the prompt's receipt, before the agent is handed the message, so a tool call made while the prompt call is still running sees its sender, and a cached receipt's replay records nothing; a definite refusal undoes it, restoring the previous prompter unless another prompt was recorded since. Sending a queued message now leaves it as it is, since that message's prompt recorded its sender) and publishes the request on the internal `/api/render/events` stream. The Hub's broker relays it as the `render` live topic to that user's streams only. A page claims it at `POST /api/render/<requestId>/claim` (first claim wins, 409 after) and posts `{claimId, page, data, image?}` or `{claimId, page, error}` to `…/result?claimId=<claimId>` (the query names the claim even when an oversized body is refused unread, so only the winner's oversized result fails the call); the Hub stamps its authenticated user on both (`HUB_USER_HEADER`) and the session refuses another user's with 403. The winner of a new-page request holds the conversation's render page; later requests carry its claim id, and only it may claim them. The holder ends the page itself with `POST /api/render/pages/<conversationId>/release {claimId}` (same user stamp): the session forgets the page, publishes `render.page` null, and answers the next call "render page lost" at once. Bounds: 4 in flight per session, 15 s to claim (then "no tab", or "render page lost" for an existing page), 30 s to finish, PNG images up to 2 MiB. Each result names the page's path; a change goes out on the conversation's stream as the `render.page` event. A session stopping abandons every request.
 
-**Render flow, end to end.** The `uatu-render` tools (`render-tools.ts`) validate arguments, resolve `render_open`'s path through `server/render-paths.ts` (the static-file policy, and only HTML, Markdown, AsciiDoc or SVG), and size the page from `shared/render-viewport.ts`. Each tool is one request through `RenderRequests`, published on the session's `/api/render/events` SSE and relayed by the Hub as the `render` topic to the prompting user's visible tabs. In each tab `preview/render-performer.ts` claims it (`POST /api/render/<requestId>/claim`). The winner keeps the conversation's page in a hidden, inert, transparent frame at the requested viewport, loaded at a fresh token URL in the mode that user's per-file switches choose; Markdown, AsciiDoc and SVG load through the render wrapper (`__uatu/render`, URL rules in `shared/render-wrapper-url.ts`, theme CSS from `server/render-wrapper-css.ts`). A newer open of the conversation's page cancels an open still minting its token, and a tab that becomes hidden (or fires `pagehide`) drops every render page and pending open it holds and releases each page (a best-effort keepalive POST), so every tab's indicator clears at once and the next call reports the page lost. A hidden tab claims nothing; a claim that resolves after its tab was hidden is answered with an error instead of performed. The performer sends the frame bridge one `render` command (`frame-bridge/render-ops.ts`: info, snapshot, click/fill/press/scroll, screenshot) and takes back one `render-result`; the tab then posts it to `…/result`, and the tool words it for the agent. Snapshot refs are per page load, so a stale ref is refused. Clicks follow links only within the token path. Screenshots are DOM-based (`html-to-image`) and bounded. Every tab showing the conversation shows the `render-indicator` line from the `render.page` event; only the holder offers Watch (`preview/render-watch.ts`), which restyles the held frame in place so it never reloads.
+**Render flow, end to end.** The `uatu-render` tools (`render-tools.ts`) validate arguments, resolve `render_open`'s path through `server/render-paths.ts` (the static-file policy, and only HTML, Markdown, AsciiDoc or SVG), and size the page from `shared/render-viewport.ts`. Each tool is one request through `RenderRequests`, published on the session's `/api/render/events` SSE and relayed by the Hub as the `render` topic to the prompting user's visible tabs. In each tab `preview/render-performer.ts` claims it (`POST /api/render/<requestId>/claim`). The winner keeps the conversation's page in a hidden, inert, transparent frame at the requested viewport, loaded at a fresh token URL in the mode that user's per-file switches choose; Markdown, AsciiDoc and SVG load through the render wrapper (`__uatu/render`, URL rules in `shared/render-wrapper-url.ts`, theme CSS from `server/render-wrapper-css.ts`). A newer open of the conversation's page cancels an open still claiming or minting its token, and a tab that becomes hidden (or fires `pagehide`) drops every render page and pending open it holds and releases each page (a best-effort keepalive POST), so every tab's indicator clears at once and the next call reports the page lost. A hidden tab claims nothing; a claim that resolves after its tab was hidden is answered with an error instead of performed. The performer sends the frame bridge one `render` command (`frame-bridge/render-ops.ts`: info, snapshot, click/fill/press/scroll, screenshot) and takes back one `render-result`; the tab then posts it to `…/result`, and the tool words it for the agent. Snapshot refs are per page load, so a stale ref is refused. Clicks follow links only within the token path: the bridge cancels a link click natively in a capturing listener before any page handler runs and then navigates by hand to the URL it classified, so a handler that rewrites the href and stops propagation cannot move the frame; a handler that cancels the click (a script router) keeps the page. An open notice marks the conversation's open attempt before its claim goes out, so an earlier open whose claim answer arrives late reports "A newer render_open replaced this one." to its claim instead of replacing the newer page. When the page's own script takes the frame outside the workspace, the bridge connection retires (see Bridge injection) and the performer marks the page as left: that call and every later one fail with "The render page left the workspace; call render_open again.", and nothing more is sent into the frame. Screenshots are DOM-based (`html-to-image`) and bounded. Every tab showing the conversation shows the `render-indicator` line from the `render.page` event; only the holder offers Watch (`preview/render-watch.ts`), which restyles the held frame in place so it never reloads.
 
 `add-chat-as-unit` should register its planned `uatu-chat` notes and tasks tools as a group on this registry instead of wiring each agent again; its Hub round-trip stays its own concern. See "Add a Uatu tool group" under How to extend.
 

@@ -12,6 +12,8 @@
 //   x   external resources allowed
 //   wn  w with page scripts disabled (only a nonce-tagged script may run)
 //   xn  x with page scripts disabled
+// In wn and xn, frames and objects load only from the token path (their
+// documents get the same mode's CSP) and no worker loads.
 // Relative URLs keep the segment, so a page's assets inherit its mode; each
 // mode needs its own token.
 //
@@ -32,6 +34,7 @@ import { isHtmlPath } from "../document/classify";
 import { escapeHtml, escapeHtmlAttribute } from "../shared/html";
 import { HTML_VIEW_RENDER_PATH, isRenderWrapperPath } from "../shared/render-wrapper-url";
 import { HUB_PUBLIC_HOST_HEADER } from "../session-contract/headers";
+import { HTML_VIEW_COMMON_HEADERS, htmlViewNotFound, htmlViewRefusal } from "../session-contract/html-view-refusal";
 import type { HtmlViewTokenTable } from "./html-view-tokens";
 import type { WatchEntry } from "./roots";
 import { resolveStaticFileRequest } from "./static-files";
@@ -87,7 +90,13 @@ export function htmlViewCsp(source: string, mode: HtmlViewMode, nonce?: string):
     ? "* data: blob: 'unsafe-inline' 'unsafe-eval'"
     : `${source} 'unsafe-inline' 'unsafe-eval' data: blob:`;
   const directives = ["sandbox allow-scripts", `default-src ${fetchSources}`];
-  if (mode.endsWith("n")) directives.push(nonce ? `script-src 'nonce-${nonce}'` : "script-src 'none'");
+  if (mode.endsWith("n")) {
+    directives.push(nonce ? `script-src 'nonce-${nonce}'` : "script-src 'none'");
+    // A nested document inherits the sandbox's allow-scripts, so with page
+    // scripts off it may come only from the token path, whose responses carry
+    // this mode's CSP. Even xn's `*` must not admit an external frame.
+    directives.push(`frame-src ${source}`, `child-src ${source}`, `object-src ${source}`, "worker-src 'none'");
+  }
   return directives.join("; ");
 }
 
@@ -136,42 +145,21 @@ export function htmlViewPublicHost(request: Request): string {
   return new URL(request.url).host;
 }
 
+// The text of valid UTF-8 bytes, or null when they are not UTF-8.
+function decodeUtf8(bytes: Uint8Array): string | null {
+  try { return new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
+  catch { return null; }
+}
+
 function randomNonce(): string {
   return Buffer.from(crypto.getRandomValues(new Uint8Array(16))).toString("base64url");
 }
 
-const COMMON_HEADERS: Record<string, string> = {
-  "x-content-type-options": "nosniff",
-  "referrer-policy": "no-referrer",
-  "cache-control": "no-cache",
-  "access-control-allow-origin": "*",
-};
-
-function notFound(): Response {
-  return new Response("Not Found", { status: 404, headers: { ...COMMON_HEADERS, "content-type": "text/plain; charset=utf-8", "content-security-policy": "sandbox; default-src 'none'" } });
-}
-
-const EXPIRED_PAGE = `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Link expired</title>
-<style>body{font:16px/1.5 system-ui,sans-serif;margin:3rem auto;max-width:32rem;padding:0 1rem;color:#222}@media(prefers-color-scheme:dark){body{background:#111;color:#ddd}}</style>
-</head><body><h1>This link expired</h1><p>Reopen the page from Uatu to get a new link.</p></body></html>
-`;
-
-function isNavigation(request: Request): boolean {
-  const dest = request.headers.get("sec-fetch-dest");
-  if (dest !== null) return dest === "document" || dest === "iframe";
-  return (request.headers.get("accept") ?? "").includes("text/html");
-}
-
-function refused(request: Request): Response {
-  if (!isNavigation(request)) return notFound();
-  return new Response(request.method === "HEAD" ? null : EXPIRED_PAGE, { status: 404, headers: {
-    ...COMMON_HEADERS,
-    "content-type": "text/html; charset=utf-8",
-    "content-security-policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'",
-  } });
-}
+const COMMON_HEADERS = HTML_VIEW_COMMON_HEADERS;
+const notFound = htmlViewNotFound;
+// No valid token: the answer the Hub also gives for a stopped or unknown
+// workspace (session-contract/html-view-refusal.ts).
+const refused = htmlViewRefusal;
 
 // Parses the path after the base path. Null for anything malformed.
 function parseHtmlViewPath(pathname: string, basePath: string): { token: string; mode: HtmlViewMode; rootIndex: number; rest: string } | null {
@@ -282,7 +270,8 @@ export function createHtmlViewHandler(deps: HtmlViewDeps): (request: Request) =>
       } });
     }
     const parsed = parseHtmlViewPath(url.pathname, deps.basePath);
-    if (!parsed) return notFound();
+    // A malformed path presents no valid token either.
+    if (!parsed) return refused(request);
     const { token, mode, rootIndex, rest } = parsed;
     const { entries, respectGitignore } = deps.getPolicy();
     const entry = entries[rootIndex];
@@ -305,7 +294,21 @@ export function createHtmlViewHandler(deps: HtmlViewDeps): (request: Request) =>
     const nonce = newNonce();
     headers["content-security-policy"] = htmlViewCsp(source, mode, nonce);
     const transform = deps.transformHtml;
-    const body = transform ? new TextEncoder().encode(transform(await file.text(), { nonce, mode, tokenPath })) : file;
+    let body: Uint8Array<ArrayBuffer> | typeof file = file;
+    if (transform) {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const utf8 = decodeUtf8(bytes);
+      if (utf8 !== null) {
+        body = new TextEncoder().encode(transform(utf8, { nonce, mode, tokenPath }));
+      } else {
+        // Not UTF-8 (a page declaring windows-1252, say): latin1 maps each
+        // byte to one code unit and back, and what the seam adds is ASCII,
+        // so every original byte survives. No charset in the header, so the
+        // page's own declaration decides how the browser decodes it.
+        body = Buffer.from(transform(Buffer.from(bytes).toString("latin1"), { nonce, mode, tokenPath }), "latin1");
+        headers["content-type"] = "text/html";
+      }
+    }
     headers["content-length"] = String(body instanceof Uint8Array ? body.byteLength : file.size);
     return new Response(request.method === "HEAD" ? null : body, { headers });
   };

@@ -4,6 +4,7 @@
 // device wrote first (409), the edit is applied once more to the list the
 // Hub returned, so neither device's change is silently lost.
 
+import { HUB_WORKSPACE_PATH_META } from "../shared/hub-return";
 import type { ReviewComment, ReviewCommentList } from "../shared/review-comments";
 
 type Fetcher = (url: string, init?: RequestInit) => Promise<Response>;
@@ -36,9 +37,17 @@ export class ReviewStore {
   // cannot put the older list back.
   private epoch = 0;
   private readonly fetcher: Fetcher;
+  private readonly url: string;
 
-  constructor(private readonly options: { url: string; changed: () => void; fetcher?: Fetcher }) {
+  // `url` selects the workspace; the store adds the folder this page was
+  // served for (meta uatu-hub-path, or `workspacePath`), so a tab left open
+  // after its workspace was forgotten and its slug reused never touches the
+  // new folder's list: the Hub answers 404 `workspace-replaced`.
+  constructor(private readonly options: { url: string; changed: () => void; fetcher?: Fetcher; workspacePath?: string }) {
     this.fetcher = options.fetcher ?? ((url, init) => fetch(url, init));
+    const workspacePath = options.workspacePath
+      ?? (typeof document === "undefined" ? "" : document.querySelector(`meta[name="${HUB_WORKSPACE_PATH_META}"]`)?.getAttribute("content") ?? "");
+    this.url = workspacePath ? `${options.url}${options.url.includes("?") ? "&" : "?"}path=${encodeURIComponent(workspacePath)}` : options.url;
   }
 
   get comments(): readonly ReviewComment[] {
@@ -63,7 +72,7 @@ export class ReviewStore {
   async refresh(): Promise<void> {
     const epoch = this.epoch;
     try {
-      const response = await this.fetcher(this.options.url, { cache: "no-store" });
+      const response = await this.fetcher(this.url, { cache: "no-store" });
       const list = response.ok ? parseList(await response.json()) : null;
       if (epoch !== this.epoch) return;
       if (!list) throw new Error("read");
@@ -83,7 +92,7 @@ export class ReviewStore {
   }
 
   private async put(list: ReviewCommentList, comments: ReviewComment[]): Promise<{ status: number; body: Record<string, unknown> }> {
-    const response = await this.fetcher(this.options.url, {
+    const response = await this.fetcher(this.url, {
       method: "PUT",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ expectedRevision: list.revision, comments: comments.map(wire) }),

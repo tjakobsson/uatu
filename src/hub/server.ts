@@ -49,6 +49,7 @@ import { hubUserScope } from "./hub-return";
 import { isPathAtOrBelow, normalizeAbsolutePath, pathsOverlap, type PathReservationCoordinator } from "./path-reservations";
 import {
   bridgeWebSocketHandlers,
+  framedAsProxied,
   proxyHttp,
   upgradeToBridge,
   type BridgeData,
@@ -71,6 +72,7 @@ import { HubPreferencesError, type HubPreferencesStore } from "./preferences";
 import { PAGE_ORIGIN_HEADER } from "../session-contract/headers";
 import { classifySessionPath, classifySessionRequest, parseSessionPath, SESSION_TERMINAL_SESSIONS_PATH } from "../session-contract/paths";
 import type { VerifiedChatPolicy } from "../session-contract/policy";
+import { htmlViewRefusal } from "../session-contract/html-view-refusal";
 import { PersonalChatPreferencesError, type PersonalChatPreferencesStore } from "./personal-chat-preferences";
 import type { PersonalWorkspaceStateStore } from "./personal-state";
 import { ReviewCommentsError, type ReviewCommentStore } from "./review-comments";
@@ -1521,8 +1523,9 @@ export function createHubFetchHandler(deps: HubDeps) {
     // origin and send no Hub cookie, so the session authorizes each request
     // by its view token alone (api/exclusions.yaml, workspace-html-view).
     // GET/HEAD only; nothing else on the prefix reaches a session. A stopped
-    // or unknown workspace is a plain 404, saying nothing to the anonymous
-    // caller about which workspaces exist.
+    // or unknown workspace gets exactly the session's answer to a token it
+    // never minted, so an anonymous caller learns nothing about which
+    // workspaces exist or run.
     const htmlViewMatch = parseSessionPath(pathname);
     if (htmlViewMatch) {
       const htmlViewClass = classifySessionPath(request.method, htmlViewMatch.suffix);
@@ -1533,7 +1536,7 @@ export function createHubFetchHandler(deps: HubDeps) {
         let workspaceId: string | null = null;
         try { workspaceId = decodeURIComponent(htmlViewMatch.workspaceId); } catch { /* Answered 404 below. */ }
         const running = workspaceId === null ? undefined : sessions.get(workspaceId);
-        if (!running) return new Response("Not Found", { status: 404, headers: NO_STORE_HEADERS });
+        if (!running) return framedAsProxied(htmlViewRefusal(request));
         return proxyHttp(request, running);
       }
     }
@@ -1835,15 +1838,20 @@ export function createHubFetchHandler(deps: HubDeps) {
       if (request.method !== "GET" && request.method !== "PUT") {
         return json(405, { error: "method not allowed" }, { ...NO_STORE_HEADERS, allow: "GET, PUT" });
       }
-      // Identity comes only from the verified session; the workspace is the
-      // single selector, and it must be registered.
+      // Identity comes only from the verified session. The workspace is
+      // selected by its slug and the folder the page was served for (meta
+      // uatu-hub-path), since a forgotten workspace's slug can be taken by
+      // another folder while an old tab is still open.
       const workspaceId = url.searchParams.get("workspace");
-      if (!workspaceId || [...url.searchParams.keys()].some(key => key !== "workspace")
+      const servedPath = url.searchParams.get("path");
+      if (!workspaceId || !servedPath || [...url.searchParams.keys()].some(key => key !== "workspace" && key !== "path")
         || request.headers.has("x-hub-user") || request.headers.has("x-hub-account")) {
-        return json(400, { error: "a workspace query parameter is required" }, NO_STORE_HEADERS);
+        return json(400, { error: "workspace and path query parameters are required" }, NO_STORE_HEADERS);
       }
       const workspace = registry.byId(workspaceId);
       if (!workspace) return json(404, { error: `unknown workspace: ${workspaceId}` }, NO_STORE_HEADERS);
+      const replaced = () => json(404, { error: "this page was opened for a workspace that has since been removed; reopen it from the Hub", code: "workspace-replaced" }, NO_STORE_HEADERS);
+      if (workspace.path !== servedPath) return replaced();
       const reviewComments = deps.reviewComments;
       if (!reviewComments) return json(503, { error: "review comments are unavailable" }, NO_STORE_HEADERS);
       try {
@@ -1860,7 +1868,7 @@ export function createHubFetchHandler(deps: HubDeps) {
           if (registry.byId(workspaceId) !== workspace) return null;
           return reviewComments.replace(session.user, workspaceId, input);
         });
-        if (!saved) return json(404, { error: `unknown workspace: ${workspaceId}` }, NO_STORE_HEADERS);
+        if (!saved) return registry.byId(workspaceId) ? replaced() : json(404, { error: `unknown workspace: ${workspaceId}` }, NO_STORE_HEADERS);
         return json(200, saved, NO_STORE_HEADERS);
       } catch (error) {
         if (error instanceof ReviewCommentsError) {

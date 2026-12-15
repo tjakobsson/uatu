@@ -136,16 +136,26 @@ export type RenderRequestOptions = {
 
 /** The latest Hub user to send each conversation a chat action, in memory. */
 export class ConversationPrompters {
-  private readonly users = new Map<string, string>();
+  // One record object per prompt, so an undo can tell whether it is still
+  // the latest one.
+  private readonly users = new Map<string, { user: string }>();
 
-  record(conversationId: string, user: string): void {
+  /** Records the prompter; the returned undo restores the previous one, unless another prompt was recorded since. */
+  record(conversationId: string, user: string): () => void {
+    const previous = this.users.get(conversationId);
+    const entry = { user };
     this.users.delete(conversationId);
-    this.users.set(conversationId, user);
+    this.users.set(conversationId, entry);
     while (this.users.size > PROMPTERS_MAX) this.users.delete(this.users.keys().next().value!);
+    return () => {
+      if (this.users.get(conversationId) !== entry) return;
+      if (previous) this.users.set(conversationId, previous);
+      else this.users.delete(conversationId);
+    };
   }
 
   latest(conversationId: string): string | null {
-    return this.users.get(conversationId) ?? null;
+    return this.users.get(conversationId)?.user ?? null;
   }
 }
 

@@ -1,9 +1,12 @@
 import { describe, expect, test } from "bun:test";
 
-import { acceptFrameMessage, connectFrameBridge } from "./host";
-import { BRIDGE_CHANNEL, BRIDGE_VERSION, envelope, parseHostCommand, type HostCommand } from "./protocol";
+import { acceptFrameMessage, connectFrameBridge, LOAD_READY_GRACE_MS, RENDER_PAGE_LEFT } from "./host";
+import { BRIDGE_CHANNEL, BRIDGE_VERSION, envelope, envelopeLoad, newLoadId, parseHostCommand, type FrameMessage, type HostCommand } from "./protocol";
 
-const scroll = envelope({ kind: "scroll", y: 40 });
+const LOAD_A = newLoadId();
+const LOAD_B = newLoadId();
+const scroll = envelope({ kind: "scroll", y: 40 }, LOAD_A);
+const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 describe("acceptFrameMessage", () => {
   const frame = { name: "frame" };
@@ -34,18 +37,29 @@ function harness() {
     addEventListener: (_: string, listener: (event: MessageEvent) => void) => listeners.add(listener),
     removeEventListener: (_: string, listener: (event: MessageEvent) => void) => listeners.delete(listener),
   } as unknown as Window;
-  const sent: Array<{ command: HostCommand | null; targetOrigin: string }> = [];
-  const contentWindow = { postMessage: (data: unknown, targetOrigin: string) => sent.push({ command: parseHostCommand(data), targetOrigin }) };
-  const iframe = { contentWindow } as unknown as HTMLIFrameElement;
+  const sent: Array<{ command: HostCommand | null; load: string | null; targetOrigin: string }> = [];
+  const contentWindow = { postMessage: (data: unknown, targetOrigin: string) => sent.push({ command: parseHostCommand(data), load: envelopeLoad(data), targetOrigin }) };
+  const loadListeners = new Set<() => void>();
+  // Whether the frame has a src: without one, a load is the initial about:blank.
+  const frameState = { hasSrc: true };
+  const iframe = {
+    contentWindow,
+    hasAttribute: (name: string) => name === "src" && frameState.hasSrc,
+    addEventListener: (_: string, listener: () => void) => loadListeners.add(listener),
+    removeEventListener: (_: string, listener: () => void) => loadListeners.delete(listener),
+  } as unknown as HTMLIFrameElement;
   const deliver = (data: unknown, source: unknown = contentWindow, origin = "null") => {
     for (const listener of listeners) listener({ data, source, origin } as MessageEvent);
   };
-  return { target, iframe, sent, deliver, listeners };
+  const frameSays = (message: FrameMessage, load = LOAD_A) => deliver(envelope(message, load));
+  // The frame element's `load` event: a document finished loading in it.
+  const frameLoaded = () => { for (const listener of loadListeners) listener(); };
+  return { target, iframe, sent, deliver, frameSays, frameLoaded, listeners, loadListeners, frameState };
 }
 
 describe("connectFrameBridge", () => {
-  test("routes accepted messages to handlers and ignores forged ones", () => {
-    const { target, iframe, deliver } = harness();
+  test("routes accepted messages of the bound load to handlers and ignores forged ones", () => {
+    const { target, iframe, deliver, frameSays } = harness();
     const seen: unknown[] = [];
     connectFrameBridge(iframe, {
       onReady: () => seen.push("ready"),
@@ -55,32 +69,39 @@ describe("connectFrameBridge", () => {
       onPick: (element, confirm) => seen.push(["pick", element.elementPath, confirm]),
       onPickCancel: () => seen.push("pick-cancel"),
     }, { window: target });
-    deliver(envelope({ kind: "ready" }));
+    frameSays({ kind: "ready" });
     deliver(scroll);
-    deliver(envelope({ kind: "selection", requestId: null, selection: { text: "hi", truncated: false, elementPath: "p", lines: null, rect: null } }));
-    deliver(envelope({ kind: "csp-violation", violation: { directive: "img-src", blockedUrl: "https://x/" } }));
-    deliver(envelope({ kind: "pick", element: { text: "Plans", truncated: false, elementPath: "h2", lines: { start: 6, end: 6 } }, confirm: false }));
-    deliver(envelope({ kind: "pick-cancel" }));
+    frameSays({ kind: "selection", requestId: null, selection: { text: "hi", truncated: false, elementPath: "p", lines: null, rect: null } });
+    frameSays({ kind: "csp-violation", violation: { directive: "img-src", blockedUrl: "https://x/" } });
+    frameSays({ kind: "pick", element: { text: "Plans", truncated: false, elementPath: "h2", lines: { start: 6, end: 6 } }, confirm: false });
+    frameSays({ kind: "pick-cancel" });
     deliver(scroll, { other: true });
     deliver({ ...scroll, y: -5 });
-    deliver(envelope({ kind: "pick", element: { text: 1 }, confirm: true } as never));
+    deliver(envelope({ kind: "pick", element: { text: 1 }, confirm: true } as never, LOAD_A));
+    // No load id, or another document's.
+    deliver({ channel: BRIDGE_CHANNEL, v: BRIDGE_VERSION, kind: "scroll", y: 1 });
+    frameSays({ kind: "scroll", y: 2 }, LOAD_B);
     expect(seen).toEqual(["ready", ["scroll", 40], ["selection", "hi"], ["csp", "img-src"], ["pick", "h2", false], "pick-cancel"]);
   });
 
-  test("requestSelection matches the answer by request id and times out to null", async () => {
-    const { target, iframe, deliver, sent } = harness();
+  test("requestSelection matches the answer by request id and load, and times out to null", async () => {
+    const { target, iframe, frameSays, sent } = harness();
     const bridge = connectFrameBridge(iframe, {}, { window: target });
+    frameSays({ kind: "ready" });
     const answered = bridge.requestSelection();
-    expect(sent.at(-1)).toEqual({ command: { kind: "get-selection", requestId: 1 }, targetOrigin: "*" });
-    deliver(envelope({ kind: "selection", requestId: 99, selection: null }));
-    deliver(envelope({ kind: "selection", requestId: 1, selection: { text: "quote", truncated: false, elementPath: "h2", lines: { start: 2, end: 3 }, rect: { x: 0, y: 0, width: 10, height: 10 } } }));
+    expect(sent.at(-1)).toEqual({ command: { kind: "get-selection", requestId: 1 }, load: LOAD_A, targetOrigin: "*" });
+    const quote = { text: "quote", truncated: false, elementPath: "h2", lines: { start: 2, end: 3 }, rect: { x: 0, y: 0, width: 10, height: 10 } };
+    frameSays({ kind: "selection", requestId: 99, selection: null });
+    frameSays({ kind: "selection", requestId: 1, selection: { ...quote, text: "forged" } }, LOAD_B);
+    frameSays({ kind: "selection", requestId: 1, selection: quote });
     expect((await answered)?.text).toBe("quote");
     expect(await bridge.requestSelection(5)).toBeNull();
   });
 
   test("restoreScroll sends a clamped command; dispose detaches and settles pending requests", async () => {
-    const { target, iframe, sent, listeners } = harness();
+    const { target, iframe, sent, listeners, loadListeners, frameSays } = harness();
     const bridge = connectFrameBridge(iframe, {}, { window: target });
+    frameSays({ kind: "ready" });
     bridge.restoreScroll(-20);
     bridge.restoreScroll(310.6);
     bridge.setPicker(true);
@@ -89,9 +110,99 @@ describe("connectFrameBridge", () => {
       { kind: "restore-scroll", y: 0 }, { kind: "restore-scroll", y: 311 },
       { kind: "picker", on: true }, { kind: "picker", on: false },
     ]);
+    expect(sent.every(entry => entry.load === LOAD_A)).toBe(true);
     const pending = bridge.requestSelection(60_000);
     bridge.dispose();
     expect(await pending).toBeNull();
     expect(listeners.size).toBe(0);
+    expect(loadListeners.size).toBe(0);
+  });
+
+  test("commands wait for the bridge's ready and then go to that load", () => {
+    const { target, iframe, sent, frameSays, frameLoaded, frameState } = harness();
+    frameState.hasSrc = false;
+    const bridge = connectFrameBridge(iframe, {}, { window: target });
+    // The initial about:blank load, before the frame has a src: no document.
+    frameLoaded();
+    frameState.hasSrc = true;
+    bridge.setPicker(true);
+    expect(sent).toEqual([]);
+    frameSays({ kind: "ready" });
+    frameLoaded();
+    expect(sent).toEqual([{ command: { kind: "picker", on: true }, load: LOAD_A, targetOrigin: "*" }]);
+  });
+
+  test("after unload, commands wait; a new load's ready takes them, and requests to the old load fail", async () => {
+    const { target, iframe, sent, frameSays, frameLoaded } = harness();
+    const bridge = connectFrameBridge(iframe, {}, { window: target });
+    frameSays({ kind: "ready" });
+    frameLoaded();
+    const unanswered = bridge.render("info", {}, 60_000);
+    frameSays({ kind: "unload" });
+    const waiting = bridge.render("snapshot", {}, 60_000);
+    expect(sent.map(entry => entry.load)).toEqual([LOAD_A]);
+    frameSays({ kind: "ready" }, LOAD_B);
+    frameLoaded();
+    expect(await unanswered).toEqual({ ok: false, error: "The render page moved to another page before answering." });
+    expect(sent.map(entry => [entry.command?.kind, entry.load])).toEqual([["render", LOAD_A], ["render", LOAD_B]]);
+    // An answer from the old load does not count; the new load's does.
+    frameSays({ kind: "render-result", requestId: 2, result: { ok: true, data: { from: "a" } } }, LOAD_A);
+    frameSays({ kind: "render-result", requestId: 2, result: { ok: true, data: { from: "b" } } }, LOAD_B);
+    expect(await waiting).toEqual({ ok: true, data: { from: "b" } });
+  });
+
+  test("a document that loads without the bridge retires the channel: nothing more is sent to it", async () => {
+    const { target, iframe, sent, frameSays, frameLoaded } = harness();
+    let left = 0;
+    const bridge = connectFrameBridge(iframe, { onLeave: () => { left += 1; } }, { window: target });
+    frameSays({ kind: "ready" });
+    frameLoaded();
+    const pending = bridge.render("snapshot", {}, 60_000);
+    // The page navigated itself elsewhere: its bridge never said unload (a
+    // crash, say), and the next document has no bridge.
+    frameLoaded();
+    const fill = bridge.render("fill", { ref: "e1", text: "secret" }, 60_000);
+    const selection = bridge.requestSelection(60_000);
+    await wait(LOAD_READY_GRACE_MS + 50);
+    expect(left).toBe(1);
+    expect(await pending).toEqual({ ok: false, error: RENDER_PAGE_LEFT });
+    expect(await fill).toEqual({ ok: false, error: RENDER_PAGE_LEFT });
+    expect(await selection).toBeNull();
+    expect(await bridge.render("click", { ref: "e1" })).toEqual({ ok: false, error: RENDER_PAGE_LEFT });
+    expect(sent.map(entry => entry.command?.kind)).toEqual(["render"]);
+    // A bridge that starts again (a workspace page) binds anew.
+    frameSays({ kind: "ready" }, LOAD_B);
+    bridge.setPicker(true);
+    expect(sent.at(-1)).toEqual({ command: { kind: "picker", on: true }, load: LOAD_B, targetOrigin: "*" });
+  });
+
+  test("a document's load event may precede its ready; the next document without the bridge still retires the channel", async () => {
+    const { target, iframe, frameSays, frameLoaded, sent } = harness();
+    let left = 0;
+    const bridge = connectFrameBridge(iframe, { onLeave: () => { left += 1; } }, { window: target });
+    frameLoaded();
+    frameSays({ kind: "ready" });
+    bridge.setPicker(true);
+    expect(sent.at(-1)?.load).toBe(LOAD_A);
+    // The page leaves; its unload message is lost (the browser may drop a
+    // message from a document being unloaded).
+    frameLoaded();
+    bridge.setPicker(false);
+    await wait(LOAD_READY_GRACE_MS + 50);
+    expect(left).toBe(1);
+    expect(sent.map(entry => entry.command)).toEqual([{ kind: "picker", on: true }]);
+  });
+
+  test("a ready that arrives just after its frame load does not retire the channel", async () => {
+    const { target, iframe, frameSays, frameLoaded } = harness();
+    let left = 0;
+    connectFrameBridge(iframe, { onLeave: () => { left += 1; } }, { window: target });
+    frameSays({ kind: "ready" });
+    frameLoaded();
+    frameSays({ kind: "unload" });
+    frameLoaded();
+    frameSays({ kind: "ready" }, LOAD_B);
+    await wait(LOAD_READY_GRACE_MS + 50);
+    expect(left).toBe(0);
   });
 });

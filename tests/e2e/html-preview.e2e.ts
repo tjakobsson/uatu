@@ -82,6 +82,23 @@ function externalPageHtml(otherOrigin: string): string {
 `;
 }
 
+const NESTED_PAGE = "site/nested.html";
+
+// Frames a document from another origin that runs its own script. A nested
+// document inherits the sandbox's allow-scripts, so with scripts off it must
+// not load even when external resources are allowed.
+function nestedPageHtml(otherOrigin: string): string {
+  return `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Nested fixture</title></head>
+<body>
+<p id="outer">Outer page.</p>
+<iframe id="nested" src="${otherOrigin}/nested.html"></iframe>
+</body>
+</html>
+`;
+}
+
 function longPageHtml(extra = ""): string {
   return `<!doctype html>
 <html lang="en">
@@ -111,6 +128,11 @@ test.beforeAll(async () => {
     if (request.url === "/external.css") {
       response.writeHead(200, { "content-type": "text/css" });
       response.end("#external { color: rgb(0, 0, 255); }\n");
+      return;
+    }
+    if (request.url === "/nested.html") {
+      response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      response.end(`<!doctype html><body><script>document.body.insertAdjacentHTML("beforeend", '<p id="nested-ran">Nested script ran</p>');</script></body>`);
       return;
     }
     response.writeHead(404).end();
@@ -190,7 +212,7 @@ for (const size of SIZES) {
     test.use(size.use);
 
     test.beforeEach(async ({ page, request }) => {
-      await standardBeforeEach(page, request, { extras: { ...FIXTURES, [EXTERNAL_PAGE]: externalPageHtml(otherOrigin) } });
+      await standardBeforeEach(page, request, { extras: { ...FIXTURES, [EXTERNAL_PAGE]: externalPageHtml(otherOrigin), [NESTED_PAGE]: nestedPageHtml(otherOrigin) } });
       await brokerWorkspaceCookie(page, request);
     });
 
@@ -326,6 +348,22 @@ for (const size of SIZES) {
       await expect(frameElement(page)).toHaveAttribute("src", /\/html-view\/[^/]+\/w\//);
       await expect(notice).toBeVisible();
       await expect(frame(page).locator("#external")).not.toHaveCSS("color", "rgb(0, 0, 255)");
+    });
+
+    test("with scripts off, an external nested frame does not load even when external resources are allowed", async ({ page }) => {
+      await openFile(page, NESTED_PAGE);
+      await page.locator("#html-external-toggle").click();
+      await expect(frameElement(page)).toHaveAttribute("src", /\/html-view\/[^/]+\/x\//);
+      // The control: with scripts on, the external frame loads and runs.
+      const nested = frame(page).frameLocator("#nested");
+      await expect(nested.locator("#nested-ran")).toHaveText("Nested script ran");
+
+      await page.locator("#html-scripts-toggle").click();
+      await expect(frameElement(page)).toHaveAttribute("src", /\/html-view\/[^/]+\/xn\//);
+      await expect(frame(page).locator("#outer")).toHaveText("Outer page.");
+      // Blocked by the CSP: no frame holds the other origin's document.
+      await expect.poll(() => page.frames().some(candidate => candidate.url().endsWith("/nested.html") && candidate.url().startsWith(otherOrigin))).toBe(false);
+      await expect(nested.locator("#nested-ran")).toHaveCount(0);
     });
 
     test("disabling scripts stops the page's script while the element picker still adds a quote, and is remembered", async ({ page }, testInfo) => {

@@ -470,9 +470,10 @@ paths:
       operationId: hubGetReviewComments
       tags: [Hub]
       summary: Read the authenticated user's pending review comments for a workspace
-      description: "Keyed by the verified session's user and the workspace. An absent list is revision zero. Comments older than 30 days since their last edit are no longer listed or stored. Responses are no-store."
+      description: "Keyed by the verified session's user and the workspace. An absent list is revision zero. The workspace is selected by its id and the folder the page was served for. Comments older than 30 days since their last edit are no longer listed or stored. Responses are no-store."
       parameters:
         - { name: workspace, in: query, required: true, schema: { type: string }, description: A registered workspace id. }
+        - { name: path, in: query, required: true, schema: { type: string, minLength: 1 }, description: "The registered folder the calling page was served for (its `uatu-hub-path` meta). A workspace id can be reused for another folder after the workspace is forgotten; a path that no longer matches answers 404 with `code` `workspace-replaced`." }
       responses:
         '200':
           description: The user's list for that workspace.
@@ -484,7 +485,14 @@ paths:
               example: { revision: 1, comments: [{ id: c1, path: docs/a.md, lines: { start: 2, end: 4 }, quote: the quoted text, note: needs a source, updatedAt: 1760000000000 }] }
         '400': { $ref: '#/components/responses/NoStoreError' }
         '401': { $ref: '#/components/responses/Error' }
-        '404': { $ref: '#/components/responses/NoStoreError' }
+        '404':
+          description: "The workspace id is not registered (`error` only), or the folder in `path` is no longer the one registered under it (`code` `workspace-replaced`: the page outlived its workspace). Nothing is read or stored."
+          headers:
+            Cache-Control: { schema: { const: no-store } }
+          content:
+            application/json:
+              schema: { oneOf: [{ $ref: '#/components/schemas/Error' }, { $ref: '#/components/schemas/ReviewCommentsError' }] }
+              example: { error: this page was opened for a workspace that has since been removed; reopen it from the Hub, code: workspace-replaced }
         '503': { $ref: '#/components/responses/NoStoreError' }
     put:
       operationId: hubReplaceReviewComments
@@ -493,6 +501,7 @@ paths:
       description: "Serialized compare-revision replacement of the whole list. The Hub stamps `updatedAt` (a client value is ignored): a comment whose content is unchanged keeps its stamp, any other is stamped now. A comment is limited to 4096 serialized bytes and a list to 200 comments. A committed write emits the `personal` live invalidation to the user's other pages of that workspace. A write whose workspace is forgotten before it lands answers 404 and stores nothing. Cookie mutations require same origin."
       parameters:
         - { name: workspace, in: query, required: true, schema: { type: string }, description: A registered workspace id. }
+        - { name: path, in: query, required: true, schema: { type: string, minLength: 1 }, description: "The registered folder the calling page was served for (its `uatu-hub-path` meta). A workspace id can be reused for another folder after the workspace is forgotten; a path that no longer matches answers 404 with `code` `workspace-replaced`." }
       requestBody:
         required: true
         content:
@@ -511,7 +520,14 @@ paths:
         '400': { $ref: '#/components/responses/ReviewCommentsError' }
         '401': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/NoStoreError' }
-        '404': { $ref: '#/components/responses/NoStoreError' }
+        '404':
+          description: "The workspace id is not registered (`error` only), or the folder in `path` is no longer the one registered under it (`code` `workspace-replaced`: the page outlived its workspace). Nothing is read or stored."
+          headers:
+            Cache-Control: { schema: { const: no-store } }
+          content:
+            application/json:
+              schema: { oneOf: [{ $ref: '#/components/schemas/Error' }, { $ref: '#/components/schemas/ReviewCommentsError' }] }
+              example: { error: this page was opened for a workspace that has since been removed; reopen it from the Hub, code: workspace-replaced }
         '409':
           description: A newer revision is already saved. Re-read, or merge `current`, then write again.
           headers:
@@ -2071,7 +2087,7 @@ components:
       required: [error, code]
       properties:
         error: { type: string }
-        code: { enum: [invalid-input, comment-too-large, too-many-comments, conflict, unavailable] }
+        code: { enum: [invalid-input, comment-too-large, too-many-comments, conflict, unavailable, workspace-replaced] }
         current: { $ref: '#/components/schemas/ReviewCommentList' }
       additionalProperties: false
     WorkspaceDefaults:

@@ -197,6 +197,12 @@ export type ConversationStatus = "idle" | "sending" | "running" | "completed" | 
 export type ChatActionContext = Readonly<{
   receiptScope: string;
   automaticBackground: "on" | "off" | "unavailable";
+  /**
+   * A prompt's admission (D7): run once when the workspace admits the prompt,
+   * before the agent is handed it, and never for a cached receipt's replay.
+   * Returns the undo the workspace runs if the agent then refuses it.
+   */
+  admit?: () => () => void;
 }>;
 export type AutomaticBackgroundOutcome = "not-needed" | "accepted" | "unavailable" | "failed" | "unknown";
 export type AutomaticBackgroundFeedback = { automaticBackground?: AutomaticBackgroundOutcome };

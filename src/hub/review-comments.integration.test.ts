@@ -34,7 +34,7 @@ async function fixture(live?: unknown) {
   const alice = await sessionStore.issue("alice", "device A");
   const bob = await sessionStore.issue("bob", "device B");
   const cookie = (id: string) => `${hubCookieName(new URL(origin))}=${id}`;
-  return { registry, origin, alice, bob, cookie, url: `${origin}/api/hub/review-comments?workspace=${workspace.id}`, base: `${origin}/api/hub/review-comments`, reviewComments, workspaceId: workspace.id, storePath: path.join(root, "review-comments.json") };
+  return { root, registry, origin, alice, bob, cookie, url: `${origin}/api/hub/review-comments?workspace=${workspace.id}&path=${encodeURIComponent(workspace.path)}`, base: `${origin}/api/hub/review-comments`, reviewComments, workspaceId: workspace.id, storePath: path.join(root, "review-comments.json") };
 }
 
 const body = (expectedRevision: number, ids: string[]) => JSON.stringify({
@@ -68,7 +68,9 @@ test("the review comment routes refuse cross-origin writes, bad selectors, unkno
   expect((await put(0, ["c1"], "https://attacker.example")).status).toBe(403);
   expect((await fetch(f.base, { headers })).status).toBe(400);
   expect((await fetch(`${f.url}&user=bob`, { headers })).status).toBe(400);
-  expect((await fetch(`${f.base}?workspace=nope`, { headers })).status).toBe(404);
+  expect((await fetch(`${f.base}?workspace=nope&path=%2Fnope`, { headers })).status).toBe(404);
+  // The served folder is part of the selector.
+  expect((await fetch(`${f.base}?workspace=${f.workspaceId}`, { headers })).status).toBe(400);
   expect((await fetch(f.url, { method: "PUT", headers, body: "{" })).status).toBe(400);
   expect((await fetch(f.url, { method: "PUT", headers, body: JSON.stringify({ expectedRevision: 0, comments: [{ id: "x" }] }) })).status).toBe(400);
   const method = await fetch(f.url, { method: "POST", headers });
@@ -123,4 +125,27 @@ test("a write whose body arrives after the workspace is forgotten is refused and
   const reloaded = new ReviewCommentStore(f.storePath);
   await reloaded.load();
   expect(reloaded.get("alice", f.workspaceId)).toEqual({ revision: 0, comments: [] });
+});
+
+test("a tab served for a forgotten workspace cannot read or write the list of a new folder that took its slug", async () => {
+  const f = await fixture();
+  const headers = { cookie: f.cookie(f.alice.id), origin: f.origin, "content-type": "application/json" };
+  const forgot = await fetch(`${f.origin}/api/hub/workspaces/${f.workspaceId}/forget`, { method: "POST", headers: { cookie: f.cookie(f.alice.id), origin: f.origin } });
+  expect(forgot.status).toBe(200);
+  // Another folder with the same name takes the slug.
+  const folder = path.join(f.root, "elsewhere", "ws");
+  await Bun.write(path.join(folder, ".keep"), "");
+  const replacement = await f.registry.register(folder);
+  expect(replacement.id).toBe(f.workspaceId);
+  // The old tab still sends the folder it was served with, at revision 0.
+  const stale = await fetch(f.url, { method: "PUT", headers, body: body(0, ["old-tab"]) });
+  expect(stale.status).toBe(404);
+  expect(await stale.json()).toMatchObject({ code: "workspace-replaced" });
+  const staleRead = await fetch(f.url, { headers });
+  expect(staleRead.status).toBe(404);
+  expect(await staleRead.json()).toMatchObject({ code: "workspace-replaced" });
+  expect(f.reviewComments.get("alice", f.workspaceId)).toEqual({ revision: 0, comments: [] });
+  // A tab served for the new folder works.
+  const fresh = `${f.base}?workspace=${replacement.id}&path=${encodeURIComponent(replacement.path)}`;
+  expect((await fetch(fresh, { method: "PUT", headers, body: body(0, ["new-tab"]) })).status).toBe(200);
 });

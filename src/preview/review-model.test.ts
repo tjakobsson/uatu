@@ -66,6 +66,7 @@ describe("outdated detection", () => {
 test("refusals name the limits", () => {
   expect(refusalMessage("too-many-comments")).toContain("200");
   expect(refusalMessage("comment-too-large")).toContain("4096 bytes");
+  expect(refusalMessage("workspace-replaced")).toBe("This page belongs to a workspace that was removed. Reopen the workspace from the Hub.");
 });
 
 // docs/CHAT.md shows a quote and a review message; both must be what the

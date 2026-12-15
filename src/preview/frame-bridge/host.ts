@@ -4,11 +4,22 @@
 // window, with the opaque origin a sandboxed frame has, and its payload
 // validates. Anything else, including a forged or oversized message from any
 // other window, is ignored. Commands go to the frame with target origin "*",
-// since its opaque origin cannot be named; they carry nothing sensitive.
+// since its opaque origin cannot be named.
+//
+// The iframe's window outlives the documents shown in it, so the command
+// channel is bound to one document load instead: commands go only to the
+// load whose `ready` arrived last, stamped with its load id, and replies
+// count only from the load a request went to. Between documents (after the
+// bridge's `unload`, or a frame `load` event of a new document not yet
+// matched by its `ready`) commands wait. A document that loads without the
+// bridge (the page sent the frame outside the workspace) retires the
+// channel: what waits or is pending fails, and later commands fail at once,
+// until a bridge says `ready` again.
 
 import {
   BRIDGE_LIMITS,
   envelope,
+  envelopeLoad,
   parseFrameMessage,
   type BridgeElement,
   type BridgeSelection,
@@ -24,6 +35,14 @@ export type { BridgeElement, BridgeLines, BridgeRect, BridgeSelection, BridgeVio
 
 export const SELECTION_REQUEST_TIMEOUT_MS = 2_000;
 export const RENDER_REQUEST_TIMEOUT_MS = 25_000;
+// How long a frame `load` event waits for the bridge's `ready` before the
+// document counts as one without the bridge. `ready` is sent at
+// DOMContentLoaded, but the browser may deliver it just after the load event;
+// commands wait meanwhile, so this only delays the failure.
+export const LOAD_READY_GRACE_MS = 1_000;
+
+export const RENDER_PAGE_LEFT = "The render page left the workspace; call render_open again.";
+const RENDER_PAGE_NAVIGATED = "The render page moved to another page before answering.";
 
 // The origin a sandboxed (opaque-origin) frame's messages carry.
 const OPAQUE_ORIGIN = "null";
@@ -54,6 +73,8 @@ export type FrameBridgeHandlers = {
   // The workspace files this page load has loaded so far (cumulative), and
   // the workspace path of the page that loaded them, when it reports one.
   onResources?: (paths: string[], page: string | null) => void;
+  // A document without the bridge loaded in the frame: the channel retired.
+  onLeave?: () => void;
 };
 
 export type FrameBridgeConnection = {
@@ -64,24 +85,37 @@ export type FrameBridgeConnection = {
   // Turns the page's element picker on or off.
   setPicker(on: boolean): void;
   // Runs one render operation in the page (design D7). Settles with the
-  // page's answer, or an error result when none arrives within the timeout
-  // or the connection is disposed.
+  // page's answer, or an error result when none arrives within the timeout,
+  // the page moves on or leaves the workspace first, or the connection is
+  // disposed.
   render<K extends RenderOp>(op: K, args: RenderArgs[K], timeoutMs?: number): Promise<RenderFrameResult>;
   // Stops listening and settles pending requests with null.
   dispose(): void;
 };
 
-// Connects to the bridge in `iframe`. Survives the frame's reloads: messages
-// are matched against its current `contentWindow`.
+// Connects to the bridge in `iframe`. Survives the frame's reloads: each
+// document load that starts the bridge binds the channel anew.
 export function connectFrameBridge(
   iframe: HTMLIFrameElement,
   handlers: FrameBridgeHandlers,
   options: { window?: Window } = {},
 ): FrameBridgeConnection {
   const target = options.window ?? window;
-  const pending = new Map<number, { resolve: (selection: BridgeSelection | null) => void; timer: ReturnType<typeof setTimeout> }>();
   let nextRequestId = 1;
-  const renders = new Map<number, { resolve: (result: RenderFrameResult) => void; timer: ReturnType<typeof setTimeout> }>();
+  // `load`: the load id the request went to, or null while it waits.
+  const pending = new Map<number, { resolve: (selection: BridgeSelection | null) => void; timer: ReturnType<typeof setTimeout>; load: string | null }>();
+  const renders = new Map<number, { resolve: (result: RenderFrameResult) => void; timer: ReturnType<typeof setTimeout>; load: string | null }>();
+  // The load commands go to; null between documents and once retired.
+  let bound: string | null = null;
+  // Each document with the bridge brings one `ready` and one frame `load`
+  // event, in either order: these count the ones still unpaired.
+  let unpairedReadies = 0;
+  let unpairedLoads = 0;
+  let retired = false;
+  let leaveTimer: ReturnType<typeof setTimeout> | undefined;
+  // Commands waiting for the next load's `ready`, with their request ids.
+  let waiting: Array<{ command: HostCommand; requestId?: number }> = [];
+
   const settleRender = (requestId: number, result: RenderFrameResult) => {
     const request = renders.get(requestId);
     if (!request) return;
@@ -98,18 +132,100 @@ export function connectFrameBridge(
     request.resolve(selection);
   };
 
-  const send = (command: HostCommand) => iframe.contentWindow?.postMessage(envelope(command), "*");
+  // Ends every request sent to a load other than `keep`; with `keep` null,
+  // every request, waiting ones included.
+  const failRequests = (error: string, keep: string | null) => {
+    const ends = (load: string | null) => keep === null || (load !== null && load !== keep);
+    for (const [requestId, request] of [...renders]) if (ends(request.load)) settleRender(requestId, { ok: false, error });
+    for (const [requestId, request] of [...pending]) if (ends(request.load)) settle(requestId, null);
+  };
+
+  const post = (command: HostCommand, load: string, requestId?: number) => {
+    if (requestId !== undefined) {
+      const request = renders.get(requestId) ?? pending.get(requestId);
+      if (!request) return;
+      request.load = load;
+    }
+    iframe.contentWindow?.postMessage(envelope(command, load), "*");
+  };
+
+  const send = (command: HostCommand, requestId?: number) => {
+    if (bound !== null) post(command, bound, requestId);
+    else if (!retired) waiting.push({ command, ...(requestId !== undefined ? { requestId } : {}) });
+  };
+
+  const retire = () => {
+    clearTimeout(leaveTimer);
+    leaveTimer = undefined;
+    bound = null;
+    retired = true;
+    unpairedReadies = 0;
+    unpairedLoads = 0;
+    waiting = [];
+    failRequests(RENDER_PAGE_LEFT, null);
+    handlers.onLeave?.();
+  };
+
+  const onReady = (load: string) => {
+    bound = load;
+    retired = false;
+    if (unpairedLoads > 0) unpairedLoads -= 1;
+    else unpairedReadies += 1;
+    if (unpairedLoads === 0) {
+      clearTimeout(leaveTimer);
+      leaveTimer = undefined;
+    }
+    // Requests sent to an earlier document will not be answered.
+    failRequests(RENDER_PAGE_NAVIGATED, load);
+    const queued = waiting;
+    waiting = [];
+    for (const { command, requestId } of queued) post(command, load, requestId);
+    handlers.onReady?.();
+  };
+
+  // A frame `load` event pairs with a `ready` already in, or else is a new
+  // document whose bridge has not spoken yet: it gets nothing until its
+  // `ready`, and without one within the grace period it has no bridge. The
+  // initial about:blank (no src yet) is no document of the page.
+  const onFrameLoad = () => {
+    if (!iframe.hasAttribute("src") && !iframe.hasAttribute("srcdoc")) return;
+    if (unpairedReadies > 0) {
+      unpairedReadies -= 1;
+      return;
+    }
+    unpairedLoads += 1;
+    bound = null;
+    if (leaveTimer === undefined) leaveTimer = setTimeout(leaveIfUnpaired, LOAD_READY_GRACE_MS);
+  };
+  const leaveIfUnpaired = () => {
+    leaveTimer = undefined;
+    if (unpairedLoads > 0 && !retired) retire();
+  };
 
   const listener = (event: MessageEvent) => {
     const message = acceptFrameMessage(event, iframe.contentWindow);
-    if (!message) return;
+    const load = envelopeLoad(event.data);
+    if (!message || load === null) return;
+    if (message.kind === "ready") {
+      onReady(load);
+      return;
+    }
+    // An answer counts from the load its request went to.
+    if (message.kind === "render-result") {
+      if (renders.get(message.requestId)?.load === load) settleRender(message.requestId, message.result);
+      return;
+    }
+    if (message.kind === "selection" && message.requestId !== null) {
+      if (pending.get(message.requestId)?.load === load) settle(message.requestId, message.selection);
+      return;
+    }
+    if (load !== bound) return;
     switch (message.kind) {
-      case "ready":
-        handlers.onReady?.();
+      case "unload":
+        bound = null;
         break;
       case "selection":
-        if (message.requestId !== null) settle(message.requestId, message.selection);
-        else handlers.onSelection?.(message.selection);
+        handlers.onSelection?.(message.selection);
         break;
       case "scroll":
         handlers.onScroll?.(message.y);
@@ -123,22 +239,21 @@ export function connectFrameBridge(
       case "pick-cancel":
         handlers.onPickCancel?.();
         break;
-      case "render-result":
-        settleRender(message.requestId, message.result);
-        break;
       case "resources":
         handlers.onResources?.(message.paths, message.page ?? null);
         break;
     }
   };
   target.addEventListener("message", listener);
+  iframe.addEventListener("load", onFrameLoad);
 
   return {
     requestSelection(timeoutMs = SELECTION_REQUEST_TIMEOUT_MS) {
       const requestId = nextRequestId++;
       return new Promise(resolve => {
-        pending.set(requestId, { resolve, timer: setTimeout(() => settle(requestId, null), timeoutMs) });
-        send({ kind: "get-selection", requestId });
+        if (retired) return resolve(null);
+        pending.set(requestId, { resolve, timer: setTimeout(() => settle(requestId, null), timeoutMs), load: null });
+        send({ kind: "get-selection", requestId }, requestId);
       });
     },
     restoreScroll(y) {
@@ -150,15 +265,20 @@ export function connectFrameBridge(
     render(op, args, timeoutMs = RENDER_REQUEST_TIMEOUT_MS) {
       const requestId = nextRequestId++;
       return new Promise(resolve => {
+        if (retired) return resolve({ ok: false, error: RENDER_PAGE_LEFT });
         renders.set(requestId, {
           resolve,
-          timer: setTimeout(() => settleRender(requestId, { ok: false, error: "The render page did not answer in time (it may have left the workspace or stopped responding)." }), timeoutMs),
+          timer: setTimeout(() => settleRender(requestId, { ok: false, error: "The render page did not answer in time (it may have stopped responding)." }), timeoutMs),
+          load: null,
         });
-        send({ kind: "render", requestId, op, args } as HostCommand);
+        send({ kind: "render", requestId, op, args } as HostCommand, requestId);
       });
     },
     dispose() {
       target.removeEventListener("message", listener);
+      iframe.removeEventListener("load", onFrameLoad);
+      clearTimeout(leaveTimer);
+      waiting = [];
       for (const requestId of [...pending.keys()]) settle(requestId, null);
       for (const requestId of [...renders.keys()]) settleRender(requestId, { ok: false, error: "The render page was closed." });
     },

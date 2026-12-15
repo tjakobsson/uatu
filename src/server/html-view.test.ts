@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { HUB_PUBLIC_HOST_HEADER } from "../session-contract/headers";
+import { htmlViewRefusal } from "../session-contract/html-view-refusal";
 import { SESSION_HTML_VIEW_PREFIX } from "../session-contract/paths";
 import { createHtmlViewHandler, HTML_VIEW_SEGMENT, htmlViewCsp, mintHtmlViewUrl, type HtmlViewMode } from "./html-view";
 import { createHtmlViewTokenTable, HTML_VIEW_TOKEN_IDLE_MS } from "./html-view-tokens";
@@ -173,11 +174,11 @@ describe("html view route", () => {
       const external = "default-src * data: blob: 'unsafe-inline' 'unsafe-eval'";
       const network = mode.startsWith("w") ? workspace : external;
       const expected = mode.endsWith("n")
-        ? `sandbox allow-scripts; ${network}; script-src 'nonce-NONCE'`
+        ? `sandbox allow-scripts; ${network}; script-src 'nonce-NONCE'; frame-src ${source}; child-src ${source}; object-src ${source}; worker-src 'none'`
         : `sandbox allow-scripts; ${network}`;
       expect(html.headers.get("content-security-policy"), mode).toBe(expected);
       expect(css.headers.get("content-security-policy"), mode).toBe(mode.endsWith("n")
-        ? `sandbox allow-scripts; ${network}; script-src 'none'`
+        ? `sandbox allow-scripts; ${network}; script-src 'none'; frame-src ${source}; child-src ${source}; object-src ${source}; worker-src 'none'`
         : `sandbox allow-scripts; ${network}`);
     }
   });
@@ -207,6 +208,33 @@ describe("html view route", () => {
     expect(second.headers.get("content-security-policy")).toContain("script-src 'nonce-n2'");
     expect(Number(second.headers.get("content-length"))).toBe((await second.text()).length);
     expect(seen).toEqual([`n1:wn:${BASE}html-view/${tokenOf(page)}/wn/`, `n2:wn:${BASE}html-view/${tokenOf(page)}/wn/`]);
+  });
+
+  test("an HTML page that is not UTF-8 keeps every original byte and its own charset declaration", async () => {
+    // Windows-1252 "café" (é is the single byte 0xE9), declared by the page.
+    const head = Buffer.from('<!doctype html><html><head><meta charset="windows-1252"></head><body><p>caf', "latin1");
+    const legacy = Buffer.concat([head, Buffer.from([0xe9]), Buffer.from("</p></body></html>", "latin1")]);
+    await writeFile(path.join(site, "legacy.html"), legacy);
+    await writeFile(path.join(site, "modern.html"), '<!doctype html><html><head></head><body><p>café</p></body></html>');
+    const tokens = createHtmlViewTokenTable();
+    const handler = createHtmlViewHandler({
+      tokens, getPolicy: () => ({ entries }), basePath: BASE, newNonce: () => "N",
+      transformHtml: (html, context) => html.replace("<head>", `<head><script nonce="${context.nonce}"></script>`),
+    });
+    const fetchPage = async (name: string) => {
+      const page = mintHtmlViewUrl({ tokens, entries, basePath: BASE, documentId: path.join(site, name), mode: "w" })!;
+      return handler(new Request(`http://127.0.0.1${page}`));
+    };
+    const injected = Buffer.from('<script nonce="N"></script>', "latin1");
+    const legacyResponse = await fetchPage("legacy.html");
+    const legacyBytes = Buffer.from(await legacyResponse.arrayBuffer());
+    expect(legacyBytes.equals(Buffer.concat([head.subarray(0, head.indexOf("<head>") + 6), injected, legacy.subarray(head.indexOf("<head>") + 6)]))).toBe(true);
+    expect(legacyResponse.headers.get("content-type")).toBe("text/html");
+    expect(legacyResponse.headers.get("content-length")).toBe(String(legacyBytes.byteLength));
+    // Valid UTF-8 keeps the UTF-8 path.
+    const modernResponse = await fetchPage("modern.html");
+    expect(modernResponse.headers.get("content-type")).toBe("text/html;charset=utf-8");
+    expect(await modernResponse.text()).toContain("<p>café</p>");
   });
 
   test("the bridge script is served under the token path in every mode, with the route's headers", async () => {
@@ -271,8 +299,36 @@ describe("html view route", () => {
     expect(tokens.size).toBe(0);
   });
 
+  test("a request without a valid token gets the session contract's refusal, malformed paths included", async () => {
+    const { get, mint } = setup();
+    const forged = mint(path.join(site, "index.html")).replace(/html-view\/[^/]+\//, `html-view/${"A".repeat(43)}/`);
+    const snapshot = async (response: Response) => ({ status: response.status, headers: [...response.headers].sort(), body: await response.text() });
+    for (const headers of [{ "sec-fetch-dest": "document" }, { "sec-fetch-dest": "image" }, { accept: "text/html" }, {}] as Record<string, string>[]) {
+      for (const pathname of [forged, `${BASE}html-view/${"A".repeat(43)}/zz/0/index.html`, `${BASE}html-view/${"A".repeat(43)}/w`]) {
+        const init = { headers };
+        expect(await snapshot(await get(pathname, init))).toEqual(await snapshot(htmlViewRefusal(new Request(`http://127.0.0.1:4711${pathname}`, init))));
+      }
+    }
+  });
+
   test("csp builder", () => {
     expect(htmlViewCsp("h/p/", "w")).toBe("sandbox allow-scripts; default-src h/p/ 'unsafe-inline' 'unsafe-eval' data: blob:");
+  });
+
+  // A nested document inherits the sandbox's allow-scripts, so in a
+  // scripts-off mode it may come only from the token path, whose responses
+  // carry the same mode's CSP. External images and styles stay allowed in xn.
+  test("scripts-off modes keep nested documents and workers on the token path", () => {
+    for (const mode of ["wn", "xn"] as const) {
+      const directives = htmlViewCsp("h/p/", mode, "N").split("; ");
+      expect(directives).toContain("script-src 'nonce-N'");
+      expect(directives).toContain("frame-src h/p/");
+      expect(directives).toContain("child-src h/p/");
+      expect(directives).toContain("object-src h/p/");
+      expect(directives).toContain("worker-src 'none'");
+    }
+    expect(htmlViewCsp("h/p/", "xn")).toContain("default-src * data: blob:");
+    expect(htmlViewCsp("h/p/", "x")).not.toContain("frame-src");
   });
 
   describe("render wrapper", () => {

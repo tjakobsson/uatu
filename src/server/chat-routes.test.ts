@@ -100,6 +100,7 @@ class FakeChatService implements WorkspaceChatService {
     this.actionContexts.push(context);
     this.operationReceipts.push(operationReceipt);
     this.require(id);
+    context?.admit?.();
     this.selectedModel = model;
     this.selectedAgent = agent;
     this.promptAttachments = attachments;
@@ -341,6 +342,39 @@ describe("render request routes", () => {
     expect(render.prompters.latest("opencode:local")).toBe("alice");
   });
 
+  test("the prompter is recorded when the workspace admits the prompt, before the agent runs, and undone if the agent refuses it", async () => {
+    const authority = createChildPolicyAuthority("project", "/s/project/");
+    const render = new RenderRequests();
+    render.prompters.record("opencode:local", "bob");
+    const service = new FakeChatService();
+    let seenByAgent = null as string | null;
+    let refuse = false;
+    service.prompt = async (id, requestId, _text, _model, _mode, _variant, _attachments, _delivery, context) => {
+      // What a render tool call made while the agent runs (before the prompt
+      // call returns, e.g. during first-prompt rename work) would see.
+      const undo = context?.admit?.();
+      seenByAgent = render.prompters.latest("opencode:local");
+      if (refuse) { undo?.(); throw new Error("refused"); }
+      return { messageId: requestId, pending: false, delivery: "queue" as const, configuration: {} };
+    };
+    const table = routes(service, "/s/project/", undefined, undefined, readChildPolicyBootstrap(authority.bootstrap()), undefined, render);
+    const handler = table["/s/project/api/chat/conversations/:conversationId/prompts"] as Post;
+    const path = "/s/project/api/chat/conversations/opencode:local/prompts";
+    const send = async (requestId: string) => {
+      const body = JSON.stringify({ requestId, text: "hello" });
+      const policy = authority.sign({ method: "POST", pathname: path, body }, { principal: "alice", revision: 1, autoBackgroundOnSteer: false });
+      return handler.POST(request(path, { method: "POST", headers: { origin: "http://127.0.0.1:4711", "content-type": "application/json", [CHILD_POLICY_HEADER]: policy }, body }, { conversationId: "opencode:local" }));
+    };
+    refuse = true;
+    expect((await send("refused")).ok).toBe(false);
+    expect(seenByAgent).toBe("alice");
+    expect(render.prompters.latest("opencode:local")).toBe("bob");
+    refuse = false;
+    expect((await send("accepted")).status).toBe(202);
+    expect(seenByAgent).toBe("alice");
+    expect(render.prompters.latest("opencode:local")).toBe("alice");
+  });
+
   test("sending another user's queued message now does not make the sender the prompter", async () => {
     const authority = createChildPolicyAuthority("project", "/s/project/");
     const render = new RenderRequests();
@@ -523,7 +557,7 @@ describe("workspace chat routes", () => {
     const send = (envelope: string, text = body) => handler.POST(request(path, { method: "POST", headers: { origin: "http://127.0.0.1:4711", "content-type": "application/json", [CHILD_POLICY_HEADER]: envelope }, body: text }, { conversationId: "opencode:local" }));
     const response = await send(policy);
     expect(response.status).toBe(202);
-    expect(service.actionContexts).toEqual([{ receiptScope: "alice", automaticBackground: "on" }]);
+    expect(service.actionContexts).toEqual([{ receiptScope: "alice", automaticBackground: "on", admit: expect.any(Function) }]);
     expect(JSON.stringify(await response.json())).not.toContain("alice");
     expect((await send(policy, body.replace("steer\"}", "queue\"}"))).status).toBe(403);
     expect((await send("workspace-token-forgery")).status).toBe(403);

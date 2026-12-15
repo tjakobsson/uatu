@@ -9,6 +9,12 @@
 // length-checked, and parsing returns a fresh object holding only known
 // fields. A message that fails is ignored, never partly used.
 //
+// Every message is bound to one document load: the bridge picks a random load
+// id when it starts, announces it in `ready`, stamps it on everything it
+// sends, and obeys only commands carrying it; the host sends only to the load
+// whose `ready` it has seen (host.ts). A command therefore never runs in, and
+// is never sent on to, a document the frame navigated to afterwards.
+//
 // Extending: add a kind to the union, a parser to FRAME_PARSERS or
 // HOST_PARSERS, and a handler on each side. Render operations (design D7)
 // travel as one `render` command per operation, answered by one
@@ -17,6 +23,9 @@
 
 export const BRIDGE_CHANNEL = "uatu-frame-bridge";
 export const BRIDGE_VERSION = 1;
+
+// A load id: 32 lowercase hex digits from the bridge's random source.
+const LOAD_ID_PATTERN = /^[0-9a-f]{32}$/;
 
 export const BRIDGE_LIMITS = {
   // Selection text; the bridge cuts longer text and sets `truncated`.
@@ -105,7 +114,11 @@ export type BridgeViolation = {
 
 // Frame → host.
 export type FrameMessage =
+  // The bridge has started in a newly loaded document; its envelope carries
+  // the document's load id.
   | { kind: "ready" }
+  // The document is being unloaded (pagehide): nothing more may go to it.
+  | { kind: "unload" }
   // Unsolicited on selection change (null when collapsed), or the answer to a
   // get-selection command carrying its requestId.
   | { kind: "selection"; requestId: number | null; selection: BridgeSelection | null }
@@ -133,11 +146,23 @@ export type HostCommand =
   // One render operation (design D7).
   | RenderCommand;
 
-// What goes on the wire: the payload plus channel and version.
-export type BridgeEnvelope<T> = T & { channel: typeof BRIDGE_CHANNEL; v: typeof BRIDGE_VERSION };
+// What goes on the wire: the payload plus channel, version and the load id
+// of the document it comes from (frame → host) or is meant for (host → frame).
+export type BridgeEnvelope<T> = T & { channel: typeof BRIDGE_CHANNEL; v: typeof BRIDGE_VERSION; load: string };
 
-export function envelope<T extends FrameMessage | HostCommand>(message: T): BridgeEnvelope<T> {
-  return { channel: BRIDGE_CHANNEL, v: BRIDGE_VERSION, ...message };
+export function envelope<T extends FrameMessage | HostCommand>(message: T, load: string): BridgeEnvelope<T> {
+  return { ...message, channel: BRIDGE_CHANNEL, v: BRIDGE_VERSION, load } as BridgeEnvelope<T>;
+}
+
+// A fresh load id, from `random` (the window's crypto.getRandomValues).
+export function newLoadId(random: (bytes: Uint8Array) => Uint8Array = bytes => crypto.getRandomValues(bytes)): string {
+  return Array.from(random(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+// The envelope's load id when it is well formed, or null.
+export function envelopeLoad(data: unknown): string | null {
+  if (!isRecord(data)) return null;
+  return typeof data.load === "string" && LOAD_ID_PATTERN.test(data.load) ? data.load : null;
 }
 
 type Record_ = Record<string, unknown>;
@@ -284,6 +309,7 @@ function parseRenderFrameResult(value: unknown): RenderFrameResult | null {
 // Each parser receives a record whose channel, version and kind already match.
 const FRAME_PARSERS: { [K in FrameMessage["kind"]]: (data: Record_) => Extract<FrameMessage, { kind: K }> | null } = {
   ready: () => ({ kind: "ready" }),
+  unload: () => ({ kind: "unload" }),
   selection: data => {
     const requestId = data.requestId === null ? null : parseRequestId(data.requestId);
     if (requestId === undefined) return null;
