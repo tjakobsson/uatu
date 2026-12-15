@@ -243,9 +243,9 @@ test.describe("inline review", () => {
   test("a comment on an added, a removed and a context line each joins the pending review on its side", async ({ page }) => {
     await openPullRequest(page, "pr=642&tab=files");
     const kinds = [
-      { line: 4, kind: "addition", value: "RIGHT:4", card: "Line 4 (new) · your pending comment" },
-      { line: 3, kind: "deletion", value: "LEFT:3", card: "Line 3 (old) · your pending comment" },
-      { line: 1, kind: "context", value: "RIGHT:1", card: "Line 1 (new) · your pending comment" },
+      { line: 4, kind: "addition", value: "RIGHT:4", card: "Line 4 (new)" },
+      { line: 3, kind: "deletion", value: "LEFT:3", card: "Line 3 (old)" },
+      { line: 1, kind: "context", value: "RIGHT:1", card: "Line 1 (new)" },
     ] as const;
     for (const { line, kind, value, card } of kinds) {
       await lineNumber(page, "docs/pr-review.md", line, kind).click();

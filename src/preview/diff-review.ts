@@ -179,6 +179,9 @@ export function reviewBarShownOn(surface: ReviewBarSurface, layout: { touch: boo
   return layout.pending > 0 && !layout.touch;
 }
 
+// What a Pending badge means, said once per card as its description.
+export const PENDING_NOTE = "Visible only to you until you finish your review.";
+
 // The keys that comment on a line, said in the desktop hint.
 export const REVIEW_KEYS_HINT = "Click a line number (or hover a line and click <kbd>+</kbd>) to comment on it. From the keyboard: <kbd>Tab</kbd> to a file's line numbers, move with <kbd>↑</kbd> <kbd>↓</kbd>, and press <kbd>Enter</kbd>.";
 
@@ -506,7 +509,7 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
     return `<div class="pr-thread-comment">
       ${avatar(author, "sm")}
       <div class="pr-thread-comment-main">
-        <div class="pr-thread-comment-meta"><strong>${escapeHtml(author)}</strong> · ${escapeHtml(age(createdAt))}${pending ? ` <span class="gh-pill gh-pill-attention">Pending</span>` : ""}</div>
+        <div class="pr-thread-comment-meta"><strong>${escapeHtml(author)}</strong> · ${escapeHtml(age(createdAt))}${pending ? ` <span class="gh-pill gh-pill-attention" title="${PENDING_NOTE}">Pending</span>` : ""}</div>
         <div class="markdown-body pr-thread-comment-body">${bodyHtml}</div>
       </div>
     </div>`;
@@ -696,13 +699,18 @@ export function mountFilesChanged(host: HTMLElement, initial: PullRequestDetail,
     element.setAttribute("aria-label", `Your pending comment on ${where}`);
     const blocked = blockedReason();
     const editing = openEdits.has(comment.id) && detail.summary.state === "OPEN";
-    element.innerHTML = `<div class="pr-thread-header"><span>Line ${comment.line} (${comment.side === "LEFT" ? "old" : "new"}) · your pending comment</span><span class="gh-pill gh-pill-attention">Pending</span></div>
-      ${editing ? `<div class="pr-pending-edit" data-pending-edit-slot></div>` : commentHtml(detail.viewer, comment.createdAt, comment.bodyHtml, false)}
-      ${editing ? "" : `<div class="pr-thread-footer"><span class="pr-muted">Visible only to you until you finish your review.</span>
-        <span class="pr-thread-actions">
+    // One compact card: the line, the Pending badge and Edit / Discard on
+    // its header row, then the comment. That nobody else sees it yet is the
+    // badge's description (the desktop review bar and the Finish review
+    // dialog say it once for the whole review), not a line in every card.
+    const noteId = `pr-pending-note-${comment.id}`;
+    element.setAttribute("aria-describedby", noteId);
+    element.innerHTML = `<div class="pr-thread-header pr-pending-header"><span class="pr-pending-where">Line ${comment.line} (${comment.side === "LEFT" ? "old" : "new"})</span><span class="gh-pill gh-pill-attention" title="${PENDING_NOTE}">Pending</span><span class="sr-only" id="${escapeHtmlAttribute(noteId)}">${PENDING_NOTE}</span>
+      ${editing ? "" : `<span class="pr-thread-actions">
           <button type="button" class="gh-button gh-button-quiet" data-pending-edit aria-label="Edit pending comment on ${escapeHtmlAttribute(where)}"${detail.summary.state === "OPEN" ? "" : " disabled"}>Edit</button>
           <button type="button" class="gh-button gh-button-quiet" data-pending-discard aria-label="Discard pending comment on ${escapeHtmlAttribute(where)}"${blocked ? ` disabled title="${escapeHtmlAttribute(blocked)}"` : ""}>Discard</button>
-        </span></div>`}`;
+        </span>`}</div>
+      ${editing ? `<div class="pr-pending-edit" data-pending-edit-slot></div>` : commentHtml(detail.viewer, comment.createdAt, comment.bodyHtml, false)}`;
     if (editing) {
       const box = editComposer(comment);
       box.setBlocked(blocked);

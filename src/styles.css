@@ -14800,6 +14800,20 @@ html[data-ui-mode="touch"] .pr-composer-line select { min-height: 44px; max-widt
 
 .pr-thread.is-resolved .pr-thread-header { border-bottom: 0; }
 
+/* A pending comment's card: the line, Pending and Edit / Discard share the
+   header row, and the comment closes the card. */
+.pr-pending-header { justify-content: flex-start; flex-wrap: wrap; row-gap: 0.2rem; padding-block: 0.2rem; }
+
+.pr-pending-header .pr-thread-actions { gap: 0.1rem; }
+
+.pr-pending-where { white-space: nowrap; }
+
+.pr-thread.is-pending > .pr-thread-comment:last-child { border-bottom: 0; }
+
+html[data-ui-mode="touch"] .pr-pending-header { padding: 0 0.25rem 0 0.75rem; }
+
+html[data-ui-mode="touch"] .pr-pending-header .gh-button-quiet { padding-inline: 0.6rem; }
+
 .pr-thread-comment { display: flex; gap: 0.55rem; padding: 0.55rem 0.75rem; border-bottom: 1px solid var(--border-soft); }
 
 .pr-thread-comment-main { min-width: 0; flex: 1 1 auto; }

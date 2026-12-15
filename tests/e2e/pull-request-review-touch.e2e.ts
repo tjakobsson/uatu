@@ -373,3 +373,38 @@ test.describe("narrow phone", () => {
     expect(await reviewButtonWords(page)).toMatch(/^✎ 1 Finish( review)?$/);
   });
 });
+
+test.describe("phone review density", () => {
+  test.use(PORTRAIT);
+
+  test("a one-line pending comment is a compact card: Pending, Edit and Discard on its line's row, and the note said once as the badge's description", async ({ page, request }, testInfo) => {
+    await resetTouchGithub(page, request);
+    await page.goto("/");
+    for (const line of [1, 2, 3]) await addPendingComment(page, 642, "docs/pr-review.md", line, "RIGHT", `Phone note ${line}`);
+    await openPullRequest(page, "pr=642&tab=files");
+    const card = page.locator(".pr-thread.is-pending", { hasText: "Phone note 1" });
+    await card.evaluate(element => element.scrollIntoView({ block: "center" }));
+    await expect(card.locator(".pr-thread-header")).toContainText("Line 1 (new)");
+    // No sentence repeated in every card; the badge and the card carry it.
+    expect(await card.evaluate(element => [...element.querySelectorAll<HTMLElement>("*")].some(part => part.children.length === 0 && !part.classList.contains("sr-only") && /Visible only to you/.test(part.textContent ?? "")))).toBe(false);
+    await expect(card.locator(".gh-pill")).toHaveAttribute("title", "Visible only to you until you finish your review.");
+    await expect(card).toHaveAccessibleDescription("Visible only to you until you finish your review.");
+    const edit = card.locator("[data-pending-edit]");
+    const discard = card.locator("[data-pending-discard]");
+    await expectTouchTarget(edit, "Edit");
+    await expectTouchTarget(discard, "Discard");
+    const rows = await card.evaluate(element => {
+      const middle = (selector: string) => { const box = element.querySelector(selector)!.getBoundingClientRect(); return Math.round(box.top + box.height / 2); };
+      return { pill: middle(".gh-pill"), edit: middle("[data-pending-edit]"), discard: middle("[data-pending-discard]"), height: element.getBoundingClientRect().height };
+    });
+    expect(Math.abs(rows.edit - rows.pill)).toBeLessThanOrEqual(4);
+    expect(rows.discard).toBe(rows.edit);
+    // About half of round 5's 203px card.
+    expect(rows.height).toBeLessThanOrEqual(130);
+    await captureScreenshot(page, testInfo, "pr-touch-portrait-pending-cards");
+    // Edit still opens the comment in place.
+    const id = await card.getAttribute("data-pending-id");
+    await tapCentre(page, edit);
+    await expect(page.locator(`[data-pending-id="${id}"] textarea`)).toBeFocused();
+  });
+});
