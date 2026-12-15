@@ -23,6 +23,12 @@ export function reviewLineLabel(line: ReviewLine, split: boolean, path: string):
   return `Comment on ${path} line ${line.lineNumber}${old ? (split ? " (old)" : " (removed)") : ""}`;
 }
 
+// The gutter's hover "+": it follows the pointer from line to line, so its
+// name says "this line" (each line number names its own).
+export function hoverCommentLabel(path: string): string {
+  return `Comment on the line under the pointer in ${path}`;
+}
+
 // Pierre's collapsed-context expanders are unnamed, unfocusable
 // `div[role=button]`s; their separator says how many lines they hide.
 export function expandButtonLabel(separatorText: string, direction: "up" | "down" | "both", path: string): string {
@@ -106,7 +112,20 @@ export function attachReviewLineKeys(host: HTMLElement, split: () => boolean, pa
     stop = lineOf(target);
   };
 
+  // Pierre's hover "+" (a mouse shortcut to the composer the line number
+  // opens too) has no name and sits in the Tab order: named, and out of it.
+  const decoratePlus = () => {
+    for (const plus of root()?.querySelectorAll<HTMLElement>("[data-utility-button]") ?? []) {
+      if (plus.tabIndex !== -1) plus.tabIndex = -1;
+      if (!plus.hasAttribute("aria-label")) plus.setAttribute("aria-label", hoverCommentLabel(path));
+    }
+  };
+  // Pierre places it while the pointer moves over a line, after the render
+  // decorate runs after.
+  host.addEventListener("pointermove", decoratePlus, { passive: true });
+
   const decorate = () => {
+    decoratePlus();
     const all = cells();
     let stopCell: HTMLElement | null = null;
     for (const cell of all) {

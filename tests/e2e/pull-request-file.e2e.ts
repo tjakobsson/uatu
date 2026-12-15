@@ -145,6 +145,14 @@ test.describe("desktop", () => {
     await expect(page.locator("#preview [data-file-comment]")).toHaveCount(1);
     // Diff needs no threads bar: the threads are inline.
     await expect(page.locator(".pr-file-threads")).toHaveCount(0);
+
+    // The hover "+" beside a line is named and out of the Tab order (the
+    // line number is the keyboard's way to the same composer).
+    await page.locator("#preview [data-column-number]").nth(1).hover();
+    const plus = page.locator("#preview [data-utility-button]");
+    await expect(plus).toBeVisible();
+    await expect(plus).toHaveAccessibleName("Comment on the line under the pointer in docs/terminal.md");
+    await expect(plus).toHaveAttribute("tabindex", "-1");
   });
 
   test("› steps to the next file in tree order, keeping the mode and focus; Back returns", async ({ page }) => {
