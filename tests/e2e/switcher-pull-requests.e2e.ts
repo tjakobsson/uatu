@@ -372,6 +372,51 @@ test.describe("touch", () => {
     await expect(strip).toBeHidden();
   });
 
+  test("a two-digit pending count on a small phone: #639's line 2 keeps ✎ 10 pending whole, Fork and the checks give way whole, and only the author may end in an ellipsis", async ({ hub, hubContext }, testInfo) => {
+    const page = await hubContext.newPage();
+    await page.setViewportSize({ width: 320, height: 700 });
+    await openAtlas(hub, page);
+    // Ten pending comments on #639, written through atlas's own API as the
+    // review composer does; the fake forgets them at the end.
+    const api = async (path: string, init?: { method: string; body: unknown }) => page.evaluate(async ({ path, init }) => {
+      const response = await fetch(`/s/atlas${path}`, init ? { method: init.method, headers: { "content-type": "application/json" }, body: JSON.stringify(init.body) } : undefined);
+      return { ok: response.ok, json: response.ok ? await response.json() : await response.text() };
+    }, { path, init });
+    const state = (await api("/api/state")).json as { repositories: { id: string }[] };
+    const repository = state.repositories[0]!.id;
+    const detail = (await api(`/api/github/pull-request?repository=${encodeURIComponent(repository)}&number=639`)).json as { summary: { headRefOid: string } };
+    try {
+      for (let line = 1; line <= 10; line += 1) {
+        const written = await api("/api/github/review/threads", { method: "POST", body: { repository, number: 639, headOid: detail.summary.headRefOid, path: "docs/terminal.md", line, side: "RIGHT", body: "A pending note" } });
+        expect(written.ok, String(written.json)).toBe(true);
+      }
+      await page.reload();
+      await openWorkspaceSwitcher(page, { tap: true });
+      const row = page.locator('#switcher-pull-requests [data-pr-row="639"]');
+      await expect(row.locator(".switcher-row-line2")).toContainText("✎ 10 pending");
+      const parts = await row.locator(".switcher-row-line2 .switcher-part").evaluateAll(elements => elements.map(element => ({
+        text: element.textContent!,
+        shown: !(element as HTMLElement).hidden && element.getBoundingClientRect().width > 0,
+        cut: element.scrollWidth > element.clientWidth + 1,
+      })));
+      const shown = parts.filter(part => part.shown);
+      // The review state is shown whole; nothing but the author is cut.
+      expect(shown.at(-1)).toEqual({ text: "✎ 10 pending", shown: true, cut: false });
+      expect(shown.slice(1).filter(part => part.cut)).toEqual([]);
+      expect(shown[0]!.text).toBe("octo-contrib");
+      // What gave way went whole, Fork before the checks.
+      const dropped = parts.filter(part => !part.shown).map(part => part.text);
+      expect(dropped).toContain("Fork");
+      if (dropped.includes("✓ checks")) expect(dropped).toEqual(["Fork", "✓ checks"]);
+      // A separator for each part shown, none left dangling.
+      expect(await row.locator(".switcher-row-line2 .switcher-sep:not([hidden])").count()).toBe(shown.length - 1);
+      await row.evaluate(element => element.scrollIntoView({ block: "center" }));
+      await captureScreenshot(page, testInfo, "switcher-touch-pending-ten");
+    } finally {
+      await api("/api/github/dev/scenario", { method: "POST", body: { reset: true } });
+    }
+  });
+
   for (const width of [390, 320]) {
     test(`the Pull requests filter at ${width}px: the toggle and each choice whole inside the sheet, 44px and taken`, async ({ hub, hubContext }) => {
       const page = await hubContext.newPage();

@@ -1150,8 +1150,34 @@ function workspaceName(): string {
 }
 
 function lineHtml(parts: LinePart[]): string {
-  return parts.map(part => `<span class="switcher-part${part.tone ? ` is-${part.tone}` : ""}">${escapeHtml(part.text)}</span>`)
+  return parts.map(part => `<span class="switcher-part${part.tone ? ` is-${part.tone}` : ""}"${part.drop ? ` data-drop="${part.drop}"` : ""}>${escapeHtml(part.text)}</span>`)
     .join(`<span class="switcher-sep" aria-hidden="true">·</span>`);
+}
+
+const fittedListboxes = new WeakSet<HTMLElement>();
+
+// A pull request row's line 2 where it is short of room: the parts that may
+// give way (pullRequestLine2's `drop`) go whole, lowest first, with their
+// separator, while any part shows cut; then only the author ends in an
+// ellipsis. Never "F…" or "✓ chec…". Rerun when the list is drawn or
+// resized.
+function fitPullRequestLines(listbox: HTMLElement): void {
+  for (const line of listbox.querySelectorAll<HTMLElement>(".switcher-pr-row .switcher-row-line2")) {
+    const droppable = [...line.querySelectorAll<HTMLElement>(".switcher-part[data-drop]")];
+    const hide = (part: HTMLElement, hidden: boolean) => {
+      part.hidden = hidden;
+      const separator = part.previousElementSibling;
+      if (separator instanceof HTMLElement && separator.classList.contains("switcher-sep")) separator.hidden = hidden;
+    };
+    for (const part of droppable) hide(part, false);
+    if (line.clientWidth === 0) continue;
+    const cut = () => [...line.querySelectorAll<HTMLElement>(".switcher-part:not([hidden])")].some(part => part.scrollWidth > part.clientWidth + 1);
+    droppable.sort((a, b) => Number(a.dataset.drop) - Number(b.dataset.drop));
+    for (const part of droppable) {
+      if (!cut()) break;
+      hide(part, true);
+    }
+  }
 }
 
 // The Hub's checkouts are its repository's: with another of the workspace's
@@ -1338,6 +1364,11 @@ function renderPullRequests(panel: HTMLElement): void {
   const shown = searching || state.expanded ? visible : visible.slice(0, PULL_REQUESTS_FOLDED);
   set(notes, noteParts.join(""));
   set(listbox, shown.map(pullRequestRowHtml).join("") + lookupRow);
+  fitPullRequestLines(listbox);
+  if (!fittedListboxes.has(listbox) && typeof ResizeObserver === "function") {
+    fittedListboxes.add(listbox);
+    new ResizeObserver(() => fitPullRequestLines(listbox)).observe(listbox);
+  }
   // Under the whole list: the open pull requests beyond the 100 read.
   const beyond = !searching && state.filter === "open" ? morePullRequestsOnGithub(list) : null;
   set(more, !searching && !state.expanded && visible.length > PULL_REQUESTS_FOLDED

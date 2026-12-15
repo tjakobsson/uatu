@@ -114,7 +114,9 @@ export function sortPullRequests(items: readonly PullRequestListItem[], pending:
 }
 
 // One muted fact on line 2, with the tone that marks the one fact to act on.
-export type LinePart = { text: string; tone?: "attention" | "danger" | "success" | "progress"; spoken?: string };
+// `drop`: where line 2 is short of room, the parts that give way whole, the
+// lowest first, before the author is shortened (switcher.ts).
+export type LinePart = { text: string; tone?: "attention" | "danger" | "success" | "progress"; spoken?: string; drop?: number };
 
 export function pullRequestChecksPart(checks: PullRequestListItem["checks"]): LinePart | null {
   if (checks.failed > 0) return { text: "✗ checks", spoken: "checks failing" };
@@ -142,12 +144,14 @@ export type PullRequestRowFacts = {
 };
 
 // Line 2 of a pull request row: author · Fork or Draft · checks · review.
+// Short of room, Fork or Draft gives way first, then the checks, then the
+// author is shortened; the review state, the fact to act on, stays whole.
 export function pullRequestLine2(item: PullRequestListItem, pending: number): LinePart[] {
   const parts: LinePart[] = [{ text: item.author }];
-  if (item.isCrossRepository) parts.push({ text: "Fork" });
-  else if (item.isDraft) parts.push({ text: "Draft" });
+  if (item.isCrossRepository) parts.push({ text: "Fork", drop: 1 });
+  else if (item.isDraft) parts.push({ text: "Draft", drop: 1 });
   const checks = pullRequestChecksPart(item.checks);
-  if (checks) parts.push(checks);
+  if (checks) parts.push({ ...checks, drop: 2 });
   const review = pullRequestReviewPart(item, pending);
   if (review) parts.push(review);
   return parts;

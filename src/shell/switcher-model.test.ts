@@ -172,6 +172,12 @@ describe("pull request rows", () => {
     expect(pullRequestLine2(item({ reviewDecision: "APPROVED" }), 0).at(-1)).toEqual({ text: "approved", tone: "success" });
   });
 
+  test("short of room, Fork or Draft gives way before the checks; the author and the review state never do", () => {
+    const drops = (parts: LinePart[]) => parts.map(part => `${part.text}:${part.drop ?? "-"}`);
+    expect(drops(pullRequestLine2(item({ isCrossRepository: true }), 10))).toEqual(["octo-cat:-", "Fork:1", "✓ checks:2", "✎ 10 pending:-"]);
+    expect(drops(pullRequestLine2(item({ isDraft: true, reviewDecision: "APPROVED" }), 0))).toEqual(["octo-cat:-", "Draft:1", "✓ checks:2", "approved:-"]);
+  });
+
   test("a row's name reads both lines and the marks in words, then what Enter does", () => {
     expect(pullRequestRowName(item(), { viewing: true, checkedOut: false, pending: 0 }, "Choose how to open"))
       .toBe("Pull request 639, fix(terminal): keep OSC 8 links. octo-cat, checks passed. Viewing. Choose how to open");
