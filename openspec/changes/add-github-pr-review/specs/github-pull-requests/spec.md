@@ -406,7 +406,7 @@ Choosing **View here** for a pull request SHALL make it what Files and Preview s
 #### Scenario: Viewing another pull request
 - **WHEN** the user views pull request #639 while `feat/view-pr` (#642) is checked out
 - **THEN** the Pull request pane shows #639's summary, with no note of its own
-- **AND** the Files pane's heading reads `PR #639 files`, and it lists #639's changed files under a scope bar holding `PR #639` and #639's title (up to two lines on touch; on a desktop one row beside Changed | All files, with no `Mocked` chip, which the pane and the preview carry) in place of the workspace tree
+- **AND** the Files pane's heading reads `PR #639 files`, and it lists #639's changed files under a scope bar holding `PR #639` and, on touch, #639's title in up to two lines (on a desktop one row beside Changed | All files holding `PR #639` alone, the title in its tooltip, since the preview's header names it whole; with no `Mocked` chip, which the pane and the preview carry) in place of the workspace tree
 - **AND** Change Overview's label reads `⎇ feat/view-pr`, its tooltip saying it describes the local branch, not #639; short of room the label shortens before the pane's title
 - **AND** the same label, reading `Local branch`, marks Change Overview whenever its comparison isn't the shown pull request's diff: uncommitted changes, a checked-out commit other than the pull request's head, or Since last commit
 

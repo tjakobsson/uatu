@@ -488,6 +488,9 @@ test.describe("desktop", () => {
       await expect(page.locator("#pr-scope-tree")).toBeVisible();
       await expect(pane(page).locator(".gh-mock-label")).toHaveText("Mocked GitHub data");
       expect(await scopeFits()).toEqual({ rows: 1, label: true, clear: true, mocked: false });
+      // No title stub cut to a few letters: the label carries the title.
+      await expect(page.locator("#pr-scope-bar .pr-scope-title")).toBeHidden();
+      await expect(page.locator("#pr-scope-bar .pr-scope-label")).toHaveAttribute("title", /^Files changed in pull request #639: fix\(terminal\)/);
       await expect(page.locator("#change-overview-scope")).toBeVisible();
       expect(await titleWhole()).toBe(true);
     }

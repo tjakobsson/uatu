@@ -13522,6 +13522,12 @@ html[data-ui-mode="touch"] .pr-scope-bar { flex-basis: 100%; padding-right: 0.75
 
 .pr-scope-title { flex: 1 1 2rem; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-strong); }
 
+/* On a desktop the bar beside Changed | All files leaves the title a few
+   letters ("fix(te…"), and the preview's header and the switcher chip name
+   the pull request whole: the bar keeps "PR #n" (its tooltip has the title).
+   A failure ("No pull request #n") still shows; touch shows two lines. */
+html[data-ui-mode="desktop"] .pr-scope-title.is-pr-title { display: none; }
+
 html[data-ui-mode="touch"] .pr-scope-bar { min-height: 44px; padding-block: 0.25rem; box-sizing: border-box; }
 
 .pr-scope-status { flex-basis: 100%; color: var(--danger); }
