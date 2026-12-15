@@ -389,6 +389,44 @@ test.describe("desktop", () => {
     await expect(overview).not.toHaveClass(/is-collapsed/);
   });
 
+  test("viewing a pull request, the sidebar's headers fit: the files scope bar on one row clear of Changed | All files, with no Mocked chip, and Change Overview's title whole", async ({ page, request }, testInfo) => {
+    await resetGithub(page, request);
+    // The bar's parts are whole and end before the switch; the pane and the
+    // preview say Mocked, the bar doesn't.
+    const scopeFits = () => page.locator(".pr-scope-head").evaluate(head => {
+      const switchLeft = head.querySelector<HTMLElement>("#pr-scope-switch")!.getBoundingClientRect().left;
+      const bar = head.querySelector<HTMLElement>("#pr-scope-bar")!;
+      const parts = [...bar.children].filter(part => part.getBoundingClientRect().width > 0) as HTMLElement[];
+      return {
+        rows: new Set(parts.map(part => { const box = part.getBoundingClientRect(); return Math.round((box.top + box.bottom) / 8); })).size,
+        label: bar.querySelector<HTMLElement>(".pr-scope-label")!.scrollWidth <= bar.querySelector<HTMLElement>(".pr-scope-label")!.clientWidth,
+        clear: parts.every(part => part.getBoundingClientRect().right <= switchLeft + 0.5),
+        mocked: /Mocked/.test(bar.textContent ?? ""),
+      };
+    });
+    const overviewTitle = page.locator('[data-pane-id="change-overview"] > .pane-header h2');
+    // To the sub-pixel: an overflow of a fraction of a pixel already shows
+    // the ellipsis, and scrollWidth rounds it away.
+    const titleWhole = () => overviewTitle.evaluate(element => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      return range.getBoundingClientRect().width <= element.getBoundingClientRect().width + 0.01;
+    });
+    for (const query of ["pr=639", "pr=639&path=docs/terminal.md"]) {
+      await page.goto(`/?${query}`);
+      await expect(page.locator("#pr-scope-tree")).toBeVisible();
+      await expect(pane(page).locator(".gh-mock-label")).toHaveText("Mocked GitHub data");
+      expect(await scopeFits()).toEqual({ rows: 1, label: true, clear: true, mocked: false });
+      await expect(page.locator("#change-overview-scope")).toBeVisible();
+      expect(await titleWhole()).toBe(true);
+    }
+    await captureScreenshot(page, testInfo, "pr-read-sidebar-headers");
+    // Sending paused: the pane says why, and the bar keeps its one row.
+    await chooseScenario(page, "unavailable");
+    await expect(pane(page).locator(".pr-pane-stale")).toBeVisible();
+    expect(await scopeFits()).toEqual({ rows: 1, label: true, clear: true, mocked: false });
+  });
+
   test("a hostile comment renders as text: no script runs, no handler survives, no javascript: link", async ({ page, request }) => {
     await resetGithub(page, request);
     await page.goto("/");

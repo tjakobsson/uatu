@@ -12948,6 +12948,11 @@ html[data-ui-mode="touch"] .switcher[data-step] {
   background: var(--surface-muted); color: var(--text-strong);
 }
 
+/* Short of room the note shortens before the pane's title does (the
+   switcher's chip names the branch whole); a million times the title's
+   shrink, so the title takes no sliver that would show its ellipsis. */
+.pane-meta:has(> .pane-scope-note:not([hidden])) { flex-shrink: 1e6; min-width: 0; }
+
 /* Touch diffs leave out the gutter's add-a-comment utility (diff-view.ts). */
 html[data-ui-mode="touch"] diffs-container {
   --uatu-diff-gutter-utility: none;
@@ -13493,8 +13498,10 @@ html[data-ui-mode="touch"] .switcher-ready {
   padding: 0.3rem 0 0.3rem 0.75rem; font-size: 0.72rem;
 }
 
-/* Desktop: one line, the title giving way; a stale-data status wraps under. */
-html:not([data-ui-mode="touch"]) .pr-scope-bar:not(:has(.pr-scope-status)) { flex-wrap: nowrap; }
+/* Desktop: one line, the title giving way; a stale-data status wraps under
+   (unless the Pull request pane, on screen, says it instead: below). No
+   `Mocked` chip here: the Pull request pane and the preview say it. */
+html:not([data-ui-mode="touch"]) :is(.pr-scope-bar:not(:has(.pr-scope-status)), .pane-stack:has(> [data-pane-id="pull-request"]:not([hidden]):not(.is-collapsed)) .pr-scope-bar) { flex-wrap: nowrap; }
 
 html[data-ui-mode="touch"] .pr-scope-head { flex-wrap: wrap; padding-bottom: 0.35rem; }
 
@@ -13506,8 +13513,6 @@ html[data-ui-mode="touch"] .pr-scope-bar { flex-basis: 100%; padding-right: 0.75
 }
 
 .pr-scope-title { flex: 1 1 2rem; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-strong); }
-
-.pr-scope-bar .gh-mock-label { flex: 0 0 auto; }
 
 html[data-ui-mode="touch"] .pr-scope-bar { min-height: 44px; padding-block: 0.25rem; box-sizing: border-box; }
 
