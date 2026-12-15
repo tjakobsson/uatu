@@ -1062,9 +1062,11 @@
             <label class="sr-only" id="chat-input-label" for="chat-input">Send a message</label>
             <div id="chat-command-menu" class="chat-command-menu" role="listbox" aria-label="Slash commands" hidden></div>
             <!-- Images staged for the next message: removable thumbnails,
-                 uploaded at attach time and referenced by id at send. -->
+                 uploaded at attach time and referenced by id at send. Quotes
+                 marked in the preview: removable chips, sent as quoted text
+                 after the typed words. -->
             <div id="chat-attachments" class="chat-attachments" role="list" aria-label="Pending attachments" hidden></div>
-            <!-- Touch's compact composer shows the staged images as a count;
+            <!-- Touch's compact composer shows the staged images and quotes as a count;
                  tapping it ends editing so the keyboard closes and the
                  removable thumbnails return. -->
             <button id="chat-attachment-count" class="chat-attachment-count" type="button" title="Show attachments" hidden></button>
@@ -1202,6 +1204,17 @@
               <div class="chat-action-confirm-buttons">
                 <button type="submit" class="chat-secondary-button" value="cancel" autofocus>Cancel</button>
                 <button id="chat-action-confirm-accept" type="submit" class="chat-secondary-button" value="confirm">Confirm</button>
+              </div>
+            </form>
+          </dialog>
+          <!-- A quote attachment's full text, read-only: opened from a quote
+               chip in the composer or under a sent message (chat/quote-chip). -->
+          <dialog id="chat-quote-dialog" class="chat-action-confirm chat-quote-dialog" aria-labelledby="chat-quote-dialog-title">
+            <form method="dialog">
+              <h2 id="chat-quote-dialog-title"></h2>
+              <pre id="chat-quote-dialog-text" class="chat-quote-dialog-text" tabindex="0" aria-label="Quoted text"></pre>
+              <div class="chat-action-confirm-buttons">
+                <button type="submit" class="chat-secondary-button" value="close" autofocus>Close</button>
               </div>
             </form>
           </dialog>

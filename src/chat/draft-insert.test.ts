@@ -1,61 +1,49 @@
 import { describe, expect, test } from "bun:test";
 
-import { addToChatDraft, appendToDraft, createChatDraftSink, registerChatDraftSink } from "./draft-insert";
-
-describe("appendToDraft", () => {
-  test("an empty draft gets the text and room for a note", () => {
-    expect(appendToDraft("", "> quote")).toBe("> quote\n\n");
-    expect(appendToDraft("  \n", "> quote")).toBe("> quote\n\n");
-  });
-
-  test("existing text is kept and separated by a blank line", () => {
-    expect(appendToDraft("Please fix:", "> quote")).toBe("Please fix:\n\n> quote\n\n");
-    expect(appendToDraft("> first\n\n", "> second")).toBe("> first\n\n> second\n\n");
-  });
-});
+import { addQuotesToChat, createChatDraftSink, registerChatDraftSink } from "./draft-insert";
 
 function fakeChat(selected: string | null, created: string | null = "new-1") {
-  const drafts = new Map<string, string>([["c1", "My note"]]);
-  const carets: string[] = [];
+  const attached = new Map<string, string[]>([["c1", ["In `a.md`:\n> earlier"]]]);
   const creations: unknown[] = [];
   const sink = createChatDraftSink({
     ready: async () => {},
     selected: () => selected,
-    read: id => drafts.get(id) ?? "",
-    write: (id, text) => { drafts.set(id, text); },
     create: async options => { creations.push(options); return created; },
-    placeCaret: id => { carets.push(id); },
+    attach: (id, quotes) => { attached.set(id, [...attached.get(id) ?? [], ...quotes]); },
   });
-  return { sink, drafts, carets, creations };
+  return { sink, attached, creations };
 }
 
 describe("createChatDraftSink", () => {
-  test("appends to the selected conversation's draft, keeping its text, and places the caret", async () => {
-    const { sink, drafts, carets, creations } = fakeChat("c1");
-    expect(await sink.append("> quote")).toBe(true);
-    expect(drafts.get("c1")).toBe("My note\n\n> quote\n\n");
-    expect(carets).toEqual(["c1"]);
+  test("attaches the quotes, in order, to the selected conversation after those already staged", async () => {
+    const { sink, attached, creations } = fakeChat("c1");
+    expect(await sink.add(["In `b.md`:\n> one", "In `b.md`:\n> two"])).toBe(true);
+    expect(attached.get("c1")).toEqual(["In `a.md`:\n> earlier", "In `b.md`:\n> one", "In `b.md`:\n> two"]);
     expect(creations).toEqual([]);
   });
 
-  test("with no conversation, creates one and writes the quote into its draft", async () => {
+  test("with no conversation, creates one and attaches the quote to it", async () => {
     const anchor = { x: 1 } as unknown as DOMRect;
-    const { sink, drafts, carets, creations } = fakeChat(null);
-    expect(await sink.append("> quote", { anchor })).toBe(true);
+    const { sink, attached, creations } = fakeChat(null);
+    expect(await sink.add(["In `b.md`:\n> one"], { anchor })).toBe(true);
     expect(creations).toEqual([{ anchor }]);
-    expect(drafts.get("new-1")).toBe("> quote\n\n");
-    expect(carets).toEqual(["new-1"]);
+    expect(attached.get("new-1")).toEqual(["In `b.md`:\n> one"]);
   });
 
   test("a dismissed menu adds nothing", async () => {
-    const { sink, drafts, carets } = fakeChat(null, null);
-    expect(await sink.append("> quote")).toBe(false);
-    expect([...drafts.keys()]).toEqual(["c1"]);
-    expect(carets).toEqual([]);
+    const { sink, attached } = fakeChat(null, null);
+    expect(await sink.add(["In `b.md`:\n> one"])).toBe(false);
+    expect([...attached.keys()]).toEqual(["c1"]);
+  });
+
+  test("no quotes add nothing and offer no menu", async () => {
+    const { sink, creations } = fakeChat(null);
+    expect(await sink.add([])).toBe(false);
+    expect(creations).toEqual([]);
   });
 
   test("without a registered sink nothing is added", async () => {
     registerChatDraftSink(null);
-    expect(await addToChatDraft("> quote")).toBe(false);
+    expect(await addQuotesToChat(["In `b.md`:\n> one"])).toBe(false);
   });
 });

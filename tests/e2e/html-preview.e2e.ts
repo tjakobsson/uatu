@@ -391,7 +391,7 @@ for (const size of SIZES) {
       await expect(frame(page).locator("#heading")).toHaveText("Static heading");
 
       // The nonce-tagged bridge still runs: the element picker adds a quote
-      // (with one agent and no conversation, into a new conversation's draft).
+      // (with one agent and no conversation, to a new conversation's draft).
       const touch = await isTouch(page);
       const pick = page.locator("#preview-pick-toggle");
       if (touch) await pick.tap();
@@ -407,7 +407,8 @@ for (const size of SIZES) {
         await expect(add).toBeEnabled();
         await add.click();
       }
-      await expect(page.locator("#chat-input")).toHaveValue("In `site/index.html` line 10 (`p#styled`):\n> Styled by the page's own stylesheet.\n\n");
+      await expect.poll(() => page.locator("#chat-attachments .chat-quote-chip").evaluateAll(chips => chips.map(chip => chip.getAttribute("data-chat-quote"))))
+        .toEqual(["In `site/index.html` line 10 (`p#styled`):\n> Styled by the page's own stylesheet."]);
       await expect(pick).toHaveAttribute("aria-pressed", "false");
     });
 

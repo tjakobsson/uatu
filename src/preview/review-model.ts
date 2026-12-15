@@ -1,6 +1,6 @@
 // Review mode's pure rules (preview/review.ts is the view): the comment a
 // quote or a set of marked elements pins, the order a review is listed and
-// sent in, the one draft message it becomes, whether each of a comment's
+// sent in, the quote attachments it becomes, whether each of a comment's
 // quotes still appears where it was taken, and the messages for the store's
 // refusals.
 
@@ -70,9 +70,10 @@ export function reviewGroups(comments: readonly ReviewComment[], shownPath: stri
     .map(path => ({ path, comments: inDocumentOrder(byPath.get(path)!) }));
 }
 
-// The one draft message a review becomes: every quote followed by its note,
-// grouped and ordered as reviewGroups lists them.
-export function reviewMessage(comments: readonly ReviewComment[], shownPath: string | null): string {
+// The quote attachments a review becomes, one per comment: its quote followed
+// by its note, grouped and ordered as reviewGroups lists them. Sent, they
+// read as one message: every quote followed by its note.
+export function reviewQuotes(comments: readonly ReviewComment[], shownPath: string | null): string[] {
   return reviewGroups(comments, shownPath)
     .flatMap(group => group.comments)
     .map(comment => {
@@ -85,8 +86,7 @@ export function reviewMessage(comments: readonly ReviewComment[], shownPath: str
       const quote = formatQuoteSet({ path: comment.path, parts }, Infinity);
       const note = comment.note.trim();
       return note ? `${quote}\n\n${note}` : quote;
-    })
-    .join("\n\n");
+    });
 }
 
 const collapse = (text: string) => text.replace(/\s+/g, " ").trim();

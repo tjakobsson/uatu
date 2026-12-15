@@ -1,7 +1,8 @@
 // Review mode (add-html-view-and-agent-render, task 5.6), on a Hub-served
 // workspace page at desktop and touch sizes: pinning comments to selections
 // and picked elements (several marked elements pin one comment), sending them
-// as one draft message in document order (which clears them), persistence
+// to the chat draft as quote attachments, one per comment, in document order
+// (which clears them), persistence
 // across a reload, a second page refreshing after a removal, the outdated and
 // missing-file flags (per quoted element), and the cap refusal.
 // Review comments live in the Hub's store, so these specs go through a Hub.
@@ -112,6 +113,10 @@ async function pinHeading(page: Page, note: string): Promise<void> {
   await writeNote(page, "Review notes", note);
 }
 
+// The chat draft's quote attachments: the quote each chip sends.
+const stagedQuotes = (page: Page) => page.locator("#chat-attachments .chat-quote-chip")
+  .evaluateAll(chips => chips.map(chip => chip.getAttribute("data-chat-quote")));
+
 async function writeNote(page: Page, quote: string, note: string): Promise<void> {
   const field = item(page, quote).locator("textarea");
   await expect(field).toBeVisible();
@@ -142,7 +147,7 @@ for (const size of SIZES) {
       await fs.writeFile(path.join(workspace.path, DOC), DOC_TEXT);
     });
 
-    test("pinned comments are sent as one draft message in document order, then cleared", async ({ browser, hub }, testInfo) => {
+    test("pinned comments are sent to the draft as quote attachments in document order, then cleared", async ({ browser, hub }, testInfo) => {
       const workspace = hub.workspaces[0]!;
       await childChatControl(workspace, { action: "seed", title: "Review", items: [] });
       const context = await signedInContext(browser, hub, size);
@@ -161,15 +166,28 @@ for (const size of SIZES) {
         await captureScreenshot(page, testInfo, `review-mode-panel-${size.name}`);
 
         await press(page, panel(page).getByRole("button", { name: "Send to chat" }));
-        await expect(page.locator("#chat-input")).toHaveValue([
+        // One quote attachment per comment, its note after its quote; the
+        // typed draft stays empty.
+        await expect.poll(() => stagedQuotes(page)).toEqual([
           "In `review/notes.md` line 1 (`h1`):\n> Review notes\n\nNote one",
           "In `review/notes.md` line 5 (`p`):\n> Second paragraph here.\n\nNote two",
           "In `review/notes.md` line 7 (`p`):\n> Third paragraph here.\n\nNote three",
-        ].join("\n\n") + "\n\n");
+        ]);
+        await expect(page.locator("#chat-input")).toHaveValue("");
         await expect(items(page)).toHaveCount(0);
         await expect.poll(() => stored(page, workspace)).toEqual([]);
         await expect(page.locator("#preview-quote-confirmation")).toBeVisible();
         if (await isTouch(page)) await expect(page.locator("html")).toHaveAttribute("data-active-tab", "preview");
+
+        // In the chat, each chip names its place and opens its quote and note.
+        await press(page, page.locator("#preview-quote-confirmation").getByRole("button", { name: (await isTouch(page)) ? "Show Chat" : "Open chat" }));
+        const chip = page.locator("#chat-attachments").getByRole("button", { name: "Quote from notes.md, line 5 (p), with note", exact: true });
+        await expect(chip).toBeVisible();
+        await captureScreenshot(page, testInfo, `review-mode-sent-chips-${size.name}`);
+        await press(page, chip);
+        await expect(page.locator("#chat-quote-dialog-text")).toHaveText("In `review/notes.md` line 5 (`p`):\n> Second paragraph here.\n\nNote two");
+        await press(page, page.locator("#chat-quote-dialog").getByRole("button", { name: "Close" }));
+        await expect(page.locator("#chat-quote-dialog")).toBeHidden();
       } finally {
         await context.close();
       }
@@ -210,12 +228,12 @@ for (const size of SIZES) {
         await expect(comment.locator(".preview-review-anchor[data-outdated] .preview-review-item__quote")).toHaveText("Third paragraph here.");
 
         await press(page, panel(page).getByRole("button", { name: "Send to chat" }));
-        await expect(page.locator("#chat-input")).toHaveValue([
+        await expect.poll(() => stagedQuotes(page)).toEqual([[
           "In `review/notes.md`, 2 elements:",
           "Element `h1`, line 1:\n> Review notes",
           "Element `p`, line 7:\n> Third paragraph here.",
           "Align these",
-        ].join("\n\n") + "\n\n");
+        ].join("\n\n")]);
         await expect(items(page)).toHaveCount(0);
         await expect.poll(() => stored(page, workspace)).toEqual([]);
       } finally {
@@ -245,7 +263,7 @@ for (const size of SIZES) {
         // intercept it.
         await press(page, menu.locator(".chat-agent-menu__item", { hasText: "Claude Code" }));
         await expect(menu).toHaveCount(0);
-        await expect(page.locator("#chat-input")).toHaveValue("In `review/notes.md` line 5 (`p`):\n> Second paragraph here.\n\nNote two\n\n");
+        await expect.poll(() => stagedQuotes(page)).toEqual(["In `review/notes.md` line 5 (`p`):\n> Second paragraph here.\n\nNote two"]);
         await expect(items(page)).toHaveCount(0);
         await expect.poll(() => stored(page, workspace)).toEqual([]);
         await expect(page.locator("#preview-quote-confirmation")).toBeVisible();
@@ -337,7 +355,7 @@ for (const size of SIZES) {
         await expect(panel(page).getByRole("alert")).toContainText("too large");
         await expect(page.locator("#chat-agent-menu")).toHaveCount(0);
         expect((await stored(page, workspace)).length).toBe(20);
-        await expect(page.locator("#chat-input")).toHaveValue("");
+        await expect.poll(() => stagedQuotes(page)).toEqual([]);
       } finally {
         await context.close();
       }
@@ -403,7 +421,10 @@ for (const size of SIZES) {
           await page.keyboard.press("End");
           await page.keyboard.type(", revised");
           release();
-          await expect(page.locator("#chat-input")).toHaveValue(/Old one\n\nIn `review\/notes.md` line 5 \(`p`\):\n> Second paragraph here\.\n\nStays two\n\n$/);
+          await expect.poll(() => stagedQuotes(page)).toEqual([
+            "In `review/notes.md` line 3 (`p`):\n> First paragraph here.\n\nOld one",
+            "In `review/notes.md` line 5 (`p`):\n> Second paragraph here.\n\nStays two",
+          ]);
           // The sent version is gone; the newer edit stays, and is saved.
           await expect(items(page)).toHaveCount(1);
           await expect(field).toHaveValue("Old one, revised");

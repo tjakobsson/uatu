@@ -1039,12 +1039,25 @@ preview instead of describing where they are.
   a box instead of scrolling, while two fingers and the mouse wheel still
   scroll. The page's own click handlers do not run while you pick.
 
-Each addition puts one quote in the selected conversation's draft, after any text
-already there, with the caret placed below it for your note. The quote names
-the file, the source lines when Uatu knows them, the element path for a picked
-element, and the text. In rendered HTML the file is the page shown in the
-preview at that moment, which can differ from the selected file after you
-follow a link inside the page:
+Each addition attaches one quote to the selected conversation's draft. It
+shows as a chip in the composer, beside any staged images, naming the file
+and the place: the lines and element path, or "2 elements" for a set. The
+text you typed stays as you typed it. Click or tap a chip to read the whole
+quote; × removes it. When you send, Uatu adds each quote, in the order you
+added them, as plain text after your own words, so every agent receives the
+same message; a message can be only quotes. The whole message, quotes
+included, must fit the 64 KiB message limit: Send refuses a larger one, names
+its size and keeps everything for you to remove a quote or shorten the text.
+Quotes are kept with the draft in this browser, like its text: they survive a
+reload, are cleared when the message is sent, and come back with the text
+when a send fails, a pending message is edited, or undo restores a message.
+In the timeline your message shows your words with the same chips under them,
+also when it is read back from the agent's history.
+
+The quote names the file, the source lines when Uatu knows them, the element
+path for a picked element, and the text. In rendered HTML the file is the page
+shown in the preview at that moment, which can differ from the selected file
+after you follow a link inside the page:
 
 <!-- quote-example: formatQuote output, checked by src/preview/review-model.test.ts -->
 ```text
@@ -1079,16 +1092,17 @@ your last-used agent preselected; dismissing it adds nothing.
 On a Hub workspace, **Review mode** in the preview action bar collects several
 comments before anything goes to chat. While it is on, **Add comment**
 (beside a selection, or in the picker) pins a comment with its quote instead of
-writing to the draft. Several marked elements pin one comment (**Add comment
+adding it to the draft. Several marked elements pin one comment (**Add comment
 on N**) that lists each element's place and quote, and is sent as one quote of
 all of them followed by its note. The review panel, under the toggle on desktop and a sheet
 above the tabs in touch mode, lists the comments with an editable note each,
 the shown document's first. **Remove** deletes one.
 
-**Send to chat** adds one message to the draft, every quote followed by its
-note, in document order, and then clears the review:
+**Send to chat** attaches the review to the draft, one quote chip per comment
+in document order, each holding its quote followed by its note, and then
+clears the review. Sent, the review reads as:
 
-<!-- review-example: reviewMessage output, checked by src/preview/review-model.test.ts -->
+<!-- review-example: reviewQuotes output as sent, checked by src/preview/review-model.test.ts -->
 ```text
 In `docs/guide.md` line 3 (`h2`):
 > Install

@@ -235,12 +235,47 @@ page has an opaque origin wherever it is opened. Uatu never adds
   auto-scroll while dragging is left out.
 - **Sources.** Markdown and AsciiDoc compute quotes from the preview DOM
   directly; HTML through the bridge.
-- **Insertion.** A small `chat` surface function appends to the selected
-  conversation's draft through the existing drafts adapter and places the
-  caret.
+- **Insertion as attachments.** A small `chat` surface function
+  (`chat/draft-insert.ts`) attaches each quote to the selected conversation's
+  draft as a quote attachment; the draft's text stays what the user typed.
+  The composer shows each one as a chip in the attachments strip beside
+  staged images (`chat/quote-chip.ts`): file name and place (lines and element
+  path, or "N elements"), a button named "Quote from <file>, <place>" that
+  opens the full quote read-only in a dialog, and its own remove control. The
+  strip's count names both kinds ("1 image, 2 quotes"). A review sends one
+  quote attachment per comment, its quote followed by its note, in document
+  order.
+- **Sending.** On send the composer sends one plain-text prompt: the typed
+  text, then each quote in the order added, separated by blank lines
+  (`quotedPrompt` in `preview/quote.ts`). Every agent therefore receives plain
+  text as before and no agent needs quote support. A message of only quotes
+  is sendable. The composer refuses a prompt over `CHAT_PROMPT_BYTES` (64 KiB)
+  before clearing anything, naming its size and the limit; there was no
+  client size guard before, the route's 413 stays the authority.
+- **Storage.** Staged images live only in the page's memory, while the draft
+  text is kept in the chat presentation state in local storage (per
+  workspace base path, debounced, flushed on `pagehide`). Quotes are kept
+  beside the text there (`presentation.quotes`, pruned with the drafts), so
+  they survive a reload as the text does, are cleared on submit, and are
+  restored with the text wherever a sent prompt returns to the composer.
+- **Reading quotes back.** The wire, the agents' histories and Uatu's
+  projection keep only the prompt text; Uatu keeps no per-message structure
+  for it (images ride as references on `user_message`, quotes do not). So the
+  quotes are recognised by their exact format with one parser beside the
+  formatter (`splitQuotedPrompt`): a quote starts a paragraph with its
+  location line followed by `>` lines (or a combined quote's element list),
+  and text after it up to the next quote (a review note) belongs to it.
+  Round trips are unit-tested. The timeline's user, pending and queued rows
+  render the typed text with the quotes as chips, also for messages replayed
+  from an agent's transcript; messages without quotes render as before. Every
+  path that returns a sent prompt to the draft (refused send or steer,
+  pending Edit, history restoration) splits it the same way, so the quotes
+  come back as attachments. A message the user typed in the exact quote
+  format is read as quotes too; that is accepted, since nothing is lost: the
+  chip opens the text.
 - **No conversation open.** "Add to chat" calls the existing creation path
-  (`chooseAgentForCreation` with `lastAgentId` preselected), then writes the
-  quote into the new conversation's draft. A dismissed menu does nothing.
+  (`chooseAgentForCreation` with `lastAgentId` preselected), then attaches the
+  quote to the new conversation's draft. A dismissed menu does nothing.
 - **Review comments** live in a dedicated Hub store,
   `src/hub/review-comments.ts`, keyed by user and workspace, persisted in the
   state dir like the worker-dismissal store. It is not part of personal

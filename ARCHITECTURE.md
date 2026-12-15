@@ -1149,6 +1149,18 @@ successful history restoration replaces that conversation's draft and attachment
 Uploaded server bytes are not deleted when browser previews are released.
 `pagehide` flushes draft storage but does not dispose Composer or replay work.
 
+A draft also holds quote attachments: the preview's marked quotes, added through
+`chat/draft-insert.ts` and kept by the drafts adapter beside the draft text (in
+the chat presentation state, so they survive a reload as the text does; staged
+images stay in memory). On send, Composer checks the 64 KiB prompt limit and
+sends one plain-text prompt, the typed text followed by each quote
+(`quotedPrompt` in `preview/quote.ts`), so agents need no quote support. The
+wire and the agents' histories keep only that text, so every path that turns a
+sent prompt back into a draft (refused send, refused steer, pending Edit,
+history restoration) and the timeline's user, pending and queued rows read the
+quotes back with `splitQuotedPrompt`, the parser beside the formatter;
+`chat/quote-chip.ts` renders them as chips that open the quote read-only.
+
 `composer.test.ts` exercises the interface without a DOM using deferred transport
 results, committed-event evidence and tracked preview resources. Existing UI and
 browser tests retain coverage of presentation, focus, gestures and scroll behavior.

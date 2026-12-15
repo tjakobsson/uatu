@@ -3,10 +3,10 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 
 import { REVIEW_COMMENT_MAX_ANCHORS, REVIEW_COMMENT_MAX_BYTES, reviewAnchors, type ReviewComment } from "../shared/review-comments";
-import { formatQuote, formatQuoteSet, QUOTE_TEXT_LIMIT } from "./quote";
+import { formatQuote, formatQuoteSet, QUOTE_TEXT_LIMIT, quotedPrompt, splitQuotedPrompt } from "./quote";
 import {
   htmlSourceTextAt, inDocumentOrder, outdatedAnchors, pinnedComment, quoteAppearsIn, refusalMessage, renderedTextAt, REVIEW_NOTE_RESERVE_BYTES,
-  reviewGroups, reviewMessage,
+  reviewGroups, reviewQuotes,
 } from "./review-model";
 
 const comment = (id: string, path: string, start: number | null, quote = id, note = ""): ReviewComment => ({
@@ -25,20 +25,22 @@ describe("review order", () => {
   });
 });
 
-describe("reviewMessage", () => {
+describe("reviewQuotes", () => {
   test("a comment on several elements becomes one combined quote followed by its note", () => {
     const multi: ReviewComment = {
       ...comment("m", "docs/page.html", 7, "Choose your plan", "Make these consistent."),
       elementPath: "h2#plans",
       moreAnchors: [{ lines: { start: 12, end: 12 }, elementPath: "p#lede", quote: "Plans for every team." }],
     };
-    expect(reviewMessage([multi, comment("1", "docs/page.html", 1, "Title", "")], "docs/page.html")).toBe([
+    expect(reviewQuotes([multi, comment("1", "docs/page.html", 1, "Title", "")], "docs/page.html")).toEqual([
       "In `docs/page.html` lines 1–2:\n> Title",
-      "In `docs/page.html`, 2 elements:",
-      "Element `h2#plans`, lines 7–8:\n> Choose your plan",
-      "Element `p#lede`, line 12:\n> Plans for every team.",
-      "Make these consistent.",
-    ].join("\n\n"));
+      [
+        "In `docs/page.html`, 2 elements:",
+        "Element `h2#plans`, lines 7–8:\n> Choose your plan",
+        "Element `p#lede`, line 12:\n> Plans for every team.",
+        "Make these consistent.",
+      ].join("\n\n"),
+    ]);
   });
 
   test("lists every quote followed by its note, in document order", () => {
@@ -47,11 +49,14 @@ describe("reviewMessage", () => {
       comment("1", "docs/a.md", 1, "Title", "  Rename  "),
       comment("3", "docs/a.md", null, "Loose", ""),
     ];
-    expect(reviewMessage(list, "docs/a.md")).toBe([
+    const quotes = reviewQuotes(list, "docs/a.md");
+    expect(quotes).toEqual([
       "In `docs/a.md` lines 1–2:\n> Title\n\nRename",
       "In `docs/a.md` lines 10–11 (`p`):\n> Second paragraph.\n\nShorten this.",
       "In `docs/a.md`:\n> Loose",
-    ].join("\n\n"));
+    ]);
+    // Sent after the user's words, each comment reads back as its own quote.
+    expect(splitQuotedPrompt(quotedPrompt("See my review.", quotes))).toEqual({ text: "See my review.", quotes });
   });
 });
 
@@ -161,11 +166,11 @@ describe("docs/CHAT.md examples", () => {
     }));
   });
 
-  test("the review example is reviewMessage's output", () => {
+  test("the review example is the review's quotes as sent", () => {
     const comments: ReviewComment[] = [
       { id: "b", path: "docs/guide.md", lines: { start: 12, end: 14 }, elementPath: "p", quote: "Run the installer and follow the prompts.", note: "Mention the macOS permission prompt.", updatedAt: 1 },
       { id: "a", path: "docs/guide.md", lines: { start: 3, end: 3 }, elementPath: "h2", quote: "Install", note: "Rename to \"Getting started\".", updatedAt: 1 },
     ];
-    expect(example("review-example")).toBe(reviewMessage(comments, "docs/guide.md"));
+    expect(example("review-example")).toBe(quotedPrompt("", reviewQuotes(comments, "docs/guide.md")));
   });
 });

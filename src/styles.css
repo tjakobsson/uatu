@@ -7396,6 +7396,107 @@ html[data-ui-mode="desktop"][data-notification-chat] .chat-expand-strip {
   background: var(--surface-raised);
 }
 
+/* Quote attachments: a chip naming the quoted file and place, which opens
+   the full quote; in the composer strip it sits in an attachment frame with
+   its remove control, under a message it stands alone. */
+.chat-quote-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 2.25rem;
+  padding: 0.3rem 0.55rem;
+  border: 1px solid var(--border-soft);
+  border-radius: 0.45rem;
+  background: var(--surface);
+  color: var(--text-strong);
+  font: inherit;
+  font-size: 0.8em;
+  line-height: 1.3;
+  text-align: start;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.chat-quote-chip:hover {
+  border-color: var(--border-medium);
+}
+
+.chat-quote-chip:focus-visible {
+  outline: 0.125rem solid var(--accent);
+  outline-offset: 0.125rem;
+}
+
+.chat-quote-attachment {
+  max-width: 18rem;
+}
+
+.chat-quote-attachment .chat-quote-chip {
+  flex: 1 1 auto;
+  border: none;
+  padding-inline: 0.15rem;
+  background: transparent;
+}
+
+.chat-quote-chip-icon {
+  flex: 0 0 auto;
+  color: var(--text-subtle);
+}
+
+/* The file name gives way last: the place shortens first. */
+.chat-quote-chip-file {
+  flex: 0 0 auto;
+  max-width: 10rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 600;
+}
+
+.chat-quote-chip-place {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-subtle);
+}
+
+.chat-message-quotes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-top: 0.4rem;
+  white-space: normal;
+}
+
+.chat-message-quote {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.chat-quote-dialog {
+  width: min(40rem, calc(100vw - 2rem));
+}
+
+.chat-quote-dialog h2 {
+  overflow-wrap: anywhere;
+}
+
+.chat-quote-dialog-text {
+  max-height: min(60vh, 32rem);
+  margin: 0 0 1rem;
+  padding: 0.75rem;
+  overflow: auto;
+  border: 1px solid var(--border-soft);
+  border-radius: 0.5rem;
+  background: var(--surface);
+  font-family: var(--mono-font-family);
+  font-size: 0.85rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 /* A missing-bytes placeholder keeps the message legible without a broken
    image: same footprint as a thumbnail, labeled by the attachment name. */
 .chat-attachment-missing {

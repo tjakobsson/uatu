@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { formatQuote, formatQuoteSet, QUOTE_SET_BYTES, QUOTE_TEXT_LIMIT, quotedText, shortenQuoteText } from "./quote";
+import { formatQuote, formatQuoteSet, parseQuote, QUOTE_SET_BYTES, QUOTE_TEXT_LIMIT, quotedPrompt, quotedText, shortenQuoteText, splitQuotedPrompt } from "./quote";
 
 describe("formatQuote", () => {
   test("names the path, line range and element path", () => {
@@ -112,5 +112,73 @@ describe("formatQuoteSet", () => {
     const stored = quotedText(`START ${"x".repeat(QUOTE_TEXT_LIMIT * 2)} END`);
     const quote = formatQuoteSet({ path: "a.md", parts: [{ text: stored, shortened: true }, { text: "b", shortened: true }] }, Infinity);
     expect(quote).toBe(`In \`a.md\`, 2 elements:\n\nElement:\n> ${stored}\n\nElement:\n> b`);
+  });
+});
+
+describe("parseQuote", () => {
+  test("reads back where a single quote was taken", () => {
+    expect(parseQuote(formatQuote({ path: "docs/page.html", lines: { start: 42, end: 57 }, elementPath: "main > section.pricing > h2", text: "Choose\n\nyour plan" })))
+      .toEqual({ path: "docs/page.html", lines: { start: 42, end: 57 }, elementPath: "main > section.pricing > h2", elements: null, note: null });
+    expect(parseQuote(formatQuote({ path: "README.md", lines: { start: 3, end: 3 }, text: "Hello" })))
+      .toEqual({ path: "README.md", lines: { start: 3, end: 3 }, elementPath: null, elements: null, note: null });
+    expect(parseQuote(formatQuote({ path: "README.md", text: "" })))
+      .toEqual({ path: "README.md", lines: null, elementPath: null, elements: null, note: null });
+  });
+
+  test("backticks in the path and element path survive", () => {
+    expect(parseQuote(formatQuote({ path: "odd`name.md", elementPath: "`x`", text: "t" })))
+      .toMatchObject({ path: "odd`name.md", elementPath: "`x`" });
+    expect(parseQuote(formatQuote({ path: " spaced ", text: "t" }))).toMatchObject({ path: " spaced " });
+  });
+
+  test("reads a combined quote's element count, also with elements left out", () => {
+    const parts = [{ lines: { start: 7, end: 7 }, elementPath: "h2", text: "A" }, { lines: null, elementPath: "div.card", text: "" }, { text: "C" }];
+    expect(parseQuote(formatQuoteSet({ path: "p.html", parts }))).toEqual({ path: "p.html", lines: null, elementPath: null, elements: 3, note: null });
+    const many = Array.from({ length: 4 }, (_, index) => ({ elementPath: `${"x".repeat(900)}${index}`, text: "t" }));
+    expect(parseQuote(formatQuoteSet({ path: "a.md", parts: many }, 2_000))).toMatchObject({ elements: 4 });
+  });
+
+  test("a note after the quote is read with it", () => {
+    expect(parseQuote("In `a.md` line 5 (`p`):\n> Second\n\nNote two")).toMatchObject({ path: "a.md", note: "Note two" });
+  });
+
+  test("text that is not a quote is refused", () => {
+    for (const text of ["", "Hello", "In `a.md`:", "In `a.md`:\nnot quoted", "In a.md:\n> x", "In `a.md` lines 3:\n> x", "In `a.md`, 2 elements:\n\nElement:\n> one"]) {
+      expect(parseQuote(text)).toBeNull();
+    }
+  });
+});
+
+describe("quotedPrompt and splitQuotedPrompt", () => {
+  const single = formatQuote({ path: "docs/page.html", lines: { start: 8, end: 8 }, elementPath: "p#lede", text: "Plans for every team." });
+  const set = formatQuoteSet({ path: "docs/page.html", parts: [{ lines: { start: 7, end: 7 }, elementPath: "h2", text: "Choose" }, { lines: { start: 9, end: 12 }, elementPath: "ul", text: "One\n\nTwo" }] });
+  const reviewed = `${formatQuote({ path: "notes.md", lines: { start: 5, end: 5 }, elementPath: "p", text: "Second" })}\n\nMake this shorter.\n\nAnd friendlier.`;
+
+  test("the quotes follow the user's words, in the order added", () => {
+    expect(quotedPrompt("Please fix these:\n", [single, set])).toBe(`Please fix these:\n\n${single}\n\n${set}`);
+  });
+
+  test("without typed text the prompt is only the quotes", () => {
+    expect(quotedPrompt("  \n", [single])).toBe(single);
+  });
+
+  test("without quotes the text is sent exactly as typed", () => {
+    expect(quotedPrompt("  hello \n", [])).toBe("  hello \n");
+  });
+
+  test("round trip: the prompt splits back into the user's words and each quote", () => {
+    for (const [text, quotes] of [
+      ["Please fix these:", [single, set, reviewed]],
+      ["", [reviewed, single]],
+      ["Line one\n\n> my own block quote\n\nIn the end", [set]],
+      ["Just text", []],
+    ] as const) {
+      expect(splitQuotedPrompt(quotedPrompt(text, quotes))).toEqual({ text, quotes: [...quotes] });
+    }
+  });
+
+  test("a message without a quote is all text", () => {
+    expect(splitQuotedPrompt("In `a.md` there is a typo")).toEqual({ text: "In `a.md` there is a typo", quotes: [] });
+    expect(splitQuotedPrompt("Look:\nIn `a.md`:\n> mid-paragraph")).toEqual({ text: "Look:\nIn `a.md`:\n> mid-paragraph", quotes: [] });
   });
 });

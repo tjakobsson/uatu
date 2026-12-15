@@ -1,8 +1,9 @@
 // Marking the rendered preview for chat (add-html-view-and-agent-render,
 // tasks 5.3, 5.4 and 5.8): "Add to chat" beside a text selection and the
 // element picker, in rendered Markdown, AsciiDoc and HTML, at desktop and
-// touch sizes. Each adds one quote to the selected conversation's draft while
-// the preview stays in front; with no conversation, the agent menu for a new
+// touch sizes. Each attaches one quote to the selected conversation's draft
+// (a chip beside the typed text, which stays as typed) while the preview
+// stays in front; with no conversation, the agent menu for a new
 // one opens first. The picker keeps the page's own click handlers from
 // running; its clicks, taps and drawn boxes build up a set of elements that
 // the confirm bar adds as one combined quote, and while it is on a one-finger
@@ -177,6 +178,9 @@ async function selectText(page: Page, selector: string, inFrame = false): Promis
 }
 
 const draft = (page: Page) => page.locator("#chat-input");
+// The draft's quote attachments: their chips, and the quote each one sends.
+const quoteChips = (page: Page) => page.locator("#chat-attachments .chat-quote-chip");
+const stagedQuotes = (page: Page) => quoteChips(page).evaluateAll(chips => chips.map(chip => chip.getAttribute("data-chat-quote")));
 const addButton = (page: Page) => page.locator("#preview-add-to-chat");
 const confirmation = (page: Page) => page.locator("#preview-quote-confirmation");
 const pickToggle = (page: Page) => page.locator("#preview-pick-toggle");
@@ -221,6 +225,26 @@ const previewScroll = (page: Page) => page.evaluate(() => (document.querySelecto
 // The rendered Markdown's picking area (the rendered pane, or the preview).
 const markdownRoot = (page: Page) => page.locator("#preview > .preview-pane-rendered").or(page.locator("#preview:not(:has(> .preview-pane-rendered))"));
 
+// The text of every user message the (only) conversation's agent received,
+// as its own history keeps them.
+async function receivedPrompts(request: APIRequestContext): Promise<string[]> {
+  const { token } = await request.get("/__e2e/terminal-token").then(response => response.json()) as { token: string };
+  const t = encodeURIComponent(token);
+  const list = await request.get(`/api/chat/conversations?t=${t}`).then(response => response.json()) as { conversations: Array<{ id: string }> };
+  const id = list.conversations[0]?.id;
+  if (!id) return [];
+  const snapshot = await request.get(`/api/chat/conversations/${encodeURIComponent(id)}?t=${t}`).then(response => response.json()) as { items: Array<{ type: string; text?: string }> };
+  return snapshot.items.filter(item => item.type === "user_message").map(item => item.text ?? "");
+}
+
+// The chat in front: the Chat tab in touch mode, the open panel on desktop.
+async function showChat(page: Page): Promise<void> {
+  if (await isTouch(page)) {
+    await page.locator("#touch-tab-chat").click();
+    await expect(page.locator("html")).toHaveAttribute("data-active-tab", "chat");
+  } else await openChatPanel(page);
+}
+
 async function conversationCount(request: APIRequestContext): Promise<number> {
   const { token } = await request.get("/__e2e/terminal-token").then(response => response.json()) as { token: string };
   const body = await request.get(`/api/chat/conversations?t=${encodeURIComponent(token)}`).then(response => response.json()) as { conversations: unknown[] };
@@ -261,7 +285,9 @@ for (const size of SIZES) {
       await press(page, addButton(page));
       await expect(confirmation(page)).toBeVisible();
       await expect(addButton(page)).toBeHidden();
-      await expect(draft(page)).toHaveValue(`Please review:\n\n${MD_SELECTION_QUOTE}\n\n`);
+      // A quote attachment; the typed text stays as typed.
+      await expect.poll(() => stagedQuotes(page)).toEqual([MD_SELECTION_QUOTE]);
+      await expect(draft(page)).toHaveValue("Please review:");
       // The preview stays in front.
       if (touch) await expect(page.locator("html")).toHaveAttribute("data-active-tab", "preview");
       else await expect(page.locator("html")).toHaveAttribute("data-chat-panel", "collapsed");
@@ -276,10 +302,8 @@ for (const size of SIZES) {
       if (touch) await expect(page.locator("html")).toHaveAttribute("data-active-tab", "chat");
       else await expect(page.locator("html")).toHaveAttribute("data-chat-panel", "open");
       await expect(draft(page)).toBeVisible();
-      // The caret is after the quote, ready for a note.
-      expect(await draft(page).evaluate((input: HTMLTextAreaElement) => [input.selectionStart, input.value.length])).toEqual([
-        `Please review:\n\n${MD_SELECTION_QUOTE}\n\n`.length, `Please review:\n\n${MD_SELECTION_QUOTE}\n\n`.length,
-      ]);
+      // The chip names the file and the place.
+      await expect(page.getByRole("button", { name: "Quote from notes.md, lines 3–4 (p)", exact: true })).toBeVisible();
     });
 
     test("Add to chat quotes a selection in rendered HTML through the frame bridge", async ({ page, request }) => {
@@ -297,7 +321,8 @@ for (const size of SIZES) {
 
       await press(page, addButton(page));
       await expect(confirmation(page)).toBeVisible();
-      await expect(draft(page)).toHaveValue("In `marking/page.html` line 8 (`p#lede`):\n> Plans for every team.\n\n");
+      await expect.poll(() => stagedQuotes(page)).toEqual(["In `marking/page.html` line 8 (`p#lede`):\n> Plans for every team."]);
+      await expect(draft(page)).toHaveValue("");
     });
 
     test("after following a link inside the frame, quotes name the page now shown", async ({ page, request }) => {
@@ -311,14 +336,17 @@ for (const size of SIZES) {
       await selectText(page, "#detail-text", true);
       await press(page, addButton(page));
       await expect(confirmation(page)).toBeVisible();
-      await expect(draft(page)).toHaveValue("In `marking/details.html` line 6 (`p#detail-text`):\n> Details of every plan.\n\n");
+      await expect.poll(() => stagedQuotes(page)).toEqual(["In `marking/details.html` line 6 (`p#detail-text`):\n> Details of every plan."]);
 
       await press(page, pickToggle(page));
       await expect(frame(page).locator("uatu-picker-overlay")).toHaveCount(1);
       await press(page, frame(page).locator("#detail-head"));
       await expect(pickLabel(page)).toHaveText("h2#detail-head");
       await addMarked(page);
-      await expect(draft(page)).toHaveValue(/In `marking\/details\.html` line 5 \(`h2#detail-head`\):\n> Plan details\n\n$/);
+      await expect.poll(() => stagedQuotes(page)).toEqual([
+        "In `marking/details.html` line 6 (`p#detail-text`):\n> Details of every plan.",
+        "In `marking/details.html` line 5 (`h2#detail-head`):\n> Plan details",
+      ]);
     });
 
     test("with no conversation, Add to chat opens the agent menu; dismissing adds nothing, choosing creates the conversation with the quote", async ({ page, request }, testInfo) => {
@@ -342,7 +370,7 @@ for (const size of SIZES) {
       await expect(menu).toHaveCount(0);
       await expect(confirmation(page)).toBeHidden();
       expect(await conversationCount(request)).toBe(0);
-      await expect(draft(page)).toHaveValue("");
+      await expect(quoteChips(page)).toHaveCount(0);
 
       await selectText(page, "#preview p:first-of-type");
       await press(page, addButton(page));
@@ -350,7 +378,8 @@ for (const size of SIZES) {
       await press(page, menu.getByRole("menuitem", { name: /Claude Code/ }));
       await expect(confirmation(page)).toBeVisible();
       await expect.poll(() => conversationCount(request)).toBe(1);
-      await expect(draft(page)).toHaveValue(`${MD_SELECTION_QUOTE}\n\n`);
+      await expect.poll(() => stagedQuotes(page)).toEqual([MD_SELECTION_QUOTE]);
+      await expect(draft(page)).toHaveValue("");
       if (touch) await expect(page.locator("html")).toHaveAttribute("data-active-tab", "preview");
       await expect(page.locator("#preview-path")).toHaveText(MD);
     });
@@ -371,7 +400,7 @@ for (const size of SIZES) {
       await page.keyboard.press("Escape");
       await expect(pickToggle(page)).toHaveAttribute("aria-pressed", "false");
       await expect(page.locator("uatu-picker-overlay")).toHaveCount(0);
-      await expect(draft(page)).toHaveValue("");
+      await expect(quoteChips(page)).toHaveCount(0);
 
       await press(page, pickToggle(page));
       // The confirm bar shows from the start, with nothing to add yet.
@@ -388,13 +417,13 @@ for (const size of SIZES) {
       await expect(pickLabel(page)).toHaveText("h1");
       await expect(page.locator("uatu-picker-overlay .mark")).toHaveCount(1);
       await expect(pickToggle(page)).toHaveAttribute("aria-pressed", "true");
-      await expect(draft(page)).toHaveValue("");
+      await expect(quoteChips(page)).toHaveCount(0);
       if (touch) await expect(page.locator("uatu-picker-overlay .label")).toHaveText("h1");
       await captureScreenshot(page, testInfo, `preview-marking-picker-confirm-${size.name}`);
       await addMarked(page);
       await expect(pickToggle(page)).toHaveAttribute("aria-pressed", "false");
       await expect(pickBar(page)).toBeHidden();
-      await expect(draft(page)).toHaveValue("In `marking/notes.md` line 1 (`h1`):\n> Marking notes\n\n");
+      await expect.poll(() => stagedQuotes(page)).toEqual(["In `marking/notes.md` line 1 (`h1`):\n> Marking notes"]);
       expect(await page.evaluate(() => (window as unknown as { __headingClicks: number }).__headingClicks)).toBe(0);
       // Picking is over: the page's handler runs again.
       await press(page, heading);
@@ -409,7 +438,7 @@ for (const size of SIZES) {
       await press(page, pickToggle(page));
       await press(page, paragraph);
       await addMarked(page);
-      await expect(draft(page)).toHaveValue(/^In `marking\/guide\.adoc` lines? 5(–\d+)? \(`[^`]*p`\):\n> Install the tool first\.\n\n$/);
+      await expect.poll(() => stagedQuotes(page)).toEqual([expect.stringMatching(/^In `marking\/guide\.adoc` lines? 5(–\d+)? \(`[^`]*p`\):\n> Install the tool first\.$/)]);
     });
 
     test("the element picker quotes an HTML element through the bridge, and the page's click handler does not run", async ({ page, request }, testInfo) => {
@@ -441,7 +470,8 @@ for (const size of SIZES) {
       if (touch) await expect(frame(page).locator("uatu-picker-overlay .label")).toHaveText("h2#plans");
       await captureScreenshot(page, testInfo, `preview-marking-html-picker-confirm-${size.name}`);
       await addMarked(page);
-      await expect(draft(page)).toHaveValue("Fix this:\n\nIn `marking/page.html` line 7 (`h2#plans`):\n> Choose your plan\n\n");
+      await expect.poll(() => stagedQuotes(page)).toEqual(["In `marking/page.html` line 7 (`h2#plans`):\n> Choose your plan"]);
+      await expect(draft(page)).toHaveValue("Fix this:");
       await expect(pickToggle(page)).toHaveAttribute("aria-pressed", "false");
       await expect(frame(page).locator("uatu-picker-overlay")).toHaveCount(0);
       await expect(frame(page).locator("#clicks")).toHaveText("0");
@@ -450,7 +480,7 @@ for (const size of SIZES) {
       await expect(frame(page).locator("#clicks")).toHaveText("1");
     });
 
-    test("clicks and taps build up a set of Markdown elements; a marked one is removed again, and Add puts one combined quote in the draft", async ({ page, request }, testInfo) => {
+    test("clicks and taps build up a set of Markdown elements; a marked one is removed again, and Add attaches one combined quote to the draft", async ({ page, request }, testInfo) => {
       await selectSeededConversation(page, request, "Check these:");
       await openFile(page, MD);
       const heading = page.locator("#preview h1", { hasText: "Marking notes" });
@@ -475,13 +505,14 @@ for (const size of SIZES) {
       await expect(pickToggle(page)).toHaveAttribute("aria-pressed", "false");
       await expect(page.locator("uatu-picker-overlay")).toHaveCount(0);
       await expect(confirmation(page)).toBeVisible();
-      // One quote, in document order.
-      await expect(draft(page)).toHaveValue([
-        "Check these:",
+      // One quote, in document order, as one chip.
+      await expect.poll(() => stagedQuotes(page)).toEqual([[
         "In `marking/notes.md`, 2 elements:",
         "Element `h1`, line 1:\n> Marking notes",
         "Element `p`, line 6:\n> Second paragraph.",
-      ].join("\n\n") + "\n\n");
+      ].join("\n\n")]);
+      await expect(quoteChips(page)).toHaveAttribute("aria-label", "Quote from notes.md, 2 elements");
+      await expect(draft(page)).toHaveValue("Check these:");
     });
 
     test("Clear empties the set and Cancel ends picking without adding anything", async ({ page, request }) => {
@@ -501,7 +532,7 @@ for (const size of SIZES) {
       await expect(pickToggle(page)).toHaveAttribute("aria-pressed", "false");
       await expect(pickBar(page)).toBeHidden();
       await expect(page.locator("uatu-picker-overlay")).toHaveCount(0);
-      await expect(draft(page)).toHaveValue("");
+      await expect(quoteChips(page)).toHaveCount(0);
     });
 
     test("a box drawn over Markdown marks only the outermost elements inside it", async ({ page, request }, testInfo) => {
@@ -523,11 +554,11 @@ for (const size of SIZES) {
       expect(await page.evaluate(() => document.getSelection()?.isCollapsed ?? true)).toBe(true);
       await captureScreenshot(page, testInfo, `preview-marking-picker-box-${size.name}`);
       await addMarked(page, "Add 2 to chat");
-      await expect(draft(page)).toHaveValue([
+      await expect.poll(() => stagedQuotes(page)).toEqual([[
         "In `marking/notes.md`, 2 elements:",
         "Element `p`, line 6:\n> Second paragraph.",
         "Element `ul`, lines 8–9:\n> Apple\n> Banana",
-      ].join("\n\n") + "\n\n");
+      ].join("\n\n")]);
     });
 
     test("in rendered HTML, a box and taps build up the set inside the frame, and one combined quote is added", async ({ page, request }, testInfo) => {
@@ -553,11 +584,11 @@ for (const size of SIZES) {
 
       await addMarked(page, "Add 2 to chat");
       await expect(frame(page).locator("uatu-picker-overlay")).toHaveCount(0);
-      await expect(draft(page)).toHaveValue([
+      await expect.poll(() => stagedQuotes(page)).toEqual([[
         "In `marking/box.html`, 2 elements:",
         "Element `h1#title`, line 5:\n> Pricing",
         "Element `p#note`, line 10:\n> Prices in euros.",
-      ].join("\n\n") + "\n\n");
+      ].join("\n\n")]);
     });
 
     test("while the picker is on a one-finger drag does not scroll the preview; off, it scrolls again", async ({ page, request }) => {
@@ -600,7 +631,86 @@ for (const size of SIZES) {
         await page.mouse.wheel(0, 300);
         await expect.poll(() => previewScroll(page)).toBeGreaterThan(0);
       }
+      await expect(quoteChips(page)).toHaveCount(0);
+    });
+
+    test("quote chips open their quote, are removed with ×, survive a reload, and are sent after the typed text, showing as chips in the timeline", async ({ page, request }, testInfo) => {
+      await selectSeededConversation(page, request, "Please fix:");
+      await openFile(page, MD);
+      const touch = await isTouch(page);
+
+      // A selection, a set of two elements, and another selection.
+      await selectText(page, "#preview p:first-of-type");
+      await press(page, addButton(page));
+      await expect.poll(() => stagedQuotes(page)).toHaveLength(1);
+      await press(page, pickToggle(page));
+      await press(page, page.locator("#preview h1"));
+      await press(page, page.locator("#preview p", { hasText: "Second paragraph." }));
+      await addMarked(page, "Add 2 to chat");
+      await expect.poll(() => stagedQuotes(page)).toHaveLength(2);
+      await selectText(page, "#preview p:last-of-type");
+      await press(page, addButton(page));
+      const set = ["In `marking/notes.md`, 2 elements:", "Element `h1`, line 1:\n> Marking notes", "Element `p`, line 6:\n> Second paragraph."].join("\n\n");
+      const closing = "In `marking/notes.md` line 11 (`p`):\n> Closing line.";
+      await expect.poll(() => stagedQuotes(page)).toEqual([MD_SELECTION_QUOTE, set, closing]);
+
+      // Kept with the draft: a reload brings the chips back.
+      await expect.poll(() => page.evaluate(() => {
+        const key = Object.keys(localStorage).find(candidate => candidate.endsWith(":uatu:chat-presentation"));
+        return Object.values(JSON.parse((key && localStorage.getItem(key)) || "{}").quotes ?? {}).flat().length;
+      })).toBe(3);
+      await page.reload();
+      await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
+      await showChat(page);
+      await expect.poll(() => stagedQuotes(page)).toEqual([MD_SELECTION_QUOTE, set, closing]);
+      await expect(draft(page)).toHaveValue("Please fix:");
+      await expect(page.locator("#chat-attachment-count")).toHaveText("3 quotes");
+      const strip = page.locator("#chat-attachments");
+      await expect(strip.getByRole("button", { name: "Quote from notes.md, lines 3–4 (p)", exact: true })).toBeVisible();
+      await expect(strip.getByRole("button", { name: "Quote from notes.md, 2 elements", exact: true })).toBeVisible();
+      await captureScreenshot(page, testInfo, `preview-marking-quote-chips-${size.name}`);
+
+      // A chip opens its quote, read-only.
+      await press(page, strip.getByRole("button", { name: "Quote from notes.md, 2 elements", exact: true }));
+      const dialog = page.locator("#chat-quote-dialog");
+      await expect(dialog).toBeVisible();
+      await expect(dialog.getByRole("heading")).toHaveText("Quote from marking/notes.md, 2 elements");
+      await expect(dialog.locator("#chat-quote-dialog-text")).toHaveText(set);
+      await captureScreenshot(page, testInfo, `preview-marking-quote-dialog-${size.name}`);
+      await press(page, dialog.getByRole("button", { name: "Close" }));
+      await expect(dialog).toBeHidden();
+
+      // × removes one.
+      await press(page, strip.getByRole("button", { name: "Remove quote from notes.md, line 11 (p)" }));
+      await expect.poll(() => stagedQuotes(page)).toEqual([MD_SELECTION_QUOTE, set]);
+      await expect(page.locator("#chat-attachment-count")).toHaveText("2 quotes");
+
+      // Sent: the agent receives the quotes after the typed text, in order.
+      await press(page, page.locator("#chat-send"));
+      await expect.poll(() => receivedPrompts(request)).toEqual([`Please fix:\n\n${MD_SELECTION_QUOTE}\n\n${set}`]);
+      await expect(quoteChips(page)).toHaveCount(0);
       await expect(draft(page)).toHaveValue("");
+
+      // The timeline shows the typed text and the quotes as chips.
+      const message = page.locator("#chat-timeline .chat-user-message").last();
+      await expect(message.locator(":scope > div").first()).toHaveText("Please fix:");
+      await expect(message).not.toContainText("Marking notes");
+      const sentChips = message.locator(".chat-message-quotes").getByRole("button");
+      await expect(sentChips).toHaveCount(2);
+      await expect(sentChips.nth(0)).toHaveAccessibleName("Quote from notes.md, lines 3–4 (p)");
+      await press(page, sentChips.nth(1));
+      await expect(dialog.locator("#chat-quote-dialog-text")).toHaveText(set);
+      await captureScreenshot(page, testInfo, `preview-marking-sent-quote-${size.name}`);
+      await page.keyboard.press("Escape");
+      await expect(dialog).toBeHidden();
+
+      // Read back from the agent's history after a reload, it still shows chips.
+      await page.reload();
+      await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
+      await showChat(page);
+      await expect(page.locator("#chat-timeline .chat-user-message").last().locator(".chat-message-quotes").getByRole("button")).toHaveCount(2);
+      await expect(quoteChips(page)).toHaveCount(0);
+      if (touch) await expect(page.locator("html")).toHaveAttribute("data-active-tab", "chat");
     });
   });
 }

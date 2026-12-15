@@ -27,28 +27,80 @@ Block-level elements in rendered Markdown, AsciiDoc and HTML previews SHALL know
 - **THEN** a quote from it names the nearest traced ancestor's line range
 
 ### Requirement: One quote format serves every marking interaction
-Every quote SHALL contain the workspace-relative path, the line range when known, the quoted text, and for picked elements the element path. It SHALL be inserted into the composer as editable plain text that names its source, followed by space for the user's note.
-
-#### Scenario: A quote lands in the composer
-- **WHEN** the user adds a quote from `docs/page.html` lines 42–57
-- **THEN** the selected conversation's draft gains text naming `docs/page.html`, the lines, the element path and the quoted text
-- **AND** the caret is placed after it so the user can type a note
-- **AND** existing draft text is kept
+Every quote SHALL contain the workspace-relative path, the line range when known, the quoted text, and for picked elements the element path, as plain text that names its source. The same format SHALL be read back from a sent message's text, so that a quote is recognised wherever only the text exists.
 
 #### Scenario: A quote without known lines still names the file
 - **WHEN** a quote's lines cannot be determined
-- **THEN** the inserted text names the file and the quoted text and omits the line range
+- **THEN** the quote names the file and the quoted text and omits the line range
 
-#### Scenario: Long quoted text is shortened
-- **WHEN** the selected text exceeds the quote length limit
-- **THEN** the quote keeps its start and end, marks the omission, and keeps the full line range
+#### Scenario: A quote reads back as written
+- **WHEN** a message's text is the user's words followed by quotes in the quote format
+- **THEN** reading it back yields the same words and the same quotes, in order
+- **AND** a text without a quote reads back as all words
+
+### Requirement: Marked quotes are attachments of the draft
+Every marked quote (a text selection, a set of picked elements, or a review comment) SHALL be attached to the selected conversation's draft as a quote attachment, shown as a chip in the composer's attachments strip beside staged images. Attaching a quote SHALL NOT change the draft's text.
+
+#### Scenario: A quote lands in the composer as a chip
+- **WHEN** the user adds a quote from `docs/page.html` lines 42–57
+- **THEN** the selected conversation's composer shows a chip naming `page.html`, the lines and the element path
+- **AND** the draft's text is unchanged
+
+### Requirement: Quote chips name, show and remove their quote
+Each quote chip SHALL name the file and the place (the line range and element path, or the number of elements of a set). It SHALL be a button whose accessible name says "Quote from <file>, <place>" and which opens the full quote read-only, and it SHALL have its own remove control. The strip's count SHALL name images and quotes separately.
+
+#### Scenario: A chip opens its quote and can be removed
+- **WHEN** the user chooses a quote chip
+- **THEN** the full quote is shown read-only
+- **AND** choosing the chip's remove control removes that quote only
+
+#### Scenario: The count names images and quotes
+- **WHEN** a draft holds one image and two quotes and the touch composer shows its attachments as a count
+- **THEN** the count reads "1 image, 2 quotes"
+
+### Requirement: Quote attachments are kept with the draft
+Quote attachments SHALL be kept with the draft's text in this browser, per conversation: they survive a reload and are cleared when the message is sent. When a sent message returns to the composer (a refused send, an edited pending message, a restored history entry), its quotes SHALL return as quote attachments.
+
+#### Scenario: Quotes survive a reload
+- **WHEN** the user reloads the page with two quotes attached to a conversation's draft
+- **THEN** that conversation's composer still shows both chips
+
+#### Scenario: A refused send returns its quotes
+- **WHEN** a message with a quote is refused by the agent
+- **THEN** the typed text returns to the draft and the quote returns as a chip
+
+### Requirement: Quotes are sent as text after the user's words
+On send, the composer SHALL send one plain-text message: the typed text, then each attached quote in the order added, separated by blank lines, so every agent receives the quotes as text. A message with quotes and no typed text SHALL be sendable.
+
+#### Scenario: Quotes follow the typed text
+- **WHEN** the draft reads "Please fix:" with two quotes attached and the user sends it
+- **THEN** the agent receives "Please fix:" followed by the two quotes as text, in the order added
+- **AND** the composer's text and quotes are cleared
+
+#### Scenario: A message of only quotes
+- **WHEN** the draft has no text and one quote attached
+- **THEN** Send is enabled and sends the quote
+
+### Requirement: The prompt size limit covers the quotes
+A message whose typed text with its quotes exceeds the chat prompt byte limit SHALL NOT be sent. The composer SHALL say so, naming the size and the limit, and keep the text and the quotes.
+
+#### Scenario: Too large to send
+- **WHEN** the typed text with the attached quotes exceeds the chat prompt byte limit
+- **THEN** nothing is sent, a message names the size and the limit, and the text and quotes stay
+
+### Requirement: Sent quotes show as chips in the timeline
+A user message, pending message or queued message with quotes SHALL show the typed text with the quotes as chips under it, also when the message is read back from the agent's own history. A message without quotes SHALL render as before.
+
+#### Scenario: The timeline shows sent quotes as chips
+- **WHEN** a message with two quotes has been sent, and later the page is reloaded
+- **THEN** the message shows the typed text and two chips under it, each opening its quote
 
 ### Requirement: Several picked elements make one combined quote
 Several picked elements SHALL make one quote that names the path once and lists every element, in document order, with its element path, its line range when known and its text. A combined quote SHALL take at most 32 KiB of UTF-8, half the chat prompt limit: its elements' text is shortened to fit, and elements that still do not fit are left out with a marker saying how many.
 
 #### Scenario: Several elements make one combined quote
 - **WHEN** the user adds two picked elements of `docs/page.html`, a heading on line 7 and a paragraph on line 8
-- **THEN** the draft gains one quote that names `docs/page.html` once, then the heading's element path, line and text, then the paragraph's
+- **THEN** the draft gains one quote attachment, shown as one chip naming "2 elements", whose quote names `docs/page.html` once, then the heading's element path, line and text, then the paragraph's
 - **AND** the elements are listed in document order, whatever order they were picked in
 
 #### Scenario: A combined quote stays within its size limit
@@ -60,7 +112,7 @@ Selecting text in a rendered preview SHALL show an "Add to chat" action near the
 
 #### Scenario: Add a text selection on desktop
 - **WHEN** the user selects a sentence in rendered Markdown and chooses "Add to chat"
-- **THEN** a quote for the sentence is added to the selected conversation's draft
+- **THEN** a quote for the sentence is attached to the selected conversation's draft
 - **AND** the preview stays in view and a confirmation offers to open the chat
 
 #### Scenario: Add a text selection in touch mode
@@ -71,7 +123,7 @@ Selecting text in a rendered preview SHALL show an "Add to chat" action near the
 #### Scenario: No conversation selected
 - **WHEN** no conversation is selected and the user chooses "Add to chat"
 - **THEN** the agent menu for a new conversation opens with the last-used agent preselected
-- **AND** choosing an agent creates the conversation and its draft contains the quote
+- **AND** choosing an agent creates the conversation and its draft holds the quote
 - **AND** dismissing the menu adds nothing and creates nothing
 
 ### Requirement: Elements can be picked like an inspector
@@ -135,11 +187,12 @@ While the picker is on, a one-finger drag over the preview SHALL draw a box and 
 - **THEN** the preview scrolls
 
 ### Requirement: Review mode collects comments and sends them together
-Review mode SHALL let the user pin comments to selections or picked elements of the shown document, list them with their quotes, edit or remove them, and insert them all as one draft message. A set of several picked elements SHALL pin one comment that refers to all of them, listing each element's place and quote; it is sent as one combined quote followed by its note.
+Review mode SHALL let the user pin comments to selections or picked elements of the shown document, list them with their quotes, edit or remove them, and attach them all to the chat draft, one quote attachment per comment holding its quote followed by its note, in document order. A set of several picked elements SHALL pin one comment that refers to all of them, listing each element's place and quote; it is sent as one combined quote followed by its note.
 
 #### Scenario: Send a review
 - **WHEN** the user pins three comments to a document and chooses "Send to chat"
-- **THEN** the selected conversation's draft gains one message listing the three quotes, each followed by its comment, in document order
+- **THEN** the selected conversation's draft gains three quote attachments in document order, each holding its quote followed by its comment
+- **AND** the draft's text is unchanged
 - **AND** the review's comments are cleared after insertion
 
 #### Scenario: Comments survive a reload
@@ -153,7 +206,7 @@ Review mode SHALL let the user pin comments to selections or picked elements of 
 #### Scenario: Several marked elements pin one comment
 - **WHEN** review mode is on and the user marks a heading and a paragraph and chooses "Add comment on 2"
 - **THEN** one comment is pinned, listing both elements' places and quotes in document order
-- **AND** "Send to chat" inserts one combined quote for both elements followed by the comment's note
+- **AND** "Send to chat" attaches one combined quote for both elements followed by the comment's note
 
 #### Scenario: Each quote of a comment on several elements is checked
 - **WHEN** the file changes so only one of a comment's quoted elements no longer appears at its lines

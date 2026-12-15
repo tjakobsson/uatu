@@ -16601,7 +16601,7 @@ describe("immediate steering (add-antigravity-chat D9)", () => {
       declares: capability => capability !== "steering", commands: () => [], commandsAvailable: () => true, reloadCommands: async () => true,
       agentId: () => "fake", refreshCommands: () => {}, configuration: () => ({ value: {}, stage: undefined }), consumeConfiguration: () => {},
       imageSupport: () => ({ supported: true }), refresh: async () => true,
-    }, client, { read: id => texts.get(id) ?? "", write: (id, text) => { texts.set(id, text); } }, {
+    }, client, { read: id => texts.get(id) ?? "", write: (id, text) => { texts.set(id, text); }, readQuotes: () => [], writeQuotes: () => {} }, {
       changed: () => {}, error: message => { errors.push(message); }, note: () => {}, announce: () => {}, accepted: () => {}, heldByHold: () => {},
     }, { create: () => "blob:preview", release: () => {}, id: () => "request-1" });
     try {

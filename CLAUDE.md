@@ -39,8 +39,11 @@ src/
 │                   an agent task's live child transcript, a shell task's
 │                   output tail, and the re-read from disk that follows a
 │                   run which streams nothing; draft-insert is how the
-│                   preview adds a quote to the selected (or a new)
-│                   conversation's draft; surface says whether the
+│                   preview attaches quotes to the selected (or a new)
+│                   conversation's draft, never as draft text;
+│                   quote-chip renders a quote attachment as a chip (the
+│                   composer strip, sent and queued messages) and opens
+│                   it read-only; surface says whether the
 │                   chat is the surface in front, which the hub switcher's
 │                   viewed acknowledgement also reads; login-action says
 │                   where a missing login is fixed: the Hub's Settings, or
@@ -181,7 +184,8 @@ src/
 │                   restyling it in place; render-badge is the header's
 │                   "Agent is viewing this file" badge;
 │                   marking for chat: quote (the one quote format, also
-│                   for several elements), marking
+│                   for several elements, the prompt quotes are sent in,
+│                   and the parser that reads them back), marking
 │                   (what can be marked, adding a quote, the confirmation),
 │                   add-to-chat (the selection action), element-picker;
 │                   review mode: review (toggle and panel), review-store

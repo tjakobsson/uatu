@@ -1,7 +1,8 @@
-// The one quote format every marking interaction inserts into the chat
-// composer (design D5): the workspace-relative path, the source lines when
-// known, the element path for picked elements, and the quoted text as a
-// Markdown block quote. Pure, so the format is unit-tested in one place.
+// The one quote format every marking interaction attaches to the chat
+// composer's draft (design D5): the workspace-relative path, the source lines
+// when known, the element path for picked elements, and the quoted text as a
+// Markdown block quote. Pure, so the format, the prompt it is sent in and its
+// parser are unit-tested in one place.
 //
 //   In `docs/page.html` lines 42–57 (`main > section.pricing > h2`):
 //   > Choose your plan
@@ -127,4 +128,172 @@ export function formatQuoteSet(set: QuoteSet, byteLimit = QUOTE_SET_BYTES): stri
     if (byteLength(text) <= byteLimit) return text;
   }
   return formatParts(set, Math.min(1, set.parts.length), smallest);
+}
+
+// --- Reading quotes back ----------------------------------------------------
+//
+// A marked quote reaches the chat as an attachment: the composer keeps each
+// quote's text beside the draft, and on send the text follows the user's own
+// words (quotedPrompt). The agent only ever sees the flat prompt, and a
+// replayed message has nothing else, so the timeline reads the quotes back
+// out of the text by their format (splitQuotedPrompt). A review comment's
+// note, written after its quote, belongs to that quote.
+
+// What a quote's first block says about where it was taken.
+export type QuoteHead = {
+  path: string;
+  lines: QuoteLines | null;
+  elementPath: string | null;
+  // A combined quote's element count, null for a single quote.
+  elements: number | null;
+  // The text after the quote block (a review comment's note), or null.
+  note: string | null;
+};
+
+// The code span starting at `line[start]`: its value and the index after it.
+function readCodeSpan(line: string, start: number): { value: string; end: number } | null {
+  let open = start;
+  while (line[open] === "`") open++;
+  const size = open - start;
+  if (size === 0) return null;
+  let cursor = open;
+  while (cursor < line.length) {
+    const next = line.indexOf("`", cursor);
+    if (next < 0) return null;
+    let close = next;
+    while (line[close] === "`") close++;
+    if (close - next === size) {
+      const inner = line.slice(open, next);
+      const padded = inner.length >= 2 && inner.startsWith(" ") && inner.endsWith(" ") && (inner[1] === "`" || inner.at(-2) === "`");
+      return { value: padded ? inner.slice(1, -1) : inner, end: close };
+    }
+    cursor = close;
+  }
+  return null;
+}
+
+const LINES = /^(?:line (\d+)|lines (\d+)–(\d+))/;
+
+// A lines label at `text[0]`: the lines and the rest of the text.
+function readLines(text: string): { lines: QuoteLines; rest: string } | null {
+  const match = LINES.exec(text);
+  if (!match) return null;
+  const lines = match[1] ? { start: Number(match[1]), end: Number(match[1]) } : { start: Number(match[2]), end: Number(match[3]) };
+  return { lines, rest: text.slice(match[0].length) };
+}
+
+type Header = { path: string; lines: QuoteLines | null; elementPath: string | null; elements: number | null };
+
+// A quote's location line (`In `path` lines 3–4 (`p`):`, or a combined
+// quote's `In `path`, 2 elements:`).
+function readHeader(line: string): Header | null {
+  if (!line.startsWith("In ")) return null;
+  const path = readCodeSpan(line, 3);
+  if (!path) return null;
+  let rest = line.slice(path.end);
+  const set = /^, (\d+) elements:$/.exec(rest);
+  if (set) return { path: path.value, lines: null, elementPath: null, elements: Number(set[1]) };
+  let lines: QuoteLines | null = null;
+  if (rest.startsWith(" line")) {
+    const read = readLines(rest.slice(1));
+    if (!read) return null;
+    lines = read.lines;
+    rest = read.rest;
+  }
+  let elementPath: string | null = null;
+  if (rest.startsWith(" (")) {
+    const span = readCodeSpan(rest, 2);
+    if (!span || rest[span.end] !== ")") return null;
+    elementPath = span.value;
+    rest = rest.slice(span.end + 1);
+  }
+  return rest === ":" ? { path: path.value, lines, elementPath, elements: null } : null;
+}
+
+// A combined quote's element line (`Element `p`, line 3:`).
+function isElementLine(line: string): boolean {
+  if (!line.startsWith("Element")) return false;
+  let rest = line.slice("Element".length);
+  if (rest.startsWith(" `")) {
+    const span = readCodeSpan(rest, 1);
+    if (!span) return false;
+    rest = rest.slice(span.end);
+  }
+  if (rest.startsWith(", ")) {
+    const read = readLines(rest.slice(2));
+    if (!read) return false;
+    rest = read.rest;
+  }
+  return rest === ":";
+}
+
+const isQuoteLine = (line: string | undefined) => line !== undefined && (line === ">" || line.startsWith("> "));
+const MORE = /^\((\d+) more elements? not quoted: the quote reached its size limit\.\)$/;
+
+// The quote block starting at `lines[start]`: its header and the index after
+// its last line, or null when no quote starts there.
+function readBlock(lines: readonly string[], start: number): { header: Header; end: number } | null {
+  const header = readHeader(lines[start]!);
+  if (!header) return null;
+  let cursor = start + 1;
+  const quoted = () => {
+    if (!isQuoteLine(lines[cursor])) return false;
+    while (isQuoteLine(lines[cursor])) cursor++;
+    return true;
+  };
+  if (header.elements === null) return quoted() ? { header, end: cursor } : null;
+  let kept = 0;
+  while (lines[cursor] === "" && isElementLine(lines[cursor + 1] ?? "")) {
+    cursor += 2;
+    if (!quoted()) return null;
+    kept++;
+  }
+  let left = 0;
+  const more = lines[cursor] === "" ? MORE.exec(lines[cursor + 1] ?? "") : null;
+  if (more) {
+    left = Number(more[1]);
+    cursor += 2;
+  }
+  return kept > 0 && kept + left === header.elements ? { header, end: cursor } : null;
+}
+
+const startsBlock = (lines: readonly string[], index: number) => (index === 0 || lines[index - 1] === "") && readBlock(lines, index) !== null;
+
+// Where a quote's text says it was taken, or null when `text` does not start
+// with a quote.
+export function parseQuote(text: string): QuoteHead | null {
+  const lines = text.split("\n");
+  const block = readBlock(lines, 0);
+  if (!block) return null;
+  const note = lines.slice(block.end).join("\n").trim();
+  return { ...block.header, note: note || null };
+}
+
+// The prompt a message with quotes sends: the user's own words, then each
+// quote in the order added, separated by blank lines. Without quotes the
+// text is sent exactly as typed.
+export function quotedPrompt(text: string, quotes: readonly string[]): string {
+  if (quotes.length === 0) return text;
+  const typed = text.replace(/\s+$/, "");
+  return [...(typed.trim() ? [typed] : []), ...quotes].join("\n\n");
+}
+
+// quotedPrompt read back: the user's words and the quotes after them. A
+// message without a quote is all text. A quote starts a paragraph; whatever
+// follows it up to the next quote (a review note) stays with it.
+export function splitQuotedPrompt(prompt: string): { text: string; quotes: string[] } {
+  if (!prompt.startsWith("In `") && !prompt.includes("\nIn `")) return { text: prompt, quotes: [] };
+  const lines = prompt.split("\n");
+  let first = 0;
+  while (first < lines.length && !startsBlock(lines, first)) first++;
+  if (first === lines.length) return { text: prompt, quotes: [] };
+  const quotes: string[] = [];
+  let start = first;
+  while (start < lines.length) {
+    let next = readBlock(lines, start)!.end;
+    while (next < lines.length && !startsBlock(lines, next)) next++;
+    quotes.push(lines.slice(start, next).join("\n").replace(/\s+$/, ""));
+    start = next;
+  }
+  return { text: lines.slice(0, first).join("\n").replace(/\s+$/, ""), quotes };
 }

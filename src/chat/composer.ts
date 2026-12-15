@@ -1,4 +1,6 @@
+import { quotedPrompt, splitQuotedPrompt } from "../preview/quote";
 import { boundedSet } from "../shared/bounded-map";
+import { CHAT_PROMPT_BYTES } from "../shared/chat-limits";
 import { ChatTransportError, ChatConnectionInterruptedError, STEER_ALREADY_DELIVERED_CODE, STEER_WITHDRAWAL_UNCONFIRMED_CODE } from "./client";
 import type { ChatApiClient } from "./client";
 import { AutomaticBackgroundNotices, actionOrigin, automaticBackgroundNote } from "./automatic-background";
@@ -44,10 +46,14 @@ export interface ComposerConversation {
 }
 
 /** Storage adapter owns persistence and the visible textarea, never capture or
- * restoration policy. Writes to another conversation must not touch its field. */
+ * restoration policy. Writes to another conversation must not touch its field.
+ * A draft is its typed text and its quote attachments (the preview's marked
+ * quotes, each the text preview/quote.ts formats), kept with the text. */
 export interface ComposerDrafts {
   read(id: string): string;
   write(id: string, text: string): void;
+  readQuotes(id: string): readonly string[];
+  writeQuotes(id: string, quotes: readonly string[]): void;
 }
 
 export type ComposerChange = "state" | "attachments" | "pending" | "projection" | "accepted" | "restored" | "draft" | "submit" | "edit" | "history";
@@ -115,6 +121,18 @@ export class Composer {
   get submitting(): boolean { return this.busy; }
   edit(text: string): void { const id = this.conversation.selected(); if (id) this.drafts.write(id, text); }
   pendingAttachments(id = this.conversation.selected()): readonly PendingAttachment[] { return id ? this.attachments.get(id) ?? [] : []; }
+  pendingQuotes(id = this.conversation.selected()): readonly string[] { return id ? this.drafts.readQuotes(id) : []; }
+  /** Attaches quotes, after those already staged, to a conversation's draft. */
+  attachQuotes(id: string, quotes: readonly string[]): void {
+    if (!quotes.length || this.disposed) return;
+    this.drafts.writeQuotes(id, [...this.drafts.readQuotes(id), ...quotes.map(quote => quote.replace(/\s+$/, ""))]);
+    this.changed("attachments", id);
+  }
+  removeQuote(index: number): void {
+    const id = this.conversation.selected(); if (!id) return;
+    this.drafts.writeQuotes(id, this.drafts.readQuotes(id).filter((_, position) => position !== index));
+    this.changed("attachments");
+  }
   unavailableAttachments(id = this.conversation.selected()): readonly MessageAttachment[] { return id ? this.unavailable.get(id) ?? [] : []; }
   uploading(id: string): boolean { return this.staging.has(id); }
   withdrawalRetries(id: string): Pick<ReadonlySet<string>, "has"> | undefined { return this.withdrawals.get(id); }
@@ -305,7 +323,11 @@ export class Composer {
     return current;
   }
 
-  private merge(id: string, text: string): void {
+  /** Returns a sent prompt to the draft ahead of anything newer: its typed
+   * text, and the quotes it carried as quote attachments again. */
+  private merge(id: string, prompt: string): void {
+    const { text, quotes } = splitQuotedPrompt(prompt);
+    if (quotes.length) this.drafts.writeQuotes(id, [...quotes, ...this.drafts.readQuotes(id)]);
     if (!text.trim()) return;
     const newer = this.drafts.read(id);
     this.drafts.write(id, newer.trim() ? `${text}\n${newer}` : text);
@@ -338,13 +360,23 @@ export class Composer {
       }
       await this.history(history, id); return;
     }
-    if (!text.trim() && !this.pendingAttachments(id).length && !this.staging.has(id)) return;
-    await this.send(id, text, options);
+    const quotes = this.drafts.readQuotes(id);
+    if (!text.trim() && !quotes.length && !this.pendingAttachments(id).length && !this.staging.has(id)) return;
+    // The prompt route's limit, checked on what would be sent: the typed
+    // text and the quotes after it. Nothing is cleared.
+    const bytes = new TextEncoder().encode(quotedPrompt(text, quotes)).length;
+    if (bytes > CHAT_PROMPT_BYTES) {
+      const size = (value: number) => `${Math.ceil(value / 1024)} KiB`;
+      this.presentation.error(`This message is too large to send: ${size(bytes)}${quotes.length ? " with its quotes" : ""}, and the limit is ${size(CHAT_PROMPT_BYTES)}. ${quotes.length ? "Remove a quote or shorten the text" : "Shorten the text"}, then send again.`, id);
+      return;
+    }
+    await this.send(id, quotedPrompt(text, quotes), options);
   }
+  /** `text` is the whole prompt: the typed text with the draft's quotes. */
   private async send(id: string, text: string, options: { delivery?: MessageDelivery; byHold?: boolean }): Promise<void> {
     const refusals = this.refusals.get(id) ?? 0;
     // Clear before any yield: edits while uploads drain belong to the next draft.
-    this.busy = true; this.presentation.error(null); this.drafts.write(id, ""); this.changed("draft", id);
+    this.busy = true; this.presentation.error(null); this.drafts.write(id, ""); this.drafts.writeQuotes(id, []); this.changed("draft", id); this.changed("attachments", id);
     try {
       let tail = this.staging.get(id);
       if (tail) {
@@ -582,7 +614,7 @@ export class Composer {
   private loadPending(id: string, entry: QueuedMessage): void {
     const { available, unavailable } = this.convertStoredAttachments(entry.attachments ?? []);
     this.putAttachments(id, [...this.pendingAttachments(id), ...available]); this.putUnavailable(id, [...this.unavailableAttachments(id), ...unavailable]);
-    if (entry.text) { const newer = this.drafts.read(id); this.drafts.write(id, newer.trim() ? `${entry.text}\n${newer}` : entry.text); }
+    this.merge(id, entry.text);
     this.changed("edit", id);
   }
   private async pendingFailed(error: unknown, id: string, entry: QueuedMessage, uncertainty: "withdrawal" | "steer" | undefined, operation: string, label: string, pending: PendingQueueAction): Promise<void> {
@@ -709,8 +741,11 @@ export class Composer {
     this.putAttachments(id, []);
     this.putUnavailable(id, []);
     const restored = result.restoredDraft ?? { text: "" };
-    // History deliberately replaces, rather than merges, this conversation's draft.
-    this.drafts.write(id, restored.text);
+    // History deliberately replaces, rather than merges, this conversation's
+    // draft, quotes included.
+    const draft = splitQuotedPrompt(restored.text);
+    this.drafts.write(id, draft.text);
+    this.drafts.writeQuotes(id, draft.quotes);
     const { available, unavailable } = this.convertStoredAttachments(restored.attachments ?? []);
     this.putAttachments(id, available);
     this.putUnavailable(id, unavailable);

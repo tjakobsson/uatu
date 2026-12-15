@@ -1,11 +1,12 @@
 // Review mode (design D5): a toggle in the preview action bar. While it is
 // on, "Add to chat" and the element picker pin a review comment (its quote,
 // or one quote for each element of a marked set, and an editable note)
-// instead of writing to the chat draft, and the review
+// instead of going to the chat, and the review
 // panel lists the pending comments — a popover under the toggle on desktop,
-// a sheet above the tab bar in touch mode. "Send to chat" puts them all into
-// one draft message, in document order, and then clears them (a note edited
-// while the send was pending stays, with its newer text).
+// a sheet above the tab bar in touch mode. "Send to chat" attaches them all
+// to the chat draft, one quote attachment per comment (its quote followed by
+// its note), in document order, and then clears them (a note edited while
+// the send was pending stays, with its newer text).
 //
 // Comments live on the Hub per user and workspace (review-store.ts), so
 // review mode exists only on a Hub-served workspace page. Every page of the
@@ -14,7 +15,7 @@
 // flagged per quote) or its file is missing is decided here, against what
 // this page currently shows.
 
-import { addToChatDraft } from "../chat/draft-insert";
+import { addQuotesToChat } from "../chat/draft-insert";
 import { appBasePath, appUrl, hubUrl, isHubPage, workspaceIdFromBasePath } from "../shared/app-url";
 import { CHAT_PROMPT_BYTES } from "../shared/chat-limits";
 import { reviewAnchors, type ReviewAnchor, type ReviewComment } from "../shared/review-comments";
@@ -27,8 +28,8 @@ import { tabBarBottomInset } from "../shell/tab-bar";
 import { uiMode } from "../shell/ui-mode";
 import { contextualAppUrl } from "../shell/watch-context";
 import { markingTarget, onMarkingChange, setQuoteInterceptor, showConfirmation, shownPath } from "./marking";
-import type { QuoteSet } from "./quote";
-import { htmlSourceTextAt, outdatedAnchors, pinnedComment, refusalMessage, renderedTextAt, reviewGroups, reviewMessage } from "./review-model";
+import { quotedPrompt, type QuoteSet } from "./quote";
+import { htmlSourceTextAt, outdatedAnchors, pinnedComment, refusalMessage, renderedTextAt, reviewGroups, reviewQuotes } from "./review-model";
 import { ReviewStore } from "./review-store";
 
 const NOTE_SAVE_DELAY_MS = 600;
@@ -220,13 +221,13 @@ async function send(): Promise<void> {
   if (!store || store.comments.length === 0) return;
   const stored = store.comments;
   const comments = stored.map(comment => (dirtyNotes.has(comment.id) ? { ...comment, note: dirtyNotes.get(comment.id)! } : comment));
-  const message = reviewMessage(comments, shownPath());
-  if (new TextEncoder().encode(message).length > CHAT_PROMPT_BYTES) {
+  const quotes = reviewQuotes(comments, shownPath());
+  if (new TextEncoder().encode(quotedPrompt("", quotes)).length > CHAT_PROMPT_BYTES) {
     showMessage(`The review is too large for one chat message (the limit is ${CHAT_PROMPT_BYTES / 1024} KiB). Remove or shorten some comments, then send again.`);
     return;
   }
   const basesBefore = new Map(editBases);
-  const added = await addToChatDraft(message, { anchor: sendButton.getBoundingClientRect() });
+  const added = await addQuotesToChat(quotes, { anchor: sendButton.getBoundingClientRect() });
   if (!added) return;
   // A note this tab edited while the agent was being chosen or the
   // conversation created (still typed, or typed and saved since) is newer

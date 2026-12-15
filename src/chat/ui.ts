@@ -22,6 +22,7 @@ import { notificationAwaiting, notificationConversation } from "./notification-n
 import { setActiveTab } from "../shell/tab-bar";
 import { expandChatPanel, isChatPanelOpen } from "./surface";
 import { createChatDraftSink, registerChatDraftSink } from "./draft-insert";
+import { attachmentCountLabel, openQuoteDialog, QUOTE_CHIP_SELECTOR, quoteChipLabel, quoteChipMarkup, readQuoteChip } from "./quote-chip";
 import { personalTopic } from "../shell/personal-live";
 import { CHAT_SURFACE_ACTIVE_EVENT, chatSurfaceInView } from "./surface-visibility";
 import { newRequestId } from "./ids";
@@ -82,6 +83,9 @@ const REFRESH_RETRY_MAX_MS = 5_000;
 type Presentation = {
   selectedId?: string;
   drafts: Record<string, string>;
+  // Each draft's quote attachments (the preview's marked quotes), kept and
+  // pruned with its text.
+  quotes: Record<string, string[]>;
   expanded: string[];
   anchors: Record<string, TimelineAnchor | Extract<TimelinePosition, { kind: "paused" }>>;
   workingSince: Record<string, number>;
@@ -107,7 +111,7 @@ type Announcer = ((message: string, error?: boolean) => void) & {
   spoken: Set<() => void>;
 };
 
-const EMPTY_PRESENTATION: Presentation = { drafts: {}, expanded: [], anchors: {}, workingSince: {}, dismissedSubagents: {} };
+const EMPTY_PRESENTATION: Presentation = { drafts: {}, quotes: {}, expanded: [], anchors: {}, workingSince: {}, dismissedSubagents: {} };
 
 export function initChat(api = new ChatApiClient()): void {
   let notificationTarget = notificationConversation(window.location?.search ?? "");
@@ -1022,6 +1026,7 @@ export function initChat(api = new ChatApiClient()): void {
     // boot must not wipe every stored draft.
     if (conversations.length > 0) {
       for (const key of Object.keys(presentation.drafts)) if (!known.has(key)) delete presentation.drafts[key];
+      for (const key of Object.keys(presentation.quotes)) if (!known.has(key)) delete presentation.quotes[key];
       for (const key of Object.keys(presentation.anchors)) if (!known.has(key)) delete presentation.anchors[key];
       for (const key of Object.keys(presentation.workingSince)) if (!known.has(key)) delete presentation.workingSince[key];
       for (const key of Object.keys(presentation.dismissedSubagents)) if (!known.has(key)) delete presentation.dismissedSubagents[key];
@@ -2132,6 +2137,12 @@ export function initChat(api = new ChatApiClient()): void {
       if (activeConversationId() === id && input.value !== text) { input.value = text; slashQueryActive = false; autosize(input); }
       save();
     },
+    readQuotes: (id: string): readonly string[] => presentation.quotes[id] ?? [],
+    writeQuotes: (id: string, quotes: readonly string[]) => {
+      if (quotes.length) presentation.quotes[id] = [...quotes];
+      else delete presentation.quotes[id];
+      save();
+    },
   };
   const composer = new Composer({
     selected: activeConversationId, read: () => projection,
@@ -2213,12 +2224,14 @@ export function initChat(api = new ChatApiClient()): void {
     if (!attachmentsStrip) return;
     const entries = currentPendingAttachments();
     const unavailable = currentUnavailableAttachments();
+    const quotes = composer.pendingQuotes();
     attachmentsStrip.textContent = "";
-    const staged = entries.length + unavailable.length;
+    const images = entries.length + unavailable.length;
+    const staged = images + quotes.length;
     attachmentsStrip.hidden = staged === 0;
     if (attachmentCount) {
       attachmentCount.hidden = staged === 0;
-      attachmentCount.textContent = `${staged} ${staged === 1 ? "image" : "images"}`;
+      attachmentCount.textContent = attachmentCountLabel(images, quotes.length);
     }
     for (const entry of entries) {
       const item = document.createElement("span");
@@ -2278,6 +2291,22 @@ export function initChat(api = new ChatApiClient()): void {
       item.append(placeholder, name, remove);
       attachmentsStrip.append(item);
     }
+    // Quote attachments: the chip opens the quote (the delegated listener
+    // below); × removes it from the draft.
+    quotes.forEach((quote, index) => {
+      const item = document.createElement("span");
+      item.className = "chat-attachment chat-quote-attachment";
+      item.setAttribute("role", "listitem");
+      item.innerHTML = quoteChipMarkup(quote);
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "chat-attachment-remove";
+      remove.setAttribute("aria-label", `Remove ${quoteChipLabel(quote).name.replace(/^Quote/, "quote")}`);
+      remove.textContent = "\u00d7";
+      remove.addEventListener("click", () => composer.removeQuote(index));
+      item.append(remove);
+      attachmentsStrip.append(item);
+    });
   };
 
   // A typeless file stays a candidate — the staging gate and the upload
@@ -2320,6 +2349,14 @@ export function initChat(api = new ChatApiClient()): void {
     const kind = chatMediaKind(attachment.type);
     // A click with no pointer detail is Enter or Space on the thumbnail button.
     openChatMedia({ source: attachment.source, name: attachment.name, kind, opener: view, viaKeyboard: event.detail === 0 });
+  });
+
+  // Quote chips, in the composer strip and under sent, pending and queued
+  // messages alike, open their quote read-only.
+  surface.addEventListener("click", event => {
+    const chip = event.target instanceof Element ? event.target.closest<HTMLElement>(QUOTE_CHIP_SELECTOR) : null;
+    const quote = chip && readQuoteChip(chip);
+    if (chip && quote !== null) openQuoteDialog(quote, chip);
   });
 
   attachButton?.addEventListener("click", () => {
@@ -2803,7 +2840,7 @@ export function initChat(api = new ChatApiClient()): void {
       asideButton.disabled = !projection || Boolean(activeId && composer.sideGenerating(activeId));
       asideButton.textContent = activeId && composer.sideGenerating(activeId) ? "Side answer…" : activeId && composer.sideAnswer(activeId)?.failed ? "Side question failed" : "Side answer ready";
     }
-    const hasContent = Boolean(input.value.trim()) || currentPendingAttachments().length > 0
+    const hasContent = Boolean(input.value.trim()) || currentPendingAttachments().length > 0 || composer.pendingQuotes().length > 0
       || (activeId !== null && composer.uploading(activeId));
     // Initial openings wait for a snapshot. After failure, keep that
     // conversation's private draft editable through explicit read retries.
@@ -3645,24 +3682,18 @@ export function initChat(api = new ChatApiClient()): void {
     await createConversationWith(chosenAgent, true);
   });
 
-  // The preview's quotes (draft-insert.ts): appended to the selected
+  // The preview's quotes (draft-insert.ts): attached to the selected
   // conversation's draft, or, with none selected, to a new conversation's
-  // after the agent menu. The caret goes to the end without taking focus, so
-  // the preview stays where the user is working.
+  // after the agent menu. Focus stays where it is, so the preview stays where
+  // the user is working.
   registerChatDraftSink(createChatDraftSink({
     ready: () => bootstrap(),
     selected: () => activeConversationId(),
-    read: draftStore.read,
-    write: draftStore.write,
     create: async options => {
       const chosenAgent = await chooseAgentForCreation(options.anchor);
       return chosenAgent === null ? null : createConversationWith(chosenAgent, false);
     },
-    placeCaret: id => {
-      if (activeConversationId() !== id) return;
-      input.setSelectionRange(input.value.length, input.value.length);
-      syncControls();
-    },
+    attach: (id, quotes) => composer.attachQuotes(id, quotes),
   }));
 
   renameButton?.addEventListener("click", () => {
@@ -6074,12 +6105,17 @@ function readPresentation(storage: Storage | null): Presentation {
       lastAgentId: typeof value.lastAgentId === "string" ? value.lastAgentId : undefined,
       receiptView: parseReceiptView(value.receiptView),
       drafts: value.drafts && typeof value.drafts === "object" ? value.drafts : {},
+      quotes: parseStoredQuotes(value.quotes),
       expanded: Array.isArray(value.expanded) ? value.expanded.filter(item => typeof item === "string") : [],
       anchors: parseStoredPositions(value.anchors),
       workingSince: parseStoredTimestamps(value.workingSince),
       dismissedSubagents: parseStoredIdLists(value.dismissedSubagents),
     };
   } catch { return structuredClone(EMPTY_PRESENTATION); }
+}
+
+function parseStoredQuotes(value: unknown): Record<string, string[]> {
+  return Object.fromEntries(Object.entries(parseStoredIdLists(value)).filter(([, quotes]) => quotes.length > 0));
 }
 
 function parseStoredIdLists(value: unknown): Record<string, string[]> {

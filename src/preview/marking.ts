@@ -1,6 +1,7 @@
 // Marking the rendered preview for the chat (design D5): what can be marked
 // right now, turning a selection or a set of marked elements into one quote
-// in the chat composer, and the confirmation that offers to open the chat.
+// attached to the chat composer's draft, and the confirmation that offers to
+// open the chat.
 //
 // Rendered Markdown and AsciiDoc are marked in this page's DOM (the
 // rendered pane is the root); rendered HTML through the frame bridge. The
@@ -8,7 +9,7 @@
 // (element-picker.ts) build on this.
 
 import { expandChatPanel } from "../chat/surface";
-import { addToChatDraft } from "../chat/draft-insert";
+import { addQuotesToChat } from "../chat/draft-insert";
 import { getSelectedDestination } from "../shell/selection";
 import { appState } from "../shell/state";
 import { setActiveTab, tabBarBottomInset } from "../shell/tab-bar";
@@ -85,7 +86,7 @@ export function shownPath(): string {
 
 // Review mode (review.ts) takes marked quotes over: while it is on, a
 // selection or a set of picked elements pins one review comment instead of
-// going to the draft, and the marking actions say so.
+// going to the chat, and the marking actions say so.
 export type QuoteInterceptor = (set: QuoteSet, anchor: DOMRect) => Promise<boolean>;
 let interceptor: QuoteInterceptor | null = null;
 
@@ -100,8 +101,8 @@ export function markingActionLabel(count = 1): string {
   return count > 1 ? `Add ${count} to chat` : "Add to chat";
 }
 
-// Adds one quote for `elements` (a selection, or picked elements in document
-// order) to the chat draft and confirms it (or, in review mode, pins them as
+// Attaches one quote for `elements` (a selection, or picked elements in
+// document order) to the chat draft and confirms it (or, in review mode, pins them as
 // one comment). `anchor` places the agent menu when a new conversation has to
 // be chosen. Resolves false when nothing was added. A frame's elements name
 // the page in the frame, which may not be the file the preview opened.
@@ -117,7 +118,7 @@ export async function addQuotes(elements: readonly BridgeElement[], anchor: DOMR
     })),
   };
   if (interceptor) return interceptor(set, anchor);
-  const added = await addToChatDraft(formatQuoteSet(set), { anchor });
+  const added = await addQuotesToChat([formatQuoteSet(set)], { anchor });
   if (added) showConfirmation();
   return added;
 }

@@ -50,11 +50,15 @@ function fixture(overrides: Partial<ComposerTransport> = {}) {
     changed: () => {}, error: (text, id) => { errors.push([text, id]); }, note: text => { notes.push(text); },
     announce: () => {}, accepted: () => {}, heldByHold: () => {},
   };
-  const composer = new Composer(context, transport, { read: id => texts.get(id) ?? "", write: (id, text) => { texts.set(id, text); } }, presentation, {
+  const quotes = new Map<string, readonly string[]>();
+  const composer = new Composer(context, transport, {
+    read: id => texts.get(id) ?? "", write: (id, text) => { texts.set(id, text); },
+    readQuotes: id => quotes.get(id) ?? [], writeQuotes: (id, list) => { quotes.set(id, list); },
+  }, presentation, {
     create: () => { const url = `blob:preview-${created.length}`; created.push(url); return url; },
     release: url => { released.push(url); }, id: () => `request-${++count}`,
   });
-  return { composer, context, transport, presentation, texts, prompts, errors, notes, released, created, steering,
+  return { composer, context, transport, presentation, texts, quotes, prompts, errors, notes, released, created, steering,
     projection: () => projection,
     setProjection: (value: Partial<ChatProjection>) => { projection = { ...projection, ...value }; },
     select: (id: string) => { selected = id; projection = { ...projection, conversationId: id }; },
@@ -815,4 +819,55 @@ test("immediate steering: a steer awaiting confirmation is kept unconfirmed, set
   expect(f.projection().acceptedDrafts).toEqual([]);
   expect(f.texts.get("one")).toBe("Refused later");
   expect(f.errors.at(-1)).toEqual(["agy did not take it. Draft restored.", "one"]);
+});
+
+const QUOTE_A = "In `docs/page.html` line 8 (`p#lede`):\n> Plans for every team.";
+const QUOTE_B = "In `docs/page.html`, 2 elements:\n\nElement `h2`, line 7:\n> Choose\n\nElement `ul`, lines 9–12:\n> One";
+
+test("quotes: the prompt is the typed text, then each quote in the order added; the draft and its quotes clear", async () => {
+  const f = fixture(); f.steering.set("one", false);
+  f.composer.edit("Please fix these:");
+  f.composer.attachQuotes("one", [QUOTE_A]); f.composer.attachQuotes("one", [`${QUOTE_B}\n\n`]);
+  expect(f.composer.pendingQuotes()).toEqual([QUOTE_A, QUOTE_B]);
+  await f.composer.submit();
+  expect(f.prompts[0]![2]).toBe(`Please fix these:\n\n${QUOTE_A}\n\n${QUOTE_B}`);
+  expect(f.texts.get("one")).toBe(""); expect(f.composer.pendingQuotes()).toEqual([]);
+});
+
+test("quotes: a message with only quotes is sent; removing one leaves the others", async () => {
+  const f = fixture(); f.steering.set("one", false);
+  f.composer.attachQuotes("one", [QUOTE_A, QUOTE_B, "In `a.md`:\n> c"]);
+  f.composer.removeQuote(1);
+  await f.composer.submit();
+  expect(f.prompts[0]![2]).toBe(`${QUOTE_A}\n\nIn \`a.md\`:\n> c`);
+});
+
+test("quotes: a refused send returns the typed text and the quotes as attachments, ahead of newer ones", async () => {
+  const response = deferred<ReturnType<typeof acceptance>>();
+  const f = fixture(); f.steering.set("one", false);
+  f.transport.prompt = async (...args) => { f.prompts.push(args); return response.promise; };
+  f.composer.edit("Typed"); f.composer.attachQuotes("one", [QUOTE_A]);
+  const sent = f.composer.submit();
+  f.composer.attachQuotes("one", [QUOTE_B]);
+  response.reject(new ChatTransportError("Refused", 400)); await sent;
+  expect(f.texts.get("one")).toBe("Typed");
+  expect(f.composer.pendingQuotes()).toEqual([QUOTE_A, QUOTE_B]);
+});
+
+test("quotes: a prompt over the byte limit is not sent and nothing is cleared", async () => {
+  const f = fixture(); f.steering.set("one", false);
+  const big = `In \`a.md\`:\n> ${"x".repeat(40 * 1024)}`;
+  f.composer.edit("Typed"); f.composer.attachQuotes("one", [big, big]);
+  await f.composer.submit();
+  expect(f.prompts).toHaveLength(0);
+  expect(f.texts.get("one")).toBe("Typed"); expect(f.composer.pendingQuotes()).toHaveLength(2);
+  expect(f.errors.at(-1)).toEqual(["This message is too large to send: 81 KiB with its quotes, and the limit is 64 KiB. Remove a quote or shorten the text, then send again.", "one"]);
+});
+
+test("quotes: history restoring a quoted message puts its quotes back as attachments", async () => {
+  const f = fixture();
+  f.transport.undo = async () => ({ outcome: "changed", state: { canUndo: false, canRedo: true, staged: true, revertedMessages: [] }, restoredDraft: { text: `Fix:\n\n${QUOTE_A}` } });
+  f.composer.attachQuotes("one", [QUOTE_B]);
+  f.composer.edit("/undo"); await f.composer.submit();
+  expect(f.texts.get("one")).toBe("Fix:"); expect(f.composer.pendingQuotes()).toEqual([QUOTE_A]);
 });
