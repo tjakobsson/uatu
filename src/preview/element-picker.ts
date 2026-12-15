@@ -1,30 +1,39 @@
-// The element picker in the preview action bar: while on, the element under
-// the pointer is outlined with its element path; a click adds a quote for it
-// and ends picking, a touch tap outlines it and a confirm bar adds it, and
-// Escape (or the toggle) cancels without adding anything. The page's own
-// click handlers do not run while picking (frame-bridge/picker.ts).
+// The element picker in the preview action bar: while on, a click or tap
+// marks an element (or unmarks a marked one) and a drag draws a box that
+// marks the elements inside it, building up one set (frame-bridge/picker.ts
+// and its rules in frame-bridge/mark-set.ts). The confirm bar shows the count
+// and adds the whole set as one quote ("Add N to chat"), or in review mode one
+// comment; Clear empties the set, and Cancel, Escape or the toggle end picking
+// without adding anything. The page's own click handlers do not run while
+// picking.
 //
 // Markdown and AsciiDoc are picked in this page's DOM, with the rendered
-// pane as the root; rendered HTML through the frame bridge's picker.
+// pane as the root; rendered HTML through the frame bridge's picker, which
+// keeps the set inside the frame and reports it.
 
 import { tabBarBottomInset } from "../shell/tab-bar";
+import { uiMode } from "../shell/ui-mode";
 import type { BridgeElement } from "./frame-bridge/host";
+import { MARK_SET_MAX } from "./frame-bridge/mark-set";
 import { startPicker, type Picker } from "./frame-bridge/picker";
 import { describeElement, elementPath } from "./frame-bridge/selection";
 import { subscribeHtmlFrame } from "./html-frame";
 import { suppressAddToChat } from "./add-to-chat";
-import { addQuote, markingActionLabel, markingTarget, onMarkingChange, type MarkingTarget } from "./marking";
+import { addQuotes, markingActionLabel, markingTarget, onMarkingChange, type MarkingTarget } from "./marking";
 
 type Session = {
   target: MarkingTarget;
   picker: Picker | null;
-  candidate: BridgeElement | null;
+  // The marked set, described, in document order.
+  marked: BridgeElement[];
+  limited: boolean;
 };
 
 let toggle: HTMLButtonElement;
 let confirmBar: HTMLElement;
 let confirmLabel: HTMLElement;
 let confirmAdd: HTMLButtonElement;
+let confirmClear: HTMLButtonElement;
 let session: Session | null = null;
 
 function syncToggle(): void {
@@ -32,9 +41,22 @@ function syncToggle(): void {
   toggle.setAttribute("aria-pressed", String(session !== null));
 }
 
-function hideConfirm(): void {
-  confirmBar.hidden = true;
-  if (session) session.candidate = null;
+function syncConfirm(): void {
+  if (!session) {
+    confirmBar.hidden = true;
+    return;
+  }
+  const count = session.marked.length;
+  const hint = uiMode() === "touch" ? "Tap elements or drag a box" : "Click elements or drag a box";
+  const label = count === 0 ? hint : count === 1 ? session.marked[0]!.elementPath || "element" : `${count} elements`;
+  confirmLabel.textContent = session.limited ? `${label} (at most ${MARK_SET_MAX})` : label;
+  confirmLabel.classList.toggle("is-hint", count === 0);
+  confirmBar.dataset.count = String(count);
+  confirmAdd.textContent = markingActionLabel(count);
+  confirmAdd.disabled = count === 0;
+  confirmClear.hidden = count === 0;
+  confirmBar.style.bottom = `${tabBarBottomInset() + 16}px`;
+  confirmBar.hidden = false;
 }
 
 export function stopPicking(): void {
@@ -44,7 +66,7 @@ export function stopPicking(): void {
   ending.picker?.stop();
   if (ending.target.kind === "frame") ending.target.bridge.setPicker(false);
   document.removeEventListener("keydown", onKey, true);
-  hideConfirm();
+  syncConfirm();
   suppressAddToChat(false);
   syncToggle();
 }
@@ -56,30 +78,31 @@ function onKey(event: KeyboardEvent): void {
   stopPicking();
 }
 
-function commit(element: BridgeElement): void {
+function marksChanged(elements: BridgeElement[], limited: boolean): void {
+  if (!session) return;
+  session.marked = elements.slice(0, MARK_SET_MAX);
+  session.limited = limited;
+  syncConfirm();
+}
+
+function commit(): void {
+  const elements = session?.marked ?? [];
+  if (elements.length === 0) return;
   const anchor = toggle.getBoundingClientRect();
   stopPicking();
-  void addQuote(element, anchor);
+  void addQuotes(elements, anchor);
 }
 
-function offer(element: BridgeElement): void {
+function clearMarks(): void {
   if (!session) return;
-  session.candidate = element;
-  confirmLabel.textContent = element.elementPath || "element";
-  confirmAdd.textContent = markingActionLabel();
-  confirmBar.style.bottom = `${tabBarBottomInset() + 16}px`;
-  confirmBar.hidden = false;
-}
-
-function picked(element: BridgeElement, confirm: boolean): void {
-  if (confirm) commit(element);
-  else offer(element);
+  if (session.picker) session.picker.clear();
+  else if (session.target.kind === "frame") session.target.bridge.clearPicker();
 }
 
 function startPicking(): void {
   const target = markingTarget();
   if (!target) return;
-  session = { target, picker: null, candidate: null };
+  session = { target, picker: null, marked: [], limited: false };
   suppressAddToChat(true);
   if (target.kind === "dom") {
     const root = target.root;
@@ -87,7 +110,7 @@ function startPicking(): void {
       window,
       root,
       label: element => elementPath(element, root),
-      onPick: (element, confirm) => picked(describeElement(element, root), confirm),
+      onChange: (marked, limited) => marksChanged(marked.map(element => describeElement(element, root)), limited),
       onCancel: stopPicking,
     });
   } else {
@@ -96,7 +119,17 @@ function startPicking(): void {
   // Escape where the focus is in this page (in this page's DOM picker, the
   // picker's own listener has already handled it).
   document.addEventListener("keydown", onKey, true);
+  syncConfirm();
   syncToggle();
+}
+
+function button(className: string, text: string, onClick: () => void): HTMLButtonElement {
+  const element = document.createElement("button");
+  element.type = "button";
+  element.className = className;
+  element.textContent = text;
+  element.addEventListener("click", onClick);
+  return element;
 }
 
 export function initElementPicker(): void {
@@ -111,29 +144,21 @@ export function initElementPicker(): void {
   confirmBar = document.createElement("div");
   confirmBar.id = "preview-pick-confirm";
   confirmBar.className = "preview-pick-confirm";
+  confirmBar.setAttribute("role", "group");
+  confirmBar.setAttribute("aria-label", "Marked elements");
   confirmBar.hidden = true;
   confirmLabel = document.createElement("code");
   confirmLabel.className = "preview-pick-confirm__label";
-  const add = document.createElement("button");
-  add.type = "button";
-  add.className = "preview-pick-confirm__add";
-  add.textContent = "Add to chat";
-  confirmAdd = add;
-  add.addEventListener("click", () => {
-    const candidate = session?.candidate;
-    if (candidate) commit(candidate);
-  });
-  const cancel = document.createElement("button");
-  cancel.type = "button";
-  cancel.className = "preview-pick-confirm__cancel";
-  cancel.textContent = "Cancel";
-  cancel.addEventListener("click", stopPicking);
-  confirmBar.append(confirmLabel, add, cancel);
+  confirmLabel.setAttribute("aria-live", "polite");
+  confirmAdd = button("preview-pick-confirm__add", "Add to chat", commit);
+  confirmClear = button("preview-pick-confirm__clear", "Clear", clearMarks);
+  const cancel = button("preview-pick-confirm__cancel", "Cancel", stopPicking);
+  confirmBar.append(confirmLabel, confirmAdd, confirmClear, cancel);
   document.body.append(confirmBar);
 
   subscribeHtmlFrame({
-    onPick: (element, confirm) => {
-      if (session?.target.kind === "frame") picked(element, confirm);
+    onMarks: (elements, limited) => {
+      if (session?.target.kind === "frame") marksChanged(elements, limited);
     },
     onPickCancel: () => {
       if (session?.target.kind === "frame") stopPicking();

@@ -1,8 +1,9 @@
 // Review mode (add-html-view-and-agent-render, task 5.6), on a Hub-served
 // workspace page at desktop and touch sizes: pinning comments to selections
-// and picked elements, sending them as one draft message in document order
-// (which clears them), persistence across a reload, a second page refreshing
-// after a removal, the outdated and missing-file flags, and the cap refusal.
+// and picked elements (several marked elements pin one comment), sending them
+// as one draft message in document order (which clears them), persistence
+// across a reload, a second page refreshing after a removal, the outdated and
+// missing-file flags (per quoted element), and the cap refusal.
 // Review comments live in the Hub's store, so these specs go through a Hub.
 
 import { promises as fs } from "node:fs";
@@ -103,14 +104,11 @@ async function pinParagraph(page: Page, text: string, note: string): Promise<voi
 async function pinHeading(page: Page, note: string): Promise<void> {
   await press(page, page.locator("#preview-pick-toggle"));
   const heading = page.locator("#preview h1");
-  if (await isTouch(page)) {
-    await heading.tap({ position: { x: 8, y: 8 } });
-    const bar = page.locator("#preview-pick-confirm");
-    await bar.getByRole("button", { name: "Add comment" }).tap();
-  } else {
-    await heading.hover({ position: { x: 8, y: 8 } });
-    await heading.click({ position: { x: 8, y: 8 } });
-  }
+  const bar = page.locator("#preview-pick-confirm");
+  if (await isTouch(page)) await heading.tap({ position: { x: 8, y: 8 } });
+  else await heading.click({ position: { x: 8, y: 8 } });
+  await expect(bar.locator(".preview-pick-confirm__label")).toHaveText("h1");
+  await press(page, bar.getByRole("button", { name: "Add comment" }));
   await writeNote(page, "Review notes", note);
 }
 
@@ -122,7 +120,7 @@ async function writeNote(page: Page, quote: string, note: string): Promise<void>
   await field.blur();
 }
 
-type StoredComment = { id: string; path: string; quote: string; note: string };
+type StoredComment = { id: string; path: string; quote: string; note: string; elementPath?: string; lines?: { start: number; end: number }; moreAnchors?: { quote: string; elementPath?: string; lines?: { start: number; end: number } }[] };
 
 // The workspace's comment list, named as its pages name it: by id and the
 // folder the page was served for.
@@ -172,6 +170,54 @@ for (const size of SIZES) {
         await expect.poll(() => stored(page, workspace)).toEqual([]);
         await expect(page.locator("#preview-quote-confirmation")).toBeVisible();
         if (await isTouch(page)) await expect(page.locator("html")).toHaveAttribute("data-active-tab", "preview");
+      } finally {
+        await context.close();
+      }
+    });
+
+    test("several marked elements pin one comment with an anchor for each, flagged and sent as one combined quote", async ({ browser, hub }, testInfo) => {
+      const workspace = hub.workspaces[0]!;
+      await childChatControl(workspace, { action: "seed", title: "Review", items: [] });
+      const context = await signedInContext(browser, hub, size);
+      try {
+        const page = await openReviewDoc(context, workspace);
+        await turnOnReview(page);
+        await press(page, page.locator("#preview-pick-toggle"));
+        const bar = page.locator("#preview-pick-confirm");
+        // Marked out of document order.
+        await press(page, page.locator("#preview p", { hasText: "Third paragraph here." }));
+        await press(page, page.locator("#preview h1"));
+        await expect(bar.locator(".preview-pick-confirm__label")).toHaveText("2 elements");
+        await press(page, bar.getByRole("button", { name: "Add comment on 2" }));
+        await expect(items(page)).toHaveCount(1);
+        const comment = items(page).first();
+        await expect(comment.locator(".preview-review-item__where")).toHaveText("2 elements");
+        await expect(comment.locator(".preview-review-anchor__where")).toHaveText(["line 1 · h1", "line 7 · p"]);
+        await expect(comment.locator(".preview-review-item__quote")).toHaveText(["Review notes", "Third paragraph here."]);
+        await expect(toggle(page).locator(".preview-review-count")).toHaveText("1");
+        await writeNote(page, "Review notes", "Align these");
+        await expect.poll(() => stored(page, workspace)).toEqual([expect.objectContaining({
+          quote: "Review notes", elementPath: "h1", lines: { start: 1, end: 1 }, note: "Align these",
+          moreAnchors: [{ quote: "Third paragraph here.", elementPath: "p", lines: { start: 7, end: 7 } }],
+        })]);
+        await captureScreenshot(page, testInfo, `review-mode-several-elements-${size.name}`);
+
+        // Only the changed element's quote is flagged.
+        await fs.writeFile(path.join(workspace.path, DOC), DOC_TEXT.replace("Third paragraph here.", "Third paragraph rewritten."));
+        await expect(page.locator("#preview p", { hasText: "Third paragraph rewritten." })).toBeVisible();
+        await expect(comment.locator('[data-flag="outdated"]')).toBeVisible();
+        await expect(comment.locator(".preview-review-anchor[data-outdated]")).toHaveCount(1);
+        await expect(comment.locator(".preview-review-anchor[data-outdated] .preview-review-item__quote")).toHaveText("Third paragraph here.");
+
+        await press(page, panel(page).getByRole("button", { name: "Send to chat" }));
+        await expect(page.locator("#chat-input")).toHaveValue([
+          "In `review/notes.md`, 2 elements:",
+          "Element `h1`, line 1:\n> Review notes",
+          "Element `p`, line 7:\n> Third paragraph here.",
+          "Align these",
+        ].join("\n\n") + "\n\n");
+        await expect(items(page)).toHaveCount(0);
+        await expect.poll(() => stored(page, workspace)).toEqual([]);
       } finally {
         await context.close();
       }

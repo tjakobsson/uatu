@@ -1,10 +1,47 @@
-// Review mode's pure rules (preview/review.ts is the view): the order a
-// review is listed and sent in, the one draft message it becomes, whether a
-// comment's quote still appears where it was taken, and the messages for the
-// store's refusals.
+// Review mode's pure rules (preview/review.ts is the view): the comment a
+// quote or a set of marked elements pins, the order a review is listed and
+// sent in, the one draft message it becomes, whether each of a comment's
+// quotes still appears where it was taken, and the messages for the store's
+// refusals.
 
-import { REVIEW_COMMENT_MAX_BYTES, REVIEW_COMMENT_MAX_COUNT, type ReviewComment } from "../shared/review-comments";
-import { formatQuote } from "./quote";
+import {
+  REVIEW_COMMENT_MAX_ANCHORS,
+  REVIEW_COMMENT_MAX_BYTES,
+  REVIEW_COMMENT_MAX_COUNT,
+  reviewAnchors,
+  type ReviewAnchor,
+  type ReviewComment,
+} from "../shared/review-comments";
+import { formatQuoteSet, QUOTE_TEXT_LIMIT, quotedText, type QuoteSet } from "./quote";
+
+// Bytes of a comment kept free for the note typed after pinning it.
+export const REVIEW_NOTE_RESERVE_BYTES = 1024;
+// The quote lengths tried, longest first, until a new comment fits.
+const ANCHOR_QUOTE_LIMITS = [QUOTE_TEXT_LIMIT, 600, 300, 150, 80, 40];
+
+const byteLength = (text: string) => new TextEncoder().encode(text).length;
+
+// The comment `set` pins: its first part in the comment's own fields, the
+// others (up to REVIEW_COMMENT_MAX_ANCHORS in all) in `moreAnchors`. Quotes
+// are shortened, longest first, until the comment leaves
+// REVIEW_NOTE_RESERVE_BYTES of the store's per-comment limit for the note;
+// one that still does not fit is returned at the shortest, for the store to
+// refuse.
+export function pinnedComment(set: QuoteSet, id: string, now: number): ReviewComment {
+  const parts = set.parts.slice(0, REVIEW_COMMENT_MAX_ANCHORS);
+  let comment: ReviewComment | null = null;
+  for (const limit of ANCHOR_QUOTE_LIMITS) {
+    const anchors: ReviewAnchor[] = parts.map(part => ({
+      ...(part.lines ? { lines: { start: part.lines.start, end: part.lines.end } } : {}),
+      ...(part.elementPath ? { elementPath: part.elementPath } : {}),
+      quote: quotedText(part.text, part.truncated === true, limit),
+    }));
+    const [first, ...more] = anchors;
+    comment = { id, path: set.path, ...first!, ...(more.length > 0 ? { moreAnchors: more } : {}), note: "", updatedAt: now };
+    if (byteLength(JSON.stringify(comment)) <= REVIEW_COMMENT_MAX_BYTES - REVIEW_NOTE_RESERVE_BYTES) break;
+  }
+  return comment!;
+}
 
 export type ReviewGroup = { path: string; comments: ReviewComment[] };
 
@@ -39,13 +76,13 @@ export function reviewMessage(comments: readonly ReviewComment[], shownPath: str
   return reviewGroups(comments, shownPath)
     .flatMap(group => group.comments)
     .map(comment => {
-      const quote = formatQuote({
-        path: comment.path,
-        lines: comment.lines ?? null,
-        elementPath: comment.elementPath ?? null,
-        text: comment.quote,
+      const parts = reviewAnchors(comment).map(anchor => ({
+        lines: anchor.lines ?? null,
+        elementPath: anchor.elementPath ?? null,
+        text: anchor.quote,
         shortened: true,
-      });
+      }));
+      const quote = formatQuoteSet({ path: comment.path, parts }, Infinity);
       const note = comment.note.trim();
       return note ? `${quote}\n\n${note}` : quote;
     })
@@ -60,6 +97,12 @@ export function quoteAppearsIn(quote: string, text: string): boolean {
   const haystack = collapse(text);
   const parts = quote.split(" … ").map(part => collapse(part.replace(/ …$/, ""))).filter(Boolean);
   return parts.every(part => haystack.includes(part));
+}
+
+// The indexes (into reviewAnchors) of the comment's anchors whose quote no
+// longer appears in the text at their lines.
+export function outdatedAnchors(comment: ReviewComment, textAt: (lines: ReviewAnchor["lines"]) => string): number[] {
+  return reviewAnchors(comment).flatMap((anchor, index) => (quoteAppearsIn(anchor.quote, textAt(anchor.lines)) ? [] : [index]));
 }
 
 type Lines = { start: number; end: number };

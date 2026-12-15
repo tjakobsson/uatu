@@ -3426,6 +3426,91 @@ html:not([data-ui-mode="touch"]) .app-shell:has(.terminal-panel[data-dock="right
   }
 }
 
+/* The selected conversation's agent has this file open as its render page
+   (preview/render-badge.ts). Sized like .preview-type, in the accent; the
+   Watch button inside it is a text control like the reload chip's Retry. */
+.preview-render-page[hidden],
+.preview-render-watch[hidden] {
+  display: none;
+}
+
+.preview-render-page {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.7rem;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  color: var(--accent);
+  border: 1px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  padding: 0.1rem 0.5rem;
+  /* Like .preview-reload-notice: in a narrow preview column (Chat beside
+     it) the label wraps rather than pushing the header's row wider, and a
+     full pill's round ends would clip the wrapped lines. */
+  border-radius: 0.6rem;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.preview-render-page-label {
+  min-width: 0;
+}
+
+.preview-render-watch {
+  flex-shrink: 0;
+  white-space: nowrap;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.preview-render-watch:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+/* Narrow: "Agent is viewing · Watch"; " this file" stays in the accessible
+   text. */
+@media (max-width: 640px) {
+  .preview-render-page {
+    gap: 0.3rem;
+    padding: 0.05rem 0.4rem;
+  }
+
+  .preview-render-page-extra {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+  }
+}
+
+/* Touch target, drawn as an overlay like .preview-reload-retry's. */
+@media (pointer: coarse) {
+  .preview-render-watch {
+    position: relative;
+  }
+
+  .preview-render-watch::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: max(100%, 44px);
+    height: 44px;
+    transform: translate(-50%, -50%);
+  }
+}
+
 /* Toolbar in the preview header. View chooser and Layout chooser live
    here as separate pills (they each carry their own background and
    border via .view-control / .layout-chooser), so the toolbar itself is
@@ -5766,6 +5851,27 @@ html[data-ui-mode="touch"] .files-query-control:not(.is-open):has(input:placehol
   font-weight: 600 !important;
 }
 
+/* The picker's confirm bar before anything is marked: a hint, not a path. */
+.preview-pick-confirm__label.is-hint {
+  color: var(--text-subtle);
+  font-family: inherit;
+}
+
+.preview-pick-confirm button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.preview-pick-confirm button[hidden] {
+  display: none;
+}
+
+@media (pointer: coarse) {
+  .preview-pick-confirm button {
+    min-height: 44px;
+  }
+}
+
 /* Review mode (preview/review.ts): the toggle's pending count, and the
    review panel — a popover under the toggle on desktop, a sheet above the
    tab bar in touch mode. Fixed to the viewport and appended to <body>. */
@@ -5931,6 +6037,26 @@ html[data-ui-mode="touch"]:not([data-active-tab="preview"]) .preview-review-pane
   overflow: hidden;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+/* A comment on several elements: each element's place and quote. */
+.preview-review-anchor + .preview-review-anchor {
+  margin-top: 0.3rem;
+}
+
+.preview-review-anchor__where {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  color: var(--text-subtle);
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.preview-review-anchor .preview-review-item__quote {
+  margin-top: 0.15rem;
+  max-height: 4rem;
 }
 
 .preview-review-item__note {
@@ -6714,6 +6840,11 @@ html[data-ui-mode="touch"] .uatu-html-frame {
   font-size: calc(16px * var(--preview-text-scale, 1));
 }
 
+/* The View menu button exists for narrow widths only (see the 640px rule). */
+.view-menu-button {
+  display: none;
+}
+
 /* Preview header: below this width one flex row cannot hold the heading and
    the toolbar (the toolbar is flex-shrink: 0 by design — its segmented
    labels ARE the control), so the header becomes a column with the toolbar
@@ -6729,6 +6860,78 @@ html[data-ui-mode="touch"] .uatu-html-frame {
   .preview-toolbar {
     flex-wrap: wrap;
   }
+
+  /* The segmented View control and the Wrap button give way to one icon
+     button in the header's top-right corner; its menu carries both. */
+  .view-control,
+  .wrap-control {
+    display: none;
+  }
+
+  .view-menu-button:not([hidden]) {
+    display: inline-flex;
+    position: absolute;
+    top: 0.6rem;
+    right: 1rem;
+    width: 2.75rem;
+    height: 2.75rem;
+  }
+
+  .preview-header:has(.view-menu-button:not([hidden])) .preview-heading {
+    padding-right: 2.75rem;
+  }
+}
+
+/* View menu (narrow widths): same surface as the chat agent menu, with
+   44px rows for touch. Fixed so the sticky header's stacking does not clip it. */
+.view-menu {
+  position: fixed;
+  z-index: 60;
+  min-width: 13rem;
+  display: flex;
+  flex-direction: column;
+  padding: 0.25rem;
+  border: 1px solid var(--border-medium);
+  border-radius: 0.7rem;
+  background: var(--surface-raised);
+  box-shadow: var(--shadow, 0 8px 24px rgb(0 0 0 / 18%));
+}
+
+.view-menu__item {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 2.75rem;
+  padding: 0.5rem 0.75rem;
+  border: 0;
+  border-radius: 0.5rem;
+  background: none;
+  color: var(--text-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.view-menu__item:hover,
+.view-menu__item:focus-visible {
+  background: var(--surface-hover, rgb(127 127 127 / 12%));
+}
+
+.view-menu__item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.view-menu__check {
+  width: 1rem;
+  flex-shrink: 0;
+  color: var(--accent);
+}
+
+.view-menu__item--separated {
+  margin-top: 0.25rem;
+  border-top: 1px solid var(--border-soft);
+  border-radius: 0 0 0.5rem 0.5rem;
 }
 
 /* Desktop chat panel (chat-side-panel change): Preview and Chat are
@@ -10044,6 +10247,26 @@ html[data-ui-mode="touch"] .touch-tab-bar {
 html[data-ui-mode="touch"]:not([data-active-tab="chat"]) #touch-tab-chat[data-chat-inventory-attention] .chat-inventory-attention {
   display: block;
   background: var(--attention);
+}
+
+/* The selected conversation's agent has a render page open (chat/render-
+   indicator.ts), out of sight while another tab is in front. A hollow ring on
+   the icon's other corner, so it never reads as the unread or attention dot
+   beside it; the tab's accessible name says it too. */
+.touch-tab-viewing {
+  display: none;
+  position: absolute;
+  top: 0.4rem;
+  left: calc(50% - 1.2rem);
+  width: 7px;
+  height: 7px;
+  box-sizing: border-box;
+  border-radius: 50%;
+  border: 1.5px solid var(--accent);
+}
+
+html[data-ui-mode="touch"]:not([data-active-tab="chat"]) #touch-tab-chat[data-render-viewing] .touch-tab-viewing {
+  display: block;
 }
 
 /* The UI-mode toggle: ONE control for both directions, in the sidebar

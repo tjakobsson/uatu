@@ -16,6 +16,7 @@ import type { APIRequestContext, Page } from "@playwright/test";
 import { workspacePath } from "./config";
 import { captureScreenshot } from "./evidence";
 import { expect, standardBeforeEach, test } from "./fixtures";
+import { chooseView, expectView, expectViewOffered } from "./view-helpers";
 import { openTreeFile } from "./tree-helpers";
 
 const PAGE = "site/index.html";
@@ -230,9 +231,9 @@ for (const size of SIZES) {
 
       // Rendered is the default; all three views are offered and there is no
       // layout chooser, since HTML has no split form.
-      await expect(page.locator("#view-rendered")).toHaveAttribute("aria-checked", "true");
-      await expect(page.locator("#view-source")).toBeVisible();
-      await expect(page.locator("#view-diff")).toBeVisible();
+      await expectView(page, "rendered");
+      await expectViewOffered(page, "source");
+      await expectViewOffered(page, "diff");
       await expect(page.locator(".uatu-layout-toolbar")).toBeHidden();
 
       // The frame fills the preview card rather than collapsing to the
@@ -244,12 +245,12 @@ for (const size of SIZES) {
       expect(Math.abs(box!.width - card!.width)).toBeLessThan(4);
       await captureScreenshot(page, testInfo, `html-preview-rendered-${size.name}`);
 
-      await page.locator("#view-source").click();
+      await chooseView(page, "source");
       await expect(page.locator("#preview pre.uatu-source-pre")).toContainText('<h1 id="heading">Static heading</h1>');
       await expect(frameElement(page)).toHaveCount(0);
       await expect(page.locator("#preview-type")).toHaveText("html (source)");
 
-      await page.locator("#view-rendered").click();
+      await chooseView(page, "rendered");
       await expect(frame(page).locator("#heading")).toHaveText("Script ran");
     });
 
@@ -264,10 +265,10 @@ for (const size of SIZES) {
 
       // Shown again from the view cache (Diff keeps the Rendered payload
       // cached): a fresh token, not the expired page.
-      await page.locator("#view-diff").click();
-      await expect(page.locator("#view-diff")).toHaveAttribute("aria-checked", "true");
+      await chooseView(page, "diff");
+      await expectView(page, "diff");
       await expect(frameElement(page)).toHaveCount(0);
-      await page.locator("#view-rendered").click();
+      await chooseView(page, "rendered");
       await expect(frame(page).locator("#heading")).toHaveText("Script ran");
       const secondSrc = await frameElement(page).getAttribute("src");
       expect(secondSrc).not.toBe(firstSrc);
@@ -396,11 +397,15 @@ for (const size of SIZES) {
       if (touch) await pick.tap();
       else await pick.click();
       await expect(pick).toHaveAttribute("aria-pressed", "true");
+      const add = page.locator("#preview-pick-confirm").getByRole("button", { name: "Add to chat" });
       if (touch) {
         await frame(page).locator("#styled").tap();
-        await page.locator("#preview-pick-confirm").getByRole("button", { name: "Add to chat" }).tap();
+        await expect(add).toBeEnabled();
+        await add.tap();
       } else {
         await frame(page).locator("#styled").click();
+        await expect(add).toBeEnabled();
+        await add.click();
       }
       await expect(page.locator("#chat-input")).toHaveValue("In `site/index.html` line 10 (`p#styled`):\n> Styled by the page's own stylesheet.\n\n");
       await expect(pick).toHaveAttribute("aria-pressed", "false");

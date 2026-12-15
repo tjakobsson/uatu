@@ -21,6 +21,8 @@
 // `render-result` carrying the same requestId; RENDER_ARG_PARSERS validates
 // each operation's arguments.
 
+import { MARK_SET_MAX } from "./mark-set";
+
 export const BRIDGE_CHANNEL = "uatu-frame-bridge";
 export const BRIDGE_VERSION = 1;
 
@@ -31,6 +33,8 @@ export const BRIDGE_LIMITS = {
   // Selection text; the bridge cuts longer text and sets `truncated`.
   selectionText: 16_000,
   elementPath: 1_024,
+  // Elements the picker's marked set holds (mark-set.ts).
+  marks: MARK_SET_MAX,
   // The workspace path of the page in the frame, or of a file it loaded.
   pagePath: 4_096,
   // Workspace files one page load reports having loaded.
@@ -124,9 +128,10 @@ export type FrameMessage =
   | { kind: "selection"; requestId: number | null; selection: BridgeSelection | null }
   | { kind: "scroll"; y: number }
   | { kind: "csp-violation"; violation: BridgeViolation }
-  // The element picker chose an element: `confirm` true for a click (add it
-  // now), false for a touch tap (highlighted, the host asks to confirm).
-  | { kind: "pick"; element: BridgeElement; confirm: boolean }
+  // The element picker's marked set changed: all its elements, in document
+  // order (empty once cleared). `limited` when an addition was left out at
+  // the set's limit. The host adds them only on the user's confirmation.
+  | { kind: "marks"; elements: BridgeElement[]; limited: boolean }
   // The picker was cancelled inside the frame (Escape).
   | { kind: "pick-cancel" }
   // The answer to a render command.
@@ -141,8 +146,10 @@ export type FrameMessage =
 export type HostCommand =
   | { kind: "get-selection"; requestId: number }
   | { kind: "restore-scroll"; y: number }
-  // Turns the element picker on or off.
+  // Turns the element picker on or off; off also forgets its marked set.
   | { kind: "picker"; on: boolean }
+  // Empties the picker's marked set, leaving the picker on.
+  | { kind: "picker-clear" }
   // One render operation (design D7).
   | RenderCommand;
 
@@ -325,10 +332,16 @@ const FRAME_PARSERS: { [K in FrameMessage["kind"]]: (data: Record_) => Extract<F
     if (!boundedString(directive, BRIDGE_LIMITS.directive) || !boundedString(blockedUrl, BRIDGE_LIMITS.blockedUrl)) return null;
     return { kind: "csp-violation", violation: { directive, blockedUrl } };
   },
-  pick: data => {
-    const element = parseElement(data.element);
-    if (!element || typeof data.confirm !== "boolean") return null;
-    return { kind: "pick", element, confirm: data.confirm };
+  marks: data => {
+    const { elements, limited } = data;
+    if (!Array.isArray(elements) || elements.length > BRIDGE_LIMITS.marks || typeof limited !== "boolean") return null;
+    const parsed: BridgeElement[] = [];
+    for (const value of elements) {
+      const element = parseElement(value);
+      if (!element) return null;
+      parsed.push(element);
+    }
+    return { kind: "marks", elements: parsed, limited };
   },
   "pick-cancel": () => ({ kind: "pick-cancel" }),
   "render-result": data => {
@@ -354,6 +367,7 @@ const HOST_PARSERS: { [K in HostCommand["kind"]]: (data: Record_) => Extract<Hos
   },
   "restore-scroll": data => (boundedNumber(data.y, 0, BRIDGE_LIMITS.scrollY) ? { kind: "restore-scroll", y: data.y } : null),
   picker: data => (typeof data.on === "boolean" ? { kind: "picker", on: data.on } : null),
+  "picker-clear": () => ({ kind: "picker-clear" }),
   render: data => {
     const requestId = parseRequestId(data.requestId);
     if (requestId === undefined || !isRenderOp(data.op)) return null;

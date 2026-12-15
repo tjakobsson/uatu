@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { formatQuote, QUOTE_TEXT_LIMIT, quotedText, shortenQuoteText } from "./quote";
+import { formatQuote, formatQuoteSet, QUOTE_SET_BYTES, QUOTE_TEXT_LIMIT, quotedText, shortenQuoteText } from "./quote";
 
 describe("formatQuote", () => {
   test("names the path, line range and element path", () => {
@@ -60,5 +60,57 @@ describe("quotedText and pre-shortened quotes", () => {
     const stored = quotedText(`START ${"x".repeat(QUOTE_TEXT_LIMIT * 2)} END`);
     expect(stored.length).toBeGreaterThan(QUOTE_TEXT_LIMIT);
     expect(formatQuote({ path: "a.md", text: stored, shortened: true })).toBe(`In \`a.md\`:\n> ${stored}`);
+  });
+});
+
+describe("formatQuoteSet", () => {
+  test("one element is the single quote", () => {
+    expect(formatQuoteSet({ path: "docs/page.html", parts: [{ lines: { start: 7, end: 7 }, elementPath: "h2#plans", text: "Choose your plan" }] }))
+      .toBe("In `docs/page.html` line 7 (`h2#plans`):\n> Choose your plan");
+  });
+
+  test("several elements name the path once, then each element with its path and lines, in the order given", () => {
+    expect(formatQuoteSet({
+      path: "docs/page.html",
+      parts: [
+        { lines: { start: 7, end: 7 }, elementPath: "h2#plans", text: "Choose your plan" },
+        { lines: { start: 8, end: 12 }, elementPath: "ul", text: "One\nTwo" },
+        { lines: null, elementPath: "div.card", text: "" },
+      ],
+    })).toBe([
+      "In `docs/page.html`, 3 elements:",
+      "Element `h2#plans`, line 7:\n> Choose your plan",
+      "Element `ul`, lines 8–12:\n> One\n> Two",
+      "Element `div.card`:\n>",
+    ].join("\n\n"));
+  });
+
+  test("long texts are shortened to keep the quote within its byte limit", () => {
+    const parts = Array.from({ length: 10 }, (_, index) => ({ elementPath: `p.n${index}`, text: `START${index} ${"日本".repeat(1_000)} END${index}` }));
+    const quote = formatQuoteSet({ path: "a.md", parts });
+    expect(new TextEncoder().encode(quote).length).toBeLessThanOrEqual(QUOTE_SET_BYTES);
+    for (let index = 0; index < 10; index++) {
+      expect(quote).toContain(`START${index}`);
+      expect(quote).toContain(`END${index}`);
+    }
+    expect(quote).toContain(" … ");
+    expect(quote).not.toContain("not quoted");
+    // Within the limit, each element keeps the single quote's length.
+    const roomy = formatQuoteSet({ path: "a.md", parts: parts.slice(0, 2) }, Infinity);
+    expect(roomy).toContain(quotedText(parts[0]!.text));
+  });
+
+  test("elements that cannot fit even shortened are left out with a marker", () => {
+    const parts = Array.from({ length: 4 }, (_, index) => ({ elementPath: `${"x".repeat(900)}${index}`, text: "t" }));
+    const quote = formatQuoteSet({ path: "a.md", parts }, 2_000);
+    expect(new TextEncoder().encode(quote).length).toBeLessThanOrEqual(2_000);
+    expect(quote.startsWith("In `a.md`, 4 elements:")).toBe(true);
+    expect(quote.endsWith("(2 more elements not quoted: the quote reached its size limit.)")).toBe(true);
+  });
+
+  test("already shortened parts are not cut again", () => {
+    const stored = quotedText(`START ${"x".repeat(QUOTE_TEXT_LIMIT * 2)} END`);
+    const quote = formatQuoteSet({ path: "a.md", parts: [{ text: stored, shortened: true }, { text: "b", shortened: true }] }, Infinity);
+    expect(quote).toBe(`In \`a.md\`, 2 elements:\n\nElement:\n> ${stored}\n\nElement:\n> b`);
   });
 });

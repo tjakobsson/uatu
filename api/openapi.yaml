@@ -2049,8 +2049,23 @@ components:
         lines: { type: object, required: [start, end], properties: { start: { type: integer, minimum: 1 }, end: { type: integer, minimum: 1 } }, additionalProperties: false, description: "1-based inclusive source lines; end is not before start." }
         elementPath: { type: string, maxLength: 1024, description: A rendered-element path for an HTML view comment. }
         quote: { type: string }
+        moreAnchors:
+          type: array
+          minItems: 1
+          maxItems: 9
+          description: "A comment on several marked elements: the anchors after the first, in document order. `lines`, `elementPath` and `quote` hold the first; a comment without `moreAnchors` refers to one place. At most 10 anchors in all."
+          items: { $ref: '#/components/schemas/ReviewAnchor' }
         note: { type: string }
         updatedAt: { type: integer, description: Unix epoch milliseconds of the last edit; the comment expires 30 days later. }
+      additionalProperties: false
+    ReviewAnchor:
+      description: One quoted place in a review comment's file.
+      type: object
+      required: [quote]
+      properties:
+        lines: { type: object, required: [start, end], properties: { start: { type: integer, minimum: 1 }, end: { type: integer, minimum: 1 } }, additionalProperties: false, description: "1-based inclusive source lines; end is not before start." }
+        elementPath: { type: string, maxLength: 1024 }
+        quote: { type: string }
       additionalProperties: false
     ReviewCommentList:
       type: object
@@ -2079,6 +2094,7 @@ components:
         lines: { type: object, required: [start, end], properties: { start: { type: integer, minimum: 1 }, end: { type: integer, minimum: 1 } }, additionalProperties: false }
         elementPath: { type: string, maxLength: 1024 }
         quote: { type: string }
+        moreAnchors: { type: array, minItems: 1, maxItems: 9, items: { $ref: '#/components/schemas/ReviewAnchor' } }
         note: { type: string }
         updatedAt: { type: integer }
       additionalProperties: false

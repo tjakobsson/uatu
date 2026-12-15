@@ -66,22 +66,23 @@ describe("connectFrameBridge", () => {
       onScroll: y => seen.push(["scroll", y]),
       onSelection: selection => seen.push(["selection", selection?.text ?? null]),
       onCspViolation: violation => seen.push(["csp", violation.directive]),
-      onPick: (element, confirm) => seen.push(["pick", element.elementPath, confirm]),
+      onMarks: (elements, limited) => seen.push(["marks", elements.map(element => element.elementPath), limited]),
       onPickCancel: () => seen.push("pick-cancel"),
     }, { window: target });
     frameSays({ kind: "ready" });
     deliver(scroll);
     frameSays({ kind: "selection", requestId: null, selection: { text: "hi", truncated: false, elementPath: "p", lines: null, rect: null } });
     frameSays({ kind: "csp-violation", violation: { directive: "img-src", blockedUrl: "https://x/" } });
-    frameSays({ kind: "pick", element: { text: "Plans", truncated: false, elementPath: "h2", lines: { start: 6, end: 6 } }, confirm: false });
+    frameSays({ kind: "marks", elements: [{ text: "Plans", truncated: false, elementPath: "h2", lines: { start: 6, end: 6 } }, { text: "Lede", truncated: false, elementPath: "p", lines: null }], limited: false });
     frameSays({ kind: "pick-cancel" });
     deliver(scroll, { other: true });
     deliver({ ...scroll, y: -5 });
-    deliver(envelope({ kind: "pick", element: { text: 1 }, confirm: true } as never, LOAD_A));
+    deliver(envelope({ kind: "marks", elements: [{ text: 1 }], limited: false } as never, LOAD_A));
+    frameSays({ kind: "marks", elements: [], limited: false }, LOAD_B);
     // No load id, or another document's.
     deliver({ channel: BRIDGE_CHANNEL, v: BRIDGE_VERSION, kind: "scroll", y: 1 });
     frameSays({ kind: "scroll", y: 2 }, LOAD_B);
-    expect(seen).toEqual(["ready", ["scroll", 40], ["selection", "hi"], ["csp", "img-src"], ["pick", "h2", false], "pick-cancel"]);
+    expect(seen).toEqual(["ready", ["scroll", 40], ["selection", "hi"], ["csp", "img-src"], ["marks", ["h2", "p"], false], "pick-cancel"]);
   });
 
   test("requestSelection matches the answer by request id and load, and times out to null", async () => {
@@ -105,10 +106,11 @@ describe("connectFrameBridge", () => {
     bridge.restoreScroll(-20);
     bridge.restoreScroll(310.6);
     bridge.setPicker(true);
+    bridge.clearPicker();
     bridge.setPicker(false);
     expect(sent.map(entry => entry.command)).toEqual([
       { kind: "restore-scroll", y: 0 }, { kind: "restore-scroll", y: 311 },
-      { kind: "picker", on: true }, { kind: "picker", on: false },
+      { kind: "picker", on: true }, { kind: "picker-clear" }, { kind: "picker", on: false },
     ]);
     expect(sent.every(entry => entry.load === LOAD_A)).toBe(true);
     const pending = bridge.requestSelection(60_000);

@@ -177,8 +177,10 @@ page has an opaque origin wherever it is opened. Uatu never adds
   `contentWindow`. It handles:
   - selection reporting;
   - the element picker (highlight overlay, element path, line lookup through
-    the nearest `[data-uatu-lines]`), with the click captured so page
-    handlers do not run;
+    the nearest `[data-uatu-lines]`), with presses and clicks captured so
+    page handlers do not run. Its marked set lives in the frame; every change
+    posts the whole set (`marks`, at most 10 elements, each validated like a
+    selection), and `picker-clear` empties it;
   - scroll capture and restore across reloads;
   - external-resource block reports from `securitypolicyviolation` events;
   - render commands (D7).
@@ -195,7 +197,42 @@ page has an opaque origin wherever it is opened. Uatu never adds
   > Choose your plan
   ```
 
-  It is unit-tested for shortening and missing lines.
+  It is unit-tested for shortening and missing lines. Several picked
+  elements make one combined quote, from the same module, with the path once
+  and each element in document order:
+
+  ```
+  In `docs/page.html`, 2 elements:
+
+  Element `main > section.pricing > h2`, lines 42–57:
+  > Choose your plan
+
+  Element `p#lede`, line 58:
+  > Plans for every team.
+  ```
+
+  A combined quote takes at most 32 KiB of UTF-8 (half the 64 KiB chat
+  prompt limit, leaving room for the user's words): element text is
+  shortened in steps (1200, 600, 300, 150, 80 characters, keeping start and
+  end), and elements that still do not fit are left out with a marker
+  naming how many. With the set capped at 10 elements, the marker needs
+  element paths near their 1024-character bound.
+- **Picking.** One engine (`frame-bridge/picker.ts`) runs in this page's DOM
+  for Markdown and AsciiDoc and inside the frame for HTML; its rules are a
+  pure module (`frame-bridge/mark-set.ts`) shared by both. A press moving
+  less than 8 px is a click or tap and toggles one element (a tap inside a
+  marked element removes that element); a longer drag draws a box that marks
+  the visible, non-zero-size elements entirely inside it, keeping only the
+  outermost. A box edge within 24 px of the picking area's edge reaches past
+  it, since blocks often span the area's full width and a drag must start
+  inside it. Taps and boxes build up one set of at most 10 elements in which
+  no element contains another. Mouse, pen and touch behave the same: the
+  picking area gets `touch-action: pinch-zoom` while the picker is on, so a
+  one-finger drag draws a box while two fingers still pan and zoom, plus a
+  prevented one-finger `touchmove` where that is not honoured. The confirm
+  bar shows at every size with the count, "Add N to chat" (or, in review
+  mode, "Add comment on N"), Clear and Cancel; adding ends picking. Edge
+  auto-scroll while dragging is left out.
 - **Sources.** Markdown and AsciiDoc compute quotes from the preview DOM
   directly; HTML through the bridge.
 - **Insertion.** A small `chat` surface function appends to the selected
@@ -208,8 +245,17 @@ page has an opaque origin wherever it is opened. Uatu never adds
   `src/hub/review-comments.ts`, keyed by user and workspace, persisted in the
   state dir like the worker-dismissal store. It is not part of personal
   workspace state, which is navigation-only, uncapped and last-write-wins.
-  - Each comment: `{id, path, lines?, elementPath?, quote, note, updatedAt}`,
-    at most 4 KB; at most 200 per user and workspace.
+  - Each comment: `{id, path, lines?, elementPath?, quote, moreAnchors?,
+    note, updatedAt}`, at most 4 KB; at most 200 per user and workspace.
+    `lines`, `elementPath` and `quote` are the comment's first anchor; a
+    comment pinned to several marked elements lists the others, in document
+    order, in `moreAnchors` (1 to 9 `{lines?, elementPath?, quote}`), so a
+    comment refers to at most 10 places. Keeping the first anchor in the
+    comment's own fields keeps every stored single-anchor comment valid and
+    lets a reader that ignores `moreAnchors` still see the first place. The
+    4 KB limit stays and covers every anchor: the client shortens the quotes
+    in steps until the comment leaves 1 KB for the note, and the store
+    refuses what still does not fit.
   - Writes carry `expectedRevision`; a stale write gets 409 and the client
     re-reads.
   - Changes, expiry purges included, emit the existing `personal` live
@@ -217,7 +263,8 @@ page has an opaque origin wherever it is opened. Uatu never adds
   - Comments expire 30 days after `updatedAt`, swept on load, read, write
     and hourly, and removed from the file.
   - The outdated and missing-file flags are computed client-side against the
-    current file.
+    current file, the outdated flag per anchor (the comment is flagged when
+    any of its quotes moved, and the panel marks which).
   - Hub routes `/api/hub/review-comments?workspace=…&path=…` (GET, PUT with
     revision), same-origin and CSRF protected like other personal routes.
     `path` is the folder the page was served for; a slug now naming another
@@ -304,10 +351,21 @@ per group, and leave the planned `uatu-chat` name unchanged.
 - **Viewing indicator.** Each render result carries the render page's path
   (or `null` when lost). The session publishes it on the conversation's own
   stream as `render.page`, so every tab showing the conversation renders the
-  composer chip. Only the tab holding the hidden frame offers Watch: it moves
-  the frame's presentation into a view-only panel (`pointer-events: none`,
-  `inert` contents, scaled to fit), or a full-screen sheet in touch mode,
-  without reloading it.
+  composer chip. `chat/render-indicator.ts` is the one owner of the selected
+  conversation's page (conversation, path, and whether this tab holds it);
+  it paints the composer chip and the touch Chat tab's viewing mark (a
+  hollow ring, apart from the unread and attention dots, plus "agent is
+  viewing a page" in the tab's name), and the preview header's "Agent is
+  viewing this file" badge (`preview/render-badge.ts`) reads the same state,
+  so all three follow the selected conversation and never disagree. The
+  badge shows while the page's path equals the previewed document's
+  `relativePath`: both are relative to the watched root's folder (a
+  single-file root's parent). The page path names no root, so in a
+  multi-root session two roots holding the same relative path both show
+  it. Only the tab holding the hidden frame offers Watch, beside the chip
+  and the badge alike: it moves the frame's presentation into a view-only
+  panel (`pointer-events: none`, `inert` contents, scaled to fit), or a
+  full-screen sheet in touch mode, without reloading it.
 - **Thumbnails.** Normalization keeps image blocks from tool results instead
   of stringifying them (Claude `normalization.ts` `resultOutput`; OpenCode
   v1/v2 tool parts). `ToolItem` gains `images?: {mimeType, data}[]` or a
@@ -350,10 +408,11 @@ per group, and leave the planned `uatu-chat` name unchanged.
   byte for byte] → Rare. Only start tags change. Source view and Diff show
   the untouched file.
 - [Page scripts can forge bridge messages] → Validated payloads. The effect
-  is limited to draft text the user reviews and render results. In review
-  mode a forged confirmed pick can also add a review comment: it shows in
-  the panel on the user's devices, can be removed, and is never sent without
-  the user's Send.
+  is limited to draft text the user reviews and render results. A forged
+  `marks` report only changes what the confirm bar would add; nothing is
+  added or pinned until the user chooses its action, and a pinned comment
+  shows in the panel on the user's devices, can be removed, and is never
+  sent without the user's Send.
 - [An external document reached by script-driven navigation could forge the
   bridge's `ready` and receive later render commands] → It needs scripts on
   (already an accepted risk, below) and a destination that speaks Uatu's

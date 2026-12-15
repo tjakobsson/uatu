@@ -3,9 +3,17 @@
 // and last-write-wins: this list is bounded, revisioned and expires.
 import { constants, promises as fs } from "node:fs";
 
-import { REVIEW_COMMENT_MAX_BYTES, REVIEW_COMMENT_MAX_COUNT, REVIEW_COMMENT_TTL_MS, type ReviewComment, type ReviewCommentList } from "../shared/review-comments";
+import {
+  REVIEW_COMMENT_MAX_ANCHORS,
+  REVIEW_COMMENT_MAX_BYTES,
+  REVIEW_COMMENT_MAX_COUNT,
+  REVIEW_COMMENT_TTL_MS,
+  type ReviewAnchor,
+  type ReviewComment,
+  type ReviewCommentList,
+} from "../shared/review-comments";
 
-export { REVIEW_COMMENT_MAX_BYTES, REVIEW_COMMENT_MAX_COUNT, REVIEW_COMMENT_TTL_MS, type ReviewComment, type ReviewCommentList };
+export { REVIEW_COMMENT_MAX_ANCHORS, REVIEW_COMMENT_MAX_BYTES, REVIEW_COMMENT_MAX_COUNT, REVIEW_COMMENT_TTL_MS, type ReviewComment, type ReviewCommentList };
 
 // How often the Hub purges expired comments nobody has read.
 export const REVIEW_COMMENT_PURGE_INTERVAL_MS = 60 * 60 * 1000;
@@ -31,16 +39,14 @@ function invalid(message: string): never {
   throw new ReviewCommentsError("invalid-input", message);
 }
 
-const COMMENT_KEYS = ["id", "path", "lines", "elementPath", "quote", "note", "updatedAt"];
+const COMMENT_KEYS = ["id", "path", "lines", "elementPath", "quote", "moreAnchors", "note", "updatedAt"];
+const ANCHOR_KEYS = ["lines", "elementPath", "quote"];
 
-function parseComment(value: unknown): Omit<ReviewComment, "updatedAt"> {
-  if (!object(value) || Object.keys(value).some(key => !COMMENT_KEYS.includes(key))) invalid("invalid review comment");
-  const { id, path, lines, elementPath, quote, note, updatedAt } = value;
-  if (typeof id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(id)) invalid("invalid review comment id");
-  if (typeof path !== "string" || path === "" || path.length > 1024 || path.includes("\0")) invalid("invalid review comment path");
-  if (typeof quote !== "string" || typeof note !== "string") invalid("review comment quote and note must be strings");
-  if (updatedAt !== undefined && !Number.isSafeInteger(updatedAt)) invalid("invalid review comment updatedAt");
-  const out: Omit<ReviewComment, "updatedAt"> = { id, path, quote, note };
+// An anchor's own fields (a comment's first anchor, or one of `moreAnchors`).
+function parseAnchor(value: Record<string, unknown>): ReviewAnchor {
+  const { lines, elementPath, quote } = value;
+  if (typeof quote !== "string") invalid("review comment quote and note must be strings");
+  const out: ReviewAnchor = { quote };
   if (lines !== undefined) {
     if (!object(lines) || Object.keys(lines).some(key => key !== "start" && key !== "end")
       || !Number.isSafeInteger(lines.start) || !Number.isSafeInteger(lines.end)
@@ -50,6 +56,25 @@ function parseComment(value: unknown): Omit<ReviewComment, "updatedAt"> {
   if (elementPath !== undefined) {
     if (typeof elementPath !== "string" || elementPath.length > 1024) invalid("invalid review comment elementPath");
     out.elementPath = elementPath;
+  }
+  return out;
+}
+
+function parseComment(value: unknown): Omit<ReviewComment, "updatedAt"> {
+  if (!object(value) || Object.keys(value).some(key => !COMMENT_KEYS.includes(key))) invalid("invalid review comment");
+  const { id, path, note, updatedAt, moreAnchors } = value;
+  if (typeof id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(id)) invalid("invalid review comment id");
+  if (typeof path !== "string" || path === "" || path.length > 1024 || path.includes("\0")) invalid("invalid review comment path");
+  if (typeof note !== "string") invalid("review comment quote and note must be strings");
+  if (updatedAt !== undefined && !Number.isSafeInteger(updatedAt)) invalid("invalid review comment updatedAt");
+  const { lines, elementPath, quote } = parseAnchor(value);
+  const out: Omit<ReviewComment, "updatedAt"> = { id, path, ...(lines ? { lines } : {}), ...(elementPath !== undefined ? { elementPath } : {}), quote, note };
+  if (moreAnchors !== undefined) {
+    if (!Array.isArray(moreAnchors) || moreAnchors.length === 0 || moreAnchors.length > REVIEW_COMMENT_MAX_ANCHORS - 1) invalid("invalid review comment moreAnchors");
+    out.moreAnchors = (moreAnchors as unknown[]).map(anchor => {
+      if (!object(anchor) || Object.keys(anchor).some(key => !ANCHOR_KEYS.includes(key))) invalid("invalid review comment anchor");
+      return parseAnchor(anchor);
+    });
   }
   return out;
 }
@@ -73,7 +98,8 @@ const keyOf = (user: string, workspaceId: string) => JSON.stringify([user, works
 
 function sameContent(a: Omit<ReviewComment, "updatedAt">, b: Omit<ReviewComment, "updatedAt">): boolean {
   return a.path === b.path && a.quote === b.quote && a.note === b.note && a.elementPath === b.elementPath
-    && a.lines?.start === b.lines?.start && a.lines?.end === b.lines?.end;
+    && a.lines?.start === b.lines?.start && a.lines?.end === b.lines?.end
+    && JSON.stringify(a.moreAnchors ?? null) === JSON.stringify(b.moreAnchors ?? null);
 }
 
 export class ReviewCommentStore {

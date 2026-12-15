@@ -1,9 +1,12 @@
 // Marking the rendered preview for chat (add-html-view-and-agent-render,
-// tasks 5.3 and 5.4): "Add to chat" beside a text selection and the element
-// picker, in rendered Markdown, AsciiDoc and HTML, at desktop and touch
-// sizes. Each adds one quote to the selected conversation's draft while the
-// preview stays in front; with no conversation, the agent menu for a new one
-// opens first. The picker keeps the page's own click handlers from running.
+// tasks 5.3, 5.4 and 5.8): "Add to chat" beside a text selection and the
+// element picker, in rendered Markdown, AsciiDoc and HTML, at desktop and
+// touch sizes. Each adds one quote to the selected conversation's draft while
+// the preview stays in front; with no conversation, the agent menu for a new
+// one opens first. The picker keeps the page's own click handlers from
+// running; its clicks, taps and drawn boxes build up a set of elements that
+// the confirm bar adds as one combined quote, and while it is on a one-finger
+// drag draws a box instead of scrolling.
 
 import type { APIRequestContext, Page } from "@playwright/test";
 
@@ -23,6 +26,11 @@ First paragraph line one
 continues on line four.
 
 Second paragraph.
+
+- Apple
+- Banana
+
+Closing line.
 `;
 
 const ADOC_TEXT = `= Guide
@@ -68,7 +76,29 @@ const DETAILS_TEXT = `<!doctype html>
 </html>
 `;
 
-const FIXTURES = { [MD]: MD_TEXT, [ADOC]: ADOC_TEXT, [HTML]: HTML_TEXT, [DETAILS]: DETAILS_TEXT };
+// For boxes drawn over rendered HTML: a list of two items between a heading
+// and two paragraphs.
+const BOX = "marking/box.html";
+const BOX_TEXT = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Box</title></head>
+<body>
+<h1 id="title">Pricing</h1>
+<ul id="tiers">
+<li>Free</li>
+<li>Team</li>
+</ul>
+<p id="note">Prices in euros.</p>
+<p id="footer">Footer text.</p>
+</body>
+</html>
+`;
+
+// Long enough to scroll at both sizes.
+const LONG = "marking/long.md";
+const LONG_TEXT = `# Long notes\n\n${Array.from({ length: 60 }, (_, index) => `Paragraph ${index + 1} of the long notes.`).join("\n\n")}\n`;
+
+const FIXTURES = { [MD]: MD_TEXT, [ADOC]: ADOC_TEXT, [HTML]: HTML_TEXT, [DETAILS]: DETAILS_TEXT, [BOX]: BOX_TEXT, [LONG]: LONG_TEXT };
 
 const SIZES = [
   { name: "desktop", use: { viewport: { width: 1280, height: 900 }, hasTouch: false, isMobile: false } },
@@ -150,7 +180,46 @@ const draft = (page: Page) => page.locator("#chat-input");
 const addButton = (page: Page) => page.locator("#preview-add-to-chat");
 const confirmation = (page: Page) => page.locator("#preview-quote-confirmation");
 const pickToggle = (page: Page) => page.locator("#preview-pick-toggle");
+const pickBar = (page: Page) => page.locator("#preview-pick-confirm");
+const pickLabel = (page: Page) => pickBar(page).locator(".preview-pick-confirm__label");
 const frame = (page: Page) => page.frameLocator("#preview > iframe.uatu-html-frame");
+
+// Adds the marked set through the confirm bar.
+async function addMarked(page: Page, name: string | RegExp = "Add to chat"): Promise<void> {
+  await press(page, pickBar(page).getByRole("button", { name }));
+}
+
+type Point = { x: number; y: number };
+
+// Drags from `from` to `to` with the mouse, or with one finger on touch.
+async function drag(page: Page, from: Point, to: Point): Promise<void> {
+  const steps = 8;
+  if (await isTouch(page)) {
+    const cdp = await page.context().newCDPSession(page);
+    try {
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [from] });
+      for (let step = 1; step <= steps; step++) {
+        const point = { x: from.x + ((to.x - from.x) * step) / steps, y: from.y + ((to.y - from.y) * step) / steps };
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [point] });
+      }
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    } finally {
+      await cdp.detach();
+    }
+    return;
+  }
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(to.x, to.y, { steps });
+  await page.mouse.up();
+}
+
+// How far the preview is scrolled: the preview shell on desktop, the page in
+// touch mode.
+const previewScroll = (page: Page) => page.evaluate(() => (document.querySelector(".preview-shell")?.scrollTop ?? 0) + (document.scrollingElement?.scrollTop ?? 0));
+
+// The rendered Markdown's picking area (the rendered pane, or the preview).
+const markdownRoot = (page: Page) => page.locator("#preview > .preview-pane-rendered").or(page.locator("#preview:not(:has(> .preview-pane-rendered))"));
 
 async function conversationCount(request: APIRequestContext): Promise<number> {
   const { token } = await request.get("/__e2e/terminal-token").then(response => response.json()) as { token: string };
@@ -246,14 +315,9 @@ for (const size of SIZES) {
 
       await press(page, pickToggle(page));
       await expect(frame(page).locator("uatu-picker-overlay")).toHaveCount(1);
-      const head = frame(page).locator("#detail-head");
-      if (await isTouch(page)) {
-        await head.tap();
-        await page.locator("#preview-pick-confirm").getByRole("button", { name: "Add to chat" }).tap();
-      } else {
-        await head.hover();
-        await head.click();
-      }
+      await press(page, frame(page).locator("#detail-head"));
+      await expect(pickLabel(page)).toHaveText("h2#detail-head");
+      await addMarked(page);
       await expect(draft(page)).toHaveValue(/In `marking\/details\.html` line 5 \(`h2#detail-head`\):\n> Plan details\n\n$/);
     });
 
@@ -310,21 +374,26 @@ for (const size of SIZES) {
       await expect(draft(page)).toHaveValue("");
 
       await press(page, pickToggle(page));
-      if (touch) {
-        await heading.tap();
-        const bar = page.locator("#preview-pick-confirm");
-        await expect(bar).toBeVisible();
-        await expect(bar.locator(".preview-pick-confirm__label")).toHaveText("h1");
-        await expect(page.locator("uatu-picker-overlay .label")).toHaveText("h1");
-        await captureScreenshot(page, testInfo, `preview-marking-picker-confirm-${size.name}`);
-        await bar.getByRole("button", { name: "Add to chat" }).tap();
-      } else {
+      // The confirm bar shows from the start, with nothing to add yet.
+      await expect(pickBar(page)).toBeVisible();
+      await expect(pickLabel(page)).toHaveText(touch ? "Tap elements or drag a box" : "Click elements or drag a box");
+      await expect(pickBar(page).getByRole("button", { name: "Add to chat" })).toBeDisabled();
+      if (!touch) {
         await heading.hover();
         await expect(page.locator("uatu-picker-overlay .label")).toHaveText("h1");
         await captureScreenshot(page, testInfo, `preview-marking-picker-hover-${size.name}`);
-        await heading.click();
       }
+      await press(page, heading);
+      // Marked, not added: picking goes on until the bar adds it.
+      await expect(pickLabel(page)).toHaveText("h1");
+      await expect(page.locator("uatu-picker-overlay .mark")).toHaveCount(1);
+      await expect(pickToggle(page)).toHaveAttribute("aria-pressed", "true");
+      await expect(draft(page)).toHaveValue("");
+      if (touch) await expect(page.locator("uatu-picker-overlay .label")).toHaveText("h1");
+      await captureScreenshot(page, testInfo, `preview-marking-picker-confirm-${size.name}`);
+      await addMarked(page);
       await expect(pickToggle(page)).toHaveAttribute("aria-pressed", "false");
+      await expect(pickBar(page)).toBeHidden();
       await expect(draft(page)).toHaveValue("In `marking/notes.md` line 1 (`h1`):\n> Marking notes\n\n");
       expect(await page.evaluate(() => (window as unknown as { __headingClicks: number }).__headingClicks)).toBe(0);
       // Picking is over: the page's handler runs again.
@@ -338,12 +407,8 @@ for (const size of SIZES) {
       const paragraph = page.locator("#preview p", { hasText: "Install the tool first." });
       await expect(paragraph).toBeVisible();
       await press(page, pickToggle(page));
-      if (await isTouch(page)) {
-        await paragraph.tap();
-        await page.locator("#preview-pick-confirm").getByRole("button", { name: "Add to chat" }).tap();
-      } else {
-        await paragraph.click();
-      }
+      await press(page, paragraph);
+      await addMarked(page);
       await expect(draft(page)).toHaveValue(/^In `marking\/guide\.adoc` lines? 5(–\d+)? \(`[^`]*p`\):\n> Install the tool first\.\n\n$/);
     });
 
@@ -364,19 +429,18 @@ for (const size of SIZES) {
 
       await press(page, pickToggle(page));
       await expect(frame(page).locator("uatu-picker-overlay")).toHaveCount(1);
-      if (touch) {
-        await plans.tap();
-        await expect(frame(page).locator("uatu-picker-overlay .label")).toHaveText("h2#plans");
-        const bar = page.locator("#preview-pick-confirm");
-        await expect(bar.locator(".preview-pick-confirm__label")).toHaveText("h2#plans");
-        await captureScreenshot(page, testInfo, `preview-marking-html-picker-confirm-${size.name}`);
-        await bar.getByRole("button", { name: "Add to chat" }).tap();
-      } else {
+      if (!touch) {
         await plans.hover();
         await expect(frame(page).locator("uatu-picker-overlay .label")).toHaveText("h2#plans");
         await captureScreenshot(page, testInfo, `preview-marking-html-picker-hover-${size.name}`);
-        await plans.click();
       }
+      await press(page, plans);
+      await expect(pickLabel(page)).toHaveText("h2#plans");
+      await expect(frame(page).locator("uatu-picker-overlay .mark")).toHaveCount(1);
+      await expect(frame(page).locator("#clicks")).toHaveText("0");
+      if (touch) await expect(frame(page).locator("uatu-picker-overlay .label")).toHaveText("h2#plans");
+      await captureScreenshot(page, testInfo, `preview-marking-html-picker-confirm-${size.name}`);
+      await addMarked(page);
       await expect(draft(page)).toHaveValue("Fix this:\n\nIn `marking/page.html` line 7 (`h2#plans`):\n> Choose your plan\n\n");
       await expect(pickToggle(page)).toHaveAttribute("aria-pressed", "false");
       await expect(frame(page).locator("uatu-picker-overlay")).toHaveCount(0);
@@ -384,6 +448,159 @@ for (const size of SIZES) {
       // Picking is over: the page's handler runs again.
       await press(page, plans);
       await expect(frame(page).locator("#clicks")).toHaveText("1");
+    });
+
+    test("clicks and taps build up a set of Markdown elements; a marked one is removed again, and Add puts one combined quote in the draft", async ({ page, request }, testInfo) => {
+      await selectSeededConversation(page, request, "Check these:");
+      await openFile(page, MD);
+      const heading = page.locator("#preview h1", { hasText: "Marking notes" });
+      const second = page.locator("#preview p", { hasText: "Second paragraph." });
+      const closing = page.locator("#preview p", { hasText: "Closing line." });
+
+      await press(page, pickToggle(page));
+      // Marked out of document order.
+      await press(page, closing);
+      await press(page, heading);
+      await press(page, second);
+      await expect(pickLabel(page)).toHaveText("3 elements");
+      await expect(page.locator("uatu-picker-overlay .mark")).toHaveCount(3);
+      await expect(pickBar(page).getByRole("button", { name: "Add 3 to chat" })).toBeEnabled();
+      // A tap on a marked element removes it.
+      await press(page, closing);
+      await expect(pickLabel(page)).toHaveText("2 elements");
+      await expect(page.locator("uatu-picker-overlay .mark")).toHaveCount(2);
+      await captureScreenshot(page, testInfo, `preview-marking-picker-set-${size.name}`);
+
+      await addMarked(page, "Add 2 to chat");
+      await expect(pickToggle(page)).toHaveAttribute("aria-pressed", "false");
+      await expect(page.locator("uatu-picker-overlay")).toHaveCount(0);
+      await expect(confirmation(page)).toBeVisible();
+      // One quote, in document order.
+      await expect(draft(page)).toHaveValue([
+        "Check these:",
+        "In `marking/notes.md`, 2 elements:",
+        "Element `h1`, line 1:\n> Marking notes",
+        "Element `p`, line 6:\n> Second paragraph.",
+      ].join("\n\n") + "\n\n");
+    });
+
+    test("Clear empties the set and Cancel ends picking without adding anything", async ({ page, request }) => {
+      await selectSeededConversation(page, request, "");
+      await openFile(page, MD);
+      await press(page, pickToggle(page));
+      await press(page, page.locator("#preview h1"));
+      await press(page, page.locator("#preview p", { hasText: "Second paragraph." }));
+      await expect(pickLabel(page)).toHaveText("2 elements");
+      await press(page, pickBar(page).getByRole("button", { name: "Clear" }));
+      await expect(pickLabel(page)).toHaveText(/drag a box/);
+      await expect(page.locator("uatu-picker-overlay .mark")).toHaveCount(0);
+      await expect(pickBar(page).getByRole("button", { name: "Clear" })).toBeHidden();
+      await expect(pickToggle(page)).toHaveAttribute("aria-pressed", "true");
+      await press(page, page.locator("#preview h1"));
+      await press(page, pickBar(page).getByRole("button", { name: "Cancel" }));
+      await expect(pickToggle(page)).toHaveAttribute("aria-pressed", "false");
+      await expect(pickBar(page)).toBeHidden();
+      await expect(page.locator("uatu-picker-overlay")).toHaveCount(0);
+      await expect(draft(page)).toHaveValue("");
+    });
+
+    test("a box drawn over Markdown marks only the outermost elements inside it", async ({ page, request }, testInfo) => {
+      await selectSeededConversation(page, request, "");
+      await openFile(page, MD);
+      const root = await markdownRoot(page).boundingBox();
+      const second = await page.locator("#preview p", { hasText: "Second paragraph." }).boundingBox();
+      const list = await page.locator("#preview ul").boundingBox();
+      expect(root && second && list).toBeTruthy();
+
+      await press(page, pickToggle(page));
+      // From the gap above the second paragraph to just below the list, across
+      // the whole width (just inside the preview's edges, which a box near
+      // them reaches past): the paragraph and the list, not the list's items.
+      await drag(page, { x: root!.x + 2, y: second!.y - 3 }, { x: root!.x + root!.width - 2, y: list!.y + list!.height + 3 });
+      await expect(pickLabel(page)).toHaveText("2 elements");
+      await expect(page.locator("uatu-picker-overlay .mark")).toHaveCount(2);
+      // The drag drew a box, it did not select text.
+      expect(await page.evaluate(() => document.getSelection()?.isCollapsed ?? true)).toBe(true);
+      await captureScreenshot(page, testInfo, `preview-marking-picker-box-${size.name}`);
+      await addMarked(page, "Add 2 to chat");
+      await expect(draft(page)).toHaveValue([
+        "In `marking/notes.md`, 2 elements:",
+        "Element `p`, line 6:\n> Second paragraph.",
+        "Element `ul`, lines 8–9:\n> Apple\n> Banana",
+      ].join("\n\n") + "\n\n");
+    });
+
+    test("in rendered HTML, a box and taps build up the set inside the frame, and one combined quote is added", async ({ page, request }, testInfo) => {
+      await selectSeededConversation(page, request, "");
+      await openFile(page, BOX);
+      const tiers = frame(page).locator("#tiers");
+      await expect(tiers).toBeVisible();
+      const frameBox = (await page.locator("#preview > iframe.uatu-html-frame").boundingBox())!;
+      const list = (await tiers.boundingBox())!;
+      const note = (await frame(page).locator("#note").boundingBox())!;
+
+      await press(page, pickToggle(page));
+      await expect(frame(page).locator("uatu-picker-overlay")).toHaveCount(1);
+      await drag(page, { x: frameBox.x + 2, y: list.y - 3 }, { x: frameBox.x + frameBox.width - 4, y: note.y + note.height + 3 });
+      await expect(pickLabel(page)).toHaveText("2 elements");
+      await expect(frame(page).locator("uatu-picker-overlay .mark")).toHaveCount(2);
+      // A tap adds one more; a tap inside a marked element removes it.
+      await press(page, frame(page).locator("#title"));
+      await expect(pickLabel(page)).toHaveText("3 elements");
+      await press(page, frame(page).locator("#tiers li", { hasText: "Team" }));
+      await expect(pickLabel(page)).toHaveText("2 elements");
+      await captureScreenshot(page, testInfo, `preview-marking-html-picker-set-${size.name}`);
+
+      await addMarked(page, "Add 2 to chat");
+      await expect(frame(page).locator("uatu-picker-overlay")).toHaveCount(0);
+      await expect(draft(page)).toHaveValue([
+        "In `marking/box.html`, 2 elements:",
+        "Element `h1#title`, line 5:\n> Pricing",
+        "Element `p#note`, line 10:\n> Prices in euros.",
+      ].join("\n\n") + "\n\n");
+    });
+
+    test("while the picker is on a one-finger drag does not scroll the preview; off, it scrolls again", async ({ page, request }) => {
+      await selectSeededConversation(page, request, "");
+      await openFile(page, LONG);
+      const touch = await isTouch(page);
+      const root = (await markdownRoot(page).boundingBox())!;
+      const viewport = page.viewportSize()!;
+      const x = root.x + root.width / 2;
+      const top = Math.max(root.y, 0) + 40;
+      const bottom = Math.min(root.y + root.height, viewport.height - (touch ? 220 : 40));
+      expect(await previewScroll(page)).toBe(0);
+
+      await press(page, pickToggle(page));
+      if (touch) {
+        await drag(page, { x: root.x + 2, y: bottom }, { x: root.x + root.width - 2, y: top });
+        // The drag drew a box (marking the paragraphs it covered) instead of
+        // scrolling.
+        await expect(pickLabel(page)).toHaveText(/\d+ elements/);
+        expect(await previewScroll(page)).toBe(0);
+      }
+      // The mouse wheel (and two-finger scrolling) still scrolls while picking.
+      if (!touch) {
+        await page.mouse.move(x, top);
+        await page.mouse.wheel(0, 300);
+        await expect.poll(() => previewScroll(page)).toBeGreaterThan(0);
+        await page.evaluate(() => {
+          document.querySelector(".preview-shell")?.scrollTo(0, 0);
+          document.scrollingElement?.scrollTo(0, 0);
+        });
+      }
+
+      await press(page, pickToggle(page));
+      await expect(pickToggle(page)).toHaveAttribute("aria-pressed", "false");
+      if (touch) {
+        await drag(page, { x, y: bottom }, { x, y: top });
+        await expect.poll(() => previewScroll(page)).toBeGreaterThan(0);
+      } else {
+        await page.mouse.move(x, top);
+        await page.mouse.wheel(0, 300);
+        await expect.poll(() => previewScroll(page)).toBeGreaterThan(0);
+      }
+      await expect(draft(page)).toHaveValue("");
     });
   });
 }

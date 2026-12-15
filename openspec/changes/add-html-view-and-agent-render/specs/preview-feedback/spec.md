@@ -43,6 +43,18 @@ Every quote SHALL contain the workspace-relative path, the line range when known
 - **WHEN** the selected text exceeds the quote length limit
 - **THEN** the quote keeps its start and end, marks the omission, and keeps the full line range
 
+### Requirement: Several picked elements make one combined quote
+Several picked elements SHALL make one quote that names the path once and lists every element, in document order, with its element path, its line range when known and its text. A combined quote SHALL take at most 32 KiB of UTF-8, half the chat prompt limit: its elements' text is shortened to fit, and elements that still do not fit are left out with a marker saying how many.
+
+#### Scenario: Several elements make one combined quote
+- **WHEN** the user adds two picked elements of `docs/page.html`, a heading on line 7 and a paragraph on line 8
+- **THEN** the draft gains one quote that names `docs/page.html` once, then the heading's element path, line and text, then the paragraph's
+- **AND** the elements are listed in document order, whatever order they were picked in
+
+#### Scenario: A combined quote stays within its size limit
+- **WHEN** the picked elements' text together exceeds the combined quote's size limit
+- **THEN** each element's text is shortened, keeping its start and end, until the quote fits
+
 ### Requirement: Selected text can be added to chat
 Selecting text in a rendered preview SHALL show an "Add to chat" action near the selection. Choosing it SHALL add one quote for the selection without leaving the preview.
 
@@ -63,23 +75,67 @@ Selecting text in a rendered preview SHALL show an "Add to chat" action near the
 - **AND** dismissing the menu adds nothing and creates nothing
 
 ### Requirement: Elements can be picked like an inspector
-The preview SHALL offer an element picker. While it is on, the element under the pointer SHALL be highlighted with its element path, clicking SHALL add a quote for that element and end picking, and Escape SHALL cancel without side effects.
+The preview SHALL offer an element picker that works the same with mouse, pen and touch. While it is on, a mouse or pen pointer SHALL highlight the element under it with its element path, a click or tap SHALL mark one element, and the page's own handlers SHALL NOT run. A confirm bar SHALL show at every size, with an action that adds the marked elements as one quote, Clear, and Cancel. Adding SHALL end picking; Cancel, the toggle and Escape SHALL end it without side effects.
 
 #### Scenario: Pick an element in rendered HTML
-- **WHEN** the user turns on the picker, hovers a heading in a rendered HTML page and clicks it
+- **WHEN** the user turns on the picker, hovers a heading in a rendered HTML page, clicks it and chooses "Add to chat"
 - **THEN** a quote naming the heading's element path, line range and text is added
 - **AND** the page's own click handler for that heading does not run
 
 #### Scenario: Cancel picking
-- **WHEN** the user presses Escape while picking
+- **WHEN** the user presses Escape, or chooses Cancel, while picking
 - **THEN** picking ends and nothing is added
 
 #### Scenario: Picking in touch mode
 - **WHEN** the user turns on the picker in touch mode and taps an element
-- **THEN** the element is highlighted and a confirm control adds its quote
+- **THEN** the element is outlined with its element path and the confirm bar adds its quote
+
+#### Scenario: Rendered HTML keeps the marks inside the frame
+- **WHEN** the user marks elements in a rendered HTML page
+- **THEN** the marks live in the frame's picker, and the frame reports all of them to the host after each change
+- **AND** the host adds them only when the user chooses the confirm bar's action
+
+### Requirement: Picked elements build up one set
+Clicks, taps and boxes SHALL build up one set of at most 10 marked elements, each outlined. A click or tap on an unmarked element SHALL add it; on a marked element, or inside one, it SHALL remove that element. The set SHALL never hold an element together with one it contains, keeping only the outermost. The confirm bar SHALL show the number of marked elements (for one, its element path) and add the whole set as one quote ("Add N to chat").
+
+#### Scenario: Clicks and taps build up a set
+- **WHEN** the user clicks or taps three elements, then one of them again
+- **THEN** two elements stay marked and outlined, and the confirm bar offers "Add 2 to chat"
+- **AND** choosing it adds one combined quote for both and ends picking
+
+#### Scenario: The set has a limit
+- **WHEN** a click, tap or box would grow the set past 10 elements
+- **THEN** the additions that do not fit are left out and the confirm bar says the limit was reached
+
+#### Scenario: Clear empties the set
+- **WHEN** the user chooses Clear with elements marked
+- **THEN** no element is marked and picking goes on
+
+### Requirement: A drawn box marks the elements inside it
+While the picker is on, a press that moves 8 CSS pixels or more SHALL draw a box instead of marking one element; on release the box SHALL add the elements entirely inside it to the set, keeping only the outermost and ignoring the page root and invisible or zero-size elements. A box edge within 24 CSS pixels of the picking area's edge SHALL count as reaching past it.
+
+#### Scenario: A box marks the outermost elements inside it
+- **WHEN** the user drags a box over a paragraph and a list with its items
+- **THEN** the paragraph and the list are marked, not the list's items
+- **AND** elements only partly inside the box are not marked
+
+#### Scenario: A box near the preview's edge reaches past it
+- **WHEN** the user starts or ends a box within 24 CSS pixels of the picking area's edge
+- **THEN** that side of the box counts as reaching past the edge, so blocks spanning the full width can be marked
+
+### Requirement: A one-finger drag draws a box while picking
+While the picker is on, a one-finger drag over the preview SHALL draw a box and SHALL NOT scroll the preview. Two-finger scrolling and the mouse wheel SHALL still scroll, and turning the picker off SHALL restore one-finger scrolling.
+
+#### Scenario: A one-finger drag does not scroll while picking
+- **WHEN** the picker is on and the user drags one finger over the preview
+- **THEN** a box is drawn and the preview does not scroll
+
+#### Scenario: Turning the picker off restores scrolling
+- **WHEN** the user turns the picker off and drags one finger over the preview
+- **THEN** the preview scrolls
 
 ### Requirement: Review mode collects comments and sends them together
-Review mode SHALL let the user pin comments to selections or picked elements of the shown document, list them with their quotes, edit or remove them, and insert them all as one draft message.
+Review mode SHALL let the user pin comments to selections or picked elements of the shown document, list them with their quotes, edit or remove them, and insert them all as one draft message. A set of several picked elements SHALL pin one comment that refers to all of them, listing each element's place and quote; it is sent as one combined quote followed by its note.
 
 #### Scenario: Send a review
 - **WHEN** the user pins three comments to a document and chooses "Send to chat"
@@ -94,8 +150,17 @@ Review mode SHALL let the user pin comments to selections or picked elements of 
 - **WHEN** the file changes so a comment's quoted text no longer appears at its lines
 - **THEN** the comment is marked as possibly outdated and still keeps its original quote
 
+#### Scenario: Several marked elements pin one comment
+- **WHEN** review mode is on and the user marks a heading and a paragraph and chooses "Add comment on 2"
+- **THEN** one comment is pinned, listing both elements' places and quotes in document order
+- **AND** "Send to chat" inserts one combined quote for both elements followed by the comment's note
+
+#### Scenario: Each quote of a comment on several elements is checked
+- **WHEN** the file changes so only one of a comment's quoted elements no longer appears at its lines
+- **THEN** the comment is marked as possibly outdated and only that element's quote is flagged
+
 ### Requirement: Pending review comments are kept per user and workspace on the Hub
-Pending review comments SHALL be stored by the Hub per signed-in user and workspace, visible on every device of that user and of no other user. The store SHALL be bounded, refuse writes based on a stale revision, and announce changes to the user's other open pages.
+Pending review comments SHALL be stored by the Hub per signed-in user and workspace, visible on every device of that user and of no other user. The store SHALL be bounded, refuse writes based on a stale revision, and announce changes to the user's other open pages. A comment SHALL refer to at most 10 anchors (quoted places, each with optional lines and element path); comments stored with one anchor SHALL keep being read unchanged.
 
 #### Scenario: Comments follow the user to another device
 - **WHEN** the user pins a comment on a laptop and opens the same workspace on a phone
@@ -116,6 +181,14 @@ Pending review comments SHALL be stored by the Hub per signed-in user and worksp
 #### Scenario: The store refuses comments beyond its cap
 - **WHEN** the user pins a comment while the workspace already holds the maximum number of comments
 - **THEN** pinning is refused with a message naming the limit and nothing is stored
+
+#### Scenario: A comment with too many anchors is refused
+- **WHEN** a client writes a comment with more than 10 anchors
+- **THEN** the write is refused as invalid and nothing is stored
+
+#### Scenario: Single-anchor comments are read as before
+- **WHEN** the store holds comments written with one anchor
+- **THEN** they are listed, flagged and sent exactly as before
 
 ### Requirement: Review comment lifetime is bounded
 Comments SHALL be removed once sent to chat. Unsent comments SHALL expire 30 days after their last edit. A comment whose file no longer exists SHALL stay listed, flagged as missing, until it is removed or expires.

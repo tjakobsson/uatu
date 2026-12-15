@@ -70,9 +70,9 @@ const RESOURCES_DEBOUNCE_MS = 100;
     pendingRestore = null;
   });
 
-  // The element picker. A click (`confirm`) ends picking here at once, so a
-  // second click cannot reach the page before the host's "off" arrives; a
-  // touch tap keeps it on until the host confirms or cancels.
+  // The element picker. Its marked set lives here, and every change reports
+  // the whole set; the host adds it only when the user confirms, then turns
+  // the picker off.
   let picker: Picker | null = null;
   const stopPicker = () => {
     picker?.stop();
@@ -98,9 +98,8 @@ const RESOURCES_DEBOUNCE_MS = 100;
         window,
         root: null,
         label: element => elementPath(element),
-        onPick: (element, confirm) => {
-          post({ kind: "pick", element: withPagePath(describeElement(element)), confirm });
-          if (confirm) stopPicker();
+        onChange: (marked, limited) => {
+          post({ kind: "marks", elements: marked.map(element => withPagePath(describeElement(element))), limited });
         },
         onCancel: () => {
           stopPicker();
@@ -108,6 +107,7 @@ const RESOURCES_DEBOUNCE_MS = 100;
         },
       });
     },
+    "picker-clear": () => picker?.clear(),
     render: command => {
       void renderOps.run(command).then(result => post({ kind: "render-result", requestId: command.requestId, result }));
     },

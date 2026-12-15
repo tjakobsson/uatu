@@ -103,7 +103,7 @@ export type HtmlFrameListener = {
   onPageLoad?: () => void;
   onSelection?: (selection: BridgeSelection | null) => void;
   onScroll?: () => void;
-  onPick?: (element: BridgeElement, confirm: boolean) => void;
+  onMarks?: (elements: BridgeElement[], limited: boolean) => void;
   onPickCancel?: () => void;
 };
 
@@ -287,8 +287,8 @@ export function presentHtmlFrame(payload: HtmlFramePayload, frameUrl: string): {
       onSelection: selection => {
         if (current === frame) notifyFrameListeners("onSelection", selection);
       },
-      onPick: (element, confirm) => {
-        if (current === frame) notifyFrameListeners("onPick", element, confirm);
+      onMarks: (elements, limited) => {
+        if (current === frame) notifyFrameListeners("onMarks", elements, limited);
       },
       onPickCancel: () => {
         if (current === frame) notifyFrameListeners("onPickCancel");

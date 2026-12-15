@@ -64,3 +64,35 @@ The preview header SHALL expose a per-document segmented radio chooser using the
 - **AND** the active document is a text / source file (no Rendered segment is shown)
 - **THEN** the chooser indicates Source is active
 - **AND** the persisted preference value is unchanged
+
+## ADDED Requirements
+
+### Requirement: Narrow preview headers replace the segmented view control with a View menu
+
+At viewport widths of 640px and narrower (a width rule, independent of touch or desktop mode), the preview header SHALL replace the segmented view control and the Wrap button with one icon button in its top-right corner that opens a View menu of the same views and the Wrap preference.
+
+#### Scenario: A narrow header shows one corner button instead of the segmented control
+- **WHEN** the viewport is 640px wide or narrower and the active preview offers a view chooser
+- **THEN** the segmented control and the Wrap button are not shown
+- **AND** an icon button of at least 44px sits in the header's top-right corner, named "View: " followed by the current view
+- **AND** at wider viewports the button is not shown and the segmented control works as before
+
+#### Scenario: Choosing a view from the menu
+- **WHEN** the user opens the View menu on a Markdown document
+- **THEN** it lists Rendered, Source and Diff as radio items with the current view checked
+- **AND** choosing Source applies it, closes the menu and returns focus to the button
+- **AND** a text or source file's menu lists only Source and Diff
+
+#### Scenario: Wrap lives in the menu for views that wrap
+- **WHEN** the current view is Source or Diff
+- **THEN** the menu ends with a "Wrap long lines" checkbox item reflecting the wrap preference, and choosing it toggles wrapping and closes the menu
+- **AND** in Rendered the item is absent
+
+#### Scenario: The menu is keyboard- and tap-dismissible
+- **WHEN** the menu is open
+- **THEN** the arrow, Home and End keys move between items
+- **AND** Escape or a tap outside closes it, and Escape returns focus to the button
+
+#### Scenario: No chooser, no button
+- **WHEN** the segmented control would be hidden (commit, empty, binary or image previews)
+- **THEN** the menu button is hidden too

@@ -21,6 +21,7 @@ const viewDiffButtonMaybe = document.querySelector<HTMLButtonElement>("#view-dif
 const wrapControlElementMaybe = document.querySelector<HTMLDivElement>("#wrap-control");
 const wrapToggleButtonMaybe = document.querySelector<HTMLButtonElement>("#wrap-toggle");
 const previewElementMaybe = document.querySelector<HTMLElement>("#preview");
+const viewMenuButtonMaybe = document.querySelector<HTMLButtonElement>("#view-menu-button");
 
 if (
   !viewControlElementMaybe
@@ -30,6 +31,7 @@ if (
   || !wrapControlElementMaybe
   || !wrapToggleButtonMaybe
   || !previewElementMaybe
+  || !viewMenuButtonMaybe
 ) {
   throw new Error("uatu UI failed to initialize (preview/view-mode)");
 }
@@ -43,6 +45,7 @@ const viewDiffButton: HTMLButtonElement = viewDiffButtonMaybe;
 const wrapControlElement: HTMLDivElement = wrapControlElementMaybe;
 const wrapToggleButton: HTMLButtonElement = wrapToggleButtonMaybe;
 const previewElement: HTMLElement = previewElementMaybe;
+const viewMenuButton: HTMLButtonElement = viewMenuButtonMaybe;
 
 // Views for which the Wrap toggle is meaningful and wired. Diff honors wrap
 // via @pierre/diffs' `overflow` option; Source honors it via the per-line
@@ -82,13 +85,172 @@ export function firstAvailableViewMode(payload: ViewChooserPayload): ViewMode | 
   return null;
 }
 
+const VIEW_LABELS: Record<ViewMode, string> = { rendered: "Rendered", source: "Source", diff: "Diff" };
+
+// 16x16 GitHub Octicons (eye, code, diff), the same family as the action bar.
+const VIEW_ICON_PATHS: Record<ViewMode, string> = {
+  rendered:
+    "M8 2c1.981 0 3.671.992 4.933 2.078 1.27 1.091 2.187 2.345 2.637 3.023a1.62 1.62 0 0 1 0 1.798c-.45.678-1.367 1.932-2.637 3.023C11.67 13.008 9.981 14 8 14c-1.981 0-3.671-.992-4.933-2.078C1.797 10.83.88 9.576.43 8.898a1.62 1.62 0 0 1 0-1.798c.45-.677 1.367-1.931 2.637-3.022C4.33 2.992 6.019 2 8 2ZM1.679 7.932a.12.12 0 0 0 0 .136c.411.622 1.241 1.75 2.366 2.717C5.176 11.758 6.527 12.5 8 12.5c1.473 0 2.825-.742 3.955-1.715 1.124-.967 1.954-2.096 2.366-2.717a.12.12 0 0 0 0-.136c-.412-.621-1.242-1.75-2.366-2.717C10.824 4.242 9.473 3.5 8 3.5c-1.473 0-2.825.742-3.955 1.715-1.124.967-1.954 2.096-2.366 2.717ZM8 10a2 2 0 1 1-.001-3.999A2 2 0 0 1 8 10Z",
+  source:
+    "m11.28 3.22 4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.749.749 0 0 1-1.275-.326.749.749 0 0 1 .215-.734L13.94 8l-3.72-3.72a.749.749 0 0 1 .326-1.275.749.749 0 0 1 .734.215Zm-6.56 0a.751.751 0 0 1 1.042.018.751.751 0 0 1 .018 1.042L2.06 8l3.72 3.72a.749.749 0 0 1-.326 1.275.749.749 0 0 1-.734-.215L.47 8.53a.75.75 0 0 1 0-1.06Z",
+  diff:
+    "M8.75 1.75V5H12a.75.75 0 0 1 0 1.5H8.75v3.25a.75.75 0 0 1-1.5 0V6.5H4A.75.75 0 0 1 4 5h3.25V1.75a.75.75 0 0 1 1.5 0ZM4 13h8a.75.75 0 0 1 0 1.5H4A.75.75 0 0 1 4 13Z",
+};
+
+function viewIcon(mode: ViewMode): SVGSVGElement {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("width", "16");
+  svg.setAttribute("height", "16");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(ns, "path");
+  path.setAttribute("fill", "currentColor");
+  path.setAttribute("d", VIEW_ICON_PATHS[mode]);
+  svg.append(path);
+  return svg;
+}
+
+// The one derivation of what the chooser offers, shared by the segmented
+// control and the narrow-width menu: the views the document allows, in
+// segment order, and the one in effect. Null when no chooser is shown.
+type ViewChooserState = { modes: ViewMode[]; active: ViewMode };
+let chooser: ViewChooserState | null = null;
+
+function chooserState(payload: ViewChooserPayload): ViewChooserState | null {
+  const available = availableViewModes(payload);
+  if (available.size === 0) return null;
+  // If the persisted preference isn't valid for this kind, fall back to
+  // the first available segment without writing back to localStorage —
+  // the user's choice should re-engage as soon as they navigate to a
+  // document that supports it.
+  const active = available.has(appState.viewMode)
+    ? appState.viewMode
+    : firstAvailableViewMode(payload) ?? appState.viewMode;
+  return { modes: (["rendered", "source", "diff"] as const).filter(mode => available.has(mode)), active };
+}
+
+// Narrow layout (width-only, like the header's 640px rule in styles.css): the
+// segmented control and Wrap button give way to one icon button in the
+// header's corner that opens this menu. CSS decides when the button shows;
+// the media query here only closes an open menu when the window widens.
+const NARROW_QUERY = "(max-width: 640px)";
+let viewMenu: HTMLDivElement | null = null;
+let viewMenuAbort: AbortController | null = null;
+let wrapApplies = false;
+
+function closeViewMenu(restoreFocus = false): void {
+  viewMenuAbort?.abort();
+  viewMenuAbort = null;
+  viewMenu?.remove();
+  viewMenu = null;
+  viewMenuButton.setAttribute("aria-expanded", "false");
+  if (restoreFocus) viewMenuButton.focus();
+}
+
+function menuItem(role: string, label: string, checked: boolean, run: () => void): HTMLButtonElement {
+  const item = document.createElement("button");
+  item.type = "button";
+  item.className = "view-menu__item";
+  item.setAttribute("role", role);
+  item.setAttribute("aria-checked", String(checked));
+  item.tabIndex = -1;
+  const mark = document.createElement("span");
+  mark.className = "view-menu__check";
+  mark.setAttribute("aria-hidden", "true");
+  mark.textContent = checked ? "\u2713" : "";
+  const text = document.createElement("span");
+  text.textContent = label;
+  item.append(mark, text);
+  item.addEventListener("click", () => {
+    closeViewMenu(true);
+    run();
+  });
+  return item;
+}
+
+function fillViewMenu(menu: HTMLDivElement): void {
+  if (!chooser) return;
+  const { modes, active } = chooser;
+  const items = modes.map(mode =>
+    menuItem("menuitemradio", VIEW_LABELS[mode], mode === active, () => applyViewMode(mode)));
+  if (wrapApplies) {
+    items.push(menuItem("menuitemcheckbox", "Wrap long lines", appState.wrap, () => applyWrap(!appState.wrap)));
+    items[items.length - 1]!.classList.add("view-menu__item--separated");
+  }
+  menu.replaceChildren(...items);
+}
+
+function openViewMenu(): void {
+  if (!chooser || viewMenu) return;
+  const menu = document.createElement("div");
+  menu.className = "view-menu";
+  menu.setAttribute("role", "menu");
+  menu.setAttribute("aria-label", "View");
+  viewMenu = menu;
+  fillViewMenu(menu);
+  document.body.append(menu);
+  viewMenuButton.setAttribute("aria-expanded", "true");
+  const rect = viewMenuButton.getBoundingClientRect();
+  menu.style.top = `${Math.round(rect.bottom + 4)}px`;
+  menu.style.right = `${Math.round(Math.max(8, window.innerWidth - rect.right))}px`;
+
+  const items = () => [...menu.querySelectorAll<HTMLButtonElement>(".view-menu__item")];
+  (items().find(item => item.getAttribute("aria-checked") === "true" && item.getAttribute("role") === "menuitemradio")
+    ?? items()[0])?.focus();
+
+  const abort = new AbortController();
+  viewMenuAbort = abort;
+  menu.addEventListener("keydown", event => {
+    const list = items();
+    const index = list.indexOf(document.activeElement as HTMLButtonElement);
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeViewMenu(true);
+    } else if (event.key === "Tab") {
+      event.preventDefault();
+      closeViewMenu(true);
+    } else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+      event.preventDefault();
+      const count = list.length;
+      const next = event.key === "Home" ? 0
+        : event.key === "End" ? count - 1
+        : event.key === "ArrowUp" ? (index < 0 ? count - 1 : (index - 1 + count) % count)
+        : (index < 0 ? 0 : (index + 1) % count);
+      list[next]?.focus();
+    }
+  }, { signal: abort.signal });
+  document.addEventListener("pointerdown", event => {
+    const target = event.target as Node;
+    if (!menu.contains(target) && !viewMenuButton.contains(target)) closeViewMenu();
+  }, { signal: abort.signal });
+  window.addEventListener("pagehide", () => closeViewMenu(), { signal: abort.signal });
+}
+
+// Mirror the chooser state onto the menu button (icon and name show the
+// current view) and onto an open menu. Called from the same sync points as
+// the segmented control, so both always agree.
+function syncViewMenu(wrapShown: boolean): void {
+  wrapApplies = wrapShown;
+  viewMenuButton.hidden = !chooser;
+  if (!chooser) {
+    closeViewMenu();
+    return;
+  }
+  viewMenuButton.setAttribute("aria-label", `View: ${VIEW_LABELS[chooser.active]}`);
+  viewMenuButton.replaceChildren(viewIcon(chooser.active));
+  if (viewMenu) fillViewMenu(viewMenu);
+}
+
 // Reflect the current view-mode preference and the active document's actual
 // rendering on the Source / Rendered toggle. The toggle is hidden whenever
 // the active document does not have a separate rendered representation
 // (text / source / code files), whenever the preview is not in document mode,
 // and whenever the layout is split (both representations are already visible).
 export function syncViewToggle(payload: ViewChooserPayload): void {
-  const available = availableViewModes(payload);
+  const state = chooserState(payload);
+  chooser = state;
   // The view chooser stays visible whenever the document has at least one
   // view to choose. In split layout Source and Rendered are both already
   // visible — clicking them in that state only updates the persisted
@@ -96,38 +258,26 @@ export function syncViewToggle(payload: ViewChooserPayload): void {
   // is the third option and MUST be reachable from split. Hiding the
   // whole cluster to suppress a redundant Source / Rendered click would
   // also bury Diff, which is worse than the redundancy.
-  const showToggle = available.size > 0;
-  viewControlElement.hidden = !showToggle;
-  if (!showToggle) {
+  viewControlElement.hidden = !state;
+  if (!state) {
     syncWrapToggle(null);
     return;
   }
 
   // Show/hide each segment based on the active document's kind.
-  viewRenderedButton.hidden = !available.has("rendered");
-  viewSourceButton.hidden = !available.has("source");
-  viewDiffButton.hidden = !available.has("diff");
-
-  // If the persisted preference isn't valid for this kind, fall back to
-  // the first available segment without writing back to localStorage —
-  // the user's choice should re-engage as soon as they navigate to a
-  // document that supports it.
-  const effectiveMode = available.has(appState.viewMode)
-    ? appState.viewMode
-    : firstAvailableViewMode(payload) ?? appState.viewMode;
-
   const segments: Array<{ button: HTMLButtonElement; value: ViewMode }> = [
     { button: viewRenderedButton, value: "rendered" },
     { button: viewSourceButton, value: "source" },
     { button: viewDiffButton, value: "diff" },
   ];
   for (const { button, value } of segments) {
-    const active = effectiveMode === value;
+    const active = state.active === value;
+    button.hidden = !state.modes.includes(value);
     button.setAttribute("aria-checked", String(active));
     button.classList.toggle("is-active", active);
   }
 
-  syncWrapToggle(effectiveMode);
+  syncWrapToggle(state.active);
 }
 
 // Reflect the global wrap preference on the Wrap toggle, and show it only
@@ -137,10 +287,10 @@ export function syncViewToggle(payload: ViewChooserPayload): void {
 export function syncWrapToggle(effectiveMode: ViewMode | null): void {
   const show = effectiveMode !== null && WRAP_SUPPORTING_VIEWS.has(effectiveMode);
   wrapControlElement.hidden = !show;
-  if (!show) {
-    return;
+  if (show) {
+    wrapToggleButton.setAttribute("aria-pressed", String(appState.wrap));
   }
-  wrapToggleButton.setAttribute("aria-pressed", String(appState.wrap));
+  syncViewMenu(show);
 }
 
 // Hide the Source/Rendered toggle for non-document previews (commit,
@@ -148,6 +298,7 @@ export function syncWrapToggle(effectiveMode: ViewMode | null): void {
 // preview body resets to a normal flow container for the upcoming
 // non-document content, and tear down the inline layout toolbar.
 export function hideViewToggle(): void {
+  chooser = null;
   viewControlElement.hidden = true;
   syncWrapToggle(null);
   // Non-document previews have no file behind them — no facts, no signal.
@@ -196,6 +347,7 @@ export function applyWrap(next: boolean): void {
   appState.wrap = next;
   writePreviewWrapPreference(safeLocalStorage(), next);
   wrapToggleButton.setAttribute("aria-pressed", String(next));
+  if (viewMenu) fillViewMenu(viewMenu);
 
   if (appState.previewMode.kind !== "document" || !appState.selectedId) {
     return;
@@ -245,6 +397,12 @@ export function initViewModeControls(): void {
   viewSourceButton.addEventListener("click", () => applyViewMode("source"));
   viewDiffButton.addEventListener("click", () => applyViewMode("diff"));
   wrapToggleButton.addEventListener("click", () => applyWrap(!appState.wrap));
+  viewMenuButton.addEventListener("click", () => (viewMenu ? closeViewMenu() : openViewMenu()));
+  if (typeof matchMedia === "function") {
+    matchMedia(NARROW_QUERY).addEventListener("change", event => {
+      if (!event.matches) closeViewMenu();
+    });
+  }
   // Hover/focus on the Diff segment is a free head start on the Pierre +
   // Shiki load — by the time the click lands, most (often all) of the
   // first-open cost has already been paid off the critical path.

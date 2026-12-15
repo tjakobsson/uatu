@@ -66,8 +66,9 @@ export type FrameBridgeHandlers = {
   onScroll?: (y: number) => void;
   // A resource or script the page's CSP blocked (distinct, capped per load).
   onCspViolation?: (violation: BridgeViolation) => void;
-  // The element picker chose an element (`confirm`: clicked, not tapped).
-  onPick?: (element: BridgeElement, confirm: boolean) => void;
+  // The element picker's marked set changed (all its elements, in document
+  // order; `limited`: an addition was left out at the set's limit).
+  onMarks?: (elements: BridgeElement[], limited: boolean) => void;
   // The picker was cancelled inside the page (Escape).
   onPickCancel?: () => void;
   // The workspace files this page load has loaded so far (cumulative), and
@@ -82,8 +83,10 @@ export type FrameBridgeConnection = {
   // answer within the timeout.
   requestSelection(timeoutMs?: number): Promise<BridgeSelection | null>;
   restoreScroll(y: number): void;
-  // Turns the page's element picker on or off.
+  // Turns the page's element picker on or off (off forgets its marks).
   setPicker(on: boolean): void;
+  // Empties the picker's marked set, leaving it on.
+  clearPicker(): void;
   // Runs one render operation in the page (design D7). Settles with the
   // page's answer, or an error result when none arrives within the timeout,
   // the page moves on or leaves the workspace first, or the connection is
@@ -233,8 +236,8 @@ export function connectFrameBridge(
       case "csp-violation":
         handlers.onCspViolation?.(message.violation);
         break;
-      case "pick":
-        handlers.onPick?.(message.element, message.confirm);
+      case "marks":
+        handlers.onMarks?.(message.elements, message.limited);
         break;
       case "pick-cancel":
         handlers.onPickCancel?.();
@@ -261,6 +264,9 @@ export function connectFrameBridge(
     },
     setPicker(on) {
       send({ kind: "picker", on });
+    },
+    clearPicker() {
+      send({ kind: "picker-clear" });
     },
     render(op, args, timeoutMs = RENDER_REQUEST_TIMEOUT_MS) {
       const requestId = nextRequestId++;

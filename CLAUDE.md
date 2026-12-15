@@ -81,9 +81,12 @@ src/
 │                   render-tools is the `uatu-render` group built on it
 │                   (render_open and the page's snapshot, actions and
 │                   screenshots, wording the tab's answer for the agent);
-│                   render-indicator is the composer's "Agent is viewing
-│                   <path>" line, whose Watch control the preview connects
-│                   at boot;
+│                   render-indicator owns the selected conversation's
+│                   render page: the composer's "Agent is viewing <path>"
+│                   line, the touch Chat tab's viewing mark, and the state
+│                   the preview header's badge reads; the preview connects
+│                   its Watch control at boot; tab-label composes the touch
+│                   Chat tab's accessible name from its owners' parts;
 │                   agent-specific stacks below the seam, each with a
 │                   descriptor.ts (the agent's id, name and declared login,
 │                   which cli.ts registers and the Hub's Agent accounts read), in
@@ -164,7 +167,10 @@ src/
 │                   metadata card, code-block decorations; frame-bridge/ is
 │                   the bridge script inside sandboxed HTML preview frames
 │                   (added by this change) and the element path, line lookup
-│                   and element picker it shares with the in-page preview;
+│                   and element picker it shares with the in-page preview,
+│                   with mark-set (the picker's pure box and set rules: the
+│                   outermost elements inside a box, tap to toggle, at most
+│                   10);
 │                   its snapshot (bounded outline with per-load refs),
 │                   actions (click/fill/press/scroll, contained to the token
 │                   path), screenshot (html-to-image, bounded) and render-ops
@@ -172,8 +178,10 @@ src/
 │                   agent's render page; render-performer is the tab that
 │                   claims a render request and runs it in a hidden frame,
 │                   and render-watch shows that frame in a panel by
-│                   restyling it in place;
-│                   marking for chat: quote (the one quote format), marking
+│                   restyling it in place; render-badge is the header's
+│                   "Agent is viewing this file" badge;
+│                   marking for chat: quote (the one quote format, also
+│                   for several elements), marking
 │                   (what can be marked, adding a quote, the confirmation),
 │                   add-to-chat (the selection action), element-picker;
 │                   review mode: review (toggle and panel), review-store

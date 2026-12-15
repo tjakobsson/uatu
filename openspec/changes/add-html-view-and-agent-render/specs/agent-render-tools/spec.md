@@ -126,7 +126,7 @@ Each render call SHALL be bounded in time and result size, settle exactly once, 
 - **THEN** the conversation timeline shows the `render_screenshot` tool call and its outcome
 
 ### Requirement: The user can see what the agent is viewing
-While a conversation has a render page, its composer SHALL show which file the agent is viewing. In the tab holding the render page, a Watch control SHALL show that page live and view-only, in a floating panel on desktop and a full-screen sheet in touch mode.
+While the selected conversation has a render page, its composer SHALL show which file the agent is viewing, the preview header SHALL say so while it shows that file, and the touch Chat tab SHALL carry a viewing mark. All three SHALL follow the selected conversation. In the tab holding the render page, a Watch control SHALL show that page live and view-only, in a floating panel on desktop and a full-screen sheet in touch mode.
 
 #### Scenario: The indicator names the file
 - **WHEN** an agent's `render_open` for `site/index.html` succeeds
@@ -143,6 +143,30 @@ While a conversation has a render page, its composer SHALL show which file the a
 #### Scenario: The indicator clears when the render page ends
 - **WHEN** the render page is lost or replaced by none
 - **THEN** the indicator disappears
+
+#### Scenario: The preview says the agent is viewing the shown file
+- **WHEN** the selected conversation's render page is `site/index.html` and the preview shows `site/index.html`
+- **THEN** the preview header shows "Agent is viewing this file"
+
+#### Scenario: The preview badge is only for the shown file
+- **WHEN** the preview shows another file, or the render page navigates to another file
+- **THEN** the preview header shows no viewing badge
+
+#### Scenario: Watch from the preview badge
+- **WHEN** the user presses Watch beside the preview's badge in the tab holding the render page
+- **THEN** the same Watch panel opens as from the composer, and other tabs show the badge without Watch
+
+#### Scenario: The preview badge clears when the render page ends
+- **WHEN** the render page is lost
+- **THEN** the preview header's viewing badge disappears
+
+#### Scenario: The Chat tab marks a render page in touch mode
+- **WHEN** the selected conversation has a render page and another tab is in front in touch mode
+- **THEN** the Chat tab shows a viewing mark, distinct from its unread and attention dots, and its accessible name says "agent is viewing a page"
+
+#### Scenario: The badge and mark follow the selected conversation
+- **WHEN** the user selects a conversation without a render page
+- **THEN** the composer, the preview header and the Chat tab show no viewing indicator
 
 ### Requirement: Screenshots appear in the conversation timeline
 An image returned by a Uatu tool SHALL show as a thumbnail in that tool call's timeline row and open in the shared media viewer. If the agent's history does not retain the image, the row SHALL show a "Screenshot not retained" placeholder. Image data MUST NOT appear as text.

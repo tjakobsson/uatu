@@ -15,12 +15,14 @@ describe("frame messages", () => {
     expect(parseFrameMessage(wire({ kind: "selection", requestId: null, selection: { ...selection, lines: null } }))?.kind).toBe("selection");
     expect(parseFrameMessage(wire({ kind: "selection", requestId: null, selection: { ...selection, rect: null } }))?.kind).toBe("selection");
     expect(parseFrameMessage(wire({ kind: "scroll", y: 120.5 }))).toEqual({ kind: "scroll", y: 120.5 });
-    expect(parseFrameMessage(wire({ kind: "pick", element: { ...element, extra: 1 }, confirm: true }))).toEqual({ kind: "pick", element, confirm: true });
-    expect(parseFrameMessage(wire({ kind: "pick", element: { ...element, lines: null }, confirm: false }))?.kind).toBe("pick");
+    expect(parseFrameMessage(wire({ kind: "marks", elements: [{ ...element, extra: 1 }, { ...element, lines: null }], limited: false, extra: 1 })))
+      .toEqual({ kind: "marks", elements: [element, { ...element, lines: null }], limited: false });
+    expect(parseFrameMessage(wire({ kind: "marks", elements: [], limited: true }))).toEqual({ kind: "marks", elements: [], limited: true });
     expect(parseFrameMessage(wire({ kind: "pick-cancel", extra: 1 }))).toEqual({ kind: "pick-cancel" });
     expect(parseFrameMessage(wire({ kind: "resources", paths: ["site/style.css", "site/app.js"], extra: 1 }))).toEqual({ kind: "resources", paths: ["site/style.css", "site/app.js"] });
     expect(parseFrameMessage(wire({ kind: "resources", paths: ["site/b.css"], page: "site/b.html" }))).toEqual({ kind: "resources", paths: ["site/b.css"], page: "site/b.html" });
-    expect(parseFrameMessage(wire({ kind: "pick", element: { ...element, path: "site/details.html" }, confirm: true }))).toEqual({ kind: "pick", element: { ...element, path: "site/details.html" }, confirm: true });
+    expect(parseFrameMessage(wire({ kind: "marks", elements: [{ ...element, path: "site/details.html" }], limited: false })))
+      .toEqual({ kind: "marks", elements: [{ ...element, path: "site/details.html" }], limited: false });
     expect(parseFrameMessage(wire({ kind: "csp-violation", violation: { directive: "img-src", blockedUrl: "https://cdn.example/a.png" } })))
       .toEqual({ kind: "csp-violation", violation: { directive: "img-src", blockedUrl: "https://cdn.example/a.png" } });
   });
@@ -49,7 +51,9 @@ describe("frame messages", () => {
       { kind: "ready" },
       { ...wire({ kind: "ready" }), channel: "other" },
       { ...wire({ kind: "ready" }), v: 2 },
-      wire({ kind: "pick" }),
+      wire({ kind: "marks" }),
+      // The single-pick message the picker no longer sends.
+      wire({ kind: "pick", element, confirm: true }),
       wire({ kind: "toString" }),
       wire({ kind: "__proto__" }),
       wire({ kind: 1 }),
@@ -82,10 +86,11 @@ describe("frame messages", () => {
       { kind: "selection", requestId: null, selection: { ...selection, rect: { x: 0, y: 0, width: -1, height: 1 } } },
       { kind: "selection", requestId: null, selection: { ...selection, rect: { x: "0", y: 0, width: 1, height: 1 } } },
       { kind: "selection", requestId: null, selection: { ...selection, rect: { x: 0, y: Number.NaN, width: 1, height: 1 } } },
-      { kind: "pick", element },
-      { kind: "pick", element: null, confirm: true },
-      { kind: "pick", element: { ...element, text: 3 }, confirm: true },
-      { kind: "pick", element, confirm: "yes" },
+      { kind: "marks", elements: [element] },
+      { kind: "marks", elements: element, limited: false },
+      { kind: "marks", elements: [null], limited: false },
+      { kind: "marks", elements: [element, { ...element, text: 3 }], limited: false },
+      { kind: "marks", elements: [element], limited: "no" },
       { kind: "csp-violation", violation: { directive: "img-src" } },
       { kind: "csp-violation", violation: "img-src" },
     ]) expect(parseFrameMessage(wire(payload)), JSON.stringify(payload)).toBeNull();
@@ -100,10 +105,13 @@ describe("frame messages", () => {
     expect(parseFrameMessage(wire({ kind: "selection", requestId: BRIDGE_LIMITS.requestId + 1, selection: null }))).toBeNull();
     expect(parseFrameMessage(wire({ kind: "scroll", y: BRIDGE_LIMITS.scrollY + 1 }))).toBeNull();
     expect(parseFrameMessage(wire({ kind: "selection", requestId: null, selection: { ...selection, rect: { x: BRIDGE_LIMITS.coordinate + 1, y: 0, width: 1, height: 1 } } }))).toBeNull();
-    expect(parseFrameMessage(wire({ kind: "pick", element: { ...element, text: long(BRIDGE_LIMITS.selectionText + 1) }, confirm: true }))).toBeNull();
-    expect(parseFrameMessage(wire({ kind: "pick", element: { ...element, path: long(BRIDGE_LIMITS.pagePath + 1) }, confirm: true }))).toBeNull();
-    expect(parseFrameMessage(wire({ kind: "pick", element: { ...element, path: "" }, confirm: true }))).toBeNull();
-    expect(parseFrameMessage(wire({ kind: "pick", element: { ...element, path: 7 }, confirm: true }))).toBeNull();
+    const marks = (elements: unknown[]) => wire({ kind: "marks", elements, limited: false });
+    expect(parseFrameMessage(marks(Array.from({ length: BRIDGE_LIMITS.marks }, () => element)))).not.toBeNull();
+    expect(parseFrameMessage(marks(Array.from({ length: BRIDGE_LIMITS.marks + 1 }, () => element)))).toBeNull();
+    expect(parseFrameMessage(marks([{ ...element, text: long(BRIDGE_LIMITS.selectionText + 1) }]))).toBeNull();
+    expect(parseFrameMessage(marks([{ ...element, path: long(BRIDGE_LIMITS.pagePath + 1) }]))).toBeNull();
+    expect(parseFrameMessage(marks([{ ...element, path: "" }]))).toBeNull();
+    expect(parseFrameMessage(marks([{ ...element, path: 7 }]))).toBeNull();
     expect(parseFrameMessage(wire({ kind: "resources", paths: Array.from({ length: BRIDGE_LIMITS.resources + 1 }, (_, index) => `f${index}.css`) }))).toBeNull();
     expect(parseFrameMessage(wire({ kind: "resources", paths: [long(BRIDGE_LIMITS.pagePath + 1)] }))).toBeNull();
     expect(parseFrameMessage(wire({ kind: "resources", paths: [""] }))).toBeNull();
@@ -121,6 +129,7 @@ describe("host commands", () => {
     expect(parseHostCommand(wire({ kind: "restore-scroll", y: 0 }))).toEqual({ kind: "restore-scroll", y: 0 });
     expect(parseHostCommand(wire({ kind: "picker", on: true }))).toEqual({ kind: "picker", on: true });
     expect(parseHostCommand(wire({ kind: "picker", on: false, extra: 1 }))).toEqual({ kind: "picker", on: false });
+    expect(parseHostCommand(wire({ kind: "picker-clear", extra: 1 }))).toEqual({ kind: "picker-clear" });
   });
 
   test("invalid commands are refused", () => {
@@ -134,7 +143,9 @@ describe("host commands", () => {
       wire({ kind: "picker" }),
       wire({ kind: "picker", on: "true" }),
       wire({ kind: "pick-cancel" }),
+      wire({ kind: "marks", elements: [], limited: false }),
       { kind: "restore-scroll", y: 5 },
+      { kind: "picker-clear" },
     ]) expect(parseHostCommand(data)).toBeNull();
   });
 });

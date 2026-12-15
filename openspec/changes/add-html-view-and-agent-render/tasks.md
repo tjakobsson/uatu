@@ -21,6 +21,7 @@
 - [x] 3.4 Restore scroll across file-edit reloads through the bridge and discard stale reloads; verify by e2e that editing the file updates the page with scroll kept and that switching documents mid-reload shows the new document
 - [x] 3.5 Make the find shortcut in rendered HTML show the "unavailable, switch to Source" bar with the query preserved; verify by e2e
 - [x] 3.6 Document the HTML view, sandbox, tokens and both per-file switches in `docs/FILES.md` and the token route in `ARCHITECTURE.md`; verify the documented behavior matches the e2e tests
+- [x] 3.7 At 640px and narrower, replace the segmented view control and Wrap button with one corner icon button and a View menu (radio views plus a Wrap checkbox) built from the same chooser state in `view-mode.ts`; verify in `tests/e2e/view-and-layout.e2e.ts` with real taps at 390x844 and that desktop keeps the segmented control, and that the touch-size suites that switch views use `tests/e2e/view-helpers.ts`
 
 ## 4. Source line tracing
 
@@ -37,6 +38,7 @@
 - [x] 5.5 Add the Hub review-comment store (`src/hub/review-comments.ts`): per user and workspace, 200 comments of at most 4 KB, `expectedRevision` with 409 on stale writes, 30-day expiry from last edit, `personal` live invalidation, and same-origin/CSRF-protected GET/PUT routes; verify with unit tests for caps, stale revision, expiry with an injected clock, user isolation and persistence across Hub restart, and update `api/openapi.yaml` and `api/CHANGELOG.md` with the contract tests passing
 - [x] 5.6 Add review mode UI (pin comments, list/edit/remove, send as one draft in document order then clear, outdated and missing-file flags, cap refusal message, live refresh across pages); verify by e2e for send, reload persistence, a second page refreshing after a removal, the outdated flag and the missing-file flag
 - [x] 5.7 Document marking and review mode in `docs/CHAT.md` with an example quote; verify the example matches the formatter's output
+- [x] 5.8 Let the picker build up a set: click/tap toggles an element, a drag (mouse or one finger, which no longer scrolls while picking) draws a box marking the outermost visible elements inside it, at most 10 elements, with the confirm bar at every size adding one combined quote (byte-bounded) or, in review mode, one comment with several anchors (`moreAnchors`, Hub validation, per-anchor outdated flags, API docs); the box and set rules are a pure shared module and the frame keeps its set behind the `marks`/`picker-clear` bridge messages; verify with unit tests for the box, set, quote, protocol and store rules and e2e at desktop and touch sizes for Markdown and HTML (combined quote, box, tap-to-remove, review comment with several anchors, scrolling with the picker off)
 
 ## 6. Uatu tool registry
 
@@ -59,6 +61,7 @@
 - [x] 7.8 Add the viewing indicator (`render.page` on the conversation stream, the composer chip) and Watch (view-only floating panel on desktop, full-screen sheet on touch, only in the performing tab); verify by e2e at desktop and touch sizes that the chip names the file, clicks in Watch do not reach the page, and the chip clears when the page is lost
 - [x] 7.9 Verify the no-tab, two-tab, other-user and tab-closed paths by e2e: a timely "open Uatu" error, exactly one performer, no performance in another user's tab, and the "render page lost" error
 - [x] 7.10 Document the render tools, their tab dependency, Watch and the DOM-capture limits in `docs/CHAT.md`; verify the documented tool names and parameters match the registry
+- [x] 7.11 Show the viewing indicator beyond the composer: the preview header's "Agent is viewing this file" badge with Watch (same rule and control as the composer's) while the selected conversation's render page is the previewed file, and the touch Chat tab's viewing mark and accessible name, all derived from `chat/render-indicator.ts`; verify by e2e at desktop and touch sizes that the badge shows for the matching file only, follows navigation and conversation changes, its Watch opens the panel, and the badge and mark clear when the page is lost
 
 ## 8. Integration checks
 

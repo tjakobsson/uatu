@@ -3,7 +3,7 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
-  REVIEW_COMMENT_MAX_BYTES, REVIEW_COMMENT_MAX_COUNT, REVIEW_COMMENT_TTL_MS,
+  REVIEW_COMMENT_MAX_ANCHORS, REVIEW_COMMENT_MAX_BYTES, REVIEW_COMMENT_MAX_COUNT, REVIEW_COMMENT_TTL_MS,
   ReviewCommentStore, ReviewCommentsError,
 } from "./review-comments";
 import { reviewCommentsPath } from "./state-dir";
@@ -89,6 +89,57 @@ test("invalid shapes are refused strictly", async () => {
     { expectedRevision: 0, comments: [comment("c1"), comment("c1")] },
   ];
   for (const body of bad) await expect(store.replace("alice", "w1", body)).rejects.toMatchObject({ code: "invalid-input" });
+});
+
+test("a comment on several elements keeps its further anchors; single-anchor comments read as before", async () => {
+  const { store, file, clock } = await fixture();
+  const moreAnchors = [{ lines: { start: 8, end: 9 }, elementPath: "ul", quote: "Item" }, { quote: "Loose" }];
+  const saved = await store.replace("alice", "w1", {
+    expectedRevision: 0,
+    comments: [comment("multi", { lines: { start: 2, end: 2 }, elementPath: "h2", moreAnchors }), comment("single", { lines: { start: 4, end: 4 } })],
+  });
+  expect(saved.comments[0]).toMatchObject({ id: "multi", elementPath: "h2", moreAnchors });
+  expect(saved.comments[1]).not.toHaveProperty("moreAnchors");
+  // Persisted and read back by a new instance.
+  const restarted = new ReviewCommentStore(file, () => clock.now);
+  await restarted.load();
+  expect(restarted.get("alice", "w1").comments[0]?.moreAnchors).toEqual(moreAnchors);
+  // Changing only a further anchor is an edit that restamps the comment.
+  clock.now += 1000;
+  const edited = await store.replace("alice", "w1", {
+    expectedRevision: 1,
+    comments: [comment("multi", { lines: { start: 2, end: 2 }, elementPath: "h2", moreAnchors: [moreAnchors[0], { quote: "Other" }] }), comment("single", { lines: { start: 4, end: 4 } })],
+  });
+  expect(edited.comments.map(c => c.updatedAt)).toEqual([1_001_000, 1_000_000]);
+});
+
+test("further anchors are bounded and strictly shaped", async () => {
+  const { store } = await fixture();
+  const anchor = { quote: "q" };
+  const most = Array.from({ length: REVIEW_COMMENT_MAX_ANCHORS - 1 }, () => anchor);
+  await store.replace("alice", "w1", { expectedRevision: 0, comments: [comment("c1", { moreAnchors: most })] });
+  const bad: unknown[] = [
+    [...most, anchor],
+    [],
+    anchor,
+    [null],
+    [{}],
+    [{ quote: 5 }],
+    [{ quote: "q", note: "x" }],
+    [{ quote: "q", id: "x" }],
+    [{ quote: "q", lines: { start: 0, end: 1 } }],
+    [{ quote: "q", lines: { start: 2, end: 1 } }],
+    [{ quote: "q", elementPath: "x".repeat(1025) }],
+    [{ quote: "q", moreAnchors: [] }],
+  ];
+  for (const moreAnchors of bad) {
+    await expect(store.replace("alice", "w1", { expectedRevision: 1, comments: [comment("c1", { moreAnchors })] }), JSON.stringify(moreAnchors))
+      .rejects.toMatchObject({ code: "invalid-input" });
+  }
+  // The byte limit counts every anchor.
+  const large = Array.from({ length: 3 }, () => ({ quote: "x".repeat(REVIEW_COMMENT_MAX_BYTES / 2) }));
+  await expect(store.replace("alice", "w1", { expectedRevision: 1, comments: [comment("c1", { moreAnchors: large })] }))
+    .rejects.toMatchObject({ code: "comment-too-large" });
 });
 
 test("comments expire 30 days after their last edit, on read and on write", async () => {

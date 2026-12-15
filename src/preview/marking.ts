@@ -1,6 +1,6 @@
 // Marking the rendered preview for the chat (design D5): what can be marked
-// right now, turning a marked element or selection into one quote in the
-// chat composer, and the confirmation that offers to open the chat.
+// right now, turning a selection or a set of marked elements into one quote
+// in the chat composer, and the confirmation that offers to open the chat.
 //
 // Rendered Markdown and AsciiDoc are marked in this page's DOM (the
 // rendered pane is the root); rendered HTML through the frame bridge. The
@@ -15,7 +15,7 @@ import { setActiveTab, tabBarBottomInset } from "../shell/tab-bar";
 import { uiMode } from "../shell/ui-mode";
 import type { BridgeElement, BridgeRect, FrameBridgeConnection } from "./frame-bridge/host";
 import { currentHtmlFrameBridge, currentHtmlFrameElement } from "./html-frame";
-import { formatQuote, type QuoteSource } from "./quote";
+import { formatQuoteSet, type QuoteSet } from "./quote";
 
 export type MarkableKind = "markdown" | "asciidoc" | "html";
 type RenderedDocument = { id: string; kind: string; view: string };
@@ -84,37 +84,46 @@ export function shownPath(): string {
 }
 
 // Review mode (review.ts) takes marked quotes over: while it is on, a
-// selection or picked element pins a review comment instead of going to the
-// draft, and the marking actions say so.
-export type QuoteInterceptor = (source: QuoteSource, anchor: DOMRect) => Promise<boolean>;
+// selection or a set of picked elements pins one review comment instead of
+// going to the draft, and the marking actions say so.
+export type QuoteInterceptor = (set: QuoteSet, anchor: DOMRect) => Promise<boolean>;
 let interceptor: QuoteInterceptor | null = null;
 
 export function setQuoteInterceptor(next: QuoteInterceptor | null): void {
   interceptor = next;
 }
 
-// The label of the selection button and the picker's confirm action.
-export function markingActionLabel(): string {
-  return interceptor ? "Add comment" : "Add to chat";
+// The label of the selection button and the picker's confirm action, for
+// `count` marked elements.
+export function markingActionLabel(count = 1): string {
+  if (interceptor) return count > 1 ? `Add comment on ${count}` : "Add comment";
+  return count > 1 ? `Add ${count} to chat` : "Add to chat";
 }
 
-// Adds one quote for `element` to the chat draft and confirms it (or, in
-// review mode, pins it as a comment). `anchor` places the agent menu when a
-// new conversation has to be chosen. Resolves false when nothing was added.
-// A frame's element names the page in the frame, which may not be the file
-// the preview opened.
-export async function addQuote(element: BridgeElement, anchor: DOMRect): Promise<boolean> {
-  const source: QuoteSource = {
-    path: element.path ?? shownPath(),
-    lines: element.lines,
-    elementPath: element.elementPath || null,
-    text: element.text,
-    truncated: element.truncated,
+// Adds one quote for `elements` (a selection, or picked elements in document
+// order) to the chat draft and confirms it (or, in review mode, pins them as
+// one comment). `anchor` places the agent menu when a new conversation has to
+// be chosen. Resolves false when nothing was added. A frame's elements name
+// the page in the frame, which may not be the file the preview opened.
+export async function addQuotes(elements: readonly BridgeElement[], anchor: DOMRect): Promise<boolean> {
+  if (elements.length === 0) return false;
+  const set: QuoteSet = {
+    path: elements[0]!.path ?? shownPath(),
+    parts: elements.map(element => ({
+      lines: element.lines,
+      elementPath: element.elementPath || null,
+      text: element.text,
+      truncated: element.truncated,
+    })),
   };
-  if (interceptor) return interceptor(source, anchor);
-  const added = await addToChatDraft(formatQuote(source), { anchor });
+  if (interceptor) return interceptor(set, anchor);
+  const added = await addToChatDraft(formatQuoteSet(set), { anchor });
   if (added) showConfirmation();
   return added;
+}
+
+export function addQuote(element: BridgeElement, anchor: DOMRect): Promise<boolean> {
+  return addQuotes([element], anchor);
 }
 
 let confirmation: { root: HTMLElement; action: HTMLButtonElement; timer: number | undefined } | null = null;

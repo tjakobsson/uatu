@@ -1025,12 +1025,21 @@ preview instead of describing where they are.
 
 - **Selected text.** Select text in the rendered preview and choose **Add to
   chat** beside it.
-- **Picked elements.** Turn on the element picker in the preview action bar,
-  hover an element to see its element path, and click it. In touch mode, tap
-  an element and confirm with **Add to chat**. Escape cancels. The page's own
-  click handlers do not run while you pick.
+- **Picked elements.** Turn on the element picker in the preview action bar.
+  Hover an element to see its element path, and click or tap it to mark it;
+  click or tap a marked element (or anything inside it) to unmark it. Drag to
+  draw a box: it marks the elements entirely inside it, only the outermost
+  (a list, not also its items), and a box edge within 24 pixels of the
+  preview's edge reaches past it, so full-width blocks can be boxed. Marks
+  build up a set of at most 10 elements, each outlined. The bar at the bottom
+  shows how many are marked (for one, its element path); **Add N to chat**
+  adds them all as one quote and ends picking, **Clear** unmarks everything,
+  and **Cancel** or Escape ends picking without adding anything. It works the
+  same with mouse and touch: while the picker is on, a one-finger drag draws
+  a box instead of scrolling, while two fingers and the mouse wheel still
+  scroll. The page's own click handlers do not run while you pick.
 
-Each mark adds a quote to the selected conversation's draft, after any text
+Each addition puts one quote in the selected conversation's draft, after any text
 already there, with the caret placed below it for your note. The quote names
 the file, the source lines when Uatu knows them, the element path for a picked
 element, and the text. In rendered HTML the file is the page shown in the
@@ -1043,8 +1052,24 @@ In `docs/page.html` lines 42–57 (`main > section.pricing > h2`):
 > Choose your plan
 ```
 
+Several picked elements make one quote that names the file once and lists the
+elements in document order, whatever order you marked them in:
+
+<!-- quote-set-example: formatQuoteSet output, checked by src/preview/review-model.test.ts -->
+```text
+In `docs/page.html`, 2 elements:
+
+Element `main > section.pricing > h2`, lines 42–57:
+> Choose your plan
+
+Element `p#lede`, line 58:
+> Plans for every team.
+```
+
 A quote without known lines names only the file. Text longer than 1,200
-characters keeps its start and end around `…`. The preview stays in front; a
+characters keeps its start and end around `…`. A quote of several elements
+takes at most 32 KiB (half a chat message's limit), so their texts are
+shortened further when they would not fit together. The preview stays in front; a
 confirmation offers **Open chat** (desktop) or **Show Chat** (touch). With no
 conversation selected, the agent menu for a new conversation opens first with
 your last-used agent preselected; dismissing it adds nothing.
@@ -1054,7 +1079,9 @@ your last-used agent preselected; dismissing it adds nothing.
 On a Hub workspace, **Review mode** in the preview action bar collects several
 comments before anything goes to chat. While it is on, **Add comment**
 (beside a selection, or in the picker) pins a comment with its quote instead of
-writing to the draft. The review panel, under the toggle on desktop and a sheet
+writing to the draft. Several marked elements pin one comment (**Add comment
+on N**) that lists each element's place and quote, and is sent as one quote of
+all of them followed by its note. The review panel, under the toggle on desktop and a sheet
 above the tabs in touch mode, lists the comments with an editable note each,
 the shown document's first. **Remove** deletes one.
 
@@ -1084,15 +1111,19 @@ note and keeps your text in the field, and typing in the field again saves
 yours. A note you edit while **Send to chat** is still choosing the agent or
 creating the conversation keeps its comment, with your newer text saved;
 only the version that went into the draft is cleared. A workspace keeps at most 200
-comments of at most 4,096 bytes each, quote included; Uatu refuses a comment
-beyond that and says which limit was reached. Unsent comments expire 30 days
+comments of at most 4,096 bytes each, quotes included, each referring to at
+most 10 places; Uatu shortens the quotes of a new comment so that about 1 KiB
+stays free for your note, refuses a comment beyond the limits, and says which
+limit was reached. Unsent comments expire 30 days
 after their last edit, and open pages drop them when they do. A page left
 open after its workspace was removed from the Hub can no longer read or
 change the comments of a workspace added later under the same name; reopen
 the workspace from the Hub.
 
 A comment is marked **Possibly outdated** when the shown document no longer
-contains its quoted text at its lines; it keeps the original quote. For HTML,
+contains its quoted text at its lines; it keeps the original quote. In a
+comment on several elements, each element's quote is checked on its own and
+the one that moved is flagged. For HTML,
 Uatu compares against the file's source text at those lines, without markup,
 because it cannot read the sandboxed page. A comment whose file was deleted
 stays listed as **File missing** until you remove or send it. Outside a Hub,
@@ -1149,10 +1180,14 @@ and popups do not open.
 
 **See what the agent sees.** While a conversation has a render page, its
 composer shows **Agent is viewing** with the file's path, in every tab showing
-that conversation. The tab holding the page also offers **Watch**: a floating
-panel on desktop, or a full-screen sheet in touch mode, showing the live page
-scaled to fit. Watch is view-only: your clicks there do not reach the page.
-The indicator disappears when the page is lost.
+that conversation. When the preview shows that same file, its header says
+**Agent is viewing this file**. In touch mode, the Chat tab shows a small ring
+while the conversation has a render page, so you can tell from the Preview
+tab. The tab holding the page also offers **Watch**, beside the composer line
+and the preview's badge: a floating panel on desktop, or a full-screen sheet
+in touch mode, showing the live page scaled to fit. Watch is view-only: your
+clicks there do not reach the page. All of these follow the conversation
+selected in Chat, and disappear when the page is lost.
 
 **Screenshots are DOM-based captures.** Uatu redraws the page from its DOM
 and styles, so canvas contents, video frames, some CSS filters and fonts the

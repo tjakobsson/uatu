@@ -553,6 +553,13 @@
               <code id="preview-path">Waiting for viewable files</code>
               <span id="preview-type" class="preview-type" hidden></span>
               <span id="preview-updated" class="preview-updated" hidden>Updated</span>
+              <!-- The selected conversation's agent has this file open as its
+                   render page (preview/render-badge.ts); Watch only in the tab
+                   that holds the page, like the composer's. -->
+              <span id="preview-render-page" class="preview-render-page" hidden>
+                <span class="preview-render-page-label">Agent is viewing<span class="preview-render-page-extra"> this file</span></span>
+                <button id="preview-render-watch" class="preview-render-watch" type="button" hidden>Watch</button>
+              </span>
               <span id="preview-reload-status" class="sr-only" role="status"></span>
               <span id="preview-reload-notice" class="preview-reload-notice" hidden>
                 <span class="preview-reload-message"></span>
@@ -762,6 +769,19 @@
               >A+</button>
             </div>
           </div>
+          <!-- Narrow widths only (CSS): replaces the segmented View control
+               and the Wrap button; its menu is built by preview/view-mode.ts
+               from the same state. -->
+          <button
+            id="view-menu-button"
+            class="action-icon view-menu-button"
+            type="button"
+            aria-haspopup="menu"
+            aria-expanded="false"
+            aria-label="View"
+            title="Choose view"
+            hidden
+          ></button>
         </header>
 
         <!-- Find-bar slot for the preview. Zero-height and sticky — the same
@@ -1422,6 +1442,7 @@
         </svg>
         <span class="touch-tab-label">Chat</span>
         <span class="touch-tab-badge chat-inventory-attention" aria-hidden="true"></span>
+        <span class="touch-tab-viewing" aria-hidden="true"></span>
       </button>
       <button
         id="touch-tab-terminal"

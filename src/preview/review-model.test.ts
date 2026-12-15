@@ -2,9 +2,12 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 
-import type { ReviewComment } from "../shared/review-comments";
-import { formatQuote } from "./quote";
-import { htmlSourceTextAt, inDocumentOrder, quoteAppearsIn, refusalMessage, renderedTextAt, reviewGroups, reviewMessage } from "./review-model";
+import { REVIEW_COMMENT_MAX_ANCHORS, REVIEW_COMMENT_MAX_BYTES, reviewAnchors, type ReviewComment } from "../shared/review-comments";
+import { formatQuote, formatQuoteSet, QUOTE_TEXT_LIMIT } from "./quote";
+import {
+  htmlSourceTextAt, inDocumentOrder, outdatedAnchors, pinnedComment, quoteAppearsIn, refusalMessage, renderedTextAt, REVIEW_NOTE_RESERVE_BYTES,
+  reviewGroups, reviewMessage,
+} from "./review-model";
 
 const comment = (id: string, path: string, start: number | null, quote = id, note = ""): ReviewComment => ({
   id, path, quote, note, updatedAt: 1, ...(start === null ? {} : { lines: { start, end: start + 1 } }),
@@ -23,6 +26,21 @@ describe("review order", () => {
 });
 
 describe("reviewMessage", () => {
+  test("a comment on several elements becomes one combined quote followed by its note", () => {
+    const multi: ReviewComment = {
+      ...comment("m", "docs/page.html", 7, "Choose your plan", "Make these consistent."),
+      elementPath: "h2#plans",
+      moreAnchors: [{ lines: { start: 12, end: 12 }, elementPath: "p#lede", quote: "Plans for every team." }],
+    };
+    expect(reviewMessage([multi, comment("1", "docs/page.html", 1, "Title", "")], "docs/page.html")).toBe([
+      "In `docs/page.html` lines 1–2:\n> Title",
+      "In `docs/page.html`, 2 elements:",
+      "Element `h2#plans`, lines 7–8:\n> Choose your plan",
+      "Element `p#lede`, line 12:\n> Plans for every team.",
+      "Make these consistent.",
+    ].join("\n\n"));
+  });
+
   test("lists every quote followed by its note, in document order", () => {
     const list = [
       { ...comment("2", "docs/a.md", 10, "Second paragraph.", "Shorten this."), elementPath: "p" },
@@ -37,7 +55,52 @@ describe("reviewMessage", () => {
   });
 });
 
+describe("pinned comments", () => {
+  test("one quote pins a comment with one anchor in its own fields", () => {
+    expect(pinnedComment({ path: "a.md", parts: [{ lines: { start: 3, end: 4 }, elementPath: "p", text: "  Hello\n" }] }, "c1", 7))
+      .toEqual({ id: "c1", path: "a.md", lines: { start: 3, end: 4 }, elementPath: "p", quote: "Hello", note: "", updatedAt: 7 });
+    // A selection without lines or element path.
+    expect(pinnedComment({ path: "a.md", parts: [{ lines: null, elementPath: null, text: "Hi" }] }, "c2", 7))
+      .toEqual({ id: "c2", path: "a.md", quote: "Hi", note: "", updatedAt: 7 });
+  });
+
+  test("a set pins one comment: its first element in the comment's fields, the others in moreAnchors", () => {
+    const comment = pinnedComment({
+      path: "page.html",
+      parts: [
+        { lines: { start: 7, end: 7 }, elementPath: "h2#plans", text: "Choose your plan" },
+        { lines: { start: 8, end: 8 }, elementPath: "p#lede", text: "Plans for every team." },
+        { lines: null, elementPath: "div", text: "Footer" },
+      ],
+    }, "c1", 7);
+    expect(comment).toEqual({
+      id: "c1", path: "page.html", lines: { start: 7, end: 7 }, elementPath: "h2#plans", quote: "Choose your plan",
+      moreAnchors: [{ lines: { start: 8, end: 8 }, elementPath: "p#lede", quote: "Plans for every team." }, { elementPath: "div", quote: "Footer" }],
+      note: "", updatedAt: 7,
+    });
+    expect(reviewAnchors(comment).map(anchor => anchor.quote)).toEqual(["Choose your plan", "Plans for every team.", "Footer"]);
+  });
+
+  test("long quotes are shortened until the comment leaves room for its note", () => {
+    const parts = Array.from({ length: REVIEW_COMMENT_MAX_ANCHORS + 2 }, (_, index) => ({ elementPath: `p.n${index}`, lines: { start: index + 1, end: index + 1 }, text: `START ${"x".repeat(2_000)} END` }));
+    const comment = pinnedComment({ path: "a.md", parts }, "c1", 7);
+    expect(reviewAnchors(comment)).toHaveLength(REVIEW_COMMENT_MAX_ANCHORS);
+    expect(new TextEncoder().encode(JSON.stringify(comment)).length).toBeLessThanOrEqual(REVIEW_COMMENT_MAX_BYTES - REVIEW_NOTE_RESERVE_BYTES);
+    for (const anchor of reviewAnchors(comment)) expect(quoteAppearsIn(anchor.quote, parts[0]!.text)).toBe(true);
+    // A single short-enough quote keeps the quote length limit.
+    const single = pinnedComment({ path: "a.md", parts: [{ text: "y".repeat(QUOTE_TEXT_LIMIT + 10) }] }, "c2", 7);
+    expect(single.quote.length).toBe(QUOTE_TEXT_LIMIT + " … ".length);
+  });
+});
+
 describe("outdated detection", () => {
+  test("each anchor of a comment is checked at its own lines", () => {
+    const multi: ReviewComment = { ...comment("m", "a.md", 1, "Alpha"), moreAnchors: [{ lines: { start: 5, end: 5 }, quote: "Beta" }, { lines: { start: 9, end: 9 }, quote: "Gamma" }] };
+    const text: Record<number, string> = { 1: "Alpha here", 5: "Bet rewritten", 9: "Gamma" };
+    expect(outdatedAnchors(multi, lines => text[lines?.start ?? 0] ?? "")).toEqual([1]);
+    expect(outdatedAnchors(comment("s", "a.md", 1, "Alpha"), () => "Alpha")).toEqual([]);
+  });
+
   test("a quote appears across whitespace differences, and a shortened one by its parts", () => {
     expect(quoteAppearsIn("First paragraph line one continues", "First paragraph line one\ncontinues on line four.")).toBe(true);
     expect(quoteAppearsIn("Start … end", "Start of a long text and its end")).toBe(true);
@@ -85,6 +148,16 @@ describe("docs/CHAT.md examples", () => {
       lines: { start: 42, end: 57 },
       elementPath: "main > section.pricing > h2",
       text: "Choose your plan",
+    }));
+  });
+
+  test("the combined quote example is formatQuoteSet's output", () => {
+    expect(example("quote-set-example")).toBe(formatQuoteSet({
+      path: "docs/page.html",
+      parts: [
+        { lines: { start: 42, end: 57 }, elementPath: "main > section.pricing > h2", text: "Choose your plan" },
+        { lines: { start: 58, end: 58 }, elementPath: "p#lede", text: "Plans for every team." },
+      ],
     }));
   });
 

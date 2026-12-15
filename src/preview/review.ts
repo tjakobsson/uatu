@@ -1,6 +1,7 @@
 // Review mode (design D5): a toggle in the preview action bar. While it is
-// on, "Add to chat" and the element picker pin a review comment (its quote
-// and an editable note) instead of writing to the chat draft, and the review
+// on, "Add to chat" and the element picker pin a review comment (its quote,
+// or one quote for each element of a marked set, and an editable note)
+// instead of writing to the chat draft, and the review
 // panel lists the pending comments — a popover under the toggle on desktop,
 // a sheet above the tab bar in touch mode. "Send to chat" puts them all into
 // one draft message, in document order, and then clears them (a note edited
@@ -9,13 +10,14 @@
 // Comments live on the Hub per user and workspace (review-store.ts), so
 // review mode exists only on a Hub-served workspace page. Every page of the
 // user re-reads them on the Hub's `personal` invalidation. Whether a comment
-// is possibly outdated (its quote no longer appears at its lines) or its file
-// is missing is decided here, against what this page currently shows.
+// is possibly outdated (one of its quotes no longer appears at its lines,
+// flagged per quote) or its file is missing is decided here, against what
+// this page currently shows.
 
 import { addToChatDraft } from "../chat/draft-insert";
 import { appBasePath, appUrl, hubUrl, isHubPage, workspaceIdFromBasePath } from "../shared/app-url";
 import { CHAT_PROMPT_BYTES } from "../shared/chat-limits";
-import type { ReviewComment } from "../shared/review-comments";
+import { reviewAnchors, type ReviewAnchor, type ReviewComment } from "../shared/review-comments";
 import { onDocumentsChanged } from "../shell/document-changes";
 import { liveChannel, registerRecoveryWork } from "../shell/live";
 import { personalTopic } from "../shell/personal-live";
@@ -25,8 +27,8 @@ import { tabBarBottomInset } from "../shell/tab-bar";
 import { uiMode } from "../shell/ui-mode";
 import { contextualAppUrl } from "../shell/watch-context";
 import { markingTarget, onMarkingChange, setQuoteInterceptor, showConfirmation, shownPath } from "./marking";
-import { quotedText, type QuoteSource } from "./quote";
-import { htmlSourceTextAt, quoteAppearsIn, refusalMessage, renderedTextAt, reviewGroups, reviewMessage } from "./review-model";
+import type { QuoteSet } from "./quote";
+import { htmlSourceTextAt, outdatedAnchors, pinnedComment, refusalMessage, renderedTextAt, reviewGroups, reviewMessage } from "./review-model";
 import { ReviewStore } from "./review-store";
 
 const NOTE_SAVE_DELAY_MS = 600;
@@ -49,7 +51,8 @@ const noteTimers = new Map<string, number>();
 const editBases = new Map<string, string>();
 // Notes whose save met such a change: kept unsaved until typed in again.
 const conflicted = new Set<string>();
-let outdated = new Set<string>();
+// The outdated anchors (indexes into reviewAnchors) of each flagged comment.
+let outdated = new Map<string, Set<number>>();
 // The shown HTML file's source, by document id and revision.
 let htmlSource: { key: string; text: string } | null = null;
 
@@ -58,7 +61,7 @@ function newCommentId(): string {
   return Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
-function linesLabel(lines: ReviewComment["lines"]): string {
+function linesLabel(lines: ReviewAnchor["lines"]): string {
   if (!lines) return "";
   return lines.start === lines.end ? `line ${lines.start}` : `lines ${lines.start}–${lines.end}`;
 }
@@ -74,7 +77,7 @@ function isMissing(path: string): boolean {
 
 // --- Outdated flags ------------------------------------------------------
 
-type TextAt = (lines: ReviewComment["lines"]) => string;
+type TextAt = (lines: ReviewAnchor["lines"]) => string;
 
 function renderedTextLookup(root: HTMLElement): TextAt {
   const elements = Array.from(root.querySelectorAll<HTMLElement>("[data-uatu-lines]")).flatMap(element => {
@@ -118,8 +121,11 @@ async function refreshOutdated(): Promise<void> {
     textAt = await htmlSourceLookup(doc.id, `${doc.id}\0${doc.revision ?? doc.mtimeMs}`).catch(() => null);
   }
   if (!textAt || run !== flagRun) return;
-  const next = new Set([...outdated].filter(id => !shown.some(comment => comment.id === id)));
-  for (const comment of shown) if (!quoteAppearsIn(comment.quote, textAt(comment.lines))) next.add(comment.id);
+  const next = new Map([...outdated].filter(([id]) => !shown.some(comment => comment.id === id)));
+  for (const comment of shown) {
+    const stale = outdatedAnchors(comment, textAt);
+    if (stale.length > 0) next.set(comment.id, new Set(stale));
+  }
   outdated = next;
   render();
 }
@@ -132,17 +138,9 @@ function scheduleOutdated(): void {
 
 // --- Store edits ---------------------------------------------------------
 
-async function pin(source: QuoteSource): Promise<boolean> {
+async function pin(set: QuoteSet): Promise<boolean> {
   if (!store) return false;
-  const comment: ReviewComment = {
-    id: newCommentId(),
-    path: source.path,
-    ...(source.lines ? { lines: { start: source.lines.start, end: source.lines.end } } : {}),
-    ...(source.elementPath ? { elementPath: source.elementPath } : {}),
-    quote: quotedText(source.text, source.truncated === true),
-    note: "",
-    updatedAt: Date.now(),
-  };
+  const comment = pinnedComment(set, newCommentId(), Date.now());
   const result = await store.apply(comments => [...comments, comment]);
   if (!result.ok) {
     showMessage(refusalMessage(result.code));
@@ -261,7 +259,8 @@ async function send(): Promise<void> {
       if (!sent) return true;
       // Edited here since sending (also while this write waited).
       if (locallyEdited.has(comment.id) || dirtyNotes.has(comment.id)) return true;
-      if (sent.updatedAt === comment.updatedAt && sent.note === comment.note && sent.quote === comment.quote) return false;
+      if (sent.updatedAt === comment.updatedAt && sent.note === comment.note && sent.quote === comment.quote
+        && JSON.stringify(sent.moreAnchors ?? null) === JSON.stringify(comment.moreAnchors ?? null)) return false;
       kept += 1;
       return true;
     });
@@ -303,8 +302,8 @@ function itemElement(id: string): HTMLElement {
   removeButton.textContent = "Remove";
   removeButton.addEventListener("click", () => void remove(id));
   head.append(where, outdatedFlag, missingFlag, removeButton);
-  const quote = document.createElement("blockquote");
-  quote.className = "preview-review-item__quote";
+  const anchors = document.createElement("div");
+  anchors.className = "preview-review-item__anchors";
   const note = document.createElement("textarea");
   note.className = "preview-review-item__note";
   note.rows = 2;
@@ -322,23 +321,65 @@ function itemElement(id: string): HTMLElement {
   note.addEventListener("blur", () => {
     if (dirtyNotes.has(id)) void saveNote(id);
   });
-  item.append(head, quote, note);
+  item.append(head, anchors, note);
   items.set(id, item);
   return item;
 }
 
+function anchorWhere(anchor: ReviewAnchor): string {
+  return [linesLabel(anchor.lines), anchor.elementPath ?? ""].filter(Boolean).join(" · ");
+}
+
+// A comment's quotes: one block quote, or for a comment on several elements
+// each element's place, its own outdated flag, and its quote.
+function updateAnchors(container: HTMLElement, anchors: ReviewAnchor[], stale: Set<number> | undefined, missing: boolean): void {
+  const single = anchors.length === 1;
+  const views = anchors.map((anchor, index) => {
+    const quote = document.createElement("blockquote");
+    quote.className = "preview-review-item__quote";
+    quote.textContent = anchor.quote;
+    if (single) return quote;
+    const view = document.createElement("div");
+    view.className = "preview-review-anchor";
+    const head = document.createElement("div");
+    head.className = "preview-review-anchor__where";
+    const where = document.createElement("span");
+    where.textContent = anchorWhere(anchor) || "No line range";
+    head.append(where);
+    const isStale = !missing && stale?.has(index) === true;
+    view.toggleAttribute("data-outdated", isStale);
+    if (isStale) {
+      const flag = document.createElement("span");
+      flag.className = "preview-review-flag";
+      flag.dataset.flag = "anchor-outdated";
+      flag.textContent = "Possibly outdated";
+      flag.title = "The quoted text no longer appears at these lines";
+      head.append(flag);
+    }
+    view.append(head, quote);
+    return view;
+  });
+  const key = JSON.stringify([anchors, [...(stale ?? [])], missing]);
+  if (container.dataset.key === key) return;
+  container.dataset.key = key;
+  container.replaceChildren(...views);
+}
+
 function updateItem(item: HTMLElement, comment: ReviewComment): void {
-  const where = [linesLabel(comment.lines), comment.elementPath ?? ""].filter(Boolean).join(" · ");
+  const anchors = reviewAnchors(comment);
+  const where = anchors.length === 1 ? anchorWhere(anchors[0]!) : `${anchors.length} elements`;
   item.querySelector(".preview-review-item__where")!.textContent = where || "No line range";
-  item.querySelector(".preview-review-item__quote")!.textContent = comment.quote;
   const isOutdated = outdated.has(comment.id);
   const missing = isMissing(comment.path);
   item.querySelector<HTMLElement>('[data-flag="outdated"]')!.hidden = !isOutdated || missing;
   item.querySelector<HTMLElement>('[data-flag="missing"]')!.hidden = !missing;
   item.toggleAttribute("data-outdated", isOutdated && !missing);
   item.toggleAttribute("data-missing", missing);
+  item.dataset.anchors = String(anchors.length);
+  updateAnchors(item.querySelector<HTMLElement>(".preview-review-item__anchors")!, anchors, outdated.get(comment.id), missing);
   const note = item.querySelector("textarea")!;
-  note.setAttribute("aria-label", `Comment on ${comment.path}${comment.lines ? ` ${linesLabel(comment.lines)}` : ""}`);
+  const place = anchors.length === 1 ? (comment.lines ? ` ${linesLabel(comment.lines)}` : "") : `, ${anchors.length} elements`;
+  note.setAttribute("aria-label", `Comment on ${comment.path}${place}`);
   const value = dirtyNotes.get(comment.id) ?? comment.note;
   if (note.value !== value && document.activeElement !== note) note.value = value;
 }
@@ -448,7 +489,7 @@ function buildPanel(): void {
 
   const hint = document.createElement("p");
   hint.className = "preview-review-panel__hint";
-  hint.textContent = "Select text or pick an element in the preview to add a comment.";
+  hint.textContent = "Select text or pick elements in the preview to add a comment.";
   alertLine = document.createElement("p");
   alertLine.className = "preview-review-panel__alert";
   alertLine.setAttribute("role", "alert");
