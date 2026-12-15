@@ -28,7 +28,7 @@ describe("mergeReadinessView", () => {
     expect(mergeReadinessView(open, { ...readiness, mergeable: false, blockers: ["Conflicts with main must be resolved."] }).headline)
       .toBe("Blocked: Conflicts with main must be resolved.");
     const view = mergeReadinessView(open, { ...readiness, mergeable: false, blockers: ["a", "b"] });
-    expect(view).toMatchObject({ tone: "blocked", headline: "Blocked: a (+1 more)", reasons: ["a", "b"] });
+    expect(view).toMatchObject({ tone: "blocked", headline: "Blocked (+1 more): a", reasons: ["a", "b"] });
   });
 
   test("pending comments add the finish-your-review note", () => {

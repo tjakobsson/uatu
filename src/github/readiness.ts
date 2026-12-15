@@ -23,8 +23,8 @@ export function reviewerStatesText(reviewers: readonly Reviewer[]): string {
 
 export type ReadinessView = {
   tone: "ready" | "blocked" | "unknown" | "merged" | "closed";
-  // One short line: "Ready to merge on GitHub", "Blocked: <first reason>
-  // (+N more)".
+  // One short line: "Ready to merge on GitHub", "Blocked (+N more): <first
+  // reason>" (the count first, so a line cut short never hides it).
   headline: string;
   // Every reason GitHub would refuse a merge now, most important first.
   reasons: string[];
@@ -75,10 +75,10 @@ export function mergeReadinessView(
     return { tone: "ready", headline: stale ? `Last known: ready to merge · as of ${lastKnownAt}` : "Ready to merge on GitHub", reasons: [], notes, pendingNote, stale };
   }
   const reasons = readiness.blockers.length ? readiness.blockers : ["GitHub hasn't said why."];
-  const first = `${reasons[0]}${reasons.length > 1 ? ` (+${reasons.length - 1} more)` : ""}`;
+  const more = reasons.length > 1 ? ` (+${reasons.length - 1} more)` : "";
   return {
     tone: "blocked",
-    headline: stale ? `Last known: blocked · as of ${lastKnownAt}` : `Blocked: ${first}`,
+    headline: stale ? `Last known: blocked · as of ${lastKnownAt}` : `Blocked${more}: ${reasons[0]}`,
     reasons,
     notes,
     pendingNote,

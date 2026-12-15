@@ -75,7 +75,7 @@ test.describe("desktop", () => {
     const status = pane(page).locator(".pr-pane-status");
     await expect(status).toContainText("4 passed");
     await expect(status).toContainText("1 running");
-    await expect(status).toContainText("Blocked: main requires 2 approving reviews. (+1 more)");
+    await expect(status).toContainText("Blocked (+1 more): main requires 2 approving reviews.");
     await expect(pane(page).getByRole("button", { name: "Review", exact: true })).toBeVisible();
     // Blocked: the link out is the secondary View on GitHub, in a new tab.
     const github = pane(page).getByRole("link", { name: /View on GitHub/ });
@@ -260,7 +260,7 @@ test.describe("desktop", () => {
     await page.goto("/?pr=642");
     await expect(banner(page)).toBeHidden();
     await expect(pane(page).locator(".pr-pane-stale")).toHaveCount(0);
-    await expect(pane(page).locator(".pr-pane-status")).toContainText("Blocked: main requires 2 approving reviews.");
+    await expect(pane(page).locator(".pr-pane-status")).toContainText("Blocked (+1 more): main requires 2 approving reviews.");
   });
 
   test("an unresolvable URL: the preview says a pull request doesn't exist, with Browse and no Retry; the sidebar keeps it to one line; a malformed number opens the default document", async ({ page, request }, testInfo) => {

@@ -160,7 +160,7 @@ When a repository has a detected pull request, the workspace SHALL show it witho
 
 #### Scenario: A short pane
 - **WHEN** the pane holding the summary is only a few lines tall
-- **THEN** a top row pinned while the pane scrolls holds the state and the review decision (the number is in the pane header), and below it the title and one status line (the checks count and the first merge blocker) sit above the summary's actions, followed by the full-width `Details` row
+- **THEN** a top row pinned while the pane scrolls holds the state and the review decision (the number is in the pane header), and below it the title and one status line (the checks count and the first merge blocker, the count of the others before it, `Blocked (+1 more): …`, so a line cut short never hides it) sit above the summary's actions, followed by the full-width `Details` row
 - **AND** the review decision is never cut: `Open` and `Changes requested` fit one line in a 300px sidebar, and in a narrower one the decision wraps under the state
 - **AND** whenever what the pane says changes (the pull request, the status, the review decision, the pending count, an update on GitHub, or the fake's Reset data), the pane starts at its top, so its title row is in view
 - **AND** the pinned top row covers the pane from its top edge: nothing scrolled shows above it, with Details open or closed
