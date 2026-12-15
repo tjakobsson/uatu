@@ -373,7 +373,8 @@ The pull request view SHALL have a same-origin URL naming the pull request numbe
 #### Scenario: Pull request cannot be loaded
 - **WHEN** the URL names an unknown repository, a pull request that does not exist, or a repository whose GitHub status is not ready
 - **THEN** the view explains why the pull request is unavailable and the sidebar remains usable
-- **AND** the preview is the explanation (GitHub's reason, Retry and Browse pull requests…); the Pull request pane keeps one line, `Couldn't read #999 · the preview says why`, with the sidebar's one Retry, and the Files pane's scope bar says `Couldn't read #999` with no file count and no Changed / All files switch until the pull request reads
+- **AND** the preview is the explanation (GitHub's reason, Retry and Browse pull requests…); the Pull request pane keeps one line, `Couldn't read #999 · the preview says why`, with the sidebar's one Retry, and the Files pane's scope bar says `Couldn't read #999` with no message below it, no file count and no Changed / All files switch until the pull request reads
+- **AND** when GitHub answers that the pull request doesn't exist (a 404), nothing offers Retry: the preview's card is `No such pull request` with GitHub's reason and Browse pull requests…, its path line ends `not found`, the pane's line reads `No pull request #999 · the preview says why` and the scope bar `No pull request #999`; a failure that may pass (GitHub unreachable, a 5xx) keeps Retry
 
 #### Scenario: A viewed pull request without a credential
 - **WHEN** GitHub isn't connected and the user opens `?pr=639`

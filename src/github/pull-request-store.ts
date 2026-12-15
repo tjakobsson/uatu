@@ -108,7 +108,9 @@ export class PullRequestStore {
   private readonly details = new Map<number, PullRequestDetail>();
   // Why a pull request's detail couldn't be read, until a read succeeds (the
   // pane and the Files pane's scope say the same).
-  private readonly detailFailures = new Map<number, string>();
+  // Why a pull request couldn't be read, and whether GitHub said it isn't
+  // there (a 404: asking again won't help).
+  private readonly detailFailures = new Map<number, { message: string; missing: boolean }>();
   // The viewer's pending comment counts from the last open-PR list, for the
   // pull requests whose detail this page hasn't read.
   private readonly listedPending = new Map<number, number>();
@@ -146,8 +148,14 @@ export class PullRequestStore {
     return this.details.get(number) ?? null;
   }
 
+  // GitHub answered that the pull request doesn't exist (or isn't visible):
+  // nothing to retry.
+  detailMissing(number: number): boolean {
+    return this.detailFailures.get(number)?.missing ?? false;
+  }
+
   detailError(number: number): string | null {
-    return this.detailFailures.get(number) ?? null;
+    return this.detailFailures.get(number)?.message ?? null;
   }
 
   // The checked-out branch's pull request number, when it has one.
@@ -348,7 +356,7 @@ export class PullRequestStore {
       detail = await githubApi.pullRequest({ repository: repositoryId, number });
     } catch (error) {
       if (!this.details.has(number)) {
-        this.detailFailures.set(number, errorMessage(error));
+        this.detailFailures.set(number, { message: errorMessage(error), missing: error instanceof GithubRequestError && error.status === 404 });
         this.emit();
       }
       throw error;

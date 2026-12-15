@@ -262,15 +262,15 @@ export function renderPullRequestScope(): void {
   if (failure) switchElement.hidden = true;
   barElement.innerHTML = `
     <span class="pr-scope-label" title="Files changed in pull request #${number}">PR #${number}</span>
-    <span class="pr-scope-title"${pr ? ` title="${escapeHtmlAttribute(pr.title)}"` : ""}>${pr ? escapeHtml(pr.title) : failure ? `Couldn't read #${number}` : "Reading GitHub…"}</span>
+    <span class="pr-scope-title"${pr ? ` title="${escapeHtmlAttribute(pr.title)}"` : ""}>${pr ? escapeHtml(pr.title) : failure ? (pullRequestStore.detailMissing(number) ? `No pull request #${number}` : `Couldn't read #${number}`) : "Reading GitHub…"}</span>
     ${detail?.mock ? `<span class="gh-mock-label" title="Mocked GitHub data: served by the in-memory fake (src/github/fake.ts). Nothing reaches GitHub.">Mocked</span>` : ""}
     ${stale ? `<span class="pr-scope-status" role="status" title="${escapeHtmlAttribute(stale.why)}"><strong>${escapeHtml(stale.title)}.</strong> Showing #${number} as of ${escapeHtml(clockTime(summary!.checkedAt))}; sending is paused.</span>` : ""}`;
   if (!detail) {
     treeElement.hidden = true;
     messageElement.hidden = false;
     // Unreadable: the bar says so; the preview explains and the Pull
-    // request pane holds Retry, so the scope adds no third message.
-    const html = failure ? `<p class="pr-scope-failed">No files to list.</p>` : `Reading pull request #${number}…`;
+    // request pane holds Retry, so the scope adds no message of its own.
+    const html = failure ? "" : `Reading pull request #${number}…`;
     if (messageElement.dataset.html !== html) {
       messageElement.dataset.html = html;
       messageElement.innerHTML = html;

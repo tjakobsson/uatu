@@ -957,7 +957,8 @@ function renderUnavailable(view: Mounted, error: unknown): void {
   const summary = pullRequestStore.state.summary;
   const repository = summary?.repository ? `${summary.repository.owner}/${summary.repository.name}` : "";
   const noCredential = error instanceof GithubRequestError && error.status === 401;
-  previewPathElement.textContent = [`#${view.number}`, repository, noCredential ? "GitHub not connected" : "unavailable"].filter(Boolean).join(" · ");
+  const missing = !noCredential && pullRequestStore.detailMissing(view.number);
+  previewPathElement.textContent = [`#${view.number}`, repository, noCredential ? "GitHub not connected" : missing ? "not found" : "unavailable"].filter(Boolean).join(" · ");
   pathLineHtml = "";
   view.root.querySelector<HTMLElement>("[data-pr-meta]")!.innerHTML = noCredential ? mockNotice(Boolean(summary?.mock)) : "";
   // The file view gives way too: the card shows on the panels.
@@ -977,11 +978,12 @@ function renderUnavailable(view: Mounted, error: unknown): void {
   syncJumpButton(view);
   for (const tab of ["conversation", "files"] as const) {
     const panel = view.root.querySelector<HTMLElement>(`[data-pr-panel="${tab}"]`)!;
+    // GitHub said there is no such pull request: nothing to retry.
     panel.innerHTML = noCredential ? connectGithubHtml("card", githubWorkspaceName()) : `<div class="gh-state-card gh-state-card-danger">
       <p class="gh-state-card-eyebrow">Pull request #${view.number}</p>
-      <h3>Couldn't read this pull request</h3>
+      <h3>${missing ? "No such pull request" : "Couldn't read this pull request"}</h3>
       <p>${escapeHtml(errorMessage(error))}</p>
-      <p class="pr-fetch-actions"><button type="button" class="gh-button" data-pr-retry>Retry</button><button type="button" class="gh-button" data-pr-browse>Browse pull requests…</button></p>
+      <p class="pr-fetch-actions">${missing ? "" : `<button type="button" class="gh-button" data-pr-retry>Retry</button>`}<button type="button" class="gh-button" data-pr-browse>Browse pull requests…</button></p>
     </div>`;
     panel.querySelector("[data-pr-retry]")?.addEventListener("click", () => void load(view));
     const browse = panel.querySelector<HTMLButtonElement>("[data-pr-browse]");

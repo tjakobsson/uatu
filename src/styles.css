@@ -15786,9 +15786,6 @@ html[data-preview-kind="pull-request"] :is(html[data-ui-mode="touch"] .preview-s
 /* The layout chooser on touch: 44px segments, like every other chooser. */
 html[data-ui-mode="touch"] .uatu-layout-toolbar-segment { min-height: 44px; min-width: 44px; justify-content: center; }
 
-/* The scope when its pull request can't be read: the pane's words and Retry. */
-.pr-scope-failed { margin: 0 0 0.2rem; }
-
 html[data-ui-mode="touch"] .pr-scope .tree-empty .gh-button { min-height: 44px; }
 
 /* Desktop: the title keeps a readable width. When the tabs row and the

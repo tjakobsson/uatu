@@ -263,31 +263,41 @@ test.describe("desktop", () => {
     await expect(pane(page).locator(".pr-pane-status")).toContainText("Blocked: main requires 2 approving reviews.");
   });
 
-  test("an unresolvable URL: the preview says a pull request doesn't exist, with Retry and Browse; the sidebar keeps it to one line; a malformed number opens the default document", async ({ page, request }, testInfo) => {
+  test("an unresolvable URL: the preview says a pull request doesn't exist, with Browse and no Retry; the sidebar keeps it to one line; a malformed number opens the default document", async ({ page, request }, testInfo) => {
     await resetGithub(page, request);
     await page.goto("/?pr=999");
     await expect(page.locator("#preview-title")).toHaveText("Pull request #999");
-    await expect(page.locator("#preview-path")).toHaveText(/^#999 · (octo-org\/uatu · )?unavailable$/);
-    await expect(page.locator("#preview")).toContainText("Couldn't read this pull request");
+    await expect(page.locator("#preview-path")).toHaveText(/^#999 · (octo-org\/uatu · )?not found$/);
+    await expect(page.locator("#preview")).toContainText("No such pull request");
     await expect(page.locator("#preview")).toContainText("Pull request #999 does not exist in octo-org/uatu.");
-    await expect(page.locator("#preview").getByRole("button", { name: "Retry" })).toBeVisible();
     await expect(page.locator("#preview").getByRole("button", { name: "Browse pull requests…" })).toBeVisible();
-    // The preview explains; the sidebar keeps it short, with one Retry (the
-    // pane's). The scope keeps no count from the workspace tree and no
-    // Changed | All files.
+    // GitHub said it isn't there: asking again won't help, so nothing
+    // offers Retry. The sidebar keeps to one line in the pane and the scope
+    // bar's title; the scope adds no message, no count from the workspace
+    // tree and no Changed | All files.
+    await expect(page.getByRole("button", { name: "Retry" })).toHaveCount(0);
     const failed = pane(page).locator(".pr-pane-failed");
-    await expect(failed).toContainText("Couldn't read #999 · the preview says why");
+    await expect(failed).toContainText("No pull request #999 · the preview says why");
     await expect(pane(page)).not.toContainText("does not exist");
-    await expect(page.locator("#pr-scope-bar")).toContainText("Couldn't read #999");
-    await expect(page.locator("#pr-scope-message")).not.toContainText("does not exist");
-    const sidebar = page.locator(".sidebar");
-    await expect(sidebar.getByRole("button", { name: "Retry" })).toHaveCount(1);
+    await expect(page.locator("#pr-scope-bar")).toContainText("No pull request #999");
+    await expect(page.locator("#pr-scope-message")).toHaveText("");
     await expect(page.locator("#document-count")).toHaveText("");
     await expect(page.locator("#pr-scope-switch")).toBeHidden();
-    await failed.getByRole("button", { name: "Retry" }).click();
-    await expect(failed).toContainText("Couldn't read #999");
-    await expect(failed.getByRole("button", { name: "Retry" })).toBeEnabled();
     await captureScreenshot(page, testInfo, "pr-read-unresolvable");
+
+    // A pull request that can't be read for now (the read fails on its
+    // way, a 502) keeps one Retry in the preview and one in the sidebar,
+    // and Retry reads it once it answers.
+    await page.route(url => url.pathname.endsWith("/api/github/pull-request") && url.searchParams.get("number") === "639", route =>
+      route.fulfill({ status: 502, contentType: "application/json", body: JSON.stringify({ error: "GitHub did not answer." }) }));
+    await page.goto("/?pr=639");
+    await expect(page.locator("#preview")).toContainText("Couldn't read this pull request");
+    await expect(page.locator("#preview").getByRole("button", { name: "Retry" })).toBeVisible();
+    await expect(pane(page).locator(".pr-pane-failed")).toContainText("Couldn't read #639");
+    await expect(page.locator(".sidebar").getByRole("button", { name: "Retry" })).toHaveCount(1);
+    await page.unrouteAll();
+    await page.locator("#preview").getByRole("button", { name: "Retry" }).click();
+    await expect(page.locator("#preview-title")).toHaveText("fix(terminal): keep OSC 8 links across reflow");
     for (const bad of ["0", "abc", "-4"]) {
       await page.goto(`/?pr=${bad}`);
       await expect(page.locator("#preview-path")).toHaveText("README.md");

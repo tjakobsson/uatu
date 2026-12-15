@@ -475,9 +475,15 @@ function announceRetry(): void {
 }
 
 // A viewed pull request that can't be read: one line (the preview says why,
-// at length) with the sidebar's one Retry.
+// at length) with the sidebar's one Retry, or, when GitHub says there is no
+// such pull request, the line alone: asking again won't help.
 function failedLine(number: number, why: string): string {
   const running = pullRequestStore.state.retry?.status === "running";
+  if (pullRequestStore.detailMissing(number)) {
+    return `<div class="pr-pane-stale pr-pane-failed" role="status" title="${escapeHtmlAttribute(why)}" data-pane-essential-end>
+      <span><strong>No pull request #${number}</strong> · the preview says why</span>
+    </div>`;
+  }
   return `<div class="pr-pane-stale pr-pane-failed" role="status" title="${escapeHtmlAttribute(why)}" data-pane-essential-end>
       <span><strong>Couldn't read #${number}</strong> · the preview says why</span>
       <button type="button" class="gh-link-button" data-pr-action="retry"${running ? " disabled" : ""}>${running ? "Retrying…" : "Retry"}</button>
