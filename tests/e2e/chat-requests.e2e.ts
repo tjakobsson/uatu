@@ -514,3 +514,81 @@ test.describe("an MCP permission shows the call it would allow", () => {
     });
   });
 });
+
+// #599: the pill flickered on opening a conversation already waiting on an
+// answer. A new observer had nothing to say until after the next paint, so the
+// card counted as off screen for that frame — on load, while the timeline was
+// still being placed, and again on every rebuild of the card. Every state the
+// pill passes through is recorded from the first paint, not sampled.
+async function openRecordingPill(page: Page, request: APIRequestContext, items: ConversationItem[]) {
+  await request.post("/__e2e/reset");
+  const token = await request.get("/__e2e/terminal-token").then(r => r.json()) as { token: string };
+  const seeded = await request.post("/__e2e/chat", { data: { action: "seed", title: "Waiting", items } })
+    .then(r => r.json()) as { conversation: { id: string } };
+  await page.addInitScript(() => {
+    const states: string[] = [];
+    (window as unknown as { pillStates: string[] }).pillStates = states;
+    document.addEventListener("DOMContentLoaded", () => {
+      const pill = document.querySelector<HTMLElement>("#chat-requests-jump");
+      if (!pill) return;
+      const record = () => {
+        const state = pill.hidden || !pill.textContent ? "hidden" : "shown";
+        if (states.at(-1) !== state) states.push(state);
+      };
+      record();
+      new MutationObserver(record).observe(pill, { attributes: true, childList: true, characterData: true, subtree: true });
+    });
+  });
+  await page.goto(`/?t=${encodeURIComponent(token.token)}`);
+  await openChatPanel(page);
+  await expect(page.locator("#chat-requests-jump")).toHaveText("1 request needs your answer");
+  const timeline = page.locator("#chat-timeline");
+  await expect.poll(() => timeline.evaluate(element => element.scrollHeight - element.clientHeight - element.scrollTop < 2)).toBe(true);
+  return {
+    conversationId: seeded.conversation.id,
+    // Two frames: any observer report the last change owed has been delivered.
+    states: async () => {
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      return page.evaluate(() => (window as unknown as { pillStates: string[] }).pillStates);
+    },
+  };
+}
+const waitingPermission = (resources: string[], createdAt: number): ConversationItem => ({
+  id: "permission:p0", type: "permission", createdAt, requestId: "p0", action: "bash", resources, status: "pending",
+});
+const fillerRows = (): ConversationItem[] => [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map(i => ({
+  id: `part:filler-${i}`, type: "assistant_message", createdAt: 1 + i,
+  markdown: `Filler ${i}\n\n${"The renderer walked the tree and reported what it found. ".repeat(12)}`,
+}));
+
+test("a waiting request on screen never flashes the pill, on load or when its card rebuilds", async ({ page, request }) => {
+  // The answerable card is the latest row, so the timeline opens on it.
+  const pill = await openRecordingPill(page, request, [...fillerRows(), waitingPermission(["cmd"], 100)]);
+  const card = page.locator('[data-chat-item-id="permission:p0"]');
+  await expect(card).toBeInViewport();
+  // A republished request rebuilds its card in place.
+  for (const extra of ["a", "b", "c"]) {
+    const before = await card.elementHandle();
+    await request.post("/__e2e/chat", { data: { action: "item", conversationId: pill.conversationId,
+      item: waitingPermission(["cmd", extra], 100) } });
+    await expect.poll(() => before!.evaluate(node => node.isConnected)).toBe(false);
+    await expect(card).toContainText(extra);
+  }
+  expect(await pill.states()).toEqual(["hidden"]);
+});
+
+test("a waiting request off screen shows the pill once on load", async ({ page, request }) => {
+  // The card is the first row and the timeline opens at the latest.
+  const pill = await openRecordingPill(page, request, [waitingPermission(["cmd"], 0), ...fillerRows()]);
+  await expect(page.locator("#chat-requests-jump")).toBeVisible();
+  expect(await pill.states()).toEqual(["hidden", "shown"]);
+  // Reopened, the transcript arrives before the first paint and the card is
+  // briefly on screen until the timeline is placed at the latest.
+  for (const _ of [1, 2]) {
+    await page.reload();
+    await expect(page.locator("#chat-requests-jump")).toBeVisible();
+    await expect.poll(() => page.locator("#chat-timeline")
+      .evaluate(element => element.scrollHeight - element.clientHeight - element.scrollTop < 2)).toBe(true);
+    expect(await pill.states()).toEqual(["hidden", "shown"]);
+  }
+});

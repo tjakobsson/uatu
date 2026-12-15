@@ -112,6 +112,9 @@ export class CoordinatedScrollOwner {
     scroller.addEventListener("focusin", this.focusIn);
   }
 
+  /** A correction is still owed: the timeline has not reached the position it is being placed at. */
+  get settling(): boolean { return this.frame !== null || this.pendingPosition !== undefined; }
+
   private active(): boolean { return !this.disposed && (this.options.active?.() ?? true); }
   private measure(preferredItemId?: string): AnchorGeometry {
     return this.options.measure(!this.options.anchor.isPinned(), undefined, preferredItemId);
