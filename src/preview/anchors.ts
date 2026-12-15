@@ -198,8 +198,11 @@ export function initCrossDocAnchorHandler() {
     pushSelection(doc.id, doc.relativePath, resolved.hash);
     syncFollowToggle();
     renderSidebar();
-    void loadDocument(doc.id).then(() => {
-        if (appState.selectedId !== doc.id || appState.previewMode.kind !== "document") return;
+    // A load that did not present the document may leave an older render on
+    // screen, where the fragment can be somewhere else. Scroll only once this
+    // one landed (#698).
+    void loadDocument(doc.id).then(presented => {
+      if (!presented || appState.selectedId !== doc.id || appState.previewMode.kind !== "document") return;
       if (resolved.hash) {
         scrollToFragment(resolved.hash.slice(1));
       }
