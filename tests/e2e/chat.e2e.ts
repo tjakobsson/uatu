@@ -270,7 +270,6 @@ test.describe("desktop OpenCode chat", () => {
     await page.getByRole("button", { name: "New conversation" }).click();
     await expect(page.locator("#chat-conversation-select")).not.toHaveValue("");
     const conversationId = await page.locator("#chat-conversation-select").inputValue();
-    const input = page.locator("#chat-input");
     const send = (text: string) => sendPrompt(page, text);
     await send("Start the work");
     await expect(page.locator("#chat-stop")).toBeEnabled();
@@ -293,7 +292,6 @@ test.describe("desktop OpenCode chat", () => {
     await page.getByRole("button", { name: "New conversation" }).click();
     await expect(page.locator("#chat-conversation-select")).not.toHaveValue("");
     const conversationId = await page.locator("#chat-conversation-select").inputValue();
-    const input = page.locator("#chat-input");
     const send = (text: string) => sendPrompt(page, text);
     await send("Start the work");
     await expect(page.locator("#chat-stop")).toBeEnabled();
