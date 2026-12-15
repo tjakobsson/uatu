@@ -1142,6 +1142,24 @@ describe("settings page", () => {
     ]);
   });
 
+  // Removing the last credential leaves no assignment, yet the running session
+  // still holds the old projection: the policy owner's row stays with the notice.
+  test("workspace assignment rows stay after the last credential is removed while a session needs a restart", () => {
+    const none = { authentication: [], signing: [] };
+    const workspaces = [
+      { id: "repo", displayName: "Repo", path: "/src/repo", running: false, credentialRestartRequired: false, credentialAssignments: none },
+      { id: "child", parentId: "repo", branch: "feature/x", path: "/src/child", running: true, credentialRestartRequired: true, credentialAssignments: none },
+      { id: "steady", displayName: "Steady", path: "/src/steady", running: true, credentialRestartRequired: false, credentialAssignments: none },
+    ];
+    const { document, renderWorkspaceAssignments } = settingsCredentialHarness(workspaces, []);
+    renderWorkspaceAssignments();
+    const rows = [...document.querySelectorAll("#workspace-credential-assignments .assignment-row")].map(row => [
+      row.querySelector("strong")!.textContent,
+      row.querySelector(".restart-required")?.textContent ?? null,
+    ]);
+    expect(rows).toEqual([["Repo", "Restart required: restart feature/x to apply the credential change."]]);
+  });
+
   test("preserves lifecycle actions, tool probes, and responsive controls", () => {
     const html = htmlFor.settings();
     for (const action of ["unlock", "lock", "enable", "disable", "assign", "unassign", "test", "delete"]) {

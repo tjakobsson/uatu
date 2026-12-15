@@ -1190,7 +1190,7 @@ function renderWorkspaceAssignments() {
     container.appendChild(el("p", "empty", "No workspaces available."));
     return;
   }
-  const assignedWorkspaces = dashboardWorkspaces.filter(workspace => workspaceAssignmentEntries(workspace.id).length > 0);
+  const assignedWorkspaces = dashboardWorkspaces.filter(workspace => workspaceAssignmentEntries(workspace.id).length > 0 || credentialRestartNotice([workspace.id]));
   let list;
   if (assignedWorkspaces.length) list = el("div", "workspace-assignment-list");
   else list = el("p", "empty", "No workspace credentials assigned.");
