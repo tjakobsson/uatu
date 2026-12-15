@@ -244,6 +244,13 @@ previewTitleElement.addEventListener("click", () => {
   previewTitleElement.toggleAttribute("data-expanded");
 });
 
+// The file view's number in the title row: Conversation, in one tap.
+previewPathElement.addEventListener("click", event => {
+  if (!mounted || !(event.target as HTMLElement).closest("[data-pr-show-conversation]")) return;
+  showTab("conversation");
+  activeTabButton()?.focus({ preventScroll: true });
+});
+
 tabControl?.addEventListener("click", event => {
   const button = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-pr-tab]");
   if (!button || !mounted) return;
@@ -594,6 +601,7 @@ function syncFileNav(view: Mounted): void {
 // (the number stays beside it).
 function syncTitle(view: Mounted): void {
   if (mounted !== view) return;
+  if (view.detail) renderPathLine(view.detail);
   const touch = document.documentElement.dataset.uiMode === "touch";
   if (view.tab === "file" && view.fileTarget && touch) {
     // The directory gives way first (an ellipsis); the file's name stays
@@ -652,10 +660,15 @@ function present(view: Mounted, detail: PullRequestDetail): void {
 }
 
 // "#642 · owner/repo". A viewed pull request (not the checked-out branch's)
-// says so in the switcher's Viewing strip above the header, not here.
+// says so in the switcher's Viewing strip above the header, not here. In the
+// file view the number is a button to Conversation: on touch the tabs row
+// leaves Conversation out, and this is its one-tap way back.
 function renderPathLine(detail: PullRequestDetail): void {
   const pr = detail.summary;
-  const html = `#${pr.number}<span class="pr-path-repo"> · ${escapeHtml(detail.repository.owner)}/${escapeHtml(detail.repository.name)}</span>`;
+  const number = mounted?.tab === "file"
+    ? `<button type="button" class="pr-path-number" data-pr-show-conversation aria-label="#${pr.number}: Conversation" title="Conversation">#${pr.number}</button>`
+    : `#${pr.number}`;
+  const html = `${number}<span class="pr-path-repo"> · ${escapeHtml(detail.repository.owner)}/${escapeHtml(detail.repository.name)}</span>`;
   // Unchanged and still there (another preview rewrites the line): kept.
   if (pathLineHtml === html && previewPathElement.querySelector(".pr-path-repo")) return;
   pathLineHtml = html;

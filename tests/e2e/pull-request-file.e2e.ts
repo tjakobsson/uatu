@@ -471,6 +471,27 @@ test.describe("touch", () => {
     await expect(page.locator('#preview [data-thread-id="thread-639-docs"]')).toBeVisible();
   });
 
+  test("the title row's number opens Conversation in one tap, and Back returns to the file", async ({ page, request }) => {
+    await request.post("/__e2e/reset", { data: { git: true, github: true } });
+    await page.goto("/");
+    await page.evaluate(() => { try { window.localStorage.clear(); } catch { /* best-effort */ } });
+    await page.goto("/?pr=639&path=docs/terminal.md");
+    await expect(page.locator("#preview h1", { hasText: "Terminal" })).toBeVisible();
+    const top = await page.locator("#preview").evaluate(element => element.getBoundingClientRect().top);
+    const number = page.getByRole("button", { name: "#639: Conversation" });
+    await expectTouchTarget(number, "#639");
+    // It takes no height of its own: the document starts where it did.
+    expect(top).toBeLessThanOrEqual(220);
+    await number.tap();
+    await expect(page.locator("#pr-tab-conversation")).toHaveAttribute("aria-selected", "true");
+    await expect(page.locator("#pr-tab-conversation")).toBeFocused();
+    await expect.poll(() => param(page, "path")).toBeNull();
+    await expect(page.locator("#pr-panel-conversation")).toBeVisible();
+    await page.goBack();
+    await expect.poll(() => param(page, "path")).toBe("docs/terminal.md");
+    await expect(page.locator("#preview h1", { hasText: "Terminal" })).toBeVisible();
+  });
+
   test("folded on Base, a Base badge stays beside the chooser; the document still starts within 220px", async ({ page, request }, testInfo) => {
     await request.post("/__e2e/reset", { data: { git: true, github: true } });
     await page.goto("/");

@@ -15126,6 +15126,21 @@ html[data-ui-mode="touch"][data-preview-kind="pull-request"] .preview-meta { ord
 
 html[data-ui-mode="touch"][data-preview-kind="pull-request"] .pr-path-repo { display: none; }
 
+/* The file view's number: a link-like button to Conversation (44px on
+   touch, where the tabs row leaves Conversation out). */
+.pr-path-number {
+  padding: 0; border: 0; background: none; color: var(--accent); font: inherit; cursor: pointer;
+  text-decoration: underline; text-underline-offset: 2px;
+}
+
+.pr-path-number:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 0.2rem; }
+
+html[data-ui-mode="touch"] .pr-path-number { min-width: 44px; min-height: 44px; margin-left: -0.35rem; padding: 0 0.35rem; }
+
+/* Beside the file's two-line title the 44px number centres, not baselines,
+   so the row stays its 44px. */
+html[data-ui-mode="touch"][data-preview-kind="pull-request"] .preview-heading:has(#preview-title[data-file-path]) { align-items: center; }
+
 /* On a phone the header is two rows: the title row (#n, then the title in
    up to two lines, with Open on GitHub and the text size buttons at its
    end) and the slim tabs row (tabs, the review button, Jump to file).
@@ -15466,7 +15481,7 @@ html[data-ui-mode="touch"] .pr-file-count-short { display: inline; }
 html[data-ui-mode="desktop"][data-preview-kind="pull-request"] #pr-file-nav:not([hidden]) ~ #pr-view-review { margin-left: 0; }
 
 /* Touch: the pinned row is "‹ Files", ‹ n/m ›, Review. The file's name is
-   the title row (#n · path); Conversation is a step back through Files. */
+   the title row (#n · path), whose #n opens Conversation in one tap. */
 html[data-ui-mode="touch"] #pr-view-control[data-file-open] [data-pr-tab="conversation"],
 html[data-ui-mode="touch"] #pr-view-control[data-file-open] #pr-tab-file,
 html[data-ui-mode="touch"][data-preview-kind="pull-request"] #pr-view-control[data-file-open] ~ .pr-view-jump { display: none; }

@@ -133,7 +133,8 @@ threads without a composer:
 - Rendered Markdown and AsciiDoc mark the block that holds the line with a
   💬 marker beside it, which opens the thread in Diff.
 
-On a touch device the bar folds to one row so the file starts high: the
+On a touch device the file's `#n` in the title row opens Conversation in one
+tap. The bar folds to one row so the file starts high: the
 view chooser, the threads' count (💬 n, which opens them in Diff) and
 **File details** (⋯), which shows the revision and Head / Base, the size,
 the threads' summary and the layout chooser. While you read the base, a
