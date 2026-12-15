@@ -152,10 +152,28 @@ export function resolvePendingPullRequestPreview(): boolean {
   return true;
 }
 
+// Where the reader was when they started viewing another pull request: the
+// viewed pull request's ← Back returns there (a document, a Diff, the
+// branch's own pull request). Page-local; a viewed pull request reached by
+// URL (a reload, a shared link) has none, and Back shows the branch's own.
+export type ViewReturn = { url: string; state: unknown };
+let viewReturn: ViewReturn | null = null;
+
+export function takeViewReturn(): ViewReturn | null {
+  const taken = viewReturn;
+  viewReturn = null;
+  return taken;
+}
+
 // Opening a pull request's preview also makes it the workspace's current pull
 // request (the branch's own, or a picked one), so the URL restores the pick on
 // reload and Back/Forward.
 export function activatePullRequestPreview(params: PullRequestPreviewParams, options: { pushHistory: boolean }) {
+  // Starting to view (not moving within a viewed pull request, nor opening
+  // the branch's own): this location is the one Back returns to.
+  if (options.pushHistory && pullRequestStore.scopedNumber() === null && params.number !== pullRequestStore.branchNumber()) {
+    viewReturn = { url: `${window.location.pathname}${window.location.search}${window.location.hash}`, state: window.history.state };
+  }
   setFollowEnabled(false);
   setSelectedId(null);
   setPreviewMode({ kind: "pull-request", repositoryId: params.repositoryId, number: params.number });

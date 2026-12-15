@@ -41,8 +41,8 @@ async function ensureWorktrees(page: Page): Promise<void> {
 }
 
 // atlas's session, connected, with the worktrees listed.
-async function openAtlas(hub: HubE2EInfo, page: Page): Promise<void> {
-  await page.goto(`${hub.origin}/s/atlas/`);
+async function openAtlas(hub: HubE2EInfo, page: Page, documentPath = ""): Promise<void> {
+  await page.goto(`${hub.origin}/s/atlas/${documentPath}`);
   await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
   await ensureWorktrees(page);
 }
@@ -177,9 +177,10 @@ test.describe("desktop", () => {
     for (const row of await prRows(page).all()) await expect(row).toHaveAccessibleName(/your review requested/);
   });
 
-  test("View here shows the pull request: the chip and the status card say Viewing, and Back returns Files and Preview to the branch's own", async ({ hub, hubContext }, testInfo) => {
+  test("View here shows the pull request: the chip and the status card say Viewing, and Back returns Files and Preview to where viewing began", async ({ hub, hubContext }, testInfo) => {
     const page = await hubContext.newPage();
-    await openAtlas(hub, page);
+    await openAtlas(hub, page, "NOTES.md");
+    await expect(page.locator("#preview")).toContainText("atlas source notes");
     await openSwitcher(page);
     await choosePullRequest(page, 639);
     const view = step(page).getByRole("button", { name: "View #639 here" });
@@ -203,12 +204,19 @@ test.describe("desktop", () => {
     await page.keyboard.press("Escape");
     await expect(menu(page)).toBeHidden();
 
-    // Back: the checkout's own pull request (the fake's #642) again.
+    // Back: the document viewing began on, not the branch's own pull
+    // request (the fake's #642).
     await viewing.getByRole("button", { name: "Back to main" }).click();
-    await expect.poll(() => new URL(page.url()).searchParams.get("pr")).toBe("642");
+    await expect.poll(() => new URL(page.url()).pathname).toBe("/s/atlas/NOTES.md");
+    expect(new URL(page.url()).searchParams.get("pr")).toBeNull();
     await expect(viewing).toBeHidden();
     await expect(chip).toHaveAccessibleName("Switch. Working in atlas, main.");
-    await expect(page.locator("#preview-path")).toHaveText("#642 · octo-org/uatu");
+    await expect(page.locator("#preview")).toContainText("atlas source notes");
+    // Browser Back from there is the viewed pull request again.
+    await page.goBack();
+    await expect.poll(() => new URL(page.url()).searchParams.get("pr")).toBe("639");
+    await page.goForward();
+    await expect.poll(() => new URL(page.url()).pathname).toBe("/s/atlas/NOTES.md");
     // The chip's Back gives focus back to the chip.
     await expect(chip).toBeFocused();
   });
@@ -324,6 +332,8 @@ test.describe("touch", () => {
   test("View here on a phone: the Viewing strip tops Files and Preview with a 44px Back, and Back takes it away", async ({ hub, hubContext }, testInfo) => {
     const page = await hubContext.newPage();
     await openAtlas(hub, page);
+    await expect.poll(() => new URL(page.url()).pathname).not.toBe("/s/atlas/");
+    const started = new URL(page.url()).pathname;
     await openWorkspaceSwitcher(page, { tap: true });
     await expect(prRows(page).first()).toBeVisible();
     await choosePullRequest(page, 639);
@@ -352,7 +362,9 @@ test.describe("touch", () => {
     const filesStrip = page.locator("#viewing-strip-files");
     await expect(filesStrip).toBeVisible();
     await tapCentre(page, filesStrip.locator("[data-switcher-back]"));
-    await expect.poll(() => new URL(page.url()).searchParams.get("pr")).toBe("642");
+    // Back where viewing began: the workspace's default document.
+    await expect.poll(() => new URL(page.url()).searchParams.get("pr")).toBeNull();
+    await expect.poll(() => new URL(page.url()).pathname).toBe(started);
     await expect(filesStrip).toBeHidden();
     // The Files tab's Back gives focus to the workspace's tree.
     await expect.poll(async () => (await focusedElement(page)).inside('[data-pane-id="files"]')).toBe(true);

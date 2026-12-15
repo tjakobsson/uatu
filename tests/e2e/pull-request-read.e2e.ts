@@ -304,6 +304,9 @@ test.describe("desktop", () => {
     await expect(overview).toHaveClass(/is-collapsed/);
     await page.locator("#switcher-chip-viewing").getByRole("button", { name: /^Back to / }).click();
     await expect(page.locator("#pr-scope-tree")).toBeHidden();
+    // Viewed by URL (a reload): there is no place viewing began on this
+    // page, so Back shows the branch's own pull request.
+    await expect.poll(() => new URL(page.url()).searchParams.get("pr")).toBe("642");
     await expect(overview).not.toHaveClass(/is-collapsed/);
   });
 

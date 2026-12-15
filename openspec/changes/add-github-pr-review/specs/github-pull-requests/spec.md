@@ -427,7 +427,8 @@ Choosing **View here** for a pull request SHALL make it what Files and Preview s
 
 #### Scenario: Returning to the checked-out branch
 - **WHEN** the user chooses `← Back to feat/view-pr`
-- **THEN** the pane shows the branch's pull request (or its no-pull-request state), the Files pane shows the workspace tree, and a preview of the viewed pull request gives way to the branch's own
+- **THEN** the pane shows the branch's pull request (or its no-pull-request state), the Files pane shows the workspace tree, and a preview of the viewed pull request gives way to the location viewing began from on this page (`docs/hub.md` when View here was chosen there), as a new history entry
+- **AND** when the page never saw viewing begin (the viewed pull request was opened by URL or reload), the preview gives way to the branch's own pull request, else the workspace's default document
 
 #### Scenario: Touch mode
 - **WHEN** the user views a pull request on a touch device

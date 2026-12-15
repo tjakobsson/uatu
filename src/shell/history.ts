@@ -242,69 +242,76 @@ export function attachPopstateHandler() {
       return;
     }
 
-    if (appState.followEnabled) {
-      setFollowEnabled(false);
-      syncFollowToggle();
-    }
+    showLocationFromUrl(event.state);
+  });
+}
 
-    const commitPreview = commitPreviewParamsFromUrl();
-    if (commitPreview) {
-      activateCommitPreview(commitPreview, { pushHistory: false });
-      return;
-    }
-    const pullRequestPreview = pullRequestPreviewParamsFromUrl();
-    if (pullRequestPreview) {
-      activatePullRequestPreview(pullRequestPreview, { pushHistory: false });
-      return;
-    }
+// What the URL names, shown: Back and Forward, and the viewed pull request's
+// ← Back, which pushes the location it was opened from and then shows it.
+// `state` is the history entry's state (an emptied selection says so there).
+export function showLocationFromUrl(state: unknown): void {
+  if (appState.followEnabled) {
+    setFollowEnabled(false);
+    syncFollowToggle();
+  }
 
-    const urlRelativePath = appDocumentRelativePath(window.location.pathname);
+  const commitPreview = commitPreviewParamsFromUrl();
+  if (commitPreview) {
+    activateCommitPreview(commitPreview, { pushHistory: false });
+    return;
+  }
+  const pullRequestPreview = pullRequestPreviewParamsFromUrl();
+  if (pullRequestPreview) {
+    activatePullRequestPreview(pullRequestPreview, { pushHistory: false });
+    return;
+  }
 
-    if (!urlRelativePath && event.state?.selectionCleared === true) {
-      clearDocumentSelection();
-      setPreviewMode({ kind: "empty" });
-      renderSidebar();
-      renderEmptyPreview("No document selected", "Waiting for viewable files");
-      return;
-    }
-    resumeDocumentSelection();
+  const urlRelativePath = appDocumentRelativePath(window.location.pathname);
 
-    if (!urlRelativePath) {
-      showDefaultDocument({ pushHistory: false });
-      return;
-    }
-
-    const requestedDoc = findDocumentByRelativePath(urlRelativePath);
-    // History can return to documents, images, and paused media previews.
-    // The independent audition session is not replaced by navigation.
-    if (requestedDoc && isPreviewableFile(requestedDoc)) {
-      setSelectedId(requestedDoc.id);
-      setPreviewMode({ kind: "document" });
-      renderSidebar();
-      void loadDocument(requestedDoc.id).then(() => {
-        if (appState.selectedId !== requestedDoc.id || appState.previewMode.kind !== "document") return;
-        if (window.location.hash) {
-          scrollToFragment(window.location.hash.slice(1));
-        }
-      });
-      return;
-    }
-
-    if (appState.scope.kind === "file") {
-      const pinnedDoc = appState.selectedId ? findDocumentById(appState.selectedId) : null;
-      renderSidebar();
-      renderEmptyPreview(
-        "Session pinned",
-        pinnedDoc
-          ? `Session pinned to ${pinnedDoc.relativePath}. Unpin to view other documents.`
-          : "Session pinned to another file. Unpin to view other documents.",
-      );
-      return;
-    }
-
-    setSelectedId(null);
+  if (!urlRelativePath && (state as { selectionCleared?: unknown } | null)?.selectionCleared === true) {
+    clearDocumentSelection();
     setPreviewMode({ kind: "empty" });
     renderSidebar();
-    renderEmptyPreview("Document not found", `Document not found at ${urlRelativePath}.`);
-  });
+    renderEmptyPreview("No document selected", "Waiting for viewable files");
+    return;
+  }
+  resumeDocumentSelection();
+
+  if (!urlRelativePath) {
+    showDefaultDocument({ pushHistory: false });
+    return;
+  }
+
+  const requestedDoc = findDocumentByRelativePath(urlRelativePath);
+  // History can return to documents, images, and paused media previews.
+  // The independent audition session is not replaced by navigation.
+  if (requestedDoc && isPreviewableFile(requestedDoc)) {
+    setSelectedId(requestedDoc.id);
+    setPreviewMode({ kind: "document" });
+    renderSidebar();
+    void loadDocument(requestedDoc.id).then(() => {
+      if (appState.selectedId !== requestedDoc.id || appState.previewMode.kind !== "document") return;
+      if (window.location.hash) {
+        scrollToFragment(window.location.hash.slice(1));
+      }
+    });
+    return;
+  }
+
+  if (appState.scope.kind === "file") {
+    const pinnedDoc = appState.selectedId ? findDocumentById(appState.selectedId) : null;
+    renderSidebar();
+    renderEmptyPreview(
+      "Session pinned",
+      pinnedDoc
+        ? `Session pinned to ${pinnedDoc.relativePath}. Unpin to view other documents.`
+        : "Session pinned to another file. Unpin to view other documents.",
+    );
+    return;
+  }
+
+  setSelectedId(null);
+  setPreviewMode({ kind: "empty" });
+  renderSidebar();
+  renderEmptyPreview("Document not found", `Document not found at ${urlRelativePath}.`);
 }
