@@ -12,7 +12,7 @@ import { describeToolDetail } from "./tool-detail";
 import { mergeAssistantMessage, sameUsage, TOKEN_USAGE_COMPONENTS, totalTokens } from "./usage";
 import { InterruptNotAppliedError, OperationOutcomeUnknownError, ReversibleHistoryTargetError, UnsupportedVariantSelectionError, type ChatProvider, type SteerConfirmation, type ProviderAttachment, type ProviderPermissionReply, type ProviderSession } from "./provider";
 import { IdempotencyReceipts } from "./receipts";
-import { ConversationReplay, type ReplaySubscription } from "./replay";
+import { ConversationReplay, decodeReplayCursor, type ReplaySubscription } from "./replay";
 import { ProviderTextReconciler } from "./text-reconciler";
 import { activeInteractionRequests, PermissionQueueOrder } from "./interaction-order";
 import { parsePromptSlashCommand, sideQuestionOperation } from "./slash-commands";
@@ -2491,6 +2491,10 @@ export class ChatAdapter {
       projection.statusUpdate("scheduled");
     }
     const replayFloor = projection.replay.replayFloor();
+    // That earlier cursor is not a fence: name where the read finished, so a
+    // client can tell which replayed text deltas these rows may already hold.
+    const finished = decodeReplayCursor(projection.replay.latestCursor())!.sequence;
+    const readThrough = !coverage && finished > decodeReplayCursor(replayCursor)!.sequence ? finished : undefined;
     return {
       conversation: projection.withVisualStatus({ ...(coverage?.conversation() ?? this.summary(session, projection.status)), status: projection.status }),
       configuration: coverage ? this.configurations.get(id) ?? configuration : configuration,
@@ -2510,6 +2514,7 @@ export class ChatAdapter {
       olderCursor: page.nextCursor ? encodeHistoryCursor({ provider: page.nextCursor }) : undefined,
       ...(historyStart ? { historyStart } : {}),
       ...(replayFloor > 0 ? { replayFloor } : {}),
+      ...(readThrough !== undefined ? { readThrough } : {}),
     };
   }
 

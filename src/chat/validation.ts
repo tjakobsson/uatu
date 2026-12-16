@@ -650,7 +650,7 @@ export function parseConversationItem(value: unknown): ConversationItem {
 
 export function parseConversationSnapshot(value: unknown): ConversationSnapshot {
   const record = expectRecord(value, "conversation snapshot");
-  expectKeys(record, ["conversation", "configuration", "generation", "cursor", "items", "queued", "reversibleHistory", "olderCursor", "historyStart", "replayFloor"], "conversation snapshot");
+  expectKeys(record, ["conversation", "configuration", "generation", "cursor", "items", "queued", "reversibleHistory", "olderCursor", "historyStart", "replayFloor", "readThrough"], "conversation snapshot");
   parseConversationSummary(record.conversation);
   parseConversationConfiguration(record.configuration);
   expectIdentity(record.generation, "generation");
@@ -668,6 +668,9 @@ export function parseConversationSnapshot(value: unknown): ConversationSnapshot 
   }
   if (record.replayFloor !== undefined && (typeof record.replayFloor !== "number" || !Number.isSafeInteger(record.replayFloor) || record.replayFloor < 0)) {
     throw new Error("replay floor must be a non-negative integer");
+  }
+  if (record.readThrough !== undefined && (typeof record.readThrough !== "number" || !Number.isSafeInteger(record.readThrough) || record.readThrough < 0)) {
+    throw new Error("read-through position must be a non-negative integer");
   }
   return value as ConversationSnapshot;
 }

@@ -1002,6 +1002,11 @@ export type ConversationSnapshot = {
   // Lowest stream cursor sequence the server's replay ring still accepts for
   // this generation without a retention gap. Omitted when 0 (no eviction yet).
   replayFloor?: number;
+  // Stream cursor sequence at which the read finished, when events were
+  // published after `cursor` while it read. A read without a change fence
+  // answers at the cursor taken before its provider read, so its items may
+  // already hold any of those events. Omitted when the read is exact.
+  readThrough?: number;
 };
 
 export type ConversationInventoryEvent = {

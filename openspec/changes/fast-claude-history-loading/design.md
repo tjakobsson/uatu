@@ -182,8 +182,15 @@ replaying the live events
 the page's stream delivered after the head's position up to the current view
 position and newest read, skipping row events whose sequence is already
 covered by that row's read position so deltas never double-apply and the view
-never visibly jumps backward to an older state. If the stream was lost while
-the view is no further than the head read and the server's replay ring still
+never visibly jumps backward to an older state. A read without a change fence
+(every agent but OpenCode 2.x) answers at the cursor it captured before its
+provider read, so its rows may already hold events published while it read;
+such a snapshot also carries `readThrough`, the position at which the read
+finished. Catch-up refuses a text delta between a row's read position and its
+`readThrough`, since appending it could duplicate text the row already holds,
+and the refresh reads once more. If the stream was lost while
+the view is no further than the head read, no read finished past its own
+position, and the server's replay ring still
 retains the head's cursor (`headSequence >= replayFloor`, where snapshots
 carry `replayFloor` whenever the replay ring has evicted earlier events), the
 range installs at the head's position carrying its per-row read positions so

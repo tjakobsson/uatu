@@ -16885,3 +16885,31 @@ describe("immediate steering (add-antigravity-chat D9)", () => {
     } finally { await adapter.dispose(); }
   });
 });
+
+// A legacy read answers at the cursor captured before the provider read, so
+// its rows may already hold a text delta published after that cursor. The
+// snapshot names where the read finished, so a client can tell which replayed
+// deltas its rows may already contain.
+test("a legacy history read names where it finished when a text delta lands during the provider read", async () => {
+  const provider = new FakeProvider();
+  provider.sessions = [fixtureSession("legacy")];
+  const adapter = new ChatAdapter({ provider, workspacePath: process.cwd(), generation: "g", coalesceWindowMs: 0 });
+  try {
+    const projection = adapter.projectionForTests("legacy");
+    const reply = { id: "answer", type: "assistant_message" as const, createdAt: 1, markdown: "" } as AssistantMessageItem;
+    projection.apply({ kind: "text", itemId: "answer", identity: "answer", mode: "cumulative", text: "A", item: reply });
+    const before = decodeReplayCursor(projection.replay.latestCursor())!.sequence;
+    provider.listMessages = async () => {
+      expect(projection.apply({ kind: "text", itemId: "answer", identity: "answer", mode: "cumulative", text: "AB" })).toMatchObject({ type: "item.text_delta", delta: "B" });
+      return { items: [{ ...reply, markdown: "AB" }], accounting: [] };
+    };
+    const read = await adapter.history("legacy");
+    expect(decodeReplayCursor(read.cursor)!.sequence).toBe(before);
+    expect(read.readThrough).toBe(before + 1);
+    // A read no event overlapped is exact and says nothing more.
+    provider.listMessages = async () => ({ items: [{ ...reply, markdown: "AB" }], accounting: [] });
+    const quiet = await adapter.history("legacy");
+    expect(decodeReplayCursor(quiet.cursor)!.sequence).toBe(before + 1);
+    expect(quiet.readThrough).toBeUndefined();
+  } finally { await adapter.dispose(); }
+});

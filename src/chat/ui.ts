@@ -3172,10 +3172,20 @@ export function initChat(api = new ChatApiClient()): void {
       if (head.conversation.id !== id || head.generation === current.generation && projectionFromSnapshot(head).sequence < current.sequence) return null;
       // One traversal. Each read answers at its own stream position; the range
       // takes the head's (the earliest) as its cursor and remembers, per row,
-      // the position of the read its copy came from (design D8).
+      // the position of the read its copy came from (design D8). A read
+      // without a change fence also names where it finished (`readThrough`):
+      // its rows may already hold a text delta published in between.
       const headSequence = projectionFromSnapshot(head).sequence;
       const rowReads = new Map(head.items.map(item => [item.id, headSequence]));
-      let newestRead = headSequence;
+      const readThroughs = new Map<string, number>();
+      const noteReadThrough = (items: readonly ConversationItem[], position: number, through = position) => {
+        for (const item of items) {
+          if (through > position) readThroughs.set(item.id, through);
+          else readThroughs.delete(item.id);
+        }
+      };
+      noteReadThrough(head.items, headSequence, head.readThrough);
+      let newestRead = Math.max(headSequence, head.readThrough ?? 0);
       let replayFloor = head.replayFloor ?? 0;
       let range: ConversationSnapshot = head;
       const cursors = new Set<string>();
@@ -3203,9 +3213,10 @@ export function initChat(api = new ChatApiClient()): void {
         const pageSequence = page.cursor === head.cursor ? headSequence : projectionFromSnapshot(page).sequence;
         // A page behind the head, or one without a readable position, cannot be placed.
         if (pageSequence < headSequence || page.cursor !== head.cursor && pageSequence === 0) return null;
-        newestRead = Math.max(newestRead, pageSequence);
+        newestRead = Math.max(newestRead, pageSequence, page.readThrough ?? 0);
         replayFloor = Math.max(replayFloor, page.replayFloor ?? 0);
         for (const item of page.items) rowReads.set(item.id, pageSequence);
+        noteReadThrough(page.items, pageSequence, page.readThrough);
         range = { ...head, items: prependSnapshot(projectionFromSnapshot(range), page).items, olderCursor: page.olderCursor,
           historyStart: page.historyStart ?? range.historyStart };
       }
@@ -3214,7 +3225,10 @@ export function initChat(api = new ChatApiClient()): void {
       // goes back to an older state. Lacking those events while the view is no
       // further than the head and the server still retains the head's cursor,
       // install at the head's position so the subscription replays the rest
-      // without applying an event twice. If older-page reads evicted the head's
+      // without applying an event twice. Not when a read finished past its own
+      // position: the subscription would replay deltas its rows may already
+      // hold, so wait for those events, and if they include such a delta, read
+      // once more. If older-page reads evicted the head's
       // cursor from the server's replay ring (e.g. a cold adapter warming over
       // 256 KiB), do not subscribe from an expired cursor: retry once now that
       // the adapter is warm.
@@ -3224,9 +3238,9 @@ export function initChat(api = new ChatApiClient()): void {
         const target = Math.max(newestRead, viewed);
         if (target === headSequence) return range;
         const events = streamEvents.since(id, head.generation, headSequence);
-        const caught = events && catchUpLoadedRange(range, rowReads, events);
+        const caught = events && catchUpLoadedRange(range, rowReads, events, readThroughs);
         if (caught && caught.sequence >= target) return snapshotOfProjection(caught, range);
-        if (viewed <= headSequence && headSequence >= replayFloor) return { ...range, rowReads };
+        if (viewed <= headSequence && headSequence >= replayFloor && readThroughs.size === 0) return { ...range, rowReads };
         return null;
       };
       let snapshot = settle();
@@ -3240,7 +3254,10 @@ export function initChat(api = new ChatApiClient()): void {
         const target = Math.max(newestRead, viewed);
         if (!await streamEvents.waitFor(id, head.generation, target, RANGE_CATCH_UP_WAIT_MS, signal) || !ownsRead()) return null;
         snapshot = settle();
-        if (!snapshot) return null;
+        if (!snapshot) {
+          if (attempt === 0) continue;
+          return null;
+        }
       }
       // Returning across await adds a microtask boundary. The installing
       // surface must recheck this proof immediately before its synchronous

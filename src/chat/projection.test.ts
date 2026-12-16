@@ -378,6 +378,18 @@ describe("loaded-range catch-up from the stream", () => {
     expect(caught.status).toBe("idle");
   });
 
+  test("a text delta its row's read may already hold refuses rather than appending it twice", () => {
+    // A legacy read answers at the cursor taken before the provider read (4)
+    // and finished at 5: its row may already hold event 5's delta.
+    const assembled = { ...snapshot([message("new", "AB", 2)]), cursor: cursorAt(4) };
+    const log = [event(5, { type: "item.text_delta", itemId: "new", delta: "B" })];
+    expect(catchUpLoadedRange(assembled, new Map([["new", 4]]), log, new Map([["new", 5]]))).toBeNull();
+    // A delta after where the read finished is new to the row.
+    const later = [...log, event(6, { type: "item.text_delta", itemId: "new", delta: "C" })];
+    const exact = { ...snapshot([message("new", "AB", 2)]), cursor: cursorAt(5) };
+    expect((catchUpLoadedRange(exact, new Map([["new", 5]]), later, new Map([["new", 5]]))!.items[0] as { markdown: string }).markdown).toBe("ABC");
+  });
+
   test("a hole in the received events refuses rather than installing a partial range", () => {
     const assembled = { ...snapshot([message("new", "a", 2)]), cursor: cursorAt(4) };
     expect(catchUpLoadedRange(assembled, new Map([["new", 4]]), [event(6, { type: "item.text_delta", itemId: "new", delta: "b" })])).toBeNull();

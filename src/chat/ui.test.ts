@@ -3104,6 +3104,57 @@ describe("chat reversible-history composer", () => {
     } finally { window.dispatchEvent(new Event("pagehide")); }
   });
 
+  // The delta reaches the page before the read answers (catch-up), or after
+  // it (where installing at the head would let the subscription replay it).
+  for (const arrival of ["before", "after"] as const) test(`an uncertain steer status check does not append a text delta its legacy snapshot already holds: ${arrival}`, async () => {
+    const { document, window } = parseHTML(html);
+    installDomGlobals(document, window);
+    document.documentElement.setAttribute("data-ui-mode", "desktop");
+    document.documentElement.setAttribute("data-chat-panel", "open");
+    stubConversationSelect(document);
+    const stale = deferred<ConversationSnapshot>();
+    const cursorAt = (sequence: number) => btoa(JSON.stringify({ v: 1, g: "g", s: sequence }));
+    const running = (id: string) => ({ ...snapshot(id), conversation: { ...conversation(id), status: "running" as const } });
+    const queued: QueuedMessage[] = [{ id: "steer", text: "Steer with uncertain outcome", queuedAt: 1, delivery: "steer" }];
+    const answer = (markdown: string) => ({ id: "answer:live", type: "assistant_message" as const, createdAt: 2, markdown });
+    let reads = 0, streams = 0;
+    let handlers: Parameters<ChatApiClient["stream"]>[2];
+    const api = questionApi(document, { capabilities: ["steering"] });
+    // A legacy read answers at the cursor captured before its provider read
+    // (0) but finished after delta 2, which its row already holds.
+    api.snapshot = async id => {
+      const read = ++reads;
+      if (read === 1) return { ...running(id), cursor: cursorAt(0), items: [answer("Streaming")] };
+      if (read === 2) return stale.promise;
+      return { ...running(id), cursor: cursorAt(2), items: [answer("Streaming more")], queued };
+    };
+    api.stream = (_id, _cursor, next) => { handlers = next; streams++; return { close() {} }; };
+    api.prompt = async () => ({ messageId: "steer", pending: true, delivery: "steer", configuration: {}, automaticBackground: "unknown" });
+    try {
+      const { initChat } = await import(`./ui.ts?legacy-delta-status-check=${arrival}-${Date.now()}`);
+      initChat(api);
+      await waitUntil(() => streams === 1);
+      const input = document.querySelector<HTMLTextAreaElement>("#chat-input")!;
+      submit(document.querySelector<HTMLFormElement>("#chat-composer")!, input, "Steer with uncertain outcome");
+      await waitUntil(() => reads === 2);
+      const deliver = () => {
+        handlers!.event({ type: "conversation.queue", generation: "g", sequence: 1, conversationId: "one", queued, change: { kind: "steered", messageId: "steer" } }, cursorAt(1));
+        handlers!.event({ type: "item.text_delta", generation: "g", sequence: 2, conversationId: "one", itemId: "answer:live", delta: " more" }, cursorAt(2));
+      };
+      if (arrival === "before") deliver();
+      stale.resolve({ ...running("one"), cursor: cursorAt(0), readThrough: 2, items: [answer("Streaming more")] });
+      if (arrival === "after") { await flush(); deliver(); }
+      const warning = document.querySelector("#chat-action-feedback")!;
+      await waitUntil(() => /Status (checked|check unavailable)/.test(warning.textContent!), () => warning.textContent ?? "");
+      await flush();
+      expect(document.querySelector('[data-chat-item-id="answer:live"]')?.textContent).not.toContain("more more");
+      expect(document.querySelector('[data-chat-item-id="answer:live"]')?.textContent).toContain("Streaming more");
+      // The ambiguous read is read again rather than refused outright.
+      expect(reads).toBe(3);
+      expect(warning.textContent).toContain("Status checked; automatic backgrounding still unconfirmed");
+    } finally { window.dispatchEvent(new Event("pagehide")); }
+  });
+
   test("an uncertain steer status check finishes in one paging pass when a live event advances the cursor mid-range", async () => {
     const { document, window } = parseHTML(html);
     installDomGlobals(document, window);

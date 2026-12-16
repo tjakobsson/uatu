@@ -322,8 +322,10 @@ describe("chat domain validation", () => {
     // A subsequently removed page-boundary row need not survive in items.
     expect(parseConversationSnapshot({ ...snapshot, historyStart }).historyStart).toEqual(historyStart);
     expect(parseConversationSnapshot({ ...snapshot, replayFloor: 42 }).replayFloor).toBe(42);
+    expect(parseConversationSnapshot({ ...snapshot, readThrough: 7 }).readThrough).toBe(7);
     for (const invalid of [-1, 1.5, Infinity, "42", null]) {
       expect(() => parseConversationSnapshot({ ...snapshot, replayFloor: invalid })).toThrow();
+      expect(() => parseConversationSnapshot({ ...snapshot, readThrough: invalid })).toThrow();
     }
     for (const invalid of [null, {}, { id: "", createdAt: 100 }, { id: "part:x", createdAt: -1 },
       { id: "part:x", createdAt: Infinity }, { id: "part:x", createdAt: "100" },

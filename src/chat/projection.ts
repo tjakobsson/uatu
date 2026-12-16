@@ -380,14 +380,20 @@ export type ReceivedChatEvent = { event: ChatEvent; cursor: string };
  * an event about a row is skipped when that row's own read already covers it
  * — so a text delta is never applied twice. Everything else (rows no read
  * held, conversation status, queue, configuration) follows the events.
+ * `readThroughs` names, per row, where a read without a change fence finished
+ * (snapshot `readThrough`): its row may or may not hold a text delta between
+ * its position and there, so such a delta cannot be placed.
  *
- * Null when the received events do not continue the range without a hole:
- * the range cannot be brought current from what this page heard.
+ * Null when the received events do not continue the range without a hole,
+ * or include a delta a row's read may already hold: the range cannot be
+ * brought current from what this page heard.
  */
-export function catchUpLoadedRange(assembled: ConversationSnapshot, origins: ReadonlyMap<string, number>, events: readonly ReceivedChatEvent[], acceptedDrafts: AcceptedDraft[] = []): ChatProjection | null {
+export function catchUpLoadedRange(assembled: ConversationSnapshot, origins: ReadonlyMap<string, number>, events: readonly ReceivedChatEvent[], readThroughs: ReadonlyMap<string, number> = new Map(), acceptedDrafts: AcceptedDraft[] = []): ChatProjection | null {
   let projection = projectionFromSnapshot({ ...assembled, rowReads: origins }, acceptedDrafts);
   for (const { event, cursor } of events) {
     if (event.sequence <= projection.sequence) continue;
+    if (event.type === "item.text_delta" && event.sequence > (origins.get(event.itemId) ?? Infinity)
+      && event.sequence <= (readThroughs.get(event.itemId) ?? -1)) return null;
     const result = applyChatEvent(projection, event, cursor);
     if (result.outcome !== "applied") return null;
     projection = result.projection;
