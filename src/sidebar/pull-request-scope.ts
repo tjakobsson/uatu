@@ -42,7 +42,7 @@ import { showDefaultDocument, showLocationFromUrl } from "../shell/history";
 import { setSessionUrl } from "../shell/hub-return";
 import { revealPreviewSurface } from "../shell/tab-bar";
 import { activeColorScheme, onColorSchemeChange } from "../shell/theme";
-import { activatePullRequestPreview, takeViewReturn } from "../shell/url";
+import { activatePullRequestPreview, viewReturnHere } from "../shell/url";
 import { changeOverviewDifference, pullRequestFileDecoration, pullRequestFileRowLabel, pullRequestFileRows, type PullRequestFileRow } from "./pull-request-scope-model";
 import { onSidebarRepositories, renderSidebar, setFilesScopeCount, type FilesScopeCount } from "./shell";
 import { setPaneTitle, setViewingPullRequest } from "./panes";
@@ -166,7 +166,7 @@ export function showBranchPullRequest(): void {
   const scoped = pullRequestStore.scopedNumber();
   const repositoryId = pullRequestStore.state.repositoryId;
   const branchNumber = pullRequestStore.branchNumber();
-  const returnTo = takeViewReturn();
+  const returnTo = viewReturnHere();
   pullRequestStore.select(null);
   const mode = appState.previewMode;
   if (mode.kind !== "pull-request" || mode.number !== scoped) return;

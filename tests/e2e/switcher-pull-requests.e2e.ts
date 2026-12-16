@@ -266,6 +266,15 @@ test.describe("desktop", () => {
     await expect.poll(() => new URL(page.url()).pathname).toBe("/s/atlas/NOTES.md");
     // The chip's Back gives focus back to the chip.
     await expect(chip).toBeFocused();
+    // Back on the viewed pull request again, reached by the browser's Back,
+    // still returns to where viewing began.
+    await page.goBack();
+    await expect.poll(() => new URL(page.url()).searchParams.get("pr")).toBe("639");
+    await expect(page.locator("#preview-title")).toHaveText("fix(terminal): keep OSC 8 links across reflow");
+    await viewing.getByRole("button", { name: "Back to main" }).click();
+    await expect.poll(() => new URL(page.url()).pathname).toBe("/s/atlas/NOTES.md");
+    expect(new URL(page.url()).searchParams.get("pr")).toBeNull();
+    await expect(page.locator("#preview")).toContainText("atlas source notes");
   });
 
   test("a pull request already checked out offers Go to its worktree first", async ({ hub, hubContext }) => {
