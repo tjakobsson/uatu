@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
-import { blockHoldingLine, effectiveRevision, effectiveViewMode, fileViewModes, formatBytes, kindOfPath, parseBlobLink } from "./pull-request-file-model";
+import type { PendingComment, ReviewThread } from "../shared/github-contract";
+import { blockHoldingLine, effectiveRevision, effectiveViewMode, fileViewModes, formatBytes, kindOfPath, markableAnchors, parseBlobLink } from "./pull-request-file-model";
 
 describe("pull request file view rules", () => {
   test("a path's kind decides the modes; Diff only for a changed file", () => {
@@ -54,5 +55,29 @@ describe("blockHoldingLine", () => {
     expect(blockHoldingLine(blocks, 8)?.name).toBe("para");
     expect(blockHoldingLine(blocks, 40)?.name).toBe("list");
     expect(blockHoldingLine([], 4)).toBeNull();
+  });
+
+  test("markers sit only on the revision they belong to: threads on the head shown, pending comments on their review's commit", () => {
+    const thread = (id: string, extra: Partial<ReviewThread> = {}): ReviewThread => ({ id, path: "docs/a.md", line: 5, side: "RIGHT", isResolved: false, isOutdated: false, lineText: "", comments: [], ...extra });
+    const comment = (id: string, extra: Partial<PendingComment> = {}): PendingComment => ({ id, body: "", bodyHtml: "", createdAt: "", path: "docs/a.md", line: 7, side: "RIGHT", ...extra });
+    const detail = (head: string, reviewAt: string | null) => ({
+      summary: { headRefOid: head },
+      threads: [thread("t1"), thread("left", { side: "LEFT" }), thread("outdated", { isOutdated: true }), thread("file", { line: null }), thread("other", { path: "docs/b.md" })],
+      pendingReview: reviewAt === null ? null : { id: "r", commitOid: reviewAt, comments: [comment("p1"), comment("reply", { threadId: "t1" }), comment("elsewhere", { path: "docs/b.md" })] },
+    });
+    const ids = (anchors: ReturnType<typeof markableAnchors>) => [...anchors.threads.map(entry => entry.id), ...anchors.pending.map(entry => entry.id)];
+    // Shown at the head the review was started on: both.
+    expect(ids(markableAnchors(detail("new", "new"), "docs/a.md", "head", "new"))).toEqual(["t1", "p1"]);
+    // The head moved past the shown content: neither the head's threads
+    // nor a pending comment started at the new head mark the old lines.
+    expect(ids(markableAnchors(detail("new", "new"), "docs/a.md", "head", "old"))).toEqual([]);
+    // A pending review started on the shown commit keeps its marks while
+    // the head's threads wait for the new content.
+    expect(ids(markableAnchors(detail("new", "old"), "docs/a.md", "head", "old"))).toEqual(["p1"]);
+    expect(ids(markableAnchors(detail("new", "old"), "docs/a.md", "head", "new"))).toEqual(["t1"]);
+    // The base, nothing read yet, or no detail: nothing.
+    expect(ids(markableAnchors(detail("new", "new"), "docs/a.md", "base", "new"))).toEqual([]);
+    expect(ids(markableAnchors(detail("new", "new"), "docs/a.md", "head", null))).toEqual([]);
+    expect(ids(markableAnchors(null, "docs/a.md", "head", "new"))).toEqual([]);
   });
 });

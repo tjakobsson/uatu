@@ -54,7 +54,7 @@ import { refreshOutline } from "./outline";
 import { preparePreviewHtml } from "./svg-images";
 import { hideViewToggle, syncViewToggle } from "./view-mode";
 import { registerPreviewViewHost } from "./view-host";
-import { blockHoldingLine, effectiveRevision, effectiveViewMode, fileViewModes, formatBytes, kindOfPath, parseBlobLink } from "./pull-request-file-model";
+import { blockHoldingLine, effectiveRevision, effectiveViewMode, fileViewModes, formatBytes, kindOfPath, markableAnchors, parseBlobLink } from "./pull-request-file-model";
 
 export { kindOfPath } from "./pull-request-file-model";
 export type FileTarget = { path: string; rev: PullRequestRevision };
@@ -623,16 +623,13 @@ function truncate(text: string, length: number): string {
   return flat.length > length ? `${flat.slice(0, length - 1)}…` : flat;
 }
 
-// The head's lines that hold a review thread (a current RIGHT-side thread's
-// line is a head line) or a pending comment of the reviewer's that starts
-// one: Source marks those lines, Rendered the blocks that hold them.
-// Read-only; replies and edits are written in Diff.
+// The head's lines that hold a review thread or a pending comment of the
+// reviewer's that starts one, when they are lines of the commit shown
+// (markableAnchors): Source marks those lines, Rendered the blocks that hold
+// them. Read-only; replies and edits are written in Diff.
 function markThreads(current: State): void {
   if (state !== current) return;
-  const head = effectiveRev(current) === "head";
-  const threads = head ? threadsOn(current).filter(thread => thread.side === "RIGHT" && thread.line !== null) : [];
-  const pending = head ? (current.detail?.pendingReview?.comments ?? [])
-    .filter(comment => comment.path === current.target.path && comment.side === "RIGHT" && !comment.threadId) : [];
+  const { threads, pending } = markableAnchors(current.detail, current.target.path, effectiveRev(current), current.payload?.revision.oid ?? null);
   markThreadLines(threads, pending);
   markThreadBlocks(threads, pending);
 }

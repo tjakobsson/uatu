@@ -2,7 +2,7 @@
 // what kind of file a path is, which view modes it offers, which commit is
 // shown, and how a relative link under the blob route maps back to a file.
 
-import type { PullRequestFile, PullRequestRevision } from "../shared/github-contract";
+import type { PendingComment, PullRequestDetail, PullRequestFile, PullRequestRevision, ReviewThread } from "../shared/github-contract";
 import type { ViewMode } from "../shared/types";
 import { isViewableImageName } from "../shared/viewable-image";
 
@@ -68,4 +68,27 @@ export function blockHoldingLine<T extends { line: number }>(blocks: readonly T[
   let holder: T | null = null;
   for (const block of blocks) if (block.line <= line) holder = block;
   return holder;
+}
+
+// What Source and Rendered mark on a file shown at `shownOid` (the commit its
+// content was read at): a current RIGHT-side thread's line is a line of the
+// pull request's head, and a pending comment's (one that starts a thread) a
+// line of the commit its review was started at. Each is placed only when
+// that commit is the one shown, so a head that moved past the shown content
+// never marks lines of another revision; nothing is marked on the base.
+export function markableAnchors(
+  detail: Pick<PullRequestDetail, "threads" | "pendingReview"> & { summary: Pick<PullRequestDetail["summary"], "headRefOid"> } | null,
+  path: string,
+  rev: PullRequestRevision,
+  shownOid: string | null,
+): { threads: ReviewThread[]; pending: PendingComment[] } {
+  if (!detail || rev !== "head" || shownOid === null) return { threads: [], pending: [] };
+  const threads = detail.summary.headRefOid === shownOid
+    ? detail.threads.filter(thread => thread.path === path && thread.line !== null && !thread.isOutdated && thread.side === "RIGHT")
+    : [];
+  const review = detail.pendingReview;
+  const pending = review && review.commitOid === shownOid
+    ? review.comments.filter(comment => comment.path === path && comment.side === "RIGHT" && !comment.threadId)
+    : [];
+  return { threads, pending };
 }
