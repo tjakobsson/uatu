@@ -7,6 +7,7 @@
 //   data-split-preview="narrow"             Preview's pane is phone-width (absent otherwise)
 //   --split-divider                         the line between the panes, px
 //   --split-primary-right                   side: from the divider to the right edge
+//   --split-primary-top                     stacked: where the lower pane starts, past a fold's hinge
 //   --split-preview-left                    Preview's left edge
 //   --split-preview-bottom                  from Preview's bottom to the viewport's
 //
@@ -105,21 +106,26 @@ function textEntryFocused(): boolean {
   return active !== null && (active.matches("input, textarea, select") || active.isContentEditable);
 }
 
-function measure(): SplitInput {
+function measure(): SplitInput & { windowHeight: number } {
   // First: the insets read below and the tab bar's size follow its stamp.
   const edges = syncScreenEdges();
   const screen = screenViewport();
   const bar = tabBarBottomInset();
-  // A software keyboard: the bottom of the layout viewport is covered by more
-  // than the tab bar could be, while a text control has focus.
-  const keyboard = textEntryFocused() && screen.occludedBottom > Math.max(80, bar);
+  // A software keyboard, while a text control has focus: the bottom of the
+  // layout viewport is covered by more than the tab bar could be, or the
+  // platform shortened the layout viewport itself by that much. Either way
+  // the arrangement is judged on the display's height with no keyboard up,
+  // and the panes end where the visible area does.
+  const shortened = screen.restLayoutHeight - screen.layoutHeight;
+  const keyboard = textEntryFocused() && Math.max(screen.occludedBottom, shortened) > Math.max(80, bar);
   const ratios = dragPosition === null || !current?.roomy
     ? appState.touchSplitRatios
-    : { ...appState.touchSplitRatios, [current.roomy]: dragPosition / (current.roomy === "side" ? screen.layoutWidth : screen.layoutHeight) };
+    : { ...appState.touchSplitRatios, [current.roomy]: dragPosition / (current.roomy === "side" ? screen.layoutWidth : screen.restLayoutHeight) };
   return {
     mode: uiMode(),
     activeTab: activeTab(),
-    viewport: { width: screen.layoutWidth, height: screen.layoutHeight },
+    viewport: { width: screen.layoutWidth, height: screen.restLayoutHeight },
+    windowHeight: screen.layoutHeight,
     insets: readInsets(),
     restScale: Number.parseFloat(document.documentElement.style.getPropertyValue("--rest-scale")) || 1,
     tabBar: { placement: edges.tabBar, size: bar },
@@ -207,7 +213,7 @@ function onPreviewScroll(event: Event): void {
 /** Under this width Preview lays out as it does on a phone: styles.css has the same number as a media query. */
 const NARROW_PREVIEW = 640;
 
-function describe(layout: SplitLayout, viewport: { width: number; height: number }): { attributes: Record<string, string | null>; properties: Record<string, string | null> } {
+function describe(layout: SplitLayout, viewport: { width: number; height: number }, windowHeight: number): { attributes: Record<string, string | null>; properties: Record<string, string | null> } {
   const px = (value: number) => `${Math.round(value * 100) / 100}px`;
   const split = layout.arrangement !== "off" && layout.preview && layout.divider;
   return {
@@ -220,9 +226,11 @@ function describe(layout: SplitLayout, viewport: { width: number; height: number
     properties: split ? {
       "--split-divider": px(layout.divider!.position),
       "--split-primary-right": layout.arrangement === "side" ? px(viewport.width - (layout.primary.left + layout.primary.width)) : null,
+      "--split-primary-top": layout.arrangement === "stacked" ? px(layout.primary.top) : null,
       "--split-preview-left": px(layout.preview!.left),
-      "--split-preview-bottom": px(viewport.height - (layout.preview!.top + layout.preview!.height)),
-    } : { "--split-divider": null, "--split-primary-right": null, "--split-preview-left": null, "--split-preview-bottom": null },
+      // From the window's bottom edge, which is the keyboard's top where the platform shortens the window for it.
+      "--split-preview-bottom": px(Math.max(0, windowHeight - (layout.preview!.top + layout.preview!.height))),
+    } : { "--split-divider": null, "--split-primary-right": null, "--split-primary-top": null, "--split-preview-left": null, "--split-preview-bottom": null },
   };
 }
 
@@ -258,7 +266,7 @@ export function updateSplit(): void {
   if (announcing) return;
   const input = measure();
   const layout = splitLayout(input);
-  const { attributes, properties } = describe(layout, input.viewport);
+  const { attributes, properties } = describe(layout, input.viewport, input.windowHeight);
   // The screen's edges are in the key: a bar that became a rail, or a surface
   // top that moved, changes every surface's box with the split off.
   const key = JSON.stringify([attributes, properties, layout.on, layout.divider, currentScreenEdges()]);
@@ -310,7 +318,7 @@ function commitDivider(position: number): void {
   const layout = current;
   if (!layout?.roomy || !layout.divider) return;
   const screen = screenViewport();
-  const extent = layout.roomy === "side" ? screen.layoutWidth : screen.layoutHeight;
+  const extent = layout.roomy === "side" ? screen.layoutWidth : screen.restLayoutHeight;
   appState.touchSplitRatios = { ...appState.touchSplitRatios, [layout.roomy]: ratioForDivider(position, layout.divider, extent) };
   store(TOUCH_SPLIT_RATIOS_KEY, appState.touchSplitRatios);
   dragPosition = null;
@@ -357,7 +365,7 @@ function wireDivider(element: HTMLElement): () => void {
     event.preventDefault();
     // An arrow moves by its step exactly: only a release or Enter snaps.
     const screen = screenViewport();
-    const extent = layout.arrangement === "side" ? screen.layoutWidth : screen.layoutHeight;
+    const extent = layout.arrangement === "side" ? screen.layoutWidth : screen.restLayoutHeight;
     const position = Math.min(layout.divider.max, Math.max(layout.divider.min, target));
     appState.touchSplitRatios = { ...appState.touchSplitRatios, [layout.arrangement]: position / extent };
     store(TOUCH_SPLIT_RATIOS_KEY, appState.touchSplitRatios);

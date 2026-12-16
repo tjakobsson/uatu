@@ -12,7 +12,7 @@
 // The pre-paint script in index.html stamps data-tab-bar first, restating
 // tabBarPlacement (shell/boot-stamp.test.ts keeps the two in step).
 
-import { layoutViewportSize } from "../shared/visual-viewport";
+import { screenViewport } from "../shared/visual-viewport";
 import { screenEdges, type ScreenEdges } from "./screen-edges";
 import type { SplitInsets } from "./split-layout";
 
@@ -47,9 +47,11 @@ function deviceInsets(): SplitInsets {
 export function syncScreenEdges(): ScreenEdges {
   if (!probe) return current;
   const root = document.documentElement;
-  const layout = layoutViewportSize();
+  // The display's shape with no keyboard up: a window the platform shortened
+  // for its keyboard is still the same display with the same corners.
+  const screen = screenViewport();
   const edges = screenEdges({
-    viewport: { width: layout.width, height: layout.height },
+    viewport: { width: screen.layoutWidth, height: screen.restLayoutHeight },
     insets: deviceInsets(),
     restScale: Number.parseFloat(root.style.getPropertyValue("--rest-scale")) || 1,
     installed: installedApp(),

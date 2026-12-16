@@ -11936,6 +11936,16 @@ html[data-ui-mode="touch"] .chat-surface[data-chat-rail] .chat-timeline {
   padding-right: 1.5rem;
 }
 
+/* The surface runs under a side inset and pads for it. The rail is placed
+   from the surface's edge, so it steps in by the same amount. */
+html[data-ui-mode="touch"] .chat-prompt-rail {
+  right: calc(var(--usable-right) + 0.2rem);
+}
+
+html[data-ui-mode="touch"] .chat-prompt-rail-label {
+  right: calc(var(--usable-right) + 1.9rem);
+}
+
 /* Scrub support: the rail owns its touches (no page scroll while sliding),
    and the label floats beside the finger with the prompt text. */
 .chat-prompt-rail {
@@ -13065,8 +13075,8 @@ html[data-ui-mode="touch"][data-split="side"] :is(.sidebar, .chat-surface, .chat
   --usable-right: 0px;
 }
 
-/* Stacked: the active surface starts at the divider, under Preview, so the
-   top inset is Preview's. Chat and Terminal keep the bottom edge their own
+/* Stacked: the active surface starts under Preview, at the divider or past
+   the hinge of a fold the platform reports, so the top inset is Preview's. Chat and Terminal keep the bottom edge their own
    viewport controllers give them, keyboard included. */
 html[data-ui-mode="touch"][data-split="stacked"] :is(.sidebar, .chat-surface, .chat-drilldown, .terminal-panel[data-display="fullscreen"]) {
   --usable-top: 0px;
@@ -13076,17 +13086,17 @@ html[data-ui-mode="touch"][data-split="stacked"] :is(.sidebar, .chat-surface, .c
 }
 
 html[data-ui-mode="touch"][data-split="stacked"][data-active-tab="files"] .sidebar {
-  top: var(--split-divider);
+  top: var(--split-primary-top);
 }
 
 html[data-ui-mode="touch"][data-split="stacked"] :is(.chat-surface, .chat-drilldown) {
-  top: max(var(--chat-visual-top, 0px), var(--split-divider));
-  height: calc(var(--chat-visual-top, 0px) + var(--chat-visual-height, 100%) - max(var(--chat-visual-top, 0px), var(--split-divider)));
+  top: max(var(--chat-visual-top, 0px), var(--split-primary-top));
+  height: calc(var(--chat-visual-top, 0px) + var(--chat-visual-height, 100%) - max(var(--chat-visual-top, 0px), var(--split-primary-top)));
 }
 
 html[data-ui-mode="touch"][data-split="stacked"] .terminal-panel[data-display="fullscreen"] {
-  top: max(var(--terminal-visual-top, 0px), var(--split-divider));
-  height: calc(var(--terminal-visual-top, 0px) + var(--terminal-visual-height, calc(100dvh - var(--tab-bar-total))) - max(var(--terminal-visual-top, 0px), var(--split-divider))) !important;
+  top: max(var(--terminal-visual-top, 0px), var(--split-primary-top));
+  height: calc(var(--terminal-visual-top, 0px) + var(--terminal-visual-height, calc(100dvh - var(--tab-bar-total))) - max(var(--terminal-visual-top, 0px), var(--split-primary-top))) !important;
 }
 
 /* Preview's pane. It clears the insets on its outer edges by its position,
@@ -13145,6 +13155,10 @@ html[data-split-preview="narrow"] .preview { margin-top: 0.75rem; padding: 0; bo
    bar, which the sheet would then cover: the sheet starts under an open bar. */
 html[data-ui-mode="touch"]:is([data-split="side"], [data-split="stacked"]) .uatu-outline {
   z-index: 21;
+  /* The sheet is as wide as the pane, which clears the side insets by its
+     position: padding for them again would leave a blank strip. */
+  --usable-right: 0px;
+  --usable-left: 0px;
 }
 html[data-ui-mode="touch"]:is([data-split="side"], [data-split="stacked"]):has(#preview-find-slot .find-bar:not([hidden])) .uatu-outline[data-presentation="sheet"] {
   top: calc(var(--outline-surface-top, 0px) + 3.75rem);

@@ -189,11 +189,15 @@ Whether a viewport is roomy is judged in screen points: the usable area in CSS p
 
 The writer also says when the Preview pane is 640 px wide or narrower (`data-split-preview="narrow"`). Preview's header and metadata card have a phone layout behind a `max-width: 640px` media query, and a media query reads the window, not the pane. The same rules are repeated under the attribute.
 
-Segments are read in the same function when `window.viewport?.segments` exists and has two entries. Then each pane takes a segment. Otherwise the stored ratio applies. The default puts the divider on the viewport's centre line, not at half of the usable area. In landscape that gives Chat 475 px and Preview 391 px beside the 84 px status column. In portrait the tab bar sits under the bottom pane, and halving what is left would put the divider off the fold. The `change` event on `navigator.devicePosture`, where present, triggers a recompute. Nothing else touches these APIs, so a change to the preview APIs is a change to one function.
+Segments are read in the same function when `window.viewport?.segments` exists and has two entries. Then each pane takes a segment, and a hinge with width lies between the panes: the writer gives the lower pane of a stacked split its own top (`--split-primary-top`), as Preview's left edge is its own in a side split. Otherwise the stored ratio applies. The default puts the divider on the viewport's centre line, not at half of the usable area. In landscape that gives Chat 475 px and Preview 391 px beside the 84 px status column. In portrait the tab bar sits under the bottom pane, and halving what is left would put the divider off the fold. The `change` event on `navigator.devicePosture`, where present, triggers a recompute. Nothing else touches these APIs, so a change to the preview APIs is a change to one function.
 
 ### 5. Split on by default side by side, off by default stacked
 
-Side by side on the unfolded display gives two panes that are each wider than the folded phone's usable 382 px. Stacked in portrait gives two panes about 390 px tall, and each surface's header takes a third of that. The mockup shows Chat with two and a half lines of transcript and Files with its list cut off. So the stacked arrangement is available from the Split control and is the natural fit for a half-open laptop posture, and it is off until the user turns it on. The two arrangements keep separate choices.
+Side by side on the unfolded display gives two panes that are each wider than the folded phone's usable 382 px.
+
+Stacked in portrait was first drawn with a 73 px band lost at the top and Files as a stack of panes. That gave two panes about 390 px tall, each with a header taking a third of it, Chat with two and a half lines of transcript and Files with its list cut off. As built it is not cramped. The surfaces start in the band (decision 23) and Files is #696's accordion, so on the phone the panes are 400 to 460 points tall: Chat shows its header, the conversation and the composer, and Files lists eleven rows. The captures are `split-portrait-chat-preview` and `split-portrait-files-preview`.
+
+It is still off until the user turns it on. Held upright, the display gives one surface a full page, which is what a reader or a long conversation wants, and the stacked split is the natural fit for a half-open laptop posture. The two arrangements keep separate choices.
 
 ### 6. Preview scrolls in its pane only when split
 
@@ -207,7 +211,11 @@ The pane is `position: fixed` with its own overflow. That makes it a stacking co
 
 ### 7. Consumers read the pane, not the viewport
 
-`ChatViewportController`, the terminal panel's visual-viewport sizer, the media dock and the configuration sheet take their box from the pane their surface is in. `tabBarBottomInset()` returns 0 when the bar is a rail. The sheet uses the pane's content box, which fixes the reported bug on both displays. Modal dialogs clamp their position and size to the usable area through the same properties.
+`ChatViewportController`, the terminal panel's visual-viewport sizer and the configuration sheet take their box from the pane their surface is in. `tabBarBottomInset()` returns 0 when the bar is a rail. The sheet uses the pane's content box, which fixes the reported bug on both displays. Modal dialogs clamp their position and size to the usable area through the same properties. The outline's sheet is as wide as the Preview pane and pads for no side inset there, since the pane already clears it.
+
+The media dock stays one bar under both panes, beside a rail or above the bottom bar, and both panes end at its top, compact or expanded. A video's picture stays in Preview while Preview is on screen, which in a split is every tab. Before the split, touch mode moved the picture to the dock whenever the active tab was not Preview, and in a split that left an empty frame in the pane beside a thumbnail in the dock. The dock takes the picture when Preview goes: a fold, the split turned off, a stacked split hidden for typing. It takes it in the step that writes the layout, so the picture is never drawn hidden, which is when WebKit pauses a video.
+
+Desktop mode's chat panel has a guard that collapses the panel when the work row is too narrow. Touch mode hides the work row behind Chat and shows it again beside Chat in a split, so the guard flipped on every rotation and split change and announced a surface change after the layout had moved. Chat notes its reading position on that announcement, so it took the position from the new layout and a reader scrolled back in a conversation lost their place about every other rotation. The guard is not judged in touch mode. It is judged again on the switch to desktop mode.
 
 The first render of a document waits while Preview is hidden, which in touch mode used to mean any tab but Preview. Beside another tab in a split, Preview is on screen, so that wait reads the split's state too. Without it a reload on Files, Chat or Terminal left the pane saying no document was selected until Preview had once been the active tab, which the simulator showed after every restart.
 
@@ -219,6 +227,10 @@ The first task confirms with the probe page that the layout height does shrink o
 
 The comparison is made in screen terms, through the reader in decision 13, so a zoomed page gives the same answer as an unzoomed one.
 
+As built, the reader keeps the baseline and reports one keyboard height from two readings, the larger of them: the layout height less the visible height, which is today's rule and still holds where the keyboard overlays the page, and the baseline less the visible height while something that takes text has focus. The iPhone Duo simulator's installed app confirmed the premise: with the Chat keyboard up, `innerHeight` equals the visual height and the root's client height stays. Chat, the terminal panel and the split read that one height.
+
+Every reading made with nothing focused is a candidate for the baseline and the tallest is kept, because a keyboard can stay up after focus has left the field, and a short reading then is the keyboard, not the screen. Two costs follow. A window that is made shorter while a field has focus reads as a keyboard of that height until the width changes or the field loses focus, which on a computer means the tab bar hides while a window is dragged shorter with the composer focused. And a keyboard that stays up with focus on a button, on a platform that shrinks both heights, is not read as a keyboard: the composer gets its home-indicator padding back until a field has focus again. Both are narrower than what they replace, a keyboard nobody detected.
+
 ### 9. While typing, the transcript gets the room
 
 When a text control in Chat has focus, the keyboard is open, and the transcript would be left with less than 240 px, the conversation header hides and the transcript extends to the top of the visible area, scrolling under the top inset with a fade where the system draws. The header returns when the keyboard dismisses. The composer drops its home-indicator padding in every keyboard-open state.
@@ -226,6 +238,8 @@ When a text control in Chat has focus, the keyboard is open, and the transcript 
 This rule is about height, not about the Duo. It will also apply to an ordinary iPhone whose transcript falls under 240 px while typing. That is intended, and it is a visible change on those phones.
 
 Scrolling content under an inset is what native iOS apps do with the status bar. Controls stay out of it.
+
+As built, the rule is `chatHeaderYields` in `chat/viewport.ts` and the controller stamps `data-chat-typing-room` on the root. The transcript's height is measured with the header showing, so a header that is already hidden is judged by the height it would leave if it came back, and the state does not flip on its own effect. It does not apply while a question from the agent is being answered, which has its own layout. The fade is a mask on the transcript, as tall as the top inset. Where the surface starts in the band beside a status cluster (decision 23) there is no inset to run under: the transcript takes the header's place and the mask fades only the corner the cluster's box covers.
 
 ### 10. Keep the composer clear of the bar above the keyboard
 
@@ -486,7 +500,7 @@ Decision 9's typing layout ran the transcript under the status row with a fade. 
 - [The status cluster may grow taller than observed, for example during a call or screen recording] → Bottom anchoring, a device check with a Live Activity, and the one-attribute fallback to the bottom bar.
 - [Hiding the chat header while typing removes the conversation switcher until the keyboard closes] → It returns on dismissal, and it only hides when the transcript would be under 240 px.
 - [The split changes touch mode on iPad in landscape] → It is on by default there because that is the point of the change. The control turns it off and the choice persists.
-- [Files may be cramped in a stacked split] → Stacked is off by default. The mockup that showed Change Overview taking most of the pane predates #696's accordion, which gives the expanded pane the room. The mockup is redone before the split is built.
+- [Files may be cramped in a stacked split] → Not as built. #696's accordion gives the expanded pane the room, and the capture `split-portrait-files-preview` shows eleven rows. Stacked is off by default for the reason decision 5 gives.
 - [The 21.34 px line is inferred from three field sizes, not yet seen to hold] → The probe now has a field at that size and one at 22 px. The device check focuses both in the installed app.
 - [Whether `maximum-scale=1` stops the zoom in the installed app is not measured] → The probe's switch. Decision 12 says what follows from either answer.
 - [The resting scale may be a setting on one phone] → The design does not depend on which. Any page that rests below 1 gets the same treatment, and one that rests at 1 is unchanged.

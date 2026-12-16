@@ -65,7 +65,8 @@ export function statusBox(display: Display): Area | null {
 
 /** Serve every stylesheet with `env(safe-area-inset-*)` replaced by `insets`. Only stylesheets read
  *  it (shared/inset-discipline.test.ts), and the document is left alone: its request carries the
- *  terminal's token. */
+ *  terminal's token. Each inset is the fallback of a property, so `moveToDisplay` can change it
+ *  later, as the device does on a fold or a rotation. */
 export async function reportInsets(page: Page, insets: Insets, options: { documents?: boolean } = {}): Promise<void> {
   // The Hub's pages carry their styles in the document itself.
   const types = options.documents ? ["stylesheet", "document"] : ["stylesheet"];
@@ -73,7 +74,7 @@ export async function reportInsets(page: Page, insets: Insets, options: { docume
     if (!types.includes(route.request().resourceType())) return route.fallback();
     const response = await route.fetch();
     if (!/css|html/.test(response.headers()["content-type"] ?? "")) return route.fulfill({ response });
-    const body = (await response.text()).replace(/env\(\s*safe-area-inset-(top|right|bottom|left)\s*(,[^()]*(\([^()]*\))?[^()]*)?\)/g, (_match, edge: keyof Insets) => `${insets[edge]}px`);
+    const body = (await response.text()).replace(/env\(\s*safe-area-inset-(top|right|bottom|left)\s*(,[^()]*(\([^()]*\))?[^()]*)?\)/g, (_match, edge: keyof Insets) => `var(--e2e-inset-${edge}, ${insets[edge]}px)`);
     await route.fulfill({ response, body });
   });
 }
@@ -88,6 +89,18 @@ export async function onDisplay(page: Page, display: Display, options: { documen
     });
   }
   await reportInsets(page, display.points, options);
+}
+
+/**
+ * Fold, unfold or rotate a loaded page onto `display`: the insets the new
+ * shape reports, then its size. Nothing reloads, as nothing does on the
+ * device. The displays share one resting scale.
+ */
+export async function moveToDisplay(page: Page, display: Display): Promise<void> {
+  await page.evaluate(points => {
+    for (const [edge, value] of Object.entries(points)) document.documentElement.style.setProperty(`--e2e-inset-${edge}`, `${value}px`);
+  }, display.points);
+  await page.setViewportSize(display.viewport);
 }
 
 /**

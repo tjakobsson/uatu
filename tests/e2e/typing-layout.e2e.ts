@@ -66,13 +66,19 @@ const gapUnderControls = (page: Page) => page.evaluate(() => {
   return composer.bottom - controls.bottom;
 });
 
-/** How far the last message ends above the bottom of the transcript's box: 0 or less when the reader is at the latest. */
+/** How far the last message ends above the bottom of the transcript's box: negative while it is still below, out of view. */
 const lastMessageFromBottom = (page: Page) => page.evaluate(() => {
   const area = document.querySelector(".chat-transcript-area")!.getBoundingClientRect();
   const messages = document.querySelectorAll("#chat-items [data-item-id], #chat-items .chat-item");
   const last = messages[messages.length - 1]!.getBoundingClientRect();
   return Math.round(area.bottom - last.bottom);
 });
+
+/** The same distance once the opened conversation has scrolled to its latest message: the last one is in view. */
+async function restingAtLatest(page: Page): Promise<number> {
+  await expect.poll(() => lastMessageFromBottom(page)).toBeGreaterThanOrEqual(0);
+  return lastMessageFromBottom(page);
+}
 
 for (const engine of ["chromium", "webkit"] as const) test.describe(`typing ${engine}`, () => {
 test.use({ page: async ({ launchBrowser, baseURL }, use) => {
@@ -181,7 +187,7 @@ test.describe("typing gives the transcript the room", () => {
     await boot(page, request, display);
     await openChat(page);
     const conversation = await page.locator("#chat-conversation-select").inputValue();
-    const atLatest = await lastMessageFromBottom(page);
+    const atLatest = await restingAtLatest(page);
     await page.locator("#chat-input").click();
     await page.locator("#chat-input").fill("A draft kept through the keyboard");
     await overlayKeyboard(page, 389);
@@ -265,7 +271,13 @@ test.describe("typing gives the transcript the room", () => {
     expect(await underInsets(page, PHONE, ["top"]).then(found => found.filter(item => item.startsWith("control")))).toEqual([]);
     expect((await box(page, "#chat-send")).bottom).toBeLessThanOrEqual(430.5);
     await shot(page, testInfo, "typing-phone-transcript-room");
+    // Focus leaves the input a moment before the keyboard does: the header
+    // waits for the keyboard, so the layout moves once.
     await page.locator("#chat-input").blur();
+    await expect(page.locator("html")).not.toHaveAttribute("data-chat-editing");
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await expect(page.locator("html")).toHaveAttribute("data-chat-typing-room", "");
+    await expect(page.locator(".chat-header")).toBeHidden();
     await overlayKeyboard(page, null);
     await expect(page.locator(".chat-header")).toBeVisible();
     await expect(page.locator("#chat-input")).toHaveValue("A draft on a phone");

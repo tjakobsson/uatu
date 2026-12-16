@@ -220,13 +220,21 @@ export class ChatViewportController {
    * The question is always asked of the transcript as it would be with the
    * header showing, so hiding the header cannot answer it the other way: while
    * hidden, what the header's leaving gave the transcript is taken off first.
+   *
+   * A header that has yielded comes back when the keyboard goes, not when
+   * focus moves on inside Chat: a tap on Stop or on the transcript takes
+   * focus from the input a moment before the keyboard leaves, and bringing
+   * the header back for that moment would move the layout twice. Focus on
+   * something outside Chat, the find bar in a split's Preview pane, ends it.
    */
   private syncTypingRoom(): void {
     const root = document.documentElement;
     const hidden = root.hasAttribute("data-chat-typing-room");
     const transcript = this.surface.querySelector<HTMLElement>(".chat-transcript-area");
+    const active = document.activeElement;
+    const focusInChat = !active || active === document.body || this.surface.contains(active);
     const typing = root.getAttribute("data-ui-mode") === "touch" && this.keyboardVisible
-      && root.hasAttribute("data-chat-editing") && !root.hasAttribute("data-chat-answering");
+      && (root.hasAttribute("data-chat-editing") || (hidden && focusInChat)) && !root.hasAttribute("data-chat-answering");
     const measurable = transcript && typeof transcript.getBoundingClientRect === "function";
     const hide = typing && measurable
       ? chatHeaderYields(transcript.getBoundingClientRect().height - (hidden ? this.typingRoomGained : 0))

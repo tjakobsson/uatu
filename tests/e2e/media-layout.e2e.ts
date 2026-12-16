@@ -6,6 +6,7 @@ import { workspacePath } from "./config";
 import { mp4Fixture, wavFixture } from "./media-fixtures";
 import { fillFilesQuery } from "./tree-helpers";
 import { captureScreenshot, saveEvidence } from "./evidence";
+import { DUO, moveToDisplay, onDisplay, underInsets, usableArea } from "./foldable-helpers";
 import { treeRow } from "./tree-helpers";
 
 const test = withEngineBrowsers(base);
@@ -275,5 +276,107 @@ for (const engine of ["chromium", "webkit"] as const) {
       await saveEvidence(testInfo, `${engine}-terminal-diagnostics.txt`, diagnostics.join("\n"));
       await browser.close();
     }
+  });
+}
+
+// Touch mode's split view (touch-split-view): the player is docked under
+// both panes, beside a rail or above the bottom bar, and an expanded video
+// takes its room from both.
+for (const engine of ["chromium", "webkit"] as const) {
+  test(`${engine}: in a split the player takes its room from both panes, compact and expanded`, async ({ launchBrowser, request, baseURL }, testInfo) => {
+    const browser = await launchBrowser(engine);
+    let display = DUO.unfoldedLandscape;
+    const page = await browser.newPage({ baseURL, viewport: display.viewport, hasTouch: true, isMobile: true });
+    const rect = (selector: string) => page.locator(selector).first().evaluate(node => {
+      const box = node.getBoundingClientRect();
+      return { left: box.left, top: box.top, right: box.right, bottom: box.bottom, height: box.height };
+    });
+    const dock = page.locator("#media-dock");
+    try {
+      await request.post("/__e2e/reset", { data: { follow: false } });
+      await fs.writeFile(workspacePath("split-layout.mp4"), mp4Fixture());
+      // The clip is served to the session's credential, which the token carries.
+      const { token } = await request.get("/__e2e/terminal-token").then(response => response.json()) as { token: string };
+      await onDisplay(page, display);
+      await page.goto(`/?t=${encodeURIComponent(token)}`);
+      await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
+      await page.locator("#touch-tab-files").click();
+      await expect(page.locator("html")).toHaveAttribute("data-split", "side");
+      // A pick from Files shows the clip in the Preview pane and leaves Files in front.
+      await treeRow(page, "split-layout.mp4").click();
+      await expect(page.locator(".media-preview")).toBeVisible();
+      await expect(page.locator("html")).toHaveAttribute("data-active-tab", "files");
+      await expect.poll(() => page.locator("video").evaluate((node: HTMLMediaElement) => Number.isFinite(node.duration) && node.duration > 2)).toBe(true);
+      await page.locator(".media-preview").getByRole("button", { name: "Play", exact: true }).click();
+      await expect.poll(() => page.locator("video").evaluate((node: HTMLMediaElement) => !node.paused)).toBe(true);
+      // The picture plays in the Preview pane, which is on screen beside Files.
+      const picture = page.locator(".media-preview video");
+      await expect(picture).toBeVisible();
+      const pane = await rect(".preview-shell");
+      const shown = await rect(".media-preview video");
+      expect(shown.left).toBeGreaterThanOrEqual(pane.left);
+      expect(shown.right).toBeLessThanOrEqual(pane.right + 0.5);
+      await picture.evaluate(node => { (window as unknown as { __splitMedia: Element }).__splitMedia = node; });
+      const sameAndPlaying = () => page.locator("video").evaluate((node: HTMLMediaElement) => node === (window as unknown as { __splitMedia: Element }).__splitMedia && !node.paused);
+      // A tab change leaves it there: Preview is still beside the active tab.
+      await page.locator("#touch-tab-chat").click();
+      await expect(page.locator("#chat-surface")).toBeVisible();
+      await expect(picture).toBeVisible();
+      expect(await sameAndPlaying()).toBe(true);
+      // Folded, Preview is gone and the dock takes the picture, still playing.
+      await moveToDisplay(page, DUO.folded);
+      await expect(page.locator("html")).toHaveAttribute("data-split", "off");
+      await expect(page.locator("#media-dock video")).toBeVisible();
+      await expect(page.locator("video")).toHaveCount(1);
+      await expect.poll(sameAndPlaying).toBe(true);
+      await moveToDisplay(page, display);
+      await expect(page.locator("html")).toHaveAttribute("data-split", "side");
+      await expect.poll(sameAndPlaying).toBe(true);
+      await page.locator("#touch-tab-files").click();
+      await dock.getByRole("button", { name: "Pause", exact: true }).click();
+      await expect(page.locator("video")).toHaveCount(1);
+
+      // Beside the rail, under both panes.
+      const fits = async (name: string) => {
+        const area = usableArea(display);
+        await expect.poll(async () => Math.abs((await rect(".sidebar")).bottom - (await rect("#media-dock")).top), name).toBeLessThan(1);
+        const player = await rect("#media-dock");
+        expect(player.left, name).toBe(0);
+        expect(player.right, name).toBeCloseTo(area.right, 0);
+        expect((await rect(".preview-shell")).bottom, name).toBeLessThanOrEqual(player.top + 0.5);
+        expect(player.top, name).toBeGreaterThanOrEqual(area.top);
+        for (const control of await dock.locator("button:visible, input[type=range]").all()) await expect(control, name).toBeInViewport({ ratio: 1 });
+        expect(await underInsets(page, display), name).toEqual([]);
+        return player;
+      };
+      const compact = await fits("side by side, compact");
+      expect(compact.bottom).toBeCloseTo(usableArea(display).bottom, 0);
+      await captureScreenshot(page, testInfo, `${engine}-split-video-compact`);
+
+      await dock.getByRole("button", { name: "Expand video", exact: true }).click();
+      await expect(page.locator("#media-dock video")).toBeVisible();
+      await expect.poll(async () => (await rect("#media-dock")).height).toBeGreaterThan(compact.height + 100);
+      const expanded = await fits("side by side, expanded");
+      const video = await rect("#media-dock video");
+      expect(video.right).toBeLessThanOrEqual(usableArea(display).right + 0.5);
+      // Both panes keep room to work in above it.
+      expect((await rect(".sidebar")).height).toBeGreaterThan(300);
+      await captureScreenshot(page, testInfo, `${engine}-split-video-expanded`);
+      await dock.getByRole("button", { name: "Compact video", exact: true }).click();
+      await expect.poll(async () => (await rect("#media-dock")).height).toBeLessThan(expanded.height);
+
+      // Rotated to portrait with the stacked split on: above the bottom bar, under the lower pane.
+      display = DUO.unfoldedPortrait;
+      await moveToDisplay(page, display);
+      await expect(page.locator("html")).toHaveAttribute("data-split-roomy", "stacked");
+      await page.locator("#split-toggle").click();
+      await expect(page.locator("html")).toHaveAttribute("data-split", "stacked");
+      const stacked = await fits("stacked");
+      expect(stacked.bottom).toBeLessThanOrEqual((await rect("#touch-tab-bar")).top + 1);
+      expect((await rect(".preview-shell")).bottom).toBeCloseTo(display.viewport.height / 2, 0);
+      expect((await rect(".sidebar")).top).toBeCloseTo(display.viewport.height / 2, 0);
+      await expect(page.locator("video")).toHaveCount(1);
+      await captureScreenshot(page, testInfo, `${engine}-split-video-stacked`);
+    } finally { await browser.close(); }
   });
 }

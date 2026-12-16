@@ -1,6 +1,6 @@
 # iPhone Duo mockups
 
-These are the real app, driven at the Duo's screen sizes with the safe-area insets read off the device screenshots. The "today" shots are the current code. The "proposed" shots add throwaway styling on top to show the idea. None of it is implemented, and spacing is not tuned.
+These are the real app, driven at the Duo's screen sizes with the safe-area insets read off the device screenshots. The "today" shots are the code before this change. The "proposed" shots add throwaway styling on top to show the idea, except the four split pictures, which task 7.1 redid: those are the built split, captured by `tests/e2e/split-view.e2e.ts` on the measured display, a page that rests at 0.75.
 
 The status cluster, keyboard and the floating bar above the keyboard are drawn stand-ins for what iOS paints over the page.
 
@@ -56,7 +56,7 @@ Today. One surface, an empty band at the top, an empty column on the right.
 
 ![Today, Chat](unfolded-landscape-1-today-chat.png)
 
-Proposed. Chat up to the fold, Preview from the fold to the status column, tabs and the Split control in the column. The 73 px band at the top is still empty here. Whether anything may go there is an open question.
+As built. Chat up to the fold, Preview from the fold to the status column, tabs and the split control in the column. The page starts at the top of the screen, 18 points down for the rounded corners.
 
 ![Proposed, Chat and Preview](unfolded-landscape-4-proposed-chat-preview.png)
 
@@ -82,7 +82,7 @@ Today.
 
 ![Today, Chat](unfolded-portrait-1-today-chat.png)
 
-Proposed with Split on. Each pane is about 390 px tall and its header takes a third of that. This is cramped, which is why the proposal leaves Split off by default in portrait.
+As built, with the split on. The surfaces start in the band beside the status cluster and Files is an accordion, so each pane is 400 to 460 points tall: Chat shows its header, the conversation and the composer, and Files lists eleven rows. It is no longer cramped. It stays off by default in portrait, as design.md decision 5 explains.
 
 ![Proposed, Chat and Preview](unfolded-portrait-3-proposed-chat-preview.png)
 
@@ -104,4 +104,4 @@ The keyboard closes while the page is zoomed. The chat keeps the keyboard-open h
 
 ![Keyboard closed while zoomed](zoom-3-keyboard-closed-while-zoomed.png)
 
-The folded and unfolded mockups above predate #696. Its tab bar has a fifth button, the workspace switcher, and Files is now an accordion. Task 7.1 redoes the ones that changes.
+The other folded and unfolded mockups predate #696, whose tab bar has a fifth button in a Hub, the workspace switcher, and whose Files is an accordion. The four split pictures are the ones that changes, and they are redone.

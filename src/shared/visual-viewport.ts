@@ -157,6 +157,15 @@ export type ScreenViewport = {
    * something that takes text has focus. Independent of any pan.
    */
   keyboard: number;
+  /**
+   * The layout viewport's height with no keyboard up: what says which display
+   * this is while the user types. Where the keyboard overlays the page it is
+   * `layoutHeight`. Where the platform shrinks the layout viewport with the
+   * keyboard, it is the height the window had before the keyboard took its
+   * share, so a display does not read as a smaller one for as long as a
+   * field has focus.
+   */
+  restLayoutHeight: number;
   zoomed: boolean;
 };
 
@@ -371,15 +380,17 @@ export function screenViewportFrom(reading: ViewportReading | null | undefined, 
     const left = viewport?.offsetLeft ?? 0;
     const width = viewport?.width ?? layout.width;
     const height = whole ? layout.height : viewport?.height ?? layout.height;
+    const keyboard = keyboardHeight(layout, height);
     return { top, left, width, height, layoutWidth: layout.width, layoutHeight: layout.height,
-      occludedBottom: Math.max(0, layout.height - top - height), keyboard: keyboardHeight(layout, height), zoomed: false };
+      occludedBottom: Math.max(0, layout.height - top - height), keyboard, restLayoutHeight: restLayoutHeight(layout, height, keyboard), zoomed: false };
   }
   // Whole pixels: the product carries the measurement's rounding, and a
   // layout that moved by a fraction on every zoom step would never settle.
   const height = whole ? layout.height : Math.min(layout.height, Math.round(viewport.height * magnification));
   const width = viewport.width === undefined ? layout.width : Math.min(layout.width, Math.round(viewport.width * magnification));
+  const keyboard = keyboardHeight(layout, height);
   return { top: 0, left: 0, width, height, layoutWidth: layout.width, layoutHeight: layout.height,
-    occludedBottom: Math.max(0, layout.height - height), keyboard: keyboardHeight(layout, height), zoomed: true };
+    occludedBottom: Math.max(0, layout.height - height), keyboard, restLayoutHeight: restLayoutHeight(layout, height, keyboard), zoomed: true };
 }
 
 /**
@@ -394,6 +405,11 @@ export function screenViewportFrom(reading: ViewportReading | null | undefined, 
 function keyboardHeight(layout: LayoutSize, visibleHeight: number): number {
   const drop = layout.focused && layout.restHeight !== undefined ? layout.restHeight - visibleHeight : 0;
   return Math.max(0, layout.height - visibleHeight, drop);
+}
+
+/** The layout height plus whatever part of the keyboard the layout viewport itself gave up. */
+function restLayoutHeight(layout: LayoutSize, visibleHeight: number, keyboard: number): number {
+  return layout.height + Math.max(0, keyboard - Math.max(0, layout.height - visibleHeight));
 }
 
 /**

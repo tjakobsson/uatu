@@ -2,6 +2,7 @@ import { mediaPlayer, type MediaSnapshot } from "./controller";
 import { MEDIA_LAYOUT_EVENT, mediaLayoutGeometry } from "./layout";
 import { onUiModeChange } from "../shell/ui-mode";
 import { onActiveTabChange, tabBarBottomInset } from "../shell/tab-bar";
+import { currentSplitLayout, onSplitLayoutChange, previewPaneShown } from "../shell/split";
 import { screenViewport } from "../shared/visual-viewport";
 
 export function mediaTime(seconds: number | null): string {
@@ -112,8 +113,7 @@ export function initMediaDock(player = mediaPlayer): () => void {
     const screen = screenViewport();
     const visualHeight = screen.height;
     const visualTop = screen.top;
-    if (state.element && (expanded || (root.getAttribute("data-ui-mode") === "touch" && root.getAttribute("data-active-tab") !== "preview"))
-      && state.element.parentElement !== host) park();
+    if (state.element && (expanded || previewOffScreen()) && state.element.parentElement !== host) park();
     const geometry = mediaLayoutGeometry(screen.layoutHeight, visualHeight, visualTop, tabBarBottomInset(), 0);
     dock.style.bottom = `${geometry.dockBottom}px`;
     dock.style.setProperty("--media-available-height", `${visualHeight}px`);
@@ -129,6 +129,10 @@ export function initMediaDock(player = mediaPlayer): () => void {
     }
   };
   const schedule = () => { if (frame === null) frame = requestAnimationFrame(measure); };
+  // Touch mode shows Preview on its own tab, or in a pane beside the active
+  // tab while the split shows. Anywhere else there the clip's picture has no
+  // place in Preview, and the dock holds it.
+  const previewOffScreen = () => root.getAttribute("data-ui-mode") === "touch" && root.getAttribute("data-active-tab") !== "preview" && !previewPaneShown();
   function park() {
     if (state.element && state.element.parentElement !== host) player.attachDefaultElement();
   }
@@ -174,7 +178,13 @@ export function initMediaDock(player = mediaPlayer): () => void {
   const stopTab = onActiveTabChange(() => { schedule(); });
   // Park BEFORE the Preview ancestor is hidden. WebKit may pause an offscreen
   // video even though the page-local controller still owns it.
-  document.addEventListener("uatu:before-surface-change", park);
+  // With the split on, a tab change leaves Preview on screen and the picture
+  // stays where it plays. The split's own change parks it if Preview goes.
+  const beforeSurfaceChange = () => { if (currentSplitLayout()?.on !== true) park(); };
+  document.addEventListener("uatu:before-surface-change", beforeSurfaceChange);
+  // The split writes its layout before the next paint: a pane that just went
+  // gives the picture up in the same step, so it is never drawn hidden.
+  const stopSplit = onSplitLayoutChange(() => { if (previewOffScreen()) park(); schedule(); });
   const observer = new ResizeObserver(schedule);
   observer.observe(dock);
   const bar = document.getElementById("touch-tab-bar");
@@ -189,8 +199,8 @@ export function initMediaDock(player = mediaPlayer): () => void {
   if (frame !== null) cancelAnimationFrame(frame);
   measure();
   return () => {
-    stopPlayer(); stopMode(); stopTab(); observer.disconnect(); attributes.disconnect(); placement.disconnect();
-    document.removeEventListener("uatu:before-surface-change", park);
+    stopPlayer(); stopMode(); stopTab(); stopSplit(); observer.disconnect(); attributes.disconnect(); placement.disconnect();
+    document.removeEventListener("uatu:before-surface-change", beforeSurfaceChange);
     window.removeEventListener("resize", schedule);
     window.removeEventListener("pointerup", endSeek);
     window.removeEventListener("pointercancel", endSeek);
