@@ -183,6 +183,10 @@ In touch mode, every control and every line of content the user must read or ope
 - **WHEN** the same viewport shows the image viewer, the aside dialog, the action confirmation, the diagram viewer, the worktree dialog, the files options popover, the outline panel, the workspace switcher, or the stale-client notice
 - **THEN** the overlay's controls and text sit inside the usable area
 
+#### Scenario: The shell output window beside a rail
+- **WHEN** the shell output window opens in touch mode with the tabs as a rail in a left or a right inset
+- **THEN** the window ends at the rail and its output starts at the window's own edge, with no padding for the inset the rail is in
+
 #### Scenario: The end of the terminal transcript beside a rail
 - **WHEN** the terminal's transcript is scrolled to its end on a display whose tabs are in a side rail
 - **THEN** its last line is above the Done footer

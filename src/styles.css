@@ -9689,7 +9689,10 @@ html[data-ui-mode="touch"] .plan-meter {
    -------------------------------------------------------------------------- */
 
 :root {
-  --tab-bar-height: 56px;
+  /* The bar on a screen taller than 500 px. A keyboard that shortens the
+     window makes the bar slim for a while; the split is still judged by this. */
+  --tab-bar-height-rest: 56px;
+  --tab-bar-height: var(--tab-bar-height-rest);
   --tab-bar-total: calc(var(--tab-bar-height) + var(--usable-bottom));
 }
 
@@ -13093,8 +13096,10 @@ html[data-layout-offer][data-ui-mode="desktop"] .app-shell { padding-bottom: cal
   width: 0;
   height: 0;
   padding: var(--surface-top) var(--usable-right) var(--usable-bottom) var(--usable-left);
-  /* What the bottom tab bar reserves when it shows, hidden or not. */
+  /* What the bottom tab bar reserves when it shows, hidden or not, and what
+     it reserves on a screen that is not short. */
   margin-bottom: var(--tab-bar-total);
+  margin-top: calc(var(--tab-bar-height-rest) + var(--usable-bottom));
   visibility: hidden;
   pointer-events: none;
 }
@@ -13328,6 +13333,7 @@ html[data-split="stacked"] .split-divider::after { width: 2.75rem; height: 5px; 
    -------------------------------------------------------------------------- */
 html[data-ui-mode="touch"]:is([data-tab-bar="rail-right"], [data-tab-bar="rail-left"]) {
   --tab-bar-height: 0px;
+  --tab-bar-height-rest: 0px;
   --rail-cell: 56px;
 }
 

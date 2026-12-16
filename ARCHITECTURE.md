@@ -358,7 +358,10 @@ Project Search needs Files (`revealFilesSurface()`): where the keyboard, open
 for the other pane, has hidden the one asked for, that field gives up focus so
 the pane is there for the new one, and a change to another tab in that state
 shows it the same way. A drag of the divider ends, storing nothing, when the
-layout takes the divider away or holds it on a fold. The media dock
+layout takes the divider away, holds it on a fold or swaps the arrangement
+under it. The arrangement is judged with the bar a screen has at rest
+(`--tab-bar-height-rest`), not the slim one a keyboard that shortens the
+window brings on. The media dock
 stays one bar under both panes, its height an input to the layout so the panes
 keep their floors above it, and a video's picture stays in Preview while a
 pane shows it: the dock holds it while the pane is gone, and

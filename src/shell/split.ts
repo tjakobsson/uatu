@@ -117,9 +117,19 @@ function readInsets(): SplitInsets {
   return { top: px(style.paddingTop), right: px(style.paddingRight), bottom: px(style.paddingBottom), left: px(style.paddingLeft) };
 }
 
-/** What the bottom tab bar reserves when it shows, read from the stylesheet: Chat hides the bar while its input has focus. */
-function restingBarSize(): number {
-  return insetProbe ? Number.parseFloat(getComputedStyle(insetProbe).marginBottom) || 0 : 0;
+/** The stylesheet's short screen: at this height or less the bottom bar is a slim row of icons. */
+const SHORT_SCREEN_HEIGHT = 500;
+
+/**
+ * What the bottom tab bar reserves when it shows, read from the stylesheet:
+ * Chat hides the bar while its input has focus. On a screen that is not short
+ * at rest it is the full bar, though a keyboard that shortens the window has
+ * made the bar slim for now: the keyboard never changes the arrangement.
+ */
+function restingBarSize(restHeight: number): number {
+  if (!insetProbe) return 0;
+  const style = getComputedStyle(insetProbe);
+  return Number.parseFloat(restHeight > SHORT_SCREEN_HEIGHT ? style.marginTop : style.marginBottom) || 0;
 }
 
 type SegmentedViewport = { segments?: readonly DOMRectReadOnly[] | null };
@@ -178,7 +188,7 @@ function measure(): SplitInput & { windowHeight: number; visualTop: number } {
     visualTop,
     insets: readInsets(),
     restScale: Number.parseFloat(document.documentElement.style.getPropertyValue("--rest-scale")) || 1,
-    tabBar: { placement: edges.tabBar, size: bar, restSize: restingBarSize() },
+    tabBar: { placement: edges.tabBar, size: bar, restSize: restingBarSize(screen.restLayoutHeight) },
     choice: appState.touchSplitChoice,
     ratios,
     keyboardTop: keyboard ? screen.height : undefined,
@@ -383,7 +393,9 @@ export function updateSplit(): void {
   // A fold reported in the middle of a drag takes the divider out of the
   // reader's hand, as a keyboard or a player that leaves it nowhere to go
   // does. The drag ends there: a release on the hinge is not a ratio chosen.
-  if (dragPosition !== null && (layout.divider === null || layout.divider.held)) cancelDividerDrag?.();
+  // So does a rotation that swaps one arrangement for the other: the finger
+  // is on the divider of the split that has gone.
+  if (dragArrangement !== null && (layout.divider === null || layout.divider.held || layout.arrangement !== dragArrangement)) cancelDividerDrag?.();
   const { attributes, properties } = describe(layout, input.viewport, input.windowHeight, input.visualTop, input.keyboardTop !== undefined);
   // The screen's edges are in the key: a bar that became a rail, or a surface
   // top that moved, changes every surface's box with the split off.
@@ -455,6 +467,8 @@ function commitDivider(position: number): void {
 
 /** Ends a drag of the divider under way without storing where it was let go. */
 let cancelDividerDrag: (() => void) | null = null;
+/** The arrangement whose divider a finger is on, from the press to the release. */
+let dragArrangement: SplitArrangement | null = null;
 
 function wireDivider(element: HTMLElement): () => void {
   let pointer: number | null = null;
@@ -463,12 +477,14 @@ function wireDivider(element: HTMLElement): () => void {
     if (element.hasPointerCapture(pointer)) element.releasePointerCapture(pointer);
     pointer = null;
     dragPosition = null;
+    dragArrangement = null;
     element.toggleAttribute("data-dragging", false);
   };
   const onDown = (event: PointerEvent) => {
     const layout = current;
     if (!layout || layout.arrangement === "off" || !layout.divider || layout.divider.held) return;
     pointer = event.pointerId;
+    dragArrangement = layout.arrangement;
     element.setPointerCapture(event.pointerId);
     element.toggleAttribute("data-dragging", true);
     event.preventDefault();
@@ -482,6 +498,7 @@ function wireDivider(element: HTMLElement): () => void {
   const onUp = (event: PointerEvent) => {
     if (pointer !== event.pointerId) return;
     pointer = null;
+    dragArrangement = null;
     element.toggleAttribute("data-dragging", false);
     const layout = current;
     if (dragPosition !== null && layout && layout.arrangement !== "off") commitDivider(axisPosition(event, layout.arrangement));
@@ -523,6 +540,7 @@ function wireDivider(element: HTMLElement): () => void {
   element.addEventListener("dblclick", onDoubleClick);
   return () => {
     cancelDividerDrag = null;
+    dragArrangement = null;
     element.removeEventListener("pointerdown", onDown);
     element.removeEventListener("pointermove", onMove);
     element.removeEventListener("pointerup", onUp);

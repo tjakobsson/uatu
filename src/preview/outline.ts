@@ -266,6 +266,9 @@ function splitShowsPreviewPane(): boolean {
   return split === "side" || split === "stacked";
 }
 
+/** Where the open find bar ended when the panel was last laid out, so a scroll that moves the bar lays it out again. */
+let laidOutFindBottom = 0;
+
 function findBarBottomInPane(): number {
   if (!splitShowsPreviewPane()) return 0;
   const bar = document.querySelector<HTMLElement>("#preview-find-slot .find-bar:not([hidden]) .find-bar-inner");
@@ -313,12 +316,14 @@ function layoutPanel(): void {
   // a `bottom` offset on a fixed element wants.
   const bottomGap = Math.max(0, window.innerHeight - usableBottom);
 
+  const findBottom = findBarBottomInPane();
+  laidOutFindBottom = findBottom;
   if (presentation === "sheet") {
     // Fills the preview SURFACE, not the window. In touch mode the scrollport
     // is the viewport, so this is the fullscreen sheet above the tab bar; on a
     // desktop with the terminal right-docked it covers the preview pane and
     // leaves the sidebar and terminal reachable, instead of blanketing both.
-    panel.style.setProperty("--outline-surface-top", `${Math.round(Math.max(port.top, findBarBottomInPane()))}px`);
+    panel.style.setProperty("--outline-surface-top", `${Math.round(Math.max(port.top, findBottom))}px`);
     panel.style.setProperty("--outline-surface-left", `${Math.round(shellRect.left)}px`);
     panel.style.setProperty("--outline-surface-width", `${Math.round(shellRect.width)}px`);
     panel.style.setProperty("--outline-surface-gap", `${Math.round(bottomGap)}px`);
@@ -343,7 +348,7 @@ function layoutPanel(): void {
   // it hangs in the corner an open find bar's buttons are in: it starts
   // under the bar too.
   const header = document.querySelector<HTMLElement>(".preview-header");
-  const contentTop = Math.max(port.top, header ? header.getBoundingClientRect().bottom : port.top + 64, findBarBottomInPane());
+  const contentTop = Math.max(port.top, header ? header.getBoundingClientRect().bottom : port.top + 64, findBottom);
   const top = contentTop + 8;
 
   panel.style.top = `${Math.round(top)}px`;
@@ -605,8 +610,10 @@ function attachScrollSpy(scrollRoot: HTMLElement, eventTarget: EventTarget): voi
     scrollRafId = window.requestAnimationFrame(() => {
       scrollRafId = null;
       updateActiveHeading();
-      // Find's next match scrolls the pane under an open sheet, and the bar moves with the header.
-      if (open && panel?.dataset.presentation === "sheet" && splitShowsPreviewPane()) layoutPanel();
+      // Find's next match scrolls the pane under an open sheet, and the bar
+      // moves with the header. The rail clears the bar too: it is laid out
+      // again when a scroll has moved the bar from where it was measured.
+      if (open && splitShowsPreviewPane() && (panel?.dataset.presentation === "sheet" || findBarBottomInPane() !== laidOutFindBottom)) layoutPanel();
     });
   };
   eventTarget.addEventListener("scroll", scrollListener, { passive: true });

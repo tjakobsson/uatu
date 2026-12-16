@@ -231,6 +231,8 @@ export class ShellOutputWindow {
     // at a rail in that inset, it has none to pad for.
     if (full && rect.x + rect.width < document.documentElement.clientWidth - 1) this.host.style.setProperty("--usable-right", "0px");
     else this.host.style.removeProperty("--usable-right");
+    if (full && rect.x > 1) this.host.style.setProperty("--usable-left", "0px");
+    else this.host.style.removeProperty("--usable-left");
     this.host.hidden = this.hidden;
     this.maximizeButton!.textContent = this.maximized ? "Restore size" : "Maximize";
     this.maximizeButton!.hidden = this.touch();

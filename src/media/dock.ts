@@ -174,7 +174,9 @@ export function initMediaDock(player = mediaPlayer): () => void {
     schedule();
   }
   const stopPlayer = player.subscribe(render);
-  const stopMode = onUiModeChange(() => { park(); schedule(); });
+  // A change of mode moves every surface, so the dock takes the picture.
+  // Not where the split it lands in shows Preview: the picture stays there.
+  const stopMode = onUiModeChange(() => { if (!previewPaneShown()) park(); schedule(); });
   const stopTab = onActiveTabChange(() => { schedule(); });
   // Park BEFORE the Preview ancestor is hidden. WebKit may pause an offscreen
   // video even though the page-local controller still owns it.

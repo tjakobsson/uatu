@@ -147,6 +147,10 @@ When the platform reports that the viewport spans two segments, each pane SHALL 
 - **THEN** the drag ends with the divider on the fold
 - **AND** lifting the finger stores nothing, so the ratio the user had applies when the report ends
 
+#### Scenario: A rotation during a drag
+- **WHEN** both arrangements are on and the device is turned while a finger is dragging the divider
+- **THEN** the drag ends and lifting the finger stores no ratio for either arrangement
+
 #### Scenario: Typing over a reported fold after the page moved
 - **WHEN** the device reports two vertically stacked segments and the keyboard moves the visible area down the page, with at least 300 px of it on each side of the boundary
 - **THEN** the divider stays on the boundary between the segments
@@ -214,6 +218,10 @@ While the software keyboard is open, the surface holding focus SHALL keep its in
 - **WHEN** the platform shortens the window for the keyboard and a press on the find bar's Next button takes focus from the find field
 - **THEN** the split stays as it was with both panes ending at the keyboard until the keyboard has gone
 
+#### Scenario: A keyboard that shortens a window to a short screen's height
+- **WHEN** a side-by-side split shows in a usable area 724 px wide and 714 px tall and the keyboard shortens the window to 475 px
+- **THEN** the split stays side by side, judged with the tab bar the screen has at rest
+
 #### Scenario: A search result picked while Preview is hidden
 - **WHEN** the project search field has focus in a stacked split, the keyboard has hidden Preview, and the user picks a result
 - **THEN** Preview shows on screen with the match in view
@@ -273,6 +281,10 @@ Showing a surface in a pane, showing it alone, and hiding it SHALL use the same 
 - **WHEN** a video plays in the Preview pane, the device is folded, and it is unfolded again
 - **THEN** the same video is still playing and its picture is back in the Preview pane
 
+#### Scenario: A playing video across a switch to touch layout
+- **WHEN** a video plays in desktop layout's Preview and a switch to touch layout lands on Chat beside Preview
+- **THEN** the same video is still playing and its picture is in the Preview pane
+
 ### Requirement: Preview keeps its functions inside a pane
 In a split, Preview SHALL scroll inside its own pane and the other pane SHALL NOT move with it. Its header and actions, the view-mode chooser, find, the outline, heading anchors, the diff view, and diagram and image viewers SHALL work as they do when Preview is alone. The header and the metadata card SHALL lay out for the pane's width: 640 CSS px or narrower gets a phone's layout. A document update from Follow or a file event SHALL appear in the pane without changing the active tab.
 
@@ -291,6 +303,10 @@ In a split, Preview SHALL scroll inside its own pane and the other pane SHALL NO
 #### Scenario: Find beside the outline's rail
 - **WHEN** the outline shows as a rail beside the document in a Preview pane and the user opens find
 - **THEN** the find bar's Previous, Next and Close buttons are not covered by the rail
+
+#### Scenario: Find scrolled back under the header beside the outline's rail
+- **WHEN** find is opened with the document scrolled beside the outline's rail and the document is scrolled back to its top
+- **THEN** the rail moves down with the find bar and covers none of its buttons
 
 #### Scenario: Outline navigation
 - **WHEN** the user picks a heading from the outline in a split

@@ -8,6 +8,7 @@ import { fillFilesQuery } from "./tree-helpers";
 import { captureScreenshot, saveEvidence } from "./evidence";
 import { DUO, moveToDisplay, onDisplay, underInsets, usableArea } from "./foldable-helpers";
 import { treeRow } from "./tree-helpers";
+import { openChatPanel } from "./chat-helpers";
 
 const test = withEngineBrowsers(base);
 attachPageDiagnosticsOnFailure(test);
@@ -283,6 +284,43 @@ for (const engine of ["chromium", "webkit"] as const) {
 // both panes, beside a rail or above the bottom bar, and an expanded video
 // takes its room from both.
 for (const engine of ["chromium", "webkit"] as const) {
+  test(`${engine}: a switch to touch layout that lands in a split leaves the picture in Preview`, async ({ launchBrowser, request, baseURL }) => {
+    const browser = await launchBrowser(engine);
+    const display = DUO.unfoldedLandscape;
+    const page = await browser.newPage({ baseURL, viewport: display.viewport, hasTouch: true, isMobile: true });
+    try {
+      await request.post("/__e2e/reset", { data: { follow: false } });
+      await request.post("/__e2e/chat", { data: { action: "seed", title: "Media layout", items: [{ id: "hello", type: "user_message", createdAt: 1, text: "A retained conversation" }] } });
+      await fs.writeFile(workspacePath("mode-switch.mp4"), mp4Fixture());
+      const { token } = await request.get("/__e2e/terminal-token").then(response => response.json()) as { token: string };
+      await onDisplay(page, display);
+      await page.addInitScript(() => { localStorage.setItem("uatu:presentation:v1:%2F:uatu:ui-mode", "desktop"); });
+      await page.goto(`/?t=${encodeURIComponent(token)}`);
+      await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
+      await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "desktop");
+      await treeRow(page, "mode-switch.mp4").click();
+      await expect(page.locator(".media-preview")).toBeVisible();
+      await expect.poll(() => page.locator("video").evaluate((node: HTMLMediaElement) => Number.isFinite(node.duration) && node.duration > 2)).toBe(true);
+      await page.locator(".media-preview").getByRole("button", { name: "Play", exact: true }).click();
+      await expect.poll(() => page.locator("video").evaluate((node: HTMLMediaElement) => !node.paused)).toBe(true);
+      const picture = page.locator(".media-preview video");
+      await expect(picture).toBeVisible();
+      await picture.evaluate(node => { (window as unknown as { __modeMedia: Element }).__modeMedia = node; });
+      // The reader was last working in the open Chat panel, so touch layout lands on Chat.
+      await openChatPanel(page);
+      await page.locator("#chat-input").click();
+      await page.locator("#ui-mode-toggle").click();
+      await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "touch");
+      await expect(page.locator("html")).toHaveAttribute("data-active-tab", "chat");
+      // Chat beside Preview: the pane is on screen, and the picture is still in it.
+      await expect(page.locator("html")).toHaveAttribute("data-split", "side");
+      await expect(picture).toBeVisible();
+      await expect(page.locator("#media-dock video")).toHaveCount(0);
+      await expect(page.locator("video")).toHaveCount(1);
+      await expect.poll(() => page.locator("video").evaluate((node: HTMLMediaElement) => node === (window as unknown as { __modeMedia: Element }).__modeMedia && !node.paused)).toBe(true);
+    } finally { await browser.close(); }
+  });
+
   test(`${engine}: in a split the player takes its room from both panes, compact and expanded`, async ({ launchBrowser, request, baseURL }, testInfo) => {
     const browser = await launchBrowser(engine);
     let display = DUO.unfoldedLandscape;

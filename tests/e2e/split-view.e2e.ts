@@ -11,7 +11,7 @@ import { openChatConfiguration } from "./chat-helpers";
 import { workspacePath } from "./config";
 import { captureScreenshot } from "./evidence";
 import { expect, test } from "./fixtures";
-import { DUO, onDisplay, surfaceArea, underInsets, usableArea, type Display } from "./foldable-helpers";
+import { DUO, moveToDisplay, onDisplay, surfaceArea, underInsets, usableArea, type Display } from "./foldable-helpers";
 import { checkerboardPng, expectViewerClosed, expectViewerOpen } from "./media-viewer-helpers";
 import { afterAnimationFrames } from "./sync-helpers";
 import { typeInTerminal, waitForShell, waitForTerminalReady } from "./terminal-helpers";
@@ -861,6 +861,66 @@ test.describe("unfolded iPhone Duo in landscape: working in the split", () => {
     await expect(page.locator("html")).toHaveAttribute("data-split", "side");
   });
 
+  test("a keyboard that shortens a nearly square window under 500 px keeps the split side by side", async ({ page, request }) => {
+    // 724 by 770 with a 56 px bar is 714 px tall at rest: wider than tall, by 10 px.
+    const square: Display = { viewport: { width: 724, height: 770 }, points: { top: 0, right: 0, bottom: 0, left: 0 }, rest: 1 };
+    await boot(page, request, square);
+    await openLong(page);
+    await page.locator("#touch-tab-chat").click();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "side");
+    await page.locator("#preview-title").click();
+    await page.keyboard.press("ControlOrMeta+f");
+    await expect(page.locator("#find-query")).toBeFocused();
+    await page.keyboard.type("Paragraph");
+    await expect(page.locator("#find-next")).toBeEnabled();
+    // The keyboard shortens the window to 475 px, where the bar is the slim
+    // one, 40 px. Judged with that bar the area would be taller than wide.
+    await page.setViewportSize({ width: square.viewport.width, height: 475 });
+    await expect.poll(async () => (await box(page, ".preview-shell")).bottom).toBeLessThanOrEqual(475.5);
+    await afterAnimationFrames(page);
+    await expect(page.locator("html")).toHaveAttribute("data-split", "side");
+    await expect(page.locator(".preview-shell")).toBeVisible();
+    await expect(page.locator("#find-query")).toBeFocused();
+    await page.setViewportSize(square.viewport);
+    await expect.poll(async () => (await box(page, ".preview-shell")).bottom).toBeGreaterThan(700);
+    await expect(page.locator("html")).toHaveAttribute("data-split", "side");
+  });
+
+  test("a rotation in the middle of a drag ends the drag and stores nothing for either arrangement", async ({ page, request }) => {
+    const portrait = DUO.unfoldedPortrait;
+    await boot(page, request, display);
+    await page.locator("#touch-tab-files").click();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "side");
+    // Portrait's own split, turned on, with its divider where it starts.
+    await moveToDisplay(page, portrait);
+    await expect(page.locator("html")).toHaveAttribute("data-split-roomy", "stacked");
+    await page.locator("#split-toggle").click();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "stacked");
+    const stacked = (await box(page, ".sidebar")).top;
+    await moveToDisplay(page, display);
+    await expect(page.locator("html")).toHaveAttribute("data-split", "side");
+    const centre = display.viewport.width / 2;
+    await expect.poll(async () => (await box(page, ".sidebar")).right).toBeCloseTo(centre, 0);
+    // A drag under way in landscape, 80 px right of the centre line.
+    await page.mouse.move(centre, 300);
+    await page.mouse.down();
+    await page.mouse.move(centre + 80, 300, { steps: 4 });
+    await expect.poll(async () => (await box(page, ".sidebar")).right).toBeCloseTo(centre + 80, 0);
+    // The device is turned with the finger still down.
+    await moveToDisplay(page, portrait);
+    await expect(page.locator("html")).toHaveAttribute("data-split", "stacked");
+    await expect(page.locator("#split-divider")).not.toHaveAttribute("data-dragging", /.*/);
+    // The finger moves on and lifts: that is not a place chosen for this divider.
+    await page.mouse.move(centre + 80, 380, { steps: 3 });
+    await page.mouse.up();
+    await afterAnimationFrames(page);
+    expect((await box(page, ".sidebar")).top).toBeCloseTo(stacked, 0);
+    // Nor for the one the drag began on.
+    await moveToDisplay(page, display);
+    await expect(page.locator("html")).toHaveAttribute("data-split", "side");
+    await expect.poll(async () => (await box(page, ".sidebar")).right).toBeCloseTo(centre, 0);
+  });
+
   test("folding and unfolding keep the draft, the conversation and the document", async ({ page, request }) => {
     await boot(page, request, display);
     await openLong(page);
@@ -1071,7 +1131,7 @@ test.describe("unfolded iPhone Duo in portrait", () => {
     await page.keyboard.press("ControlOrMeta+f");
     await expect(page.locator("#preview-find-slot #find-query")).toBeFocused();
     // No control of the bar has the rail, or anything else, over its centre.
-    const covered = await page.locator(".find-bar-inner").evaluate(inner => Array.from(inner.querySelectorAll<HTMLElement>("#find-query, button"))
+    const uncovered = () => page.locator(".find-bar-inner").evaluate(inner => Array.from(inner.querySelectorAll<HTMLElement>("#find-query, button"))
       .filter(control => control.getClientRects().length > 0 && getComputedStyle(control).visibility === "visible")
       .filter(control => {
         const rect = control.getBoundingClientRect();
@@ -1079,12 +1139,26 @@ test.describe("unfolded iPhone Duo in portrait", () => {
         return !top || !inner.contains(top);
       })
       .map(control => control.id || control.getAttribute("aria-label") || control.className));
-    expect(covered).toEqual([]);
+    expect(await uncovered()).toEqual([]);
     expect((await box(page, ".uatu-outline")).top).toBeGreaterThanOrEqual((await box(page, ".find-bar-inner")).bottom - 0.5);
     // Find closes: the rail is back under the header.
     await page.keyboard.press("Escape");
     await expect(page.locator("#find-bar")).toBeHidden();
     await expect.poll(async () => (await box(page, ".uatu-outline")).top - (await box(page, ".preview-header")).bottom).toBeCloseTo(8, 0);
+
+    // Opened with the document scrolled, the bar is at the pane's top, over
+    // the header, and the rail hangs from the header. Back at the document's
+    // top the bar is under the header again, and the rail follows it down.
+    const pane = page.locator(".preview-shell");
+    await pane.evaluate(element => { element.scrollTop = 1200; });
+    await expect.poll(() => pane.evaluate(element => element.scrollTop)).toBe(1200);
+    await page.keyboard.press("ControlOrMeta+f");
+    await expect(page.locator("#preview-find-slot #find-query")).toBeFocused();
+    await expect.poll(async () => (await box(page, ".find-bar-inner")).bottom).toBeLessThan((await box(page, ".preview-header")).bottom);
+    await pane.evaluate(element => { element.scrollTop = 0; });
+    await expect.poll(async () => (await box(page, ".find-bar-inner")).top).toBeGreaterThanOrEqual((await box(page, ".preview-header")).bottom - 0.5);
+    await expect.poll(async () => (await box(page, ".uatu-outline")).top - (await box(page, ".find-bar-inner")).bottom).toBeGreaterThanOrEqual(-0.5);
+    expect(await uncovered()).toEqual([]);
   });
 
   test("a search result picked while the keyboard has hidden Preview shows Preview at the match", async ({ page, request }) => {

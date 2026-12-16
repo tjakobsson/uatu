@@ -79,6 +79,29 @@ const clear = (page: Page, display: Display) => underInsets(page, display, undef
 
 test.use({ hasTouch: true, isMobile: true });
 
+test.describe("overlays beside a rail in a left inset", () => {
+  // The cover display in landscape, turned so the status column is on the left.
+  const display: Display = { ...DUO.foldedLandscape, points: { top: 0, right: 0, bottom: 34, left: 84 } };
+
+  test("the shell output window starts at the rail and pads for no inset there", async ({ page, request }) => {
+    expect(edgesOf(display).tabBar).toBe("rail-left");
+    await boot(page, request, display, { shellOutput: true });
+    await expect(page.locator("html")).toHaveAttribute("data-tab-bar", "rail-left");
+    await page.locator("#touch-tab-chat").click();
+    await openShellRow(page.locator("#chat-timeline"), "shell:a");
+    await page.locator('.chat-shell-output[data-shell-item-id="shell:a"]').getByRole("button", { name: "Pop out", exact: true }).tap();
+    const output = page.getByRole("region", { name: "Shell output window" });
+    await expect(output).toHaveClass(/is-full-area/);
+    const shown = await box(page, ".chat-shell-window");
+    const tabs = await box(page, "#touch-tab-bar");
+    // Beside the rail, not over it.
+    expect(shown.left).toBeGreaterThanOrEqual(tabs.right - 0.5);
+    // The inset is the rail's: the output starts at the window's own edge.
+    expect((await box(page, ".chat-shell-window .chat-shell-viewport")).left).toBeLessThanOrEqual(shown.left + 24);
+    await expectInside(page, display, [".chat-shell-window-title", ".chat-shell-window-header button:last-child", ".chat-shell-window .chat-shell-viewport"]);
+  });
+});
+
 for (const name of ["folded", "unfoldedPortrait"] as const) {
   const display = DUO[name];
 
