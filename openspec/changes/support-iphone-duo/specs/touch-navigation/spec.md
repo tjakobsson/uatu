@@ -538,6 +538,12 @@ While a keyboard in Chat would leave the transcript under 240 CSS px, the conver
 - **WHEN** the same condition is met on a phone with no fold
 - **THEN** the same rule applies
 
+#### Scenario: The prompt rail over a short transcript
+- **WHEN** a conversation with twelve prompts is typed in on a 669 by 951 point display with an 82 point top inset and the keyboard leaves 390 px
+- **THEN** the prompt rail starts below the top inset and ends above the composer, clear of the status cluster
+- **AND** its twelve dots close up to fit, each still under the one before and each taking a tap
+- **AND** with the keyboard closed the rail is centred on the surface as before
+
 
 ### Requirement: Display changes preserve working state
 When the viewport changes because the device folds, unfolds, rotates, or moves between displays or windows, touch mode SHALL re-lay out for the new viewport without losing working state. The chat draft, the selected conversation, the selected document, each surface's scroll position, the terminal session and its output, and media playback SHALL survive. Geometry SHALL follow the new viewport and insets with no stale keyboard offset, inset padding, or tab bar placement.
@@ -565,6 +571,7 @@ When the viewport changes because the device folds, unfolds, rotates, or moves b
 - **WHEN** the reader has scrolled the Rendered pane beside Source in a split and taps the Preview tab
 - **THEN** Preview alone shows both panes with the document in them
 - **AND** the Rendered pane is at the section the reader was on
+- **AND** that holds when the Source pane, read to the end of its wrapped lines, falls back as the lines unwrap in the wider pane
 
 
 ### Requirement: Scrolling a document moves nothing that is fixed

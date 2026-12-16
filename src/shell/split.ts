@@ -272,16 +272,20 @@ function captureReading(): void {
     return;
   }
   const line = readingLine(root);
-  const bounds = preview.getBoundingClientRect();
+  // With Source and Rendered side by side the Rendered pane is what scrolls,
+  // and the place is taken from it: a line of Source beside it moves by its
+  // own pane's scroll, which is not the reader's place in the document.
+  const within = root !== preview && preview.contains(root) ? root : preview;
+  const bounds = within.getBoundingClientRect();
   const x = bounds.left + Math.min(bounds.width / 2, 120);
   // A few probes down from the line find the block there without walking the document.
   let inside: Element | null = null;
   for (const below of [6, 28, 60, 120, 240]) {
-    const hit = elementUnder(preview, x, line + below);
+    const hit = elementUnder(within, x, line + below);
     const block = hit?.closest(READING_BLOCKS);
-    if (!block || !holds(preview, block)) {
+    if (!block || !holds(within, block)) {
       // Not one of the blocks: the box of a diagram drawn in its middle, say.
-      if (inside === null && hit && hit !== preview && holds(preview, hit)) inside = hit;
+      if (inside === null && hit && hit !== within && holds(within, hit)) inside = hit;
       continue;
     }
     reading = { block, offset: block.getBoundingClientRect().top - line };

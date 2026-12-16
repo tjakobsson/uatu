@@ -12062,6 +12062,24 @@ html[data-ui-mode="touch"][data-split="side"] .chat-surface {
    from the surface's edge, so it steps in by the same amount. */
 html[data-ui-mode="touch"] .chat-prompt-rail {
   right: calc(var(--usable-right) + var(--chat-rail-clear, 0px) + 0.2rem);
+  /* Centred on the surface, a long rail on a short one, as with a keyboard
+     up, reached over the header or the composer, and under the clock where
+     the status cluster has the corner. It stays on the transcript and below
+     the top inset: chat/ui.ts gives the transcript's edges from the surface's
+     top and the number of dots, 1.15rem each and 0.1rem between. With less
+     room than that its dots close up, each still its own target, and under
+     their least height the oldest are cut off at the top. */
+  --chat-rail-top: max(var(--usable-top), var(--chat-rail-ceiling, 0px));
+  --chat-rail-room: calc(var(--chat-rail-floor, 100%) - var(--chat-rail-top));
+  --chat-rail-height: min(calc(var(--chat-rail-dots, 0) * 1.25rem - 0.1rem), var(--chat-rail-room));
+  top: clamp(calc(var(--chat-rail-top) + var(--chat-rail-height) / 2), 50%, calc(var(--chat-rail-floor, 100%) - var(--chat-rail-height) / 2));
+  max-height: var(--chat-rail-height);
+  justify-content: flex-end;
+  overflow: hidden;
+}
+
+html[data-ui-mode="touch"] .chat-prompt-rail .chat-prompt-dot {
+  min-height: 0.6rem;
 }
 
 html[data-ui-mode="touch"] .chat-prompt-rail-label {

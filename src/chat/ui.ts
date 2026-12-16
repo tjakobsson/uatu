@@ -1741,6 +1741,24 @@ export function initChat(api = new ChatApiClient()): void {
   const promptRail = document.querySelector<HTMLElement>("#chat-prompt-rail");
 
   /**
+   * Where the transcript starts and ends, from the surface's top: the rail
+   * lies over the transcript and the stylesheet keeps it between the two, so
+   * a long rail on a short surface does not reach the header, the status
+   * area or the composer.
+   */
+  const railArea = surface.querySelector<HTMLElement>(".chat-transcript-area");
+  const syncPromptRailRoom = () => {
+    if (!promptRail || !railArea) return;
+    const area = railArea.getBoundingClientRect();
+    // Not laid out, as on another tab: what was measured last still stands.
+    if (area.height <= 0) return;
+    const top = surface.getBoundingClientRect().top;
+    promptRail.style.setProperty("--chat-rail-ceiling", `${Math.round(area.top - top)}px`);
+    promptRail.style.setProperty("--chat-rail-floor", `${Math.round(area.bottom - top)}px`);
+  };
+  if (railArea && typeof ResizeObserver === "function") new ResizeObserver(syncPromptRailRoom).observe(railArea);
+
+  /**
    * One dot per user prompt, newest at the bottom — tap to jump back to that
    * exchange. Hidden below two prompts, where the rail carries no information,
    * and capped to the most recent dozen so it cannot outgrow the viewport.
@@ -1776,6 +1794,9 @@ export function initChat(api = new ChatApiClient()): void {
       return dot;
     }));
     promptRail.hidden = false;
+    // The stylesheet keeps the rail on the transcript, and needs its height for that.
+    promptRail.style.setProperty("--chat-rail-dots", String(promptRail.childElementCount));
+    syncPromptRailRoom();
     // The rail overlays the timeline's right edge, where user bubbles land —
     // reserve the strip so dots never sit on top of text.
     surface.toggleAttribute("data-chat-rail", true);
@@ -1815,9 +1836,13 @@ export function initChat(api = new ChatApiClient()): void {
   const railDotAt = (clientY: number): HTMLElement | null => {
     let best: HTMLElement | null = null;
     let bestDistance = Infinity;
+    const rail = promptRail?.getBoundingClientRect();
     for (const dot of promptRail?.querySelectorAll<HTMLElement>("[data-prompt-target]") ?? []) {
       const rect = dot.getBoundingClientRect();
-      const distance = Math.abs((rect.top + rect.bottom) / 2 - clientY);
+      const centre = (rect.top + rect.bottom) / 2;
+      // A rail far too long for the transcript cuts its oldest dots off at the top.
+      if (rail && (centre < rail.top || centre > rail.bottom)) continue;
+      const distance = Math.abs(centre - clientY);
       if (distance < bestDistance) {
         bestDistance = distance;
         best = dot;

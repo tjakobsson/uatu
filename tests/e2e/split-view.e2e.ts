@@ -2261,6 +2261,40 @@ test.describe("Preview alone with Source and Rendered both open", () => {
     await captureScreenshot(page, testInfo, "preview-alone-source-and-rendered");
   });
 
+  test("the section read is taken from the Rendered pane, whatever the Source pane beside it does", async ({ page, request }) => {
+    const display = DUO.unfoldedLandscape;
+    await boot(page, request, display);
+    await openLong(page);
+    await page.locator("#touch-tab-chat").click();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "side");
+    // Wrap is chosen in Source view and holds for the Source pane.
+    await page.locator("#view-source").click();
+    await page.locator("#wrap-toggle").click();
+    await expect(page.locator("#wrap-toggle")).toHaveAttribute("aria-pressed", "true");
+    await page.locator(".uatu-layout-toolbar [data-layout-value='split-h']").click();
+    await expect(page.locator("#preview.is-split-h")).toBeVisible();
+    // Wrapped in a narrow pane and read to its end: on the wider Preview tab
+    // its lines unwrap, it is shorter, and its scroll position falls back.
+    const source = page.locator("#preview .preview-pane-source");
+    await source.evaluate(pane => { pane.scrollTop = pane.scrollHeight; });
+    const sourceBefore = await source.evaluate(pane => pane.scrollTop);
+    const rendered = page.locator("#preview .preview-pane-rendered");
+    await rendered.evaluate(pane => { pane.scrollTop = 2000; });
+    const reading = () => rendered.evaluate(pane => {
+      const line = pane.getBoundingClientRect().top;
+      for (const heading of pane.querySelectorAll("h2")) if (heading.getBoundingClientRect().bottom > line) return heading.textContent;
+      return null;
+    });
+    const section = await reading();
+    expect(section).not.toBe("Section 0");
+    await page.waitForTimeout(300);
+    await page.locator("#touch-tab-preview").click();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "off");
+    // The Source pane did move, by more than a section's height.
+    await expect.poll(async () => sourceBefore - await source.evaluate(pane => pane.scrollTop)).toBeGreaterThan(200);
+    await expect.poll(reading).toBe(section);
+  });
+
   for (const [name, display, layout] of [["folded", DUO.folded, "split-v"], ["unfolded in portrait", DUO.unfoldedPortrait, "split-v"], ["folded", DUO.folded, "split-h"]] as const) {
     test(`iPhone Duo, ${name}, ${layout}: the panes fill the room down to the tab bar`, async ({ page, request }) => {
       await boot(page, request, display);

@@ -28,7 +28,9 @@ const PERF = /@perf\b/;
 // to it: run 49745135558 spent 96 worker-minutes there on 4 workers and was
 // stopped at the 25m step limit with every failure passed on retry, while
 // leg 1 took 21m as a job. The five that cost most (7.4 worker-minutes, 131
-// tests) are in leg 1; the count guard's 1.25 leaves no room for the rest.
+// tests) went to leg 1; the count guard's 1.25 left no room for the rest.
+// Later tests in those files took leg 1 past the guard, and screen-edges
+// (30 tests, 1.4 worker-minutes) went back to leg 2.
 // Unset, the project runs the whole suite. No test's project or identity changes.
 const LEG_ONE_FILES = [
   "asciidoc", "chat-agents", "chat-cost-receipt", "chat-hold-to-queue",
@@ -40,7 +42,7 @@ const LEG_ONE_FILES = [
   "media-browsing", "media-layout", "media-navigation", "media-playback", "media-workflow",
   "media-zoom", "metadata-card", "mobile", "notification-layout",
   "notification-presence", "notifications", "outline-presentation", "preview-renderers",
-  "project-search", "pwa", "recent-files", "screen-edges", "split-view",
+  "project-search", "pwa", "recent-files", "split-view",
   "terminal-clipboard", "terminal-font",
   "terminal-session-manager", "terminal-switcher", "terminal", "theme",
   "touch-scroll", "typing-layout", "view-and-layout", "workspace-switcher",

@@ -249,6 +249,53 @@ test.describe("typing gives the transcript the room", () => {
     await shot(page, testInfo, "typing-portrait-transcript-room");
   });
 
+  test("unfolded in portrait with a dozen prompts: the prompt rail stays on the transcript, below the status cluster and above the composer", async ({ page, request }, testInfo) => {
+    const display = DUO.unfoldedPortrait;
+    await boot(page, request, display);
+    await openChat(page);
+    const dots = page.locator("#chat-prompt-rail .chat-prompt-dot");
+    await expect(dots).toHaveCount(12);
+    /** The rail's box, and which of its dots are in it and take a tap. */
+    const rail = () => page.locator("#chat-prompt-rail").evaluate(element => {
+      const own = element.getBoundingClientRect();
+      const shown = Array.from(element.querySelectorAll<HTMLElement>(".chat-prompt-dot")).map((dot, index) => {
+        const rect = dot.getBoundingClientRect();
+        const y = (rect.top + rect.bottom) / 2;
+        return { index, inside: rect.top >= own.top - 0.5 && rect.bottom <= own.bottom + 0.5, tappable: dot.contains(document.elementFromPoint((rect.left + rect.right) / 2, y)) };
+      });
+      return { top: own.top, bottom: own.bottom, height: own.height, shown };
+    });
+    // At rest all twelve show, centred on the surface, far below the inset.
+    const resting = await rail();
+    const surface = await box(page, "#chat-surface");
+    expect(resting.top + resting.height / 2).toBeCloseTo(surface.top + surface.height / 2, 0);
+    expect(resting.shown.filter(dot => dot.inside && dot.tappable)).toHaveLength(12);
+
+    await page.locator("#chat-input").click();
+    await shrinkingKeyboard(page, display, 390);
+    await expect(page.locator("html")).toHaveAttribute("data-chat-typing-room", "");
+    // Centred on a 390 px surface the twelve would start 76 px down, under the clock.
+    const inset = cssInsets(display).top;
+    const transcript = await box(page, ".chat-transcript-area");
+    await expect.poll(async () => (await rail()).top).toBeGreaterThanOrEqual(inset - 0.5);
+    const typing = await rail();
+    expect(typing.bottom).toBeLessThanOrEqual(transcript.bottom + 0.5);
+    // Its dots have closed up to fit: all twelve are in it, one under the other, and each takes a tap.
+    expect(typing.height).toBeLessThan(resting.height - 20);
+    expect(typing.shown.filter(dot => dot.inside && dot.tappable)).toHaveLength(12);
+    const heights = await dots.evaluateAll(all => all.map(dot => dot.getBoundingClientRect()).map((rect, index, rects) => ({ height: rect.height, gap: index === 0 ? 1 : rect.top - rects[index - 1]!.bottom })));
+    for (const dot of heights) {
+      expect(dot.height).toBeGreaterThanOrEqual(9.5);
+      expect(dot.gap).toBeGreaterThanOrEqual(0);
+    }
+    await shot(page, testInfo, "typing-portrait-prompt-rail");
+
+    // The keyboard closed: the twelve are back.
+    await page.locator("#chat-input").blur();
+    await shrinkingKeyboard(page, display, null);
+    await expect.poll(async () => (await rail()).shown.filter(dot => dot.inside && dot.tappable).length).toBe(12);
+  });
+
   test("an ordinary phone follows the same rule", async ({ page, request }, testInfo) => {
     await boot(page, request, PHONE);
     await openChat(page);
