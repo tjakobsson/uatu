@@ -511,6 +511,30 @@ describe("a software keyboard, however the platform reports it", () => {
     tablet.show({ visible: 1180 });
     // Nothing that takes text has focus: the drop from the taller height counts for nothing.
     expect(tablet.show({ layout: [820, 700], visible: 700 })).toMatchObject({ keyboard: 0, restLayoutHeight: 700 });
+    // It is the new screen: a field focused in it afterwards has no keyboard.
+    expect(tablet.show({ visible: 700, focus: field })).toMatchObject({ keyboard: 0, restLayoutHeight: 700 });
+    // And a keyboard there is judged against it.
+    expect(tablet.show({ layout: [820, 380], visible: 380 })).toMatchObject({ keyboard: 320, restLayoutHeight: 700 });
+  });
+
+  test("a field that had no keyboard leaves nothing behind: a window shortened right after is the screen", () => {
+    const phone = device([844, 844]);
+    phone.show({ visible: 844 });
+    // A hardware keyboard: the field has focus and nothing shrinks.
+    expect(phone.show({ visible: 844, focus: field }).keyboard).toBe(0);
+    // Focus leaves and the window gets shorter at once.
+    expect(phone.show({ layout: [844, 390], visible: 390, focus: body })).toMatchObject({ keyboard: 0, restLayoutHeight: 390 });
+    expect(phone.show({ visible: 390, focus: field })).toMatchObject({ keyboard: 0, restLayoutHeight: 390 });
+  });
+
+  test("a keyboard on its way out is not the screen", () => {
+    const duo = device([669, 951]);
+    duo.show({ visible: 951 });
+    expect(duo.show({ layout: [669, 516], visible: 516, focus: field }).keyboard).toBe(435);
+    // Focus has moved to a button and the keyboard has not gone yet.
+    expect(duo.show({ visible: 516, focus: body })).toMatchObject({ keyboard: 0, restLayoutHeight: 516 });
+    // Back in the field a moment later, it is still a keyboard.
+    expect(duo.show({ visible: 516, focus: field })).toMatchObject({ keyboard: 435, restLayoutHeight: 951 });
   });
 
   test("a window with no active element reads as it always did", () => {

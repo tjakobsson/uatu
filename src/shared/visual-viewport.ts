@@ -130,7 +130,7 @@ export type LayoutSize = {
   /** Whether something that takes text has focus now. */
   focused?: boolean;
   /**
-   * The tallest visible height seen at this layout width with nothing that
+   * The visible height last seen at this layout width with nothing that
    * takes text focused: the height this viewport has with no keyboard. Unset
    * until one has been seen, and forgotten when the width changes.
    */
@@ -261,8 +261,10 @@ type FocusWatch = {
   awaiting: boolean;
   /** The report being sent is this module's own, not the platform's. */
   telling: boolean;
-  /** The tallest visible height seen on this shape with no text focus. */
+  /** The visible height this shape has with no keyboard up: the last one seen with no text focus, see `withRestHeight`. */
   rest: number | null;
+  /** A keyboard was read while a field last had focus: for a moment after, a short reading is that keyboard leaving. */
+  typed: boolean;
   seenAt: number;
   timer: ReturnType<typeof setTimeout> | null;
 };
@@ -297,7 +299,7 @@ export function mayBeTyping(win: ViewportWindow = window): boolean | undefined {
   if (!doc || !("activeElement" in doc)) return undefined;
   let watch = focusWatches.get(doc);
   if (!watch) {
-    watch = { width: null, doubted: false, awaiting: false, telling: false, rest: null, seenAt: -Infinity, timer: null };
+    watch = { width: null, doubted: false, awaiting: false, telling: false, rest: null, typed: false, seenAt: -Infinity, timer: null };
     focusWatches.set(doc, watch);
     watchTextFocus(win, watch);
   }
@@ -318,6 +320,7 @@ function noteShape(win: ViewportWindow, watch: FocusWatch): void {
     watch.awaiting = false;
     // The height with no keyboard belongs to the old shape.
     watch.rest = null;
+    watch.typed = false;
   }
   watch.width = width;
 }
@@ -331,6 +334,9 @@ function watchTextFocus(win: ViewportWindow, watch: FocusWatch): void {
   if (typeof resizing.addEventListener === "function") resizing.addEventListener("resize", () => noteShape(win, watch));
   const settle = () => {
     watch.timer = null;
+    // The keyboard has had its time to leave: what is visible now, with
+    // nothing focused, is the screen (`withRestHeight`).
+    layoutViewportSize(win);
     if (mayBeTyping(win) !== false) return;
     const viewport = win.visualViewport as (ViewportReading & Partial<Pick<EventTarget, "dispatchEvent">>) | null | undefined;
     if (typeof viewport?.dispatchEvent !== "function") return;
@@ -432,19 +438,31 @@ export function layoutViewportSize(win: ViewportWindow = window): LayoutSize {
 
 /**
  * Adds what the keyboard is judged against: whether a text control has focus,
- * and the tallest visible height this shape has shown without one. Every
- * reading made with nothing focused is a candidate for that height. The
- * tallest is kept, because a keyboard can stay up for a moment, or for good,
- * after focus has moved to a button. `noteShape` forgets it on a new width.
+ * and the visible height this shape has with no keyboard up. A reading made
+ * with nothing focused is that height: a window that got shorter is the new
+ * screen, and a field focused in it afterwards has no keyboard to answer for.
+ *
+ * One reading is not taken at its word. For `KEYBOARD_LEAVES_MS` after a
+ * field that had a keyboard loses focus, a shorter reading is that keyboard
+ * on its way out, so the taller height is kept. The reader looks again when
+ * that time is up (`watchTextFocus`). `noteShape` forgets the height on a new
+ * width.
  */
 function withRestHeight(win: ViewportWindow, layout: LayoutSize): LayoutSize {
   const doc = win.document;
   const watch = doc ? focusWatches.get(doc) : undefined;
   if (!doc || !watch) return layout;
   const focused = takesText(doc.activeElement);
-  if (!focused) {
-    const visible = screenViewportFrom(win.visualViewport, layout).height;
-    if (Number.isFinite(visible) && visible > 0) watch.rest = Math.max(watch.rest ?? 0, visible);
+  const visible = screenViewportFrom(win.visualViewport, layout).height;
+  if (Number.isFinite(visible) && visible > 0) {
+    if (focused) {
+      if (Math.max(layout.height, watch.rest ?? 0) > visible) watch.typed = true;
+    } else if (watch.typed && clock() - watch.seenAt < KEYBOARD_LEAVES_MS) {
+      watch.rest = Math.max(watch.rest ?? 0, visible);
+    } else {
+      watch.rest = visible;
+      watch.typed = false;
+    }
   }
   return { ...layout, focused, ...(watch.rest === null ? {} : { restHeight: watch.rest }) };
 }
