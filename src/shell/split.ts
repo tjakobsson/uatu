@@ -212,6 +212,9 @@ function measure(): SplitInput & { windowHeight: number; visualTop: number } {
 
 type ReadingPosition = { block: Element; offset: number };
 let reading: ReadingPosition | null = null;
+// A taller Preview can clamp scrollTop before the keyboard closes. Keep
+// the original offset only while the reader stays at that clamped end.
+let clippedReading: { root: HTMLElement; top: number } | null = null;
 let readingTimer: ReturnType<typeof setTimeout> | null = null;
 /** When the position was last noted during a scroll that has not come to rest. */
 let readingNotedAt = 0;
@@ -432,6 +435,14 @@ export function updateSplit(): void {
   // Preview scrolls the page alone and its own pane in a split: when the
   // arrangement changes, the reader stays on the same block.
   const moves = root.getAttribute("data-split") !== layout.arrangement;
+  if (layout.primaryHidden && !root.hasAttribute("data-split-primary")) {
+    const pane = previewScrollRoot();
+    clippedReading = { root: pane, top: pane.scrollTop };
+  } else if (!layout.primaryHidden && clippedReading) {
+    // Find or the reader may have scrolled elsewhere while typing.
+    const pane = clippedReading.root;
+    if (moves || pane.scrollTop + pane.clientHeight < pane.scrollHeight - 1) clippedReading = null;
+  }
   // A scroll the reader has only just made may not be noted yet. It can
   // still be read unless the window itself changed size under the pane, and
   // then the note made during the scroll stands.
@@ -453,6 +464,11 @@ export function updateSplit(): void {
   }
   syncControls(layout, input.viewport);
   if (moves || readingOwed) restoreReading();
+  if (!layout.primaryHidden && clippedReading) {
+    const { root: pane, top } = clippedReading;
+    clippedReading = null;
+    if (pane === previewScrollRoot() && pane.scrollTop < top) pane.scrollTop = top;
+  }
   for (const listener of listeners) listener(layout);
   // Every surface's box may have changed with no change to the window. The
   // terminal's fit, the outline's scroll spy and the chat geometry already

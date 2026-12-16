@@ -522,6 +522,12 @@ describe("a page that rests below scale 1", () => {
     expect(isPageZoomed(win)).toBe(false);
   });
 
+  test("a classic scrollbar takes width without magnifying the page", () => {
+    const win = read([400, 800], { width: 385, height: 800, offsetTop: 0, scale: 1 }, { clientWidth: 385, clientHeight: 800 });
+    expect(pageMagnification(win)).toBe(1);
+    expect(screenViewport(win).zoomed).toBe(false);
+  });
+
   test("a phone page whose content overflows rests with the whole content width visible", () => {
     // Chromium on a phone: a 390px layout viewport, 404px of content, all of it shown.
     const narrow = { clientWidth: 390, clientHeight: 844 };
@@ -650,7 +656,24 @@ describe("a software keyboard, however the platform reports it", () => {
     expect(duo.show({ layout: [669, 951], visible: 951, focus: body })).toMatchObject({ keyboard: 0, restLayoutHeight: 951 });
   });
 
-  test("a keyboard is given its time to go and no more: after that a short window is the screen", () => {
+  test("after the grace period a taller root still confirms a keyboard", () => {
+    const duo = device([669, 951]);
+    duo.show({ visible: 951 });
+    duo.show({ layout: [669, 516], visible: 516, focus: field });
+    duo.win.document.documentElement.clientHeight = 951;
+    duo.win.document.activeElement = body;
+    const now = performance.now;
+    try {
+      const later = now.call(performance) + KEYBOARD_LEAVES_MS + 1;
+      performance.now = () => later;
+      expect(screenViewport(duo.win)).toMatchObject({ keyboard: 435, restLayoutHeight: 951 });
+      expect(duo.show({ visible: 951 }).keyboard).toBe(0);
+    } finally {
+      performance.now = now;
+    }
+  });
+
+  test("without a taller root or a focused button a short window becomes the screen", () => {
     const duo = device([669, 951]);
     duo.show({ visible: 951 });
     expect(duo.show({ layout: [669, 516], visible: 516, focus: field }).keyboard).toBe(435);

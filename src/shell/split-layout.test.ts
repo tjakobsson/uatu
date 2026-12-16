@@ -115,8 +115,8 @@ describe("which viewports are roomy", () => {
       ["phone, Safari, folded, portrait", page({ width: 509, height: 786 }, measured(0, 0, 34)), null],
       ["phone, Safari, unfolded, portrait", page({ width: 892, height: 1092 }, measured(0, 0, 34)), "stacked"],
       // 537 points tall under Safari's bars. The tab bar and the home
-      // indicator leave 461 of them, which is under the 480 a split asks for.
-      ["phone, Safari, unfolded, landscape", page({ width: 1268, height: 716 }, measured(0, 0, 34)), null],
+      // indicator leave 461 of them, just enough for the split.
+      ["phone, Safari, unfolded, landscape", page({ width: 1268, height: 716 }, measured(0, 0, 34)), "side"],
     ];
     for (const [name, input, expected] of rows) expect(arrangement(input), name).toBe(expected);
   });
@@ -131,8 +131,8 @@ describe("which viewports are roomy", () => {
   });
 
   test("a tab bar hidden for a focused input does not change it either", () => {
-    // 950 x 520 with a 56 px bar: 464 px of height, under the 480 a side-by-side split asks for.
-    const window = { width: 950, height: 520 };
+    // 454 px of usable height, under the 460 a side-by-side split asks for.
+    const window = { width: 950, height: 510 };
     expect(arrangement(page(window))).toBeNull();
     // Chat hides the bar while its input has focus. The window is judged with the bar in place.
     expect(arrangement(page(window, { tabBar: { placement: "bottom", size: 0, restSize: BAR } }))).toBeNull();
@@ -145,7 +145,8 @@ describe("which viewports are roomy", () => {
   test("the thresholds are in screen points", () => {
     expect(roomyArrangement({ left: 0, top: 0, width: 960, height: 640 }, 0.75)).toBe("side");
     expect(roomyArrangement({ left: 0, top: 0, width: 959, height: 640 }, 0.75)).toBeNull();
-    expect(roomyArrangement({ left: 0, top: 0, width: 720, height: 480 }, 1)).toBe("side");
+    expect(roomyArrangement({ left: 0, top: 0, width: 720, height: 460 }, 1)).toBe("side");
+    expect(roomyArrangement({ left: 0, top: 0, width: 720, height: 459 }, 1)).toBeNull();
     expect(roomyArrangement({ left: 0, top: 0, width: 600, height: 720 }, 1)).toBe("stacked");
     expect(roomyArrangement({ left: 0, top: 0, width: 600, height: 719 }, 1)).toBeNull();
   });

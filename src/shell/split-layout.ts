@@ -125,7 +125,8 @@ export function roomyArrangement(usable: SplitRect, restScale: number): SplitArr
   // A hair of tolerance: 951.5 points measured as 1268 px at 0.75 must not fall under a threshold by rounding.
   const width = usable.width * scale + 0.5;
   const height = usable.height * scale + 0.5;
-  if (width >= 720 && height >= 480 && width >= height) return "side";
+  // Safari's bars can leave just 461 points on the unfolded Duo.
+  if (width >= 720 && height >= 460 && width >= height) return "side";
   if (width >= 600 && height >= 720 && height > width) return "stacked";
   return null;
 }

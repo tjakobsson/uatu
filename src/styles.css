@@ -12446,6 +12446,11 @@ html[data-ui-mode="touch"] .chat-work-dock {
   }
 }
 
+/* Keep the first row of controls below the stacked divider's touch strip. */
+html[data-ui-mode="touch"][data-split="stacked"] .chat-header {
+  padding-top: max(14px, 0.45rem);
+}
+
 html[data-ui-mode="touch"][data-chat-short] .chat-header {
   padding-block: 0;
   border-bottom: 0;

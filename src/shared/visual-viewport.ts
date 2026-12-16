@@ -136,8 +136,8 @@ export type LayoutSize = {
   /** Whether something that takes text has focus now. */
   focused?: boolean;
   /**
-   * A field that had a keyboard lost focus within `KEYBOARD_LEAVES_MS`: a
-   * height still under `restHeight` is that keyboard, not gone yet.
+   * A field lost focus but the keyboard is still up or within its
+   * dismissal grace period.
    */
   leaving?: boolean;
   /**
@@ -214,7 +214,11 @@ type ViewportWindow = {
 export function pageMagnification(win: ViewportWindow = window): number {
   const viewport = win.visualViewport;
   if (!viewport) return 1;
-  const restWidth = Math.max(win.innerWidth || 0, win.document?.documentElement?.clientWidth || 0);
+  const clientWidth = win.document?.documentElement?.clientWidth || 0;
+  // A classic scrollbar is in innerWidth but outside both content boxes.
+  // Don't discard innerWidth on phones that scale down overflowing content.
+  if (viewport.scale === 1 && viewport.width && clientWidth > 0 && Math.abs(viewport.width - clientWidth) < 1) return 1;
+  const restWidth = Math.max(win.innerWidth || 0, clientWidth);
   if (viewport.width && viewport.width > 0 && restWidth > 0) return restWidth / viewport.width;
   return viewport.scale ?? 1;
 }
@@ -336,6 +340,7 @@ export function mayBeTyping(win: ViewportWindow = window): boolean | undefined {
     watch.seenAt = clock();
     return true;
   }
+  if (keyboardStillUp(win, watch)) return true;
   if (!watch.doubted) return undefined;
   return clock() - watch.seenAt < KEYBOARD_LEAVES_MS;
 }
@@ -349,6 +354,15 @@ export function mayBeTyping(win: ViewportWindow = window): boolean | undefined {
 function windowShortened(win: ViewportWindow): boolean {
   const block = win.document?.documentElement?.clientHeight || 0;
   return block > 0 && win.innerHeight > 0 && win.innerHeight < block - 1 && !isPageZoomed(win);
+}
+
+// A taller root confirms the keyboard even after blur. Where both heights
+// shrink, keep the previous baseline while a button such as Find Next has
+// focus and the window is still short.
+function keyboardStillUp(win: ViewportWindow, watch: FocusWatch): boolean {
+  if (!watch.typed) return false;
+  const active = win.document?.activeElement as { tagName?: string } | null;
+  return windowShortened(win) || (active?.tagName === "BUTTON" && win.innerHeight < (watch.rest ?? 0) - 1);
 }
 
 /** A new layout width is a new shape: from here a keyboard is doubted. */
@@ -373,15 +387,13 @@ function watchTextFocus(win: ViewportWindow, watch: FocusWatch): void {
   if (typeof resizing.addEventListener === "function") resizing.addEventListener("resize", () => noteShape(win, watch));
   const settle = () => {
     watch.timer = null;
-    // The keyboard has had its time to leave: what is visible now, with
-    // nothing focused, is the screen (`withRestHeight`).
+    // Recheck the height after the keyboard's dismissal animation.
     const reported = watch.left;
     watch.left = false;
     layoutViewportSize(win);
     const viewport = win.visualViewport as (ViewportReading & Partial<Pick<EventTarget, "dispatchEvent">>) | null | undefined;
     if (typeof viewport?.dispatchEvent !== "function") return;
-    // A keyboard was still being reported after its field lost focus, and
-    // the viewport never said it had gone: from now it is not one.
+    // Report the new reading even if the viewport sent no resize.
     if (reported && !takesText(win.document?.activeElement)) {
       watch.telling = true;
       try { viewport.dispatchEvent(new Event("resize")); } finally { watch.telling = false; }
@@ -535,9 +547,8 @@ function withRestHeight(win: ViewportWindow, layout: LayoutSize): LayoutSize {
   // until the keyboard has closed once. Everywhere else it is no taller than
   // the window and changes nothing.
   // A keyboard does not go the moment its field loses focus: a press on a
-  // button can take focus first. For `KEYBOARD_LEAVES_MS` it is judged as
-  // while the field had focus, so a height still short is still a keyboard.
-  const leaving = !focused && watch.typed && clock() - watch.seenAt < KEYBOARD_LEAVES_MS;
+  // button can take focus first. The timeout covers ambiguous readings.
+  const leaving = !focused && watch.typed && (clock() - watch.seenAt < KEYBOARD_LEAVES_MS || keyboardStillUp(win, watch));
   const block = focused || leaving ? doc.documentElement?.clientHeight || 0 : 0;
   const rest = Math.max(watch.rest ?? 0, block);
   if (Number.isFinite(visible) && visible > 0) {

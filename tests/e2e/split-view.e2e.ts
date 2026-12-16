@@ -974,9 +974,13 @@ test.describe("unfolded iPhone Duo in landscape: working in the split", () => {
     await expect(page.locator("html")).toHaveAttribute("data-split", "side");
     // Next takes focus from the field and the keyboard has not gone yet.
     // Judged by the short window alone there would be no room for a split.
+    const blurredAt = await page.evaluate(() => performance.now());
     await page.locator("#find-next").focus();
     await expect(page.locator("#find-query")).not.toBeFocused();
     await page.locator("#find-next").click();
+    // Measure again after the keyboard's 600 ms dismissal grace period.
+    await page.waitForFunction(start => performance.now() - start > 700, blurredAt);
+    await page.evaluate(() => window.dispatchEvent(new Event("resize")));
     await afterAnimationFrames(page);
     await expect(page.locator("html")).toHaveAttribute("data-split", "side");
     await expect(page.locator("#find-next")).toBeVisible();
@@ -1429,6 +1433,28 @@ test.describe("unfolded iPhone Duo in portrait", () => {
     expect(field.bottom).toBeLessThanOrEqual(860);
   });
 
+  test("Preview returns to the end of a short upper pane after Find hides Chat", async ({ page, request }) => {
+    await boot(page, request, display);
+    await openLong(page);
+    await page.locator("#touch-tab-chat").click();
+    await page.locator("#split-toggle").click();
+    await page.locator("#split-divider").focus();
+    await page.keyboard.press("Home");
+    const pane = page.locator(".preview-shell");
+    await pane.click({ position: { x: 40, y: 200 } });
+    await page.keyboard.press("ControlOrMeta+f");
+    await expect(page.locator("#find-query")).toBeFocused();
+    const end = await pane.evaluate(shell => {
+      shell.scrollTop = shell.scrollHeight;
+      return shell.scrollTop;
+    });
+    await keyboard(page, 560);
+    await expect(page.locator("html")).toHaveAttribute("data-split-primary", "hidden");
+    await expect.poll(() => pane.evaluate(shell => shell.scrollTop)).toBeLessThan(end);
+    await keyboard(page, null);
+    await expect.poll(() => pane.evaluate(shell => shell.scrollTop)).toBeCloseTo(end, 0);
+  });
+
   test("Project Search invoked from Chat while Preview's find has the screen switches to Files and takes the typing", async ({ page, request }) => {
     await boot(page, request, display);
     await openLong(page);
@@ -1860,9 +1886,9 @@ test.describe("unfolded iPhone Duo in portrait: working in the stacked split", (
     await page.keyboard.press("End");
     const pane = await box(page, "#chat-surface");
     expect(pane.height).toBeLessThan(440);
-    // Its lower edge: the divider's strip for a finger lies over the pane's first 14 px, and over the chip's top.
+    // The top edge must take the tap, not the divider's touch strip.
     const chip = await box(page, "#chat-plan-usage-summary");
-    await page.locator("#chat-plan-usage-summary").click({ position: { x: chip.width / 2, y: chip.height - 2 } });
+    await page.locator("#chat-plan-usage-summary").click({ position: { x: chip.width / 2, y: 1 } });
     const readout = page.locator("#chat-plan-readout");
     await expect(readout).toBeVisible();
     // Taller than the room under its trigger: it scrolls, and its box ends in the pane.
@@ -2266,8 +2292,8 @@ test.describe("a split under a top inset: the outline's sheet in a narrow Previe
 });
 
 test.describe("a window just under the split's height", () => {
-  // 950 x 520 with a 56 px tab bar leaves 464 px, under the 480 a side-by-side split asks for.
-  const display: Display = { viewport: { width: 950, height: 520 }, points: { top: 0, right: 0, bottom: 0, left: 0 }, rest: 1 };
+  // A 56 px tab bar leaves 454 px, under the 460 a side-by-side split asks for.
+  const display: Display = { viewport: { width: 950, height: 510 }, points: { top: 0, right: 0, bottom: 0, left: 0 }, rest: 1 };
 
   test("focusing Chat's input hides the tab bar and still shows one surface", async ({ page, request }) => {
     await boot(page, request, display);

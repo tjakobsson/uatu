@@ -2,7 +2,7 @@
 
 On a touch-mode viewport with room for two panes, show Preview beside the active surface so an unfolded phone or a tablet uses its whole screen, while a phone-sized viewport keeps one surface at a time.
 
-Terms used below. The "usable area" is the layout viewport minus the device's safe-area insets and the tab bar. Where the surfaces use the band beside a status cluster (`touch-navigation`), it starts where they start, 18 points down, and not below the inset. A viewport is "roomy" when its usable area fits one of two shapes: at least 720 points wide and 480 tall with width not less than height, or at least 600 wide and 720 tall with height greater than width. The first shape splits side by side. The second splits stacked. The software keyboard never changes whether a viewport is roomy.
+Terms used below. The "usable area" is the layout viewport minus the device's safe-area insets and the tab bar. Where the surfaces use the band beside a status cluster (`touch-navigation`), it starts where they start, 18 points down, and not below the inset. A viewport is "roomy" when its usable area fits one of two shapes: at least 720 points wide and 460 tall with width not less than height, or at least 600 wide and 720 tall with height greater than width. The first shape splits side by side. The second splits stacked. The software keyboard never changes whether a viewport is roomy.
 
 The two shapes are measured in screen points: the usable area in CSS px times the page's resting scale. On a page that rests at scale 1 a point is a CSS px, and the sizes in the scenarios below are given for such a page. An iPhone Duo's installed app rests at 0.75, so its 1268 by 892 CSS px inner display is judged as 951 by 669 points and its 621 by 904 outer display as 466 by 678. Pane sizes, the 320 px and 300 px minimums and the 16 px snap are CSS px.
 
@@ -27,6 +27,7 @@ On a roomy viewport in touch mode with the split on, when Files, Chat, or Termin
 #### Scenario: Unfolded iPhone Duo in a Safari tab
 - **WHEN** Safari shows the app on the inner display at 951 by 585 or at 669 by 867
 - **THEN** the split applies, side by side at the first size and stacked at the second
+- **AND** the side-by-side split still applies when Safari's bars leave 461 points of usable height in landscape
 
 #### Scenario: Folded iPhone Duo stays single
 - **WHEN** touch mode runs on the outer display at 466 by 678 or 382 by 580
@@ -42,7 +43,7 @@ On a roomy viewport in touch mode with the split on, when Files, Chat, or Termin
 - **THEN** only the active surface is shown
 
 #### Scenario: A tab bar hidden for a focused input
-- **WHEN** touch mode runs on a 950 by 520 viewport with a 56 px tab bar, and Chat hides the bar because its input has focus
+- **WHEN** touch mode runs on a 950 by 510 viewport with a 56 px tab bar, and Chat hides the bar because its input has focus
 - **THEN** only Chat is shown, as before the focus
 
 #### Scenario: Two Safari windows side by side stay single
