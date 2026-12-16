@@ -118,6 +118,11 @@ The two panes SHALL be separated by a divider the user can drag with a finger an
 - **WHEN** the terminal's transcript is open over a split
 - **THEN** the divider is not a Tab stop and takes no keys until the transcript closes
 
+#### Scenario: A second finger on the divider
+- **WHEN** a finger is dragging the divider and a second finger is put down on it and lifted
+- **THEN** the drag stays with the first finger
+- **AND** the ratio stored is where the first finger lifts
+
 #### Scenario: Snapping back to centre
 - **WHEN** the user releases the divider within 16 px of the centre
 - **THEN** the divider sits on the viewport's centre line

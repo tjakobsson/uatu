@@ -10,7 +10,7 @@ import { openChatConfiguration } from "./chat-helpers";
 import { workspacePath } from "./config";
 import { captureScreenshot } from "./evidence";
 import { expect, test } from "./fixtures";
-import { DUO, PHONE, cssInsets, onDisplay, statusBox, surfaceArea, underInsets, usableArea, type Display } from "./foldable-helpers";
+import { DUO, PHONE, cssInsets, onDisplay, statusBox, surfaceArea, underInsets, usableArea, pageScrollTop, scrollPageTo, type Display } from "./foldable-helpers";
 import { wavFixture } from "./media-fixtures";
 import { removeTerminalGates, terminalGate, waitForTerminalReady } from "./terminal-helpers";
 import { treeRow } from "./tree-helpers";
@@ -518,8 +518,8 @@ test.describe("the band beside the status cluster: iPhone Duo, unfoldedPortrait"
     expect(preview.bottom).toBeGreaterThanOrEqual(inset - 0.5);
     expect(await underInsets(page, display), "Preview").toEqual([]);
     // Scrolled, the header stays and the document does not show beside the clock.
-    await page.evaluate(() => window.scrollTo(0, 900));
-    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+    await scrollPageTo(page, 900);
+    await expect.poll(() => pageScrollTop(page)).toBeGreaterThan(0);
     expect((await box(page, ".preview-header")).top).toBeCloseTo(top, 0);
     expect(await underInsets(page, display), "Preview, scrolled").toEqual([]);
     await page.keyboard.press("ControlOrMeta+f");
@@ -535,8 +535,8 @@ test.describe("the band beside the status cluster: iPhone Duo, unfoldedPortrait"
     await page.locator("#touch-tab-files").click();
     await treeRow(page, "long.md").click();
     await expect(page.locator("#preview-title")).toHaveText("Long");
-    await page.evaluate(() => window.scrollTo(0, 900));
-    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+    await scrollPageTo(page, 900);
+    await expect.poll(() => pageScrollTop(page)).toBeGreaterThan(0);
     await page.keyboard.press("ControlOrMeta+f");
     await expect(page.locator("#find-query")).toBeVisible();
     await page.keyboard.type("Paragraph");

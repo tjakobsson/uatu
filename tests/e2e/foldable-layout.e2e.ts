@@ -9,7 +9,7 @@ import type { APIRequestContext, Page } from "@playwright/test";
 import { openChatConfiguration } from "./chat-helpers";
 import { captureScreenshot } from "./evidence";
 import { expect, test } from "./fixtures";
-import { DUO, PHONE, cssInsets, edgesOf, onDisplay, surfaceArea, underInsets, usableArea, type Display } from "./foldable-helpers";
+import { DUO, PHONE, cssInsets, edgesOf, onDisplay, surfaceArea, underInsets, usableArea, pageScrollTop, scrollPageTo, type Display } from "./foldable-helpers";
 import { waitForTerminalReady } from "./terminal-helpers";
 import { treeRow } from "./tree-helpers";
 
@@ -77,8 +77,8 @@ for (const [name, display] of Object.entries(DUO)) {
       await captureScreenshot(page, testInfo, `foldable-${name}-preview`);
       // Scrolled, the header sticks below the top inset and the document
       // does not show through the status area.
-      await page.evaluate(() => window.scrollTo(0, 600));
-      await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+      await scrollPageTo(page, 600);
+      await expect.poll(() => pageScrollTop(page)).toBeGreaterThan(0);
       expect(await underInsets(page, display, pageEdges), "Preview, scrolled").toEqual([]);
       expect((await box(page, ".preview-header")).top).toBeGreaterThanOrEqual(top - 0.5);
       await captureScreenshot(page, testInfo, `foldable-${name}-preview-scrolled`);
@@ -99,6 +99,31 @@ for (const [name, display] of Object.entries(DUO)) {
       const terminal = await box(page, ".terminal-panel .xterm-screen");
       expect(terminal.right).toBeLessThanOrEqual(area.right + 0.5);
       await captureScreenshot(page, testInfo, `foldable-${name}-terminal`);
+    });
+
+    // After a fold or an unfold the installed app can stop moving what is
+    // fixed with the window's scroll, and the tabs then leave with the
+    // document. No browser here can be put in that state. What can be held is
+    // what keeps it harmless: the window never scrolls.
+    test("a finger scrolls the document and not the window, so the tabs and Preview's header stay", async ({ page, request }) => {
+      await boot(page, request, display);
+      await expect(page.locator("html")).toHaveAttribute("data-installed", "");
+      await page.locator("#touch-tab-files").click();
+      await treeRow(page, "long.md").click();
+      await expect(page.locator("#preview-title")).toHaveText("Long");
+      await page.locator("#touch-tab-preview").click();
+      await expect(page.locator("html")).toHaveAttribute("data-active-tab", "preview");
+      const before = { tabs: await box(page, "#touch-tab-bar"), header: await box(page, ".preview-header") };
+      const cdp = await page.context().newCDPSession(page);
+      const x = Math.round(usableArea(display).left + 120);
+      const from = Math.round(display.viewport.height * 0.7);
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y: from }] });
+      for (let step = 1; step <= 10; step += 1) await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: from - step * 30 }] });
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await expect.poll(() => page.evaluate(() => document.body.scrollTop)).toBeGreaterThan(100);
+      expect(await page.evaluate(() => window.scrollY)).toBe(0);
+      expect(await box(page, "#touch-tab-bar")).toEqual(before.tabs);
+      expect((await box(page, ".preview-header")).top).toBeCloseTo(before.header.top, 0);
     });
 
     test("sheets and popovers keep their controls inside the usable area", async ({ page, request }, testInfo) => {
@@ -240,4 +265,16 @@ test.describe("a keyboard's viewport left behind by a fold", () => {
     await expect(page.locator("html")).toHaveAttribute("data-chat-keyboard", "");
     await expect.poll(async () => (await box(page, "#chat-surface")).bottom).toBeLessThanOrEqual(428);
   });
+});
+
+test("in a browser tab the window scrolls the document, as it did", async ({ page, request }) => {
+  await boot(page, request, PHONE);
+  await expect(page.locator("html")).not.toHaveAttribute("data-installed", /.*/);
+  await page.locator("#touch-tab-files").click();
+  await treeRow(page, "long.md").click();
+  await expect(page.locator("#preview-title")).toHaveText("Long");
+  await expect(page.locator("html")).toHaveAttribute("data-active-tab", "preview");
+  await page.evaluate(() => window.scrollTo(0, 600));
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(500);
+  expect(await page.evaluate(() => document.body.scrollTop)).toBe(0);
 });

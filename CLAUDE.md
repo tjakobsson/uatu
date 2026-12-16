@@ -276,6 +276,9 @@ src/
                     shared by the preview's pick and render/'s sanitizer),
                     link-click (whether a link click carries a modifier,
                     shared by inline zoom and the preview's anchors),
+                    page-scroller (which element scrolls the page: the body
+                    in an installed app in touch mode, the document's
+                    scroller anywhere else),
                     zoom-free-text (the text size that keeps a touch text
                     control from zooming on focus, and the page's resting
                     scale on the root, which the device insets are divided

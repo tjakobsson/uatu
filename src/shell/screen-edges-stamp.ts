@@ -94,9 +94,13 @@ export function initScreenEdges(): () => void {
   listen(window, "load");
   listen(window, "pageshow");
   listen(window.visualViewport, "resize");
+  // An installed app stays one for the page's life. Touch mode's styles read
+  // this to scroll the body and not the window.
+  document.documentElement.toggleAttribute("data-installed", installedApp());
   syncScreenEdges();
   return () => {
     for (const cleanup of cleanups) cleanup();
+    document.documentElement.removeAttribute("data-installed");
     probe?.remove();
     probe = null;
     current = { tabBar: "bottom", cornerTop: 0, statusCorner: null };

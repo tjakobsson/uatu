@@ -48,19 +48,23 @@ export function keepTextControlsZoomFree(doc: ZoomFreeDocument, win: ZoomFreeWin
       if (Math.abs(magnification - 1) <= 0.01) rest = viewport.scale;
       else if (rest === null) rest = viewport.scale / magnification;
     }
-    // Hundredths, rounded up: a size a hair under the threshold still zooms.
-    const scale = rest !== null && rest < 0.995 ? Math.round(rest * 1000) / 1000 : 1;
-    const size = Math.ceil(1600 / scale) / 100;
+    // The size comes from the scale as it was reported, and only the size is
+    // rounded: up, to hundredths, because a size a hair under the threshold
+    // still zooms. A scale rounded first can land on the wrong side of it,
+    // 21.34px at 0.7496 being 15.996 points. The millionth is for a scale
+    // worked out from widths that comes to 1 less a float's error.
+    const resting = rest !== null && rest < 1 ? rest : 1;
+    const size = Math.ceil(1600 / resting - 1e-6) / 100;
     const value = size > 16 ? `${size}px` : "";
-    if (value === written) return;
-    written = value;
-    if (value) {
-      root.style.setProperty("--zoom-free-text", value);
-      root.style.setProperty("--rest-scale", String(scale));
-    } else {
-      root.style.removeProperty("--zoom-free-text");
-      root.style.removeProperty("--rest-scale");
-    }
+    // The insets are divided by thousandths, on a page plainly below 1.
+    const scale = resting < 0.995 ? Math.round(resting * 1000) / 1000 : 1;
+    const key = `${value} ${scale}`;
+    if (key === written) return;
+    written = key;
+    if (value) root.style.setProperty("--zoom-free-text", value);
+    else root.style.removeProperty("--zoom-free-text");
+    if (scale < 1) root.style.setProperty("--rest-scale", String(scale));
+    else root.style.removeProperty("--rest-scale");
   };
   apply();
   // The first reading can come too early: an iPhone Duo reports scale 1

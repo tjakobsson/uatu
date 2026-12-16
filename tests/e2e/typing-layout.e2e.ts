@@ -283,6 +283,31 @@ test.describe("typing gives the transcript the room", () => {
     await expect(page.locator(".chat-header")).toBeVisible();
     await expect(page.locator("#chat-input")).toHaveValue("A draft on a phone");
   });
+
+  for (const [name, display, visible] of [["an ordinary phone", PHONE, 430], ["unfolded in portrait", DUO.unfoldedPortrait, 440]] as const) {
+    test(`renaming a conversation over a tall keyboard keeps the header, and the form under it: ${name}`, async ({ page, request }, testInfo) => {
+      await boot(page, request, display);
+      await openChat(page);
+      await page.locator("#chat-rename-conversation").click();
+      await expect(page.locator("#chat-rename-title")).toBeFocused();
+      await overlayKeyboard(page, visible);
+      await expect(page.locator("html")).toHaveAttribute("data-chat-keyboard", "");
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      // The transcript is under 240 px, where typing in the composer hides the header.
+      expect((await box(page, ".chat-transcript-area")).height).toBeLessThan(240);
+      await expect(page.locator("html")).not.toHaveAttribute("data-chat-typing-room", /.*/);
+      await expect(page.locator(".chat-header")).toBeVisible();
+      expect((await box(page, "#chat-rename-form")).top).toBeGreaterThanOrEqual((await box(page, ".chat-header")).bottom - 0.5);
+      // The field, Rename and Cancel are clear of the status area.
+      expect(await underInsets(page, display, ["top", "right"]).then(found => found.filter(item => item.startsWith("control")))).toEqual([]);
+      await shot(page, testInfo, display === PHONE ? "typing-phone-rename" : "typing-portrait-rename");
+      // Cancelled, and the composer typed in: the header yields as it did.
+      await page.locator("#chat-rename-cancel").click();
+      await page.locator("#chat-input").click();
+      await expect(page.locator("html")).toHaveAttribute("data-chat-typing-room", "");
+      await overlayKeyboard(page, null);
+    });
+  }
 });
 });
 

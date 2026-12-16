@@ -46,6 +46,20 @@ describe("the text size that does not zoom on focus", () => {
     expect(duo.restScale()).toBeUndefined();
   });
 
+  test("the size comes from the scale as reported, rounded up, so it is never under 16 points", () => {
+    // 16px at 0.996 would be 15.94 points.
+    const near = page(466, { scale: 0.996, width: 466 });
+    expect(near.size()).toBe("16.07px");
+    expect(near.restScale()).toBeUndefined();
+    // Rounded to 0.75 first, 21.34px is 15.996 points here.
+    const duo = page(892, { scale: 0.7496, width: 892 });
+    expect(duo.size()).toBe("21.35px");
+    expect(Number.parseFloat(duo.size()!) * 0.7496).toBeGreaterThanOrEqual(16);
+    expect(duo.restScale()).toBe("0.75");
+    // 1 less a float's error is 1.
+    expect(page(466, { scale: 1 - 1e-12, width: 466 }).size()).toBeUndefined();
+  });
+
   test("a page that rests above 1 keeps 16px", () => {
     expect(page(446, { scale: 1.5, width: 446 }).size()).toBeUndefined();
   });

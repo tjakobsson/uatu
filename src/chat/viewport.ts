@@ -274,7 +274,11 @@ export class ChatViewportController {
     const transcript = this.surface.querySelector<HTMLElement>(".chat-transcript-area");
     const active = document.activeElement;
     const focusInChat = !active || active === document.body || this.surface.contains(active);
-    const typing = root.getAttribute("data-ui-mode") === "touch" && this.keyboardVisible
+    // The rename form sits under the header and is the header's own: with the
+    // header gone it would be the surface's first row, under the top inset
+    // where only transcript text may go.
+    const renaming = this.surface.querySelector(".chat-rename-form:not([hidden])") !== null;
+    const typing = root.getAttribute("data-ui-mode") === "touch" && this.keyboardVisible && !renaming
       && (root.hasAttribute("data-chat-editing") || (hidden && focusInChat)) && !root.hasAttribute("data-chat-answering");
     const measurable = transcript && typeof transcript.getBoundingClientRect === "function";
     const hide = typing && measurable

@@ -105,6 +105,26 @@ export async function moveToDisplay(page: Page, display: Display): Promise<void>
 }
 
 /**
+ * Where the page is scrolled to. The page is the window's, except in an
+ * installed app in touch mode, where the root clips and the body scrolls.
+ */
+export function pageScrollTop(page: Page): Promise<number> {
+  return page.evaluate(() => {
+    const own = (element: Element) => getComputedStyle(element).overflowY !== "visible";
+    return own(document.documentElement) && own(document.body) ? document.body.scrollTop : window.scrollY;
+  });
+}
+
+/** Scroll the page, whichever element scrolls it, to `top` or to its end. */
+export async function scrollPageTo(page: Page, top: number | "end"): Promise<void> {
+  await page.evaluate(to => {
+    const own = (element: Element) => getComputedStyle(element).overflowY !== "visible";
+    const scroller = own(document.documentElement) && own(document.body) ? document.body : document.scrollingElement ?? document.documentElement;
+    scroller.scrollTo(0, to === "end" ? scroller.scrollHeight : to);
+  }, top);
+}
+
+/**
  * The colour the browser painted at a point of the viewport, as `rgb(r, g, b)`:
  * what a computed style reads, whatever element or pseudo-element drew it.
  * Read from a screenshot one CSS pixel in size. A PNG's first pixel is stored

@@ -9844,6 +9844,24 @@ html[data-ui-mode="touch"]:not([data-active-tab="preview"]) body {
   overflow: hidden;
 }
 
+/* In an installed app the body scrolls and the window does not. After a fold
+   or an unfold the platform can stop moving what is fixed with the window's
+   scroll, and the tab bar and Preview's header then leave with the document.
+   Under a root that clips, the body's overflow is its own: the window stays
+   where it is and nothing fixed can be taken along. The root's scroll padding
+   is for whatever scrolls the page, so the body takes it.
+   shell/screen-edges-stamp.ts writes the attribute, shared/page-scroller.ts
+   is how code finds the scroller. */
+html[data-ui-mode="touch"][data-installed] {
+  overflow: hidden;
+}
+
+html[data-ui-mode="touch"][data-installed] body {
+  overscroll-behavior: contain;
+  scroll-padding-top: inherit;
+  scroll-padding-bottom: inherit;
+}
+
 /* The shell's padding is Preview's: the other three surfaces are fixed boxes
    that pad themselves. Preview scrolls the page, so its header sticks below
    the top inset and a strip in the page's colour covers the status area,
@@ -12760,6 +12778,14 @@ html[data-ui-mode="touch"][data-chat-wide-short] :is(.chat-compact-workers > sum
 html[data-ui-mode="touch"][data-chat-wide-short] .chat-worker-row .chat-task-stop { min-height: 44px; height: 44px; padding-block: 0; align-self: flex-start; }
 html[data-ui-mode="touch"] .chat-subagent-open { min-height: 2.75rem; }
 html[data-ui-mode="touch"] .chat-surface:has(#chat-work-dock > details[open]:not([hidden])) #chat-prompt-rail {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* Renaming over a keyboard keeps the header, so the transcript is the short
+   one: the rail is centred on it and would reach up over the form and the
+   status area. Nobody steps through prompts while naming the conversation. */
+html[data-ui-mode="touch"][data-chat-keyboard] .chat-surface:has(.chat-rename-form:not([hidden])) #chat-prompt-rail {
   visibility: hidden;
   pointer-events: none;
 }

@@ -223,6 +223,8 @@ A thirteenth round found Escape leaving the Terminal tab with Preview's find bar
 
 A fifteenth round found two more. The terminal's shortcut for a new pane asked only whether the panel had been closed, and in touch mode a panel can be shown and out of sight: with another tab in front, or under Preview while its find field has the keyboard in a stacked split. There the shortcut made a terminal, or opened the session sheet, where nobody could see it. It asks for its surface first through `revealTerminalSurface()`, as Project Search asks for Files. And a keyboard that leaves exactly two typing panes, 600 px, gave the divider a range of one place and still let a drag begin, so a release stored that forced place as the reader's ratio and the split came back off centre when the keyboard closed. A divider whose range is one place is held, the same as one with less room than that.
 
+A sixteenth round found one more in the drag. The divider took any pointer put down on it, so a second finger landing on it during a drag became the drag's pointer, and lifting that finger stored its place as the ratio while the first finger was still down. The divider keeps the pointer it has until that pointer lifts or is cancelled, and ignores a second one.
+
 ### 5. Split on by default side by side, off by default stacked
 
 Side by side on the unfolded display gives two panes that are each wider than the folded phone's usable 382 px.
@@ -233,7 +235,7 @@ It is still off until the user turns it on. Held upright, the display gives one 
 
 ### 6. Preview scrolls in its pane only when split
 
-Alone, Preview keeps scrolling the page. That is today's behaviour on every phone, and it keeps the status-bar tap and Safari's collapsing chrome. In a split, Preview becomes a contained scroller, as it is in desktop mode. On the change between the two, the layout module carries the first visible block across so the reader stays put.
+Alone, Preview keeps scrolling the page. That is today's behaviour on every phone, and it keeps the status-bar tap and Safari's collapsing chrome. In an installed app the page is scrolled by the body and not by the window, for the reason decision 24 gives. In a split, Preview becomes a contained scroller, as it is in desktop mode. On the change between the two, the layout module carries the first visible block across so the reader stays put.
 
 Making Preview a contained scroller everywhere would give one scroll model. It would also change how the app feels on every iPhone, which is outside this change.
 
@@ -337,6 +339,8 @@ As built, the rule is `chatHeaderYields` in `chat/viewport.ts` and the controlle
 
 A header that has yielded returns when the keyboard goes, not when focus leaves the field. A tap on Stop, on Send or on the transcript takes focus from the input a moment before the keyboard leaves, and a header that came back for that moment moved the layout twice: an e2e case that focuses Stop with the keyboard up found the button under the queue's header for a frame. Focus on a control outside Chat, the find bar in a split's Preview pane, does end it, since the keyboard is then up for something else.
 
+The rename form is the exception. It sits under the header and belongs to it, and with the header gone it was the surface's first row: its field and both buttons were under the top inset, where only transcript text may go. While the form is open the header does not yield, however little the transcript is left with. The transcript can then be shorter than the prompt rail, which is centred on it and would reach up over the form and the status area, so the rail is hidden while the form is open over a keyboard.
+
 ### 10. Keep the composer clear of the bar above the keyboard
 
 In landscape the bar covers the bottom 58 px of the visible area and nothing in the page's geometry says so. The first task looks for a signal, starting with whether `visualViewport` differs between the two orientations in a way that separates them. If there is none, the fallback is a fixed allowance under the composer while the keyboard is open and the visible area ends at the keyboard. A wrong allowance costs 58 px of blank space, and no allowance hides the Send row's neighbours and attachment chips, so the allowance is the safer error.
@@ -354,6 +358,8 @@ Not built. The screenshots this decision came from were taken before decision 8,
 Every text input, text area, dropdown and editable region has text of at least 16 points on the glass wherever the device has a touch screen. That is 16 px on a page that rests at scale 1 and 16 px divided by the resting scale where it rests lower: 21.34 px on the Duo. The condition is `any-pointer: coarse`, not touch mode, so an iPad in desktop mode and an iPad with a trackpad are covered. A computer with no touch screen keeps today's sizes.
 
 The stylesheets write the line as `var(--zoom-free-text, 16px)`. `shared/zoom-free-text.ts` sets the property on the root when the page rests below 1. The resting scale is the scale the viewport reports while the whole layout width is visible. It is read at rest and held through a zoom, because the reported scale lags the rectangle while iOS animates and a line that moved during a pinch would resize every field under the fingers. The Hub's pages embed the same function in their head.
+
+The size is worked out from the scale as the viewport reports it, and only the result is rounded, up to hundredths. The scale used to be rounded to thousandths first, for the insets, and a page resting at 0.7496 got 21.34 px, which is 15.996 points and zooms. The insets still divide by the rounded scale. The two properties are written separately: a page resting at 0.996 needs 16.07 px and no correction to its insets.
 
 The rules are built in two parts. A default at the line on the element types, written with zero specificity, covers every control whose own rule sets no size, so a control added later is covered without anyone remembering. Each existing rule that sets a smaller size gets a raise beside it with the same selector, the larger of the line and its own size. Touch mode's own rules that fix a control at 16 px are raised the same way, since 16 px is under the line on the Duo. The Hub's pages get both parts in `hub/pages.ts`, and a stylesheet that loads after `styles.css` holds the raise for its own controls.
 
@@ -601,6 +607,27 @@ If either turns out to matter, the fallback is the one attribute: without `data-
 
 Decision 9's typing layout ran the transcript under the status row with a fade. With the surfaces already in the band there is no row to run under: the header hides as decision 9 says and the transcript takes its place, with the same reserve on the right.
 
+### 24. In an installed app the body scrolls, not the window
+
+On 16 December the phone showed the tab bar going up the screen with the document when Preview was scrolled, folded and unfolded. The simulator shows the same, and shows when: after a fold or an unfold, in the state decision 19 describes, where the visual viewport's height reads 0.
+
+| Step, Preview alone | `scrollY` | Visual viewport, top in the page | Tab rail, top to bottom |
+| --- | --- | --- | --- |
+| Unfolded, fresh launch, one finger drag up | 325 | 325 | 299 to 669: in place, and the header sticks |
+| Folded from there, at rest | 324 | 324 | 364 to 678: in place |
+| The same drag again | 773 | 773, and 449 px down the layout viewport | -85 to 229: the rail and Preview's header went up 449 px with the document and stayed there |
+| `window.scrollTo(0, 0)` by script, then to 600 | 600 | 600, and 600 px down the layout viewport | -236 to 78 |
+
+The platform moves the layout viewport, which is what fixed and sticky boxes are placed in, only when the visual viewport leaves it. A visual viewport with no height takes a whole screen of scrolling to leave, so the fixed layer stays behind by up to that much and is drawn scrolling with the document. Nothing the page did brought the height back: a scroll by script, writing the viewport declaration again, a taller root, the body's overflow turned off and on, the root hidden and shown.
+
+Only a window that scrolls can show this, and in touch mode two things scroll it: Preview alone, and the terminal's transcript. So in an installed app neither does. The root clips, which makes the body's overflow the body's own instead of the viewport's, and the document scrolls inside a body that is exactly the screen. The layout does not change by a pixel: the same boxes, the same sticky header, the same strip over the status area. The window's scroll stays 0, so a layout viewport that will not follow has nothing to follow. In the simulator, with the visual viewport still reading 0 after a fold and after an unfold, the rail and the header stay through every drag.
+
+`screen-edges-stamp.ts` writes `data-installed` on the root, from the same test the corner allowance uses. `shared/page-scroller.ts` says which element scrolls the page, from the two computed overflows, and Preview's scroll root and the transcript ask it. The root's scroll padding is for whatever scrolls the page, so the body inherits it.
+
+A browser tab keeps the window's scroll. Decision 6's reasons stand there, and the fault has only been seen in the installed app. The installed app loses the tap on the status bar that scrolls to the top, which works on the window alone. Making Preview a fixed pane, as in a split, was the other way to keep the window still. It needs a second set of rules for the header, the status band, the outline and the player, where this needs none.
+
+No browser in the e2e suite can be put in the fault, as with decision 21. The suite holds what makes the fault harmless: with the page marked installed, a finger drag scrolls the body, the window stays at 0 and the tab bar's box does not change. Every Duo display in the suite is marked installed, so the suites for Preview, find, the outline, the transcript and the fold run on the body.
+
 ## Risks / Trade-offs
 
 Several of the risks below named a check on the phone as their answer. That check was one walk of the installed app on a real iPhone Duo on 16 December 2026, on build 0874fff, which found nothing that did not work. It was a walk of the app, not a run of the probe page, so it shows the layout holds on the device and does not give the numbers. Where a risk asked for a number, the number is still the simulator's or the screenshot's.
@@ -626,6 +653,8 @@ Several of the risks below named a check on the phone as their answer. That chec
 - [The inset unit is inferred from two numbers and a screenshot] → If the insets were CSS px after all, every padding on the Duo would be a third too wide: 28 px on the right and 11 at the bottom. Too wide costs room. Too narrow puts controls under the clock.
 - [The page reads no side inset folded in portrait, where the screenshots show a status column] → Settled by decision 15: with the installed app covering the whole screen, the page reads the status column as an inset, and the rail keys on it. The phone shows the rail there.
 - [Larger text in small controls changes dense desktop-mode layouts on tablets] → The e2e walk runs at iPad sizes in desktop mode, with evidence screenshots of the find bar, the sidebar panes and the chat header.
+- [In a stacked split, a document read to its end is not at its end after Preview's find field has had the software keyboard] → Left as it is. Preview takes the whole band while its field has the keyboard, the taller pane cannot be scrolled as far, and the document stays where that left it when the pane comes back. Find opens only from a keyboard shortcut, so this needs a hardware keyboard to open it and the software keyboard afterwards. In the same moment the engines move the document themselves, Chromium when the field takes focus and WebKit when the pane grows, so a restore cannot tell the clamp from a move that Find or the reader made.
+- [The phone's fault is taken to be the simulator's] → The symptom is the same and the fix does not depend on the cause: a window that never scrolls cannot take the fixed layer with it. The staging build carries it for the phone.
 - [Two scroll models for Preview] → The position carries across on every change, with an e2e test for fold and unfold while reading.
 - [Rewriting 40 inset rules could shift iPhone and iPad layouts] → With no rail, each new property resolves to the same value as the `env()` it replaces. `chat-mobile-layout`, `ipad-desktop-viewport` and `media-layout` e2e suites cover the existing layouts.
 - [The posture and segment APIs are a flagged preview and may change] → One function reads them, behind feature detection. Without them the default divider lands on the fold anyway.

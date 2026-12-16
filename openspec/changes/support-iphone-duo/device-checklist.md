@@ -45,6 +45,7 @@ The phone has no column. On 16 December 2026 Tobias walked the installed app on 
 | Unfold with the Chat keyboard up: resting layout, `scrollY` 0 (9.9) | Holds with no tap. Before the rule in decision 20 the layout sat in a band in the middle of the screen until a tap. |
 | The same, then a tap on the field: its keyboard is read and the split stays | Holds. |
 | The same, then a tap on the transcript: the rail returns | Holds once focus leaves the field. While the field has focus the rail is hidden, as the tab bar is on any phone. |
+| After a fold or an unfold, a finger scroll in Preview leaves the tab bar and Preview's header in place | Holds on the build with decision 24, folded and unfolded, with the visual viewport still reading a height of 0. Before it the rail and the header went up with the document, which is what the phone showed on 16 December. |
 | Does the phone keep its keyboard through a fold or an unfold? | The simulator does not. |
 | Does iOS reload the page when the app moves between displays? | No reload seen: focus and the open conversation survive. |
 | Rotation with the keyboard up | Cannot. |

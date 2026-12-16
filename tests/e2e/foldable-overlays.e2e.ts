@@ -13,7 +13,7 @@ import type { APIRequestContext, Page } from "@playwright/test";
 import { log, openShellRow, shell } from "./chat-shell-helpers";
 import { captureScreenshot } from "./evidence";
 import { expect, test } from "./fixtures";
-import { DUO, edgesOf, onDisplay, underInsets, usableArea, type Display } from "./foldable-helpers";
+import { DUO, edgesOf, onDisplay, underInsets, usableArea, pageScrollTop, scrollPageTo, type Display } from "./foldable-helpers";
 import { checkerboardPng, expectViewerOpen, tapDiagramOpen } from "./media-viewer-helpers";
 import { waitForTerminalReady } from "./terminal-helpers";
 import { treeRow } from "./tree-helpers";
@@ -334,7 +334,12 @@ for (const name of ["folded", "unfoldedPortrait"] as const) {
       const transcript = page.locator("body > .terminal-transcript");
       await expect(transcript).toBeVisible();
       // The transcript is a page of its own and opens scrolled to its end.
-      await expect.poll(() => page.evaluate(() => Math.abs(document.documentElement.scrollHeight - window.innerHeight - window.scrollY) <= 2)).toBe(true);
+      await expect.poll(() => page.evaluate(() => {
+        // The body scrolls in an installed app, the window anywhere else.
+        const own = (element: Element) => getComputedStyle(element).overflowY !== "visible";
+        const scroller = own(document.documentElement) && own(document.body) ? document.body : document.documentElement;
+        return scroller.scrollHeight > scroller.clientHeight && Math.abs(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop) <= 2;
+      })).toBe(true);
       await expectInside(page, display, [".terminal-transcript-return"]);
       expect(await clear(page, display), "at its end").toEqual([]);
       // Done's footer is fixed over the end of the page: the last line stops
@@ -350,8 +355,10 @@ for (const name of ["folded", "unfoldedPortrait"] as const) {
       await captureScreenshot(page, testInfo, `overlay-${name}-terminal-transcript`);
       // At its start the header is at the top, and the text runs on under
       // the bottom inset as any page's does.
-      await page.evaluate(() => window.scrollTo(0, 0));
-      await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
+      await scrollPageTo(page, 0);
+      await expect.poll(() => pageScrollTop(page)).toBe(0);
+      // In an installed app that was the body: the window has not moved.
+      expect(await page.evaluate(() => window.scrollY)).toBe(0);
       expect(await underInsets(page, display, ["top", "right", "left"], { overlay: true }), "at its start").toEqual([]);
     });
   });

@@ -402,6 +402,11 @@ On any device with a touch screen, in touch mode and in desktop mode, focusing a
 - **THEN** the page's zoom is the same after each focus as before it
 - **AND** each control's text is at least 21.33 CSS px, which is 16 points on that screen
 
+#### Scenario: A resting scale between thousandths
+- **WHEN** the page rests at scale 0.7496
+- **THEN** each control's text is at least 21.35 CSS px, which is 16 points on that screen
+- **AND** not the 21.34 px a scale rounded to 0.75 gives, which is under 16 points and zooms
+
 #### Scenario: Typing in the terminal
 - **WHEN** the user taps the terminal and the keyboard opens
 - **THEN** the page's zoom is unchanged
@@ -476,7 +481,7 @@ When the page is zoomed, by a pinch or by the platform, every surface SHALL keep
 - **THEN** the layout is the one a fresh load of the same viewport would show
 
 ### Requirement: Typing gives the transcript the room
-While the keyboard is open in Chat, if the transcript would be left with less than 240 CSS px, the conversation header SHALL hide and the transcript SHALL extend to the top of the visible area, fading where its text scrolls under the top inset. The composer with its send control and attachments SHALL stay visible. When the keyboard dismisses, the header SHALL return and the transcript SHALL keep its place relative to its last message. The draft and the selected conversation SHALL NOT change.
+While a keyboard in Chat would leave the transcript under 240 CSS px, the conversation header SHALL hide, unless its rename form is open, and the transcript SHALL reach the top of the visible area, fading where its text scrolls under the top inset. The composer, its send control and attachments SHALL stay visible. When the keyboard dismisses, the header SHALL return and the transcript SHALL keep its place relative to its last message. The draft and the selected conversation SHALL NOT change.
 
 #### Scenario: Unfolded iPhone Duo in landscape
 - **WHEN** the chat composer has focus on a 951 by 669 viewport with a 73 px top inset and 389 px visible above the keyboard
@@ -486,6 +491,11 @@ While the keyboard is open in Chat, if the transcript would be left with less th
 #### Scenario: Room to spare
 - **WHEN** the keyboard is open and the transcript has 240 px or more with the header showing
 - **THEN** the header stays
+
+#### Scenario: Renaming the conversation
+- **WHEN** the rename form is open with the keyboard up and the transcript is left with less than 240 px
+- **THEN** the conversation header stays, with the form under it and clear of the top inset
+- **AND** once the form is closed, typing in the composer hides the header as before
 
 #### Scenario: The keyboard dismisses
 - **WHEN** the user dismisses the keyboard after typing a draft
@@ -518,6 +528,23 @@ When the viewport changes because the device folds, unfolds, rotates, or moves b
 #### Scenario: The platform reloads the page on a display change
 - **WHEN** the platform reloads the app during a fold or unfold
 - **THEN** the app restores the active tab, split choice, selected document and conversation from stored state
+
+### Requirement: Scrolling a document moves nothing that is fixed
+In touch mode, scrolling Preview or the terminal's transcript SHALL leave the tab bar, Preview's header and every other fixed control where they are, on the display the app opened on and after any fold, unfold or rotation. In an installed app the window SHALL NOT scroll for either: the document scrolls inside the page. In a browser tab the window SHALL scroll the document as it did.
+
+#### Scenario: After a fold
+- **WHEN** the installed app has been folded or unfolded and the user scrolls a document in Preview with a finger
+- **THEN** the tab bar stays at its edge and Preview's header stays at the top
+- **AND** the window's scroll position is 0
+
+#### Scenario: The terminal's transcript
+- **WHEN** the user opens the terminal's transcript in the installed app, which opens at its end, and scrolls to its start
+- **THEN** Done stays at the bottom
+- **AND** the window's scroll position is 0
+
+#### Scenario: A browser tab
+- **WHEN** the same document is scrolled in a browser tab on a phone
+- **THEN** the window scrolls it, as before this change
 
 ### Requirement: Layout follows reported geometry, not device identity
 Touch-mode layout decisions SHALL be made from the viewport size, the safe-area insets, and posture or viewport-segment information when the platform offers it. They MUST NOT depend on the user agent string or a device model. Every behaviour in this spec SHALL work when the platform offers no posture or segment information.

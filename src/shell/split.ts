@@ -498,6 +498,9 @@ function wireDivider(element: HTMLElement): () => void {
   const onDown = (event: PointerEvent) => {
     const layout = current;
     if (!layout || layout.arrangement === "off" || !layout.divider || layout.divider.held) return;
+    // One finger has the divider until it lets go: a second one put down on
+    // it would take the drag, and its release would be stored as the ratio.
+    if (pointer !== null) return;
     pointer = event.pointerId;
     dragArrangement = layout.arrangement;
     element.setPointerCapture(event.pointerId);

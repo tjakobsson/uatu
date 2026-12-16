@@ -1,11 +1,11 @@
 import { appUrl } from "../shared/app-url";
+import { pageScroller } from "../shared/page-scroller";
 import { setSessionUrl } from "../shell/hub-return";
 import { Terminal, type IBuffer, type ITheme } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
 
 import "@xterm/xterm/css/xterm.css";
-
 import {
   acquireKeyboardLockOnce,
   createOsc52Handler,
@@ -504,7 +504,7 @@ export function mountTerminalPanel(options: MountTerminalOptions): TerminalPanel
       term.element.inert = false;
       term.element.removeAttribute("aria-hidden");
     }
-    window.scrollTo(0, transcriptPreviousScrollY);
+    pageScroller().scrollTo(0, transcriptPreviousScrollY);
     document.dispatchEvent(new Event("uatu:terminal-selection-change"));
     if (restoreFocus) term?.focus();
     return true;
@@ -578,7 +578,7 @@ export function mountTerminalPanel(options: MountTerminalOptions): TerminalPanel
     term.blur();
     term.element.inert = true;
     term.element.setAttribute("aria-hidden", "true");
-    transcriptPreviousScrollY = window.scrollY;
+    transcriptPreviousScrollY = pageScroller().scrollTop;
     selectionSheet = sheet;
     transcriptParkedElements = [
       document.querySelector<HTMLElement>(".app-shell"),
@@ -605,7 +605,8 @@ export function mountTerminalPanel(options: MountTerminalOptions): TerminalPanel
     document.dispatchEvent(new Event("uatu:terminal-selection-change"));
     const revealLiveEnd = () => {
       if (selectionSheet !== sheet) return;
-      window.scrollTo(0, document.documentElement.scrollHeight);
+      const page = pageScroller();
+      page.scrollTo(0, page.scrollHeight);
     };
     requestAnimationFrame(() => {
       if (selectionSheet !== sheet) return;

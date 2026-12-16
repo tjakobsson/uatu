@@ -1044,6 +1044,32 @@ test.describe("unfolded iPhone Duo in landscape: working in the split", () => {
     await expect.poll(async () => (await box(page, ".sidebar")).right).toBeCloseTo(centre, 0);
   });
 
+  test("a second finger on the divider leaves the drag with the first", async ({ page, request }) => {
+    await boot(page, request, display);
+    await page.locator("#touch-tab-files").click();
+    const centre = display.viewport.width / 2;
+    await expect.poll(async () => (await box(page, ".sidebar")).right).toBeCloseTo(centre, 0);
+    const cdp = await page.context().newCDPSession(page);
+    const first = (x: number) => ({ x, y: 300, id: 1 });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [first(centre)] });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [first(centre + 80)] });
+    await expect.poll(async () => (await box(page, ".sidebar")).right).toBeCloseTo(centre + 80, 0);
+    // A second finger lands on the divider and lifts without moving.
+    const second = { x: centre + 80, y: 420, id: 2 };
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [first(centre + 80), second] });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [second] });
+    await expect(page.locator("#split-divider")).toHaveAttribute("data-dragging", "");
+    // The first finger still has it, and its release is the ratio stored.
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [first(centre + 160)] });
+    await expect.poll(async () => (await box(page, ".sidebar")).right).toBeCloseTo(centre + 160, 0);
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [first(centre + 160)] });
+    await expect(page.locator("#split-divider")).not.toHaveAttribute("data-dragging", /.*/);
+    await page.reload();
+    await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
+    await expect(page.locator("html")).toHaveAttribute("data-split", "side");
+    await expect.poll(async () => (await box(page, ".sidebar")).right).toBeCloseTo(centre + 160, 0);
+  });
+
   test("a tall diagram being read is still under the header when Preview moves to its own tab", async ({ page, request }) => {
     const prose = (from: number) => Array.from({ length: 25 }, (_, index) => `Paragraph ${from + index} of a document long enough to scroll in any pane.`).join("\n\n");
     const chain = Array.from({ length: 30 }, (_, index) => `N${index}[Step ${index}]`).join(" --> ");

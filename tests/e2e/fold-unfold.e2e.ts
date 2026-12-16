@@ -7,7 +7,7 @@
 import type { APIRequestContext, Page } from "@playwright/test";
 
 import { expect, test } from "./fixtures";
-import { DUO, cssInsets, edgesOf, moveToDisplay, onDisplay, surfaceArea, underInsets, usableArea, type Display } from "./foldable-helpers";
+import { DUO, cssInsets, edgesOf, moveToDisplay, onDisplay, surfaceArea, underInsets, usableArea, pageScrollTop, scrollPageTo, type Display } from "./foldable-helpers";
 import { typeInTerminal, waitForShell, waitForTerminalReady } from "./terminal-helpers";
 import { treeRow } from "./tree-helpers";
 
@@ -147,8 +147,8 @@ test("a draft, the conversation, the document, the reading positions and the ter
   await treeRow(page, "long.md").click();
   await expect(page.locator("#preview-title")).toHaveText("Long");
   await expect(html(page)).toHaveAttribute("data-active-tab", "preview");
-  await page.evaluate(() => window.scrollTo(0, 2400));
-  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(2000);
+  await scrollPageTo(page, 2400);
+  await expect.poll(() => pageScrollTop(page)).toBeGreaterThan(2000);
   const section = await reading(page);
   expect(section).toMatch(/Section \d+/);
   // Scrolling has come to rest: that is when the reading position is noted.

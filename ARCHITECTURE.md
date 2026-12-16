@@ -310,6 +310,13 @@ answers, and `shell/screen-edges-stamp.ts` is its one writer:
   is a child of a pane and which opens over the screen: a pane in a split
   sets `--usable-*` to 0 on the sides another pane clears, and Chat's side
   answer and action confirmation take the screen's back.
+
+The same writer marks an installed app with `data-installed` on `<html>`. In
+touch mode that makes the root clip, so the body scrolls Preview and the
+terminal's transcript and the window never moves: after a fold or an unfold
+iOS can stop moving what is fixed with the window's scroll, and the tab bar
+then leaves with the document. Code that needs the element that scrolls the
+page asks `pageScroller()` in `shared/page-scroller.ts`, never `window`.
 - Points again (`--media-viewer-safe-*`), for the media viewer's toolbar and
   caption: they are scaled back by the page's scale, so their rules are in
   points, and `--usable-*` times `--rest-scale` is the inset in points.
