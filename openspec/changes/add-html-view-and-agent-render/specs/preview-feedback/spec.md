@@ -206,7 +206,7 @@ Clicks, taps and boxes SHALL build up one set of at most 10 marked elements, eac
 - **THEN** no element is marked and picking goes on
 
 ### Requirement: A drawn box marks the elements inside it
-While the picker is on, a mouse press that moves 8 CSS pixels or more, or a touch or pen drag after a long press, SHALL draw a box instead of marking one element; on release the box SHALL add the elements entirely inside it to the set, keeping only the outermost and ignoring the page root and invisible or zero-size elements. A box edge within 24 CSS pixels of the picking area's edge SHALL count as reaching past it.
+While the picker is on, a mouse press that moves 8 CSS pixels or more, or a touch or pen drag after a long press, SHALL draw a box instead of marking one element; on release the box SHALL add the elements entirely inside it to the set, keeping only the outermost and ignoring the page root and invisible or zero-size elements. A box edge in the picking area's padding, or within 24 CSS pixels of its content edge, SHALL count as reaching past the area's edge.
 
 #### Scenario: A box marks the outermost elements inside it
 - **WHEN** the user drags a box over a paragraph and a list with its items
@@ -214,8 +214,19 @@ While the picker is on, a mouse press that moves 8 CSS pixels or more, or a touc
 - **AND** elements only partly inside the box are not marked
 
 #### Scenario: A box near the preview's edge reaches past it
-- **WHEN** the user starts or ends a box within 24 CSS pixels of the picking area's edge
+- **WHEN** the user starts or ends a box in the picking area's padding or within 24 CSS pixels of its content edge
 - **THEN** that side of the box counts as reaching past the edge, so blocks spanning the full width can be marked
+
+### Requirement: A box can start on any element and end outside the frame
+A box SHALL be drawn wherever its press starts in the picking area, also on a link, an image, a button or a draggable element, without navigating, selecting text or dragging. A mouse released outside the HTML frame SHALL still end the box there.
+
+#### Scenario: A box can start on a link or an image
+- **WHEN** the picker is on and the user starts a box on a link, an image, a button or a draggable element
+- **THEN** the box is drawn and marks the elements inside it, and nothing navigates, is selected or is dragged
+
+#### Scenario: A box released outside the HTML frame
+- **WHEN** the user draws a box with the mouse in a rendered HTML page and releases it outside the frame
+- **THEN** the box ends at the release point and marks the elements inside it
 
 ### Requirement: A finger scrolls while picking
 While the picker is on, a one-finger drag over the preview SHALL scroll it and mark nothing, and the marked set SHALL stay as it scrolls. A tap SHALL still mark an element, and the mouse wheel SHALL still scroll.
@@ -229,7 +240,7 @@ While the picker is on, a one-finger drag over the preview SHALL scroll it and m
 - **THEN** the element is marked
 
 ### Requirement: A long press starts a box on touch and pen
-While the picker is on, a touch or pen press held 350 ms without moving 8 CSS pixels SHALL start box mode: a mark SHALL show at the press point, the device SHALL vibrate briefly where it can, and the drag that follows SHALL draw a box and SHALL NOT scroll. Moving before then SHALL scroll instead. A long press released without moving SHALL mark nothing.
+While the picker is on, a touch or pen press held 350 ms without moving 8 CSS pixels SHALL start box mode: a mark SHALL show around the press point, large enough to be seen around the finger, the device SHALL vibrate briefly where it can, and the drag that follows SHALL draw a box and SHALL NOT scroll. Moving before then SHALL scroll instead. A long press released without moving SHALL mark nothing.
 
 #### Scenario: A long press and a drag draw a box
 - **WHEN** the user holds one finger still on the preview until the long-press mark shows, then drags
@@ -239,12 +250,24 @@ While the picker is on, a touch or pen press held 350 ms without moving 8 CSS pi
 - **WHEN** the user holds one finger still until the long-press mark shows and lifts it without moving
 - **THEN** nothing is marked or unmarked
 
+### Requirement: A box the browser takes over is not lost
+If the browser takes a touch in box mode and cancels its pointer, the box SHALL follow the touch until the finger lifts and mark what it covers then. A touch cancelled outright, or a cancelled mouse or pen box, SHALL mark the box drawn so far.
+
+#### Scenario: A box the browser takes over is not lost
+- **WHEN** the user drags after the long-press mark shows and the browser cancels the pointer to scroll
+- **THEN** the box follows the finger and, when it lifts, marks the elements inside it
+- **AND** when the touch itself is cancelled, the box drawn until then is marked
+
 ### Requirement: Picking suppresses text selection and the touch callout
-While the picker is on, the picking area SHALL NOT select text or show the long-press callout or loupe, in this page and inside the HTML frame. Turning the picker off SHALL restore both.
+While the picker is on, the picking area SHALL NOT select text, show the long-press callout or loupe, drag a link or image, or zoom on a double tap, in this page and inside the HTML frame, and a selection already in it SHALL be cleared when picking starts. Turning the picker off SHALL restore them.
 
 #### Scenario: A long press opens no callout while picking
-- **WHEN** the picker is on and the user long-presses text or a link
-- **THEN** no text is selected and no callout opens
+- **WHEN** the picker is on and the user long-presses text, a link or an image
+- **THEN** no text is selected, no callout opens and nothing is dragged
+
+#### Scenario: Picking clears a selection
+- **WHEN** text in the preview is selected and the user turns the picker on
+- **THEN** the selection is cleared
 
 #### Scenario: Turning the picker off restores selection
 - **WHEN** the user turns the picker off
@@ -270,7 +293,7 @@ While review mode is on, the marking actions and the picker toggle SHALL name th
 - **THEN** the whole review panel is inside the window
 
 ### Requirement: Review mode collects comments and sends them together
-Review mode SHALL let the user pin comments to selections or picked elements of the shown document, list them with their quotes, edit or remove them, and attach them all to the chat draft, one quote attachment per comment holding its quote followed by its note, in document order. A set of several picked elements SHALL pin one comment that refers to all of them, listing each element's place and quote; it is sent as one combined quote followed by its note.
+Review mode SHALL let the user pin comments to selections or picked elements of the shown document, list them with their quotes, edit or remove them, and attach the shown document's comments to the chat draft, one quote attachment per comment holding its quote followed by its note, in document order. A set of several picked elements SHALL pin one comment that refers to all of them, listing each element's place and quote; it is sent as one combined quote followed by its note.
 
 #### Scenario: Send a review
 - **WHEN** the user pins three comments to a document and chooses "Send to chat"
@@ -283,7 +306,7 @@ Review mode SHALL let the user pin comments to selections or picked elements of 
 - **THEN** both comments are still listed for that document
 
 #### Scenario: A comment whose source changed is flagged
-- **WHEN** the file changes so a comment's quoted text no longer appears at its lines
+- **WHEN** the shown file changes so a comment's quoted text no longer appears at its lines
 - **THEN** the comment is marked as possibly outdated and still keeps its original quote
 
 #### Scenario: Several marked elements pin one comment
@@ -294,6 +317,15 @@ Review mode SHALL let the user pin comments to selections or picked elements of 
 #### Scenario: Each quote of a comment on several elements is checked
 - **WHEN** the file changes so only one of a comment's quoted elements no longer appears at its lines
 - **THEN** the comment is marked as possibly outdated and only that element's quote is flagged
+
+### Requirement: The review panel works on the shown file
+The review panel SHALL list the shown document's comments first. Other files' comments SHALL be listed under a collapsed "Other files (N)" group by file name, without outdated flags and with a note that they are checked while their file is shown, each file with a control that opens it. "Send to chat" SHALL send only the shown document's comments; other files' comments SHALL stay pending.
+
+#### Scenario: Other files' comments wait for their file
+- **WHEN** the user has pending comments on two files and the preview shows one of them
+- **THEN** the panel lists that file's comments, and the other file's under a collapsed "Other files (1)" naming it, with a control to open it
+- **AND** "Send to chat" attaches only the shown file's comments and the other file's stay pending
+- **AND** opening the other file lists its comments first, checked for outdated quotes, ready to send
 
 ### Requirement: Pending review comments are kept per user and workspace on the Hub
 Pending review comments SHALL be stored by the Hub per signed-in user and workspace, visible on every device of that user and of no other user. The store SHALL be bounded, refuse writes based on a stale revision, and announce changes to the user's other open pages. A comment SHALL refer to at most 10 anchors (quoted places, each with optional lines and element path); comments stored with one anchor SHALL keep being read unchanged.

@@ -6,7 +6,7 @@ import { REVIEW_COMMENT_MAX_ANCHORS, REVIEW_COMMENT_MAX_BYTES, reviewAnchors, ty
 import { formatQuote, formatQuoteSet, QUOTE_TEXT_LIMIT, quotedPrompt, splitQuotedPrompt } from "./quote";
 import {
   htmlSourceTextAt, inDocumentOrder, outdatedAnchors, pinnedComment, quoteAppearsIn, refusalMessage, renderedTextAt, REVIEW_NOTE_RESERVE_BYTES,
-  reviewGroups, reviewQuotes,
+  reviewQuotes, reviewSections,
 } from "./review-model";
 
 const comment = (id: string, path: string, start: number | null, quote = id, note = ""): ReviewComment => ({
@@ -19,9 +19,18 @@ describe("review order", () => {
     expect(inDocumentOrder(list).map(item => item.id)).toEqual(["a", "b", "c", "x"]);
   });
 
-  test("the shown document's group comes first, then the others by path", () => {
-    const list = [comment("1", "z.md", 1), comment("2", "b.md", 1), comment("3", "m.md", 1)];
-    expect(reviewGroups(list, "m.md").map(group => group.path)).toEqual(["m.md", "b.md", "z.md"]);
+  test("the shown document's comments come first, in document order; the other files follow by path", () => {
+    const list = [comment("1", "z.md", 1), comment("2", "b.md", 5), comment("3", "m.md", 9), comment("4", "b.md", 1), comment("5", "m.md", 2)];
+    const sections = reviewSections(list, "m.md");
+    expect(sections.shown.map(item => item.id)).toEqual(["5", "3"]);
+    expect(sections.others.map(group => [group.path, group.comments.map(item => item.id)])).toEqual([["b.md", ["4", "2"]], ["z.md", ["1"]]]);
+  });
+
+  test("with no comment on the shown document, or none shown, every file is another file", () => {
+    const list = [comment("1", "z.md", 1), comment("2", "b.md", 1)];
+    expect(reviewSections(list, "m.md")).toEqual({ shown: [], others: [{ path: "b.md", comments: [list[1]!] }, { path: "z.md", comments: [list[0]!] }] });
+    expect(reviewSections(list, null).others.map(group => group.path)).toEqual(["b.md", "z.md"]);
+    expect(reviewSections([], "m.md")).toEqual({ shown: [], others: [] });
   });
 });
 
@@ -41,6 +50,12 @@ describe("reviewQuotes", () => {
         "Make these consistent.",
       ].join("\n\n"),
     ]);
+  });
+
+  test("sends only the shown document's comments", () => {
+    const list = [comment("1", "docs/a.md", 3, "Kept here", "Note a"), comment("2", "docs/b.md", 1, "Other file", "Note b")];
+    expect(reviewQuotes(list, "docs/a.md")).toEqual(["In `docs/a.md` lines 3–4:\n> Kept here\n\nNote a"]);
+    expect(reviewQuotes(list, "docs/c.md")).toEqual([]);
   });
 
   test("lists every quote followed by its note, in document order", () => {

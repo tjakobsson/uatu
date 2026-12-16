@@ -2,8 +2,8 @@
 // workspace page at desktop and touch sizes: pinning comments to selections
 // and picked elements (several marked elements pin one comment), sending them
 // to the chat draft as quote attachments, one per comment, in document order
-// (which clears them), persistence
-// across a reload, a second page refreshing after a removal, the outdated and
+// (which clears them), only the shown file's comments being sent while other
+// files' wait under a collapsed group, persistence across a reload, a second page refreshing after a removal, the outdated and
 // missing-file flags (per quoted element), and the cap refusal.
 // Review comments live in the Hub's store, so these specs go through a Hub.
 
@@ -234,6 +234,72 @@ for (const size of SIZES) {
         await expect(page.locator("#chat-quote-dialog-text")).toHaveText("In `review/notes.md` line 5 (`p`):\n> Second paragraph here.\n\nNote two");
         await press(page, page.locator("#chat-quote-dialog").getByRole("button", { name: "Close" }));
         await expect(page.locator("#chat-quote-dialog")).toBeHidden();
+      } finally {
+        await context.close();
+      }
+    });
+
+    test("the panel lists the shown file's comments first and other files' under a collapsed group with Open; Send to chat sends only the shown file's", async ({ browser, hub }, testInfo) => {
+      const workspace = hub.workspaces[0]!;
+      await childChatControl(workspace, { action: "seed", title: "Review", items: [] });
+      const context = await signedInContext(browser, hub, size);
+      try {
+        const page = await openReviewDoc(context, workspace);
+        await turnOnReview(page);
+        await pinParagraph(page, "Second paragraph here.", "Note two");
+        // Flagged while its file is shown.
+        await fs.writeFile(path.join(workspace.path, DOC), DOC_TEXT.replace("Second paragraph here.", "Second paragraph rewritten."));
+        await expect(page.locator("#preview p", { hasText: "Second paragraph rewritten." })).toBeVisible();
+        await expect(item(page, "Second paragraph here.").locator('[data-flag="outdated"]')).toBeVisible();
+
+        // Another file shown: its comment first, the first file's collapsed below.
+        const touch = await isTouch(page);
+        if (touch) await page.locator("#touch-tab-files").click();
+        await openTreeFile(page, LONG_DOC);
+        if (touch && (await page.locator("html").getAttribute("data-active-tab")) !== "preview") await page.locator("#touch-tab-preview").click();
+        await expect(page.locator("#preview h1")).toHaveText("Long");
+        await expect(panel(page)).toBeVisible();
+        await pinParagraph(page, "A paragraph in a long file.", "Long note");
+        const groups = panel(page).locator(".preview-review-panel__list > .preview-review-group");
+        await expect(groups).toHaveCount(1);
+        await expect(groups.locator(".preview-review-group__path code")).toHaveText(LONG_DOC);
+        await expect(groups.locator(".preview-review-item")).toHaveCount(1);
+        const others = panel(page).locator(".preview-review-others");
+        await expect(others.locator("summary")).toHaveText("Other files (1)");
+        await expect(others).not.toHaveAttribute("open", "");
+        const otherComment = item(page, "Second paragraph here.");
+        await expect(otherComment).toBeHidden();
+        await expect(toggle(page).locator(".preview-review-count")).toHaveText("2");
+        await press(page, others.locator("summary"));
+        await expect(otherComment).toBeVisible();
+        await expect(others.locator(".preview-review-group__path code")).toHaveText(DOC);
+        await expect(others).toContainText("checked for changes, and sent, while that file is open");
+        // Not checked here: no outdated flag, though it was flagged before.
+        await expect(otherComment.locator('[data-flag="outdated"]')).toBeHidden();
+        const open = others.getByRole("button", { name: `Open ${DOC}` });
+        if (touch) await expectTouchTarget(open, "the other file's Open button");
+        await captureScreenshot(page, testInfo, `review-mode-other-files-${size.name}`);
+
+        await press(page, panel(page).getByRole("button", { name: "Send to chat" }));
+        await expect.poll(() => stagedQuotes(page)).toEqual([`In \`${LONG_DOC}\` line 3 (\`p\`):\n> A paragraph in a long file.\n\nLong note`]);
+        await expect.poll(async () => (await stored(page, workspace)).map(comment => comment.path)).toEqual([DOC]);
+        await expect(toggle(page).locator(".preview-review-count")).toHaveText("1");
+        await expect(panel(page).locator(".preview-review-panel__list > .preview-review-group")).toHaveCount(0);
+        await expect(panel(page).getByRole("button", { name: "Send to chat" })).toBeDisabled();
+
+        // Open shows that file, whose comment is now listed first, checked and sent.
+        await press(page, open);
+        await expect(page.locator("#preview-path")).toHaveText(DOC);
+        if (touch) await expect(page.locator("html")).toHaveAttribute("data-active-tab", "preview");
+        await expect(panel(page).locator(".preview-review-others")).toHaveCount(0);
+        await expect(panel(page).locator(".preview-review-panel__list > .preview-review-group .preview-review-group__path code")).toHaveText(DOC);
+        await expect(item(page, "Second paragraph here.").locator('[data-flag="outdated"]')).toBeVisible();
+        await press(page, panel(page).getByRole("button", { name: "Send to chat" }));
+        await expect.poll(() => stagedQuotes(page)).toEqual([
+          `In \`${LONG_DOC}\` line 3 (\`p\`):\n> A paragraph in a long file.\n\nLong note`,
+          "In `review/notes.md` line 5 (`p`):\n> Second paragraph here.\n\nNote two",
+        ]);
+        await expect.poll(() => stored(page, workspace)).toEqual([]);
       } finally {
         await context.close();
       }

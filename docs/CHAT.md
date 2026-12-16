@@ -1030,18 +1030,24 @@ preview instead of describing where they are.
   Hover an element to see its element path, and click or tap it to mark it;
   click or tap a marked element (or anything inside it) to unmark it. Drag
   with the mouse to draw a box; with a finger or a pen, press and hold until a circle
-  appears under it, then drag. The box marks the elements entirely inside
-  it, only the outermost (a list, not also its items), and a box edge within
-  24 pixels of the preview's edge reaches past it, so full-width blocks can
-  be boxed. Dragging a box to the top or bottom of the preview scrolls it,
-  faster the closer you get, and the box grows with the content. Marks
+  appears around it, then drag. The box marks the elements entirely inside
+  it, only the outermost (a list, not also its items). A box edge in the
+  preview's margin, or within 24 pixels of the edge of its content, reaches
+  past the preview's edge, so full-width blocks can be boxed: start a box at
+  the left end of a line, or in the margin, to take in whole paragraphs.
+  Dragging a box to the top or bottom of the preview scrolls it,
+  faster the closer you get, and the box grows with the content. A box can
+  start on a link, an image or a button and end outside the HTML frame. If
+  the browser takes a held finger for a scroll anyway, the box follows the
+  finger and is marked when you lift it. Marks
   build up a set of at most 10 elements, each outlined. The bar at the bottom
   shows how many are marked (for one, its element path); **Add N to chat**
   adds them all as one quote and ends picking, **Clear** unmarks everything,
   and **Cancel** or Escape ends picking without adding anything. While the
   picker is on, a one-finger drag and the mouse wheel still scroll, and the
-  marks stay as you scroll; a long press opens no text selection or callout
-  menu. The page's own click handlers do not run while you pick.
+  marks stay as you scroll; a long press opens no text selection, callout
+  menu or link or image drag, and a selection already in the preview is
+  cleared. The page's own click handlers do not run while you pick.
 
 Each addition attaches one quote to the selected conversation's draft. It
 shows as a chip in the composer, beside any staged images, naming the file
@@ -1108,14 +1114,17 @@ comments before anything goes to chat. While it is on, **Add comment**
 adding it to the draft. Several marked elements pin one comment (**Add comment
 on N**) that lists each element's place and quote, and is sent as one quote of
 all of them followed by its note. The review panel, under the toggle on desktop and a sheet
-above the tabs in touch mode, lists the comments with an editable note each,
-the shown document's first. **Remove** deletes one. While review mode is
+above the tabs in touch mode, lists the shown document's comments with an
+editable note each. Comments on other files wait under **Other files (N)**,
+collapsed, by file name, each file with **Open** to show it (and from there
+send its comments). **Remove** deletes one. While review mode is
 on, the picker's button and its bar say **comment** instead of **chat**, and
 in touch mode the bar sits above the sheet.
 
-**Send to chat** attaches the review to the draft, one quote chip per comment
-in document order, each holding its quote followed by its note, and then
-clears the review. Sent, the review reads as:
+**Send to chat** attaches the shown document's comments to the draft, one
+quote chip per comment in document order, each holding its quote followed by
+its note, and then clears them; other files' comments stay. Sent, the review
+reads as:
 
 <!-- review-example: reviewQuotes output as sent, checked by src/preview/review-model.test.ts -->
 ```text
@@ -1149,8 +1158,9 @@ open after its workspace was removed from the Hub can no longer read or
 change the comments of a workspace added later under the same name; reopen
 the workspace from the Hub.
 
-A comment is marked **Possibly outdated** when the shown document no longer
-contains its quoted text at its lines; it keeps the original quote. In a
+A comment on the shown document is marked **Possibly outdated** when the
+document no longer contains its quoted text at its lines; it keeps the
+original quote. Comments on other files are checked once their file is shown. In a
 comment on several elements, each element's quote is checked on its own and
 the one that moved is flagged. For HTML,
 Uatu compares against the file's source text at those lines, without markup,

@@ -6027,7 +6027,8 @@ html[data-ui-mode="touch"]:not([data-active-tab="preview"]) .preview-review-pane
 }
 
 .preview-review-panel__header button,
-.preview-review-item__remove {
+.preview-review-item__remove,
+.preview-review-group__open {
   padding: 0.3rem 0.65rem;
   border: 1px solid var(--border-medium);
   border-radius: 0.5rem;
@@ -6066,10 +6067,43 @@ html[data-ui-mode="touch"]:not([data-active-tab="preview"]) .preview-review-pane
 }
 
 .preview-review-group__path {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
   margin: 0.6rem 0 0.3rem;
   font-size: 0.8rem;
   font-weight: 600;
   overflow-wrap: anywhere;
+}
+
+.preview-review-group__path code {
+  flex: 1;
+  min-width: 0;
+}
+
+.preview-review-group__open {
+  flex: none;
+  font-weight: 400;
+}
+
+/* Other files' comments: collapsed under one summary, below the shown file's. */
+.preview-review-others {
+  margin-top: 0.6rem;
+  border-top: 1px solid var(--border-soft);
+}
+
+.preview-review-others > summary {
+  padding: 0.55rem 0 0.2rem;
+  color: var(--text-subtle);
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.preview-review-others__note {
+  margin: 0.2rem 0 0;
+  color: var(--text-subtle);
+  font-size: 0.78rem;
 }
 
 .preview-review-group ol {
@@ -6156,8 +6190,16 @@ html[data-ui-mode="touch"]:not([data-active-tab="preview"]) .preview-review-pane
 
 @media (pointer: coarse) {
   .preview-review-panel__header button,
-  .preview-review-item__remove {
+  .preview-review-item__remove,
+  .preview-review-group__open,
+  .preview-review-others > summary {
     min-height: 44px;
+  }
+
+  /* Kept a list item, so it keeps its disclosure marker. */
+  .preview-review-others > summary {
+    box-sizing: border-box;
+    padding: 0.8rem 0 0.6rem;
   }
 
   /* 16px keeps iOS from zooming into the note when it gets the focus. */

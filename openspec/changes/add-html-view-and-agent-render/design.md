@@ -240,22 +240,40 @@ page has an opaque origin wherever it is opened. Uatu never adds
   less than 8 px is a click or tap and toggles one element (a tap inside a
   marked element removes that element); a longer drag draws a box that marks
   the visible, non-zero-size elements entirely inside it, keeping only the
-  outermost. A box edge within 24 px of the picking area's edge reaches past
-  it, since blocks often span the area's full width and a drag must start
-  inside it. Taps and boxes build up one set of at most 10 elements in which
+  outermost. A box edge in the picking area's padding, or within 24 px of
+  its content edge, reaches past the area's edge, since blocks often span
+  the full width and a drag must start inside the area (the desktop Markdown
+  pane has 45 px of padding, so measuring from its border edge left a box
+  started on a paragraph's first word unable to hold that paragraph). Taps and boxes build up one set of at most 10 elements in which
   no element contains another. A mouse drag draws a box at once. A
   finger or pen keeps scrolling while the picker is on (browsers pan with a
-  stylus too), so reading and marking mix; a touch or pen press held 350 ms without moving 8 px starts box mode (a mark at
-  the press point and `navigator.vibrate?.(10)`), and from then a non-passive
-  `touchmove` listener prevents scrolling until the finger lifts.
+  stylus too), so reading and marking mix; a touch or pen press held 350 ms without moving 8 px starts box mode (a 72 px ring
+  around the press point, wide enough to show around a fingertip, and
+  `navigator.vibrate?.(10)`, which iOS lacks), and from then a non-passive
+  `touchmove` listener prevents scrolling until the finger lifts. The
+  listener is on the window from picker start, before any touch begins: iOS
+  Safari ignores `preventDefault` from a listener added during the touch.
   `touch-action` cannot change in the middle of a gesture, so the picking
-  area keeps its own. A long press released in place marks nothing. The
+  area keeps its own. A long press released in place marks nothing.
+  A browser can still take the touch after the long press: iOS Safari sends
+  `touchmove`s from the first pixel and decides at about 9 px, so a small
+  unrefused move during the hold followed by a quick start pans anyway, and
+  a long-pressed link or image can be lifted for a native drag. Either
+  cancels the pointer. The touch's own events keep coming until the finger
+  lifts, so a touch in box mode whose pointer is cancelled follows its
+  `touchmove`s and marks the box at `touchend`; a `touchcancel`, or a
+  cancelled mouse or pen box, marks the box drawn so far (`cancelOutcome`
+  in `press-rules.ts`). Mouse and touch keep their pointer when it leaves the
+  pressed element or the frame (implicit capture, verified in Chromium and
+  WebKit), so no explicit `setPointerCapture` is used. The
   press rules and the edge-scroll speed are a pure module
   (`frame-bridge/press-rules.ts`) holding the numbers as named constants.
-  While picking, the picking area gets `-webkit-touch-callout: none` and
-  `user-select: none` (a style element keyed to an attribute on the area,
-  in this page and inside the frame), so a long press opens no loupe or
-  callout. A box drag within 40 px of the scrolling viewport's top or bottom
+  While picking, the picking area gets `-webkit-touch-callout: none`,
+  `user-select: none`, `-webkit-user-drag: none` and `touch-action:
+  manipulation` (a style element keyed to an attribute on the area, in this
+  page and inside the frame), so a long press opens no loupe, callout or
+  drag and a double tap does not zoom; a selection already in the area is
+  cleared at picker start, so no selection handles take the touch. A box drag within 40 px of the scrolling viewport's top or bottom
   edge scrolls it each animation frame, up to 20 px a frame at the edge,
   and the box keeps its start in document space so it grows as the content
   scrolls. In this page the viewport is the rendered pane's nearest
@@ -361,6 +379,13 @@ page has an opaque origin wherever it is opened. Uatu never adds
   - The outdated and missing-file flags are computed client-side against the
     current file, the outdated flag per anchor (the comment is flagged when
     any of its quotes moved, and the panel marks which).
+  - The panel is per file: the shown file's comments first (flagged), then
+    other files' under a collapsed "Other files (N)" by path, without
+    outdated flags (they are checked once their file is shown) and each
+    with an Open button. "Send to chat" sends and clears only the shown
+    file's comments, so a sent review is always one file's, checked against
+    what the user is looking at. The sections are a pure rule
+    (`reviewSections` in `preview/review-model.ts`); the store is unchanged.
   - Hub routes `/api/hub/review-comments?workspace=…&path=…` (GET, PUT with
     revision), same-origin and CSRF protected like other personal routes.
     `path` is the folder the page was served for; a slug now naming another

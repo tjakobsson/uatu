@@ -3,23 +3,28 @@
 // or one quote for each element of a marked set, and an editable note)
 // instead of going to the chat, and the review
 // panel lists the pending comments — a popover under the toggle on desktop,
-// a sheet above the tab bar in touch mode. "Send to chat" attaches them all
-// to the chat draft, one quote attachment per comment (its quote followed by
-// its note), in document order, and then clears them (a note edited while
-// the send was pending stays, with its newer text).
+// a sheet above the tab bar in touch mode. The shown file's comments come
+// first; other files' are listed under a collapsed "Other files (N)", each
+// file with an Open button. "Send to chat" attaches the shown file's
+// comments to the chat draft, one quote attachment per comment (its quote
+// followed by its note), in document order, and then clears them (a note
+// edited while the send was pending stays, with its newer text); other
+// files' comments wait until their file is shown.
 //
 // Comments live on the Hub per user and workspace (review-store.ts), so
 // review mode exists only on a Hub-served workspace page. Every page of the
 // user re-reads them on the Hub's `personal` invalidation. Whether a comment
-// is possibly outdated (one of its quotes no longer appears at its lines,
-// flagged per quote) or its file is missing is decided here, against what
-// this page currently shows.
+// of the shown file is possibly outdated (one of its quotes no longer
+// appears at its lines, flagged per quote) is decided here, against what
+// this page currently shows; other files' comments are checked once their
+// file is shown. A comment whose file is missing is flagged wherever listed.
 
 import { addQuotesToChat } from "../chat/draft-insert";
 import { appBasePath, appUrl, hubUrl, isHubPage, workspaceIdFromBasePath } from "../shared/app-url";
 import { CHAT_PROMPT_BYTES } from "../shared/chat-limits";
 import { reviewAnchors, type ReviewAnchor, type ReviewComment } from "../shared/review-comments";
 import { onDocumentsChanged } from "../shell/document-changes";
+import { applyUserRowClick } from "../shell/follow";
 import { liveChannel, registerRecoveryWork } from "../shell/live";
 import { personalTopic } from "../shell/personal-live";
 import { appState } from "../shell/state";
@@ -30,7 +35,7 @@ import { contextualAppUrl } from "../shell/watch-context";
 import { currentHtmlFramePage, onHtmlFramePageChange } from "./html-frame";
 import { markingTarget, onMarkingChange, setQuoteInterceptor, showConfirmation, shownPath } from "./marking";
 import { quotedPrompt, type QuoteSet } from "./quote";
-import { htmlSourceTextAt, outdatedAnchors, pinnedComment, refusalMessage, renderedTextAt, reviewGroups, reviewQuotes } from "./review-model";
+import { htmlSourceTextAt, outdatedAnchors, pinnedComment, refusalMessage, renderedTextAt, reviewQuotes, reviewSections } from "./review-model";
 import { ReviewStore } from "./review-store";
 
 const NOTE_SAVE_DELAY_MS = 600;
@@ -45,6 +50,10 @@ let list: HTMLElement;
 let sendButton: HTMLButtonElement;
 let alertLine: HTMLElement;
 const items = new Map<string, HTMLElement>();
+// The list's sections and comment order as last built.
+let builtOrder = "";
+// Whether the "Other files" group is open; it starts collapsed.
+let othersOpen = false;
 // Notes typed but not yet saved, by comment id; kept until the Hub has them.
 const dirtyNotes = new Map<string, string>();
 const noteTimers = new Map<string, number>();
@@ -221,11 +230,14 @@ async function remove(id: string): Promise<void> {
   showMessage(result.ok ? null : refusalMessage(result.code));
 }
 
+// Sends the shown file's comments.
 async function send(): Promise<void> {
-  if (!store || store.comments.length === 0) return;
-  const stored = store.comments;
+  if (!store) return;
+  const path = shownPath();
+  const stored = store.comments.filter(comment => comment.path === path);
+  if (stored.length === 0) return;
   const comments = stored.map(comment => (dirtyNotes.has(comment.id) ? { ...comment, note: dirtyNotes.get(comment.id)! } : comment));
-  const quotes = reviewQuotes(comments, shownPath());
+  const quotes = reviewQuotes(comments, path);
   if (new TextEncoder().encode(quotedPrompt("", quotes)).length > CHAT_PROMPT_BYTES) {
     showMessage(`The review is too large for one chat message (the limit is ${CHAT_PROMPT_BYTES / 1024} KiB). Remove or shorten some comments, then send again.`);
     return;
@@ -370,18 +382,20 @@ function updateAnchors(container: HTMLElement, anchors: ReviewAnchor[], stale: S
   container.replaceChildren(...views);
 }
 
-function updateItem(item: HTMLElement, comment: ReviewComment): void {
+// `shown`: the comment is on the shown file, the only one checked for
+// outdated quotes.
+function updateItem(item: HTMLElement, comment: ReviewComment, shown: boolean): void {
   const anchors = reviewAnchors(comment);
   const where = anchors.length === 1 ? anchorWhere(anchors[0]!) : `${anchors.length} elements`;
   item.querySelector(".preview-review-item__where")!.textContent = where || "No line range";
-  const isOutdated = outdated.has(comment.id);
+  const isOutdated = shown && outdated.has(comment.id);
   const missing = isMissing(comment.path);
   item.querySelector<HTMLElement>('[data-flag="outdated"]')!.hidden = !isOutdated || missing;
   item.querySelector<HTMLElement>('[data-flag="missing"]')!.hidden = !missing;
   item.toggleAttribute("data-outdated", isOutdated && !missing);
   item.toggleAttribute("data-missing", missing);
   item.dataset.anchors = String(anchors.length);
-  updateAnchors(item.querySelector<HTMLElement>(".preview-review-item__anchors")!, anchors, outdated.get(comment.id), missing);
+  updateAnchors(item.querySelector<HTMLElement>(".preview-review-item__anchors")!, anchors, shown ? outdated.get(comment.id) : undefined, missing);
   const note = item.querySelector("textarea")!;
   const place = anchors.length === 1 ? (comment.lines ? ` ${linesLabel(comment.lines)}` : "") : `, ${anchors.length} elements`;
   note.setAttribute("aria-label", `Comment on ${comment.path}${place}`);
@@ -422,11 +436,55 @@ function place(): void {
   panel.style.maxHeight = `${Math.max(160, window.innerHeight - top - EDGE)}px`;
 }
 
+// A file's group: its path (with an Open button for another file that
+// exists) over its comments.
+function groupElement(path: string, comments: ReviewComment[], other: boolean): HTMLElement {
+  const section = document.createElement("section");
+  section.className = "preview-review-group";
+  section.dataset.path = path;
+  const heading = document.createElement("h3");
+  heading.className = "preview-review-group__path";
+  const code = document.createElement("code");
+  code.textContent = path;
+  heading.append(code);
+  if (other) {
+    const open = document.createElement("button");
+    open.type = "button";
+    open.className = "preview-review-group__open";
+    open.textContent = "Open";
+    open.setAttribute("aria-label", `Open ${path}`);
+    open.addEventListener("click", () => {
+      const doc = findDocumentByRelativePath(path);
+      if (doc) void applyUserRowClick(doc.id);
+    });
+    heading.append(open);
+  }
+  const ol = document.createElement("ol");
+  ol.append(...comments.map(comment => items.get(comment.id)!));
+  section.append(heading, ol);
+  return section;
+}
+
+function othersElement(groups: { path: string; comments: ReviewComment[] }[]): HTMLElement {
+  const details = document.createElement("details");
+  details.className = "preview-review-others";
+  details.open = othersOpen;
+  details.addEventListener("toggle", () => { othersOpen = details.open; });
+  const summary = document.createElement("summary");
+  summary.textContent = `Other files (${groups.length})`;
+  const note = document.createElement("p");
+  note.className = "preview-review-others__note";
+  note.textContent = "Not sent with this file. Each file's comments are checked for changes, and sent, while that file is open.";
+  details.append(summary, note, ...groups.map(group => groupElement(group.path, group.comments, true)));
+  return details;
+}
+
 function render(): void {
   syncToggle();
   if (!store) return;
   const comments = store.comments;
-  const groups = reviewGroups(comments, shownPath());
+  const path = shownPath();
+  const { shown, others } = reviewSections(comments, path);
   const seen = new Set(comments.map(comment => comment.id));
   for (const [id, item] of items) {
     if (seen.has(id)) continue;
@@ -435,29 +493,24 @@ function render(): void {
     editBases.delete(id);
     conflicted.delete(id);
   }
-  for (const comment of comments) updateItem(itemElement(comment.id), comment);
+  for (const comment of comments) updateItem(itemElement(comment.id), comment, comment.path === path);
   // Moving a focused note would blur it, so the list is rebuilt around the
-  // kept items only when its grouping or order changed.
-  const shownOrder = Array.from(list.querySelectorAll(".preview-review-group__path code, .preview-review-item"))
-    .map(node => (node instanceof HTMLElement && node.dataset.commentId) || node.textContent).join("\n");
-  const nextOrder = groups.map(group => [group.path, ...group.comments.map(comment => comment.id)].join("\n")).join("\n");
-  if (shownOrder !== nextOrder) {
-    list.replaceChildren(...groups.map(group => {
-      const section = document.createElement("section");
-      section.className = "preview-review-group";
-      const heading = document.createElement("h3");
-      heading.className = "preview-review-group__path";
-      const code = document.createElement("code");
-      code.textContent = group.path;
-      heading.append(code);
-      const ol = document.createElement("ol");
-      ol.append(...group.comments.map(comment => items.get(comment.id)!));
-      section.append(heading, ol);
-      return section;
-    }));
+  // kept items only when its sections or order changed.
+  const nextOrder = JSON.stringify([shown.map(comment => comment.id), others.map(group => [group.path, ...group.comments.map(comment => comment.id)])]);
+  if (builtOrder !== nextOrder || list.childElementCount === 0) {
+    builtOrder = nextOrder;
+    list.replaceChildren(
+      ...(shown.length > 0 ? [groupElement(path, shown, false)] : []),
+      ...(others.length > 0 ? [othersElement(others)] : []),
+    );
+  }
+  for (const open of list.querySelectorAll<HTMLButtonElement>(".preview-review-group__open")) {
+    const groupPath = open.closest<HTMLElement>(".preview-review-group")?.dataset.path ?? "";
+    open.hidden = isMissing(groupPath);
   }
   list.dataset.empty = String(comments.length === 0);
-  sendButton.disabled = comments.length === 0;
+  sendButton.disabled = shown.length === 0;
+  sendButton.title = shown.length === 0 ? "No comments on this file" : `Send the comments on ${path}`;
   panel.hidden = !on;
   if (on) place();
 }

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { DRAG_THRESHOLD_PX } from "./mark-set";
-import { EDGE_SCROLL_MAX_PX, EDGE_SCROLL_ZONE_PX, edgeScrollStep, nextPressState, pressBlocksScroll, pressOutcome, type PressEvent, type PressState } from "./press-rules";
+import { cancelOutcome, EDGE_SCROLL_MAX_PX, EDGE_SCROLL_ZONE_PX, edgeScrollStep, nextPressState, pressBlocksScroll, pressOutcome, type PressEvent, type PressState } from "./press-rules";
 
 const origin = { x: 100, y: 100 };
 const still: PressEvent = { kind: "move", from: origin, to: { x: 103, y: 104 } };
@@ -46,6 +46,25 @@ describe("mouse and pen presses", () => {
     expect(run([moved], false)).toBe("box");
     expect(run([longPress], false)).toBe("pending");
     expect(pressOutcome(run([longPress, still], false))).toBe("tap");
+  });
+});
+
+describe("presses the browser cancels", () => {
+  test("a touch in box mode follows the finger's touch events after its pointer is cancelled", () => {
+    expect(cancelOutcome(run([still, longPress], true), true)).toBe("follow-touch");
+    expect(cancelOutcome(run([longPress, moved], true), true)).toBe("follow-touch");
+  });
+
+  test("a touch before its long press, or scrolling, ends with nothing", () => {
+    expect(cancelOutcome(run([still], true), true)).toBe("none");
+    expect(cancelOutcome(run([moved], true), true)).toBe("none");
+  });
+
+  test("without touch events to follow, the box drawn so far is marked and anything else marks nothing", () => {
+    expect(cancelOutcome(run([longPress, moved], true), false)).toBe("box");
+    expect(cancelOutcome(run([longPress], true), false)).toBe("none");
+    expect(cancelOutcome(run([moved], false), false)).toBe("box");
+    expect(cancelOutcome(run([still], false), false)).toBe("none");
   });
 });
 

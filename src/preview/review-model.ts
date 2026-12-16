@@ -1,6 +1,7 @@
 // Review mode's pure rules (preview/review.ts is the view): the comment a
-// quote or a set of marked elements pins, the order a review is listed and
-// sent in, the quote attachments it becomes, whether each of a comment's
+// quote or a set of marked elements pins, how the panel lists a review (the
+// shown file's comments, then other files') and which part is sent, the
+// quote attachments it becomes, whether each of a comment's
 // quotes still appears where it was taken, and the messages for the store's
 // refusals.
 
@@ -45,6 +46,10 @@ export function pinnedComment(set: QuoteSet, id: string, now: number): ReviewCom
 
 export type ReviewGroup = { path: string; comments: ReviewComment[] };
 
+// The review panel's sections: the shown document's comments, which are
+// flagged and sent, and every other file's, listed by path.
+export type ReviewSections = { shown: ReviewComment[]; others: ReviewGroup[] };
+
 // Document order: by first line, then last line; comments without lines go
 // last; ties keep the list's (pinning) order.
 export function inDocumentOrder(comments: readonly ReviewComment[]): ReviewComment[] {
@@ -56,26 +61,28 @@ export function inDocumentOrder(comments: readonly ReviewComment[]): ReviewComme
     .map(entry => entry.comment);
 }
 
-// The comments by file: the shown document's first, then the others by path,
-// each in document order.
-export function reviewGroups(comments: readonly ReviewComment[], shownPath: string | null): ReviewGroup[] {
+// The shown document's comments, then the other files' by path, each in
+// document order.
+export function reviewSections(comments: readonly ReviewComment[], shownPath: string | null): ReviewSections {
   const byPath = new Map<string, ReviewComment[]>();
   for (const comment of comments) {
+    if (comment.path === shownPath) continue;
     const group = byPath.get(comment.path);
     if (group) group.push(comment);
     else byPath.set(comment.path, [comment]);
   }
-  return [...byPath.keys()]
-    .sort((a, b) => Number(b === shownPath) - Number(a === shownPath) || (a < b ? -1 : a > b ? 1 : 0))
-    .map(path => ({ path, comments: inDocumentOrder(byPath.get(path)!) }));
+  return {
+    shown: inDocumentOrder(comments.filter(comment => comment.path === shownPath)),
+    others: [...byPath.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).map(path => ({ path, comments: inDocumentOrder(byPath.get(path)!) })),
+  };
 }
 
-// The quote attachments a review becomes, one per comment: its quote followed
-// by its note, grouped and ordered as reviewGroups lists them. Sent, they
-// read as one message: every quote followed by its note.
+// The quote attachments "Send to chat" adds: one per comment on the shown
+// document, its quote followed by its note, in document order. Sent, they
+// read as one message: every quote followed by its note. Other files'
+// comments wait until their file is shown.
 export function reviewQuotes(comments: readonly ReviewComment[], shownPath: string | null): string[] {
-  return reviewGroups(comments, shownPath)
-    .flatMap(group => group.comments)
+  return reviewSections(comments, shownPath).shown
     .map(comment => {
       const parts = reviewAnchors(comment).map(anchor => ({
         lines: anchor.lines ?? null,

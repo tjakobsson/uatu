@@ -8,6 +8,12 @@
 // box only after a long press: held LONG_PRESS_MS without moving
 // DRAG_THRESHOLD_PX, it arms box mode, and the drag that follows draws the
 // box and does not scroll. An armed press released in place marks nothing.
+//
+// A browser can still take a touch in box mode for itself (iOS Safari pans
+// when an earlier small move went unrefused, or lifts a link for a drag) and
+// cancel its pointer. Its touch events go on until the finger lifts, so the
+// press follows them; a press with nothing left to follow marks the box drawn
+// so far.
 
 import { DRAG_THRESHOLD_PX, isDrag, type MarkPoint } from "./mark-set";
 
@@ -47,6 +53,14 @@ export function pressOutcome(state: PressState): PressOutcome {
   if (state === "pending") return "tap";
   if (state === "box") return "box";
   return "none";
+}
+
+// What a press does when the browser cancels its pointer: follow the touch's
+// own events (`touch`: a touch press, whose touch events go on), mark the box
+// drawn so far, or nothing.
+export function cancelOutcome(state: PressState, touch: boolean): "follow-touch" | Exclude<PressOutcome, "tap"> {
+  if (touch && pressBlocksScroll(state)) return "follow-touch";
+  return state === "box" ? "box" : "none";
 }
 
 // Whether the browser's touch scrolling must be held off: from the long press
