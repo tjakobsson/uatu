@@ -7,6 +7,8 @@ import { mountLayoutToolbar } from "../preview/layout";
 import { refreshOutline } from "../preview/outline";
 import { documentIndex } from "../shell/document-state";
 import { onSplitLayoutChange, previewPaneShown } from "../shell/split";
+import { activeTab, onActiveTabChange } from "../shell/tab-bar";
+import { uiMode } from "../shell/ui-mode";
 import "./preview.css";
 
 let unsubscribe: (() => void) | null = null;
@@ -54,19 +56,26 @@ export function renderMediaPreview(doc: DocumentMeta, epoch: string | null): voi
   // Preparation belongs to navigation. A subscriber must never undo Close.
   mediaPlayer.present(source);
   let mountedElement: HTMLMediaElement | null = null;
-  // A fold or a tall keyboard takes Preview's pane away, and the dock holds
-  // the picture meanwhile (media/dock.ts). When the pane comes back the
-  // picture returns to it, unless the dock was expanded to show it there.
-  let paneShown = previewPaneShown();
-  const stopSplit = onSplitLayoutChange(() => {
-    const returned = !paneShown;
-    paneShown = previewPaneShown();
-    if (!paneShown || !returned) return;
+  // A fold, a tall keyboard, the split turned off or another tab takes
+  // Preview off the screen, and the dock holds the picture meanwhile
+  // (media/dock.ts). When Preview is back, in its pane or on its own tab,
+  // the picture returns to it, unless the dock was expanded to show it there.
+  // Touch mode's own question. In desktop mode Preview never leaves, and a
+  // switch to touch layout is a return: the dock parks the picture on the
+  // way, before the split has shown Preview beside the tab it lands on.
+  const onScreen = () => uiMode() === "touch" && (activeTab() === "preview" || previewPaneShown());
+  let shown = onScreen();
+  const takeBack = () => {
+    const returned = !shown;
+    shown = onScreen();
+    if (!shown || !returned) return;
     const state = mediaPlayer.snapshot();
     if (!state.element || state.source?.id !== source.id || state.source.rootId !== source.rootId) return;
     if (document.getElementById("media-dock")?.hasAttribute("data-expanded")) return;
     mediaPlayer.attachElement(host);
-  });
+  };
+  const stopSplit = onSplitLayoutChange(takeBack);
+  const stopTab = onActiveTabChange(takeBack);
   const stopPlayer = mediaPlayer.subscribe(state => {
     const latest = latestSource();
     const same = state.source?.id === source.id && state.source.rootId === source.rootId;
@@ -84,5 +93,5 @@ export function renderMediaPreview(doc: DocumentMeta, epoch: string | null): voi
     else download.removeAttribute("href");
     download.hidden = !latest;
   });
-  unsubscribe = () => { stopPlayer(); stopSplit(); };
+  unsubscribe = () => { stopPlayer(); stopSplit(); stopTab(); };
 }

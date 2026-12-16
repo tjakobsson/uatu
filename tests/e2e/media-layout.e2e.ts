@@ -321,6 +321,46 @@ for (const engine of ["chromium", "webkit"] as const) {
     } finally { await browser.close(); }
   });
 
+  test(`${engine}: with the split turned off, Preview's own tab takes the picture back from the dock`, async ({ launchBrowser, request, baseURL }) => {
+    const browser = await launchBrowser(engine);
+    const display = DUO.unfoldedLandscape;
+    const page = await browser.newPage({ baseURL, viewport: display.viewport, hasTouch: true, isMobile: true });
+    try {
+      await request.post("/__e2e/reset", { data: { follow: false } });
+      await fs.writeFile(workspacePath("own-tab.mp4"), mp4Fixture());
+      const { token } = await request.get("/__e2e/terminal-token").then(response => response.json()) as { token: string };
+      await onDisplay(page, display);
+      await page.goto(`/?t=${encodeURIComponent(token)}`);
+      await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
+      await page.locator("#touch-tab-files").click();
+      await expect(page.locator("html")).toHaveAttribute("data-split", "side");
+      await treeRow(page, "own-tab.mp4").click();
+      await expect(page.locator(".media-preview")).toBeVisible();
+      await expect.poll(() => page.locator("video").evaluate((node: HTMLMediaElement) => Number.isFinite(node.duration) && node.duration > 2)).toBe(true);
+      await page.locator(".media-preview").getByRole("button", { name: "Play", exact: true }).click();
+      await expect.poll(() => page.locator("video").evaluate((node: HTMLMediaElement) => !node.paused)).toBe(true);
+      const picture = page.locator(".media-preview video");
+      await expect(picture).toBeVisible();
+      await picture.evaluate(node => { (window as unknown as { __ownTabMedia: Element }).__ownTabMedia = node; });
+      const sameAndPlaying = () => page.locator("video").evaluate((node: HTMLMediaElement) => node === (window as unknown as { __ownTabMedia: Element }).__ownTabMedia && !node.paused);
+      // The split turned off beside Files: Preview is gone and the dock holds the picture.
+      await page.locator("#split-toggle").click();
+      await expect(page.locator("html")).toHaveAttribute("data-split", "off");
+      await expect(page.locator("#media-dock video")).toBeVisible();
+      await expect.poll(sameAndPlaying).toBe(true);
+      // Preview on its own tab shows the clip again, in its frame.
+      await page.locator("#touch-tab-preview").click();
+      await expect(picture).toBeVisible();
+      await expect(page.locator("#media-dock video")).toHaveCount(0);
+      await expect(page.locator("video")).toHaveCount(1);
+      await expect.poll(sameAndPlaying).toBe(true);
+      // And gives it up again when another tab takes the screen.
+      await page.locator("#touch-tab-files").click();
+      await expect(page.locator("#media-dock video")).toBeVisible();
+      await expect.poll(sameAndPlaying).toBe(true);
+    } finally { await browser.close(); }
+  });
+
   test(`${engine}: in a split the player takes its room from both panes, compact and expanded`, async ({ launchBrowser, request, baseURL }, testInfo) => {
     const browser = await launchBrowser(engine);
     let display = DUO.unfoldedLandscape;

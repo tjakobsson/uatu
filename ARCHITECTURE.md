@@ -365,7 +365,8 @@ window brings on. The media dock
 stays one bar under both panes, its height an input to the layout so the panes
 keep their floors above it, and a video's picture stays in Preview while a
 pane shows it: the dock holds it while the pane is gone, and
-`media/preview.ts` takes it back when the pane returns. Where the platform
+`media/preview.ts` takes it back when Preview is on screen again, in a pane
+or on its own tab. Where the platform
 reports two segments, the panes take one each and the lower pane of a stack
 starts after the hinge (`--split-primary-top`). At rest a hinge with less
 than a pane's minimum on either side of it, a short or narrow segment or one

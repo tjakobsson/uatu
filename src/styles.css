@@ -13431,9 +13431,14 @@ html[data-ui-mode="touch"][data-status-corner] .preview-header {
   padding-right: max(1.75rem, var(--status-corner-width));
 }
 
+/* Where the text is large enough that the bar's one row does not fit in what
+   the cluster leaves, the buttons take a second row and none goes under it. */
 html[data-ui-mode="touch"][data-status-corner] #preview-find-slot .find-bar-inner {
   right: var(--status-corner-width);
   max-width: calc(100% - var(--status-corner-width));
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  row-gap: 0.25rem;
 }
 
 /* Under a rail the surfaces end at the bottom safe edge, where the bottom

@@ -1522,6 +1522,29 @@ test.describe("unfolded iPhone Duo in portrait", () => {
 test.describe("unfolded iPhone Duo in portrait: working in the stacked split", () => {
   const display = DUO.unfoldedPortrait;
 
+  test("Escape with focus on the divider closes Preview's find and stays on Terminal", async ({ page, request }) => {
+    await boot(page, request, display);
+    await openLong(page);
+    await page.locator("#touch-tab-terminal").click();
+    await waitForTerminalReady(page);
+    await page.locator("#split-toggle").click();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "stacked");
+    await page.locator("#preview h1").click();
+    await page.keyboard.press("ControlOrMeta+f");
+    await expect(page.locator("#preview-find-slot #find-query")).toBeFocused();
+    // Focus goes on to the divider, which is in neither pane.
+    await page.locator("#split-divider").focus();
+    await expect(page.locator("#split-divider")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#find-bar")).toBeHidden();
+    await expect(page.locator("html")).toHaveAttribute("data-active-tab", "terminal");
+    await expect(page.locator(".terminal-panel")).toBeVisible();
+    // With no find bar open, Escape there leaves the Terminal tab as it does anywhere.
+    await page.locator("#split-divider").focus();
+    await page.keyboard.press("Escape");
+    await expect(page.locator("html")).toHaveAttribute("data-active-tab", "preview");
+  });
+
   test("focus on the player's slider while the keyboard is up for Preview's find leaves Preview showing", async ({ page, request }) => {
     await boot(page, request, display);
     await fs.writeFile(workspacePath("split-audio.wav"), wavFixture(20));

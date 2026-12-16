@@ -250,6 +250,10 @@ While the software keyboard is open, the surface holding focus SHALL keep its in
 - **WHEN** Terminal is the active tab in a split and the user presses Escape in Preview's find field
 - **THEN** the find bar closes and Terminal stays the active tab
 
+#### Scenario: Escape after focus has left Preview's find beside the terminal
+- **WHEN** Terminal is the active tab in a split, Preview's find bar is open, focus has moved to the divider, and the user presses Escape
+- **THEN** the find bar closes and Terminal stays the active tab
+
 #### Scenario: Typing in a narrow Chat pane
 - **WHEN** Chat is 320 px wide beside Preview and the keyboard leaves 380 px visible
 - **THEN** the send button stays inside Chat's pane
@@ -296,6 +300,10 @@ Showing a surface in a pane, showing it alone, and hiding it SHALL use the same 
 #### Scenario: A playing video across a switch to touch layout
 - **WHEN** a video plays in desktop layout's Preview and a switch to touch layout lands on Chat beside Preview
 - **THEN** the same video is still playing and its picture is in the Preview pane
+
+#### Scenario: A playing video after the split is turned off
+- **WHEN** a video plays in the Preview pane, the split is turned off beside Files, and the user goes to Preview's tab
+- **THEN** the same video is still playing and its picture is in Preview, not in the dock
 
 ### Requirement: Preview keeps its functions inside a pane
 In a split, Preview SHALL scroll inside its own pane and the other pane SHALL NOT move with it. Its header and actions, the view-mode chooser, find, the outline, heading anchors, the diff view, and diagram and image viewers SHALL work as they do when Preview is alone. The header and the metadata card SHALL lay out for the pane's width: 640 CSS px or narrower gets a phone's layout. A document update from Follow or a file event SHALL appear in the pane without changing the active tab.

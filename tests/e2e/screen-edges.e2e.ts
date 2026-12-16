@@ -528,6 +528,27 @@ test.describe("the band beside the status cluster: iPhone Duo, unfoldedPortrait"
     await captureScreenshot(page, testInfo, "band-portrait-preview-find");
   });
 
+  test("with text twice the size, the find bar wraps beside the status cluster and none of it goes under", async ({ page, request }) => {
+    await boot(page, request, display);
+    // A browser whose text size is doubled: the bar's one row is wider than what the cluster leaves.
+    await page.evaluate(() => { document.documentElement.style.fontSize = "32px"; });
+    await page.locator("#touch-tab-files").click();
+    await treeRow(page, "long.md").click();
+    await expect(page.locator("#preview-title")).toHaveText("Long");
+    await page.evaluate(() => window.scrollTo(0, 900));
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+    await page.keyboard.press("ControlOrMeta+f");
+    await expect(page.locator("#find-query")).toBeVisible();
+    await page.keyboard.type("Paragraph");
+    await expect(page.locator("#find-next")).toBeEnabled();
+    const cluster = await page.evaluate(() => innerWidth - Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--status-corner-width")));
+    const controls = await page.locator(".find-bar-inner").evaluate(inner => Array.from(inner.querySelectorAll<HTMLElement>("#find-query, button"))
+      .filter(control => control.getClientRects().length > 0)
+      .map(control => ({ name: control.id || control.getAttribute("aria-label") || control.className, right: control.getBoundingClientRect().right })));
+    expect(controls.length).toBeGreaterThan(4);
+    for (const control of controls) expect(control.right, control.name).toBeLessThanOrEqual(cluster + 0.5);
+  });
+
   test("in a stacked split Preview is the pane at the top, and the surface below is as before", async ({ page, request }, testInfo) => {
     await boot(page, request, display);
     await page.locator("#touch-tab-chat").click();
