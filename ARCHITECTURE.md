@@ -348,7 +348,10 @@ reports two segments, the panes take one each and the lower pane of a stack
 starts after the hinge (`--split-primary-top`). With a keyboard up the panes
 are laid out in the visible area and follow it down the page
 (`--split-visual-top`), and Files, which has no viewport controller, ends at
-the keyboard with them (`--split-primary-bottom`).
+the keyboard with them (`--split-primary-bottom`). A surface hidden under
+Preview while its find field is typed in (`data-split-primary="hidden"`) is
+still the active tab: `chatSurfaceInView()` and the terminal's fit read the
+stamp, so Chat is not marked seen and the PTY keeps its grid.
 
 The e2e stand-ins for the iPhone Duo's displays are in
 `tests/e2e/foldable-helpers.ts`. Emulation does not reproduce the phone's

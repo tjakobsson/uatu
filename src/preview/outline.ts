@@ -257,6 +257,21 @@ function bottomChromeInset(): number {
   return tabBarBottomInset();
 }
 
+// In a split the sheet is lifted over Preview's pane, and the pane holds the
+// find bar: the sheet would cover an open bar. So the sheet starts under the
+// bar, wherever the header's height and the scroll position have put it.
+// Alone, the bar already draws over the sheet and nothing is needed.
+function splitShowsPreviewPane(): boolean {
+  const split = document.documentElement.getAttribute("data-split");
+  return split === "side" || split === "stacked";
+}
+
+function findBarBottomInPane(): number {
+  if (!splitShowsPreviewPane()) return 0;
+  const bar = document.querySelector<HTMLElement>("#preview-find-slot .find-bar:not([hidden]) .find-bar-inner");
+  return bar && bar.getClientRects().length > 0 ? bar.getBoundingClientRect().bottom + 4 : 0;
+}
+
 // Position and size the panel against the preview's SCROLLPORT — the box the
 // reader can actually see — in viewport coordinates, for both presentations.
 //
@@ -303,7 +318,7 @@ function layoutPanel(): void {
     // is the viewport, so this is the fullscreen sheet above the tab bar; on a
     // desktop with the terminal right-docked it covers the preview pane and
     // leaves the sidebar and terminal reachable, instead of blanketing both.
-    panel.style.setProperty("--outline-surface-top", `${Math.round(port.top)}px`);
+    panel.style.setProperty("--outline-surface-top", `${Math.round(Math.max(port.top, findBarBottomInPane()))}px`);
     panel.style.setProperty("--outline-surface-left", `${Math.round(shellRect.left)}px`);
     panel.style.setProperty("--outline-surface-width", `${Math.round(shellRect.width)}px`);
     panel.style.setProperty("--outline-surface-gap", `${Math.round(bottomGap)}px`);
@@ -587,6 +602,8 @@ function attachScrollSpy(scrollRoot: HTMLElement, eventTarget: EventTarget): voi
     scrollRafId = window.requestAnimationFrame(() => {
       scrollRafId = null;
       updateActiveHeading();
+      // Find's next match scrolls the pane under an open sheet, and the bar moves with the header.
+      if (open && panel?.dataset.presentation === "sheet" && splitShowsPreviewPane()) layoutPanel();
     });
   };
   eventTarget.addEventListener("scroll", scrollListener, { passive: true });
@@ -809,6 +826,16 @@ export function initOutline(): void {
     attributes: true,
     attributeFilter: ["class", "style"],
   });
+
+  // The find bar opening, closing, or moving to the terminal's slot changes
+  // where a sheet over a split pane may start.
+  const onFindBarChange = (): void => {
+    if (open) layoutPanel();
+  };
+  const findBar = document.getElementById("find-bar");
+  const findSlot = document.getElementById("preview-find-slot");
+  if (findBar) new MutationObserver(onFindBarChange).observe(findBar, { attributes: true, attributeFilter: ["hidden"] });
+  if (findSlot) new MutationObserver(onFindBarChange).observe(findSlot, { childList: true });
 
   outlineToggleButton.addEventListener("click", () => {
     ensurePanel();

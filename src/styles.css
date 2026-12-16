@@ -9880,7 +9880,12 @@ html[data-ui-mode="touch"][data-active-tab="files"] .sidebar {
   flex-direction: column;
   position: fixed;
   inset: 0;
-  bottom: var(--tab-bar-total);
+  /* Files has no viewport controller of its own. Where the split view lays
+     the screen out, a keyboard gives it the visible area's top and bottom
+     (shell/split.ts), so a search field stays in view and its results end at
+     the keyboard. Absent, these are the screen's top and the tab bar. */
+  top: var(--split-visual-top, 0px);
+  bottom: var(--split-primary-bottom, var(--tab-bar-total));
   z-index: 30;
   margin: 0;
   border: 0;
@@ -13127,17 +13132,8 @@ html[data-ui-mode="touch"][data-split="stacked"] :is(.sidebar, .chat-surface, .c
   --status-corner-height: 0px;
 }
 
-/* Files has no viewport controller of its own. While a keyboard is up the
-   split gives it the visible area's top and bottom, as it gives Preview, so
-   a search field stays in view and its results end at the keyboard. */
-html[data-ui-mode="touch"][data-split="side"][data-active-tab="files"] .sidebar {
-  top: var(--split-visual-top, 0px);
-  bottom: var(--split-primary-bottom, var(--tab-bar-total));
-}
-
 html[data-ui-mode="touch"][data-split="stacked"][data-active-tab="files"] .sidebar {
   top: var(--split-primary-top);
-  bottom: var(--split-primary-bottom, var(--tab-bar-total));
 }
 
 /* A player docked above the tab bar still takes its room from Files. */
@@ -13216,16 +13212,14 @@ html[data-split-preview="narrow"] .preview { margin-top: 0.75rem; padding: 0; bo
 
 /* The outline hangs off the main stack, beside the pane, so it has to be
    lifted over it. The pane is its own stacking context and holds the find
-   bar, which the sheet would then cover: the sheet starts under an open bar. */
+   bar, which the sheet would then cover: the sheet starts under an open bar,
+   which outline.ts measures. */
 html[data-ui-mode="touch"]:is([data-split="side"], [data-split="stacked"]) .uatu-outline {
   z-index: 21;
   /* The sheet is as wide as the pane, which clears the side insets by its
      position: padding for them again would leave a blank strip. */
   --usable-right: 0px;
   --usable-left: 0px;
-}
-html[data-ui-mode="touch"]:is([data-split="side"], [data-split="stacked"]):has(#preview-find-slot .find-bar:not([hidden])) .uatu-outline[data-presentation="sheet"] {
-  top: calc(var(--outline-surface-top, 0px) + 3.75rem);
 }
 
 /* A player docked above the tab bar takes its room from both panes. */

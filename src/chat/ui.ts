@@ -5893,7 +5893,7 @@ export function initChat(api = new ChatApiClient()): void {
     }
   };
   const surfaceObserver = new MutationObserver(handleChatSurfaceState);
-  surfaceObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-chat-panel", "data-active-tab", "data-ui-mode", "data-notification-chat"] });
+  surfaceObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-chat-panel", "data-active-tab", "data-ui-mode", "data-notification-chat", "data-split-primary"] });
   document.addEventListener("visibilitychange", handleChatSurfaceState);
   onWorkspaceCredentialRefresh(() => {
     if (bootstrapped) {

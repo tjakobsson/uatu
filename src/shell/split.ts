@@ -8,7 +8,7 @@
 //   --split-divider                         the line between the panes, px
 //   --split-primary-right                   side: from the divider to the right edge
 //   --split-primary-top                     stacked: where the lower pane starts, past a fold's hinge
-//   --split-primary-bottom                  from the window's bottom edge to the keyboard's top (absent with no keyboard)
+//   --split-primary-bottom                  from the window's bottom edge to the keyboard's top (absent with no keyboard; kept while typing hides Preview)
 //   --split-preview-left                    Preview's left edge
 //   --split-preview-bottom                  from Preview's bottom to the viewport's
 //   --split-visual-top                      how far the keyboard has moved the visible area down the page (absent at rest)
@@ -242,6 +242,10 @@ const NARROW_PREVIEW = 640;
 function describe(layout: SplitLayout, viewport: { width: number; height: number }, windowHeight: number, visualTop: number, typing: boolean): { attributes: Record<string, string | null>; properties: Record<string, string | null> } {
   const px = (value: number) => `${Math.round(value * 100) / 100}px`;
   const split = layout.arrangement !== "off" && layout.preview && layout.divider;
+  // A stack with no room for two panes above the keyboard shows the active
+  // surface alone until the keyboard closes. Files still needs the visible
+  // area's edges then: it has no viewport controller of its own.
+  const visibleArea = split || layout.single === "keyboard";
   return {
     attributes: {
       "data-split": layout.arrangement,
@@ -250,17 +254,17 @@ function describe(layout: SplitLayout, viewport: { width: number; height: number
       "data-split-preview": split && layout.preview!.width <= NARROW_PREVIEW ? "narrow" : null,
       "data-split-primary": split && layout.primaryHidden ? "hidden" : null,
     },
-    properties: split ? {
-      "--split-divider": px(layout.divider!.position + (layout.arrangement === "stacked" ? visualTop : 0)),
-      "--split-primary-right": layout.arrangement === "side" ? px(viewport.width - (layout.primary.left + layout.primary.width)) : null,
-      "--split-primary-top": layout.arrangement === "stacked" ? px(layout.primary.top + visualTop) : null,
-      // Files has no viewport controller of its own: while a keyboard is up it ends where the visible area does.
-      "--split-primary-bottom": typing ? px(Math.max(0, windowHeight - (layout.primary.top + layout.primary.height))) : null,
-      "--split-preview-left": px(layout.preview!.left),
+    properties: {
+      "--split-divider": split ? px(layout.divider!.position + (layout.arrangement === "stacked" ? visualTop : 0)) : null,
+      "--split-primary-right": split && layout.arrangement === "side" ? px(viewport.width - (layout.primary.left + layout.primary.width)) : null,
+      "--split-primary-top": split && layout.arrangement === "stacked" ? px(layout.primary.top + visualTop) : null,
+      // Files ends where the visible area does while a keyboard is up.
+      "--split-primary-bottom": visibleArea && typing ? px(Math.max(0, windowHeight - (layout.primary.top + layout.primary.height))) : null,
+      "--split-preview-left": split ? px(layout.preview!.left) : null,
       // From the window's bottom edge, which is the keyboard's top where the platform shortens the window for it.
-      "--split-preview-bottom": px(Math.max(0, windowHeight - (layout.preview!.top + layout.preview!.height))),
-      "--split-visual-top": visualTop > 0 ? px(visualTop) : null,
-    } : { "--split-divider": null, "--split-primary-right": null, "--split-primary-top": null, "--split-primary-bottom": null, "--split-preview-left": null, "--split-preview-bottom": null, "--split-visual-top": null },
+      "--split-preview-bottom": split ? px(Math.max(0, windowHeight - (layout.preview!.top + layout.preview!.height))) : null,
+      "--split-visual-top": visibleArea && visualTop > 0 ? px(visualTop) : null,
+    },
   };
 }
 
@@ -282,7 +286,9 @@ function syncControls(layout: SplitLayout, viewport: { width: number; height: nu
       divider.setAttribute("aria-valuemin", percent(layout.divider.min));
       divider.setAttribute("aria-valuemax", percent(layout.divider.max));
       divider.setAttribute("aria-valuenow", percent(layout.divider.position));
-      divider.toggleAttribute("aria-disabled", layout.divider.onFold);
+      // A fold holds it: said in words a screen reader reads, not as an empty attribute.
+      if (layout.divider.onFold) divider.setAttribute("aria-disabled", "true");
+      else divider.removeAttribute("aria-disabled");
       divider.tabIndex = layout.divider.onFold ? -1 : 0;
     }
   }

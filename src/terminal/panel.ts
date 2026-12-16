@@ -1914,6 +1914,9 @@ export function setupTerminalPanel(
       if (event.key === "Escape") {
         // Yield to an earlier capture handler that already consumed Escape.
         if (event.defaultPrevented) return;
+        // Beside Preview in a split, an Escape typed in Preview's pane is
+        // Preview's: its find bar closes on it, and the Terminal tab stays.
+        if (touchModeNow() && event.target instanceof Element && event.target.closest(".preview-shell")) return;
         const activeEntry = activePaneId ? panes.get(activePaneId) : undefined;
         const action = resolveTerminalEscapeAction({
           switcherOpen: isSwitcherOpen(),

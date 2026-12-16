@@ -420,6 +420,42 @@ test.describe("unfolded iPhone Duo in landscape: working in the split", () => {
     await captureScreenshot(page, testInfo, "split-landscape-find-narrow-pane");
   });
 
+  test("Find opened over the outline shows its field and buttons, with the document at the top and scrolled", async ({ page, request }, testInfo) => {
+    await boot(page, request, display);
+    await openLong(page);
+    await page.locator("#touch-tab-chat").click();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "side");
+    // Half the window is a pane of phone width: the header is two rows tall.
+    await expect(page.locator("html")).toHaveAttribute("data-split-preview", "narrow");
+    /** Every control of the bar that is covered by something outside the bar, at its centre. */
+    const covered = () => page.locator(".find-bar-inner").evaluate(inner => Array.from(inner.querySelectorAll<HTMLElement>("#find-query, button"))
+      .filter(control => control.getClientRects().length > 0 && getComputedStyle(control).visibility === "visible")
+      .filter(control => {
+        const rect = control.getBoundingClientRect();
+        const top = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+        return !top || !inner.contains(top);
+      })
+      .map(control => control.id || control.getAttribute("aria-label") || control.className));
+    for (const scrolled of [0, 1800]) {
+      await page.locator(".preview-shell").evaluate((shell, top) => { shell.scrollTop = top; }, scrolled);
+      await page.locator("#outline-toggle").click();
+      await expect(page.locator(".uatu-outline")).toBeVisible();
+      await page.keyboard.press("ControlOrMeta+f");
+      await expect(page.locator("#preview-find-slot #find-query")).toBeFocused();
+      expect(await covered(), `scrolled ${scrolled}`).toEqual([]);
+      // The outline is still there under the bar, with its own controls in reach.
+      const bar = await box(page, ".find-bar-inner");
+      const sheet = await box(page, ".uatu-outline");
+      expect(sheet.top, `scrolled ${scrolled}`).toBeGreaterThanOrEqual(bar.bottom - 0.5);
+      await expect(page.locator(".uatu-outline-close")).toBeInViewport({ ratio: 1 });
+      if (scrolled === 0) await captureScreenshot(page, testInfo, "split-landscape-outline-find");
+      await page.keyboard.press("Escape");
+      await expect(page.locator("#find-bar")).toBeHidden();
+      if (await page.locator(".uatu-outline").isVisible()) await page.locator(".uatu-outline-close").click();
+      await expect(page.locator(".uatu-outline")).toBeHidden();
+    }
+  });
+
   test("a picture tapped in the Preview pane before its source is picked opens the viewer once it is, with Chat still the tab", async ({ page, request }) => {
     const png = (width: number, height: number) => checkerboardPng(width, height).toString("base64");
     await boot(page, request, display, {
@@ -726,6 +762,109 @@ test.describe("unfolded iPhone Duo in portrait", () => {
     expect((await box(page, "#chat-surface")).top).toBeCloseTo(display.viewport.height / 2, 0);
   });
 
+  test("typing in Project Search with no room for two panes keeps Files inside the visible area", async ({ page, request }) => {
+    await boot(page, request, display);
+    await page.locator("#touch-tab-files").click();
+    await page.locator("#split-toggle").click();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "stacked");
+    const resting = await box(page, ".sidebar");
+    await page.keyboard.press("ControlOrMeta+Shift+f");
+    await expect(page.locator("#search-query")).toBeFocused();
+    await page.locator("#search-query").fill("document long enough to scroll");
+    await expect(page.locator("#search-summary")).toHaveText(/^\d+ results · 1 file$/, { timeout: 10_000 });
+    // 560 px visible, starting 300 px down the page: under two panes of 300,
+    // so Preview hides and Files is the one surface, from 300 to 860.
+    await keyboard(page, 560, 300);
+    await expect(page.locator("html")).toHaveAttribute("data-split", "off");
+    await expect(page.locator(".preview-shell")).toBeHidden();
+    await expect.poll(async () => (await box(page, ".sidebar")).top).toBeCloseTo(300, 0);
+    expect((await box(page, ".sidebar")).bottom).toBeCloseTo(860, 0);
+    const field = await box(page, "#search-query");
+    expect(field.top).toBeGreaterThanOrEqual(300);
+    expect(field.bottom).toBeLessThanOrEqual(860);
+    await page.locator(".search-hit").last().scrollIntoViewIfNeeded();
+    const last = await box(page, ".search-hit >> nth=-1");
+    expect(last.top).toBeGreaterThanOrEqual(300);
+    expect(last.bottom).toBeLessThanOrEqual(860.5);
+    // The keyboard goes: the stack is back, and Files is where it was.
+    await keyboard(page, null);
+    await expect(page.locator("html")).toHaveAttribute("data-split", "stacked");
+    await expect.poll(async () => (await box(page, ".sidebar")).top).toBeCloseTo(resting.top, 0);
+    expect((await box(page, ".sidebar")).bottom).toBeCloseTo(resting.bottom, 0);
+  });
+
+  test("a terminal hidden under Preview's find keeps its grid, and a reply that lands in a hidden Chat waits to be seen", async ({ page, request }) => {
+    await boot(page, request, display);
+    await openLong(page);
+    await page.locator("#touch-tab-terminal").click();
+    await page.locator("#split-toggle").click();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "stacked");
+    await waitForShell(page);
+    const host = page.locator(".terminal-pane-host").first();
+    // A program that prints its terminal's rows whenever they change, and
+    // counts its turns on one line. The typed line holds neither marker.
+    await typeInTerminal(page, "n=0; p=; while :; do s=$(stty size); [ \"$s\" = \"$p\" ] || { echo; echo \"grid-${s% *}x\"; p=$s; }; sleep 0.1; n=$((n+1)); printf '\\rturn-%s ' $n; done");
+    const shown = async () => await host.locator(".xterm").textContent() ?? "";
+    const turn = async () => Number(/turn-(\d+)/.exec(await shown())?.[1] ?? -1);
+    const grids = async () => (await shown()).match(/grid-\d+x/g) ?? [];
+    /** The program has been round its loop twice more, so it has seen the size its terminal has now. */
+    const twoTurns = async () => {
+      const from = await turn();
+      await expect.poll(turn).toBeGreaterThanOrEqual(from + 2);
+    };
+    await expect.poll(turn).toBeGreaterThanOrEqual(1);
+    const resting = await grids();
+    expect(resting.length).toBe(1);
+    const hideUnderFind = async () => {
+      await page.locator("#preview h1").click();
+      await page.keyboard.press("ControlOrMeta+f");
+      await expect(page.locator("#preview-find-slot #find-query")).toBeFocused();
+      await keyboard(page, 600);
+      await expect(page.locator("html")).toHaveAttribute("data-split-primary", "hidden");
+    };
+    const bringBack = async () => {
+      await keyboard(page, null);
+      await expect(page.locator("html")).not.toHaveAttribute("data-split-primary", /.*/);
+      // Escape in Preview's field closes find and leaves the active tab alone.
+      await page.keyboard.press("Escape");
+      await expect(page.locator("#find-bar")).toBeHidden();
+      await expect(page.locator("html")).toHaveAttribute("data-split", "stacked");
+    };
+    await hideUnderFind();
+    await expect(page.locator(".terminal-panel")).toBeHidden();
+    await twoTurns();
+    await bringBack();
+    await expect(page.locator("html")).toHaveAttribute("data-active-tab", "terminal");
+    await expect(page.locator(".terminal-panel")).toBeVisible();
+    await twoTurns();
+    // One size from start to here: the one it began with.
+    expect(await grids()).toEqual(resting);
+    // The program does see a change that is real: the split turned off gives it the whole height.
+    await page.locator("#split-toggle").click();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "off");
+    await expect.poll(async () => (await grids()).length).toBe(2);
+    await page.locator("#split-toggle").click();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "stacked");
+    await page.locator(".terminal-pane-host .xterm-helper-textarea").first().focus();
+    await page.keyboard.press("Control+c");
+
+    // The same state with Chat under Preview: a reply that lands is not seen yet.
+    await page.locator("#touch-tab-chat").click();
+    await expect(page.locator("#chat-surface")).toBeVisible();
+    await expect(page.locator("#chat-conversation-select")).not.toHaveValue("");
+    const conversationId = await page.locator("#chat-conversation-select").inputValue();
+    await expect(page.locator("#touch-tab-chat")).not.toHaveAttribute("data-badge", "");
+    await hideUnderFind();
+    await expect(page.locator("#chat-surface")).toBeHidden();
+    const landed = await request.post("/__e2e/chat", { data: { action: "item", conversationId, item: { id: "message:while-hidden", type: "assistant_message", createdAt: Date.now(), markdown: "Finished while Preview had the screen." } } });
+    expect(landed.ok()).toBe(true);
+    await expect(page.locator("#touch-tab-chat")).toHaveAttribute("data-badge", "");
+    // Chat comes back, the reply is on screen and the mark goes.
+    await bringBack();
+    await expect(page.locator('[data-chat-item-id="message:while-hidden"]')).toBeVisible();
+    await expect(page.locator("#touch-tab-chat")).not.toHaveAttribute("data-badge", "");
+  });
+
   test("a keyboard that moves the visible area down the page takes the stack with it", async ({ page, request }) => {
     await boot(page, request, display);
     await page.locator("#touch-tab-chat").click();
@@ -847,7 +986,8 @@ test.describe("a fold the platform reports", () => {
     expect((await box(page, ".preview-shell")).left).toBeCloseTo(584, 0);
     expect((await box(page, ".preview-shell")).right).toBeCloseTo(usableArea(display).right, 0);
     // The divider sits on the fold and is not the user's to move there.
-    await expect(page.locator("#split-divider")).toHaveAttribute("aria-disabled", "");
+    await expect(page.locator("#split-divider")).toHaveAttribute("aria-disabled", "true");
+    await expect(page.getByRole("separator", { name: "Resize the two panes", disabled: true })).toBeVisible();
     expect(await underInsets(page, display)).toEqual([]);
 
     // One surface still fills the usable area, across the fold.
@@ -860,7 +1000,7 @@ test.describe("a fold the platform reports", () => {
     // Opened flat: the stored ratio again.
     await report(page, null);
     await expect.poll(async () => (await box(page, ".sidebar")).right).toBeCloseTo(stored, 0);
-    await expect(page.locator("#split-divider")).not.toHaveAttribute("aria-disabled", "");
+    await expect(page.locator("#split-divider")).not.toHaveAttribute("aria-disabled", /.*/);
   });
 
   test("stacked: Preview fills the top segment and Chat the bottom one", async ({ page, request }) => {

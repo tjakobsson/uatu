@@ -114,6 +114,11 @@ When the platform reports that the viewport spans two segments, each pane SHALL 
 - **WHEN** the device reports two vertically stacked segments and the keyboard opens with at least 300 px left in each
 - **THEN** the divider stays on the boundary between the segments
 
+#### Scenario: A divider on a fold reads as disabled
+- **WHEN** a reported fold holds the divider
+- **THEN** assistive technology reads the divider as disabled
+- **AND** it reads as movable again when the report ends
+
 #### Scenario: Typing over a reported fold after the page moved
 - **WHEN** the device reports two vertically stacked segments and the keyboard moves the visible area down the page, with at least 300 px of it on each side of the boundary
 - **THEN** the divider stays on the boundary between the segments
@@ -148,6 +153,18 @@ While the software keyboard is open, the surface holding focus SHALL keep its in
 - **THEN** the field stays inside the visible area
 - **AND** the results end at the keyboard, where Preview's pane ends
 
+#### Scenario: Searching in Files with no room for two panes
+- **WHEN** the project search field has focus in a stacked split and the keyboard leaves less than 300 px a pane
+- **THEN** Preview hides and Files keeps its field and its results inside the visible area
+
+#### Scenario: A reply lands while Preview's find has the screen
+- **WHEN** Chat is hidden under Preview for its find field and the agent finishes a reply
+- **THEN** the reply counts as unseen until Chat shows again
+
+#### Scenario: Escape in Preview's find beside the terminal
+- **WHEN** Terminal is the active tab in a split and the user presses Escape in Preview's find field
+- **THEN** the find bar closes and Terminal stays the active tab
+
 #### Scenario: Typing in a narrow Chat pane
 - **WHEN** Chat is 320 px wide beside Preview and the keyboard leaves 380 px visible
 - **THEN** the send button stays inside Chat's pane
@@ -167,6 +184,10 @@ Showing a surface in a pane, showing it alone, and hiding it SHALL use the same 
 - **WHEN** Terminal moves from a full-width surface to a half-width pane
 - **THEN** its column count matches the pane's width
 
+#### Scenario: A terminal hidden for Preview's find
+- **WHEN** a program runs in Terminal in a stacked split and Preview takes the visible area for its find field
+- **THEN** the program's terminal keeps its columns and rows until Terminal shows again
+
 #### Scenario: A playing video across a fold
 - **WHEN** a video plays in the Preview pane, the device is folded, and it is unfolded again
 - **THEN** the same video is still playing and its picture is back in the Preview pane
@@ -181,6 +202,10 @@ In a split, Preview SHALL scroll inside its own pane and the other pane SHALL NO
 #### Scenario: A narrow Preview pane
 - **WHEN** Preview is in a pane 522 px wide on a 1268 px wide viewport
 - **THEN** its header stacks the title above the actions as it does on a phone
+
+#### Scenario: Find over the outline
+- **WHEN** the outline is open over a Preview pane and the user opens find
+- **THEN** the find field and its buttons show above the outline, whether the document is at its top or scrolled
 
 #### Scenario: Outline navigation
 - **WHEN** the user picks a heading from the outline in a split
