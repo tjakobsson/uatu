@@ -15869,6 +15869,14 @@ html[data-ui-mode="touch"] pre.uatu-source-pre .uatu-cl.has-pr-thread[data-pr-li
   content: ""; position: absolute; inset: 50% 0 auto; height: 44px; transform: translateY(-50%);
 }
 
+/* Marked lines side by side: each takes the taps within its own bounds. A
+   later line paints over an earlier line's band, so its band starts at its
+   own top rather than reaching up into the marked line above; the earlier
+   band reaching down is covered by the later line itself. */
+html[data-ui-mode="touch"] pre.uatu-source-pre .uatu-cl.has-pr-thread[data-pr-line-thread] + .uatu-cl.has-pr-thread[data-pr-line-thread]::after {
+  top: 0; height: calc(50% + 22px); transform: none;
+}
+
 /* Rendered: the block holding a thread's line, a bar beside it and a marker
    at its top right that opens the thread in Diff (read-only). The marker
    sits in a zero-height anchor before the block, so the block's own

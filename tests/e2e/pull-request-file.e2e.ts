@@ -797,6 +797,36 @@ test.describe("touch", () => {
     await expect(page.locator('#preview [data-thread-id="thread-639-docs"]')).toBeVisible();
   });
 
+  test("two marked Source lines side by side: each takes the taps within its own bounds", async ({ page, request }) => {
+    await resetTouchGithub(page, request);
+    // Line 3 holds #639's thread; a pending comment of the reviewer's
+    // marks line 4 below it.
+    await addPendingComment(page, 639, "docs/terminal.md", 4);
+    await page.goto("/?pr=639&path=docs/terminal.md");
+    await page.locator("#view-source").click();
+    const upper = page.locator('#preview .uatu-cl.has-pr-thread[data-ln="3"]');
+    const lower = page.locator('#preview .uatu-cl.has-pr-thread.has-pr-pending[data-ln="4"]');
+    await expect(upper).toBeVisible();
+    await expect(lower).toBeVisible();
+    // Every point of a marked line is its own, the edge beside the other
+    // included; the bands still reach the plain lines beyond them.
+    const owner = (y: number) => page.evaluate(y => {
+      const line = document.querySelector<HTMLElement>('#preview .uatu-cl[data-ln="3"]')!;
+      const hit = document.elementFromPoint(line.getBoundingClientRect().left + line.getBoundingClientRect().width / 2, y);
+      return hit?.closest<HTMLElement>(".uatu-cl")?.dataset.ln ?? null;
+    }, y);
+    const a = (await upper.boundingBox())!;
+    const b = (await lower.boundingBox())!;
+    for (const offset of [1, a.height / 2, a.height - 1]) expect(await owner(a.y + offset)).toBe("3");
+    for (const offset of [1, b.height / 2, b.height - 1]) expect(await owner(b.y + offset)).toBe("4");
+    expect(await owner(a.y - 10)).toBe("3");
+    expect(await owner(b.y + b.height + 10)).toBe("4");
+    // A tap in the lower part of line 3 opens line 3's thread.
+    await page.touchscreen.tap(a.x + a.width / 2, a.y + a.height - 2);
+    await expect(page.locator("#view-diff")).toHaveAttribute("aria-checked", "true");
+    await expect(page.locator('#preview [data-thread-id="thread-639-docs"]')).toBeVisible();
+  });
+
   test("the title row's number opens Conversation in one tap, and Back returns to the file", async ({ page, request }) => {
     await request.post("/__e2e/reset", { data: { git: true, github: true } });
     await page.goto("/");
