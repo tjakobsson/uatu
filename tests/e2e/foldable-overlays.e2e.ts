@@ -210,6 +210,14 @@ for (const name of ["folded", "unfoldedPortrait"] as const) {
       });
       await expectInside(page, display, [".stale-client-notice-message", ".stale-client-notice-action"]);
       expect(await underInsets(page, display)).toEqual([]);
+      // Beside a rail, not over it: every tab is still the element under its own middle.
+      if (await page.locator("html").getAttribute("data-tab-bar") !== "bottom") {
+        const covered = await page.locator("#touch-tab-bar button").evaluateAll(tabs => tabs.filter(tab => {
+          const box = tab.getBoundingClientRect();
+          return box.width > 0 && !tab.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+        }).map(tab => tab.id));
+        expect(covered).toEqual([]);
+      }
       await captureScreenshot(page, testInfo, `overlay-${name}-stale-client-notice`);
     });
 

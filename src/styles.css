@@ -6078,7 +6078,8 @@ html[data-ui-mode="touch"]:not([data-active-tab="preview"], [data-split="side"],
    this bundle mismatches the server and one automatic reload didn't fix it.
    Fixed to the viewport bottom so it survives any pane layout, and never
    auto-dismisses. Created by shell/freshness.ts. Its background runs to the
-   screen's edges; the message and Reload stay inside the usable area. */
+   screen's edges, or to the rail when the tab bar is one; the message and
+   Reload stay inside the usable area. */
 .stale-client-notice {
   position: fixed;
   bottom: 0;
@@ -13379,6 +13380,17 @@ html[data-ui-mode="touch"][data-tab-bar="rail-right"] .media-dock {
 }
 
 html[data-ui-mode="touch"][data-tab-bar="rail-left"] .media-dock {
+  left: var(--device-safe-left);
+  --usable-left: 0px;
+}
+
+/* So does the stale-client notice: the rail's tabs stay in reach beside it. */
+html[data-ui-mode="touch"][data-tab-bar="rail-right"] .stale-client-notice {
+  right: var(--device-safe-right);
+  --usable-right: 0px;
+}
+
+html[data-ui-mode="touch"][data-tab-bar="rail-left"] .stale-client-notice {
   left: var(--device-safe-left);
   --usable-left: 0px;
 }
