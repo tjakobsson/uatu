@@ -479,10 +479,17 @@ export class OpenCodeV2Provider implements ChatProvider {
     // fingerprints the normalized timeline rows each message yields: a cursor
     // survives appended messages and content-only edits, not a removed or
     // replaced earlier row (including file_change or shell command identities).
-    const positions = TimelinePositions.of(visible.map(message =>
-      messageRowsIdentity(messageIdentity(message), normalizeStoredMessage(message, true))));
-    const end = positions.resolve(cursor);
+    // The rows include the worker identities the history fold first yields at
+    // each message, which a message read alone cannot see: a rewrite that
+    // drops a launch's background state removes its task row.
     const normalized = await this.backgroundHistory(sessionId, visible, signal, controlRead, true, optionalEnrichment, complete, source, executionLiveness);
+    const foldRows = visible.map(() => [] as { id: string }[]);
+    for (const [id, index] of normalized.origins) foldRows[index]!.push({ id });
+    const positions = TimelinePositions.of(visible.map((message, index) => {
+      const rows = normalizeStoredMessage(message, true), own = new Set(rows.map(row => row.id));
+      return messageRowsIdentity(messageIdentity(message), [...rows, ...foldRows[index]!.filter(row => !own.has(row.id))]);
+    }));
+    const end = positions.resolve(cursor);
     const allNormalized = boundaryIndex >= 0 ? await this.backgroundHistory(sessionId, complete, signal, controlRead, true, optionalEnrichment, complete, source, executionLiveness) : normalized;
     // An optional prefix omission is not native visibility evidence. A full
     // fold may recover that metadata, but only rows first introduced by the

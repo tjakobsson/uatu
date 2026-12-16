@@ -11,6 +11,7 @@ import { InvalidQuestionAnswerError, ReversibleHistoryTargetError } from "../../
 import { createOpenCodeV2Provider, formAnswerFromChoices, type OpenCodeV2Provider } from "./provider";
 import { ChatAdapter, SteerAlreadyDeliveredError, SteerWithdrawalUnconfirmedError } from "../../adapter";
 import { ProviderUpdateCoalescer } from "../../coalescer";
+import { HistoryChangedError } from "../../history-position";
 import { conversationTotals } from "../../conversation-totals";
 import { compactWorkers, workerSummary } from "../../compact-work";
 import { workerState, workerExecutionClockRuns, workerCanStop, workerStateLabel } from "../../worker-state";
@@ -13240,4 +13241,40 @@ describe("OpenCodeV2Provider accounts", () => {
     shellID = "sh_2";
     await expect(instance.listMessages("ses_fp", { cursor: first.nextCursor, limit: 2 })).rejects.toThrow("history changed");
   });
+});
+
+test("history positions fingerprint the worker rows the history fold yields: removing one conflicts, an append does not", async () => {
+  const fixture = JSON.parse(readFileSync(path.join(import.meta.dir, "../../../../tests/fixtures/opencode-v2/background-2.0.29.json"), "utf8"));
+  const user = { id: "msg_user", type: "user", time: { created: 90 }, text: "next" };
+  const later = { id: "msg_later", type: "user", time: { created: 95 }, text: "later" };
+  // The same message and call ids, without the shell state that makes the
+  // call a background launch.
+  const rewritten = structuredClone(fixture.shell);
+  rewritten.content[0].state.metadata = {};
+  rewritten.content[0].state.content = [];
+  let history: unknown[] = [fixture.shell, user];
+  const server = fakeOpenCode({
+    "GET /api/session/ses_parent": () => session("ses_parent"),
+    "GET /api/session/ses_parent/message": () => ({ data: history, cursor: {} }),
+    "GET /api/session/ses_parent/inbox": () => ({ data: [] }),
+    "GET /api/session/active": () => ({}),
+  });
+  const taskId = "task:v2:ses_parent:call_shell";
+  const read = async (options: { cursor?: string; limit: number }) => {
+    // A fresh provider each time: the cursor alone must carry the prefix.
+    const provider = server.provider();
+    try { return await provider.listMessages("ses_parent", { timeline: true, ...options }); }
+    finally { await provider.dispose(); }
+  };
+  const latest = await read({ limit: 1 });
+  expect(latest.nextCursor).toBeDefined();
+
+  history = [fixture.shell, user, later];
+  const appended = await read({ cursor: latest.nextCursor, limit: 1 });
+  expect(appended.items.map(item => item.id)).toContain(taskId);
+
+  history = [rewritten, user, later];
+  const full = await read({ limit: 100 });
+  expect(full.items.map(item => item.id)).not.toContain(taskId);
+  await expect(read({ cursor: latest.nextCursor, limit: 1 })).rejects.toBeInstanceOf(HistoryChangedError);
 });
