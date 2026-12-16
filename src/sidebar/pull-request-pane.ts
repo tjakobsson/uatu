@@ -518,14 +518,16 @@ function stateCard(tone: "danger" | "attention" | "neutral", title: string, body
 }
 
 // Whether the pane holds the element (#pr-pane-paused) that says why writes
-// wait: the stale line while rate-limited or unreachable, else, in a
-// read-only session, a screen-reader note beside the Review button.
+// wait: the stale line while sending is paused (rate-limited or
+// unreachable), else, in a read-only session, a screen-reader note beside the
+// Review button. A read-only session's writes are off, not paused, also
+// while its data is stale: the stale line then says only how old it is.
 function writesReasonShown(summary: GithubSummary): boolean {
-  return summary.status === "rate-limited" || summary.status === "unavailable" || readOnlyNoteShown(summary);
+  return githubSendingPaused(summary) || readOnlyNoteShown(summary);
 }
 
 function readOnlyNoteShown(summary: GithubSummary): boolean {
-  return summary.readOnly === true && summary.status !== "rate-limited" && summary.status !== "unavailable" && summary.status !== "no-credential";
+  return summary.readOnly === true && summary.status !== "no-credential";
 }
 
 // Stale data over a pull request: one line, so the summary and the actions
@@ -537,9 +539,13 @@ function staleLine(shownNumber: number): string {
   const running = retry?.status === "running";
   const note = retryNoticeText(retry, summary.status, clockTimeWithSeconds);
   // When sending can resume, if GitHub said.
+  // (A read-only session's writes are off, not paused: the line says only
+  // how old the data is.)
+  const paused = githubSendingPaused(summary);
   const resetsAt = rateLimitResetsAt(summary);
-  return `<div class="pr-pane-stale" role="status" title="${escapeHtmlAttribute(`${notice.title}. ${notice.why} Showing #${shownNumber} as it was then; sending is paused.`)}">
-      <span id="pr-pane-paused"><strong>${summary.status === "rate-limited" ? "Rate-limited" : "GitHub unreachable"}</strong> · sending paused${resetsAt ? ` until ${escapeHtml(clockTime(resetsAt))}` : ""} · as of ${escapeHtml(clockTime(summary.checkedAt))}</span>
+  const pausedText = paused ? ` · sending paused${resetsAt ? ` until ${escapeHtml(clockTime(resetsAt))}` : ""}` : "";
+  return `<div class="pr-pane-stale" role="status" title="${escapeHtmlAttribute(`${notice.title}. ${notice.why} Showing #${shownNumber} as it was then${paused ? "; sending is paused" : ""}.`)}">
+      <span${paused ? ` id="pr-pane-paused"` : ""}><strong>${summary.status === "rate-limited" ? "Rate-limited" : "GitHub unreachable"}</strong>${pausedText} · as of ${escapeHtml(clockTime(summary.checkedAt))}</span>
       <button type="button" class="gh-link-button" data-pr-action="retry"${running ? " disabled" : ""}>${running ? "Retrying…" : "Retry"}</button>
       ${note && !running ? `<span class="pr-retry-note">${escapeHtml(note)}</span>` : ""}
     </div>`;

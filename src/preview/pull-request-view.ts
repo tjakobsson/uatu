@@ -45,7 +45,7 @@
 // leaving a pull request with a pending review says the review is still
 // pending and where to find it.
 
-import { retryNoticeText, sendBlockedReason, staleNotice } from "../github/availability";
+import { githubSendingPaused, retryNoticeText, sendBlockedReason, staleNotice } from "../github/availability";
 import { githubApi, GithubRequestError } from "../github/client";
 import { errorMessage, pullRequestStore } from "../github/pull-request-store";
 import {
@@ -794,7 +794,7 @@ function renderBanner(view: Mounted): void {
   const running = retry?.status === "running";
   const hadFocus = banner.contains(document.activeElement);
   banner.innerHTML = `<strong>${escapeHtml(notice.title)}.</strong> ${escapeHtml(notice.why)} Showing #${view.number} as of ${escapeHtml(clockTime(summary.checkedAt))}.
-    <button type="button" class="gh-button" data-pr-retry${running ? " disabled" : ""}>${running ? "Retrying…" : "Retry"}</button>${retryText && !running ? `<span class="pr-retry-note">${escapeHtml(retryText)}</span>` : ""}<span class="pr-muted">Comments and reviews are paused; drafts are kept.</span>`;
+    <button type="button" class="gh-button" data-pr-retry${running ? " disabled" : ""}>${running ? "Retrying…" : "Retry"}</button>${retryText && !running ? `<span class="pr-retry-note">${escapeHtml(retryText)}</span>` : ""}<span class="pr-muted">${githubSendingPaused(summary) ? "Comments and reviews are paused; drafts are kept." : "Writes are off for this session; drafts are kept."}</span>`;
   banner.querySelector("[data-pr-retry]")!.addEventListener("click", () => void pullRequestStore.retry());
   // Focus on Retry stays on it across the retry's re-renders (a disabled
   // button can't hold it: the banner does meanwhile).

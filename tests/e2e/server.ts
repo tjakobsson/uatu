@@ -1155,6 +1155,13 @@ const inner = Bun.serve({
       const body = (await request.json().catch(() => ({}))) as { action?: string };
       if (body.action === "own-pull-request") return makeOwnPullRequest(body as OwnPullRequestBody);
       if (body.action === "push-head") return pushOwnPullRequestHead(body as { files?: Record<string, string> });
+      // `{ action: "rate-limit", on }`: GitHub refuses every request (a
+      // primary limit resetting in 15 min) until `on: false`.
+      if (body.action === "rate-limit") {
+        if (!e2eGithubTransport) return Response.json({ error: "reset with github: \"transport\" first" }, { status: 409 });
+        e2eGithubTransport.setRateLimit((body as { on?: boolean }).on === false ? null : { kind: "primary", resetAt: Date.now() + 15 * 60_000 });
+        return Response.json({ ok: true });
+      }
       return Response.json({ error: "unknown action" }, { status: 400 });
     }
     if (pathname === "/__e2e/terminal-sessions-delay") {

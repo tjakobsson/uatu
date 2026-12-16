@@ -32,7 +32,7 @@
 import { FileTree } from "@pierre/trees";
 
 import { githubApi, GithubRequestError } from "../github/client";
-import { staleNotice } from "../github/availability";
+import { githubSendingPaused, staleNotice } from "../github/availability";
 import { pullRequestStore } from "../github/pull-request-store";
 import { clockTime } from "../github/present";
 import { escapeHtml, escapeHtmlAttribute } from "../shared/html";
@@ -263,7 +263,7 @@ export function renderPullRequestScope(): void {
   barElement.innerHTML = `
     <span class="pr-scope-label" title="${escapeHtmlAttribute(`Files changed in pull request #${number}${pr ? `: ${pr.title}` : ""}`)}">PR #${number}</span>
     <span class="pr-scope-title${pr ? " is-pr-title" : ""}"${pr ? ` title="${escapeHtmlAttribute(pr.title)}"` : ""}>${pr ? escapeHtml(pr.title) : failure ? (pullRequestStore.detailMissing(number) ? `No pull request #${number}` : `Couldn't read #${number}`) : "Reading GitHub…"}</span>
-    ${stale ? `<span class="pr-scope-status" role="status" title="${escapeHtmlAttribute(stale.why)}"><strong>${escapeHtml(stale.title)}.</strong> Showing #${number} as of ${escapeHtml(clockTime(summary!.checkedAt))}; sending is paused.</span>` : ""}`;
+    ${stale ? `<span class="pr-scope-status" role="status" title="${escapeHtmlAttribute(stale.why)}"><strong>${escapeHtml(stale.title)}.</strong> Showing #${number} as of ${escapeHtml(clockTime(summary!.checkedAt))}${githubSendingPaused(summary) ? "; sending is paused" : ""}.</span>` : ""}`;
   if (!detail) {
     treeElement.hidden = true;
     messageElement.hidden = false;

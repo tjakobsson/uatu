@@ -287,6 +287,40 @@ test.describe("desktop", () => {
     await expect(dialog.locator("[data-submit-reason]")).toHaveText("Writes are off for this session.");
   });
 
+  test("a read-only session that is rate-limited says how old its data is, never that sending is paused: writes are off", async ({ page, request }) => {
+    await request.post("/__e2e/reset", { data: { git: true, github: "transport", githubMode: "read" } });
+    await signIn(page, request);
+    await page.goto("/?pr=42");
+    await expect(page.locator("#preview-title")).not.toBeEmpty();
+    await openPullRequestPane(page);
+    const paneReview = pane(page).locator('.pr-pane-actions [data-pr-action="review"]');
+    await expect(paneReview).toBeVisible();
+    // GitHub refuses from now on. Refresh re-reads #42, which meets the
+    // limit; the summary read on return then says it.
+    expect((await request.post("/__e2e/github", { data: { action: "rate-limit" } })).ok()).toBe(true);
+    const detailRead = page.waitForResponse(response => new URL(response.url()).pathname.endsWith("/api/github/pull-request"));
+    await page.getByRole("button", { name: "Refresh pull request from GitHub" }).click();
+    await detailRead;
+    await page.evaluate(() => {
+      const now = Date.now;
+      Date.now = () => now() + 60_000;
+      window.dispatchEvent(new Event("focus"));
+    });
+    const stale = pane(page).locator(".pr-pane-stale");
+    await expect(stale).toContainText(/Rate-limited · as of \d{1,2}:\d{2}/);
+    await expect(stale).not.toContainText("paused");
+    expect(await stale.getAttribute("title")).not.toContain("paused");
+    await expect(paneReview.locator("svg")).toHaveCount(0);
+    await expect(paneReview).toHaveAccessibleDescription(/^Writes are off for this session/);
+    const banner = page.locator("[data-pr-banner]");
+    await expect(banner).toContainText("GitHub rate limit reached");
+    await expect(banner).toContainText("Writes are off for this session; drafts are kept.");
+    await expect(banner).not.toContainText("paused");
+    const scope = page.locator(".pr-scope-status");
+    await expect(scope).toContainText("GitHub rate limit reached");
+    await expect(scope).not.toContainText("paused");
+  });
+
   test("a Finish review left open while sending is paused follows when it resumes: the notice goes and the pending comments can be changed again, focus kept", async ({ page, request }) => {
     await resetGithub(page, request);
     await addPendingComment(page, 639, "docs/terminal.md", 5);
