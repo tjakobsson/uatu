@@ -213,7 +213,9 @@ export class PullRequestStore {
     if (repositoryChanged || (repository?.metadata.branch ?? null) !== this.state.branch) this.knownBranchNumber = undefined;
     this.state = { ...this.state, repositoryId: repository?.id ?? null, branch: repository?.metadata.branch ?? null };
     if (repositoryChanged) {
+      // Numbers repeat across repositories: nothing read for one stands for another.
       this.details.clear();
+      this.detailFailures.clear();
       this.knownPending.clear();
       // The first snapshot keeps a pick the URL made during boot.
       if (previousRepositoryId !== null) this.selected = null;

@@ -318,6 +318,25 @@ describe("PullRequestStore repository choice", () => {
     }
   });
 
+  test("a detail failure for a number in one repository is not said for that number in another", async () => {
+    const { githubApi } = await import("./client");
+    const original = { summary: githubApi.summary, pullRequest: githubApi.pullRequest };
+    githubApi.summary = async repositoryId => repositoryId === "/docs" ? summary("octo-org", "docs") : summary("octo-org", "uatu");
+    githubApi.pullRequest = async () => { throw new GithubRequestError(404, "No such pull request.", "missing"); };
+    try {
+      const store = new PullRequestStore();
+      store.syncRepositories([snapshot("/uatu", "uatu", "main"), snapshot("/docs", "docs", "feat/search")]);
+      await store.loadDetail(7).catch(() => undefined);
+      expect(store.detailError(7)).toBe("No such pull request.");
+      expect(store.detailMissing(7)).toBe(true);
+      store.chooseRepository("/docs");
+      expect(store.detailError(7)).toBeNull();
+      expect(store.detailMissing(7)).toBe(false);
+    } finally {
+      Object.assign(githubApi, original);
+    }
+  });
+
   test("a choice made before the snapshots arrive (a pull request URL at boot) applies when they do", async () => {
     const { githubApi } = await import("./client");
     const original = githubApi.summary;
