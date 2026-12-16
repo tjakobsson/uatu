@@ -441,8 +441,12 @@ test.describe("another repository's pull requests", () => {
 test.describe("another repository's pull requests on a phone", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
 
-  test("expanded by a tap, 44px rows and actions; View lands in that repository's checkout", async ({ hub, hubContext }, testInfo) => {
+  test("expanded by a tap, 44px rows and actions; View lands in that repository's checkout, its Preview in front", async ({ hub, hubContext }, testInfo) => {
     const page = await hubContext.newPage();
+    // beacon's page was last left on Files, the tab it restores.
+    await page.goto(`${hub.origin}/s/beacon/`);
+    await tapCentre(page, page.locator("#touch-tab-files"));
+    await expect(page.locator("#touch-tab-files")).toHaveAttribute("aria-selected", "true");
     await openAtlas(hub, page);
     await openWorkspaceSwitcher(page, { tap: true });
     await expectTouchTarget(expander(page, "beacon"), "beacon's pull requests", { width: 0, height: 44 });
@@ -460,6 +464,13 @@ test.describe("another repository's pull requests on a phone", () => {
     await expect.poll(() => new URL(page.url()).searchParams.get("pr")).toBe("211");
     expect(new URL(page.url()).pathname).toBe("/s/beacon/");
     await expect(page.locator("#switcher-button")).toHaveAccessibleName(/Working in beacon, main\. Viewing pull request 211/);
+    // The pull request is what was asked for: Preview comes forward with it.
+    await expect(page.locator("#touch-tab-preview")).toHaveAttribute("aria-selected", "true");
+    await expect(page.locator("#preview-title")).toHaveText("fix(projection): clamp latitude at the poles");
+    // A reload keeps the tab the reader is on.
+    await tapCentre(page, page.locator("#touch-tab-files"));
+    await page.reload();
+    await expect(page.locator("#touch-tab-files")).toHaveAttribute("aria-selected", "true");
   });
 });
 

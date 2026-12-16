@@ -55,6 +55,7 @@ import {
   type WorkspaceActivityMap,
 } from "./checkout-model";
 import { trackHubLocation } from "./hub-return";
+import { noteViewIntent } from "./view-intent";
 import { awaitConfirmedLive, holdManualReload, liveChannel } from "./live";
 import { setCurrentSessionRunning } from "./session-running";
 import { refreshSwitcher, registerSwitcherHub, type SwitcherHub, type SwitcherHubFacts } from "./switcher";
@@ -400,9 +401,12 @@ export function initHubNav(): void {
         });
       });
     },
-    // View a pull request in another workspace: that workspace's page on it.
+    // View a pull request in another workspace: that workspace's page on it,
+    // its Preview in front (view-intent.ts).
     openPullRequestIn: (id, number) => {
-      hubNavigation(`${hubWorkspaceUrl(id)}?pr=${number}`);
+      const url = `${hubWorkspaceUrl(id)}?pr=${number}`;
+      noteViewIntent(url);
+      hubNavigation(url);
     },
     footerLinks: () => [
       { label: "Hub dashboard", href: hubUrl("/") },

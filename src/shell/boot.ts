@@ -44,6 +44,8 @@ import {
   renderSurfacePreview,
   revealArrivedFile,
 } from "./url";
+import { takeViewIntent } from "./view-intent";
+import { revealPreviewSurface } from "./tab-bar";
 
 export async function loadInitialState(onWorkspaceReady?: () => void) {
   // Decode the requested URL path BEFORE fetching state so we can decide
@@ -55,6 +57,8 @@ export async function loadInitialState(onWorkspaceReady?: () => void) {
   // scroll has nothing to scroll to.
   const initialHash = window.location.hash;
   const hasExplicitRoute = Boolean(urlRelativePath || initialHash);
+  // The switcher's View in another workspace brought the reader here.
+  const viewIntent = takeViewIntent();
 
   // Before any rendering: the tracker sets the theme-color meta for the
   // resolved scheme and starts listening for OS scheme flips (mermaid and
@@ -125,6 +129,7 @@ export async function loadInitialState(onWorkspaceReady?: () => void) {
     pullRequestStore.chooseRepository(initialPullRequestPreview.repositoryId);
     pullRequestStore.select(initialPullRequestPreview.number);
     revealArrivedFile(initialPullRequestPreview);
+    if (viewIntent) revealPreviewSurface();
   } else if (awaitedPullRequest !== null) {
     setFollowEnabled(false);
     setSelectedId(null);
@@ -140,6 +145,7 @@ export async function loadInitialState(onWorkspaceReady?: () => void) {
       else renderEmptyPreview("No document selected", "Waiting for viewable files");
     });
     directLinkMessage = { title: `Pull request #${awaitedPullRequest}`, body: "Reading the repository…" };
+    if (viewIntent) revealPreviewSurface();
   } else if (!hasExplicitRoute && readSelectionCleared()) {
     clearDocumentSelection();
     setFollowEnabled(false);
