@@ -1,0 +1,242 @@
+// What opens over a touch surface stays inside the usable area
+// (touch-navigation, "Overlays clear a side inset"): one check per overlay on
+// an iPhone Duo's cover display, whose status column takes 112 px of the
+// right edge, and on its inner display in portrait, whose status area is a
+// band along the top that sheets, dialogs and notices keep whole.
+//
+// The chat configuration sheet and the find bar are in
+// foldable-layout.e2e.ts, the workspace switcher, the worktree dialog and the
+// attention notices in foldable-layout-hub.e2e.ts.
+
+import type { APIRequestContext, Page } from "@playwright/test";
+
+import { captureScreenshot } from "./evidence";
+import { expect, test } from "./fixtures";
+import { DUO, edgesOf, onDisplay, underInsets, usableArea, type Display } from "./foldable-helpers";
+import { checkerboardPng, expectViewerOpen, tapDiagramOpen } from "./media-viewer-helpers";
+import { waitForTerminalReady } from "./terminal-helpers";
+import { treeRow } from "./tree-helpers";
+
+const LONG = `# Long\n\n${Array.from({ length: 60 }, (_, index) => `## Section ${index} with a heading long enough to reach the right edge of a narrow panel\n\nLine ${index} of a paragraph that is long enough to reach the right edge of the page on the widest display.`).join("\n\n")}\n`;
+
+type Boot = { /** Chat on the OpenCode 2.x fake, which answers a side question and runs workers. */ workers?: boolean };
+
+async function boot(page: Page, request: APIRequestContext, display: Display, options: Boot = {}): Promise<void> {
+  await request.post("/__e2e/reset", { data: { follow: false, extras: { "long.md": LONG } } });
+  const chat = options.workers
+    ? await request.post("/__e2e/chat", { data: { action: "agents", stack: "opencode-v2", backgroundPreview: true } })
+    : await request.post("/__e2e/chat", { data: { action: "seed", title: "Overlays", items: [
+      { id: "message:first", type: "user_message", createdAt: 1, text: "A conversation" },
+    ], older: [] } });
+  expect(chat.ok()).toBe(true);
+  const { token } = await request.get("/__e2e/terminal-token").then(response => response.json()) as { token: string };
+  await onDisplay(page, display);
+  await page.goto(`/?t=${encodeURIComponent(token)}`);
+  await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
+  await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "touch");
+}
+
+/** Chat in front with a conversation of its own, on the OpenCode 2.x fake. */
+async function newConversation(page: Page): Promise<string> {
+  await page.locator("#touch-tab-chat").click();
+  // A press while the chat is still loading starts nothing.
+  await expect(page.locator("#chat-state")).not.toContainText("Loading chat");
+  await page.getByRole("button", { name: "New conversation", exact: true }).click();
+  await expect(page.locator("#chat-conversation-select")).not.toHaveValue("");
+  return page.locator("#chat-conversation-select").inputValue();
+}
+
+/** The box of the first element `selector` matches. */
+const box = (page: Page, selector: string) => page.locator(selector).first().evaluate(element => {
+  const rect = element.getBoundingClientRect();
+  return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
+});
+
+/** Each of `selectors` is shown and its whole box is inside the usable area. */
+async function expectInside(page: Page, display: Display, selectors: string[]): Promise<void> {
+  const area = usableArea(display);
+  for (const selector of selectors) {
+    await expect(page.locator(selector).first(), selector).toBeVisible();
+    const rect = await box(page, selector);
+    expect(rect.left, `${selector} left`).toBeGreaterThanOrEqual(area.left - 0.5);
+    expect(rect.top, `${selector} top`).toBeGreaterThanOrEqual(area.top - 0.5);
+    expect(rect.right, `${selector} right`).toBeLessThanOrEqual(area.right + 0.5);
+    expect(rect.bottom, `${selector} bottom`).toBeLessThanOrEqual(area.bottom + 0.5);
+  }
+}
+
+/** What is under an inset while an overlay that covers the screen is open. It keeps the whole
+ *  top inset. A popover or a notice leaves the surface showing, which may use the band beside a
+ *  status cluster: those are checked with `expectInside` and the surface's own rule. */
+const clear = (page: Page, display: Display) => underInsets(page, display, undefined, { overlay: true });
+
+test.use({ hasTouch: true, isMobile: true });
+
+for (const name of ["folded", "unfoldedPortrait"] as const) {
+  const display = DUO[name];
+
+  test.describe(`overlays on an iPhone Duo, ${name}`, () => {
+    test("the image viewer keeps its caption and its controls inside the usable area", async ({ page, request }, testInfo) => {
+      await boot(page, request, display);
+      await page.locator("#touch-tab-chat").click();
+      await expect(page.locator("#chat-send")).toBeVisible();
+      const uploaded = page.waitForResponse(response => response.url().includes("/attachments") && response.request().method() === "POST");
+      // Wider than the screen, so the fitted image reaches as far as the viewer lets it.
+      await page.locator("#chat-attach-input").setInputFiles({ name: "a screenshot with a long name that the caption shows in full.png", mimeType: "image/png", buffer: checkerboardPng(1600, 400) });
+      expect((await uploaded).status()).toBe(201);
+      await page.locator("#chat-attachments .chat-attachment-view").click();
+      await expectViewerOpen(page);
+      // The image may run under an inset. What is read and pressed may not.
+      await expectInside(page, display, [".media-viewer-caption", ".media-viewer-toolbar", ".media-viewer-close"]);
+      expect(await clear(page, display)).toEqual([]);
+      await captureScreenshot(page, testInfo, `overlay-${name}-image-viewer`);
+    });
+
+    test("the diagram viewer keeps its controls inside the usable area", async ({ page, request }, testInfo) => {
+      await boot(page, request, display);
+      await page.locator("#touch-tab-files").click();
+      await treeRow(page, "diagram.md").click();
+      await expect(page.locator("#preview-path")).toHaveText("diagram.md");
+      await page.locator("#touch-tab-preview").click();
+      await tapDiagramOpen(page);
+      await expectInside(page, display, [".media-viewer-toolbar", ".media-viewer-close"]);
+      expect(await clear(page, display)).toEqual([]);
+      await captureScreenshot(page, testInfo, `overlay-${name}-diagram-viewer`);
+    });
+
+    test("the side answer keeps its text and its close control inside the usable area", async ({ page, request }, testInfo) => {
+      await boot(page, request, display, { workers: true });
+      await newConversation(page);
+      await page.route("**/aside", route => route.fulfill({ json: { text: `# Side answer\n\n${"A paragraph of the answer that is long enough to wrap at the right edge of the reader on any display.\n\n".repeat(30)}` } }));
+      await page.locator("#chat-input").fill("/btw Summarize it");
+      await page.locator("#chat-send").tap();
+      const ready = page.locator("#chat-aside-ready");
+      await expect(ready).toHaveText("Side answer ready");
+      await page.locator("#chat-input").blur();
+      await ready.tap();
+      await expect(page.locator("#chat-aside-dialog")).toBeVisible();
+      await expectInside(page, display, ["#chat-aside-dialog", "#chat-aside-close"]);
+      expect(await clear(page, display)).toEqual([]);
+      await captureScreenshot(page, testInfo, `overlay-${name}-side-answer`);
+    });
+
+    test("the action confirmation keeps its text and its buttons inside the usable area", async ({ page, request }, testInfo) => {
+      await boot(page, request, display, { workers: true });
+      const conversationId = await newConversation(page);
+      await page.locator("#chat-input").fill("Start parent");
+      const accepted = page.waitForResponse(response => response.url().endsWith("/prompts"));
+      await page.locator("#chat-send").tap();
+      expect((await accepted).ok()).toBe(true);
+      // A blocking worker and a detached one: Stop then stops the parent only, and asks first.
+      for (const background of [false, true]) {
+        expect((await request.post("/__e2e/chat", { data: { action: "opencode", op: "launchWorker", conversationId, background } })).ok()).toBe(true);
+      }
+      await page.getByRole("button", { name: "Stop parent", exact: true }).tap();
+      const dialog = page.getByRole("dialog", { name: "Stop parent?", exact: true });
+      await expect(dialog).toBeVisible();
+      await expectInside(page, display, ["#chat-action-confirm", "#chat-action-confirm-accept"]);
+      expect(await clear(page, display)).toEqual([]);
+      await captureScreenshot(page, testInfo, `overlay-${name}-action-confirmation`);
+      await dialog.getByRole("button", { name: "Cancel", exact: true }).tap();
+      await expect(dialog).toBeHidden();
+    });
+
+    test("the Files options popover keeps its controls inside the usable area", async ({ page, request }, testInfo) => {
+      await boot(page, request, display);
+      await page.locator("#touch-tab-files").click();
+      await expect(page.locator(".sidebar")).toBeVisible();
+      await page.getByRole("button", { name: "Files options", exact: true }).click();
+      await expect(page.getByRole("checkbox", { name: "Show ignored files" })).toBeVisible();
+      // The popover is placed under its button once it has opened.
+      const trigger = await box(page, ".files-options-trigger");
+      await expect.poll(async () => (await box(page, ".files-options-content")).top).toBeGreaterThanOrEqual(trigger.bottom);
+      await expectInside(page, display, [".files-options-content"]);
+      expect(await underInsets(page, display)).toEqual([]);
+      await captureScreenshot(page, testInfo, `overlay-${name}-files-options`);
+    });
+
+    test("the outline keeps its filter and its headings inside the usable area", async ({ page, request }, testInfo) => {
+      await boot(page, request, display);
+      await page.locator("#touch-tab-files").click();
+      await treeRow(page, "long.md").click();
+      await expect(page.locator("#preview-title")).toHaveText("Long");
+      await page.locator("#touch-tab-preview").click();
+      await expect(page.locator("html")).toHaveAttribute("data-active-tab", "preview");
+      await page.locator("#outline-toggle").click();
+      await expect(page.locator(".uatu-outline")).toBeVisible();
+      await expectInside(page, display, [".uatu-outline-head button", ".uatu-outline-filter", ".uatu-outline-link", ".uatu-outline-list"]);
+      if (name === "folded") {
+        // A sheet over the document: as wide as the room between the insets,
+        // with no second inset inside it, and down to the bottom safe edge.
+        // The rail beside it is a column of tabs, not a strip to end above.
+        await expect(page.locator(".uatu-outline")).toHaveAttribute("data-presentation", "sheet");
+        const area = usableArea(display);
+        const sheet = await box(page, ".uatu-outline");
+        expect(sheet.left).toBeCloseTo(area.left, 0);
+        expect(sheet.right).toBeCloseTo(area.right, 0);
+        expect(sheet.bottom).toBeCloseTo(area.bottom, 0);
+        expect((await box(page, ".uatu-outline-head")).right).toBeCloseTo(area.right, 0);
+      }
+      // The outline leaves Preview's header showing, which may sit in the
+      // band beside a status cluster. Under a rail the page behind the sheet
+      // scrolls as a whole and runs on under the bottom inset, where the
+      // sheet paints its colour over it: the bottom is checked on the
+      // sheet's own list above.
+      expect(await underInsets(page, display, edgesOf(display).tabBar === "bottom" ? undefined : ["top", "right", "left"])).toEqual([]);
+      await captureScreenshot(page, testInfo, `overlay-${name}-outline`);
+    });
+
+    test("the stale-client notice keeps its message and Reload inside the usable area", async ({ page, request }, testInfo) => {
+      await boot(page, request, display);
+      await page.locator("#touch-tab-chat").click();
+      await expect(page.locator("#chat-send")).toBeVisible();
+      // The notice as shell/freshness.ts builds it. A build mismatch cannot be
+      // staged here: the server's next state payload reports the same build as
+      // the page and takes the notice down again.
+      await page.evaluate(() => {
+        const notice = document.createElement("div");
+        notice.id = "stale-client-notice";
+        notice.className = "stale-client-notice";
+        notice.setAttribute("role", "alert");
+        const message = document.createElement("span");
+        message.className = "stale-client-notice-message";
+        message.textContent = "This page is running a different build than the server (0.0.0-e2e+abcdef0). Reload to update.";
+        const action = document.createElement("button");
+        action.type = "button";
+        action.className = "stale-client-notice-action";
+        action.textContent = "Reload";
+        notice.append(message, action);
+        document.body.appendChild(notice);
+      });
+      await expectInside(page, display, [".stale-client-notice-message", ".stale-client-notice-action"]);
+      expect(await underInsets(page, display)).toEqual([]);
+      await captureScreenshot(page, testInfo, `overlay-${name}-stale-client-notice`);
+    });
+
+    test("the terminal transcript keeps its text and Done inside the usable area", async ({ page, request }, testInfo) => {
+      await boot(page, request, display);
+      await page.locator("#touch-tab-terminal").click();
+      const host = await waitForTerminalReady(page);
+      await page.evaluate(() => {
+        document.querySelector<HTMLTextAreaElement>(".terminal-pane-host .xterm-helper-textarea")?.focus();
+      });
+      // Lines past the end of the screen and one wider than it.
+      await page.keyboard.type("seq 1 80; printf '%0500d\\n' 0; printf 'overlay-%s-ready\\n' sheet");
+      await page.keyboard.press("Enter");
+      await expect.poll(() => host.locator(".xterm").textContent()).toContain("overlay-sheet-ready");
+      await page.getByRole("button", { name: "Select terminal text" }).click();
+      const transcript = page.locator("body > .terminal-transcript");
+      await expect(transcript).toBeVisible();
+      // The transcript is a page of its own and opens scrolled to its end.
+      await expect.poll(() => page.evaluate(() => Math.abs(document.documentElement.scrollHeight - window.innerHeight - window.scrollY) <= 2)).toBe(true);
+      await expectInside(page, display, [".terminal-transcript-return"]);
+      expect(await clear(page, display), "at its end").toEqual([]);
+      await captureScreenshot(page, testInfo, `overlay-${name}-terminal-transcript`);
+      // At its start the header is at the top, and the text runs on under
+      // the bottom inset as any page's does.
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
+      expect(await underInsets(page, display, ["top", "right", "left"], { overlay: true }), "at its start").toEqual([]);
+    });
+  });
+}

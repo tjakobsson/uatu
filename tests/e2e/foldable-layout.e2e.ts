@@ -139,6 +139,36 @@ test.describe("a phone with no side inset that rests at scale 1", () => {
   });
 });
 
+// The division by the resting scale is made where the insets are defined, so
+// desktop mode gets it too: an iPhone Duo's inner display held in landscape,
+// switched to the desktop layout.
+test.describe("desktop mode on a display that rests at 0.75", () => {
+  const display = DUO.unfoldedLandscape;
+
+  test("an 84 point column pads the shell by 112 px", async ({ page, request }, testInfo) => {
+    await request.post("/__e2e/reset");
+    await page.addInitScript(() => localStorage.setItem("uatu:presentation:v1:%2F:uatu:ui-mode", "desktop"));
+    await onDisplay(page, display);
+    await page.goto("/");
+    await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
+    await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "desktop");
+    const insets = cssInsets(display);
+    expect(insets.right).toBe(112);
+    await expect(page.locator(".app-shell")).toHaveCSS("padding-right", "112px");
+    const padding = await page.locator(".app-shell").evaluate(element => {
+      const style = getComputedStyle(element);
+      return { top: parseFloat(style.paddingTop), bottom: parseFloat(style.paddingBottom), left: parseFloat(style.paddingLeft) };
+    });
+    expect(padding.top).toBe(0);
+    expect(padding.left).toBe(0);
+    expect(padding.bottom).toBeCloseTo(insets.bottom, 1);
+    // The panes end where the padding starts.
+    expect((await box(page, ".preview-shell")).right).toBeLessThanOrEqual(display.viewport.width - 112 + 0.5);
+    expect((await box(page, ".sidebar")).bottom).toBeLessThanOrEqual(display.viewport.height - insets.bottom + 0.5);
+    await captureScreenshot(page, testInfo, "foldable-unfoldedLandscape-desktop-mode");
+  });
+});
+
 // After a fold with the keyboard up, or in a rotation, the platform can go on
 // reporting a short or panned visual viewport that it does not draw. Once the
 // display has changed shape, a keyboard is believed only while a field has

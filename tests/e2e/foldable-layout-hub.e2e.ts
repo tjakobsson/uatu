@@ -1,28 +1,77 @@
 // The parts of foldable-layout.e2e.ts only a Hub has: the workspace switcher
-// over a session page, and the Hub's own pages. An installed app covers the
+// over a session page, what opens from it, the notice for a question in
+// another workspace, and the Hub's own pages. An installed app covers the
 // whole screen (the status bar style in each page's head), so these pages pad
 // by the device's insets themselves.
 
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 
+import { QUIET_BEFORE_NOTICE_MS } from "../../src/shell/attention-notice";
 import { captureScreenshot } from "./evidence";
-import { DUO, onDisplay, underInsets, usableArea } from "./foldable-helpers";
-import { expect, openWorkspaceSwitcher, test } from "./hub-fixtures";
+import { DUO, cssInsets, onDisplay, paintedColour, underInsets, usableArea, type Display } from "./foldable-helpers";
+import { childChatControl, expect, openWorkspaceSwitcher, test, type HubE2EInfo } from "./hub-fixtures";
 
-test.use({ hubWorktrees: true, hubWorkspaces: ["atlas"], hasTouch: true, isMobile: true });
+// atlas is the session on screen. borealis is where a question waits.
+test.use({ hubWorktrees: true, hubWorkspaces: ["atlas", "borealis"], hasTouch: true, isMobile: true });
 test.describe.configure({ timeout: 90_000 });
 
 const statusBarStyle = (page: Page) => page.locator('meta[name="apple-mobile-web-app-status-bar-style"]').getAttribute("content");
+
+const rect = (locator: Locator) => locator.first().evaluate(element => {
+  const box = element.getBoundingClientRect();
+  return { left: box.left, right: box.right, top: box.top, bottom: box.bottom, width: box.width, height: box.height };
+});
+
+/** The whole box of each of `locators` is shown inside the usable area. */
+async function expectInside(display: Display, locators: Record<string, Locator>): Promise<void> {
+  const area = usableArea(display);
+  for (const [name, locator] of Object.entries(locators)) {
+    await expect(locator.first(), name).toBeVisible();
+    const box = await rect(locator);
+    expect(box.left, `${name} left`).toBeGreaterThanOrEqual(area.left - 0.5);
+    expect(box.top, `${name} top`).toBeGreaterThanOrEqual(area.top - 0.5);
+    expect(box.right, `${name} right`).toBeLessThanOrEqual(area.right + 0.5);
+    expect(box.bottom, `${name} bottom`).toBeLessThanOrEqual(area.bottom + 0.5);
+  }
+}
+
+/** The atlas session page on `display`, connected, in touch mode. */
+async function openSession(page: Page, hub: HubE2EInfo, display: Display): Promise<void> {
+  await onDisplay(page, display);
+  await page.goto(`${hub.origin}/s/atlas/`);
+  await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
+  await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "touch");
+}
+
+/** A permission request waiting in borealis. Returns what answers it. */
+async function askInBorealis(hub: HubE2EInfo, itemId: string): Promise<() => Promise<void>> {
+  const workspace = hub.workspaces.find(entry => entry.id === "borealis")!;
+  const permission = (status: "pending" | "resolved") => ({
+    id: itemId, type: "permission", createdAt: 10, requestId: itemId, action: "bash", resources: ["rm -rf build"], status,
+    ...(status === "resolved" ? { outcome: "approved-once" } : {}),
+  });
+  const seeded = (await childChatControl(workspace, { action: "seed", title: "Needs an answer", items: [] })) as { conversation: { id: string } };
+  await childChatControl(workspace, { action: "item", conversationId: seeded.conversation.id, item: permission("pending") });
+  return async () => { await childChatControl(workspace, { action: "item", conversationId: seeded.conversation.id, item: permission("resolved") }); };
+}
+
+/**
+ * A question counts as new only once the other workspace has read quiet for
+ * QUIET_BEFORE_NOTICE_MS since this page's first activity report. Nothing
+ * happens when that time is up, so there is no event to wait for.
+ */
+async function quietBaseline(page: Page): Promise<void> {
+  await expect(page.locator("#switcher-button")).toBeVisible();
+  await expect(page.locator("#switcher-button")).not.toHaveAttribute("aria-label", /awaiting/);
+  await page.waitForTimeout(QUIET_BEFORE_NOTICE_MS + 100);
+}
 
 for (const name of ["folded", "foldedLandscape", "unfoldedLandscape", "unfoldedPortrait"] as const) {
   const display = DUO[name];
 
   test(`iPhone Duo, ${name}: the switcher keeps its controls inside the usable area`, async ({ hub, hubContext }, testInfo) => {
     const page = await hubContext.newPage();
-    await onDisplay(page, display);
-    await page.goto(`${hub.origin}/s/atlas/`);
-    await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
-    await expect(page.locator("html")).toHaveAttribute("data-ui-mode", "touch");
+    await openSession(page, hub, display);
     expect(await statusBarStyle(page)).toBe("black-translucent");
     await openWorkspaceSwitcher(page);
     await expect(page.locator("#switcher-search")).toBeVisible();
@@ -30,6 +79,13 @@ for (const name of ["folded", "foldedLandscape", "unfoldedLandscape", "unfoldedP
     // The footer says which build this is and when it was made.
     await expect(page.locator("#switcher-footer .switcher-build")).toHaveText(/ · built .*\d{4}.* \d{2}:\d{2}$/);
     await captureScreenshot(page, testInfo, `foldable-${name}-switcher`);
+    if (name === "folded" || name === "unfoldedLandscape") {
+      // The page follows the system's theme as it changes.
+      await page.emulateMedia({ colorScheme: "dark" });
+      await expect(page.locator("#hub-menu")).toBeVisible();
+      expect(await underInsets(page, display), "dark").toEqual([]);
+      await captureScreenshot(page, testInfo, `rail-${name}-switcher-dark`);
+    }
   });
 
   test(`iPhone Duo, ${name}: the Hub's pages pad by the insets`, async ({ hub, hubContext }, testInfo) => {
@@ -60,18 +116,12 @@ for (const name of ["unfoldedLandscape", "unfoldedPortrait"] as const) {
 
   test(`iPhone Duo, ${name}: the split control and the workspace switcher share the tab bar`, async ({ hub, hubContext }, testInfo) => {
     const page = await hubContext.newPage();
-    await onDisplay(page, display);
-    await page.goto(`${hub.origin}/s/atlas/`);
-    await expect(page.locator("#connection-state .connection-label")).toHaveText("Connected");
+    await openSession(page, hub, display);
     await page.locator("#touch-tab-chat").click();
     if (name === "unfoldedPortrait") await page.locator("#split-toggle").click();
     await expect(page.locator("html")).toHaveAttribute("data-split", name === "unfoldedPortrait" ? "stacked" : "side");
     const area = usableArea(display);
-    const rect = (selector: string) => page.locator(selector).evaluate(element => {
-      const box = element.getBoundingClientRect();
-      return { left: box.left, right: box.right, top: box.top, bottom: box.bottom };
-    });
-    const [terminal, split, switcher] = [await rect("#touch-tab-terminal"), await rect("#split-toggle"), await rect("#switcher-button")];
+    const [terminal, split, switcher] = [await rect(page.locator("#touch-tab-terminal")), await rect(page.locator("#split-toggle")), await rect(page.locator("#switcher-button"))];
     // Four tabs, then the split control, then the switcher: none over another.
     if (name === "unfoldedLandscape") {
       // A rail in the status column: one under the other, above the bottom inset.
@@ -98,6 +148,157 @@ for (const name of ["unfoldedLandscape", "unfoldedPortrait"] as const) {
     await page.keyboard.press("Escape");
     await expect(page.locator(".preview-shell")).toBeVisible();
     await expect(page.locator("#chat-surface")).toBeVisible();
+  });
+}
+
+test("iPhone Duo, folded: the switcher button and its badge sit in the rail below the tabs", async ({ hub, hubContext }, testInfo) => {
+  const display = DUO.folded;
+  const area = usableArea(display);
+  const page = await hubContext.newPage();
+  await openSession(page, hub, display);
+  await expect(page.locator("html")).toHaveAttribute("data-tab-bar", "rail-right");
+  const answer = await askInBorealis(hub, "permission:rail-badge");
+  try {
+    const button = page.locator("#switcher-button");
+    const badge = button.locator(".hub-activity-badge");
+    await expect(badge).toBeVisible();
+    await expect(badge).toHaveClass(/is-awaiting/);
+    await expect(badge).toHaveText("1");
+    await expect(button).toHaveAttribute("aria-label", /1 workspace awaiting your reply/);
+    const [terminal, cell, mark] = [await rect(page.locator("#touch-tab-terminal")), await rect(button), await rect(badge)];
+    // The last cell of the rail: under the tabs, inside the inset, down to the bottom safe edge.
+    expect(cell.top).toBeGreaterThanOrEqual(terminal.bottom - 0.5);
+    expect(cell.left).toBeGreaterThanOrEqual(area.right - 0.5);
+    expect(cell.right).toBeLessThanOrEqual(display.viewport.width + 0.5);
+    expect(cell.bottom).toBeCloseTo(area.bottom, 0);
+    expect(cell.width).toBeGreaterThanOrEqual(44);
+    expect(cell.height).toBeGreaterThanOrEqual(44);
+    // The badge is inside its button.
+    expect(mark.left).toBeGreaterThanOrEqual(cell.left - 0.5);
+    expect(mark.right).toBeLessThanOrEqual(cell.right + 0.5);
+    expect(mark.top).toBeGreaterThanOrEqual(cell.top - 0.5);
+    expect(mark.bottom).toBeLessThanOrEqual(cell.bottom + 0.5);
+    // A press on the cell's middle reaches the button.
+    expect(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest("#switcher-button") !== null, { x: (cell.left + cell.right) / 2, y: (cell.top + cell.bottom) / 2 })).toBe(true);
+    await captureScreenshot(page, testInfo, "rail-folded-hub-switcher");
+  } finally {
+    await answer();
+  }
+});
+
+for (const name of ["folded", "unfoldedPortrait"] as const) {
+  const display = DUO[name];
+
+  test(`iPhone Duo, ${name}: the notice for a question elsewhere stays inside the usable area`, async ({ hub, hubContext }, testInfo) => {
+    const page = await hubContext.newPage();
+    await openSession(page, hub, display);
+    await quietBaseline(page);
+    const answer = await askInBorealis(hub, `permission:notice-${name}`);
+    try {
+      const notice = page.locator('.attention-notice[data-workspace-id="borealis"]');
+      const parts = { notice, Open: notice.getByRole("link", { name: "Open" }), Dismiss: notice.locator(".attention-notice-dismiss") };
+      // Over Preview and Files the notice is at the bottom. The surface under
+      // it may use the band beside a status cluster, so the surfaces' rule
+      // checks the page and the notice's own box is held to the usable area.
+      await page.locator("#touch-tab-files").click();
+      await expect(page.locator(".sidebar")).toBeVisible();
+      await expectInside(display, parts);
+      expect(await underInsets(page, display), "over Files").toEqual([]);
+      await captureScreenshot(page, testInfo, `overlay-${name}-attention-notice-files`);
+      // Over Chat and Terminal it is at the top, below the whole top inset.
+      await page.locator("#touch-tab-chat").click();
+      await expect(page.locator("#chat-surface")).toBeVisible();
+      await expectInside(display, parts);
+      expect(await underInsets(page, display), "over Chat").toEqual([]);
+      await captureScreenshot(page, testInfo, `overlay-${name}-attention-notice-chat`);
+    } finally {
+      await answer();
+    }
+  });
+
+  test(`iPhone Duo, ${name}: the worktree menu and dialog opened from the switcher stay inside the usable area`, async ({ hub, hubContext }, testInfo) => {
+    const page = await hubContext.newPage();
+    await openSession(page, hub, display);
+    await openWorkspaceSwitcher(page);
+    await page.getByRole("button", { name: "New worktree in atlas", exact: true }).click();
+    const menu = page.getByRole("menu", { name: "Create worktree" });
+    await expectInside(display, { menu, "first item": menu.getByRole("menuitem").first(), "last item": menu.getByRole("menuitem").last() });
+    await menu.getByRole("menuitem", { name: "New branch / worktree", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: /New branch/ });
+    // The dialog's content is in a shadow tree, which a probe of the page
+    // does not see into: its box and its buttons are measured themselves.
+    await expectInside(display, {
+      dialog,
+      Name: dialog.getByLabel("Name", { exact: true }),
+      Cancel: dialog.getByRole("button", { name: "Cancel", exact: true }),
+      Create: dialog.getByRole("button", { name: "Create", exact: true }),
+    });
+    expect(await underInsets(page, display, undefined, { overlay: true })).toEqual([]);
+    await captureScreenshot(page, testInfo, `overlay-${name}-worktree-dialog`);
+  });
+
+  test(`iPhone Duo, ${name}: the worktree menu and dialog on the dashboard stay inside the usable area`, async ({ hub, hubContext }, testInfo) => {
+    const page = await hubContext.newPage();
+    await onDisplay(page, display, { documents: true });
+    await page.goto(`${hub.origin}/`);
+    await page.getByRole("button", { name: "Add worktree to atlas", exact: true }).click();
+    const menu = page.getByRole("menu", { name: "Create worktree" });
+    await expectInside(display, { menu, "first item": menu.getByRole("menuitem").first(), "last item": menu.getByRole("menuitem").last() });
+    await menu.getByRole("menuitem", { name: "New branch / worktree", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: /New branch/ });
+    await expectInside(display, {
+      dialog,
+      Name: dialog.getByLabel("Name", { exact: true }),
+      Cancel: dialog.getByRole("button", { name: "Cancel", exact: true }),
+      Create: dialog.getByRole("button", { name: "Create", exact: true }),
+    });
+    await captureScreenshot(page, testInfo, `overlay-${name}-hub-worktree-dialog`);
+  });
+}
+
+// The Hub's pages follow the system's theme. Folded, the status column is no
+// element's: the page's own background shows there, in either theme.
+for (const scheme of ["light", "dark"] as const) {
+  const display = DUO.folded;
+  const background = scheme === "dark" ? "rgb(13, 17, 23)" : "rgb(255, 255, 255)";
+
+  /** No control or text under an inset, and the status column painted in the page's colour from top to bottom. */
+  async function expectColumnIsThePage(page: Page, label: string): Promise<void> {
+    expect(await underInsets(page, display), label).toEqual([]);
+    expect(await page.evaluate(() => getComputedStyle(document.documentElement).backgroundColor), label).toBe(background);
+    const column = display.viewport.width - cssInsets(display).right / 2;
+    for (const share of [0.05, 0.3, 0.6, 0.95]) {
+      const y = Math.round(display.viewport.height * share);
+      expect(await paintedColour(page, column, y), `${label}, the column ${y} px down`).toBe(background);
+    }
+  }
+
+  test(`iPhone Duo, folded, ${scheme}: the login page keeps clear of the status column, which is the page's colour`, async ({ hub, browser }, testInfo) => {
+    const context = await browser.newContext({ viewport: display.viewport, hasTouch: true, isMobile: true, colorScheme: scheme });
+    try {
+      const page = await context.newPage();
+      await onDisplay(page, display, { documents: true });
+      await page.goto(`${hub.origin}/login`);
+      await expect(page.locator("input[type=password]")).toBeVisible();
+      await expectColumnIsThePage(page, "login");
+      await captureScreenshot(page, testInfo, `foldable-folded-hub-login-${scheme}`);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test(`iPhone Duo, folded, ${scheme}: the dashboard and settings keep clear of the status column, which is the page's colour`, async ({ hub, hubContext }, testInfo) => {
+    const page = await hubContext.newPage();
+    await page.emulateMedia({ colorScheme: scheme });
+    await onDisplay(page, display, { documents: true });
+    for (const [path, name] of [["/", "dashboard"], ["/settings", "settings"]] as const) {
+      await page.goto(`${hub.origin}${path}`);
+      await expect(page.locator("main")).toBeVisible();
+      await captureScreenshot(page, testInfo, `foldable-folded-hub-${name}-${scheme}`);
+      // Scrolled to its end, where the last control clears the home indicator.
+      await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+      await expectColumnIsThePage(page, name);
+    }
   });
 }
 

@@ -9,6 +9,7 @@
 // display's usable area below is in CSS pixels.
 
 import type { Page } from "@playwright/test";
+import { inflateSync } from "node:zlib";
 
 import { screenEdges, type ScreenEdges } from "../../src/shell/screen-edges";
 import { restAtScale } from "./text-control-helpers";
@@ -101,6 +102,33 @@ export async function moveToDisplay(page: Page, display: Display): Promise<void>
     for (const [edge, value] of Object.entries(points)) document.documentElement.style.setProperty(`--e2e-inset-${edge}`, `${value}px`);
   }, display.points);
   await page.setViewportSize(display.viewport);
+}
+
+/**
+ * The colour the browser painted at a point of the viewport, as `rgb(r, g, b)`:
+ * what a computed style reads, whatever element or pseudo-element drew it.
+ * Read from a screenshot one CSS pixel in size. A PNG's first pixel is stored
+ * as it is whichever filter its row uses, so no filter needs undoing.
+ */
+export async function paintedColour(page: Page, x: number, y: number): Promise<string> {
+  const png = await page.screenshot({ clip: { x, y, width: 1, height: 1 }, animations: "disabled", caret: "hide" });
+  const data: Buffer[] = [];
+  let colourType = -1;
+  for (let offset = 8; offset < png.length;) {
+    const length = png.readUInt32BE(offset);
+    const type = png.toString("latin1", offset + 4, offset + 8);
+    const body = png.subarray(offset + 8, offset + 8 + length);
+    if (type === "IHDR") {
+      if (body[8] !== 8) throw new Error(`a screenshot with ${body[8]} bits a channel`);
+      colourType = body[9]!;
+    }
+    if (type === "IDAT") data.push(body);
+    offset += 12 + length;
+  }
+  // Truecolour, with or without alpha: red, green and blue lead either way.
+  if (colourType !== 2 && colourType !== 6) throw new Error(`a screenshot of PNG colour type ${colourType}`);
+  const row = inflateSync(Buffer.concat(data));
+  return `rgb(${row[1]}, ${row[2]}, ${row[3]})`;
 }
 
 /**
