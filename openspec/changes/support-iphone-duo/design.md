@@ -78,7 +78,7 @@ What the code does while `visualViewport.scale` is not 1:
 - `ChatViewportController.apply()`, `desktopViewportGeometry()` and the media dock return early. They keep the last size they measured at normal zoom and ignore every viewport event, including the keyboard opening and closing.
 - The terminal panel, the chat configuration sheet and the workspace switcher have no such guard. They size themselves from the zoomed viewport, which is smaller by the zoom factor.
 
-So a zoomed page has two groups of surfaces working from different sizes. Reproduced in an emulated 466 by 678 viewport that reports a scale of 1.14. The pictures are `mockups/zoom-1` to `zoom-3`.
+So a zoomed page has two groups of surfaces working from different sizes. Reproduced in an emulated 466 by 678 viewport that reports a scale of 1.14. The pictures of the fault were `mockups/zoom-1` to `zoom-3`, which left with the mockups (decision 14) and are in this branch's history. The same three states after the fix are `screenshots/zoom-duo-at-rest`, `zoom-keyboard-opens-while-zoomed` and `zoom-keyboard-closes-while-zoomed`.
 
 On the Duo the scale is never 1, because the page rests at 0.75. There the first group never measures at all, from the first frame, and the second group follows every change. That is the mismatch the report describes, and it needs no zoom to happen.
 
@@ -129,7 +129,7 @@ In Safari the zoom is not consistent. Folded, the first fields zoomed as in the 
 
 - One place decides where touch content may go, so a new sheet cannot repeat this bug.
 - The same code path on every device. An iPhone with no side inset and a narrow viewport renders as it does today, except where the keyboard rules below apply to it too.
-- Duo layouts that tests can reproduce without the device. The mockups in this change already reproduce the three reported states from a viewport size, four insets and a visual height.
+- Duo layouts that tests can reproduce without the device. The mockups made for this change reproduced the three reported states from a viewport size, four insets and a visual height, and the e2e stand-ins in `tests/e2e/foldable-helpers.ts` do the same.
 
 **Non-Goals:**
 
@@ -315,7 +315,7 @@ The probe confirms that iOS reports `window.innerWidth` and `innerHeight` as the
 - The text control walk from decision 12, and e2e cases for each row of the zoom table, driven by a viewport that reports a scale. Emulation cannot zoom a page, so these assert the layout and not the magnification.
 - A device checklist for what emulation cannot show: the real insets, the status cluster with a Live Activity, the real keyboard and its bar, whether iOS reloads the page on a fold, and whether any field still zooms.
 
-Screenshots come from the e2e suite through `tests/e2e/evidence.ts`, and the change's `screenshots/` folder is assembled from them at PR time. The `mockups/` folder is design illustration and is removed before the PR.
+Screenshots come from the e2e suite through `tests/e2e/evidence.ts`, and the change's `screenshots/` folder is assembled from them at PR time. The `mockups/` folder was design illustration and was removed before the PR. Its pictures predate #696's tab bar and Files, and the screenshots show what was built.
 
 ### 15. The installed app covers the whole screen
 
