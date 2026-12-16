@@ -75,9 +75,10 @@ type Rect = Pick<DOMRect, "top" | "right" | "bottom" | "left" | "width" | "heigh
 export type PickerGeometryInput = {
   mode: UiMode;
   surface: Rect;
-  /** The surface's own padding: the device insets it keeps its content
-   *  clear of. The touch sheet takes the content box, so its controls stay
-   *  out from under a status column as the surface's do. */
+  /** What the surface keeps clear at its edges for the device: its padding,
+   *  and at the top what a status cluster beside its header takes below that.
+   *  The touch sheet takes the box inside, so its controls stay out from
+   *  under a status column as the surface's do. */
   surfacePadding?: { top: number; right: number; left: number };
   trigger: Rect;
   layoutHeight: number;
@@ -524,7 +525,15 @@ export function createChatConfigurationPicker(
     const geometry = chatConfigurationPickerGeometry({
       mode: environment.mode(),
       surface: elements.surface.getBoundingClientRect(),
-      surfacePadding: { top: px(surfaceStyle?.paddingTop), right: px(surfaceStyle?.paddingRight), left: px(surfaceStyle?.paddingLeft) },
+      surfacePadding: {
+        // Beside the status cluster the surface pads less than the top inset,
+        // its header sharing the band with the cluster. A sheet as wide as the
+        // surface cannot: it starts below the cluster, which is this much
+        // further down (0 in a pane under Preview).
+        top: px(surfaceStyle?.paddingTop) + px(surfaceStyle?.getPropertyValue("--status-corner-height")),
+        right: px(surfaceStyle?.paddingRight),
+        left: px(surfaceStyle?.paddingLeft),
+      },
       trigger: elements.trigger.getBoundingClientRect(),
       layoutHeight,
       visualTop: screen.top,

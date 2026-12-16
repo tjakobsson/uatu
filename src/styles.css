@@ -2112,36 +2112,28 @@ html[data-ui-mode="touch"] #terminal-find-slot .find-bar-inner {
   text-align: right;
 }
 
+/* The room a bar has is its surface: the screen, less a rail, or a pane of a
+   split, which can be 320 px wide in a window of 1268. What the bar needs
+   grows with the text, every size in it being in rem. So the two rules below
+   go by the slot's width in rem: 480 and 360 px at the usual text size, and
+   twice that with the text doubled. */
+html[data-ui-mode="touch"] .find-slot {
+  container-type: inline-size;
+}
+
 /* At phone widths the count keeps only the room it uses, so the field keeps
    enough to show what was typed. */
-@media (max-width: 480px) {
+@container (max-width: 30rem) {
   html[data-ui-mode="touch"] .find-bar-inner { gap: 0.2rem; }
   html[data-ui-mode="touch"] .find-status { flex: 0 0 auto; min-width: 0; white-space: nowrap; }
   html[data-ui-mode="touch"] :is(.find-toggle, .find-nav-button) { flex: 0 0 auto; }
 }
 
-/* The narrowest phones have no room for the field beside six buttons: the
-   field and the count take the first row, the buttons the second. */
-@media (max-width: 360px) {
+/* The narrowest have no room for the field beside six buttons: the field and
+   the count take the first row, the buttons the second. */
+@container (max-width: 22.5rem) {
   html[data-ui-mode="touch"] .find-bar-inner { flex-wrap: wrap; justify-content: flex-end; row-gap: 0.25rem; }
   html[data-ui-mode="touch"] .find-query { flex: 1 1 8rem; }
-}
-
-/* In a split a surface is a pane, which can be 320 px wide in a window of
-   1268: there the two rules above go by the pane's width. */
-html[data-ui-mode="touch"]:is([data-split="side"], [data-split="stacked"]) .find-slot {
-  container-type: inline-size;
-}
-
-@container (max-width: 480px) {
-  html[data-ui-mode="touch"]:is([data-split="side"], [data-split="stacked"]) .find-bar-inner { gap: 0.2rem; }
-  html[data-ui-mode="touch"]:is([data-split="side"], [data-split="stacked"]) .find-status { flex: 0 0 auto; min-width: 0; white-space: nowrap; }
-  html[data-ui-mode="touch"]:is([data-split="side"], [data-split="stacked"]) :is(.find-toggle, .find-nav-button) { flex: 0 0 auto; }
-}
-
-@container (max-width: 360px) {
-  html[data-ui-mode="touch"]:is([data-split="side"], [data-split="stacked"]) .find-bar-inner { flex-wrap: wrap; justify-content: flex-end; row-gap: 0.25rem; }
-  html[data-ui-mode="touch"]:is([data-split="side"], [data-split="stacked"]) .find-query { flex: 1 1 8rem; }
 }
 
 .find-status[data-state="invalid"],
@@ -10586,6 +10578,14 @@ html[data-ui-mode="touch"] .terminal-pane[data-active] {
   border-radius: 0.75rem 0.75rem 0 0;
   color: var(--terminal-fg, #e6edf3);
   box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.45);
+}
+
+/* Placed on the panel's padding box, the sheet would reach under a status
+   column and under the tab rail, which is stacked above Terminal and would
+   take a tap meant for Kill. It keeps to the panel's content at the sides. */
+html[data-ui-mode="touch"] .terminal-switcher {
+  left: var(--usable-left);
+  right: var(--usable-right);
 }
 
 .terminal-switcher-heading {

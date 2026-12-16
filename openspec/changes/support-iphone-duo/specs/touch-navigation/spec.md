@@ -191,6 +191,14 @@ In touch mode, every control and every line of content the user must read or ope
 - **WHEN** the shell output window opens in touch mode with the tabs as a rail in a left or a right inset
 - **THEN** the window ends at the rail and its output starts at the window's own edge, with no padding for the inset the rail is in
 
+#### Scenario: The configuration sheet over a keyboard beside the status cluster
+- **WHEN** the unfolded display in portrait shows the chat configuration sheet with the keyboard up for its search field, and the visible area is too short for the sheet's rows
+- **THEN** the sheet starts at the bottom of the top inset and its Done button is not under the status cluster
+
+#### Scenario: The terminal's session sheet beside a rail
+- **WHEN** the folded display shows the terminal's session sheet with the tabs as a rail in the right inset
+- **THEN** the sheet ends at the rail and each row's Kill button can be tapped
+
 #### Scenario: The end of the terminal transcript beside a rail
 - **WHEN** the terminal's transcript is scrolled to its end on a display whose tabs are in a side rail
 - **THEN** its last line is above the Done footer
@@ -484,16 +492,6 @@ While the keyboard is open in Chat, if the transcript would be left with less th
 - **WHEN** the same condition is met on a phone with no fold
 - **THEN** the same rule applies
 
-### Requirement: The composer stays clear of the bar above the keyboard
-When the platform floats its own bar above the keyboard, no composer control, attachment or line of the input SHALL be covered by it.
-
-#### Scenario: The bar floats over the visible area
-- **WHEN** the chat composer has focus with an image attached on a 951 by 669 viewport, the visible area ends at the keyboard, and the platform's bar covers its bottom 58 px
-- **THEN** the input, the attachment, the configuration control and Send are all above the bar
-
-#### Scenario: The visible area already ends above the bar
-- **WHEN** the visible area ends above the platform's bar, as on the unfolded display in portrait
-- **THEN** the composer sits at the bottom of the visible area with no extra gap
 
 ### Requirement: Display changes preserve working state
 When the viewport changes because the device folds, unfolds, rotates, or moves between displays or windows, touch mode SHALL re-lay out for the new viewport without losing working state. The chat draft, the selected conversation, the selected document, each surface's scroll position, the terminal session and its output, and media playback SHALL survive. Geometry SHALL follow the new viewport and insets with no stale keyboard offset, inset padding, or tab bar placement.

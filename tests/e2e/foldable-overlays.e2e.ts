@@ -102,6 +102,30 @@ test.describe("overlays beside a rail in a left inset", () => {
   });
 });
 
+test.describe("overlays beside a rail in a right inset: iPhone Duo, folded", () => {
+  const display = DUO.folded;
+
+  test("the terminal's session sheet keeps Kill beside the rail, not behind it", async ({ page, request }, testInfo) => {
+    expect(edgesOf(display).tabBar).toBe("rail-right");
+    await boot(page, request, display);
+    await page.locator("#touch-tab-terminal").click();
+    await waitForTerminalReady(page);
+    await page.locator("#terminal-keybar .terminal-keybar-switch").click();
+    await expect(page.locator("#terminal-switcher")).toBeVisible();
+    const kill = page.locator(".terminal-switcher-kill").first();
+    await expect(kill).toBeVisible();
+    const tabs = await box(page, "#touch-tab-bar");
+    expect((await box(page, ".terminal-switcher-kill")).right).toBeLessThanOrEqual(tabs.left + 0.5);
+    // What a tap on it reaches is the button, not a tab.
+    expect(await kill.evaluate(button => {
+      const rect = button.getBoundingClientRect();
+      return button.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
+    })).toBe(true);
+    await expectInside(page, display, [".terminal-switcher-heading", ".terminal-switcher-select", ".terminal-switcher-kill"]);
+    await captureScreenshot(page, testInfo, "overlay-folded-terminal-sessions");
+  });
+});
+
 for (const name of ["folded", "unfoldedPortrait"] as const) {
   const display = DUO[name];
 

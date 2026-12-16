@@ -235,12 +235,17 @@ function readingLine(root: HTMLElement): number {
   return Math.max(scrollportRect(root).top, header?.getBoundingClientRect().bottom ?? 0);
 }
 
-/** The element under a point, through shadow roots: a rendered diff keeps its lines in one. */
-function elementUnder(x: number, y: number): Element | null {
-  let hit = document.elementFromPoint(x, y);
+/**
+ * What of `within` is at a point, under anything that floats over it there: the
+ * find bar and the outline's sheet lie over the document and are not part of
+ * it. Through shadow roots, since a rendered diff keeps its lines in one.
+ */
+function elementUnder(within: Element, x: number, y: number): Element | null {
+  let hit = document.elementsFromPoint(x, y).find(candidate => within.contains(candidate)) ?? null;
   for (let depth = 0; hit?.shadowRoot && depth < 8; depth += 1) {
-    const inner = hit.shadowRoot.elementFromPoint(x, y);
-    if (!inner || inner === hit) break;
+    const root = hit.shadowRoot;
+    const inner = root.elementsFromPoint(x, y).find(candidate => candidate.getRootNode() === root);
+    if (!inner) break;
     hit = inner;
   }
   return hit;
@@ -272,7 +277,7 @@ function captureReading(): void {
   // A few probes down from the line find the block there without walking the document.
   let inside: Element | null = null;
   for (const below of [6, 28, 60, 120, 240]) {
-    const hit = elementUnder(x, line + below);
+    const hit = elementUnder(preview, x, line + below);
     const block = hit?.closest(READING_BLOCKS);
     if (!block || !holds(preview, block)) {
       // Not one of the blocks: the box of a diagram drawn in its middle, say.

@@ -543,6 +543,79 @@ test.describe("unfolded iPhone Duo in landscape: working in the split", () => {
     await captureScreenshot(page, testInfo, "split-landscape-find-narrow-pane");
   });
 
+  test("with text twice the size, Find wraps in a Preview pane 416 px wide and keeps every control in it", async ({ page, request }, testInfo) => {
+    await boot(page, request, display);
+    await openLong(page);
+    await page.locator("#touch-tab-chat").click();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "side");
+    // A browser whose text size is doubled: six buttons and the field's least are 435 px.
+    await page.evaluate(() => { document.documentElement.style.fontSize = "32px"; });
+    await page.locator("#split-divider").focus();
+    await page.keyboard.press("End");
+    for (let press = 0; press < 6; press += 1) await page.keyboard.press("ArrowLeft");
+    await expect.poll(async () => (await box(page, ".preview-shell")).width).toBeCloseTo(416, 0);
+    await page.locator("#preview h1").click();
+    await page.keyboard.press("ControlOrMeta+f");
+    await expect(page.locator("#preview-find-slot #find-query")).toBeFocused();
+    await page.locator("#find-query").fill("Section");
+    await expect(page.locator("#find-status")).toHaveText(/1 of \d+/);
+    const pane = await box(page, ".preview-shell");
+    const controls = await page.locator(".find-bar-inner").evaluate(inner => Array.from(inner.querySelectorAll<HTMLElement>("#find-query, #find-status, button"))
+      .filter(control => control.getClientRects().length > 0 && getComputedStyle(control).visibility === "visible")
+      .map(control => {
+        const rect = control.getBoundingClientRect();
+        return { name: control.id || control.getAttribute("aria-label") || control.className, left: rect.left, right: rect.right };
+      }));
+    expect(controls.length).toBe(8);
+    for (const control of controls) {
+      expect(control.left, `${control.name} left, in the pane`).toBeGreaterThanOrEqual(pane.left - 0.5);
+      expect(control.right, `${control.name} right, in the pane`).toBeLessThanOrEqual(pane.right + 0.5);
+    }
+    // Two rows: the field over the buttons.
+    expect((await box(page, "#find-close")).top).toBeGreaterThan((await box(page, "#find-query")).bottom - 0.5);
+    await captureScreenshot(page, testInfo, "split-landscape-find-large-text");
+  });
+
+  test("a match Find stepped down to under the open outline is still the place when Preview moves to its own tab", async ({ page, request }) => {
+    await boot(page, request, display);
+    await openLong(page);
+    await page.locator("#touch-tab-chat").click();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "side");
+    // Preview at its narrowest: the find bar is as wide as the pane, and the outline is a sheet over the rest.
+    await page.locator("#split-divider").focus();
+    await page.keyboard.press("End");
+    await expect.poll(async () => (await box(page, ".preview-shell")).width).toBeCloseTo(320, 0);
+    await page.locator("#outline-toggle").click();
+    await expect(page.locator(".uatu-outline")).toHaveAttribute("data-presentation", "sheet");
+    await page.keyboard.press("ControlOrMeta+f");
+    await expect(page.locator("#preview-find-slot #find-query")).toBeFocused();
+    await page.locator("#find-query").fill("Paragraph");
+    await expect(page.locator("#find-status")).toHaveText("1 of 80");
+    // Match by match down the document: each step moves it a section, under the bar and the sheet.
+    for (let match = 2; match <= 30; match += 1) {
+      await page.keyboard.press("Enter");
+      await expect(page.locator("#find-status")).toHaveText(`${match} of 80`);
+    }
+    await expect.poll(() => page.locator(".preview-shell").evaluate(shell => shell.scrollTop)).toBeGreaterThan(2000);
+    await expect(page.locator(".uatu-outline")).toBeVisible();
+    // Every point the position is read at has the bar or the sheet over it.
+    const covered = await page.evaluate(() => {
+      const preview = document.getElementById("preview")!;
+      const line = document.querySelector(".preview-header")!.getBoundingClientRect().bottom;
+      const bounds = preview.getBoundingClientRect();
+      const x = bounds.left + Math.min(bounds.width / 2, 120);
+      return [6, 28, 60, 120, 240].map(below => !preview.contains(document.elementFromPoint(x, line + below)));
+    });
+    expect(covered).toEqual([true, true, true, true, true]);
+    const section = await reading(page);
+    expect(section).toMatch(/Section 2\d/);
+    // At rest there: the position is noted.
+    await page.waitForTimeout(300);
+    await page.locator("#touch-tab-preview").click();
+    expect(await scrollsPreview(page)).toBe("page");
+    await expect.poll(() => reading(page)).toBe(section);
+  });
+
   test("Find opened over the outline shows its field and buttons, with the document at the top and scrolled", async ({ page, request }, testInfo) => {
     await boot(page, request, display);
     await openLong(page);

@@ -289,6 +289,10 @@ Showing a surface in a pane, showing it alone, and hiding it SHALL use the same 
 - **WHEN** the reader has scrolled into a diagram taller than the pane and narrower than it, and Preview then moves to its own tab
 - **THEN** Preview shows the same part of that diagram
 
+#### Scenario: Reading under the find bar and the outline
+- **WHEN** find has stepped down the document match by match in a Preview pane 320 px wide with the outline open over it, and Preview then moves to its own tab
+- **THEN** Preview shows the section the last match is in
+
 #### Scenario: A file saved again while it is read
 - **WHEN** the document in the Preview pane is saved again, the reader does not scroll, and Preview then moves to its own tab
 - **THEN** Preview shows the section the reader was on
@@ -327,6 +331,10 @@ In a split, Preview SHALL scroll inside its own pane and the other pane SHALL NO
 #### Scenario: Find scrolled back under the header beside the outline's rail
 - **WHEN** find is opened with the document scrolled beside the outline's rail and the document is scrolled back to its top
 - **THEN** the rail moves down with the find bar and covers none of its buttons
+
+#### Scenario: Find in a pane with large text
+- **WHEN** Preview's find bar is open in a pane 416 px wide and the text is twice its usual size
+- **THEN** the bar wraps and its field, its count and its buttons are all inside the pane
 
 #### Scenario: Outline navigation
 - **WHEN** the user picks a heading from the outline in a split

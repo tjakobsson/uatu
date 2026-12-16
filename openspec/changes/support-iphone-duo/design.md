@@ -245,6 +245,8 @@ The block under the reading line is found with a hit test, and a rendered diff k
 
 The hit test is made near the pane's left edge, where prose begins, and looks for a block: a paragraph, a heading, a row, a picture. A diagram is drawn in the middle of a box as wide as the pane, so inside a tall, narrow one every probe lands in the box beside the drawing, which is none of those. Nothing was noted, and the block noted before stayed: the paragraph above the diagram, with the offset it had then, so a move to Preview's own tab put the reader back there. Where no probe finds a block, what the first probe was in is the place.
 
+The hit test took the topmost element at each point, and that is not always the document. In a pane 320 px wide the find bar is as wide as the pane and the outline is a sheet over what is left, so every probe hit one of the two. Find stepping down the document match by match then moved the reader with nothing noted, and a move to Preview's own tab put them back where the last note was made, 21 sections up in the test. The probe takes the first element at the point that is inside Preview, whatever lies over it.
+
 The pane is `position: fixed` with its own overflow. That makes it a stacking context, so the outline, which is a sibling of Preview and not a child, is lifted above the pane in a split and starts below an open find bar. Code that scrolls Preview asks for its scroll root on each call, so find, outline navigation and history restore follow the pane or the page, whichever scrolls at that moment.
 
 ### 7. Consumers read the pane, not the viewport
@@ -284,6 +286,12 @@ The rail cleared the bar where the bar was when the rail was laid out, and only 
 The shell output window had been taught that a rail in the right inset already keeps it out of that inset, so it pads for none there. A rail in the left inset, the cover display turned the other way, got no such answer and the output began 112 px in. It has the same answer now.
 
 Beside the status cluster the find bar is kept to the width the cluster leaves, 692 px on the inner display in portrait, and its one row needs 544 px. With the text twice its size the row needs over 720 px and ran under the cluster: the rule that wraps the bar goes by the width of the slot, which the cluster is not taken out of. There the bar may wrap, so the buttons take a second row when one does not fit. No setting of the installed app on the phone makes the text that size, so this is for a browser that can.
+
+A pane of a split had the same fault with the same text. The rules that tighten the bar and wrap it went by a width in px, 480 and 360, of the window and, in a split, of the pane. Every size in the bar is in rem, so with the text doubled the six buttons and the field's least are 435 px, and a pane 416 px wide, over the cutoff, kept one row and clipped the last of them. The slot is a container in every touch layout now and the cutoffs are 30rem and 22.5rem of it: 480 and 360 px at the usual text size, twice that with the text doubled. They are measured on the surface, which a rail or a split makes narrower than the window.
+
+The configuration sheet takes the Chat surface's content box. Unfolded in portrait the surface pads 24 px at its top, not the 109 px of the inset, because its header shares the band with the status cluster (decision 23), and a sheet as wide as the surface cannot share it. With two models the sheet is short and never reached the band. With the keyboard up for its search field, or a long list, it grew to the surface's padding and put Done under the cluster. Its top limit is the surface's padding and the height the cluster takes below that, which is 0 in a pane under Preview.
+
+The terminal's session sheet is placed on the panel's padding box, so the room the panel's padding keeps for its content was not kept for the sheet. Folded, with the tabs in the right rail, each row's Kill button was under the rail, and the rail is stacked above Terminal: a tap there changed tabs. The sheet keeps to the panel's content at the sides and ends at the rail.
 
 Two smaller things came from the same round. On a screen 500 px tall or less the bottom bar drops its labels to become a slim row of icons, and that rule reached the rail, whose 44 px cells still hold an icon and a name: the rail keeps the names, set a little closer to the icons. And the label the prompt rail shows under a finger was up to 352 px wide in a Chat pane of 320, hung from the pane's right edge, so the surface clipped the start of the prompt it names. Its width is capped by the pane, so the end is what the ellipsis takes. The test for that label found the rail itself under the divider: the divider's strip takes touches 14 px into each pane, and the dots sat in those 14 px, so a touch on a dot moved the divider. In a side-by-side split the rail, its label and the strip the transcript keeps clear for them stand 14 px further in.
 
@@ -329,6 +337,8 @@ A header that has yielded returns when the keyboard goes, not when focus leaves 
 
 In landscape the bar covers the bottom 58 px of the visible area and nothing in the page's geometry says so. The first task looks for a signal, starting with whether `visualViewport` differs between the two orientations in a way that separates them. If there is none, the fallback is a fixed allowance under the composer while the keyboard is open and the visible area ends at the keyboard. A wrong allowance costs 58 px of blank space, and no allowance hides the Send row's neighbours and attachment chips, so the allowance is the safer error.
 
+Not built. The screenshots this decision came from were taken before decision 8, when the composer sat where the layout viewport put it. With the keyboard read from the visual viewport, the simulator in landscape showed the bar between the composer and the keyboard, covering nothing, and the walk on the phone on 16 December 2026 turned up no covered composer. No signal was looked for and no allowance was added. The requirement this decision had in the touch navigation spec is removed with it: nothing in the app enforces it, and an allowance for a bar that covers nothing would be 58 px of blank space.
+
 ### 11. Split state
 
 `⌘F` keeps main's rule: find acts on the surface the user works in, which is tracked from interaction. A split adds no rule of its own. From Files, find searches Preview in its pane and Files stays the tab. Beside Chat or Terminal, a tap in the Preview pane makes Preview the working surface, and `⌘F` then opens there. Without that tap it opens Chat's or the terminal's find, as it does when they are alone.
@@ -354,6 +364,8 @@ On the Duo the fields are then visibly larger than the text around them: 16 poin
 The terminal's hidden field is in scope. If the device check shows iOS zooms for it, it gets the same 16 px. The field is invisible, so this changes nothing the user sees.
 
 `maximum-scale=1` in the viewport meta might also stop the focus zoom, and it would leave the fields at their own size. In an installed app it may turn pinch zoom off. Pinch zoom may go if it has to: it stays only as long as it is harmless. Whether `maximum-scale=1` works in the installed app is not measured yet, as the zoom section explains. If the device check shows it does, it can replace the larger fields or sit beside them. Until then the larger fields are the fix, because the rule they rest on is measured.
+
+Neither was applied. The walk on the phone on 16 December 2026, in the installed app, turned up no page that zoomed on focus, which is hard to miss. It was not a field-by-field record, so it does not say the terminal's hidden field was tried on its own. The hidden field keeps the terminal's text size and the viewport meta is as it was. The larger fields are the whole fix.
 
 Controls grow where they were smaller. The find bar, project search and the two dropdowns each gain a few pixels of height on touch devices. That is the cost, and it also makes them easier to hit.
 
@@ -585,31 +597,33 @@ Decision 9's typing layout ran the transcript under the status row with a fade. 
 
 ## Risks / Trade-offs
 
-- [The root rule in decision 18 is seen to work in the simulator only, in one orientation] → The staging build carries it and the readout. If the phone's `lvh` is as short as its `innerHeight` after a rotation, the rule does nothing there and the fault needs another answer.
+Several of the risks below named a check on the phone as their answer. That check was one walk of the installed app on a real iPhone Duo on 16 December 2026, on build 0874fff, which found nothing that did not work. It was a walk of the app, not a run of the probe page, so it shows the layout holds on the device and does not give the numbers. Where a risk asked for a number, the number is still the simulator's or the screenshot's.
 
-- [Every installed-app number comes from screenshots] → The first task measures them with the probe page on the device. The specs are written against insets and heights, so different numbers move a threshold. If iOS reports no side inset in the installed app, neither the rail nor the overlap fix can be detected, and the work stops there for a new design.
+- [The root rule in decision 18 is seen to work in the simulator only, in one orientation] → The staging build carried it for the walk on the phone, which turned up no strip under the tab bar. If a phone's `lvh` is as short as its `innerHeight` after a rotation, the rule does nothing there and the fault needs another answer.
+
+- [Every installed-app number comes from screenshots] → The probe page measured them in the simulator and, for the states decision 17's table lists, on the phone. The walk on the phone found the layout right in every state it reached. The specs are written against insets and heights, so different numbers move a threshold. If iOS reports no side inset in the installed app, neither the rail nor the overlap fix can be detected, and the work stops there for a new design.
 - [The band at the top of the unfolded landscape display] → Gone with decision 15: the page reads no top inset there and starts at the top of the screen. Decision 22 keeps 18 points of it clear for the corner.
 - [The corner allowance is a constant taken from the simulator's mask] → 18 points clears the 55 point corner the profile gives. The phone decides whether the glass matches the profile, on the inner display and on the cover display's hinge side.
 - [The status box in decision 23 is sized from one screenshot] → The headers keep 150 points clear for a 96 point cluster. A call, a recording or a Live Activity may widen it. The fallback is one attribute.
-- [No signal may exist for the bar above the keyboard] → The fixed allowance in decision 10.
+- [No signal may exist for the bar above the keyboard] → None was needed: the bar covers nothing of the composer as built. Decision 10 was not built.
 - [The keyboard inference may be wrong] → The probe page records layout and visual height with the keyboard open before decision 8 is built.
 - [The status cluster may grow taller than observed, for example during a call or screen recording] → Bottom anchoring, a device check with a Live Activity, and the one-attribute fallback to the bottom bar.
 - [Hiding the chat header while typing removes the conversation switcher until the keyboard closes] → It returns on dismissal, and it only hides when the transcript would be under 240 px.
 - [The split changes touch mode on iPad in landscape] → It is on by default there because that is the point of the change. The control turns it off and the choice persists.
 - [Files may be cramped in a stacked split] → Not as built. #696's accordion gives the expanded pane the room, and the capture `split-portrait-files-preview` shows eleven rows. Stacked is off by default for the reason decision 5 gives.
 - [The 21.34 px line is inferred from three field sizes, not yet seen to hold] → The probe now has a field at that size and one at 22 px. The device check focuses both in the installed app.
-- [Whether `maximum-scale=1` stops the zoom in the installed app is not measured] → The probe's switch. Decision 12 says what follows from either answer.
+- [Whether `maximum-scale=1` stops the zoom in the installed app is not measured] → Still not measured, and not needed: the walk on the phone turned up no zoom with the larger fields alone.
 - [The resting scale may be a setting on one phone] → The design does not depend on which. Any page that rests below 1 gets the same treatment, and one that rests at 1 is unchanged.
 - [Every layout number read off a screenshot is in screen points, and the page works in CSS px a third larger on this phone] → Groups 3 to 10 start from the measured table, not the screenshot tables. A 466 px wide folded screen is a 621 px wide page.
 - [Decision 20 assumes the layout viewport is right after a change of shape when no field has focus] → That held in every reading from the simulator and the phone. Where the layout viewport is itself short, as in decision 17's table, this neither helps nor hurts.
 - [`black-translucent` is not yet seen on the device] → It is the documented way to get a full-screen web view, and the landscape readings show iOS reporting its status column as an inset when the view is full screen. If a state reports no inset for a status area the page is under, that state needs its own answer. The app has to be removed and added again to test it.
 - [The inset unit is inferred from two numbers and a screenshot] → If the insets were CSS px after all, every padding on the Duo would be a third too wide: 28 px on the right and 11 at the bottom. Too wide costs room. Too narrow puts controls under the clock.
-- [The page reads no side inset folded in portrait, where the screenshots show a status column] → Task 1.6. The rail and the overlap fix need an inset to key on there, or a new design.
+- [The page reads no side inset folded in portrait, where the screenshots show a status column] → Settled by decision 15: with the installed app covering the whole screen, the page reads the status column as an inset, and the rail keys on it. The phone shows the rail there.
 - [Larger text in small controls changes dense desktop-mode layouts on tablets] → The e2e walk runs at iPad sizes in desktop mode, with evidence screenshots of the find bar, the sidebar panes and the chat header.
 - [Two scroll models for Preview] → The position carries across on every change, with an e2e test for fold and unfold while reading.
 - [Rewriting 40 inset rules could shift iPhone and iPad layouts] → With no rail, each new property resolves to the same value as the `env()` it replaces. `chat-mobile-layout`, `ipad-desktop-viewport` and `media-layout` e2e suites cover the existing layouts.
 - [The posture and segment APIs are a flagged preview and may change] → One function reads them, behind feature detection. Without them the default divider lands on the fold anyway.
-- [iOS may reload the page when the app moves between displays] → The active tab, split choice and selections already restore from storage. The device checklist records what happens.
+- [iOS may reload the page when the app moves between displays] → The active tab, split choice and selections already restore from storage. The simulator shows no reload, and focus and the open conversation survive the fold.
 - [The hinge direction is inferred] → If it is wrong, the default split is still a sensible division, and segment reports correct the divider where they exist.
 
 ## Migration Plan
@@ -628,7 +642,7 @@ No stored data changes shape. New storage keys default as decision 5 describes. 
 ## Open Questions
 
 - Do Home Screen web apps expose the posture and segment APIs once Apple ships them unflagged? The design works either way.
-- Does the rail threshold want to be 72 px or something closer to the measured inset? Decide after the first task's measurements.
+- Does the rail threshold want to be 72 px or something closer to the measured inset? It stays 72 px: the inset reads 84, and the rail shows where it should on the phone.
 - Why does every page on the Duo rest at scale 0.75? If it is a setting, such as Safari's page zoom, other users have it too and the design holds. If it is the device, every Duo has it.
 - Are the safe-area insets on the Duo in CSS px or in screen points? The page reads 84 px for a column that is about 84 points wide.
 - Does the fullscreen media viewer follow the zoomed window or the unzoomed screen? It is built to follow the window the reader actually sees, and it still does. The zoomed-layout requirement says every overlay uses the one measurement, so either the viewer moves onto the reader or the requirement names it as the exception.

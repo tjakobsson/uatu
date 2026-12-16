@@ -549,6 +549,24 @@ test.describe("the band beside the status cluster: iPhone Duo, unfoldedPortrait"
     for (const control of controls) expect(control.right, control.name).toBeLessThanOrEqual(cluster + 0.5);
   });
 
+  test("with the keyboard up, the chat configuration sheet fills the visible band from below the status cluster", async ({ page, request }, testInfo) => {
+    await boot(page, request, display);
+    await page.locator("#touch-tab-chat").click();
+    await expect(page.locator("#chat-send")).toBeVisible();
+    await openChatConfiguration(page);
+    await page.locator("#chat-configuration-search").focus();
+    // A keyboard leaves 380 px: less than the sheet's rows take.
+    await keyboard(page, 380);
+    const dialog = page.locator(".chat-configuration-dialog");
+    await expect.poll(async () => (await box(page, ".chat-configuration-dialog")).bottom).toBeLessThanOrEqual(380.5);
+    expect(await dialog.evaluate(element => element.scrollHeight > element.clientHeight || Array.from(element.querySelectorAll("*")).some(part => part.scrollHeight > part.clientHeight + 1)), "the sheet is full").toBe(true);
+    const sheet = await box(page, ".chat-configuration-dialog");
+    expect(sheet.top).toBeGreaterThanOrEqual(inset - 0.5);
+    expect(sheet.top).toBeLessThan(inset + 8);
+    await captureScreenshot(page, testInfo, "band-portrait-configuration-keyboard");
+    await keyboard(page, null);
+  });
+
   test("in a stacked split Preview is the pane at the top, and the surface below is as before", async ({ page, request }, testInfo) => {
     await boot(page, request, display);
     await page.locator("#touch-tab-chat").click();
