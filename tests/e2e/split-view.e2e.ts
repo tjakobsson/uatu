@@ -843,6 +843,37 @@ test.describe("unfolded iPhone Duo in portrait", () => {
     expect(field.bottom).toBeLessThanOrEqual(860);
   });
 
+  test("Project Search invoked from Chat while Preview's find has the screen switches to Files and takes the typing", async ({ page, request }) => {
+    await boot(page, request, display);
+    await openLong(page);
+    await page.locator("#touch-tab-chat").click();
+    await page.locator("#split-toggle").click();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "stacked");
+    await page.locator(".preview-shell").click({ position: { x: 40, y: 200 } });
+    await page.keyboard.press("ControlOrMeta+f");
+    await expect(page.locator("#find-query")).toBeFocused();
+    await keyboard(page, 560, 300);
+    await expect(page.locator("html")).toHaveAttribute("data-split-primary", "hidden");
+    await expect(page.locator("#chat-surface")).toBeHidden();
+    // The tab changes under Preview, and the new one is as hidden as the old.
+    await page.keyboard.press("ControlOrMeta+Shift+f");
+    await expect(page.locator("html")).toHaveAttribute("data-active-tab", "files");
+    await expect(page.locator("#search-query")).toBeFocused();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "off");
+    await expect(page.locator(".sidebar")).toBeVisible();
+    const field = await box(page, "#search-query");
+    expect(field.top).toBeGreaterThanOrEqual(300);
+    expect(field.bottom).toBeLessThanOrEqual(860);
+    // Any tab asked for in that state shows: back under Preview's find, the terminal's shortcut.
+    await page.keyboard.press("ControlOrMeta+f");
+    await expect(page.locator("#find-query")).toBeFocused();
+    await expect(page.locator("html")).toHaveAttribute("data-split-primary", "hidden");
+    await page.keyboard.press("Control+`");
+    await expect(page.locator("html")).toHaveAttribute("data-active-tab", "terminal");
+    await expect(page.locator("html")).not.toHaveAttribute("data-split-primary", "hidden");
+    await expect(page.locator(".terminal-panel")).toBeVisible();
+  });
+
   test("a terminal hidden under Preview's find keeps its grid, and a reply that lands in a hidden Chat waits to be seen", async ({ page, request }) => {
     await boot(page, request, display);
     await openLong(page);

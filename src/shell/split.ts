@@ -61,10 +61,12 @@ export function previewPaneShown(): boolean {
 /**
  * Whether a navigation that changes what Preview shows can leave the active
  * tab alone: the split is on for this viewport, so Preview is beside the
- * active surface (or is hidden only until the keyboard closes).
+ * active surface (or is hidden only until the keyboard closes). Not under a
+ * docked player that has taken Preview's room across a fold: that lasts
+ * until the reader makes the player smaller, so the pick goes to Preview's tab.
  */
 export function previewShowsBesideActiveTab(): boolean {
-  return current !== null && current.on && current.single !== "preview-tab";
+  return current !== null && current.on && current.single !== "preview-tab" && current.single !== "dock";
 }
 
 /**
@@ -496,7 +498,12 @@ export function initSplit(): () => void {
   // hears the pane's as well as the page's.
   document.addEventListener("scroll", onPreviewScroll, { capture: true, passive: true });
   cleanups.push(() => document.removeEventListener("scroll", onPreviewScroll, { capture: true }));
-  cleanups.push(onActiveTabChange(update));
+  cleanups.push(onActiveTabChange(tab => {
+    updateSplit();
+    // A surface asked for is asked for on screen. Under Preview while its
+    // find field has the keyboard, the new tab is as hidden as the old one.
+    if (tab !== "preview") showPaneForFocus("primary");
+  }));
   cleanups.push(onUiModeChange(update));
   if (toggle) {
     const control = toggle;

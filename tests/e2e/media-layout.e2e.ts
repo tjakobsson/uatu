@@ -405,6 +405,32 @@ for (const engine of ["chromium", "webkit"] as const) {
       // Compact again, the divider is where it was left.
       await dock.getByRole("button", { name: "Compact video", exact: true }).click();
       await expect.poll(async () => (await rect(".sidebar")).height).toBeCloseTo(320, 0);
+
+      // The platform reports a fold across the middle: a pane in each
+      // segment, the divider on the hinge, the player under the lower one.
+      const half = display.viewport.height / 2;
+      await page.evaluate(([width, height]) => {
+        const segments = [new DOMRect(0, 0, width, height), new DOMRect(0, height, width, height)];
+        Object.defineProperty(window, "viewport", { configurable: true, value: { segments } });
+        window.dispatchEvent(new Event("resize"));
+      }, [display.viewport.width, half] as const);
+      await expect(handle).toHaveAttribute("aria-disabled", "true");
+      await expect.poll(async () => (await rect(".sidebar")).top).toBeCloseTo(half, 0);
+      await fits("stacked on a fold");
+      // Expanded, the player leaves under 320 px below the hinge. No pane
+      // crosses a hinge, so Files has the room above the player to itself.
+      await dock.getByRole("button", { name: "Expand video", exact: true }).click();
+      await expect(page.locator("html")).toHaveAttribute("data-split", "off");
+      await expect(page.locator(".preview-shell")).toBeHidden();
+      await expect(page.locator("#split-toggle")).toHaveAttribute("aria-pressed", "true");
+      await expect.poll(async () => Math.abs((await rect(".sidebar")).bottom - (await rect("#media-dock")).top)).toBeLessThan(1);
+      expect((await rect(".sidebar")).top).toBeLessThan(half - 200);
+      for (const control of await dock.locator("button:visible, input[type=range]").all()) await expect(control).toBeInViewport({ ratio: 1 });
+      // Compact, the two panes are back on their sides of the hinge.
+      await dock.getByRole("button", { name: "Compact video", exact: true }).click();
+      await expect(page.locator("html")).toHaveAttribute("data-split", "stacked");
+      await expect.poll(async () => (await rect(".sidebar")).top).toBeCloseTo(half, 0);
+      expect((await rect(".preview-shell")).bottom).toBeCloseTo(half, 0);
     } finally { await browser.close(); }
   });
 }

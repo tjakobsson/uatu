@@ -98,7 +98,7 @@ The two panes SHALL be separated by a divider the user can drag with a finger an
 #### Scenario: A docked player under a stacked split
 - **WHEN** a video is docked above the tab bar in a stacked split and the user moves the divider down as far as it goes
 - **THEN** the lower pane keeps 320 CSS px above the player
-- **AND** with the player expanded so that less than two such panes are left, the panes share what is left, with the divider between them and above the player
+- **AND** with the player expanded so that less than two such panes are left and no fold reported, the panes share what is left, with the divider between them and above the player
 
 #### Scenario: Snapping back to centre
 - **WHEN** the user releases the divider within 16 px of the centre
@@ -131,6 +131,11 @@ When the platform reports that the viewport spans two segments, each pane SHALL 
 #### Scenario: Typing over a reported fold after the page moved
 - **WHEN** the device reports two vertically stacked segments and the keyboard moves the visible area down the page, with at least 300 px of it on each side of the boundary
 - **THEN** the divider stays on the boundary between the segments
+
+#### Scenario: A tall player under a reported fold
+- **WHEN** the platform reports a fold in a stacked split and a docked player leaves less than 320 CSS px between the fold and its top
+- **THEN** the active surface has the room above the player to itself, and no pane crosses the fold
+- **AND** when the player is made smaller, each pane is back in its segment
 
 #### Scenario: Opened flat again
 - **WHEN** the device stops reporting two segments

@@ -118,10 +118,11 @@ export function setPreviewBesideCheck(check: () => boolean, show: (pane: "previe
  *  no-op in desktop mode, where the sidebar is part of the layout. */
 export function revealFilesSurface(): void {
   if (uiMode() !== "touch") return;
+  setActiveTab("files");
   // Already the active tab, Files can still be out of sight: in a stacked
-  // split, under Preview while its find field has the keyboard.
-  if (appState.activeTab === "files") showSplitPane("primary");
-  else setActiveTab("files");
+  // split, under Preview while its find field has the keyboard. (A change of
+  // tab in that state shows the new one: shell/split.ts.)
+  showSplitPane("primary");
 }
 
 /** The vertical space the tab bar occupies at the bottom of the layout

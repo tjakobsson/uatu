@@ -96,7 +96,11 @@ A keyboard shortcut that acts on a specific surface SHALL make that surface visi
 
 #### Scenario: Project search with Files hidden under Preview's find
 - **WHEN** Preview's find field has focus in a stacked split, the keyboard has left room for Preview only, and the user presses `⇧⌘F`
-- **THEN** Files takes the visible area with the search field focused
+- **THEN** Files takes the visible area with the search field focused, whether Files or another tab was active
+
+#### Scenario: A tab asked for while Preview's find has the screen
+- **WHEN** Preview's find field has focus in that state and a shortcut changes the active tab to Files, Chat or Terminal
+- **THEN** that surface takes the visible area
 
 #### Scenario: Project search brings the Files tab forward
 - **WHEN** the Preview or Terminal tab is active and the user presses `⇧⌘F` on a hardware keyboard

@@ -87,7 +87,7 @@ export type SplitLayout = {
   /** What shows now. "off" is one surface filling the usable area. */
   arrangement: SplitArrangement | "off";
   /** Why a split that is on shows one surface. */
-  single: "preview-tab" | "keyboard" | null;
+  single: "preview-tab" | "keyboard" | "dock" | null;
   /** The layout viewport minus insets and the tab bar, and minus the keyboard while it is open. */
   usable: SplitRect;
   /** Where Files, Chat or Terminal goes. The usable area when there is no split. */
@@ -195,11 +195,12 @@ export function splitLayout(input: SplitInput): SplitLayout {
   // Stacked: Preview on top, the active surface under it, next to the tab bar and the keyboard.
   const centre = input.viewport.height / 2;
   const floor = keyboardTop === undefined ? SPLIT_MIN_PANE : SPLIT_MIN_TYPING_PANE;
-  // At rest a fold holds the divider wherever it is, except under a docked
-  // player tall enough to leave the lower pane less than its floor: the pane
-  // would be a strip, or nothing, so the two share what is left instead.
-  const underDock = keyboardTop === undefined && dock > 0 && fold?.arrangement === "stacked" && bottom(visible) - fold.end < floor;
-  const hinge = fold?.arrangement === "stacked" && !underDock ? fold : null;
+  const hinge = fold?.arrangement === "stacked" ? fold : null;
+  // At rest a fold holds the divider wherever it is. A docked player tall
+  // enough to leave the pane under the hinge less than its floor leaves no
+  // room for a pane in each segment, and the panes never cross the hinge: the
+  // active surface takes what there is until the player is smaller or gone.
+  if (keyboardTop === undefined && dock > 0 && hinge !== null && bottom(visible) - hinge.end < floor) return single(roomy, true, "dock");
   // A reported fold holds the divider while typing too, as long as each pane
   // keeps its floor on its own side of the hinge.
   const cramped = keyboardTop !== undefined

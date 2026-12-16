@@ -368,7 +368,7 @@ describe("a docked media player", () => {
     expect(rail.preview).toMatchObject({ top: 0, height: 535 });
   });
 
-  test("a fold holds the divider under a dock that leaves the lower pane 320 px, and lets go under a taller one", () => {
+  test("a fold holds the divider under a dock that leaves the lower pane 320 px, and a taller one leaves the active surface alone", () => {
     const segments = [{ left: 0, top: 0, width: 834, height: 575 }, { left: 0, top: 625, width: 834, height: 569 }];
     const hinged = (dock: number) =>
       splitLayout(page({ width: 834, height: 1194 }, { insets: { top: 24, right: 0, bottom: 20, left: 0 }, choice: { side: true, stacked: true }, segments, dock }));
@@ -376,11 +376,16 @@ describe("a docked media player", () => {
     const compact = hinged(100);
     expect(compact.divider).toMatchObject({ position: 575, onFold: true });
     expect(compact.primary).toMatchObject({ top: 625, height: 393 });
-    // A 500 px dock starts at 618, above the lower screen: the panes share 24 to 618.
-    const expanded = hinged(500);
-    expect(expanded.divider).toMatchObject({ position: 321, onFold: false });
-    expect(expanded.preview).toMatchObject({ top: 24, height: 297 });
-    expect(expanded.primary).toMatchObject({ top: 321, height: 297 });
+    // A 250 px dock starts at 868 and leaves 243 px under the hinge. No pane
+    // crosses a hinge, so there is one surface, from 24 to the dock.
+    const expanded = hinged(250);
+    expect(expanded).toMatchObject({ roomy: "stacked", on: true, arrangement: "off", single: "dock", preview: null, divider: null });
+    expect(expanded.primary).toEqual({ left: 0, top: 24, width: 834, height: 844 });
+    // A dock taller than the lower screen: the same, in what is left above it.
+    expect(hinged(500)).toMatchObject({ arrangement: "off", single: "dock", primary: { top: 24, height: 594 } });
+    // Typing is the keyboard's rule, dock or no dock.
+    const typing = splitLayout(page({ width: 834, height: 1194 }, { insets: { top: 24, right: 0, bottom: 20, left: 0 }, choice: { side: true, stacked: true }, segments, dock: 100, keyboardTop: 990 }));
+    expect(typing).toMatchObject({ arrangement: "off", single: "keyboard" });
   });
 });
 
