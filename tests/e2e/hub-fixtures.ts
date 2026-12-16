@@ -73,6 +73,10 @@ type WorkerOptions = {
   // the fake answers for the GitHub repository it names
   // (src/github/fake-repositories.ts). Nothing is fetched from it.
   hubGitRemotes: Record<string, string>;
+  // More workspaces, by id: a folder at that path under the workspaces root
+  // with no repository of its own (`atlas/guides` inside atlas's, `notes`
+  // a plain folder) — see hub-server.ts.
+  hubFolders: Record<string, string>;
 };
 
 export const test = base.extend<TestFixtures, WorkerFixtures & WorkerOptions>({
@@ -87,11 +91,12 @@ export const test = base.extend<TestFixtures, WorkerFixtures & WorkerOptions>({
   hubSecondUser: [false, { option: true, scope: "worker" }],
   hubGithubFake: [false, { option: true, scope: "worker" }],
   hubGitRemotes: [{}, { option: true, scope: "worker" }],
+  hubFolders: [{}, { option: true, scope: "worker" }],
 
   hubProcess: [
-    async ({ hubWorkspaces, hubWorktrees, hubCredentials, hubPush, hubAgentAccounts, hubChatPolicy, hubChatPolicyTrust, hubWorkerDismissals, hubSecondUser, hubGithubFake, hubGitRemotes }, use, workerInfo) => {
+    async ({ hubWorkspaces, hubWorktrees, hubCredentials, hubPush, hubAgentAccounts, hubChatPolicy, hubChatPolicyTrust, hubWorkerDismissals, hubSecondUser, hubGithubFake, hubGitRemotes, hubFolders }, use, workerInfo) => {
       const { hubPort, end } = hubPortBlock(workerInfo.parallelIndex);
-      if (hubWorkspaces.length >= HUB_PORTS_PER_WORKER) {
+      if (hubWorkspaces.length + Object.keys(hubFolders).length >= HUB_PORTS_PER_WORKER) {
         throw new Error(`a hub worker serves at most ${HUB_PORTS_PER_WORKER - 1} workspaces`);
       }
       await waitForPortsFree(Array.from({ length: end - hubPort }, (_, offset) => hubPort + offset));
@@ -111,6 +116,7 @@ export const test = base.extend<TestFixtures, WorkerFixtures & WorkerOptions>({
           UATU_E2E_HUB_SECOND_USER: hubSecondUser ? "1" : "0",
           UATU_GITHUB_FAKE: hubGithubFake ? "1" : "0",
           UATU_E2E_HUB_GIT_REMOTES: JSON.stringify(hubGitRemotes),
+          UATU_E2E_HUB_FOLDERS: JSON.stringify(hubFolders),
           UATU_E2E_HUB_PUSH: hubPush ? "1" : "0",
           UATU_E2E_EXIT_ON_STDIN_CLOSE: "1",
         },

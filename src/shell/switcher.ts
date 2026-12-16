@@ -914,7 +914,7 @@ function renderPanelContent(panel: HTMLElement): void {
 // In a Hub: the current repository's group, its pull requests expanded.
 function revealPullRequests(panel: HTMLElement): void {
   if (!state.revealPullRequests) return;
-  const key = pullRequestsInGroups() ? hub?.currentRepositoryKey() ?? null : null;
+  const key = ownListInGroup() ? hub?.currentRepositoryKey() ?? null : null;
   const block = key === null ? null : [...panel.querySelectorAll<HTMLElement>("[data-pr-block]")].find(element => element.dataset.prBlock === key) ?? null;
   const target = block?.closest<HTMLElement>(".switcher-repo-group") ?? block ?? panel.querySelector<HTMLElement>("#switcher-pull-requests-section");
   target?.scrollIntoView?.({ block: "start" });
@@ -1059,11 +1059,23 @@ function renderFooter(panel: HTMLElement): void {
 // --- Which repository a pull request is from ---------------------------------
 
 // Whether pull requests are listed under each repository of Checkouts
-// (design: "Pull requests under each repository"): in a Hub, with GitHub on
-// in this session, as the Hub sets it for every session alike. Otherwise
-// (outside a Hub) they have their own section.
+// (design: "Pull requests under each repository"): in any Hub workspace,
+// whatever this session's own repository (another repository's list is read
+// through its own checkout), unless this session said GitHub is off (the
+// Hub sets that for every session alike). Outside a Hub they have their own
+// section.
 function pullRequestsInGroups(): boolean {
-  return hub !== null && pullRequestStore.state.enabled === true;
+  if (hub === null) return false;
+  const { enabled, summary } = pullRequestStore.state;
+  return !(enabled === false && summary?.status !== "not-github");
+}
+
+// Whether the session's own list is its repository group's block: in a Hub,
+// when this workspace is in a repository family. One that is not (a folder
+// inside a repository, registered on its own) keeps the Pull requests
+// section for its own list, beside the groups.
+function ownListInGroup(): boolean {
+  return pullRequestsInGroups() && hub?.currentRepositoryKey() != null;
 }
 
 // Another repository group's facts, as last drawn; null for the session's own
@@ -1650,7 +1662,7 @@ const blockElements = new Map<string, HTMLElement>();
 
 function pullRequestBlock(repository: RepositoryPullRequests): HTMLElement | null {
   state.repositories.set(repository.key, repository);
-  if (repository.current && pullRequestStore.state.repositoryId === null) return null;
+  if (repository.current && (pullRequestStore.state.repositoryId === null || pullRequestStore.state.enabled !== true)) return null;
   const expanded = state.expandedRepositories.has(repository.key);
   const model = repository.current ? currentListModel() : otherListModel(repository, expanded);
   const searching = state.query.trim() !== "";
@@ -1751,7 +1763,14 @@ function renderPullRequests(panel: HTMLElement): void {
   const set = setHtml;
   const repoSlot = panel.querySelector<HTMLElement>("#switcher-pr-repo");
   const repoMenuSlot = panel.querySelector<HTMLElement>("#switcher-repo-menu-slot");
-  const inGroups = pullRequestsInGroups();
+  // The session's own list has its section outside a Hub, and in one when
+  // this workspace is in no repository family; it shows there while GitHub
+  // is on (or, with more than one Git repository, while the selector is the
+  // way back).
+  const enabled = storeState.enabled === true && storeState.repositoryId !== null;
+  const notOnGithub = storeState.summary?.status === "not-github";
+  const selectorOnly = !enabled && storeState.repositoryId !== null && pullRequestStore.repositories().length > 1 && (notOnGithub || storeState.enabled === null);
+  const inGroups = pullRequestsInGroups() && (ownListInGroup() || !(enabled || selectorOnly));
   placePullRequestControls(panel, inGroups);
   // In a Hub each repository's pull requests are in its Checkouts group;
   // the filter (and the repository selector, with more than one Git
@@ -1763,12 +1782,10 @@ function renderPullRequests(panel: HTMLElement): void {
     set(filterSlot, filterHtml(true));
     return;
   }
-  const enabled = storeState.enabled === true && storeState.repositoryId !== null;
   section.hidden = !enabled;
   // With more than one Git repository the selector stays while the chosen
   // one is read or turns out not to be on GitHub: it is the way back.
-  const notOnGithub = storeState.summary?.status === "not-github";
-  if (!enabled && storeState.repositoryId !== null && pullRequestStore.repositories().length > 1 && (notOnGithub || storeState.enabled === null)) {
+  if (selectorOnly) {
     section.hidden = state.query.trim() !== "";
     renderRepository(repoSlot, repoMenuSlot, set);
     set(filterSlot, ""); set(listbox, ""); set(more, "");
