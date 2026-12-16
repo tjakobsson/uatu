@@ -277,6 +277,29 @@ for (const name of ["folded", "unfoldedPortrait"] as const) {
   });
 }
 
+for (const name of ["folded", "unfoldedPortrait"] as const) {
+  const display = DUO[name];
+
+  test(`iPhone Duo, ${name}: the Create workspace dialog stays inside the usable area`, async ({ hub, hubContext }, testInfo) => {
+    const page = await hubContext.newPage();
+    await onDisplay(page, display, { documents: true });
+    await page.goto(`${hub.origin}/clone`);
+    await page.locator("#create-workspace-open").click();
+    const dialog = page.getByRole("dialog", { name: "Create workspace", exact: true });
+    await expectInside(display, {
+      dialog,
+      "Folder name": dialog.getByLabel("Folder name", { exact: true }),
+      Cancel: dialog.getByRole("button", { name: "Cancel", exact: true }),
+      Create: dialog.locator("#create-workspace-submit"),
+    });
+    // Centred between the side insets, not on the screen.
+    const area = usableArea(display);
+    const box = await rect(dialog);
+    expect(Math.abs((box.left + box.right) / 2 - (area.left + area.right) / 2)).toBeLessThanOrEqual(1);
+    await captureScreenshot(page, testInfo, `overlay-${name}-hub-create-workspace`);
+  });
+}
+
 // The Hub's pages follow the system's theme. Folded, the status column is no
 // element's: the page's own background shows there, in either theme.
 for (const scheme of ["light", "dark"] as const) {

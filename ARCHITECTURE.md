@@ -363,13 +363,15 @@ keep their floors above it, and a video's picture stays in Preview while a
 pane shows it: the dock holds it while the pane is gone, and
 `media/preview.ts` takes it back when the pane returns. Where the platform
 reports two segments, the panes take one each and the lower pane of a stack
-starts after the hinge (`--split-primary-top`). A docked player that leaves
-that pane under its floor, or a side hinge with less than a pane's minimum on
-one side of it, leaves one surface (`single: "fold"`): no pane crosses a
-hinge. With a keyboard up the panes
+starts after the hinge (`--split-primary-top`). At rest a hinge with less
+than a pane's minimum on either side of it, a short or narrow segment or one
+a docked player has taken, leaves one surface (`single: "fold"`): no pane
+crosses a hinge. With a keyboard up the panes
 are laid out in the visible area and follow it down the page
 (`--split-visual-top`), and Files, which has no viewport controller, ends at
-the keyboard with them (`--split-primary-bottom`). A surface hidden under
+the keyboard with them (`--split-primary-bottom`). The viewport reader says
+when the keyboard has gone. Focus says only which pane it is for, and that
+pane is kept while a keyboard outlasts its field's focus. A surface hidden under
 Preview while its find field is typed in (`data-split-primary="hidden"`) is
 still the active tab: `chatSurfaceInView()` and the terminal's fit read the
 stamp, so Chat is not marked seen and the PTY keeps its grid.

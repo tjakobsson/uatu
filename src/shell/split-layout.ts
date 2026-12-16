@@ -204,11 +204,11 @@ export function splitLayout(input: SplitInput): SplitLayout {
   const centre = input.viewport.height / 2;
   const floor = keyboardTop === undefined ? SPLIT_MIN_PANE : SPLIT_MIN_TYPING_PANE;
   const hinge = fold?.arrangement === "stacked" ? fold : null;
-  // At rest a fold holds the divider wherever it is. A docked player tall
-  // enough to leave the pane under the hinge less than its floor leaves no
-  // room for a pane in each segment, and the panes never cross the hinge: the
-  // active surface takes what there is until the player is smaller or gone.
-  if (keyboardTop === undefined && dock > 0 && hinge !== null && bottom(visible) - hinge.end < floor) return single(roomy, true, "fold");
+  // The panes never cross a hinge. Where either side of one has less than a
+  // pane's floor, a short segment or one a docked player has taken, there is
+  // no room for a pane in each: the active surface takes what there is, as it
+  // does beside a narrow side segment.
+  if (keyboardTop === undefined && hinge !== null && (hinge.start - visible.top < floor || bottom(visible) - hinge.end < floor)) return single(roomy, true, "fold");
   // A reported fold holds the divider while typing too, as long as each pane
   // keeps its floor on its own side of the hinge.
   const cramped = keyboardTop !== undefined

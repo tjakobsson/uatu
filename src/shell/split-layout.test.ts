@@ -264,10 +264,32 @@ describe("a reported fold", () => {
   });
 
   test("half-open like a laptop: Preview in the top segment, the surface in the bottom one", () => {
-    const layout = splitLayout(landscape({ choice: { side: true, stacked: true }, segments: [{ left: 0, top: 0, width: 951, height: 330 }, { left: 0, top: 339, width: 951, height: 330 }] }));
+    // The device's own numbers: the page rests at 0.75, and the bar reserves 101.33 px.
+    const laptop = (segments: SplitInput["segments"]) => splitLayout({ ...DUO.unfoldedLandscape, choice: { side: true, stacked: true }, segments });
+    const layout = laptop([{ left: 0, top: 0, width: 1268, height: 440 }, { left: 0, top: 452, width: 1268, height: 440 }]);
     expect(layout.roomy).toBe("stacked");
-    expect(layout.preview).toMatchObject({ top: 0, height: 330 });
-    expect(layout.primary).toMatchObject({ top: 339, height: 240 });
+    expect(layout.preview).toMatchObject({ top: 0, height: 440 });
+    expect(layout.primary?.top).toBe(452);
+    expect(layout.primary?.height).toBeCloseTo(892 - 452 - 101.33, 5);
+    expect(layout.divider).toMatchObject({ position: 440, held: true });
+  });
+
+  test("a stacked hinge with less than a pane's minimum on one side leaves one surface", () => {
+    const tall = (segments: SplitInput["segments"]) => splitLayout(page({ width: 850, height: 1200 }, { choice: { side: true, stacked: true }, segments }));
+    // 214 px between the hinge and the bar: not a pane.
+    const shortBelow = tall([{ left: 0, top: 0, width: 850, height: 890 }, { left: 0, top: 930, width: 850, height: 270 }]);
+    expect(shortBelow).toMatchObject({ roomy: "stacked", on: true, arrangement: "off", single: "fold", preview: null, divider: null });
+    expect(shortBelow.primary).toEqual({ left: 0, top: 0, width: 850, height: 1200 - BAR });
+    // The same above it, where a top inset takes part of the first segment.
+    const shortAbove = splitLayout(page({ width: 850, height: 1200 }, {
+      insets: { top: 60, right: 0, bottom: 0, left: 0 }, choice: { side: true, stacked: true },
+      segments: [{ left: 0, top: 0, width: 850, height: 370 }, { left: 0, top: 400, width: 850, height: 800 }],
+    }));
+    expect(shortAbove).toMatchObject({ arrangement: "off", single: "fold" });
+    // Exactly the minimum on the short side is a pane.
+    expect(tall([{ left: 0, top: 0, width: 850, height: 780 }, { left: 0, top: 824, width: 850, height: 376 }])).toMatchObject({ arrangement: "stacked", single: null, primary: { top: 824, height: 320 } });
+    // The laptop posture on a display 669 px tall leaves 240 px under the hinge: one surface.
+    expect(splitLayout(landscape({ choice: { side: true, stacked: true }, segments: [{ left: 0, top: 0, width: 951, height: 330 }, { left: 0, top: 339, width: 951, height: 330 }] }))).toMatchObject({ roomy: "stacked", arrangement: "off", single: "fold" });
   });
 
   test("typing keeps the divider on the hinge while each pane has 300 px on its own side", () => {
@@ -332,9 +354,9 @@ describe("a reported fold", () => {
   test("a held divider's range is the one place it can be", () => {
     const side = splitLayout(landscape({ segments: [{ left: 0, top: 0, width: 470, height: 669 }, { left: 481, top: 0, width: 470, height: 669 }] }));
     expect(side.divider).toMatchObject({ position: 470, min: 470, max: 470, held: true });
-    // A laptop-posture hinge can sit above the stacked minimum: the range follows it.
-    const stacked = splitLayout(landscape({ choice: { side: true, stacked: true }, segments: [{ left: 0, top: 0, width: 951, height: 240 }, { left: 0, top: 249, width: 951, height: 420 }] }));
-    expect(stacked.divider).toMatchObject({ position: 240, min: 240, max: 240, held: true });
+    // A hinge off the middle of a stack: the range follows it.
+    const stacked = splitLayout(page({ width: 850, height: 1200 }, { choice: { side: true, stacked: true }, segments: [{ left: 0, top: 0, width: 850, height: 400 }, { left: 0, top: 440, width: 850, height: 760 }] }));
+    expect(stacked.divider).toMatchObject({ position: 400, min: 400, max: 400, held: true });
   });
 
   test("segments do not make a phone-sized viewport split", () => {

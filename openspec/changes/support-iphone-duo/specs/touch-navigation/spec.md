@@ -192,6 +192,10 @@ In touch mode, every control and every line of content the user must read or ope
 - **THEN** its toolbar and its caption are centred in the usable area
 - **AND** they keep the margins from its top and bottom that they have on a page at scale 1
 
+#### Scenario: A dialog on the Hub's pages
+- **WHEN** the Add workspace page shows its Create workspace dialog on a 621 by 904 viewport with a 112 px right inset
+- **THEN** the dialog and its buttons sit left of the inset, centred in the usable area
+
 #### Scenario: A dialog opened from a pane in a split
 - **WHEN** Chat is in a split and the aside dialog or the action confirmation opens
 - **THEN** it clears the screen's insets as it does with Chat alone: below the top inset in a stacked split, and centred left of the status column side by side

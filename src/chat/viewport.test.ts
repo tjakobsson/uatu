@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { chatComposerHalfCap, chatInputMax, chatInputTwoLinesFit, chatPaneTopCut, chatPaneWidth, chatViewportMetrics, ChatViewportController } from "./viewport";
+import { chatComposerHalfCap, chatContentWidth, chatInputMax, chatInputTwoLinesFit, chatPaneTopCut, chatPaneWidth, chatViewportMetrics, ChatViewportController } from "./viewport";
 import { parseHTML } from "linkedom";
 
 const TOUCH_MARKUP = '<html data-ui-mode="touch" data-active-tab="chat"><body><section></section><form></form></body></html>';
@@ -70,6 +70,21 @@ describe("the width Chat is laid out in", () => {
     expect(chatPaneWidth(root("side", "634px"), 1268)).toBe(634);
     // Not written yet: the window's width.
     expect(chatPaneWidth(root("side", null), 1268)).toBe(1268);
+  });
+});
+
+describe("the width Chat's composer has", () => {
+  test("is the pane less the side insets the surface pads by", () => {
+    // A 600 px pane with a 112 px status column on Chat's side.
+    expect(chatContentWidth(600, { paddingLeft: "112px", paddingRight: "0px" })).toBe(488);
+    expect(chatContentWidth(844, { paddingLeft: "47px", paddingRight: "47px" })).toBe(750);
+    expect(chatContentWidth(634, { paddingLeft: "0px", paddingRight: "0px" })).toBe(634);
+  });
+
+  test("is the pane where the padding cannot be read", () => {
+    expect(chatContentWidth(634, null)).toBe(634);
+    expect(chatContentWidth(634, {})).toBe(634);
+    expect(chatContentWidth(634, { paddingLeft: "", paddingRight: "auto" })).toBe(634);
   });
 });
 

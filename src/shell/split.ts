@@ -72,14 +72,17 @@ export function previewShowsBesideActiveTab(): boolean {
 
 /**
  * Puts a pane back on screen when the keyboard, open for a field in the other
- * one, has left room for one pane only. That field gives up focus, so the
- * panes are laid out as they are with no keyboard, and what asked (Find for
+ * one, has left room for one pane only. That field gives up focus and the
+ * pane asked for takes the keyboard's room, or the panes are laid out as
+ * they are with no keyboard once it has gone, and what asked (Find for
  * Preview, Project Search for Files) can then focus its own field.
  */
 function showPaneForFocus(pane: "preview" | "primary"): void {
   const hidden = pane === "preview" ? current?.single === "keyboard" : current?.primaryHidden === true;
   if (!hidden) return;
   textEntryFocused()?.blur();
+  // The keyboard may outlast the field: the pane asked for is the one it leaves room for.
+  typingPane = pane;
   updateSplit();
 }
 
@@ -127,6 +130,13 @@ function readSegments(): SplitRect[] | undefined {
   return Array.from(segments, segment => ({ left: segment.left, top: segment.top, width: segment.width, height: segment.height }));
 }
 
+/**
+ * The pane the keyboard is up for: where the field with focus is, and the
+ * same pane while a keyboard outlasts its field's focus. A press on a button
+ * can take focus before the keyboard has gone.
+ */
+let typingPane: "preview" | "primary" | null = null;
+
 function textEntryFocused(): HTMLElement | null {
   const active = document.activeElement as HTMLElement | null;
   return active !== null && (active.matches("input, textarea, select") || active.isContentEditable) ? active : null;
@@ -137,15 +147,20 @@ function measure(): SplitInput & { windowHeight: number; visualTop: number } {
   const edges = syncScreenEdges();
   const screen = screenViewport();
   const bar = tabBarBottomInset();
-  // A software keyboard, while a text control has focus: it takes more of
-  // the screen than the tab bar could, whether it overlays the page or the
-  // platform shortened the layout viewport for it. The reader's one height
-  // says so wherever the visible area has been panned to: what is covered
-  // below the visible area shrinks as the pan grows. Either way the
-  // arrangement is judged on the display's height with no keyboard up, and
-  // the panes end where the visible area does.
+  // A software keyboard: it takes more of the screen than the tab bar could,
+  // whether it overlays the page or the platform shortened the layout
+  // viewport for it. The reader's one height says so wherever the visible
+  // area has been panned to: what is covered below the visible area shrinks
+  // as the pan grows. Either way the arrangement is judged on the display's
+  // height with no keyboard up, and the panes end where the visible area
+  // does. The reader says when it has gone, not the field's focus: until
+  // then a pane laid out to the window's bottom would run under it. Focus
+  // only says which pane the keyboard is for.
   const field = textEntryFocused();
-  const keyboard = field !== null && screen.keyboard > Math.max(80, bar);
+  const keyboard = screen.keyboard > Math.max(80, bar);
+  // The outline is Preview's too, though it hangs beside the pane in the document.
+  if (!keyboard) typingPane = null;
+  else if (field !== null) typingPane = field.closest(".preview-shell, .uatu-outline") ? "preview" : "primary";
   const visualTop = keyboard ? screen.top : 0;
   const ratios = dragPosition === null || !current?.roomy
     ? appState.touchSplitRatios
@@ -167,8 +182,7 @@ function measure(): SplitInput & { windowHeight: number; visualTop: number } {
     choice: appState.touchSplitChoice,
     ratios,
     keyboardTop: keyboard ? screen.height : undefined,
-    // The outline is Preview's too, though it hangs beside the pane in the document.
-    typingIn: keyboard ? (field.closest(".preview-shell, .uatu-outline") ? "preview" : "primary") : undefined,
+    typingIn: keyboard ? typingPane ?? undefined : undefined,
     // A fold is reported where it is on the page, and the hinge does not
     // move when the keyboard pans the visible area.
     segments: segmentsFromVisibleTop(readSegments(), visualTop),
@@ -210,6 +224,27 @@ function readingLine(root: HTMLElement): number {
   return Math.max(scrollportRect(root).top, header?.getBoundingClientRect().bottom ?? 0);
 }
 
+/** The element under a point, through shadow roots: a rendered diff keeps its lines in one. */
+function elementUnder(x: number, y: number): Element | null {
+  let hit = document.elementFromPoint(x, y);
+  for (let depth = 0; hit?.shadowRoot && depth < 8; depth += 1) {
+    const inner = hit.shadowRoot.elementFromPoint(x, y);
+    if (!inner || inner === hit) break;
+    hit = inner;
+  }
+  return hit;
+}
+
+/** Whether `node` is in `ancestor`'s tree or in a shadow tree rendered under it. */
+function holds(ancestor: Element, node: Node): boolean {
+  for (let current: Node | null = node; current !== null;) {
+    if (ancestor.contains(current)) return true;
+    const root = current.getRootNode();
+    current = typeof ShadowRoot === "function" && root instanceof ShadowRoot ? root.host : null;
+  }
+  return false;
+}
+
 /** Note the first block of the document below the reading line, and how far below. */
 function captureReading(): void {
   if (uiMode() !== "touch") return;
@@ -225,8 +260,8 @@ function captureReading(): void {
   const x = bounds.left + Math.min(bounds.width / 2, 120);
   // A few probes down from the line find the block there without walking the document.
   for (const below of [6, 28, 60, 120, 240]) {
-    const block = document.elementFromPoint(x, line + below)?.closest(READING_BLOCKS);
-    if (!block || !preview.contains(block)) continue;
+    const block = elementUnder(x, line + below)?.closest(READING_BLOCKS);
+    if (!block || !holds(preview, block)) continue;
     reading = { block, offset: block.getBoundingClientRect().top - line };
     return;
   }
@@ -566,6 +601,7 @@ export function initSplit(): () => void {
     toggle = null;
     divider = null;
     current = null;
+    typingPane = null;
     written = "";
     listeners.clear();
   };

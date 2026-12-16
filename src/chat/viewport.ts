@@ -15,6 +15,16 @@ export function chatPaneWidth(root: HTMLElement, layoutWidth: number): number {
 }
 
 /**
+ * The width Chat's composer has: its pane less the side insets the surface
+ * pads by. A status column on Chat's side of the screen is inside the pane
+ * and is not room for a row of controls.
+ */
+export function chatContentWidth(paneWidth: number, surface: { paddingLeft?: string; paddingRight?: string } | null): number {
+  const side = (value: string | undefined) => Math.max(0, Number.parseFloat(value ?? "") || 0);
+  return Math.max(0, paneWidth - side(surface?.paddingLeft) - side(surface?.paddingRight));
+}
+
+/**
  * How much of Chat's band Preview takes from the top in a stacked split
  * (shell/split.ts writes where the lower pane starts). Chat's box is that
  * much shorter than the band its controller measures, and so is the room a
@@ -156,8 +166,11 @@ export class ChatViewportController {
     root.toggleAttribute("data-chat-compact", touch && metrics.keyboardVisible && height <= 450);
     root.toggleAttribute("data-chat-short", touch && height <= 450);
     // Send goes beside the input where Chat is wide enough for both: its own
-    // pane in a side-by-side split, the window otherwise.
-    root.toggleAttribute("data-chat-wide-short", touch && height <= 390 && chatPaneWidth(root, screen.layoutWidth) >= 600);
+    // pane in a side-by-side split, the window otherwise, less the insets
+    // its surface pads by.
+    const wideShort = touch && height <= 390
+      && chatContentWidth(chatPaneWidth(root, screen.layoutWidth), typeof getComputedStyle === "function" ? getComputedStyle(this.surface) : null) >= 600;
+    root.toggleAttribute("data-chat-wide-short", wideShort);
     // While a request is being answered the keyboard covers the chrome rather
     // than removing it: the surface keeps its LAYOUT height, so the composer
     // and the pinned tracks slide down underneath the keyboard, still there

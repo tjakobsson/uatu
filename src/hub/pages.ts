@@ -348,7 +348,10 @@ const SHARED_STYLE = `
   .assignment-pill button { border: 0; padding: 0 0.1rem; color: var(--danger); background: transparent; line-height: 1; }
   .workspace-assignment-form { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .workspace-assignment-form input:disabled { color: var(--text-subtle); background: var(--surface-muted); }
-  .credential-dialog { width: min(30rem, calc(100vw - 2rem)); padding: 0; color: var(--text-strong); background: var(--surface-raised); border: 1px solid var(--border-medium); border-radius: 0.5rem; box-shadow: 0 1rem 3rem rgba(0, 0, 0, 0.3); }
+  /* A modal dialog opens over the page, in the top layer, where the body's
+     padding does not reach: its own box is the usable area, and the browser
+     centres it there. */
+  .credential-dialog { inset: var(--usable-top) var(--usable-right) var(--usable-bottom) var(--usable-left); width: min(30rem, calc(100vw - var(--usable-left) - var(--usable-right) - 2rem)); max-height: calc(100dvh - var(--usable-top) - var(--usable-bottom) - 2rem); overflow: auto; padding: 0; color: var(--text-strong); background: var(--surface-raised); border: 1px solid var(--border-medium); border-radius: 0.5rem; box-shadow: 0 1rem 3rem rgba(0, 0, 0, 0.3); }
   .credential-dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
   .credential-dialog h2 { margin: 0; font-size: 0.9rem; }
   .credential-dialog .form-stack { padding: 1rem; }

@@ -15,7 +15,7 @@ import { DUO, onDisplay, surfaceArea, underInsets, usableArea, type Display } fr
 import { checkerboardPng, expectViewerClosed, expectViewerOpen } from "./media-viewer-helpers";
 import { afterAnimationFrames } from "./sync-helpers";
 import { typeInTerminal, waitForShell, waitForTerminalReady } from "./terminal-helpers";
-import { treeRow } from "./tree-helpers";
+import { revealTreeRow, treeRow } from "./tree-helpers";
 
 const LONG = `# Long\n\n${Array.from({ length: 80 }, (_, index) => `## Section ${index}\n\nParagraph ${index} of a document long enough to scroll in any pane.`).join("\n\n")}\n`;
 
@@ -406,6 +406,41 @@ test.describe("unfolded iPhone Duo in landscape: working in the split", () => {
     await expect.poll(() => reading(page)).toBe(section);
   });
 
+  test("a rendered diff keeps the line the reader was on when Preview moves to its own tab", async ({ page, request }) => {
+    const changed = `# Feature\n\n${Array.from({ length: 200 }, (_, index) => `Changed line ${index} of a file long enough to scroll in any pane.`).join("\n\n")}\n`;
+    await boot(page, request, display, { git: true, dirty: { "feature.md": changed } });
+    await page.locator("#touch-tab-files").click();
+    await revealTreeRow(page, "feature.md");
+    await treeRow(page, "feature.md").click();
+    await expect(page.locator("#preview-path")).toHaveText("feature.md");
+    await page.locator("#view-diff").click();
+    await expect(page.locator("#view-diff")).toHaveAttribute("aria-checked", "true");
+    // The diff's lines are in a shadow root under Preview.
+    const lines = page.locator("#preview diffs-container [data-line]");
+    await expect.poll(() => lines.count()).toBeGreaterThan(100);
+    /** The first diff line that starts below Preview's sticky header. A scroll offset is a whole number, so within 2 px of it. */
+    const diffLine = () => page.evaluate(() => {
+      const top = document.querySelector(".preview-header")!.getBoundingClientRect().bottom;
+      const rows = document.querySelector("#preview diffs-container")!.shadowRoot!.querySelectorAll("[data-line]");
+      for (const row of rows) {
+        const rect = row.getBoundingClientRect();
+        if (rect.height > 0 && rect.top >= top - 2) return row.textContent;
+      }
+      return null;
+    });
+    await page.locator("#touch-tab-chat").click();
+    expect(await scrollsPreview(page)).toBe("pane");
+    await page.locator(".preview-shell").evaluate(shell => { shell.scrollTop = 1800; });
+    const line = await diffLine();
+    expect(line).toMatch(/Changed line \d+/);
+    // At rest there: the position is noted.
+    await page.waitForTimeout(300);
+    // Alone, Preview scrolls the page: the same line is under the header.
+    await page.locator("#touch-tab-preview").click();
+    expect(await scrollsPreview(page)).toBe("page");
+    await expect.poll(diffLine).toBe(line);
+  });
+
   test("a fold in the middle of a scroll keeps the section the reader had reached", async ({ page, request }) => {
     await boot(page, request, display);
     await openLong(page);
@@ -683,6 +718,53 @@ test.describe("unfolded iPhone Duo in landscape: working in the split", () => {
     // The actions are a row of their own, under the input.
     expect(narrow.send.top).toBeGreaterThanOrEqual(narrow.input.bottom - 0.5);
     expect(narrow.send.bottom).toBeLessThanOrEqual(380.5);
+  });
+
+  test("a keyboard that outlasts the find field's focus keeps Preview above it", async ({ page, request }) => {
+    await boot(page, request, display);
+    await openLong(page);
+    await page.locator("#touch-tab-chat").click();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "side");
+    // Find searches where the reader last worked: the document.
+    await page.locator("#preview-title").click();
+    await page.keyboard.press("ControlOrMeta+f");
+    await expect(page.locator("#find-query")).toBeFocused();
+    await page.keyboard.type("Paragraph");
+    await expect(page.locator("#find-next")).toBeEnabled();
+    await keyboard(page, 380);
+    await expect.poll(async () => (await box(page, ".preview-shell")).bottom).toBeLessThanOrEqual(380.5);
+    // Next takes focus from the field, as a press on it does where buttons
+    // take focus, and the keyboard has not gone yet.
+    await page.locator("#find-next").focus();
+    await expect(page.locator("#find-query")).not.toBeFocused();
+    await page.locator("#find-next").click();
+    await afterAnimationFrames(page);
+    // Both panes still end where the visible area does.
+    expect((await box(page, ".preview-shell")).bottom).toBeLessThanOrEqual(380.5);
+    expect((await box(page, "#chat-surface")).bottom).toBeLessThanOrEqual(380.5);
+    // The keyboard goes: the panes run to the bottom of the usable area again.
+    await keyboard(page, null);
+    await expect.poll(async () => (await box(page, ".preview-shell")).bottom).toBeGreaterThan(700);
+  });
+
+  test("a status column on Chat's side of the screen is not room for Send beside the input", async ({ page, request }) => {
+    // The display turned the other way: the column is on the left, inside Chat's pane.
+    const turned: Display = { ...display, points: { top: 0, right: 0, bottom: 34, left: 84 } };
+    await boot(page, request, turned);
+    await page.locator("#touch-tab-chat").click();
+    await expect(page.locator("html")).toHaveAttribute("data-split", "side");
+    await page.locator("#chat-input").click();
+    await keyboard(page, 380);
+    await expect.poll(async () => (await box(page, "#chat-surface")).bottom).toBeLessThanOrEqual(380.5);
+    // 634 px of pane, 112 of them the column: 522 for the composer, under what the one row needs.
+    await expect(page.locator("html")).not.toHaveAttribute("data-chat-wide-short", "");
+    const [pane, input, send] = [await box(page, "#chat-surface"), await box(page, "#chat-input"), await box(page, "#chat-send")];
+    expect(pane.width).toBeCloseTo(634, 0);
+    expect(input.left).toBeGreaterThanOrEqual(112 - 0.5);
+    expect(send.right).toBeLessThanOrEqual(pane.right + 0.5);
+    // The actions are a row of their own, under the input.
+    expect(send.top).toBeGreaterThanOrEqual(input.bottom - 0.5);
+    expect(send.bottom).toBeLessThanOrEqual(380.5);
   });
 
   test("a keyboard that shortens the window keeps both panes, the rail and the corner allowance", async ({ page, request }) => {

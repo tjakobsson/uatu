@@ -150,6 +150,10 @@ When the platform reports that the viewport spans two segments, each pane SHALL 
 - **WHEN** the platform reports two side-by-side segments and the usable area on one side of the fold is less than 320 CSS px wide
 - **THEN** one surface shows, and no pane crosses the fold
 
+#### Scenario: A segment too short for a pane
+- **WHEN** the platform reports two vertically stacked segments, no keyboard is open, and less than 320 CSS px lie between the fold and the tab bar
+- **THEN** one surface shows, and no pane crosses the fold
+
 #### Scenario: Opened flat again
 - **WHEN** the device stops reporting two segments
 - **THEN** the panes return to the stored ratio
@@ -192,6 +196,14 @@ While the software keyboard is open, the surface holding focus SHALL keep its in
 - **WHEN** Chat is the lower pane of a stacked split at 320 px tall and the draft has 40 lines
 - **THEN** the draft scrolls inside the input, and the transcript and the send button stay in the pane
 
+#### Scenario: A keyboard that outlasts the field's focus
+- **WHEN** the keyboard is open for Preview's find field in a side-by-side split and a press on the find bar's Next button takes focus from the field
+- **THEN** both panes still end at the keyboard until the keyboard has gone
+
+#### Scenario: A status column on Chat's side
+- **WHEN** Chat is a pane 634 CSS px wide with a 112 px left inset inside it and the keyboard leaves 380 px of height
+- **THEN** the send button sits under the input, inside the pane
+
 #### Scenario: Chat's own chrome changes height in a short pane
 - **WHEN** Chat is the lower pane of a stacked split with a long draft and a notice or the work dock changes height
 - **THEN** the draft still scrolls inside the input, and the transcript and the send button stay in the pane
@@ -230,6 +242,10 @@ Showing a surface in a pane, showing it alone, and hiding it SHALL use the same 
 #### Scenario: A fold in the middle of a scroll
 - **WHEN** Preview is still scrolling in its pane and the device is folded
 - **THEN** Preview next shows the part of the document the scroll had reached, not where it began
+
+#### Scenario: Reading a diff
+- **WHEN** the reader has scrolled a rendered diff in the Preview pane and Preview then moves to its own tab
+- **THEN** Preview shows the diff line the reader was on
 
 #### Scenario: A file saved again while it is read
 - **WHEN** the document in the Preview pane is saved again, the reader does not scroll, and Preview then moves to its own tab
